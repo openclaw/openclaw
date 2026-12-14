@@ -6,12 +6,10 @@ export const HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN = String.raw`(?:[ \t]*\
 export const HTTP_AUTH_REQUIRED_VALUE_WHITESPACE_PATTERN = String.raw`(?:[ \t]*\r?\n${HTTP_AUTH_SERIALIZED_INDENT_PATTERN}|[ \t]*\\{1,64}r\\{1,64}n${HTTP_AUTH_SERIALIZED_INDENT_PATTERN}|[ \t]*\\{1,64}n${HTTP_AUTH_SERIALIZED_INDENT_PATTERN}|[ \t]*${HTTP_AUTH_SERIALIZED_TAB_PATTERN}[ \t]*|[ \t]+)`;
 export const HTTP_AUTH_LEGACY_VALUE_WHITESPACE_PATTERN = String.raw`(?:[ \t\r\n]*|[ \t]*\\{1,64}r\\{1,64}n(?:[ \t]*|${HTTP_AUTH_SERIALIZED_TAB_PATTERN})|[ \t]*\\{1,64}n(?:[ \t]*|${HTTP_AUTH_SERIALIZED_TAB_PATTERN})|[ \t]*${HTTP_AUTH_SERIALIZED_TAB_PATTERN}[ \t]*)`;
 export const HTTP_AUTH_HEADER_BOUNDARY_PATTERN = String.raw`(^|[^A-Za-z0-9_-]|\\{1,64}[rn])`;
-// Each JSON encoding doubles delimiter slashes and adds one. The cap covers six nested
-// encodings while keeping credential redaction regex work bounded on hostile diagnostics.
 export const HTTP_AUTH_SERIALIZED_QUOTE_PATTERN = String.raw`(?:\\{1,64}["']|["']|)`;
-export const CREDENTIAL_STYLE_HEADER_REDACT_PATTERN = String.raw`${HTTP_AUTH_HEADER_BOUNDARY_PATTERN}(?:x-goog-api-key|api-key|apikey|x-api-token|x-access-token)${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*[:=]${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}([^\s\\"',;]+)`;
-const STRUCTURED_AUTH_HEADER_RE = new RegExp(
-  String.raw`${HTTP_AUTH_HEADER_BOUNDARY_PATTERN}(?:Proxy-)?Authorization${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*[:=]${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}(${HTTP_AUTH_SCHEME_PATTERN})${HTTP_AUTH_REQUIRED_VALUE_WHITESPACE_PATTERN}`,
+export const CREDENTIAL_STYLE_HEADER_REDACT_PATTERN = `${HTTP_AUTH_HEADER_BOUNDARY_PATTERN}(?:x-goog-api-key|api-key|apikey|x-api-token|x-access-token)${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \\t]*[:=]${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}([^\\s\\\\"',;]+)`;
+const STRUCTURED_AUTH_HEADER_RE = /* @__PURE__ */ new RegExp(
+  `${HTTP_AUTH_HEADER_BOUNDARY_PATTERN}(?:Proxy-)?Authorization${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \\t]*[:=]${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}(${HTTP_AUTH_SCHEME_PATTERN})${HTTP_AUTH_REQUIRED_VALUE_WHITESPACE_PATTERN}`,
   "giu",
 );
 const AUTH_PARAM_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+/u;
@@ -89,16 +87,8 @@ function readAuthParamName(value: string, start: number): { name: string; end: n
 
 function isAuthHeaderStart(value: string, index: number): boolean {
   const previous = value[index - 1];
-  let serializedLineBoundary = false;
-  if (previous === "n" || previous === "r") {
-    let slashCursor = index - 2;
-    let slashCount = 0;
-    while (slashCount < 64 && value[slashCursor] === "\\") {
-      slashCount += 1;
-      slashCursor -= 1;
-    }
-    serializedLineBoundary = slashCount > 0;
-  }
+  const serializedLineBoundary =
+    (previous === "n" || previous === "r") && value[index - 2] === "\\";
   if (!serializedLineBoundary && previous !== undefined && /[A-Za-z0-9_-]/u.test(previous)) {
     return false;
   }
@@ -299,8 +289,6 @@ export function findStructuredAuthParamRanges(value: string): StructuredAuthPara
       value[directEquals + 1] === "="
     ) {
       const firstNonWhitespace = skipAuthWhitespace(value, cursor);
-      // An opaque token followed by `, status=...` is not an auth-param list. Only known
-      // parameterized schemes or an explicit empty first member justify resynchronizing here.
       if (value[firstNonWhitespace] !== "," && !usesAuthParams(scheme)) {
         continue;
       }
@@ -311,8 +299,6 @@ export function findStructuredAuthParamRanges(value: string): StructuredAuthPara
       cursor = firstParamStart;
     }
 
-    // Commas belong to the credential grammar. Only an explicit field boundary or line end can
-    // end the value; malformed list members resynchronize so later credentials cannot leak.
     for (;;) {
       const param = readAuthParamName(value, cursor);
       if (!param) {
@@ -350,8 +336,6 @@ export function findStructuredAuthParamRanges(value: string): StructuredAuthPara
         }
         break;
       }
-      // RFC list syntax permits empty members. Resynchronize after malformed members too so a
-      // damaged diagnostic cannot expose a later credential parameter on the same header line.
       const nextParamStart = findNextAuthParamStart(value, separator + 1);
       if (nextParamStart === null) {
         break;
@@ -370,7 +354,6 @@ export function redactStructuredAuthHeaders(value: string, replacement: string):
   const parts: string[] = [];
   let cursor = 0;
   for (const range of findStructuredAuthParamRanges(value)) {
-    // Ranges follow header order; overlapping credentials share one replacement.
     if (parts.length === 0 || range.start > cursor) {
       parts.push(value.slice(cursor, range.start), replacement);
     }

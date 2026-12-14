@@ -17,8 +17,6 @@ import type { WizardPrompter } from "./prompts.js";
 
 const SKIP_VALUE = "__skip__";
 
-// Official plugin onboarding lists generic official plugins not already
-// configured and installs the selected ones through the trusted install flow.
 type OfficialPluginOnboardingInstallEntry = OnboardingPluginInstallEntry & {
   description?: string;
 };
@@ -36,7 +34,6 @@ function isGenericOfficialPluginEntry(entry: { source?: string; kind?: string })
     !manifest?.channel &&
     (manifest?.providers?.length ?? 0) === 0 &&
     (manifest?.webSearchProviders?.length ?? 0) === 0 &&
-    // Migration owners have their own setup flow; listing them here duplicates install prompts.
     (manifest?.contracts?.migrationProviders?.length ?? 0) === 0
   );
 }
@@ -57,9 +54,13 @@ function formatInstallHint(install: PluginPackageInstall): string {
   return "install source";
 }
 
-function resolveOfficialPluginOnboardingInstallEntries(params: {
+export async function setupOfficialPluginInstalls(params: {
   config: OpenClawConfig;
-}): OfficialPluginOnboardingInstallEntry[] {
+  prompter: WizardPrompter;
+  runtime: RuntimeEnv;
+  workspaceDir?: string;
+}): Promise<OpenClawConfig> {
+  const config = params.config;
   const entries: OfficialPluginOnboardingInstallEntry[] = [];
   for (const entry of listOfficialExternalPluginCatalogEntries()) {
     if (!isGenericOfficialPluginEntry(entry)) {
@@ -67,7 +68,7 @@ function resolveOfficialPluginOnboardingInstallEntries(params: {
     }
     const pluginId = resolveOfficialExternalPluginId(entry);
     const install = resolveOfficialExternalPluginInstall(entry);
-    if (!pluginId || !install || isInstalledOrConfigured(params.config, pluginId)) {
+    if (!pluginId || !install || isInstalledOrConfigured(config, pluginId)) {
       continue;
     }
     entries.push({
@@ -78,20 +79,7 @@ function resolveOfficialPluginOnboardingInstallEntries(params: {
       trustedSourceLinkedOfficialInstall: true,
     });
   }
-  return entries.toSorted((left, right) => left.label.localeCompare(right.label));
-}
-
-// Prompt for optional official plugin installs during onboarding. The skip entry
-// is explicit so users can leave every plugin unselected without ambiguity.
-export async function setupOfficialPluginInstalls(params: {
-  config: OpenClawConfig;
-  prompter: WizardPrompter;
-  runtime: RuntimeEnv;
-  workspaceDir?: string;
-}): Promise<OpenClawConfig> {
-  const installEntries = resolveOfficialPluginOnboardingInstallEntries({
-    config: params.config,
-  });
+  const installEntries = entries.toSorted((left, right) => left.label.localeCompare(right.label));
   if (installEntries.length === 0) {
     return params.config;
   }

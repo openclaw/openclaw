@@ -1,9 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Proxy environment helpers mirror undici EnvHttpProxyAgent selection while
-// adding OpenClaw NO_PROXY CIDR/wildcard bypass checks.
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 
-const PROXY_ENV_KEYS = [
+export const PROXY_ENV_KEYS = [
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
@@ -12,7 +11,6 @@ const PROXY_ENV_KEYS = [
   "all_proxy",
 ] as const;
 
-/** Return whether any supported proxy environment variable is non-blank. */
 export function hasProxyEnvConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return readTrimmedStringAlias(env, PROXY_ENV_KEYS) !== undefined;
 }
@@ -21,30 +19,16 @@ function readProxyEnvValue(
   key: "http_proxy" | "https_proxy" | "all_proxy",
   env: NodeJS.ProcessEnv,
 ): string | undefined {
-  // Empty lowercase env vars intentionally shadow uppercase values, matching
-  // undici's EnvHttpProxyAgent precedence.
   const lower = env[key];
-  const value = typeof lower === "string" ? lower : env[key.toUpperCase()];
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  return value.trim() || undefined;
+  return normalizeOptionalString(typeof lower === "string" ? lower : env[key.toUpperCase()]);
 }
 
-/** Explicit proxy option shape accepted by undici EnvHttpProxyAgent. */
 export type EnvHttpProxyAgentProxyOptions = {
-  /** Proxy URL used for HTTP requests. */
   httpProxy?: string;
-  /** Proxy URL used for HTTPS requests. */
   httpsProxy?: string;
+  noProxy?: string;
 };
 
-/**
- * Match undici EnvHttpProxyAgent semantics for env-based HTTP/S proxy selection:
- * - lower-case vars take precedence over upper-case
- * - HTTPS requests prefer https_proxy/HTTPS_PROXY, then fall back to http_proxy/HTTP_PROXY
- * - ALL_PROXY is ignored by EnvHttpProxyAgent
- */
 export function resolveEnvHttpProxyUrl(
   protocol: "http" | "https",
   env: NodeJS.ProcessEnv = process.env,
@@ -54,7 +38,6 @@ export function resolveEnvHttpProxyUrl(
   return protocol === "https" ? (httpsProxy ?? httpProxy) : httpProxy;
 }
 
-/** Return whether EnvHttpProxyAgent-style HTTP/S proxy resolution finds a proxy URL. */
 export function hasEnvHttpProxyConfigured(
   protocol: "http" | "https" = "https",
   env: NodeJS.ProcessEnv = process.env,
@@ -62,13 +45,6 @@ export function hasEnvHttpProxyConfigured(
   return resolveEnvHttpProxyUrl(protocol, env) !== undefined;
 }
 
-/**
- * Build explicit options for undici's EnvHttpProxyAgent.
- *
- * EnvHttpProxyAgent does not read ALL_PROXY itself, but it accepts explicit
- * HTTP/HTTPS proxy overrides. Keep this helper separate from the
- * HTTP(S)-only URL helpers so SSRF trusted-env proxy gates do not widen.
- */
 export function resolveEnvHttpProxyAgentOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): EnvHttpProxyAgentProxyOptions | undefined {
@@ -82,63 +58,22 @@ export function resolveEnvHttpProxyAgentOptions(
   return options.httpProxy || options.httpsProxy ? options : undefined;
 }
 
-/** Return whether explicit EnvHttpProxyAgent options can be built from the environment. */
 export function hasEnvHttpProxyAgentConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return resolveEnvHttpProxyAgentOptions(env) !== undefined;
 }
 
-/** Return whether a target URL should use configured HTTP/S env proxy variables. */
 export function shouldUseEnvHttpProxyForUrl(
   targetUrl: string,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  let parsed: URL;
-  let protocol: "http" | "https";
-  try {
-    parsed = new URL(targetUrl);
-    if (parsed.protocol === "http:") {
-      protocol = "http";
-    } else if (parsed.protocol === "https:") {
-      protocol = "https";
-    } else {
-      return false;
-    }
-  } catch {
+  const parsed = URL.parse(targetUrl);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
     return false;
   }
-
+  const protocol = parsed.protocol === "https:" ? "https" : "http";
   return hasEnvHttpProxyConfigured(protocol, env) && !matchesNoProxy(parsed, env);
 }
 
-/**
- * Check whether a target URL should bypass the HTTP proxy per NO_PROXY env var.
- *
- * Mirrors undici EnvHttpProxyAgent semantics
- * (`undici/lib/dispatcher/env-http-proxy-agent.js`):
- * - Entries separated by commas OR whitespace (undici splits on `/[,\s]/`)
- * - Case-insensitive
- * - A single trailing DNS dot is ignored in both hosts and entries
- * - Lower-case `no_proxy` shadows upper-case `NO_PROXY`, including blank values
- * - Empty or missing → no bypass
- * - Bare `*` value → bypass everything
- * - Exact hostname match
- * - Leading-dot match (`.example.com` matches `foo.example.com`)
- * - Leading `*.` wildcard match (`*.example.com` matches `foo.example.com`);
- *   undici normalizes via `.replace(/^\*?\./, '')`, so the bare domain also
- *   matches (kept in sync with that behavior)
- * - Subdomain suffix match (`openai.com` matches `api.openai.com`)
- * - Optional `:port` suffix; when present, must match target port
- * - IPv6 literals in bracketed (`[::1]`) or bare (`::1`) form
- * - OpenClaw extension: IPv4 CIDR and octet-wildcard entries
- *   (`100.64.0.0/10`, `100.64.*`) bypass the trusted env proxy mode before
- *   undici's EnvHttpProxyAgent is selected.
- *
- * Undici does not export its matcher, so this is a targeted reimplementation
- * kept in sync with the upstream file above. Paired with
- * `hasEnvHttpProxyConfigured` this gates the trusted-env-proxy auto-upgrade
- * in provider HTTP helpers; see openclaw#64974 review thread on NO_PROXY
- * SSRF bypass.
- */
 export function matchesNoProxy(
   targetUrl: string | URL,
   env: NodeJS.ProcessEnv = process.env,
@@ -148,14 +83,11 @@ export function matchesNoProxy(
     return false;
   }
 
-  let parsed: URL;
-  try {
-    parsed = targetUrl instanceof URL ? targetUrl : new URL(targetUrl);
-  } catch {
+  const parsed = targetUrl instanceof URL ? targetUrl : URL.parse(targetUrl);
+  if (!parsed) {
     return false;
   }
 
-  // Keep the eligibility gate aligned with Undici so direct bypasses retain DNS pinning.
   const targetHost = parsed.hostname
     .toLowerCase()
     .replace(/^\[|\]$/g, "")
@@ -178,9 +110,6 @@ export function matchesNoProxy(
           ? "80"
           : "";
 
-  // Undici tokenizes NO_PROXY on BOTH commas and whitespace (single-char
-  // class, empty entries filtered below). Values like `"localhost *.corp"`
-  // or `"a, b\tc"` must all parse correctly.
   for (const rawEntry of raw.split(/[,\s]/)) {
     const entry = rawEntry.trim().toLowerCase();
     if (!entry) {
@@ -214,9 +143,6 @@ export function matchesNoProxy(
       continue;
     }
 
-    // Mirror undici: strip optional leading `*` followed by `.` so both
-    // `.example.com` and `*.example.com` normalize to `example.com`. That also
-    // means apex hosts still match those entries after normalization.
     const normalizedEntry = entryHost.replace(/^\*?\./, "").replace(/^(.+)\.$/, "$1");
     if (!normalizedEntry || normalizedEntry === "*") {
       continue;
@@ -247,7 +173,7 @@ function parseIpv4Address(host: string): number | undefined {
       return undefined;
     }
     const octet = Number(part);
-    if (!Number.isInteger(octet) || octet < 0 || octet > 255) {
+    if (octet > 255) {
       return undefined;
     }
     value = (value << 8) | octet;
@@ -264,7 +190,7 @@ function matchesIpv4NoProxyPattern(target: number | undefined, entryHost: string
   if (cidrMatch) {
     const network = parseIpv4Address(expectDefined(cidrMatch[1], "cidr match capture group 1"));
     const prefixLength = Number(cidrMatch[2]);
-    if (network === undefined || prefixLength < 0 || prefixLength > 32) {
+    if (network === undefined || prefixLength > 32) {
       return false;
     }
     const mask = prefixLength === 0 ? 0 : (0xffffffff << (32 - prefixLength)) >>> 0;
@@ -275,7 +201,7 @@ function matchesIpv4NoProxyPattern(target: number | undefined, entryHost: string
     return false;
   }
   const patternParts = entryHost.split(".");
-  if (patternParts.length > 4 || patternParts.length === 0) {
+  if (patternParts.length > 4) {
     return false;
   }
   for (const [index, part] of patternParts.entries()) {

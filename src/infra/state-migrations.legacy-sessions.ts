@@ -4,38 +4,23 @@ import path from "node:path";
 import { resolveInstallAgentDir } from "../agents/install-agent-dir.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-schema-helpers.js";
-import { readDeferredPluginMigrations } from "./deferred-plugin-migrations.js";
-import { preserveDeferredPluginSessionSource } from "./deferred-plugin-session-sources.js";
 import { isErrno } from "./errors.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { isPathInside } from "./path-guards.js";
+import { isPathInside, safeStatSync } from "./path-guards.js";
 import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
+import { prepareSqliteReadOnlyLocation } from "./sqlite-snapshot-source.js";
 import {
   LEGACY_AGENT_DIR_RECEIPT,
   recordCompletedLegacyAgentDirMigration,
 } from "./state-migrations.agent-dir-receipt.js";
-import {
-  ensureMigrationDir,
-  migrationFileExists,
-  readSessionStoreJson5,
-  type SessionEntryLike,
-} from "./state-migrations.fs.js";
-import {
-  aliasedSessionStoreMigrationWarning,
-  canonicalizeSessionStore,
-  distinctSessionStoreAliasWarning,
-  isAmbiguousSharedStoreKey,
-  normalizeSessionEntry,
-  removeDirIfEmpty,
-  saveSessionStoreStrict,
-  unresolvedSessionStoreIdentityWarning,
-} from "./state-migrations.session-store.js";
-import {
-  isLegacyDefaultMainAliasKey,
-  type PreparedLegacySessionSurfaces,
-} from "./state-migrations.session-surfaces.js";
+import { readSessionStoreJson5 } from "./state-migrations.fs.js";
+import { recordStartupMigrationWarnings } from "./state-migrations.messages.js";
+import type { PreparedLegacySessionSurfaces } from "./state-migrations.session-surfaces.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
 
 const LEGACY_AGENT_DATABASE_BASENAME = "openclaw-agent.sqlite";
@@ -44,9 +29,16 @@ function legacyAgentInspectionFailure(subject: string, error: unknown) {
   return { status: "failed", warning: `Failed inspecting ${subject}: ${String(error)}` } as const;
 }
 
-export function inspectLegacyAgentDir(
+export async function inspectLegacyAgentDir(
   legacyDir: string,
-): { status: "empty" | "payload" } | { status: "failed"; warning: string } {
+): ReturnType<typeof inspectLegacyAgentDirSource> {
+  return await inspectLegacyAgentDirSource(legacyDir, recordStartupMigrationWarnings);
+}
+
+export async function inspectLegacyAgentDirSource(
+  legacyDir: string,
+  onUnreadableDirectory?: (warnings: readonly string[]) => void,
+): Promise<{ status: "empty" | "payload" } | { status: "failed"; warning: string }> {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(legacyDir, { withFileTypes: true });
@@ -54,7 +46,12 @@ export function inspectLegacyAgentDir(
     if (isErrno(error) && error.code === "ENOENT") {
       return { status: "empty" };
     }
-    return legacyAgentInspectionFailure(`legacy agent directory ${legacyDir}`, error);
+    const failure = legacyAgentInspectionFailure(`legacy agent directory ${legacyDir}`, error);
+    if (onUnreadableDirectory) {
+      onUnreadableDirectory([failure.warning]);
+      return { status: "empty" };
+    }
+    return failure;
   }
   if (entries.length === 0) {
     return { status: "empty" };
@@ -69,72 +66,70 @@ export function inspectLegacyAgentDir(
   if (!hasDatabaseFiles) {
     return { status: hasFilePayload ? "payload" : "empty" };
   }
-  if (!migrationFileExists(databasePath)) {
+  if (!safeStatSync(databasePath)?.isFile()) {
     return legacyAgentInspectionFailure(
       `legacy agent database ${databasePath}`,
       "main database is missing or not a regular file",
     );
   }
 
-  let database: ReturnType<typeof openNodeSqliteDatabase> | undefined;
   try {
-    const opened = openNodeSqliteDatabase(databasePath, { readOnly: true });
-    database = opened;
-    const schemaOwner = readExistingAgentSchemaMeta(opened);
-    if (!schemaOwner || schemaOwner.role !== "agent") {
-      return legacyAgentInspectionFailure(
-        `legacy agent database ${databasePath}`,
-        "agent schema ownership metadata is missing",
-      );
-    }
-    if (!schemaOwner.agentId) {
-      return legacyAgentInspectionFailure(
-        `legacy agent database ${databasePath}`,
-        "agent schema owner is missing or blank",
-      );
-    }
-    const tableNames = opened // sqlite-allow-raw -- Read-only legacy migration payload inspection.
-      .prepare(
-        // The excluded singleton rows are seeded schema controls, not user payload.
-        `SELECT name FROM pragma_table_list
+    await using inspection = {
+      prepared: isArtifactPreservingStateRead("agent", databasePath)
+        ? await prepareSqliteReadOnlyLocation(databasePath, { preserveSourceArtifacts: true })
+        : undefined,
+      readerClosed: true,
+      async [Symbol.asyncDispose]() {
+        if (this.readerClosed && this.prepared && !(await this.prepared.cleanupAsync())) {
+          throw new SqliteSnapshotCleanupError("Legacy agent inspection cleanup failed.");
+        }
+      },
+    };
+    const opened = openNodeSqliteDatabase(inspection.prepared?.location ?? databasePath, {
+      readOnly: true,
+    });
+    inspection.readerClosed = false;
+    try {
+      const schemaOwner = readExistingAgentSchemaMeta(opened);
+      if (!schemaOwner || schemaOwner.role !== "agent") {
+        return legacyAgentInspectionFailure(
+          `legacy agent database ${databasePath}`,
+          "agent schema ownership metadata is missing",
+        );
+      }
+      if (!schemaOwner.agentId) {
+        return legacyAgentInspectionFailure(
+          `legacy agent database ${databasePath}`,
+          "agent schema owner is missing or blank",
+        );
+      }
+      const tableNames = opened // sqlite-allow-raw -- Read-only legacy migration payload inspection.
+        .prepare(
+          `SELECT name FROM pragma_table_list
          WHERE schema = 'main' AND type IN ('table', 'virtual')
            AND substr(name, 1, 7) <> 'sqlite_'
            AND name NOT IN ('schema_meta', 'session_key_contract', 'memory_index_state')`,
-      )
-      .all()
-      .flatMap((row) =>
-        row && typeof row === "object" && "name" in row && typeof row.name === "string"
-          ? [row.name]
-          : [],
+        )
+        .all()
+        .flatMap((row) =>
+          row && typeof row === "object" && "name" in row && typeof row.name === "string"
+            ? [row.name]
+            : [],
+        );
+      const hasPayload = tableNames.some((name) =>
+        opened // sqlite-allow-raw -- pragma-owned names stay quoted inside this bounded probe.
+          .prepare(`SELECT 1 FROM ${quoteSqliteIdentifier(name)} LIMIT 1`)
+          .get(),
       );
-    const hasPayload = tableNames.some((name) =>
-      opened // sqlite-allow-raw -- pragma-owned names stay quoted inside this bounded probe.
-        .prepare(`SELECT 1 FROM ${quoteSqliteIdentifier(name)} LIMIT 1`)
-        .get(),
-    );
-    return { status: hasPayload || hasFilePayload ? "payload" : "empty" };
-  } catch (error) {
-    return legacyAgentInspectionFailure(`legacy agent database ${databasePath}`, error);
-  } finally {
-    database?.close();
-  }
-}
-
-function normalizeTargetSessionStore(target: Record<string, SessionEntryLike>): {
-  store: Record<string, SessionEntry>;
-  rejectedProtectedKeyCount: number;
-} {
-  const store = Object.create(null) as Record<string, SessionEntry>;
-  let rejectedProtectedKeyCount = 0;
-  for (const [key, entry] of Object.entries(target)) {
-    const normalizedEntry = normalizeSessionEntry(entry, key);
-    if (!normalizedEntry) {
-      rejectedProtectedKeyCount++;
-      continue;
+      return { status: hasPayload || hasFilePayload ? "payload" : "empty" };
+    } finally {
+      opened.close();
+      inspection.readerClosed = true;
     }
-    store[key] = normalizedEntry;
+  } catch (error) {
+    resolveSqliteInspectionSignal()?.throwIfAborted();
+    return legacyAgentInspectionFailure(`legacy agent database ${databasePath}`, error);
   }
-  return { store, rejectedProtectedKeyCount };
 }
 
 export async function migrateLegacySessions(
@@ -153,6 +148,24 @@ export async function migrateLegacySessions(
   if (options.legacySessionSurfaces.failures.length > 0) {
     return { changes, warnings: [...options.legacySessionSurfaces.failures] };
   }
+  const [
+    { readDeferredPluginMigrations },
+    { preserveDeferredPluginSessionSource },
+    {
+      aliasedSessionStoreMigrationWarning,
+      canonicalizeSessionStore,
+      distinctSessionStoreAliasWarning,
+      normalizeSessionEntry,
+      saveSessionStoreStrict,
+      unresolvedSessionStoreIdentityWarning,
+    },
+    { isAmbiguousSharedStoreKey, isLegacyDefaultMainAliasKey },
+  ] = await Promise.all([
+    import("./deferred-plugin-migrations.js"),
+    import("./deferred-plugin-session-sources.js"),
+    import("./state-migrations.session-store.js"),
+    import("./state-migrations.session-surfaces.js"),
+  ]);
   const env = { ...options.env, OPENCLAW_STATE_DIR: detected.stateDir };
   if (
     preserveDeferredPluginSessionSource({
@@ -170,7 +183,7 @@ export async function migrateLegacySessions(
       ],
     };
   }
-  const targetParsed = migrationFileExists(detected.sessions.targetStorePath)
+  const targetParsed = safeStatSync(detected.sessions.targetStorePath)?.isFile()
     ? readSessionStoreJson5(detected.sessions.targetStorePath)
     : { store: {}, ok: true };
   if (!targetParsed.ok) {
@@ -225,21 +238,28 @@ export async function migrateLegacySessions(
     agentId: detected.targetAgentId,
     mainKey: detected.targetMainKey,
     scope: detected.targetScope,
-    skipCrossAgentRemap: detected.sessions.preserveAmbiguousKeys,
-    preserveCanonicalAgentOwner: true,
     preserveAmbiguousKeys: detected.sessions.preserveAmbiguousKeys,
     preserveForeignMainAliases: detected.sessions.preserveForeignMainAliases,
     legacySessionSurfaces: options.legacySessionSurfaces.surfaces,
   });
-  const normalized = normalizeTargetSessionStore(canonicalized.store);
-  if (normalized.rejectedProtectedKeyCount > 0) {
+  const normalized = Object.create(null) as Record<string, SessionEntry>;
+  let rejectedProtectedKeyCount = 0;
+  for (const [key, entry] of Object.entries(canonicalized.store)) {
+    const normalizedEntry = normalizeSessionEntry(entry, key);
+    if (normalizedEntry) {
+      normalized[key] = normalizedEntry;
+    } else {
+      rejectedProtectedKeyCount++;
+    }
+  }
+  if (rejectedProtectedKeyCount > 0) {
     warnings.push(
-      `Refused legacy session migration because normalization rejected ${normalized.rejectedProtectedKeyCount} existing target session ${normalized.rejectedProtectedKeyCount === 1 ? "key" : "keys"}; left ${detected.sessions.targetStorePath} in place. Repair the conflicting rows, then rerun openclaw doctor --fix.`,
+      `Refused legacy session migration because normalization rejected ${rejectedProtectedKeyCount} existing target session ${rejectedProtectedKeyCount === 1 ? "key" : "keys"}; left ${detected.sessions.targetStorePath} in place. Repair the conflicting rows, then rerun openclaw doctor --fix.`,
     );
     return { changes, warnings };
   }
   if (Object.keys(targetStore).length > 0) {
-    await saveSessionStoreStrict(detected.sessions.targetStorePath, normalized.store);
+    await saveSessionStoreStrict(detected.sessions.targetStorePath, normalized);
     if (canonicalized.legacyKeys.length > 0) {
       changes.push(`Canonicalized ${canonicalized.legacyKeys.length} legacy session key(s)`);
     }
@@ -290,8 +310,6 @@ function planLegacyAgentDir(sourceRoot: string, targetRoot: string) {
     );
     const reserved = new Set<string>();
     const result: AgentDirEntryPlan[] = [];
-    // Reserve every sibling family, including orphan sidecars. SQLite files and their
-    // containing directories stay at the source until atomic family migration is supported.
     for (const base of bases) {
       const candidates = resolveSqliteDatabaseFilePaths(base);
       const members = candidates.filter((name) => names.has(name));
@@ -348,7 +366,6 @@ export async function migrateLegacyAgentDir(
     const duplicates: string[] = [];
     const directories: string[] = [];
     const movedFiles: { sourcePath: string; destinationPath: string }[] = [];
-    let plan: ReturnType<typeof planLegacyAgentDir> | undefined;
     let sourceRoot = legacyDir;
     let targetRoot = targetDir;
     let retainedRoot = legacyDir;
@@ -361,7 +378,6 @@ export async function migrateLegacyAgentDir(
       if (entry.kind === "sqlite") {
         return;
       }
-      // A source-carried receipt cannot certify this migration.
       if (relative === LEGACY_AGENT_DIR_RECEIPT) {
         conflicts.push(relative);
         return;
@@ -426,7 +442,7 @@ export async function migrateLegacyAgentDir(
           ],
         };
       }
-      const owner = migrationFileExists(path.join(legacyDir, LEGACY_AGENT_DATABASE_BASENAME))
+      const owner = safeStatSync(path.join(legacyDir, LEGACY_AGENT_DATABASE_BASENAME))?.isFile()
         ? resolveInstallAgentDir({}, { agentDir: legacyDir }).directory.owner
         : undefined;
       const ownerMismatch = owner !== undefined && owner !== detected.targetAgentId;
@@ -441,8 +457,7 @@ export async function migrateLegacyAgentDir(
           `Deferred legacy agent migration at ${legacyDir}: recorded owner ${owner} differs from configured owner ${detected.targetAgentId}. Keep using the existing store; ownership transfer requires a later release.`,
         );
       }
-      // Ownership inspection can materialize a SQLite shared-memory sidecar; inventory afterward.
-      plan = planLegacyAgentDir(sourceRoot, targetDir);
+      const plan = planLegacyAgentDir(sourceRoot, targetDir);
       preserveSource = plan.families.length > 0;
       for (const family of plan.families) {
         const database = path.join(sourceRoot, family.relative);
@@ -463,7 +478,7 @@ export async function migrateLegacyAgentDir(
         continue;
       }
       const stateRoot = fs.realpathSync(detected.stateDir);
-      ensureMigrationDir(targetDir);
+      fs.mkdirSync(targetDir, { recursive: true });
       targetRoot = fs.realpathSync(targetDir);
       if (
         !fs.lstatSync(targetDir).isDirectory() ||
@@ -487,8 +502,6 @@ export async function migrateLegacyAgentDir(
       if (preserveSource) {
         continue;
       }
-      // Removing the source pathname commits cutover. Until then every rename is reversible.
-      // Keep duplicates and source directories intact so a failed cutover can restore all moves.
       const backupDir = path.join(stateRoot, `agent.legacy-${now()}-${randomUUID()}`);
       const quarantineParent = fs.realpathSync(path.dirname(backupDir));
       if (quarantineParent !== stateRoot && !isPathInside(stateRoot, quarantineParent)) {
@@ -500,8 +513,11 @@ export async function migrateLegacyAgentDir(
       for (const relative of duplicates) {
         fs.unlinkSync(path.join(backupDir, relative));
       }
-      for (const relative of directories) {
-        removeDirIfEmpty(path.join(backupDir, relative));
+      if (directories.length > 0) {
+        const { removeDirIfEmpty } = await import("./state-migrations.session-store.js");
+        for (const relative of directories) {
+          removeDirIfEmpty(path.join(backupDir, relative));
+        }
       }
       if (conflicts.length > 0) {
         changes.push(`Quarantined ${conflicts.length} conflicting agent path(s) → ${backupDir}`);
@@ -518,7 +534,6 @@ export async function migrateLegacyAgentDir(
       }
     } catch (error) {
       if (!quarantined) {
-        // Only non-database entries enter this list; SQLite families never move.
         for (const move of movedFiles.toReversed()) {
           try {
             if (fs.lstatSync(move.sourcePath, { throwIfNoEntry: false })) {

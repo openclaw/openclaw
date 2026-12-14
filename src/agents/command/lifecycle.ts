@@ -1,13 +1,17 @@
+import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStaleInstall } from "../../gateway/stale-install.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { normalizeAgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
+import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
+import { isFailoverError } from "../failover-error.js";
+import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
 import { getFailoverErrorCode } from "../failover/error.js";
+import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
 import {
   AGENT_RUN_SUPERSEDED_STOP_REASON,
@@ -23,8 +27,26 @@ const formatLifecycleError = (error: unknown): string => {
   const staleInstall = classifyGatewayStaleInstall(error);
   return staleInstall
     ? staleInstall.error.message
-    : formatErrorMessageForDisplay(error, renderFailoverCodeUserCopy(getFailoverErrorCode(error)));
+    : formatErrorMessageForDisplay(
+        error,
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(error),
+          isFailoverError(error) ? error.reason : undefined,
+        ),
+      );
 };
+
+export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawConfig) {
+  const message = formatErrorMessage(error);
+  const summary = resolveReplyFailureSummary({
+    error,
+    message,
+    facts: resolveReplyFailoverFacts(error, message, config),
+    attempts: isFailoverError(error) ? error.attempts : undefined,
+    config,
+  });
+  return summary ? { errorNotice: summary.text } : {};
+}
 
 function resolveTerminalLogLevel(
   outcome: AgentRunTerminalOutcome,
@@ -38,23 +60,6 @@ function resolveTerminalLogLevel(
   return outcome.status === "timeout" ? "warn" : "error";
 }
 
-export function applyAgentRunAbortMetadata<T extends { meta: object }>(
-  result: T,
-  signal: AbortSignal | undefined,
-): T {
-  const abortFields = resolveAgentRunAbortLifecycleFields(signal);
-  if (abortFields.aborted !== true) {
-    return result;
-  }
-  return {
-    ...result,
-    meta: {
-      ...result.meta,
-      ...abortFields,
-    },
-  };
-}
-
 export function createAgentCommandLifecycle(params: {
   runId: string;
   lifecycleGeneration: () => string;
@@ -63,7 +68,18 @@ export function createAgentCommandLifecycle(params: {
   state: AgentAttemptLifecycleState;
 }) {
   let lifecycleFinishingEmitted = false;
+  const startedAt = () => params.state.attemptStartedAt ?? params.startedAt;
+  const resolveCompactionRecoveryError = (runResult: AgentAttemptResult) =>
+    resolveCompactionRecoveryLifecycleError(runResult, params.state.lifecycleError);
+  const shouldReplaceLifecycleErrorObservation = (runResult: AgentAttemptResult) => {
+    const compactionRecoveryError = resolveCompactionRecoveryError(runResult);
+    return (
+      compactionRecoveryError !== undefined &&
+      !isContextOverflowErrorFromTables(compactionRecoveryError)
+    );
+  };
   const resolveResultError = (runResult: AgentAttemptResult, includeErrorPayload: boolean) =>
+    resolveCompactionRecoveryError(runResult) ??
     params.state.lifecycleError ??
     (includeErrorPayload
       ? runResult.payloads?.find(
@@ -76,6 +92,7 @@ export function createAgentCommandLifecycle(params: {
     fallbackExhausted: boolean,
     terminal: EmbeddedAgentRunEntryTerminal,
   ) =>
+    resolveCompactionRecoveryError(runResult) ??
     params.state.lifecycleError ??
     (terminal.outcome.status === "timeout"
       ? terminal.outcome.error
@@ -92,7 +109,7 @@ export function createAgentCommandLifecycle(params: {
       stream: "lifecycle",
       data: {
         phase: "error",
-        startedAt: params.startedAt,
+        startedAt: startedAt(),
         endedAt: Date.now(),
         error: formatLifecycleError(error),
         ...extraData,
@@ -104,12 +121,17 @@ export function createAgentCommandLifecycle(params: {
     phase: "finishing" | "end" | "error",
     terminal: EmbeddedAgentRunEntryTerminal,
     error = terminal.outcome.status === "timeout" ? terminal.outcome.error : undefined,
+    includeLifecycleErrorObservation = true,
   ) => {
-    const { aborted, yielded, replayInvalid, terminalReply } = terminal.metadata;
-    const terminalDelivery = normalizeAgentRunTerminalDeliverySnapshot(
-      terminal.metadata.terminalDelivery,
-    );
-    const terminalReceipt = normalizeAgentRunTerminalReceipt(terminal.metadata.terminalReceipt);
+    const {
+      aborted,
+      yielded,
+      replayInvalid,
+      suppressErrorNotice,
+      terminalReply,
+      terminalDelivery,
+      terminalReceipt,
+    } = terminal.metadata;
     const { stopReason, livenessState, timeoutPhase, providerStarted } = terminal.outcome;
     const abortFields = resolveAgentRunAbortLifecycleFields(params.abortSignal);
     emitAgentEvent({
@@ -118,20 +140,20 @@ export function createAgentCommandLifecycle(params: {
       stream: "lifecycle",
       data: {
         phase,
-        startedAt: params.startedAt,
+        startedAt: startedAt(),
         endedAt: Date.now(),
         aborted: typeof aborted === "boolean" ? aborted : false,
         stopReason,
         ...(yielded === true ? { yielded } : {}),
         ...(replayInvalid === true ? { replayInvalid } : {}),
+        ...(typeof suppressErrorNotice === "boolean" ? { suppressErrorNotice } : {}),
         ...(livenessState ? { livenessState } : {}),
         ...(timeoutPhase ? { timeoutPhase } : {}),
         ...(providerStarted !== undefined ? { providerStarted } : {}),
         ...(error ? { error: formatErrorMessage(error) } : {}),
-        ...(error && params.state.lifecycleErrorObservation
+        ...(error && includeLifecycleErrorObservation && params.state.lifecycleErrorObservation
           ? { errorObservation: params.state.lifecycleErrorObservation }
           : {}),
-        // Finishing is an attempt fence, not the outer execution's final publication.
         ...(phase !== "finishing" ? { executionSettled: true } : {}),
         ...(terminalDelivery ? { terminalDelivery } : {}),
         ...(terminalReceipt ? { terminalReceipt } : {}),
@@ -144,6 +166,15 @@ export function createAgentCommandLifecycle(params: {
   };
 
   return {
+    emitStart() {
+      params.state.attemptStartedAt = params.startedAt;
+      emitAgentEvent({
+        runId: params.runId,
+        lifecycleGeneration: params.lifecycleGeneration(),
+        stream: "lifecycle",
+        data: { phase: "start", startedAt: params.startedAt },
+      });
+    },
     emitBasicError(error: unknown, extraData?: Record<string, unknown>) {
       emitError(error, {
         ...(params.state.lifecycleErrorObservation
@@ -188,15 +219,18 @@ export function createAgentCommandLifecycle(params: {
       }
       params.state.lifecycleEnded = true;
       const error = resolveTerminalError(runResult, fallbackExhausted, terminal);
-      emitTerminalPhase("error", terminal, error);
+      emitTerminalPhase(
+        "error",
+        terminal,
+        error,
+        !shouldReplaceLifecycleErrorObservation(runResult),
+      );
     },
     emitPostTurnError(error: unknown, terminal: EmbeddedAgentRunEntryTerminal) {
       if (params.state.lifecycleEnded) {
         return;
       }
-      const terminalDelivery = normalizeAgentRunTerminalDeliverySnapshot(
-        terminal.metadata.terminalDelivery,
-      );
+      const { terminalDelivery } = terminal.metadata;
       emitError(error, {
         ...(terminalDelivery ? { terminalDelivery } : {}),
         ...resolveAgentRunErrorLifecycleFields(error, params.abortSignal),

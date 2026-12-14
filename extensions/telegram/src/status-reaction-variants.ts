@@ -108,33 +108,15 @@ const TELEGRAM_STATUS_REACTION_VARIANTS: Record<StatusReactionEmojiKey, string[]
   compacting: ["✍", "🤔", "🤯"],
 };
 
-const STATUS_REACTION_EMOJI_KEYS: StatusReactionEmojiKey[] = [
-  "queued",
-  "thinking",
-  "tool",
-  "coding",
-  "web",
-  "deploy",
-  "build",
-  "concierge",
-  "done",
-  "error",
-  "stallSoft",
-  "stallHard",
-  "compacting",
-];
+const STATUS_REACTION_EMOJI_KEYS = Object.keys(
+  TELEGRAM_STATUS_REACTION_VARIANTS,
+) as StatusReactionEmojiKey[]; // SAFETY: The private literal has exactly these keys.
 
-export function resolveTelegramStatusReactionEmojis(params: {
-  initialEmoji: string;
-  overrides?: StatusReactionEmojis;
-}): Required<StatusReactionEmojis> {
-  const { overrides } = params;
-  const queuedFallback = normalizeOptionalString(params.initialEmoji) ?? DEFAULT_EMOJIS.queued;
-  const emojis = { ...DEFAULT_EMOJIS, queued: queuedFallback };
-  for (const key of STATUS_REACTION_EMOJI_KEYS) {
-    emojis[key] = normalizeOptionalString(overrides?.[key]) ?? emojis[key];
-  }
-  return emojis;
+export function resolveTelegramStatusReactionEmojis(
+  initialEmoji: string,
+): Required<StatusReactionEmojis> {
+  const queuedFallback = normalizeOptionalString(initialEmoji) ?? DEFAULT_EMOJIS.queued;
+  return { ...DEFAULT_EMOJIS, queued: queuedFallback };
 }
 
 export function buildTelegramStatusReactionVariants(
@@ -156,36 +138,26 @@ export function buildTelegramStatusReactionVariants(
 }
 
 export function resolveTelegramReactionEmoji(emoji: string): TelegramReactionEmoji | undefined {
-  // Telegram omits presentation selectors from reaction emoji but preserves joiner sequences.
   return TELEGRAM_SUPPORTED_REACTION_EMOJIS.get(emoji.trim().replace(/[\uFE0E\uFE0F]/gu, ""));
 }
 
 function extractTelegramAllowedReactions(
   chat: TelegramChatDetails | null | undefined,
 ): TelegramAllowedReaction[] | null | undefined {
-  if (!chat) {
-    return undefined;
-  }
-  const availableReactions = chat.available_reactions;
-  if (availableReactions === undefined) {
-    return undefined;
-  }
+  const availableReactions = chat?.available_reactions;
   if (availableReactions == null) {
-    // Explicitly omitted/null => all emoji reactions are allowed in this chat.
-    return null;
+    return availableReactions;
   }
   if (!Array.isArray(availableReactions)) {
     return [];
   }
 
-  const allowed: TelegramAllowedReaction[] = [];
-  const identifiers = new Set<string>();
+  const allowed = new Map<string, TelegramAllowedReaction>();
   for (const reaction of availableReactions) {
     if (reaction.type === "custom_emoji") {
       const identifier = normalizeOptionalString(reaction.custom_emoji_id);
-      if (identifier && !identifiers.has(`custom:${identifier}`)) {
-        identifiers.add(`custom:${identifier}`);
-        allowed.push({ type: "custom_emoji", custom_emoji_id: identifier });
+      if (identifier) {
+        allowed.set(`custom:${identifier}`, { type: "custom_emoji", custom_emoji_id: identifier });
       }
       continue;
     }
@@ -193,12 +165,11 @@ function extractTelegramAllowedReactions(
       continue;
     }
     const emoji = resolveTelegramReactionEmoji(reaction.emoji);
-    if (emoji && !identifiers.has(`emoji:${emoji}`)) {
-      identifiers.add(`emoji:${emoji}`);
-      allowed.push({ type: "emoji", emoji });
+    if (emoji) {
+      allowed.set(`emoji:${emoji}`, { type: "emoji", emoji });
     }
   }
-  return allowed;
+  return [...allowed.values()];
 }
 
 export async function resolveTelegramAllowedReactions(params: {
@@ -211,15 +182,9 @@ export async function resolveTelegramAllowedReactions(params: {
     return fromMessage;
   }
 
-  if (params.getChat) {
-    const fromLookup = extractTelegramAllowedReactions(await params.getChat(params.chatId));
-    if (fromLookup !== undefined) {
-      return fromLookup;
-    }
-  }
-
-  // If unavailable, assume no explicit restriction.
-  return null;
+  return params.getChat
+    ? (extractTelegramAllowedReactions(await params.getChat(params.chatId)) ?? null)
+    : null;
 }
 
 export function resolveTelegramReactionVariant(params: {
@@ -242,10 +207,10 @@ export function resolveTelegramReactionVariant(params: {
 
   for (const candidate of variants) {
     const emoji = resolveTelegramReactionEmoji(candidate);
-    if (!emoji) {
-      continue;
-    }
-    if (params.allowedEmojiReactions == null || params.allowedEmojiReactions.has(emoji)) {
+    if (
+      emoji &&
+      (params.allowedEmojiReactions == null || params.allowedEmojiReactions.has(emoji))
+    ) {
       return emoji;
     }
   }

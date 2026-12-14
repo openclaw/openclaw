@@ -20,7 +20,6 @@ type PreparedInputAttachments = {
   feedbackText?: string;
 };
 
-/** The registered workspace provider owns self-hosted attachment staging. */
 export async function prepareSelfHostedInputs(
   params: AgentHarnessAttemptParamsV2,
   assertCurrent: () => void,
@@ -48,7 +47,6 @@ export async function prepareSelfHostedInputs(
   return { files: [], mappingText: mappingText ?? "" };
 }
 
-/** Only host-prepared attachments are copied into the hosted workspace. */
 export async function prepareInputs(
   media: Readonly<AgentHarnessAttemptParamsV2["media"]>,
   workspaceDir: string,
@@ -60,8 +58,6 @@ export async function prepareInputs(
   const files: AgentsApiInputFile[] = [];
   const mapping: { attachment: number; name: string; path: string }[] = [];
   const omitted: { attachment: number; reason: string }[] = [];
-  // Empty positional slots do not consume the file budget. Keep metadata-only
-  // candidates for validation and retain original positions in the execution mapping.
   const candidates = Array.from((media ?? []).entries()).filter(([, fact]) =>
     Boolean(
       fact.path ||
@@ -84,7 +80,18 @@ export async function prepareInputs(
     ) {
       throw new Error("Agents API input attachment has an invalid size");
     }
-    const managed = managedMediaIdentity(fact);
+    let managed: { id: string; subdir: "inbound" | "outbound" } | undefined;
+    const match = /^media:\/\/(inbound|outbound)\/([^/?#]+)$/u.exec(fact.url ?? fact.path ?? "");
+    const id = match?.[2];
+    const managedSubdir = match?.[1];
+    if (id && (managedSubdir === "inbound" || managedSubdir === "outbound")) {
+      managed = { id, subdir: managedSubdir };
+    } else if (fact.path && path.isAbsolute(fact.path)) {
+      const subdir = path.basename(path.dirname(fact.path));
+      if (subdir === "inbound" || subdir === "outbound") {
+        managed = { id: path.basename(fact.path), subdir };
+      }
+    }
     const maxBytes = Math.min(maxFileBytes, maxTotalBytes - totalBytes);
     let readInput: () => Promise<
       Pick<Awaited<ReturnType<typeof readMediaBuffer>>, "buffer" | "path" | "size">
@@ -94,8 +101,6 @@ export async function prepareInputs(
       assertCurrent();
       signal.throwIfAborted();
       if (fact.path && path.isAbsolute(fact.path) && path.resolve(fact.path) !== resolved) {
-        // Staging preserves the original managed URL for transcript previews.
-        // Its owned workspace path does not replace that URL's byte authority.
         let ownedStagedPath = false;
         if (fact.workspaceDir && path.resolve(fact.workspaceDir) === path.resolve(workspaceDir)) {
           staged ??= await preparedWorkspaceReader(workspaceDir);
@@ -139,8 +144,6 @@ export async function prepareInputs(
         return { buffer: read.buffer, path: read.realPath, size: read.buffer.length };
       };
     }
-    assertCurrent();
-    signal.throwIfAborted();
     if (fact.sizeBytes !== undefined && fact.sizeBytes > maxFileBytes) {
       omitted.push({ attachment: index + 1, reason: "exceeds the 5 MiB file limit" });
       continue;
@@ -196,7 +199,6 @@ export async function prepareInputs(
   };
 }
 
-/** Reused sessions accept new files only through their connected native environment. */
 export async function uploadInputs(
   client: AgentsApiClient,
   remoteSessionId: string,
@@ -217,7 +219,6 @@ export async function uploadInputs(
   return { status: "uploaded" };
 }
 
-/** Completed hosted artifacts are immutable; model text never selects a Gateway path. */
 export async function collectOutputs(
   client: AgentsApiClient,
   remoteSessionId: string,
@@ -286,27 +287,6 @@ export async function collectOutputs(
     toolMediaUrls.push(prepared.payload.mediaUrl);
   }
   return toolMediaUrls;
-}
-
-function managedMediaIdentity(fact: NonNullable<AgentHarnessAttemptParamsV2["media"]>[number]):
-  | {
-      id: string;
-      subdir: "inbound" | "outbound";
-    }
-  | undefined {
-  const match = /^media:\/\/(inbound|outbound)\/([^/?#]+)$/u.exec(fact.url ?? fact.path ?? "");
-  const id = match?.[2];
-  const managedSubdir = match?.[1];
-  if (id && (managedSubdir === "inbound" || managedSubdir === "outbound")) {
-    return { id, subdir: managedSubdir };
-  }
-  if (fact.path && path.isAbsolute(fact.path)) {
-    const subdir = path.basename(path.dirname(fact.path));
-    if (subdir === "inbound" || subdir === "outbound") {
-      return { id: path.basename(fact.path), subdir };
-    }
-  }
-  return undefined;
 }
 
 async function preparedWorkspaceReader(workspaceDir: string) {

@@ -1,10 +1,11 @@
-import {
-  type ChannelId,
-  type ChannelPlugin,
-  listChannelPlugins,
-} from "../channels/plugins/index.js";
+import { listBundledChannelIds } from "../channels/plugins/bundled-ids.js";
+import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
+import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
+import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
@@ -20,16 +21,11 @@ export type GatewayReloadPlan = {
   hotReasons: string[];
   reloadHooks: boolean;
   reloadInternalHooks?: boolean;
-  /** Refresh the hook target-policy snapshot without invalidating transform modules. */
   refreshHooksPolicy?: boolean;
   restartGmailWatcher: boolean;
   restartCron: boolean;
-  restartHeartbeat: boolean;
-  reconcileSystemJobs?: boolean;
   reloadPlugins: boolean;
-  /** Canonical config/install deltas that require a plugin replacement. */
   reloadPluginPaths?: string[];
-  /** Plugin owners whose undeclared channel settings require fresh registration. */
   reloadPluginIds?: Set<string>;
   pluginLifecycle?: {
     pluginIds: readonly string[];
@@ -38,12 +34,11 @@ export type GatewayReloadPlan = {
     waitForDrain?: boolean;
     drainSignal?: AbortSignal;
     expectedSourceDigests?: Readonly<Record<string, string>>;
-    expectedInstallHashes?: Readonly<Record<string, string>>;
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
   disposeMcpRuntimes: boolean;
-  /** Account targets; absent means no targeted restarts for hand-built plans. */
+  reconcileTailscaleSandbox: boolean;
   restartChannelAccounts?: Map<ChannelKind, Set<string>>;
   noopPaths: string[];
 };
@@ -54,10 +49,9 @@ const RELOAD_ACTIONS = [
   "refreshHooksPolicy",
   "restartGmailWatcher",
   "restartCron",
-  "restartHeartbeat",
-  "reconcileSystemJobs",
   "reloadPlugins",
   "disposeMcpRuntimes",
+  "reconcileTailscaleSandbox",
 ] as const;
 type ReloadAction = (typeof RELOAD_ACTIONS)[number];
 
@@ -77,7 +71,6 @@ type ReloadPolicy = {
   kind: "restart" | "hot" | "none";
   actions?: readonly ReloadAction[];
   channels?: readonly ChannelPlugin[];
-  services?: readonly string[];
   replaceChannelPlugins?: boolean;
   accountScoped?: boolean;
 };
@@ -87,16 +80,33 @@ type GatewayReloadPlanOptions = {
   pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
   noopPaths?: Iterable<string>;
   forceChangedPaths?: Iterable<string>;
-  /** Candidate config used to reject removed, unknown, or unresolvable account targets. */
   candidateConfig?: OpenClawConfig;
   previousConfig?: OpenClawConfig;
-  /** Authored comparison snapshots retain intent that runtime overlays may hide. */
   previousCompareConfig?: OpenClawConfig;
   candidateCompareConfig?: OpenClawConfig;
 };
 
-const PLUGIN_INSTALL_TIMESTAMP_KEYS = ["installedAt", "resolvedAt"] as const;
+const PLUGIN_INSTALL_TIMESTAMP_PATH = new RegExp(
+  `^plugins\\.installs\\..+\\.(?:${PLUGIN_INSTALL_TIMESTAMP_KEYS.join("|")})$`,
+);
 const AUTH_CREDENTIAL_PATHS = ["gateway.auth.token", "gateway.auth.password"];
+const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
+  GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+);
+const RESTART_REQUIRED_CONFIG_ENV_PREFIXES = [
+  "OPENCLAW_",
+  "TELNYX_",
+  "PLIVO_",
+  "NGROK_",
+  "TWILIO_",
+  "OTEL_",
+] as const;
+const CHANNEL_ENV_VAR_PREFIX_ALIASES: ReadonlyArray<readonly [prefix: string, channelId: string]> =
+  [
+    ["GOOGLE_CHAT_", "googlechat"],
+    ["SYNOLOGY_", "synology-chat"],
+  ];
+const CHANNEL_ENV_VAR_ALIASES: ReadonlyMap<string, string> = new Map([["ZCA_PROFILE", "zalouser"]]);
 const SHARED_CHANNEL_PREFIXES = [
   "agents.defaults.mediaMaxMb",
   "channels.defaults",
@@ -111,22 +121,27 @@ const SHARED_CHANNEL_PREFIXES = [
   "diagnostics.flags",
 ];
 
-function matchesReloadPrefix(path: string, prefix: string): boolean {
+function matchesReloadPrefix(path: string, prefix: string, includeAncestors = false): boolean {
   if (prefix.includes("*")) {
     const segments = path.split(".");
     return prefix
       .split(".")
-      .every((segment, index) =>
-        segment === "*" ? Boolean(segments[index]) : segment === segments[index],
+      .every(
+        (segment, index) =>
+          (includeAncestors && index >= segments.length) ||
+          (segment === "*" ? Boolean(segments[index]) : segment === segments[index]),
       );
   }
-  return path === prefix || path.startsWith(`${prefix}.`);
+  return (
+    path === prefix ||
+    path.startsWith(`${prefix}.`) ||
+    (includeAncestors && prefix.startsWith(`${path}.`))
+  );
 }
 
 function compareReloadRules(left: ReloadRule, right: ReloadRule): number {
   const leftSegments = left.prefix.split(".");
   const rightSegments = right.prefix.split(".");
-  // A long record key must not outrank a deeper wildcard policy boundary.
   return (
     rightSegments.length - leftSegments.length ||
     leftSegments.filter((segment) => segment === "*").length -
@@ -141,8 +156,6 @@ function expandReloadPolicies(policies: ReloadPolicy[]): ReloadRule[] {
 }
 
 const AGENT_ROSTER_RELOAD_ACTIONS: readonly ReloadAction[] = [
-  "restartHeartbeat",
-  "reconcileSystemJobs",
   "refreshHooksPolicy",
   "reloadInternalHooks",
 ];
@@ -150,18 +163,25 @@ const AGENT_ROSTER_RELOAD_ACTIONS: readonly ReloadAction[] = [
 const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
   { prefixes: ["gateway.remote", "gateway.reload"], kind: "none" },
   {
-    prefixes: [...AUTH_CREDENTIAL_PATHS, "mcp.apps", "secrets.egressProxy", "gateway.portals"],
+    prefixes: [
+      ...AUTH_CREDENTIAL_PATHS,
+      "env.shellEnv",
+      "mcp.apps",
+      "secrets.egressProxy",
+      "gateway.portals",
+    ],
     kind: "restart",
   },
+  { prefixes: ["env", "env.vars.*"], kind: "hot" },
+  { prefixes: ["tools.gatewayPolicy"], kind: "restart" },
   {
-    // These policies use the published snapshot or an existing committed owner;
-    // listener and service replacement requires an explicit action below.
     prefixes: [
       "gateway.http.endpoints",
       "gateway.http.securityHeaders.strictTransportSecurity",
       "gateway.tools",
       "gateway.uploads",
       "gateway.cliAgents",
+      "gateway.sessionControl",
       "gateway.controlUi.enabled",
       "gateway.controlUi.environment",
       "gateway.controlUi.communityInvite",
@@ -172,6 +192,8 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.controlUi.allowExternalEmbedUrls",
       "gateway.controlUi.automaticallyFetchFavicons",
       "gateway.controlUi.experimental.customPlugins",
+      "gateway.controlUi.experimental.templates",
+      "gateway.controlUi.experimental.chatBubbles",
       "gateway.controlUi.allowedOrigins",
       "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback",
       "gateway.nodes.browser",
@@ -190,13 +212,15 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.auth.trustedProxy",
       "diagnostics.enabled",
       "discovery.mdns.mode",
-      "mcp.apps.sandboxOrigin",
       "agents.defaults",
+      "models",
       "desktop.host",
+      "gateway.openclawId",
       "cloudWorkers",
     ],
     kind: "hot",
   },
+  { prefixes: ["mcp.apps.sandboxOrigin"], kind: "hot", actions: ["reconcileTailscaleSandbox"] },
   { prefixes: ["hooks.gmail"], kind: "hot", actions: ["restartGmailWatcher", "reloadHooks"] },
   {
     prefixes: ["hooks.internal", "agents.defaults.workspace"],
@@ -204,18 +228,6 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
     actions: ["reloadInternalHooks"],
   },
   { prefixes: ["hooks"], kind: "hot", actions: ["reloadHooks"] },
-  {
-    prefixes: [
-      "agents.defaults.heartbeat",
-      "agents.defaults.models",
-      "agents.defaults.modelPolicy",
-      "agents.defaults.model",
-      "models",
-      "agent.heartbeat",
-    ],
-    kind: "hot",
-    actions: ["restartHeartbeat", "reconcileSystemJobs"],
-  },
   {
     prefixes: ["agents.entries"],
     kind: "hot",
@@ -232,11 +244,6 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
     actions: ["refreshHooksPolicy"],
   },
   {
-    prefixes: ["skills.workshop.autonomous.mode"],
-    kind: "hot",
-    actions: ["reconcileSystemJobs"],
-  },
-  {
     prefixes: ["agents.defaults.decisionModel"],
     kind: "hot",
     actions: ["reloadPlugins"],
@@ -245,7 +252,6 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
   { prefixes: ["cron"], kind: "hot", actions: ["restartCron"] },
   { prefixes: ["transcripts", "cloudWorkers.profiles"], kind: "hot", actions: ["reloadPlugins"] },
   { prefixes: ["mcp", "gateway.publicOrigin"], kind: "hot", actions: ["disposeMcpRuntimes"] },
-  // Capability ownership changes replace the plugin generation that owns its routes.
   {
     prefixes: ["talk.provider", "talk.realtime.provider"],
     kind: "hot",
@@ -276,8 +282,6 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
     kind: "none",
   },
   {
-    // Prospective operation policy; retained turns and resources keep their own
-    // lifetime. Narrow plugin declarations may override these defaults.
     prefixes: [
       "tools",
       "approvals.exec",
@@ -287,6 +291,7 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
       "broadcast",
       "memory.citations",
       "worktreeRoot",
+      "worktreeMaxCount",
       "worktreeAcceleration",
       "security.audit.suppressions",
       "security.installPolicy",
@@ -296,6 +301,7 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
       "update.checkOnStart",
       "update.channel",
       "update.auto.enabled",
+      "update.auto.schedule",
       "telemetry.enabled",
       "telemetry.consentedAt",
     ],
@@ -308,29 +314,38 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
     actions: ["reloadPlugins"],
     replaceChannelPlugins: true,
   },
-  { prefixes: ["gateway", "discovery"], kind: "restart" },
+  { prefixes: ["gateway", "discovery", "database"], kind: "restart" },
 ];
+
+let cachedBundledChannelIds: readonly string[] | undefined;
+function getBundledChannelIds(): readonly string[] {
+  cachedBundledChannelIds ??= listBundledChannelIds();
+  return cachedBundledChannelIds;
+}
 
 let cachedCatalog:
   | {
       registry: ReturnType<typeof getActivePluginRegistry>;
       version: number;
       rules: ReloadRule[];
+      servicePolicies: { id: string; prefixes: readonly string[] }[];
       refinementPrefixes: string[];
+      channelPluginsById: Map<string, ChannelPlugin>;
+      channelEnvPrefixes: Array<[prefix: string, channelId: string]>;
+      officialExternalChannelEnvVars: ReturnType<typeof listOfficialExternalChannelEnvVars>;
     }
   | undefined;
 
 function getReloadPolicyCatalog() {
   const registry = getActivePluginRegistry();
   const version = getActivePluginRegistryVersion();
-  // Only process-root registry publication changes plugin/channel policy.
   if (cachedCatalog?.registry === registry && cachedCatalog.version === version) {
     return cachedCatalog;
   }
   const channelPlugins = listChannelPlugins();
   const servicePolicies = (registry?.services ?? []).map(({ id, service }) => ({
+    id,
     prefixes: service.reload?.configPrefixes ?? [],
-    services: [id],
   }));
   const channelPolicies = channelPlugins.flatMap((plugin): ReloadPolicy[] => [
     {
@@ -361,8 +376,6 @@ function getReloadPolicyCatalog() {
         ] as const
       ).map(([kind, prefixes]) => ({ kind, prefixes: prefixes ?? [] })),
     ),
-    // Shared policy belongs to every loaded channel. One owner's opt-out must
-    // not suppress sibling refreshes; undeclared owners remain restart-bound.
     ...Array.from(sharedPrefixes, (prefix): ReloadPolicy => {
       const channels = channelPlugins.filter(
         (plugin) =>
@@ -388,8 +401,6 @@ function getReloadPolicyCatalog() {
   const ownedRules = expandReloadPolicies(policies);
   const rules = [
     ...ownedRules,
-    // Narrow service declarations retain existing owner actions, including
-    // channel account targeting, while supplying their own hot classification.
     ...servicePolicies.flatMap(({ prefixes }) =>
       prefixes.map((prefix): ReloadRule => ({
         ...ownedRules.find((owner) => matchesReloadPrefix(prefix, owner.prefix)),
@@ -398,21 +409,31 @@ function getReloadPolicyCatalog() {
       })),
     ),
   ];
-  for (const rule of rules) {
-    rule.services = servicePolicies
-      .filter((service) =>
-        service.prefixes.some((owner) => matchesReloadPrefix(rule.prefix, owner)),
-      )
-      .flatMap((service) => service.services);
-  }
-  // Narrow config contracts must override broad owner fallbacks. Sort once per
-  // registry snapshot so the hot path can retain first-match semantics.
   rules.sort(compareReloadRules);
+  const channelPluginsById = new Map(channelPlugins.map((plugin) => [plugin.id, plugin]));
+  const candidateChannelIds = new Set<string>([
+    ...getBundledChannelIds(),
+    ...channelPlugins.map((plugin) => plugin.id),
+  ]);
+  const channelEnvPrefixes: Array<[prefix: string, channelId: string]> = [
+    ...[...candidateChannelIds].map((channelId): [string, string] => [
+      `${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`,
+      channelId,
+    ]),
+    ...CHANNEL_ENV_VAR_PREFIX_ALIASES.map(([prefix, channelId]): [string, string] => [
+      prefix,
+      channelId,
+    ]),
+  ];
   cachedCatalog = {
     registry,
     version,
     rules,
+    servicePolicies,
     refinementPrefixes: rules.map((rule) => rule.prefix),
+    channelPluginsById,
+    channelEnvPrefixes,
+    officialExternalChannelEnvVars: listOfficialExternalChannelEnvVars(),
   };
   return cachedCatalog;
 }
@@ -421,8 +442,73 @@ export function listConfigReloadRefinementPrefixes(): string[] {
   return getReloadPolicyCatalog().refinementPrefixes;
 }
 
+function extractConfigEnvKey(path: string): string | undefined {
+  if (path.startsWith("env.vars.")) {
+    const key = path.slice("env.vars.".length);
+    return key && !key.includes(".") ? key : undefined;
+  }
+  if (path.startsWith("env.")) {
+    const key = path.slice("env.".length);
+    if (key === "vars" || key === "shellEnv" || key.includes(".")) {
+      return undefined;
+    }
+    return key;
+  }
+  return undefined;
+}
+
+function isRestartRequiredConfigEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return (
+    RESTART_REQUIRED_CONFIG_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix)) ||
+    RESTART_REQUIRED_CONFIG_ENV_KEYS.has(upper)
+  );
+}
+
+function matchConfigEnvChannelIds(
+  key: string,
+  catalog: ReturnType<typeof getReloadPolicyCatalog>,
+): string[] {
+  const upper = key.toUpperCase();
+  const matched = new Set<string>();
+  const aliased = CHANNEL_ENV_VAR_ALIASES.get(upper);
+  if (aliased) {
+    matched.add(aliased);
+  }
+  for (const [prefix, channelId] of catalog.channelEnvPrefixes) {
+    if (upper.startsWith(prefix)) {
+      matched.add(channelId);
+    }
+  }
+  for (const { channelId, envVars } of catalog.officialExternalChannelEnvVars) {
+    if (envVars.some((envVar) => envVar.toUpperCase() === upper)) {
+      matched.add(channelId);
+    }
+  }
+  return [...matched];
+}
+
 function matchRule(path: string): ReloadRule | undefined {
-  return getReloadPolicyCatalog().rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
+  const catalog = getReloadPolicyCatalog();
+  const envKey = extractConfigEnvKey(path);
+  if (envKey) {
+    if (isRestartRequiredConfigEnvKey(envKey)) {
+      return { prefix: path, kind: "restart" };
+    }
+    const matchedChannelIds = matchConfigEnvChannelIds(envKey, catalog);
+    if (matchedChannelIds.length > 0) {
+      const matchedPlugins: ChannelPlugin[] = [];
+      for (const channelId of matchedChannelIds) {
+        const plugin = catalog.channelPluginsById.get(channelId);
+        if (!plugin) {
+          return { prefix: path, kind: "restart" };
+        }
+        matchedPlugins.push(plugin);
+      }
+      return { prefix: path, kind: "hot", channels: matchedPlugins };
+    }
+  }
+  return catalog.rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
 }
 
 export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kind"> {
@@ -432,10 +518,8 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
   return { kind: matchRule(path)?.kind ?? "restart" };
 }
 
-function isPluginInstallTimestampPath(path: string): boolean {
-  // Legacy compatibility only: new plugin install metadata lives in the
-  // managed plugin index, but old config writes may still touch this path.
-  return /^plugins\.installs\..+\.(installedAt|resolvedAt)$/.test(path);
+export function isPluginInstallTimestampPath(path: string): boolean {
+  return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 
 function getPluginInstallRecords(config: unknown): Record<string, unknown> {
@@ -446,8 +530,6 @@ function getPluginInstallRecords(config: unknown): Record<string, unknown> {
   if (!isPlainObject(plugins)) {
     return {};
   }
-  // Keep legacy config install records out of gateway restart decisions while
-  // migration/doctor moves them into the managed plugin index install records.
   const installs = plugins.installs;
   return isPlainObject(installs) ? installs : {};
 }
@@ -463,7 +545,6 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
     const prevRecord = prevInstalls[id];
     const nextRecord = nextInstalls[id];
     if (!isPlainObject(prevRecord) || !isPlainObject(nextRecord)) {
-      // A dotted install id can collide with a timestamp path; whole records must still reload.
       forceChangedPaths.push(`plugins.installs.${id}`);
       continue;
     }
@@ -480,7 +561,6 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
 function extractAccountIdFromPath(channel: ChannelId, path: string): string | null {
   const prefix = `channels.${channel}.accounts.`;
   const id = path.startsWith(prefix) ? path.slice(prefix.length).split(".", 1)[0] : undefined;
-  // Default config is the inheritance base, so it can change every account.
   return id && id !== DEFAULT_ACCOUNT_ID ? id : null;
 }
 
@@ -511,7 +591,7 @@ export function buildGatewayReloadPlan(
 ): GatewayReloadPlan {
   const noopPaths = new Set(options.noopPaths);
   const forceChangedPaths = new Set(options.forceChangedPaths);
-  const roleModelPolicyOnly =
+  const roleLivePolicyOnly =
     haveSameOperatorRoleSourcePolicies(
       options.previousConfig?.gateway?.roles,
       options.candidateConfig?.gateway?.roles,
@@ -531,23 +611,21 @@ export function buildGatewayReloadPlan(
     reloadInternalHooks: false,
     restartGmailWatcher: false,
     restartCron: false,
-    restartHeartbeat: false,
-    reconcileSystemJobs: false,
     reloadPlugins: false,
     restartChannels: new Set(),
     restartServices: new Set(),
     disposeMcpRuntimes: false,
+    reconcileTailscaleSandbox: false,
     restartChannelAccounts,
     noopPaths: [],
   };
 
   for (const path of changedPaths) {
     if (
-      roleModelPolicyOnly &&
+      roleLivePolicyOnly &&
       matchesReloadPrefix(path, "gateway.roles") &&
       !forceChangedPaths.has(path)
     ) {
-      // The committed snapshot notifies model bindings without replacing permitted runtimes.
       plan.noopPaths.push(path);
       continue;
     }
@@ -581,7 +659,6 @@ export function buildGatewayReloadPlan(
       }
     }
     if (rule?.replaceChannelPlugins) {
-      // Manifest channel IDs survive even when registration has no active channel.
       for (const record of getReloadPolicyCatalog().registry?.plugins ?? []) {
         if (
           record.channelIds.some(
@@ -592,8 +669,10 @@ export function buildGatewayReloadPlan(
         }
       }
     }
-    for (const service of rule?.services ?? []) {
-      plan.restartServices?.add(service);
+    for (const service of getReloadPolicyCatalog().servicePolicies) {
+      if (service.prefixes.some((prefix) => matchesReloadPrefix(path, prefix, true))) {
+        plan.restartServices?.add(service.id);
+      }
     }
     for (const plugin of rule?.channels ?? []) {
       const accountId = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
@@ -611,7 +690,6 @@ export function buildGatewayReloadPlan(
     }
   }
 
-  // A wholesale restart covers its account targets and must run only once.
   for (const channel of plan.restartChannels) {
     restartChannelAccounts.delete(channel);
   }

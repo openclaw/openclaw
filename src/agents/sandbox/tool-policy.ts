@@ -6,10 +6,11 @@ import { resolveAgentConfig } from "../agent-scope-config.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "../glob-pattern.js";
 import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
 import { DEFAULT_TOOL_ALLOW, DEFAULT_TOOL_DENY } from "./constants.js";
-import type {
-  SandboxToolPolicy,
-  SandboxToolPolicyResolved,
-  SandboxToolPolicySource,
+import {
+  SANDBOX_DEFAULT_TOOL_ALLOW,
+  type SandboxToolPolicy,
+  type SandboxToolPolicyResolved,
+  type SandboxToolPolicySource,
 } from "./types.js";
 
 function pickConfiguredList(
@@ -20,20 +21,17 @@ function pickConfiguredList(
   values?: string[];
   source: SandboxToolPolicySource;
 } {
-  const agentValues = agent?.[field];
-  const globalValues = global?.[field];
   const key = `tools.sandbox.tools.${field}`;
-  if (Array.isArray(agentValues)) {
-    return {
-      values: agentValues,
-      source: { source: "agent", key: `agents.entries.*.${key}` },
-    };
-  }
-  if (Array.isArray(globalValues)) {
-    return {
-      values: globalValues,
-      source: { source: "global", key },
-    };
+  for (const [source, values] of [
+    ["agent", agent?.[field]],
+    ["global", global?.[field]],
+  ] as const) {
+    if (Array.isArray(values)) {
+      return {
+        values,
+        source: { source, key: source === "agent" ? `agents.entries.*.${key}` : key },
+      };
+    }
   }
   return {
     values: undefined,
@@ -46,7 +44,6 @@ function mergeAllowlist(
   extra: string[] | undefined,
   defaultAllow: readonly string[],
 ): string[] {
-  // Preserve the existing sandbox meaning of `allow: []` => allow all.
   if (base?.length === 0) {
     return [];
   }
@@ -59,17 +56,13 @@ function pickAllowSource(params: {
   allowDefined: boolean;
   alsoAllow?: SandboxToolPolicySource;
 }): SandboxToolPolicySource {
-  if (params.allowDefined && params.allow.source === "agent") {
-    return params.allow;
-  }
-  if (params.alsoAllow?.source === "agent") {
-    return params.alsoAllow;
-  }
-  if (params.allowDefined && params.allow.source === "global") {
-    return params.allow;
-  }
-  if (params.alsoAllow?.source === "global") {
-    return params.alsoAllow;
+  for (const source of ["agent", "global"] as const) {
+    if (params.allowDefined && params.allow.source === source) {
+      return params.allow;
+    }
+    if (params.alsoAllow?.source === source) {
+      return params.alsoAllow;
+    }
   }
   return params.allow;
 }
@@ -100,8 +93,6 @@ function expandResolvedPolicy(policy: SandboxToolPolicy) {
     raw: expandedDeny,
     normalize: normalizeToolPolicyName,
   });
-  // Shipped sandbox denies are security boundaries. Keep the old spelling
-  // fail-closed until Doctor rewrites it, without restoring a runtime alias.
   if (
     matchesAnyGlobPattern("image", denyPatterns) &&
     !matchesAnyGlobPattern("view_image", denyPatterns)
@@ -111,8 +102,6 @@ function expandResolvedPolicy(policy: SandboxToolPolicy) {
   const expandedDenyLower = expandedDeny.map(normalizeLowercaseStringOrEmpty);
   const expandedAllowLower = expandedAllow.map(normalizeLowercaseStringOrEmpty);
 
-  // `view_image` is essential for multimodal workflows; keep the existing sandbox
-  // behavior that auto-includes it for explicit allowlists unless it is denied.
   if (
     expandedAllow.length > 0 &&
     !expandedDenyLower.includes("view_image") &&
@@ -176,8 +165,6 @@ export function resolveSandboxToolPolicyForAgent(
     ...(alsoAllowConfig.values ?? []),
   ]);
 
-  // Host-bound tools that operate inside this placement are sandbox capabilities.
-  // Change defaults only; configured allow/deny lists retain their normal authority.
   const containedTools = new Set(options?.containedToolNames);
   const defaultAllow = uniqueStrings([...DEFAULT_TOOL_ALLOW, ...containedTools]);
   const resolvedAllow = mergeAllowlist(allowConfig.values, alsoAllowConfig.values, defaultAllow);
@@ -196,6 +183,7 @@ export function resolveSandboxToolPolicyForAgent(
 
   return {
     ...expanded,
+    ...(allowConfig.values === undefined ? { [SANDBOX_DEFAULT_TOOL_ALLOW]: expanded.allow } : {}),
     sources: {
       allow: pickAllowSource({
         allow: allowConfig.source,

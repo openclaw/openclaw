@@ -1,105 +1,122 @@
+import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
+import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
+import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
   RequesterSettleWakeState,
   SubagentRunRecord,
 } from "../registry/subagent-registry.types.js";
+import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
+import { isSameSubagentRun, isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
+import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 
-export type RequesterSettleWakeBatchState = Omit<RequesterSettleWakeState, "retireAfterSettle">;
+export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean {
+  return entry.delivery?.status !== "delivered";
+}
 
-export type RequesterSettleWakeBatchCallbacks = {
+type RequesterSettleWakeBatchCallbacks = {
+  recordRequesterDelivery?: (
+    batch: readonly SubagentRunRecord[],
+    fact: NonNullable<NonNullable<SubagentRunRecord["delivery"]>["requesterDelivery"]>,
+    onPublished: (entries: readonly SubagentRunRecord[]) => void,
+  ) => Promise<void>;
   transitionBatch: (
     batch: readonly SubagentRunRecord[],
-    state: RequesterSettleWakeBatchState,
+    state: RequesterSettleWakeState,
+    onPublished?: (entries: readonly SubagentRunRecord[]) => void,
+    requesterDelivery?: NonNullable<SubagentRunRecord["delivery"]>["requesterDelivery"],
   ) => void | Promise<void>;
   completeBatch: (
     batch: readonly SubagentRunRecord[],
     rearmGeneration?: number,
     delivery?: SubagentAnnounceDeliveryResult,
-    onCommitted?: () => void,
+    onCommitted?: () => void | Promise<void>,
   ) => void | Promise<void>;
 };
 
-const activeRequesterSettleWakeBatches = new Map<string, () => boolean>();
-
-/** Reads stay independent; the first prepared decision owns mutation and delivery. */
-export function createRequesterSettleBatchClaim(
-  key: string,
-  isGatewayCurrent: (() => boolean) | undefined,
-) {
-  const hadGatewayContext = isGatewayCurrent?.() === true;
-  if (isGatewayCurrent && !hadGatewayContext) {
-    return undefined;
-  }
-  const isGatewayClosed = () => {
-    try {
-      return hadGatewayContext && !isGatewayCurrent?.();
-    } catch {
-      // An incompatible captured batch cannot block a fresh Gateway owner.
-      return hadGatewayContext;
-    }
-  };
-  return {
-    isGatewayClosed,
-    claim: (): boolean => {
-      const owner = activeRequesterSettleWakeBatches.get(key);
-      if (owner === isGatewayClosed) {
-        return true;
+export function createRequesterSettleBatchCompletion(params: {
+  completeBatch: RequesterSettleWakeBatchCallbacks["completeBatch"];
+  requesterAgentId?: string;
+  requesterSessionKey: string;
+  pause: boolean;
+}) {
+  return async (
+    batch: readonly SubagentRunRecord[],
+    state: RequesterSettleWakeState,
+    delivery?: SubagentAnnounceDeliveryResult,
+    requesterSessionId?: string,
+    wakeRunId?: string,
+  ): Promise<void> => {
+    await params.completeBatch(batch, state.rearmGeneration, delivery, async () => {
+      finalizeRequesterFinalAttachment({
+        requesterAgentId: params.requesterAgentId,
+        requesterSessionKey: params.requesterSessionKey,
+        requesterSessionId,
+        batchRunIds: batch.map((entry) => entry.runId).toSorted(),
+        rearmGeneration: state.rearmGeneration,
+        requesterYieldBatch: state.requesterYieldBatch,
+        pause: params.pause,
+        delivered: delivery?.delivered,
+        finalAssistantVisibleText: delivery?.finalAssistantVisibleText,
+      });
+      if (params.pause || !delivery?.delivered) {
+        return;
       }
-      if (owner?.() === false) {
-        return false;
+      if (wakeRunId) {
+        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
+        return;
       }
-      activeRequesterSettleWakeBatches.set(key, isGatewayClosed);
-      return true;
-    },
-    release(): void {
-      if (activeRequesterSettleWakeBatches.get(key) === isGatewayClosed) {
-        activeRequesterSettleWakeBatches.delete(key);
-      }
-    },
+      await resumeParkedGoal(
+        params.requesterSessionKey,
+        batch.flatMap((entry) => {
+          const receipt = entry.delivery?.requesterDelivery;
+          return receipt?.state === "consumed" && receipt.runId ? [receipt.runId] : [];
+        }),
+      );
+    });
   };
 }
 
-/** Fence consumed pause notices and completions superseded by a pause. */
-export function isRequesterWakeStateCurrent(
-  entry: SubagentRunRecord,
-  rearmGeneration: number | undefined,
-  pause: boolean,
+export type RequesterSettleWakeParams = RequesterSettleWakeBatchCallbacks & {
+  requesterSessionKey: string;
+  requesterOrigin?: DeliveryContext;
+  settledEntry: SubagentRunRecord;
+  signal?: AbortSignal;
+  onAccepted?: () => void;
+  isSourceCurrent: () => boolean;
+  onDescendantsPending?: (deadline?: number) => void;
+};
+
+export function waitForRequesterDescendants(
+  facts: { unsettled: boolean; active: number; deliveryWaitUntil?: number },
+  frozen: boolean,
+  onPending?: (deadline?: number) => void,
 ): boolean {
-  const wake = entry.requesterSettleWake;
-  return Boolean(
-    wake &&
-    wake.rearmGeneration === rearmGeneration &&
-    (pause
-      ? entry.pauseReason === "sessions_yield" && wake.pauseNotice
-      : entry.pauseReason !== "sessions_yield"),
-  );
-}
-
-export function retainedYieldIdentity(state: RequesterSettleWakeBatchState) {
-  return {
-    ...(state.pauseNotice ? { pauseNotice: state.pauseNotice } : {}),
-    ...(state.requesterYieldBatch === true ? { requesterYieldBatch: true as const } : {}),
-    ...(state.afterRequesterYield === true ? { afterRequesterYield: true as const } : {}),
-    ...(state.yieldedFinalDeliverable === true ? { yieldedFinalDeliverable: true as const } : {}),
-    ...(state.rearmGeneration !== undefined ? { rearmGeneration: state.rearmGeneration } : {}),
-  };
+  const active = !frozen || facts.active > 0;
+  if (!facts.unsettled || (!active && (facts.deliveryWaitUntil ?? 0) <= Date.now())) {
+    return false;
+  }
+  onPending?.(active ? undefined : facts.deliveryWaitUntil);
+  return true;
 }
 
 export function readSharedBatchState(
   batch: readonly SubagentRunRecord[],
-): RequesterSettleWakeBatchState {
+): RequesterSettleWakeState {
   const states = batch
     .map((entry) => entry.requesterSettleWake)
     .filter((state): state is RequesterSettleWakeState => Boolean(state));
-  const dispatching = states.find((state) => state.status === "dispatching");
-  const source = dispatching ?? states[0];
+  const source = states.find((state) => state.status === "dispatching") ?? states[0];
   return {
     status: source?.status ?? "pending",
-    ...(source?.pauseNotice ? { pauseNotice: source.pauseNotice } : {}),
-    attemptCount: Math.max(0, ...states.map((state) => state.attemptCount)),
-    ...(source?.replayCount !== undefined ? { replayCount: source.replayCount } : {}),
+    attemptCount: Math.max(0, ...states.map((state) => state.attemptCount ?? 0)),
+    ...(source?.privateInput ? { privateInput: source.privateInput } : {}),
     ...(source?.nextAttemptAt !== undefined ? { nextAttemptAt: source.nextAttemptAt } : {}),
+    ...(source?.lastError !== undefined ? { lastError: source.lastError } : {}),
+    ...(source?.progressOperationId ? { progressOperationId: source.progressOperationId } : {}),
+    ...(source?.pauseNotice ? { pauseNotice: source.pauseNotice } : {}),
     ...(source?.batchRunIds ? { batchRunIds: [...source.batchRunIds] } : {}),
+    ...(source?.requesterRunId ? { requesterRunId: source.requesterRunId } : {}),
     ...(states.some((state) => state.requesterYieldBatch === true)
       ? { requesterYieldBatch: true }
       : {}),
@@ -108,66 +125,58 @@ export function readSharedBatchState(
       : {}),
     ...(source?.yieldedFinalDeliverable === true ? { yieldedFinalDeliverable: true } : {}),
     ...(source?.rearmGeneration !== undefined ? { rearmGeneration: source.rearmGeneration } : {}),
-    ...(source?.lastError !== undefined ? { lastError: source.lastError } : {}),
-    deferralCount: Math.max(0, ...states.map((state) => state.deferralCount ?? 0)),
   };
+}
+
+export function isRequesterSettleDeliveryClosed(params: {
+  requesterRun: SubagentRunRecord | null | undefined;
+  currentRequester: SubagentRunRecord | null | undefined;
+  currentRuns: readonly SubagentRunRecord[];
+  batch: readonly SubagentRunRecord[];
+  requesterYieldBatch: boolean;
+}): boolean {
+  const { requesterRun, currentRequester, currentRuns } = params;
+  const currentBatch = params.batch.map(
+    (entry) => currentRuns.find((current) => isSameSubagentRunOwner(current, entry)) ?? entry,
+  );
+  return (
+    isSubagentDeliveryClosed(requesterRun) ||
+    isSubagentDeliveryClosed(currentRequester) ||
+    (!params.requesterYieldBatch && currentBatch.every(isSubagentObligationRetired))
+  );
 }
 
 export function captureRequesterRunOwner(requesterRun: SubagentRunRecord | null | undefined) {
-  const requesterGeneration = requesterRun?.generation;
-  const requesterCreatedAt = requesterRun?.createdAt;
   const requesterTaskRunId = requesterRun?.taskRunId ?? requesterRun?.runId;
   return (currentRequester: SubagentRunRecord | null | undefined, continuationRunId: string) => {
-    // Normal admission adopts a paused requester before execution starts.
-    // Only this admitted continuation may replace its captured task owner.
-    if (
-      (currentRequester !== requesterRun ||
-        currentRequester?.generation !== requesterGeneration ||
-        currentRequester?.createdAt !== requesterCreatedAt) &&
-      (!requesterRun ||
-        !currentRequester ||
-        currentRequester.runId !== continuationRunId ||
-        currentRequester.taskRunId !== requesterTaskRunId ||
-        currentRequester.requesterSessionKey !== requesterRun.requesterSessionKey ||
-        currentRequester.requesterAgentId !== requesterRun.requesterAgentId)
-    ) {
-      return false;
+    if (!currentRequester || !requesterRun) {
+      return !currentRequester && !requesterRun;
     }
-    return true;
+    if (isSameSubagentRun(currentRequester, requesterRun)) {
+      return isSameSubagentRunOwner(currentRequester, requesterRun);
+    }
+    return (
+      currentRequester.runId === continuationRunId &&
+      currentRequester.taskRunId === requesterTaskRunId &&
+      currentRequester.requesterSessionKey === requesterRun.requesterSessionKey &&
+      currentRequester.requesterAgentId === requesterRun.requesterAgentId
+    );
   };
 }
 
-/**
- * A yield hands continuation back to the requester, so its own final may reach the
- * conversation under its normal reply rules; private findings stay wake input. The
- * policy is fixed when the yield writes the batch: a batch without the marker came
- * from an earlier build and stays private, so an upgrade cannot republish its input.
- */
-export function resolvePrivateSettlePolicy(
+export function resolveRequesterSettlePolicy(
   completionRows: readonly SubagentRunRecord[],
   requesterYielded: boolean,
-  state: RequesterSettleWakeBatchState,
-  requester: { sessionId: string; lifecycleRevision?: string },
+  state: RequesterSettleWakeState,
 ) {
-  // One private result makes the aggregate private; public siblings keep their own route.
   const privateRows = completionRows.filter((entry) => entry.completionTarget === "parent");
   const hasPrivateRows = privateRows.length > 0;
   const yieldedFinalDeliverable =
     hasPrivateRows && requesterYielded && state.yieldedFinalDeliverable === true;
   const parentOnly = hasPrivateRows && !yieldedFinalDeliverable;
-  // Private findings stay bound to the requester incarnation that produced them.
-  const privateBinding = {
-    ...(parentOnly ? { completionTarget: "parent" as const } : {}),
-    ...(hasPrivateRows
-      ? {
-          completionRequesterSessionId: requester.sessionId,
-          completionRequesterLifecycleRevision: requester.lifecycleRevision,
-        }
-      : {}),
-  };
+  const requesterBinding = parentOnly ? { completionTarget: "parent" as const } : {};
   const admissionMarker = yieldedFinalDeliverable ? { yieldedFinalDeliverable: true as const } : {};
-  // A yield owes the conversation a visible final unless private findings let the
-  // requester choose silence.
-  const requireVisibleReply = requesterYielded && !hasPrivateRows;
-  return { privateRows, requireVisibleReply, parentOnly, privateBinding, admissionMarker };
+  const requireVisibleReply =
+    requesterYielded && !hasPrivateRows && completionRows.some(needsRequesterSettleFindings);
+  return { privateRows, requireVisibleReply, parentOnly, requesterBinding, admissionMarker };
 }

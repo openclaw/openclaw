@@ -1,13 +1,17 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import type { ActiveTranscriptsSession } from "./capture-types.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 export class TranscriptStartError extends Error {
   constructor(
     readonly code: "id-conflict" | "admitted-start-failed",
     cause: unknown,
-    // Only failed provider startup retains an admission that its owning service may retry.
-    readonly retry?: { session: TranscriptSessionDescriptor; revision: string },
+    readonly retry?: {
+      session: TranscriptSessionDescriptor;
+      revision: string;
+      discardOnAbandon: boolean;
+    },
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "TranscriptStartError";
@@ -28,6 +32,7 @@ export function retainTranscriptStartRetry(
   return {
     session: retry.session,
     revision: retry.revision,
+    discardOnAbandon: retry.discardOnAbandon,
     assertCurrent: () => {
       if (!pendingStartRetries.has(owner)) {
         throw new TranscriptStartError(
@@ -40,12 +45,12 @@ export function retainTranscriptStartRetry(
   };
 }
 
+export type TranscriptStartRetry = ReturnType<typeof retainTranscriptStartRetry>;
+
 export function revokeTranscriptStartRetries(
   stateDir: string,
   session: TranscriptSessionDescriptor,
 ) {
-  // Repeated historical stop preserves stoppedAt and summary inputs. Revoke
-  // pending process authority explicitly instead of rewriting that history.
   for (const owner of pendingStartRetries) {
     if (
       owner.stateDir === stateDir &&
@@ -57,10 +62,7 @@ export function revokeTranscriptStartRetries(
   }
 }
 
-// Capture ownership and admission stay available without loading provider or summary code.
 export const activeSessions = new Map<string, ActiveTranscriptsSession>();
-// Reserve ids across asynchronous provider startup so overlapping starts cannot
-// replace the cleanup owner of a still-starting capture.
 export const startingSessions = new Map<string, ActiveTranscriptsSession>();
 
 const capturePolicyTransitions = new Map<string, symbol>();
@@ -82,8 +84,6 @@ export function createStartupAbortScope(parent?: AbortSignal) {
   return {
     signal: controller.signal,
     abort: () => controller.abort(),
-    // Provider startup owns this scoped signal only until start settles.
-    // Detaching prevents a later agent-run abort from ending live capture.
     detach: () => parent?.removeEventListener("abort", abortFromParent),
   };
 }
@@ -103,12 +103,7 @@ export function prepareTranscriptCaptureDisable(stateDir: string) {
       const results = await Promise.allSettled(
         entries.map(async (entry) => entry.directCapture?.drain()),
       );
-      const failures = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (failures.length) {
-        throw new AggregateError(failures, "Transcript capture policy drainage failed");
-      }
+      throwSettledAggregate(results, "Transcript capture policy drainage failed");
     },
     resume: () => {
       if (capturePolicyTransitions.get(stateDir) === transition) {

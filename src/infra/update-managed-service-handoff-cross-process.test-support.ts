@@ -20,7 +20,6 @@ export function useHandoffFixtureReceipts() {
   return {
     clientSource: () => fixtureReceiptClientSource(receipts.endpoint),
     async startedBeforeSettlement(markerPath: string, operation: PromiseLike<unknown>) {
-      // The fixture publishes its durable marker before the out-of-band receipt.
       const settled = Promise.resolve(operation).then(async () => {
         const started = await fs.readFile(markerPath, "utf8").catch((error: unknown) => {
           if (hasErrnoCode(error, "ENOENT")) {
@@ -38,7 +37,6 @@ export function useHandoffFixtureReceipts() {
 }
 
 export async function waitForOrphanExit(pid: number, signal: AbortSignal): Promise<void> {
-  // The killed helper cannot join its surviving updater; no ChildProcess handle remains.
   while (isPidAlive(pid)) {
     try {
       await withinTest(
@@ -57,8 +55,9 @@ export function scopeWrapperSource(helperExitPath: string): string {
   return `#!${process.execPath}
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
-const [command, scriptPath, paramsPath] = process.argv.slice(-3);
-const helper = spawn(command, [scriptPath, paramsPath], { stdio: ["pipe", "pipe", "ignore"] });
+const args = process.argv.slice(2);
+const [command, ...helperArgs] = args.slice(args.findIndex((arg) => !arg.startsWith("-")));
+const helper = spawn(command, helperArgs, { stdio: ["pipe", "pipe", "ignore"] });
 let helperAlive = true;
 helper.stdin.on("error", () => {});
 helper.stdout.pipe(process.stdout, { end: false });

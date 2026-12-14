@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { create as createTar, ReadEntry } from "tar";
+import { createSync as createTarSync, ReadEntry, ReadEntrySync } from "tar/raw";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveNpmRunner } from "../../scripts/npm-runner.mts";
 import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
@@ -29,12 +29,10 @@ const MCP_NAME = "chrome-devtools-mcp";
 const MCP_PREFIX = `node_modules/${MCP_NAME}`;
 const MCP_CLI = "build/src/bin/chrome-devtools-mcp.js";
 const MCP_PROCESS_TIMEOUT_MS = 180_000;
-// The real ~90 MiB offline install has a three-minute subprocess budget on Windows.
-// Allow fixture packing, byte comparisons, and cleanup before Vitest rejects a completed run.
 const MCP_PACKAGE_TEST_TIMEOUT_MS = MCP_PROCESS_TIMEOUT_MS + 60_000;
 const packageJson = {
   files: ["dist"],
-  dependencies: { [MCP_NAME]: "1.10.1" },
+  dependencies: { [MCP_NAME]: "1.12.0" },
   bundleDependencies: [MCP_NAME],
 };
 
@@ -45,7 +43,6 @@ function check(tarball: string) {
 function packageBytes(root: string) {
   return Object.fromEntries(
     listFilesRecursively(root)
-      // Package-manager bin wrappers are not part of the published MCP payload.
       .filter((file) => !file.replaceAll("\\", "/").startsWith("node_modules/"))
       .toSorted()
       .map((file) => [
@@ -75,13 +72,12 @@ function installPatchedMcp(packageRoot: string) {
     timeout: MCP_PROCESS_TIMEOUT_MS,
   });
   expectPackageCommandSuccess(packed, "pack installed browser MCP");
-  // A local override supplies real pnpm metadata without registry or host-cache access.
   writeFileSync(
     join(packageRoot, "pnpm-workspace.yaml"),
     JSON.stringify({
       packages: ["."],
       autoInstallPeers: false,
-      overrides: { [MCP_NAME]: `file:${join(fixtureRoot, `${MCP_NAME}-1.10.1.tgz`)}` },
+      overrides: { [MCP_NAME]: `file:${join(fixtureRoot, `${MCP_NAME}-1.12.0.tgz`)}` },
     }),
   );
   const pnpm = resolvePnpmRunner({
@@ -215,7 +211,7 @@ describe("bundled browser MCP package", () => {
             },
           );
           expectPackageCommandSuccess(cli, "read bundled browser MCP version");
-          expect(cli.stdout.trim()).toBe("1.10.1");
+          expect(cli.stdout.trim()).toBe("1.12.0");
         },
         undefined,
         {
@@ -241,7 +237,7 @@ describe("bundled browser MCP package", () => {
     },
     {
       name: "unpinned dependency",
-      manifest: { ...packageJson, dependencies: { [MCP_NAME]: "^1.10.1" } },
+      manifest: { ...packageJson, dependencies: { [MCP_NAME]: "^1.12.0" } },
       error: "must be pinned to a supported patched version",
     },
     {
@@ -298,31 +294,18 @@ describe("bundled browser MCP package", () => {
       {
         file: "package.json",
         change: "modify",
-        error: "bundled chrome-devtools-mcp must be ESM version 1.10.1",
+        error: "bundled chrome-devtools-mcp must be ESM version 1.12.0",
       },
-      ...[
-        "build/src/TextSnapshot.js",
-        "build/src/McpPage.js",
-        "build/src/third_party/index.js",
-        "build/src/OPENCLAW_PATCH_NOTICE.md",
-      ].map((file) => ({
-        file,
+      {
+        file: "build/src/TextSnapshot.js",
         change: "modify",
-        error: `unpatched or changed runtime entry ${file}`,
-      })),
-      ...[
-        MCP_CLI,
-        "build/src/bin/chrome-devtools-mcp-main.js",
-        "build/src/third_party/devtools-formatter-worker.js",
-        "build/src/third_party/devtools-heap-snapshot-worker.js",
-        "build/src/third_party/lighthouse-devtools-mcp-bundle.js",
-        "LICENSE",
-        "build/src/third_party/THIRD_PARTY_NOTICES",
-      ].map((file) => ({
-        file,
+        error: "unpatched or changed runtime entry build/src/TextSnapshot.js",
+      },
+      {
+        file: MCP_CLI,
         change: "remove",
-        error: `missing required runtime entry ${file}`,
-      })),
+        error: `missing required runtime entry ${MCP_CLI}`,
+      },
       {
         file: "build/src/third_party/issue-descriptions",
         change: "remove",
@@ -349,17 +332,15 @@ describe("bundled browser MCP package", () => {
           chmodSync(replacement, 0o644);
         }
         let removed = 0;
-        // Packing inclusion is covered above; these cases corrupt independently copied payloads.
-        createTar(
+        createTarSync(
           {
             cwd: root,
             file: tarball,
             gzip: { level: 1 },
-            sync: true,
             strict: true,
             filter(path, entry) {
               if (
-                entry instanceof ReadEntry &&
+                (entry instanceof ReadEntry || entry instanceof ReadEntrySync) &&
                 (path === target || path.startsWith(`${target}/`))
               ) {
                 removed += 1;

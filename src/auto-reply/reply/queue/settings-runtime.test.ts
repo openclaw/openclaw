@@ -1,4 +1,3 @@
-// Tests runtime queue settings with mocked provider fallback state.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveQueueSettings } from "./settings-runtime.js";
@@ -38,5 +37,26 @@ describe("resolveQueueSettings runtime defaults", () => {
       dropPolicy: "summarize",
     });
     expect(getLoadedChannelPluginMock).toHaveBeenCalledWith("telegram");
+  });
+
+  it("applies plugin-channel overrides before global mode and plugin debounce defaults", () => {
+    getLoadedChannelPluginMock.mockReturnValueOnce({
+      defaults: { queue: { debounceMs: 125 } },
+    });
+
+    expect(
+      resolveQueueSettings({
+        cfg: {
+          messages: {
+            queue: {
+              mode: "steer",
+              byChannel: { x: "followup" },
+              debounceMsByChannel: { x: 750 },
+            },
+          },
+        },
+        channel: " X ",
+      }),
+    ).toEqual({ mode: "followup", debounceMs: 750, cap: 20, dropPolicy: "summarize" });
   });
 });

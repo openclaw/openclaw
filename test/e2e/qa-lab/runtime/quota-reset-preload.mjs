@@ -3,28 +3,22 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { createQuotaNativeAuthObserver } from "./quota-reset-diagnostics.mjs";
 
-// Test-only transport routing; provider responses and auth-state mutation remain real.
 const options = new URL(import.meta.url).searchParams;
 const fixture = new URL(options.get("fixture"));
 const clockFile = options.get("clock");
-if (options.has("catalog")) {
-  const workers = createRequire(import.meta.url)("node:worker_threads");
-  const Worker = workers.Worker;
-  // Production workers intentionally clear execArgv. Carry this fixture's
-  // network boundary into the real worker without replacing its catalog logic.
-  workers.Worker = class extends Worker {
-    constructor(url, workerOptions) {
-      super(url, {
-        ...workerOptions,
-        execArgv: [...(workerOptions?.execArgv ?? process.execArgv), "--import", import.meta.url],
-      });
-    }
-  };
-  syncBuiltinESMExports();
-}
+const workers = createRequire(import.meta.url)("node:worker_threads");
+const Worker = workers.Worker;
+workers.Worker = class extends Worker {
+  constructor(url, workerOptions) {
+    super(url, {
+      ...workerOptions,
+      execArgv: [...(workerOptions?.execArgv ?? process.execArgv), "--import", import.meta.url],
+    });
+  }
+};
+syncBuiltinESMExports();
 const storageFaultFile = options.get("storageFault");
 if (storageFaultFile) {
-  // CLI respawns reset inherited signal handling; let SQLite receive EFBIG.
   process.on("SIGXFSZ", () => undefined);
   const prepare = DatabaseSync.prototype.prepare;
   DatabaseSync.prototype.prepare = function (sql) {
@@ -49,8 +43,6 @@ if (storageFaultFile) {
             ? "SELECT RAISE(ABORT, 'quota test constraint invariant');"
             : `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
                VALUES ('quota-reset-test.scratch', json_quote(hex(zeroblob(96 * 1024 * 1024))), 0);`;
-        // TEMP keeps the production schema intact. The oversized write reaches
-        // the Gateway's real file-size limit; no I/O exception is fabricated.
         this.exec(`
           CREATE TEMP TRIGGER quota_reset_write_fault
           BEFORE UPDATE ON main.config_machine_state
@@ -109,8 +101,6 @@ if (refreshReceipt) {
     recordAuth({ kind: "native-observer" });
     const observe = createQuotaNativeAuthObserver(recordAuth);
     const emit = child.stdout.emit;
-    // Observe only delivery to the existing consumer; adding a data listener
-    // here would start flowing before the production transport is attached.
     child.stdout.emit = function (event, ...values) {
       if (event === "data") {
         observe(values[0]);
@@ -135,13 +125,15 @@ globalThis.fetch = (input, init) => {
   const route =
     options.has("catalog") && url.startsWith("https://chatgpt.com/backend-api/codex/models?")
       ? "/catalog/models"
-      : url === "https://chatgpt.com/backend-api/wham/usage"
-        ? "/core-wham/usage"
-        : url === "https://chatgpt.com/backend-api/codex/responses"
-          ? "/direct/responses"
-          : url === "https://auth.openai.com/oauth/token"
-            ? "/oauth/token"
-            : undefined;
+      : options.has("platformCatalog") && url === "https://api.openai.com/v1/models"
+        ? "/platform/models"
+        : url === "https://chatgpt.com/backend-api/wham/usage"
+          ? "/core-wham/usage"
+          : url === "https://chatgpt.com/backend-api/codex/responses"
+            ? "/direct/responses"
+            : url === "https://auth.openai.com/oauth/token"
+              ? "/oauth/token"
+              : undefined;
   if (!route) {
     return originalFetch(input, init);
   }
@@ -153,5 +145,4 @@ globalThis.fetch = (input, init) => {
   delete fixtureInit.dispatcher;
   return originalFetch(input instanceof Request ? new Request(target, input) : target, fixtureInit);
 };
-// The existing hermetic transport contract also routes guarded OAuth refresh.
 globalThis.fetch.mock = {};

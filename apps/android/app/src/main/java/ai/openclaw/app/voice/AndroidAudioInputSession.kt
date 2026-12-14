@@ -77,6 +77,7 @@ internal class AndroidAudioInputSession private constructor(
           communicationAudio?.close()
           throw error
         }
+      communicationAudio?.ownCaptureSessionId = audioRecord.audioSessionId
       return AndroidAudioInputSession(
         audioManager = audioManager,
         audioRecord = audioRecord,
@@ -114,16 +115,7 @@ internal class AndroidAudioInputSession private constructor(
       onChanged: (List<AudioInputDeviceOption>) -> Unit,
     ): AutoCloseable {
       val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-      val callback =
-        object : AudioDeviceCallback() {
-          override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            onChanged(listAvailableDevices(context))
-          }
-
-          override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            onChanged(listAvailableDevices(context))
-          }
-        }
+      val callback = audioDeviceChanges { onChanged(listAvailableDevices(context)) }
       audioManager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
       onChanged(listAvailableDevices(context))
       return AutoCloseable { audioManager.unregisterAudioDeviceCallback(callback) }
@@ -134,6 +126,7 @@ internal class AndroidAudioInputSession private constructor(
   private val communicationRouteOwner = bluetoothCommunicationRoute.newOwner()
   private val callbackHandler = Handler(Looper.getMainLooper())
   private var closed = false
+  private var keepCommunicationForChime = false
   private var callbackRegistered = false
   private var routingListenerRegistered = false
   private var requestedInput: AudioDeviceInfo? = null
@@ -147,16 +140,13 @@ internal class AndroidAudioInputSession private constructor(
   val canCaptureDuringPlayback: Boolean
     get() = echoCancellationEnabled && communicationAudio?.eligible == true
 
-  private val deviceCallback =
-    object : AudioDeviceCallback() {
-      override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-        refreshRouteSafely()
-      }
+  val playbackGain: Float
+    get() = communicationAudio?.playbackGain ?: 1f
 
-      override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-        refreshRouteSafely()
-      }
-    }
+  val focusInterrupted: Boolean
+    get() = communicationAudio?.interrupted == true
+
+  private val deviceCallback = audioDeviceChanges(::refreshRouteSafely)
   private val routingChangedListener = AudioRouting.OnRoutingChangedListener { refreshActualRouteSafely() }
   internal val preferredInputType: Int?
     get() = synchronized(lock) { selectedInput?.type }
@@ -193,14 +183,9 @@ internal class AndroidAudioInputSession private constructor(
     audioRecord.startRecording()
     check(audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start recording" }
     refreshActualRouteSafely()
-    Log.d(tag, "capture started preferred=${preferredInputType ?: "default"} routed=${audioRecord.routedDevice?.type ?: "pending"}")
   }
 
-  fun read(
-    buffer: ByteArray,
-    offset: Int,
-    size: Int,
-  ): Int = checkAudioRecordReadResult(audioRecord.read(buffer, offset, size))
+  fun read(buffer: ByteArray): Int = checkAudioRecordReadResult(audioRecord.read(buffer, 0, buffer.size))
 
   private fun openRoute() {
     if (!bluetoothCommunicationRoute.begin(communicationRouteOwner, isCurrent)) {
@@ -211,12 +196,19 @@ internal class AndroidAudioInputSession private constructor(
     refreshRouteSafely()
   }
 
-  private fun refreshRouteSafely() {
+  // Routing is a preference; default capture remains better than losing the voice session.
+  private fun refreshRouteSafely() = refreshSafely("Bluetooth route update failed", ::refreshRoute)
+
+  private fun refreshActualRouteSafely() = refreshSafely("audio route verification failed", ::refreshActualRoute)
+
+  private inline fun refreshSafely(
+    message: String,
+    refresh: () -> Unit,
+  ) {
     try {
-      refreshRoute()
+      refresh()
     } catch (err: RuntimeException) {
-      // Routing is a preference; default capture remains better than losing the voice session.
-      Log.w(tag, "Bluetooth route update failed: ${err.message ?: err::class.simpleName}")
+      Log.w(tag, "$message: ${err.message ?: err::class.simpleName}")
     }
   }
 
@@ -263,7 +255,6 @@ internal class AndroidAudioInputSession private constructor(
     requestedInput = input
     return if (setPreferredDevice(input)) {
       selectedInput = input
-      Log.d(tag, "preferred input changed type=${input?.type ?: "default"}")
       true
     } else {
       selectedInput = null
@@ -276,14 +267,6 @@ internal class AndroidAudioInputSession private constructor(
     if (appliedPreferredInputKey == value) return
     appliedPreferredInputKey = value
     onAppliedPreferredDeviceChanged(value)
-  }
-
-  private fun refreshActualRouteSafely() {
-    try {
-      refreshActualRoute()
-    } catch (err: RuntimeException) {
-      Log.w(tag, "audio route verification failed: ${err.message ?: err::class.simpleName}")
-    }
   }
 
   private fun refreshActualRoute() {
@@ -303,6 +286,31 @@ internal class AndroidAudioInputSession private constructor(
       }
       setAppliedPreferredInputKey(null)
     }
+  }
+
+  // A normal hangup can release the recorder immediately while keeping the call's output
+  // route and focus until its chime ends. This never opens a route or restarts the mic.
+  fun retainCommunicationForChime(): EndingChimeAudio? =
+    synchronized(lock) {
+      val audio = communicationAudio ?: return@synchronized null
+      if (closed || keepCommunicationForChime || !audio.eligible) return@synchronized null
+      keepCommunicationForChime = true
+      EndingChimeAudio(audio, ::releaseCommunication)
+    }
+
+  class EndingChimeAudio(
+    private val audio: RealtimeCommunicationAudio,
+    private val release: () -> Unit,
+  ) : AutoCloseable {
+    val eligible: Boolean
+      get() = audio.eligible
+
+    override fun close() = release()
+  }
+
+  private fun releaseCommunication() {
+    bluetoothCommunicationRoute.close(audioManager, communicationRouteOwner)
+    communicationAudio?.close()
   }
 
   override fun close() {
@@ -331,8 +339,7 @@ internal class AndroidAudioInputSession private constructor(
         runCatching { audioRecord.stop() }
       }
       runCatching { audioRecord.release() }
-      bluetoothCommunicationRoute.close(audioManager, communicationRouteOwner)
-      communicationAudio?.close()
+      if (!keepCommunicationForChime) releaseCommunication()
       requestedCommunicationDevice = null
     }
   }
@@ -387,6 +394,13 @@ private class BluetoothCommunicationRoute {
 }
 
 private val bluetoothCommunicationRoute = BluetoothCommunicationRoute()
+
+private fun audioDeviceChanges(onChanged: () -> Unit): AudioDeviceCallback =
+  object : AudioDeviceCallback() {
+    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = onChanged()
+
+    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = onChanged()
+  }
 
 private val externalCommunicationOutputs =
   setOf(

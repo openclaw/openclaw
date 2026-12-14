@@ -18,6 +18,8 @@ internal enum class WearScreenshotScene(
   Chat("chat", WearHomePage.Chat),
   Voice("voice", WearHomePage.Voice),
   Controls("controls", WearHomePage.Controls),
+  CheckingPhone("checking-phone", WearHomePage.Chat),
+  PhoneUnavailable("phone-unavailable", WearHomePage.Chat),
   ;
 
   companion object {
@@ -34,6 +36,7 @@ internal object WearScreenshotFixture {
   val snapshot =
     WearConversationSnapshot(
       gatewayState = WearGatewayState.CONNECTED,
+      activeAgentId = "main",
       agents =
         listOf(
           WearAgent(
@@ -57,10 +60,9 @@ internal object WearScreenshotFixture {
         ),
       models =
         listOf(
-          WearModelSummary(
+          WearModel(
             ref = "openai/gpt-5.2",
             name = "GPT-5.2",
-            selected = true,
           ),
         ),
       modelControlsSupported = true,
@@ -90,9 +92,9 @@ internal fun OpenClawWearScreenshotApp(scene: WearScreenshotScene) {
   OpenClawWearTheme(themeMode = themeMode) {
     AppScaffold {
       OpenClawWearScreens(
-        snapshot = WearScreenshotFixture.snapshot,
-        failure = null,
-        loading = false,
+        snapshot = if (scene == WearScreenshotScene.CheckingPhone || scene == WearScreenshotScene.PhoneUnavailable) null else WearScreenshotFixture.snapshot,
+        failure = WearConversationFailure.PHONE_UNAVAILABLE.takeIf { scene == WearScreenshotScene.PhoneUnavailable },
+        loading = scene == WearScreenshotScene.CheckingPhone,
         interaction = WearInteractionState.READY,
         speaking = false,
         realtimeCapturing = false,

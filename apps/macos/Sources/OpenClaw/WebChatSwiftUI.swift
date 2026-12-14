@@ -107,10 +107,12 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         }
     }
 
-    typealias SessionTarget = OpenClawChatSessionTarget
-
     let connection: GatewayConnection
     let outboxGatewayID: String?
+    #if DEBUG
+    /// Isolated native tests use the primary-runtime pin with their own real connection.
+    var _testUsesPrimaryAppRuntime = false
+    #endif
     private let routingIdentity: RoutingIdentity
     private let fixedAgentID: String?
     private let subscriptionOwner: UUID
@@ -151,7 +153,11 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
     }
 
     func currentOutboxGatewayMatchesConnection() async -> Bool {
-        guard self.connection === GatewayConnection.shared,
+        var usesPrimaryAppRuntime = self.connection === GatewayConnection.shared
+        #if DEBUG
+        usesPrimaryAppRuntime = usesPrimaryAppRuntime || self._testUsesPrimaryAppRuntime
+        #endif
+        guard usesPrimaryAppRuntime,
               let outboxGatewayID
         else { return true }
         let currentGatewayID = await MainActor.run { MacChatTranscriptCache.currentGatewayID() }
@@ -164,7 +170,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         }
     }
 
-    func sessionTarget(for sessionKey: String, overrideAgentID: String? = nil) -> SessionTarget {
+    func sessionTarget(for sessionKey: String, overrideAgentID: String? = nil) -> OpenClawChatSessionTarget {
         OpenClawChatSessionTarget.resolve(
             sessionKey,
             selectedAgentID: self.chatGatewayAgentID,
@@ -178,10 +184,31 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+        try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String) async throws -> OpenClawChatHistoryPayload
+    {
+        try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: [])
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        let route = cursor == nil ? nil : await self.connection.captureRoute()
+        if cursor != nil, route == nil { throw CancellationError() }
         let target = self.sessionTarget(for: sessionKey)
         return try await self.connection.chatHistory(
             sessionKey: target.sessionKey,
-            agentID: target.agentID)
+            agentID: target.agentID,
+            cursor: cursor,
+            maxBytes: cursor == nil ? nil : 256 * 1024,
+            inputRunIDs: inputRunIDs,
+            ifCurrentRoute: route)
     }
 
     func gatewayAdvertisesMethod(_ method: String) async -> Bool? {
@@ -196,9 +223,39 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
 
     func fetchProgressCard(sessionKey: String, agentID: String?) async throws -> ProgressCard? {
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
-        let request = OpenClawChatGatewayRequests.progressCardGet(
+        let data = try await self.progressCardRequest(OpenClawChatGatewayRequests.progressCardGet(
             sessionKey: target.sessionKey,
-            agentID: target.agentID)
+            agentID: target.agentID))
+        return try OpenClawChatGatewayPayloadCodec.decodeProgressCard(
+            data,
+            agentID: OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID)
+    }
+
+    func clearProgressCard(sessionKey: String, agentID: String?, expectedRevision: Int) async throws {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
+        _ = try await self.progressCardRequest(OpenClawChatGatewayRequests.progressCardClear(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            expectedRevision: expectedRevision))
+    }
+
+    func refreshProgressCard(
+        sessionKey: String,
+        agentID: String?,
+        idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
+    {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
+        let data = try await self.progressCardRequest(OpenClawChatGatewayRequests.progressCardRefresh(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            idempotencyKey: idempotencyKey))
+        return try OpenClawChatGatewayPayloadCodec.decodeProgressCardRefresh(data)
+    }
+
+    private func progressCardRequest(_ request: OpenClawChatGatewayRequest) async throws -> Data {
+        // Another Gateway can hold the same session key and card revision. The socket is used only while
+        // this window's pinned Gateway is the connected one: checked before the capture and before the send.
+        try await self.requireCurrentOutboxGateway()
         guard let route = await self.connection.captureServerLease() else { throw CancellationError() }
         if request.params["agentId"] != nil {
             guard let supported = await self.connection.supportsServerCapability(
@@ -208,16 +265,13 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                 throw OpenClawChatProgressCardError.ownerScopeUnavailable
             }
         }
-        let data = try await self.connection.request(
-            request, ifCurrentServerLease: route)
-        return try OpenClawChatGatewayPayloadCodec.decodeProgressCard(
-            data,
-            agentID: OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID)
+        try await self.requireCurrentOutboxGateway()
+        return try await self.connection.request(request, ifCurrentServerLease: route)
     }
 
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
         let target = self.sessionTarget(for: sessionKey)
-        let request = try Self.fullMessageRequest(
+        let request = OpenClawChatGatewayRequests.fullMessage(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             messageID: messageID)
@@ -227,23 +281,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: JSONEncoder().encode(encodedMessage))
-    }
-
-    static func fullMessageRequest(
-        sessionKey: String,
-        agentID: String?,
-        messageID: String) throws -> OpenClawChatGatewayRequest
-    {
-        let params = ChatMessageGetParams(
-            sessionkey: sessionKey,
-            agentid: agentID,
-            messageid: messageID,
-            maxchars: 500_000)
-        let encoded = try JSONEncoder().encode(params)
-        return try OpenClawChatGatewayRequest(
-            method: "chat.message.get",
-            params: JSONDecoder().decode([String: AnyCodable].self, from: encoded),
-            timeoutMs: 15000)
     }
 
     func resolveInlineWidgetResource(
@@ -267,17 +304,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         await self.resolveInlineWidgetResource(
             path: path,
             replacing: failedURL.map { OpenClawChatWidgetResource(url: $0) })?.url
-    }
-
-    func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice] {
-        do {
-            let data = try await connection.request(OpenClawChatGatewayRequests.modelsList(agentID: agentID))
-            return try OpenClawChatGatewayPayloadCodec.decodeModelChoices(data)
-        } catch {
-            webChatSwiftLogger.warning(
-                "models.list failed; hiding model picker: \(error.localizedDescription, privacy: .public)")
-            return []
-        }
     }
 
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
@@ -323,23 +349,14 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
             })
     }
 
-    func isSwarmEnabled(sessionKey: String) async throws -> Bool {
-        try await self.isSwarmEnabled(sessionKey: sessionKey, serverLease: nil)
-    }
-
     private func isSwarmEnabled(
         sessionKey: String,
-        serverLease: GatewayConnection.ServerLease?) async throws -> Bool
+        serverLease: GatewayConnection.ServerLease) async throws -> Bool
     {
         let request = OpenClawChatGatewayRequests.chatMetadata(
             sessionKey: sessionKey,
             fallbackAgentID: self.chatGatewayAgentID)
-        let data: Data = if let serverLease {
-            try await self.connection.request(
-                request, ifCurrentServerLease: serverLease)
-        } else {
-            try await self.connection.request(request)
-        }
+        let data = try await self.connection.request(request, ifCurrentServerLease: serverLease)
         return try JSONDecoder().decode(OpenClawChatMetadataCapabilities.self, from: data).swarmEnabled
     }
 
@@ -369,18 +386,10 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         let data = try await connection.request(request)
         var decoded = try OpenClawChatGatewayPayloadCodec.decodeSessionsList(
             data, agentID: request.params["agentId"]?.value as? String)
-        let mainSessionKey = await connection.cachedMainSessionKey()
-        let defaults = OpenClawChatSessionsDefaults(
-            modelProvider: decoded.defaults?.modelProvider,
-            model: decoded.defaults?.model,
-            contextTokens: decoded.defaults?.contextTokens,
-            thinkingLevels: decoded.defaults?.thinkingLevels,
-            thinkingOptions: decoded.defaults?.thinkingOptions,
-            thinkingDefault: decoded.defaults?.thinkingDefault,
-            mainSessionKey: mainSessionKey,
-            modelSelectionTarget: decoded.defaults?.modelSelectionTarget,
-            agentRuntime: decoded.defaults?.agentRuntime)
-        decoded.defaults = defaults
+        if decoded.defaults == nil {
+            decoded.defaults = OpenClawChatSessionsDefaults(model: nil, contextTokens: nil)
+        }
+        decoded.defaults?.mainSessionKey = await self.connection.cachedMainSessionKey()
         return decoded
     }
 
@@ -397,13 +406,9 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
             agentID: agentID ?? self.chatGatewayAgentID)
     }
 
-    func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult {
-        try await self.listChildSessions(parentKey: parentKey, serverLease: nil)
-    }
-
     private func listChildSessions(
         parentKey: String,
-        serverLease: GatewayConnection.ServerLease?) async throws -> OpenClawChatChildSessionsResult
+        serverLease: GatewayConnection.ServerLease) async throws -> OpenClawChatChildSessionsResult
     {
         try await OpenClawChatChildSessionPager.collect { offset in
             let request = OpenClawChatGatewayRequests.sessionsList(
@@ -414,48 +419,9 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                 spawnedBy: parentKey,
                 offset: offset,
                 configuredAgentsOnly: true)
-            let data: Data = if let serverLease {
-                try await self.connection.request(
-                    request, ifCurrentServerLease: serverLease)
-            } else {
-                try await self.connection.request(request)
-            }
+            let data = try await self.connection.request(request, ifCurrentServerLease: serverLease)
             return try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: data)
         }
-    }
-
-    func listSessionGroups() async throws -> OpenClawChatSessionGroupsResponse? {
-        let data = try await connection.request(OpenClawChatGatewayRequests.sessionGroupsList())
-        return try JSONDecoder().decode(OpenClawChatSessionGroupsResponse.self, from: data)
-    }
-
-    func putSessionGroups(names: [String]) async throws -> OpenClawChatSessionGroupsMutationResponse {
-        let request = OpenClawChatGatewayRequests.sessionGroupsPut(names: names)
-        let data = try await connection.request(request)
-        return try JSONDecoder().decode(OpenClawChatSessionGroupsMutationResponse.self, from: data)
-    }
-
-    func renameSessionGroup(
-        name: String,
-        to: String) async throws -> OpenClawChatSessionGroupsMutationResponse
-    {
-        let request = OpenClawChatGatewayRequests.sessionGroupsRename(name: name, to: to)
-        let data = try await connection.request(request)
-        return try JSONDecoder().decode(OpenClawChatSessionGroupsMutationResponse.self, from: data)
-    }
-
-    func deleteSessionGroup(name: String) async throws -> OpenClawChatSessionGroupsMutationResponse {
-        let request = OpenClawChatGatewayRequests.sessionGroupsDelete(name: name)
-        let data = try await connection.request(request)
-        return try JSONDecoder().decode(OpenClawChatSessionGroupsMutationResponse.self, from: data)
-    }
-
-    func setSessionModel(sessionKey: String, model: String?) async throws {
-        let target = self.sessionTarget(for: sessionKey)
-        _ = try await self.patchSessionModel(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID,
-            model: model)
     }
 
     func patchSessionSettings(
@@ -553,6 +519,26 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
+        try await self.sendMessage(
+            sessionKey: sessionKey,
+            target: OpenClawChatSendTarget(
+                agentID: agentID,
+                expectedSessionRoutingContract: expectedSessionRoutingContract,
+                expectedSessionSettings: nil),
+            message: message,
+            thinking: thinking,
+            idempotencyKey: idempotencyKey,
+            attachments: attachments)
+    }
+
+    func sendMessage(
+        sessionKey: String,
+        target sendTarget: OpenClawChatSendTarget,
+        message: String,
+        thinking: String,
+        idempotencyKey: String,
+        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+    {
         let target = self.sessionTarget(for: sessionKey)
         try await self.requireCurrentOutboxGateway()
         guard let route = await connection.captureRoute(),
@@ -564,26 +550,29 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         // live send keeps its captured route on older gateways and omits the
         // unsupported atomic routing field.
         let guardedContract = OpenClawChatSessionRoutingContract.expectedValue(
-            expectedSessionRoutingContract,
+            sendTarget.expectedSessionRoutingContract,
             serverSupportsGuard: supportsRoutingContract)
         return try await self.withNativeSendOwnership(.init(
-            sessionKey: target.sessionKey, agentID: agentID ?? target.agentID))
+            sessionKey: target.sessionKey, agentID: sendTarget.agentID ?? target.agentID))
         {
             try await self.connection.chatSend(
                 sessionKey: target.sessionKey,
-                agentID: agentID ?? target.agentID,
+                agentID: sendTarget.agentID ?? target.agentID,
                 expectedSessionRoutingContract: guardedContract,
+                expectedSessionSettings: sendTarget.expectedSessionSettings,
+                queueMode: sendTarget.queueMode,
                 message: message,
                 thinking: thinking,
                 idempotencyKey: idempotencyKey,
                 attachments: attachments,
+                replyToId: sendTarget.replyToId,
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: true)
         }
     }
 
     private func withNativeSendOwnership(
-        _ target: SessionTarget,
+        _ target: OpenClawChatSessionTarget,
         send: () async throws -> OpenClawChatSendResponse) async throws -> OpenClawChatSendResponse
     {
         let scope = await self.connection.conversationOwnershipScope(
@@ -617,27 +606,30 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         else { return .unavailable(reason: nil) }
         let routingContract = routingIdentity.contract
         return .available(OpenClawChatTransportRouteLease(
-            sendTargetedMessageWithSettings: { sessionKey, agentID, settings, message, thinking, id, attachments in
+            sendTargetedMessage: { sessionKey, target, message, thinking, id, attachments in
                 try await self.requireCurrentOutboxGateway()
-                return try await self.withNativeSendOwnership(.init(sessionKey: sessionKey, agentID: agentID)) {
+                return try await self.withNativeSendOwnership(.init(sessionKey: sessionKey, agentID: target.agentID)) {
                     try await self.connection.chatSend(
                         sessionKey: sessionKey,
-                        agentID: agentID,
+                        agentID: target.agentID,
                         expectedSessionRoutingContract: routingContract,
-                        expectedSessionSettings: settings,
+                        expectedSessionSettings: target.expectedSessionSettings,
+                        queueMode: target.queueMode,
                         message: message,
                         thinking: thinking,
                         idempotencyKey: id,
                         attachments: attachments,
+                        replyToId: target.replyToId,
                         ifCurrentRoute: route,
                         distinguishPreDispatchRouteChange: true)
                 }
             },
-            requestTargetedHistory: { sessionKey, agentID in
+            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
                 try await self.requireCurrentOutboxGateway()
                 return try await self.connection.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
+                    inputRunIDs: runIDs,
                     ifCurrentRoute: route)
             },
             sessionRoutingContract: routingContract,
@@ -652,10 +644,13 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
             throw OpenClawChatTransportSendError.notDispatched
         }
         try await self.requireCurrentOutboxGateway()
-        return try await MacChatMessageSpeechClient.synthesize(
-            text: text,
-            serverLease: serverLease,
-            connection: self.connection)
+        let encoded = try JSONEncoder().encode(TtsSpeakParams(text: text))
+        let responseData = try await self.connection.request(
+            method: "tts.speak",
+            params: JSONDecoder().decode([String: AnyCodable].self, from: encoded),
+            timeoutMs: 60000,
+            ifCurrentServerLease: serverLease)
+        return try OpenClawChatGatewayPayloadCodec.decodeSpeechClip(responseData)
     }
 
     func loadSourceContext() async -> OpenClawChatSourceContext? {
@@ -663,7 +658,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return await self.connection.loadSourceContext()
     }
 
-    func loadSourceFavicon(host: String) async -> Data? {
+    func loadSourceFavicon(host: String) async -> CGImage? {
         guard await self.currentOutboxGatewayMatchesConnection() else { return nil }
         return await self.connection.loadSourceFavicon(host: host)
     }
@@ -685,58 +680,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
             kind: kind,
             playback: playback,
             ifCurrentServerLease: serverLease)
-    }
-
-    var supportsSlashCommandCatalog: Bool {
-        true
-    }
-
-    func createSession(
-        key: String,
-        label: String?,
-        agentID explicitAgentID: String?,
-        parentSessionKey: String?,
-        worktree: Bool?,
-        worktreeBaseRef: String?) async throws -> OpenClawChatCreateSessionResponse
-    {
-        let agentID = explicitAgentID
-            ?? OpenClawChatSessionKey.agentID(from: key)
-            ?? parentSessionKey.flatMap { OpenClawChatSessionKey.agentID(from: $0) }
-            ?? self.chatGatewayAgentID
-        let request = OpenClawChatGatewayRequests.createSession(
-            key: key,
-            agentID: agentID,
-            label: label,
-            parentSessionKey: parentSessionKey,
-            worktree: worktree,
-            worktreeBaseRef: worktreeBaseRef)
-        let data = try await connection.request(request)
-        return try JSONDecoder().decode(OpenClawChatCreateSessionResponse.self, from: data)
-    }
-
-    func patchSession(
-        key: String,
-        expectedSessionID: String? = nil,
-        label: String??,
-        category: String??,
-        color: String?? = nil,
-        pinned: Bool?,
-        archived: Bool?,
-        unread: Bool?) async throws
-    {
-        if let routeLease = await self.acquireSessionMutationRouteLease() {
-            try await routeLease.patchSession(
-                key: key,
-                expectedSessionID: expectedSessionID,
-                label: label,
-                category: category,
-                color: color,
-                pinned: pinned,
-                archived: archived,
-                unread: unread)
-            return
-        }
-        throw OpenClawChatTransportSendError.notDispatched
     }
 
     func requestHealth(timeoutMs: Int) async throws -> Bool {
@@ -783,7 +726,8 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                     webChatSwiftLogger.error("gateway refresh failed \(error.localizedDescription, privacy: .public)")
                 }
 
-                let stream = await self.connection.subscribe()
+                let stream = await self.connection.subscribe(
+                    matching: { OpenClawChatGatewayPayloadCodec.acceptsEvent($0) })
                 var previousLease: GatewayConnection.ServerLease?
                 for await delivery in stream {
                     if Task.isCancelled {
@@ -832,44 +776,18 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
 // MARK: - Window controller
 
 private enum MacChatMessageSpeechError: LocalizedError {
-    case invalidRequest
     case unsupportedTransport
 
     var errorDescription: String? {
-        switch self {
-        case .invalidRequest:
-            "Failed to encode tts.speak request"
-        case .unsupportedTransport:
-            "Gateway TTS is unavailable for this chat transport"
-        }
-    }
-}
-
-private enum MacChatMessageSpeechClient {
-    private static let requestTimeoutMs: Double = 60000
-
-    static func synthesize(
-        text: String,
-        serverLease: GatewayConnection.ServerLease,
-        connection: GatewayConnection) async throws -> OpenClawChatSpeechClip
-    {
-        let encoded = try JSONEncoder().encode(TtsSpeakParams(text: text))
-        guard let params = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-            throw MacChatMessageSpeechError.invalidRequest
-        }
-        let responseData = try await connection.request(
-            method: "tts.speak",
-            params: params.mapValues(AnyCodable.init),
-            timeoutMs: self.requestTimeoutMs,
-            ifCurrentServerLease: serverLease)
-        return try OpenClawChatGatewayPayloadCodec.decodeSpeechClip(responseData)
+        "Gateway TTS is unavailable for this chat transport"
     }
 }
 
 @MainActor
-private struct MacChatSurface: View {
+struct MacChatSurface: View {
     let windowCommands: OpenClawChatWindowCommands
     let sidebarPresence: MacGatewaySidebarPresence?
+    let gatewayTarget: DashboardGatewayTarget?
     @State private var viewModel: OpenClawChatViewModel
     @State private var appState = AppStateStore.shared
     @State private var talkController = TalkModeController.shared
@@ -889,6 +807,7 @@ private struct MacChatSurface: View {
         viewModel: OpenClawChatViewModel,
         windowCommands: OpenClawChatWindowCommands,
         sidebarPresence: MacGatewaySidebarPresence?,
+        gatewayTarget: DashboardGatewayTarget?,
         conversationController: NativeConversationController?,
         usesPrimaryAppRuntime: Bool,
         approvalQueue: ExecApprovalQueueStore?,
@@ -898,6 +817,7 @@ private struct MacChatSurface: View {
         _viewModel = State(initialValue: viewModel)
         self.windowCommands = windowCommands
         self.sidebarPresence = sidebarPresence
+        self.gatewayTarget = gatewayTarget
         self.conversationController = conversationController
         self.usesPrimaryAppRuntime = usesPrimaryAppRuntime
         self.approvalQueue = approvalQueue
@@ -916,7 +836,12 @@ private struct MacChatSurface: View {
             displayOptions: self.displayOptions,
             emptyAssistantIntro: Self.emptyAssistantIntro,
             emptyAssistantPrompts: Self.emptyAssistantPrompts,
-            talkControl: self.talkControl,
+            talkControl: Self.talkControl(
+                usesPrimaryAppRuntime: self.usesPrimaryAppRuntime,
+                appState: self.appState,
+                talkController: self.talkController,
+                audioInputCatalog: self.audioInputCatalog,
+                isGatewayConnected: self.viewModel.healthOK),
             voiceNoteControl: self.voiceNoteControl,
             speech: self.speech,
             mediaPlaybackAllowed: {
@@ -926,6 +851,7 @@ private struct MacChatSurface: View {
             .defaultAppStorage(AppDefaults.standard)
             .environment(\.openClawSidebarPeople, self.sidebarPresence?.people)
             .environment(\.openClawSidebarPeopleActions, self.sidebarPresence?.actions)
+            .modifier(MacSidebarIdentityMenu(target: self.gatewayTarget, healthy: self.viewModel.healthOK))
             .safeAreaInset(edge: .top) {
                 if !self.viewModel.usesWebConversation, let error = self.conversationController?.error {
                     Text(error).font(.callout).foregroundStyle(.secondary).padding(8)
@@ -942,29 +868,50 @@ private struct MacChatSurface: View {
             .onDisappear { self.audioInputCatalog.stop() }
     }
 
-    private var talkControl: OpenClawChatTalkControl? {
-        guard self.usesPrimaryAppRuntime else { return nil }
+    static func talkControl(
+        usesPrimaryAppRuntime: Bool,
+        appState: AppState,
+        talkController: TalkModeController,
+        audioInputCatalog: MacChatAudioInputCatalog,
+        isGatewayConnected: Bool) -> OpenClawChatTalkControl?
+    {
+        guard usesPrimaryAppRuntime else { return nil }
+        let statusText = if !appState.talkEnabled {
+            String(localized: "Talk mode off")
+        } else if talkController.isPaused {
+            String(localized: "Talk mode paused")
+        } else {
+            switch talkController.phase {
+            case .idle: String(localized: "Talk mode ready")
+            case .listening: String(localized: "Listening")
+            case .thinking: String(localized: "Thinking")
+            case .speaking: String(localized: "Speaking")
+            }
+        }
         return OpenClawChatTalkControl(
-            isEnabled: self.appState.talkEnabled,
-            isListening: !self.talkController.isPaused && self.talkController.phase == .listening,
-            isSpeaking: !self.talkController.isPaused && self.talkController.phase == .speaking,
-            isGatewayConnected: self.viewModel.healthOK,
-            statusText: self.talkStatusText,
+            isEnabled: appState.talkEnabled,
+            isListening: !talkController.isPaused && talkController.phase == .listening,
+            isSpeaking: !talkController.isPaused && talkController.phase == .speaking,
+            isGatewayConnected: isGatewayConnected,
+            statusText: statusText,
             // macOS exposes live phase but not the runtime's resolved TTS provider.
             // An empty label avoids presenting stale config as current state.
             providerLabel: "",
-            level: self.talkController.level,
-            partialTranscript: self.talkController.partialTranscript,
-            recentTranscript: self.talkController.recentTranscripts,
-            inputDevices: self.audioInputCatalog.chatDevices,
-            selectedInputDeviceID: self.appState.voiceWakeMicID.isEmpty ? nil : self.appState.voiceWakeMicID,
+            levelProvider: { talkController.level },
+            partialTranscript: talkController.partialTranscript,
+            recentTranscript: talkController.recentTranscripts,
+            inputDevices: audioInputCatalog.chatDevices,
+            selectedInputDeviceID: appState.voiceWakeMicID.isEmpty ? nil : appState.voiceWakeMicID,
             selectInputDevice: { deviceID in
-                self.audioInputCatalog.select(deviceID, state: self.appState)
+                audioInputCatalog.select(deviceID, state: appState)
             },
             toggle: { sessionKey in
-                WebChatManager.shared.recordActiveSessionKey(sessionKey)
+                let enableTalk = !AppStateStore.shared.talkEnabled
+                if enableTalk {
+                    WebChatManager.shared.recordActiveSessionKey(sessionKey)
+                }
                 Task {
-                    await AppStateStore.shared.setTalkEnabled(!AppStateStore.shared.talkEnabled)
+                    await AppStateStore.shared.setTalkEnabled(enableTalk)
                 }
             })
     }
@@ -986,22 +933,6 @@ private struct MacChatSurface: View {
             // Enabled Talk Mode owns microphone admission through teardown,
             // even while its visible phase is thinking or speaking.
             isTalkActive: self.appState.talkEnabled)
-    }
-
-    private var talkStatusText: String {
-        guard self.usesPrimaryAppRuntime else {
-            return String(localized: "Talk mode uses the primary Gateway window")
-        }
-        guard self.appState.talkEnabled else { return String(localized: "Talk mode off") }
-        if self.talkController.isPaused {
-            return String(localized: "Talk mode paused")
-        }
-        return switch self.talkController.phase {
-        case .idle: String(localized: "Talk mode ready")
-        case .listening: String(localized: "Listening")
-        case .thinking: String(localized: "Thinking")
-        case .speaking: String(localized: "Speaking")
-        }
     }
 
     private static let emptyAssistantIntro = String(localized: "What would you like to work on?")
@@ -1044,11 +975,13 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         self.windowCommands.isCommandPalettePresented = true
     }
 
+    func persistComposerDraft() async {
+        await self.viewModel.persistComposerDraft()
+    }
+
     private let conversationController: NativeConversationController?
     private let viewModel: OpenClawChatViewModel
-    private let contentController: NSViewController
-    private let speech: OpenClawChatSpeechController
-    private let voiceNoteRecorder: OpenClawVoiceNoteRecorder
+    private let contentController: NSHostingController<MacChatSurface>
     private var routingIdentityTask: Task<Void, Never>?
     private var window: ExperienceWindow?
     var onBecameKey: (() -> Void)?
@@ -1145,14 +1078,12 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         voiceNoteRecorder.setCaptureAdmissionHandler {
             !AppStateStore.shared.talkEnabled
         }
-        self.voiceNoteRecorder = voiceNoteRecorder
         let speech = OpenClawChatSpeechController { text in
             guard let transport = transport as? MacGatewayChatTransport else {
                 throw MacChatMessageSpeechError.unsupportedTransport
             }
             return try await transport.synthesizeSpeech(text: text)
         }
-        self.speech = speech
         let sessionKeyRelay = WebChatSessionKeyRelay()
         let conversationOwner: OpenClawWebConversation? = gatewayTarget != nil &&
             !AppDefaults.standard.bool(forKey: nativeConversationForcedKey) ? OpenClawWebConversation() : nil
@@ -1245,6 +1176,7 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
             viewModel: vm,
             windowCommands: self.windowCommands,
             sidebarPresence: self.sidebarPresence,
+            gatewayTarget: gatewayTarget,
             conversationController: self.conversationController,
             usesPrimaryAppRuntime: usesPrimaryAppRuntime,
             approvalQueue: gatewayTransport?.connection.approvalQueue,
@@ -1326,9 +1258,9 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         self.ensureWindowSize()
         window.isHiddenForExperience = false
         window.isExcludedFromWindowsMenu = false
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { AppActivation.shared.deminiaturize(window: window) }
+        AppActivation.shared.makeKeyAndOrderFront(window: window)
+        AppActivation.shared.activate()
         self.onBecameKey?()
         self.onVisibilityChanged?(true)
         self.conversationController?.present(visible: true, active: window.isKeyWindow)
@@ -1338,7 +1270,7 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         guard let window else { return }
         window.isHiddenForExperience = true
         window.isExcludedFromWindowsMenu = true
-        if window.isMiniaturized { window.deminiaturize(nil) }
+        if window.isMiniaturized { AppActivation.shared.deminiaturize(window: window) }
         window.orderOut(nil)
         self.onVisibilityChanged?(false)
         self.conversationController?.present(visible: false, active: false)
@@ -1388,6 +1320,9 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         self.windowCommands.setSessionMenuConnection(nil)
         self.conversationController?.close()
         self.viewModel.detachTransport()
+        // AppKit can retain the closed window. Its chat view and SwiftUI toolbar both capture the profile transport.
+        self.window?.contentViewController = nil
+        self.window?.toolbar = nil
         self.window = nil
         self.onVisibilityChanged?(false)
         let onClosed = self.onClosed
@@ -1431,7 +1366,7 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
     }
 
     private static func makeWindow(
-        contentViewController: NSViewController,
+        contentViewController: NSHostingController<MacChatSurface>,
         title: String,
         autosaveName: String,
         webConversation: OpenClawWebConversation?) -> ExperienceWindow
@@ -1452,8 +1387,7 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         window.contentViewController = contentViewController
         // Attaching an NSHostingController resets scene bridging to `.all`;
         // opt back into toolbar items only so SwiftUI cannot restore the title.
-        (contentViewController as? NSHostingController<MacChatSurface>)?
-            .sceneBridgingOptions = [.toolbars]
+        contentViewController.sceneBridgingOptions = [.toolbars]
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         // Keep the SwiftUI toolbar controls, but merge their unified row
@@ -1486,7 +1420,7 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
     }
 
     var _testSceneBridgingOptions: NSHostingSceneBridgingOptions? {
-        (self.contentController as? NSHostingController<MacChatSurface>)?.sceneBridgingOptions
+        self.contentController.sceneBridgingOptions
     }
 
     var _testDraft: String {

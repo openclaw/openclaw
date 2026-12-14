@@ -1,6 +1,7 @@
+import type { SchemaContract } from "../../gateway-protocol/src/schema-contract.js";
 import type { SessionPerson } from "../../gateway-protocol/src/schema/session-participant.js";
 import type { SessionsListParams } from "../../gateway-protocol/src/schema/sessions-list.js";
-import type { WorkboardBoardMetadata } from "./index.js";
+import type { WorkboardBoardMetadata, WorkboardChange } from "./index.js";
 
 const OBSERVER_HEALTH = [
   "on-track",
@@ -25,24 +26,11 @@ const COLUMN_COLORS = new Set([
 ]);
 
 export type WorkboardSessionsObserverHealth = (typeof OBSERVER_HEALTH)[number];
-export type WorkboardSessionsColumnMatch = {
-  health?: WorkboardSessionsObserverHealth[];
-  run?: Array<(typeof RUN_STATES)[number]>;
-  pullRequest?: Array<(typeof PULL_REQUEST_STATES)[number]>;
-  archived?: boolean;
-};
-export type WorkboardSessionsColumn = {
-  id: string;
-  label: string;
-  color?: string;
-  description: string;
-  match?: WorkboardSessionsColumnMatch;
-  fallback?: boolean;
-};
+export type WorkboardSessionsColumnMatch = SchemaContract<ReturnType<typeof normalizeMatch>>;
+export type WorkboardSessionsColumn = SchemaContract<ReturnType<typeof normalizeColumn>>;
 export type WorkboardSessionsBoardSpec = {
   columns: WorkboardSessionsColumn[];
-  instructions?: string;
-  scope?: { agentIds?: string[]; includeArchived?: boolean; maxAgeHours?: number };
+  scope?: SchemaContract<ReturnType<typeof normalizeScope>>;
   agentSessionKey?: string;
 };
 export type WorkboardSessionsBoard = WorkboardBoardMetadata & {
@@ -64,81 +52,95 @@ export type WorkboardSessionFacts = {
     assessment?: string;
     revision: number;
   };
-  pullRequests: Array<{ number: number; state: "open" | "draft" | "merged" | "closed" }>;
+  pullRequests: Array<{
+    number: number;
+    state: "open" | "draft" | "merged" | "closed";
+    url?: string;
+    title?: string;
+  }>;
   pullRequestsUnavailable?: boolean;
+  pullRequestsRateLimited?: true;
   archived: boolean;
   lastActivityAt: number;
 };
 export type WorkboardSessionPlacement = {
   sessionKey: string;
   columnId: string;
-  source: "state" | "model" | "operator";
+  source: "state" | "operator";
   reason: string;
   factsHash: string;
   updatedAt: number;
 };
 export type WorkboardSessionsBoardView = Pick<
   SessionsListParams,
-  "involvingMe" | "involvingProfileId" | "includePeople"
+  "agentId" | "involvingMe" | "involvingProfileId" | "includePeople"
 >;
+export type WorkboardSessionsBoardRevision = WorkboardChange & { boardId: string; scope: string };
 export type WorkboardSessionsBoardRead = {
+  revision?: WorkboardSessionsBoardRevision;
   board: WorkboardSessionsBoard;
   columns: WorkboardSessionsColumn[];
   sessions: Array<
     WorkboardSessionFacts & Pick<WorkboardSessionPlacement, "columnId" | "source" | "reason">
   >;
+  nextCursor?: string;
+  total?: number;
   people?: SessionPerson[];
   warning?: string;
-  classifiedAt?: number;
+};
+export type WorkboardSessionsBoardMoveResult = WorkboardSessionsBoardRead & {
+  placement?: Pick<
+    WorkboardSessionsBoardRead["sessions"][number],
+    "key" | "sessionId" | "columnId" | "source" | "reason"
+  >;
 };
 
-export function createDefaultWorkboardSessionsBoardSpec(): WorkboardSessionsBoardSpec {
+export function createDefaultWorkboardSessionsBoardSpec(
+  scope?: unknown,
+): WorkboardSessionsBoardSpec {
   return {
+    ...(scope === undefined ? {} : { scope: normalizeScope(scope) }),
     columns: [
       {
         id: "needs-input",
         label: "Needs input",
         color: "yellow",
-        description:
-          "Waiting for the user to answer a question, approve an action, or supply missing input, including idle sessions whose last assistant turn asks for that input.",
+        description: "Observer health is waiting-on-user.",
         match: { health: ["waiting-on-user"] },
-      },
-      {
-        id: "working",
-        label: "Working",
-        color: "blue",
-        description:
-          "An active session making progress or wrapping up, including active sessions that do not have an observer assessment yet.",
-        match: { run: ["active"], health: ["on-track", "grinding", "wrapping-up"] },
       },
       {
         id: "stuck",
         label: "Stuck",
         color: "red",
-        description:
-          "Work is stuck or failed, including a failed run even when no observer assessment is available.",
-        match: { health: ["stuck", "failed"] },
+        description: "Observer health is stuck or failed, or the run failed.",
+        match: [{ health: ["stuck", "failed"] }, { run: ["failed"] }],
+      },
+      {
+        id: "working",
+        label: "Working",
+        color: "blue",
+        description: "The run is active.",
+        match: { run: ["active"] },
       },
       {
         id: "in-review",
         label: "In review",
         color: "orange",
-        description: "A pull request is open or in draft and needs review or further work.",
+        description: "A pull request is open or draft.",
         match: { pullRequest: ["open", "draft"] },
       },
       {
         id: "merged",
         label: "Merged",
         color: "purple",
-        description: "The session's pull request has merged.",
+        description: "A pull request is merged.",
         match: { pullRequest: ["merged"] },
       },
       {
         id: "done",
         label: "Done",
         color: "green",
-        description:
-          "Work is complete or idle without a pending question, approval, failure, or review. Unresolved sessions fall back here.",
+        description: "Observer health is done, or no earlier column rule matches.",
         match: { health: ["done"] },
         fallback: true,
       },
@@ -159,10 +161,11 @@ function record(value: unknown, name: string, keys: readonly string[]): Record<s
 }
 
 function text(value: unknown, name: string, min: number, max = Number.MAX_SAFE_INTEGER): string {
-  if (typeof value !== "string" || value.trim().length < min || value.trim().length > max) {
+  const trimmed = typeof value === "string" ? value.trim() : undefined;
+  if (trimmed === undefined || trimmed.length < min || trimmed.length > max) {
     throw new Error(`${name} must be a string with ${min}..${max} characters.`);
   }
-  return value.trim();
+  return trimmed;
 }
 
 function boolean(value: unknown, name: string): boolean {
@@ -189,7 +192,7 @@ function choices<T extends string>(value: unknown, name: string, allowed: readon
   ];
 }
 
-function normalizeMatch(value: unknown): WorkboardSessionsColumnMatch {
+function normalizeMatch(value: unknown) {
   const input = record(value, "column match", ["health", "run", "pullRequest", "archived"]);
   return {
     ...(input.health !== undefined
@@ -205,7 +208,7 @@ function normalizeMatch(value: unknown): WorkboardSessionsColumnMatch {
   };
 }
 
-function normalizeColumn(value: unknown): WorkboardSessionsColumn {
+function normalizeColumn(value: unknown) {
   const input = record(value, "column", [
     "id",
     "label",
@@ -222,20 +225,42 @@ function normalizeColumn(value: unknown): WorkboardSessionsColumn {
   if (color !== undefined && !COLUMN_COLORS.has(color)) {
     throw new Error("column color must be an existing board color token.");
   }
+  const rules =
+    input.match === undefined
+      ? undefined
+      : (Array.isArray(input.match) ? input.match : [input.match]).map(normalizeMatch);
+  if (rules?.length === 0) {
+    throw new Error("column match must contain at least one rule.");
+  }
   return {
     id,
     label: text(input.label, "column label", 1, 60),
     ...(color !== undefined ? { color } : {}),
     description: text(input.description, "column description", 1, 400),
-    ...(input.match !== undefined ? { match: normalizeMatch(input.match) } : {}),
+    ...(rules !== undefined ? { match: rules.length === 1 ? rules[0] : rules } : {}),
     ...(input.fallback !== undefined
       ? { fallback: boolean(input.fallback, "column fallback") }
       : {}),
   };
 }
 
-function normalizeScope(value: unknown): NonNullable<WorkboardSessionsBoardSpec["scope"]> {
-  const input = record(value, "scope", ["agentIds", "includeArchived", "maxAgeHours"]);
+const MAX_HIDDEN_SESSIONS = 500;
+
+const SCOPE_KEYS = [
+  "agentIds",
+  "includeSessionKeys",
+  "group",
+  "projectId",
+  "titleContains",
+  "includeArchived",
+  "includeAutomation",
+  "includeHome",
+  "includeSubagents",
+  "maxAgeHours",
+];
+
+function normalizeScope(value: unknown) {
+  const input = record(value, "scope", [...SCOPE_KEYS, "hiddenSessionKeys"]);
   let agentIds: string[] | undefined;
   if (input.agentIds !== undefined) {
     if (!Array.isArray(input.agentIds)) {
@@ -243,7 +268,30 @@ function normalizeScope(value: unknown): NonNullable<WorkboardSessionsBoardSpec[
     }
     agentIds = [...new Set(input.agentIds.map((id: unknown) => text(id, "agent id", 1)))];
   }
+  let hiddenSessionKeys: string[] | undefined;
+  if (input.hiddenSessionKeys !== undefined) {
+    if (!Array.isArray(input.hiddenSessionKeys)) {
+      throw new Error("scope.hiddenSessionKeys must be an array.");
+    }
+    hiddenSessionKeys = [
+      ...new Set(input.hiddenSessionKeys.map((key: unknown) => text(key, "hidden session key", 1))),
+    ];
+    if (hiddenSessionKeys.length > MAX_HIDDEN_SESSIONS) {
+      throw new Error(
+        `scope.hiddenSessionKeys must contain at most ${MAX_HIDDEN_SESSIONS} sessions.`,
+      );
+    }
+  }
   const maxAgeHours = input.maxAgeHours;
+  let includeSessionKeys: string[] | undefined;
+  if (input.includeSessionKeys !== undefined) {
+    if (!Array.isArray(input.includeSessionKeys)) {
+      throw new Error("scope.includeSessionKeys must be an array.");
+    }
+    includeSessionKeys = [
+      ...new Set(input.includeSessionKeys.map((key: unknown) => text(key, "session key", 1, 512))),
+    ];
+  }
   if (
     maxAgeHours !== undefined &&
     (typeof maxAgeHours !== "number" || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0)
@@ -252,18 +300,35 @@ function normalizeScope(value: unknown): NonNullable<WorkboardSessionsBoardSpec[
   }
   return {
     ...(agentIds !== undefined ? { agentIds } : {}),
+    ...(hiddenSessionKeys?.length ? { hiddenSessionKeys } : {}),
+    ...(includeSessionKeys !== undefined ? { includeSessionKeys } : {}),
+    ...(input.group !== undefined ? { group: text(input.group, "scope.group", 0) } : {}),
+    ...(input.projectId !== undefined
+      ? { projectId: text(input.projectId, "scope.projectId", 1) }
+      : {}),
+    ...(input.titleContains !== undefined
+      ? { titleContains: text(input.titleContains, "scope.titleContains", 1) }
+      : {}),
     ...(input.includeArchived !== undefined
       ? { includeArchived: boolean(input.includeArchived, "scope.includeArchived") }
+      : {}),
+    ...(input.includeAutomation !== undefined
+      ? { includeAutomation: boolean(input.includeAutomation, "scope.includeAutomation") }
+      : {}),
+    ...(input.includeHome !== undefined
+      ? { includeHome: boolean(input.includeHome, "scope.includeHome") }
+      : {}),
+    ...(input.includeSubagents !== undefined
+      ? { includeSubagents: boolean(input.includeSubagents, "scope.includeSubagents") }
       : {}),
     ...(maxAgeHours !== undefined ? { maxAgeHours } : {}),
   };
 }
 
-const SPEC_KEYS = ["columns", "instructions", "scope", "agentSessionKey"];
+const SPEC_KEYS = ["columns", "scope", "agentSessionKey"];
 
-/** Shared validation for durable specifications, agent tools, and the board editor. */
 export function normalizeWorkboardSessionsBoardSpec(value: unknown): WorkboardSessionsBoardSpec {
-  const input = record(value, "sessions board specification", SPEC_KEYS);
+  const input = record(value, "sessions board specification", [...SPEC_KEYS, "instructions"]);
   if (!Array.isArray(input.columns) || input.columns.length < 2 || input.columns.length > 12) {
     throw new Error("sessions board columns must contain 2..12 columns.");
   }
@@ -276,9 +341,6 @@ export function normalizeWorkboardSessionsBoardSpec(value: unknown): WorkboardSe
   }
   return {
     columns,
-    ...(input.instructions !== undefined
-      ? { instructions: text(input.instructions, "instructions", 0, 2000) }
-      : {}),
     ...(input.scope !== undefined ? { scope: normalizeScope(input.scope) } : {}),
     ...(input.agentSessionKey !== undefined
       ? { agentSessionKey: text(input.agentSessionKey, "agentSessionKey", 1) }
@@ -286,11 +348,34 @@ export function normalizeWorkboardSessionsBoardSpec(value: unknown): WorkboardSe
   };
 }
 
-/** Columns and scope replace their previous values; omitted fields stay unchanged. */
 export function patchWorkboardSessionsBoardSpec(
   current: WorkboardSessionsBoardSpec,
   value: unknown,
 ): WorkboardSessionsBoardSpec {
-  const patch = record(value, "sessions board patch", SPEC_KEYS);
-  return normalizeWorkboardSessionsBoardSpec({ ...current, ...patch });
+  const { scopeChanges, ...patch } = record(value, "sessions board patch", [
+    ...SPEC_KEYS,
+    "scopeChanges",
+  ]);
+  if (scopeChanges === undefined) {
+    return normalizeWorkboardSessionsBoardSpec({ ...current, ...patch });
+  }
+  if (patch.scope !== undefined) {
+    throw new Error("A Sessions board patch cannot replace and edit scope together.");
+  }
+  const { hideSessionKey, ...options } = record(scopeChanges, "scopeChanges", [
+    ...SCOPE_KEYS,
+    "hideSessionKey",
+  ]);
+  const scope = { ...current.scope, ...options };
+  if (hideSessionKey !== undefined) {
+    scope.hiddenSessionKeys = [
+      ...(current.scope?.hiddenSessionKeys ?? []),
+      text(hideSessionKey, "hidden session key", 1),
+    ];
+  }
+  return normalizeWorkboardSessionsBoardSpec({
+    ...current,
+    ...patch,
+    scope: Object.fromEntries(Object.entries(scope).filter(([, entry]) => entry !== null)),
+  });
 }

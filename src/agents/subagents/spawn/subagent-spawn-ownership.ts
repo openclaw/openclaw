@@ -5,7 +5,6 @@ import {
   resolveMainSessionAlias,
 } from "../../tools/sessions-helpers.js";
 
-/** Normalizes requester/completion owner aliases into internal and display session keys. */
 export function resolveSubagentSpawnOwnership(params: {
   cfg: OpenClawConfig;
   agentSessionKey?: string;
@@ -19,7 +18,6 @@ export function resolveSubagentSpawnOwnership(params: {
   const completionRequesterSessionKey = completionOwnerKey
     ? resolveInternalSessionKey({ key: completionOwnerKey, alias })
     : controllerSessionKey;
-  // Completion ownership can differ from control ownership when a parent proxies the spawn.
   const completionRequesterDisplayKey = resolveDisplaySessionKey({
     key: completionRequesterSessionKey,
     alias,

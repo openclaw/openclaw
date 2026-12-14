@@ -1,4 +1,4 @@
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import type { OAuthClientProvider } from "@modelcontextprotocol/client";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { ensureMcpOAuthPendingSchema } from "../state/openclaw-state-db-schema-additive.js";
 import {
@@ -16,7 +16,6 @@ import { createMcpOAuthClientProvider } from "./mcp-oauth-provider.js";
 import type { McpOAuthStore } from "./mcp-oauth-store.js";
 import { replaceMcpOAuthStoreInDatabase, type McpOAuthDatabase } from "./mcp-oauth-store.kernel.js";
 
-/** Complete synthetic fixture records; never used while a test producer is running. */
 export function seedMcpOAuthStoreForTest(
   storeKey: string,
   store: McpOAuthStore,
@@ -59,7 +58,6 @@ export function withMcpOAuthTestLease<T>(
   );
 }
 
-/** A provider never escapes the callback that retains its real store lease. */
 export function withMcpOAuthProviderForTest<T>(
   params: Omit<Parameters<typeof createMcpOAuthClientProvider>[0], "lease" | "storeContext">,
   run: (provider: OAuthClientProvider) => Promise<T>,
@@ -67,6 +65,21 @@ export function withMcpOAuthProviderForTest<T>(
   return withMcpOAuthTestLease(params.identity.storeKey, async (lease, storeContext) => {
     const provider = await createMcpOAuthClientProvider({ ...params, lease, storeContext });
     return await run(provider);
+  });
+}
+
+export async function saveMcpOAuthAccessTokenForTest(
+  identity: McpOAuthIdentity,
+  accessToken: string,
+  expiresIn = 3600,
+): Promise<void> {
+  await withMcpOAuthProviderForTest({ identity }, async (provider) => {
+    await provider.saveTokens({
+      access_token: accessToken,
+      refresh_token: "test-auth-token",
+      token_type: "Bearer",
+      expires_in: expiresIn,
+    });
   });
 }
 

@@ -1,8 +1,8 @@
-// Read-only managed Gateway ownership and runtime selection for update planning.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createConfigIO } from "../../config/io.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -10,17 +10,21 @@ import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import { resolvePinnedDaemonRuntimePath } from "../../daemon/runtime-paths.js";
 import {
   formatServiceInspectionReason,
+  ServiceStartRefusalError,
   type ServiceInspectionReason,
 } from "../../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
   resolveGatewayServiceInstallationRefreshRoot,
   resolveManagedServiceNodeRunner,
+  resolveServiceEntrypointIndex,
   summarizeGatewayServiceLayout,
 } from "../../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import {
+  canPreserveGatewayServiceDefinitionOverrides,
   hasGatewayServiceDefinitionOverrides,
+  resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
   type GatewayServiceState,
   type GatewayServiceUnitInspection,
@@ -33,6 +37,10 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { assertGatewayServiceMutationAllowed } from "../../infra/gateway-supervision.js";
+import {
+  GIT_RELEASE_LAUNCHER,
+  resolveGitReleaseEntrypointForForwardingTree,
+} from "../../infra/git-release-paths.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../../infra/install-owner.js";
 import { probePortUsage } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
@@ -40,39 +48,59 @@ import {
   createUpdateFailureFact,
   type UpdateFailureFact,
 } from "../../infra/update-failure-facts.js";
-import {
-  createFreeBsdPkgOwnershipInspection,
-  type FreeBsdPkgOwnershipInspection,
-} from "../../infra/update-freebsd-pkg-ownership.js";
 import type { UPDATE_PREFLIGHT_DETAILS } from "../../infra/update-preflight-details.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
+import {
+  createSystemPackageOwnershipInspection,
+  type SystemPackageOwnershipInspection,
+} from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { defaultRuntime } from "../../runtime.js";
+import { formatCliCommand } from "../command-format.js";
 import { resolveNodeRunner } from "./shared.js";
 import type {
   ManagedGatewayUpdateVerdict,
   ManagedServicePackageUpdatePlan,
+  ManagedServiceStopParams,
 } from "./update-command-service-context-types.js";
+import { resolveUpdateServiceHeapEnv } from "./update-command-service-env.js";
 
 export class GatewayServiceUpdateOwnershipError extends Error {
   readonly failureFacts: UpdateFailureFact[];
 
   constructor(
-    message: string,
+    message: string | { message: string; failureFacts: UpdateFailureFact[] },
     cause: unknown,
     inspectionReason?: ServiceInspectionReason,
     code?: keyof typeof UPDATE_PREFLIGHT_DETAILS,
   ) {
-    super(inspectionReason ? formatServiceInspectionReason(inspectionReason) : message, { cause });
+    super(typeof message === "string" ? message : message.message, { cause });
     this.name = "GatewayServiceUpdateOwnershipError";
-    this.failureFacts = [
-      createUpdateFailureFact({
-        check: "managed-service",
-        code: inspectionReason ?? code ?? "service-ownership-unverified",
-        message: this.message,
-      }),
-    ];
+    this.failureFacts =
+      typeof message !== "string"
+        ? message.failureFacts
+        : serviceFailureFacts(message, inspectionReason ?? code ?? "service-ownership-unverified");
   }
+}
+
+function serviceFailureFacts(message: string, code: string): UpdateFailureFact[] {
+  return message
+    .split("\n")
+    .filter((line, index) => index === 0 || !line.startsWith(GATEWAY_SERVICE_INSPECTION_WARNING))
+    .slice(0, 5)
+    .map((line) => createUpdateFailureFact({ check: "managed-service", code, message: line }));
+}
+
+export function collectServiceInspectionFailureFacts(
+  verdict: ManagedGatewayUpdateVerdict | undefined,
+): UpdateFailureFact[] | undefined {
+  return verdict?.kind === "unavailable"
+    ? serviceFailureFacts(
+        verdict.message,
+        verdict.inspectionReason ?? "service-inspection-unavailable",
+      )
+    : undefined;
 }
 
 export function assertGatewayServiceAdmissionUnchanged(
@@ -83,7 +111,7 @@ export function assertGatewayServiceAdmissionUnchanged(
   if (expectedVerdict && expectedVerdict.kind !== serviceUpdateVerdict.kind) {
     throw new GatewayServiceUpdateOwnershipError(
       serviceUpdateVerdict.kind === "unavailable"
-        ? "Gateway service ownership could not be verified because inspection is unavailable. Run `openclaw gateway status --deep` and retry."
+        ? `Gateway service inspection is unavailable. Run \`systemctl --user status openclaw-gateway\` and \`openclaw gateway status --deep\` before retrying.\n${serviceUpdateVerdict.message}`
         : "Gateway service ownership changed after database admission; run `openclaw gateway status --deep` and retry.",
       undefined,
       serviceUpdateVerdict.kind === "unavailable"
@@ -97,8 +125,6 @@ export function assertGatewayServiceAdmissionUnchanged(
     serviceUpdateVerdict.kind === "owned" &&
     expectedVerdict.fingerprint !== serviceUpdateVerdict.fingerprint
   ) {
-    // Permission to refresh a writable definition after install does not allow
-    // its environment to change between database admission and native preparation.
     throw new GatewayServiceUpdateOwnershipError(
       "Gateway service definition changed after database admission; retry against its current configuration.",
       undefined,
@@ -141,16 +167,34 @@ export function isGatewayServiceManagementAllowedForUpdate(
 }
 
 export const GATEWAY_SERVICE_INSPECTION_WARNING =
-  "Gateway service inspection is unavailable; automatic service restart was skipped. Restart the Gateway you launched manually after the update. Any recorded service definition was left unchanged; inspect it with `openclaw gateway status --deep`.";
+  "Gateway service inspection is unavailable; automatic service restart was skipped. Any recorded service definition was left unchanged; inspect it with `openclaw gateway status --deep`.";
 
-function serviceInspectionWarningMessage(state: GatewayServiceState): string {
-  if (state.inspectionReason) {
-    return `${GATEWAY_SERVICE_INSPECTION_WARNING} ${formatServiceInspectionReason(state.inspectionReason)}`;
+export async function serviceInspectionWarningMessage(
+  state?: GatewayServiceState,
+  env: NodeJS.ProcessEnv = state?.env ?? process.env,
+): Promise<string> {
+  const owner = await readActiveGatewayLockIdentity({ env, timeoutMs: 1_000 }).catch(
+    () => undefined,
+  );
+  const runtime = state?.runtime;
+  const warning = [
+    GATEWAY_SERVICE_INSPECTION_WARNING,
+    owner
+      ? `A Gateway (pid ${owner.pid}, state owner since ${owner.createdAt}) holds the state.`
+      : "",
+    state?.installed || state?.command?.sourcePath
+      ? "A service definition is present and was left unchanged."
+      : "",
+    `Stop the Gateway through its owner (\`${formatCliCommand("openclaw gateway stop --force")}\` for the managed service), then run \`${formatCliCommand("openclaw update repair")}\`.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (state?.inspectionReason) {
+    return `${state.runtime?.inspectionFailure?.detail ?? formatServiceInspectionReason(state.inspectionReason)}\n${warning}`;
   }
   if (process.platform === "freebsd") {
-    return `${GATEWAY_SERVICE_INSPECTION_WARNING} On FreeBSD, use the Gateway's rc.d or foreground process owner for service management.`;
+    return `${warning} On FreeBSD, use the Gateway's rc.d or foreground process owner for service management.`;
   }
-  const runtime = state.runtime;
   const tasksCurrent = runtime?.systemd?.tasksCurrent;
   if (
     process.platform === "linux" &&
@@ -160,10 +204,12 @@ function serviceInspectionWarningMessage(state: GatewayServiceState): string {
     tasksCurrent !== undefined &&
     tasksCurrent > 0
   ) {
-    return `${GATEWAY_SERVICE_INSPECTION_WARNING} Processes remain in the systemd service cgroup (${tasksCurrent} tasks). Have their owner stop them before state maintenance.`;
+    return `${warning} Processes remain in the systemd service cgroup (${tasksCurrent} tasks). Have their owner stop them before state maintenance.`;
   }
   const detail = runtime?.inspectionFailure?.detail;
-  return GATEWAY_SERVICE_INSPECTION_WARNING + (detail ? ` ${detail}` : "");
+  return detail && (process.platform !== "linux" || /^(?:systemctl|busctl) --/.test(detail))
+    ? `${detail}\n${warning}`
+    : warning;
 }
 
 export function observedSystemdManagerUid(state: GatewayServiceState): number | undefined {
@@ -176,15 +222,25 @@ export function observedSystemdManagerUid(state: GatewayServiceState): number | 
 export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   root?: string;
   state: GatewayServiceState;
+  updateInstallKind?: ManagedServiceStopParams["updateInstallKind"];
   retainedCommand?: boolean;
   allowIncompleteInspection?: boolean;
   allowInstallRootChange?: boolean;
 }): Promise<ManagedGatewayUpdateVerdict> {
   const { state } = params;
+  const refusal = state.runtime?.systemd?.startRefusal;
+  if (refusal) {
+    throw new GatewayServiceUpdateOwnershipError(
+      refusal.message,
+      new ServiceStartRefusalError(refusal),
+      undefined,
+      "service-mutation-refused",
+    );
+  }
   const { command } = state;
-  const unavailable = (): ManagedGatewayUpdateVerdict => ({
+  const unavailable = async (): Promise<ManagedGatewayUpdateVerdict> => ({
     kind: "unavailable",
-    message: serviceInspectionWarningMessage(state),
+    message: await serviceInspectionWarningMessage(state),
     ...(state.inspectionReason ? { inspectionReason: state.inspectionReason } : {}),
   });
   if (!command) {
@@ -201,8 +257,6 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
       ? { kind: "absent" }
       : unavailable();
   }
-  // Direct Windows actions are readable, but the updater cannot restore them
-  // through its managed CMD/VBS definition and control owners.
   if (process.platform === "win32" && !command.sourcePath) {
     return unavailable();
   }
@@ -214,8 +268,6 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   ) {
     return unavailable();
   }
-  // Updaters through 2026.9.4 omit selection provenance and known-empty systemd overrides.
-  // Keep their fingerprint while discovery and runtime pinning retain the full snapshot.
   const { startupEntryPaths: _startupEntryPaths, ...fingerprintCommand } = command;
   if (!hasGatewayServiceDefinitionOverrides(fingerprintCommand)) {
     delete fingerprintCommand.managedDefinition;
@@ -225,7 +277,6 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   if (Buffer.byteLength(serialized) > 4 * 1024 * 1024) {
     return unavailable();
   }
-  // The service's payload owner also controls updates invoked from another installation.
   const layout = await summarizeGatewayServiceLayout(command);
   const installOwner = await readInstallOwner(layout?.packageRootReal ?? null);
   if (installOwner) {
@@ -236,13 +287,10 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
       "service-mutation-refused",
     );
   }
-  // Early selection verifies the service's own package before it may redirect the invoker.
   const root = params.root ?? layout?.packageRootReal;
   if (!root) {
     return unavailable();
   }
-  // Lifecycle authority follows the effective launcher, not the writable base
-  // that a drop-in may replace with a different installation.
   const ownsRoot = await gatewayServiceCommandUsesRoot({ root, command });
   if (ownsRoot === null && !params.retainedCommand) {
     return unavailable();
@@ -268,12 +316,15 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
         kind: "owned",
         root,
         fingerprint,
-        refreshDefinition: (state.definitionMutationCapability?.kind ?? "writable") === "writable",
+        refreshDefinition:
+          (state.definitionMutationCapability?.kind ?? "writable") === "writable" &&
+          (params.updateInstallKind === "package" ||
+            (!command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) &&
+              !isForwardedServiceEntrypoint(command))),
       }
     : { kind: "unresolved", root, fingerprint };
 }
 
-/** Update ownership requires the effective loaded command and an admitted manager route. */
 export function readGatewayServiceStateForUpdate(
   service: GatewayService,
   env: NodeJS.ProcessEnv | undefined,
@@ -288,12 +339,26 @@ export function readGatewayServiceStateForUpdate(
       loadForInspection,
       validateEnvBeforeStatusRead: assertGatewayServiceManagementAllowedForUpdate,
       timeoutMs,
-    });
+    })
+      .then((state) => ({
+        ...state,
+        env: resolveUpdateServiceHeapEnv(state.env, env, state.command?.programArguments),
+      }))
+      .catch((error: unknown) => {
+        if (error instanceof ServiceStartRefusalError) {
+          throw new GatewayServiceUpdateOwnershipError(
+            error.message,
+            error,
+            undefined,
+            "service-mutation-refused",
+          );
+        }
+        throw error;
+      });
   if (process.platform !== "linux" || inspection?.managerUid === undefined) {
     return read();
   }
   const { managerUid } = inspection;
-  // systemd may collect a stopped unit; loading its metadata retains both owners.
   return withGatewayServiceOperationLock(env ?? process.env, async (assertNative) => {
     const assertCurrent = () => {
       assertNative();
@@ -306,7 +371,18 @@ export function readGatewayServiceStateForUpdate(
   });
 }
 
-/** Recorded launchers cannot select an update's package, Node, or state without live inspection. */
+export function isUpdateServiceManagerAvailable(inspect: Promise<boolean>): Promise<boolean> {
+  return inspect.then(
+    () => true,
+    (error: unknown) => {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      return false;
+    },
+  );
+}
+
 export async function readManagedGatewayServiceForUpdate(
   env: NodeJS.ProcessEnv,
   root?: string,
@@ -329,20 +405,15 @@ export async function readManagedGatewayServiceForUpdate(
         ? { ...state, command: state.command, verdict: inspection }
         : null;
     } catch (error) {
-      if (hasCommandProcessCleanupError(error)) {
+      if (
+        hasCommandProcessCleanupError(error) ||
+        (error instanceof GatewayServiceUpdateOwnershipError &&
+          error.cause instanceof ServiceStartRefusalError)
+      ) {
         throw error;
       }
       if (error instanceof GatewayServiceUpdateOwnershipError && service) {
-        // Probe only the invoker's manager; rejected record selectors must not route it.
-        const available = await service.isLoaded({ env }).then(
-          () => true,
-          (probeError: unknown) => {
-            if (hasCommandProcessCleanupError(probeError)) {
-              throw probeError;
-            }
-            return false;
-          },
-        );
+        const available = await isUpdateServiceManagerAvailable(service.isLoaded({ env }));
         if (available) {
           throw error;
         }
@@ -356,13 +427,47 @@ export async function tryRealpathOrResolve(value: string): Promise<string> {
   return await fs.realpath(path.resolve(value)).catch(() => path.resolve(value));
 }
 
+export function logManagedServicePackageUpdatePlan(plan: ManagedServicePackageUpdatePlan): void {
+  const { rootRedirect, nodeRunner } = plan;
+  if (rootRedirect) {
+    defaultRuntime.log(
+      theme.muted(`Targeting managed gateway service package root: ${rootRedirect.root}`),
+    );
+    defaultRuntime.log(
+      theme.warn(
+        `Shell OpenClaw root differs from the managed gateway service root: ${rootRedirect.previousRoot}`,
+      ),
+    );
+    if (nodeRunner) {
+      defaultRuntime.log(theme.muted(`Managed gateway service runtime: ${nodeRunner}`));
+    }
+  } else if (plan.serviceRoot) {
+    defaultRuntime.log(
+      theme.muted(
+        `Updating this installation and rebinding the managed Gateway from ${plan.serviceRoot} after ownership and runtime verification.`,
+      ),
+    );
+  } else if (nodeRunner) {
+    defaultRuntime.log(
+      theme.warn(
+        `Current runtime (${resolveNodeRunner()}) differs from the managed gateway service runtime (${nodeRunner}).`,
+      ),
+    );
+    defaultRuntime.log(
+      theme.muted(
+        "Using the managed service runtime for this update so the gateway can start after the upgrade.",
+      ),
+    );
+  }
+}
+
 export async function resolveManagedServicePackageUpdatePlan(params: {
   root: string;
-  pkgOwnership?: FreeBsdPkgOwnershipInspection;
+  pkgOwnership?: SystemPackageOwnershipInspection;
   rebind?: boolean;
 }): Promise<ManagedServicePackageUpdatePlan> {
   const pkgOwnership =
-    params.pkgOwnership ?? createFreeBsdPkgOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS);
+    params.pkgOwnership ?? createSystemPackageOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS);
   await pkgOwnership.assertUnowned(params.root);
   const plan: ManagedServicePackageUpdatePlan = {
     rootRedirect: null,
@@ -371,13 +476,11 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
   if (!isGatewayServiceManagementAllowedForUpdate(process.env)) {
     return plan;
   }
-  // Root and runtime planning share one effective command; mutation and restart
-  // revalidate independently so this snapshot cannot grant later service authority.
   const inspected = await readManagedGatewayServiceForUpdate(process.env);
   const command = inspected?.command ?? null;
   const layout = await summarizeGatewayServiceLayout(command);
   plan.serviceUnitTarget = layout?.entrypoint ?? "no service entrypoint found";
-  if (!layout?.packageRootReal) {
+  if (!inspected || !layout?.packageRootReal) {
     return plan;
   }
   const serviceRoot = layout?.packageRoot;
@@ -389,8 +492,15 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
   const executable = command?.programArguments[0];
   const serviceBun = executable && isBunRuntime(executable);
   const serviceNode = serviceBun
-    ? await resolvePinnedDaemonRuntimePath(executable, "bun", inspected?.env ?? process.env)
+    ? await resolvePinnedDaemonRuntimePath(executable, "bun", inspected.env)
     : resolveManagedServiceNodeRunner(command);
+  plan.service = {
+    running: inspected.running,
+    serviceUpdateVerdict: inspected.verdict,
+    serviceEnv: inspected.env,
+    serviceDefinitionEnv: resolveManagedGatewayServiceCommand(command)?.environment ?? {},
+    serviceNodeRunner: serviceNode,
+  };
   if (
     serviceNode &&
     (differentRoot ||
@@ -401,14 +511,12 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
     plan.nodeRunner = serviceNode;
   }
   if (serviceRoot && differentRoot) {
-    // Only an owned, writable definition can move from serving A to invoking B.
-    // Bun and protected definitions retain the existing service-root update path.
     if (
       !serviceBun &&
       params.rebind !== false &&
       process.platform !== "win32" &&
-      !hasGatewayServiceDefinitionOverrides(command) &&
-      inspected?.verdict.refreshDefinition === true
+      canPreserveGatewayServiceDefinitionOverrides(command) &&
+      inspected.verdict.refreshDefinition
     ) {
       plan.serviceRoot = serviceRoot;
     } else {
@@ -416,6 +524,16 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
     }
   }
   return plan;
+}
+
+function isForwardedServiceEntrypoint(command: GatewayServiceCommandConfig): boolean {
+  const index = resolveServiceEntrypointIndex(command.programArguments);
+  const entrypoint = index === undefined ? undefined : command.programArguments[index];
+  return (
+    entrypoint !== undefined &&
+    path.isAbsolute(entrypoint) &&
+    resolveGitReleaseEntrypointForForwardingTree(entrypoint) !== null
+  );
 }
 
 export async function gatewayServiceCommandUsesRoot(params: {
@@ -444,15 +562,16 @@ export async function resolveUpdatedGatewayRestartPort(params: {
 }): Promise<number> {
   const env = params.serviceEnv ?? params.processEnv ?? process.env;
   let config = params.config;
-  if (params.serviceCommand) {
-    // Preserved launchers keep their explicit port and their own config context;
-    // refresh callers omit the old command and use the intended new configuration.
-    const port = parseTcpPortFromArgs(params.serviceCommand.programArguments);
+  const serviceCommand = params.serviceCommand?.foreignServiceAccount
+    ? null
+    : params.serviceCommand;
+  if (serviceCommand) {
+    const port = parseTcpPortFromArgs(serviceCommand.programArguments);
     if (port !== null) {
       return port;
     }
   }
-  if (params.serviceCommand || !config) {
+  if (serviceCommand || !config) {
     config = await createConfigIO({
       env,
       observe: false,

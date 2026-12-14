@@ -1,4 +1,3 @@
-/** Non-deep audit facade for cheap summary/config findings. */
 export {
   collectAttackSurfaceSummaryFindings,
   collectCrossAgentSessionAccessFindings,
@@ -16,7 +15,6 @@ export {
   collectNodeDenyCommandPatternFindings,
   collectSandboxDangerousConfigFindings,
   collectSandboxDockerNoopFindings,
-  collectSecretsInConfigFindings,
   collectSyncedFolderFindings,
 } from "./audit-extra.sync.js";
 
@@ -28,3 +26,4 @@ export {
 } from "./audit-extra.async.js";
 export { collectWorkspaceSkillSymlinkEscapeFindings } from "../skills/security/workspace-audit.js";
 export { collectPluginsTrustFindings } from "./audit-plugins-trust.js";
+export { collectSecretsInConfigFindings } from "./audit-secrets.js";

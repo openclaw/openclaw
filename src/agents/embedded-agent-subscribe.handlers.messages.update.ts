@@ -1,19 +1,26 @@
-/**
- * Handles assistant message deltas, reasoning, directives, and block replies.
- */
-import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { scanReasoningTags } from "../../packages/markdown-core/src/reasoning-tags.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { AssistantMessage } from "../llm/types.js";
-import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
+import {
+  parseAssistantTextSignature,
+  readAssistantTextBlocksForPhase,
+  resolveAssistantMessagePhase,
+} from "../shared/chat-message-content.js";
+import {
+  hasUnsettledPlainTextToolCall,
+  toolCallXmlTextFilter,
+} from "../shared/text/assistant-visible-text.js";
 import { downgradedToolCallTextFilter } from "../shared/text/downgraded-tool-call-text.js";
-import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
+import {
+  createTextProjection,
+  trimTextFilter,
+  type TextProjection,
+} from "../shared/text/text-projection.js";
 import { resolveCurrentSourceMessagingToolPartial } from "./embedded-agent-helpers/messaging-dedupe.js";
 import { updateLiveEditDiffProgress } from "./embedded-agent-live-edit-diff.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
-import {
-  mergeReplyDirectiveResults,
-  recordPendingAssistantReplyDirectives,
-} from "./embedded-agent-subscribe.handlers.messages.replies.js";
+import { recordPendingAssistantReplyDirectives } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import {
   extractAssistantStreamSnapshot,
   reconcileBlockReplySnapshot,
@@ -21,10 +28,9 @@ import {
 import {
   emitAssistantCommentaryStreamData,
   emitAssistantMessageStart,
+  emitPersistentReasoning,
   emitReasoningEnd,
-  hasMessageToolOnlySourceDelivery,
-  isAnthropicAssistantMessage,
-  isOpenAiCompletionsAssistantMessage,
+  shouldSuppressSourceReplyOutput,
   isResponsesApiAssistantMessage,
   isSubscribeTranscriptOnlyOpenClawAssistantMessage,
   openReasoningStream,
@@ -32,7 +38,7 @@ import {
   resolveAssistantStreamContentIndex,
   resolveAssistantStreamItemId,
   resolveAssistantTextChunk,
-  resolveStreamingReply,
+  createStreamingReplyResolver,
   scopeAssistantMessageToStreamBlock,
   shouldSuppressDeterministicApprovalOutput,
 } from "./embedded-agent-subscribe.handlers.messages.stream.js";
@@ -42,20 +48,19 @@ import type {
 } from "./embedded-agent-subscribe.handlers.types.js";
 import { appendRawStream } from "./embedded-agent-subscribe.raw-stream.js";
 import {
+  createAssistantCommentaryProjection,
+  createAssistantStreamBlockState,
   createAssistantVisibleStreamText,
   createThinkingTagStreamState,
   extractAssistantCommentaryText,
   extractAssistantThinking,
-  extractAssistantVisibleText,
   extractThinkingFromTaggedStream,
 } from "./embedded-agent-utils.js";
-import type { AgentEvent, AgentMessage } from "./runtime/index.js";
-
-const REASONING_TAG_RE = /<\s*\/?\s*(?:(?:antml:|mm:)?(?:think(?:ing)?|thought)|antthinking)\b/i;
+import type { AgentEvent } from "./runtime/index.js";
 
 export function handleMessageUpdate(
   ctx: EmbeddedAgentSubscribeContext,
-  evt: AgentEvent & { message: AgentMessage; assistantMessageEvent?: unknown },
+  evt: Extract<AgentEvent, { type: "message_update" }>,
 ): Promise<void> | undefined {
   const msg = evt.message;
   if (msg?.role !== "assistant" || isSubscribeTranscriptOnlyOpenClawAssistantMessage(msg)) {
@@ -63,13 +68,12 @@ export function handleMessageUpdate(
   }
 
   ctx.noteLastAssistant(msg);
-  const assistantEvent = evt.assistantMessageEvent;
-  const assistantRecord =
-    assistantEvent && typeof assistantEvent === "object"
-      ? (assistantEvent as Record<string, unknown>)
-      : undefined;
-  const evtType = typeof assistantRecord?.type === "string" ? assistantRecord.type : "";
-  if (evtType !== "text_delta") {
+  const assistantRecord = asOptionalObjectRecord(evt.assistantMessageEvent);
+  const evtType = assistantRecord?.type;
+  const textDelta = evtType === "text_delta";
+  const finalText = evtType === "text_end";
+  const isTextEvent = textDelta || finalText || evtType === "text_start";
+  if (!textDelta) {
     ctx.flushAssistantStream();
   }
   const liveEditDiff = updateLiveEditDiffProgress(ctx.state.liveEditDiffStateById, assistantRecord);
@@ -82,111 +86,94 @@ export function handleMessageUpdate(
       callback: () => ctx.params.onAgentEvent?.({ stream: "tool", data }),
     });
   }
-  const eventAssistantMessage =
+  const partialAssistant =
     assistantRecord?.partial && typeof assistantRecord.partial === "object"
       ? (assistantRecord.partial as AssistantMessage)
       : msg;
-  const isResponsesTextEvent =
-    isResponsesApiAssistantMessage(eventAssistantMessage) &&
-    (evtType === "text_start" || evtType === "text_delta" || evtType === "text_end");
-  const assistantPhase = resolveAssistantMessagePhase(msg);
-  const suppressVisibleAssistantOutput = assistantPhase === "commentary";
-  if (suppressVisibleAssistantOutput && !isResponsesTextEvent) {
-    // Even hidden commentary closes the preceding visible-text scope.
-    ctx.flushAssistantStream();
-    const commentaryText = extractAssistantCommentaryText(msg);
-    if (commentaryText) {
-      appendRawStream(
-        () => ({
-          ts: Date.now(),
-          event: "assistant_text_stream",
-          runId: ctx.params.runId,
-          sessionId: (ctx.params.session as { id?: string }).id,
-          evtType: "commentary_update",
-          delta: "",
-          content: commentaryText,
-        }),
-        ctx.params.sessionKey,
-      );
-      emitAssistantCommentaryStreamData(ctx, msg, false, commentaryText);
-    }
-    return undefined;
-  }
-  const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
-  const suppressMessageToolOnlySourceReplyOutput = hasMessageToolOnlySourceDelivery(ctx);
-
-  if (evtType === "thinking_start" || evtType === "thinking_delta" || evtType === "thinking_end") {
-    if (
-      !suppressMessageToolOnlySourceReplyOutput &&
-      (evtType === "thinking_start" || evtType === "thinking_delta")
-    ) {
-      openReasoningStream(ctx);
-    }
-    const thinkingDelta = typeof assistantRecord?.delta === "string" ? assistantRecord.delta : "";
-    const thinkingContent =
-      typeof assistantRecord?.content === "string" ? assistantRecord.content : "";
+  const isResponsesTextEvent = isTextEvent && isResponsesApiAssistantMessage(partialAssistant);
+  const recordRawStream = (
+    event: "assistant_text_stream" | "assistant_thinking_stream",
+    eventType: string,
+    delta: string,
+    content: string,
+  ) =>
     appendRawStream(
       () => ({
         ts: Date.now(),
-        event: "assistant_thinking_stream",
+        event,
         runId: ctx.params.runId,
         sessionId: (ctx.params.session as { id?: string }).id,
-        evtType,
-        delta: thinkingDelta,
-        content: thinkingContent,
+        evtType: eventType,
+        delta,
+        content,
       }),
       ctx.params.sessionKey,
     );
-    // Emit-always: emitReasoningStream always reaches the bus/archive; the
-    // streamReasoning rendering hook and message_tool_only source suppression
-    // are gated downstream (dispatch wrapProgressCallback, #92738), so emission
-    // here stays unconditional.
-    // Prefer full partial-message thinking when available; fall back to event payloads.
-    const block =
-      Array.isArray(msg.content) && msg.content.length === 1 ? msg.content[0] : undefined;
-    const nativeThinking = block?.type === "thinking" ? block : undefined;
-    ctx.emitReasoningStream(
-      nativeThinking ?? (extractAssistantThinking(msg) || thinkingContent || thinkingDelta),
-      nativeThinking ? thinkingContent || thinkingDelta : undefined,
-    );
-    if (evtType === "thinking_end" && !suppressMessageToolOnlySourceReplyOutput) {
-      // Mirror the open gate above: when message-tool-only delivery has made the
-      // reasoning lane private, do not force-open it just to close it — that
-      // would fire the lane's end hook (onReasoningEnd) for a lane that never
-      // rendered, leaking the boundary signal.
-      if (!ctx.state.reasoningStreamOpen) {
-        openReasoningStream(ctx);
-      }
+  if (!isResponsesTextEvent && resolveAssistantMessagePhase(msg) === "commentary") {
+    ctx.flushAssistantStream();
+    const index = resolveAssistantStreamContentIndex(assistantRecord?.contentIndex);
+    const pending = ctx.state.commentaryAppend;
+    ctx.state.commentaryAppend =
+      textDelta &&
+      assistantRecord?.partial === undefined &&
+      typeof assistantRecord?.delta === "string" &&
+      index !== undefined &&
+      (pending === undefined || pending?.index === index)
+        ? { index, delta: (pending?.delta ?? "") + assistantRecord.delta }
+        : null;
+    if (textDelta && Date.now() < (ctx.state.nextCommentaryAt ?? 0)) {
+      return undefined;
+    }
+    const append = ctx.state.commentaryAppend;
+    ctx.state.commentaryAppend = undefined;
+    emitAssistantCommentaryStreamData(ctx, msg, false, append ?? undefined, (text) => {
+      ctx.state.nextCommentaryAt = Date.now() + 75;
+      recordRawStream("assistant_text_stream", "commentary_update", "", text);
+    });
+    return undefined;
+  }
+  if (!isResponsesTextEvent) {
+    ctx.state.commentaryStreams = undefined;
+  }
+  ctx.state.commentaryAppend = undefined;
+  const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx);
+  const delta = typeof assistantRecord?.delta === "string" ? assistantRecord.delta : "";
+  const content = typeof assistantRecord?.content === "string" ? assistantRecord.content : "";
+
+  if (evtType === "thinking_start" || evtType === "thinking_delta" || evtType === "thinking_end") {
+    if (!suppressSourceReplyOutput && evtType !== "thinking_end") {
+      openReasoningStream(ctx);
+    }
+    recordRawStream("assistant_thinking_stream", evtType, delta, content);
+    ctx.emitReasoningStream(Array.isArray(msg.content) ? msg.content : [], content || delta);
+    if (evtType === "thinking_end" && !suppressSourceReplyOutput) {
+      openReasoningStream(ctx);
       emitReasoningEnd(ctx);
+      if (ctx.state.includeReasoning && ctx.state.blockReplyBreak === "text_end") {
+        emitPersistentReasoning(ctx, extractAssistantThinking(msg) || content);
+      }
     }
     return undefined;
   }
 
-  if (evtType !== "text_delta" && evtType !== "text_start" && evtType !== "text_end") {
+  if (!isTextEvent) {
     return undefined;
   }
 
-  const delta = typeof assistantRecord?.delta === "string" ? assistantRecord.delta : "";
-  const content = typeof assistantRecord?.content === "string" ? assistantRecord.content : "";
+  recordRawStream("assistant_text_stream", evtType, delta, content);
 
-  appendRawStream(
-    () => ({
-      ts: Date.now(),
-      event: "assistant_text_stream",
-      runId: ctx.params.runId,
-      sessionId: (ctx.params.session as { id?: string }).id,
-      evtType,
-      delta,
-      content,
-    }),
-    ctx.params.sessionKey,
-  );
-
-  const partialAssistant = eventAssistantMessage;
+  const suppressReply =
+    ctx.params.silentExpected ||
+    shouldSuppressDeterministicApprovalOutput(ctx.state) ||
+    suppressSourceReplyOutput;
   const priorBlockText = ctx.state.streamBlockText;
   const priorBlockFinal = ctx.state.streamBlockFinal;
   const priorBlockIndex = ctx.state.lastAssistantStreamContentIndex;
   const streamContentIndex = resolveAssistantStreamContentIndex(assistantRecord?.contentIndex);
+  const pairedIndices = priorBlockIndex !== undefined && streamContentIndex !== undefined;
+  if (isResponsesTextEvent && pairedIndices && streamContentIndex < priorBlockIndex) {
+    return undefined;
+  }
   const streamItemId = resolveAssistantStreamItemId({
     contentIndex: streamContentIndex,
     message: partialAssistant,
@@ -194,12 +181,7 @@ export function handleMessageUpdate(
   const blockSourceIndex =
     resolveAssistantStreamBlockIndex(partialAssistant, streamContentIndex, streamItemId) ??
     streamContentIndex;
-  const priorSourceIndex =
-    resolveAssistantStreamBlockIndex(
-      partialAssistant,
-      priorBlockIndex,
-      ctx.state.lastAssistantStreamItemId,
-    ) ?? priorBlockIndex;
+  const previousStreamItemId = ctx.state.lastAssistantStreamItemId;
   const streamAssistant = scopeAssistantMessageToStreamBlock(
     partialAssistant,
     streamContentIndex,
@@ -207,37 +189,19 @@ export function handleMessageUpdate(
   );
   const deliveryPhase = resolveAssistantMessagePhase(streamAssistant);
   const isPhasePendingResponsesTextItem =
-    evtType !== "text_end" &&
-    !deliveryPhase &&
-    Boolean(streamItemId) &&
-    isResponsesApiAssistantMessage(partialAssistant);
-  // These transports resolve commentary only at the tool boundary. Withhold
-  // early unphased deltas from durable block replies until that decision exists.
-  const isPhasePendingAnthropicText =
-    evtType !== "text_end" && !deliveryPhase && isAnthropicAssistantMessage(partialAssistant);
-  const isCompletionsAssistant = isOpenAiCompletionsAssistantMessage(partialAssistant);
-  const isPhasePendingCompletionsText = !deliveryPhase && isCompletionsAssistant;
-  const isReasoningCompletionsText =
-    isCompletionsAssistant && partialAssistant.openclawDelivery?.textPhaseRequiresTerminal === true;
-  const hasResponsesContentIndex =
-    streamContentIndex !== undefined && isResponsesApiAssistantMessage(partialAssistant);
+    isResponsesTextEvent && !finalText && !deliveryPhase && Boolean(streamItemId);
   let streamItemChanged = false;
   let deliveryItemId = streamItemId;
   if (
-    (deliveryPhase || isPhasePendingResponsesTextItem || hasResponsesContentIndex) &&
+    (deliveryPhase ||
+      isPhasePendingResponsesTextItem ||
+      (isResponsesTextEvent && streamContentIndex !== undefined)) &&
     (streamContentIndex !== undefined || streamItemId)
   ) {
-    const previousStreamContentIndex = ctx.state.lastAssistantStreamContentIndex;
-    const previousStreamItemId = ctx.state.lastAssistantStreamItemId;
-    const contentIndexChanged =
-      previousStreamContentIndex !== undefined &&
-      streamContentIndex !== undefined &&
-      previousStreamContentIndex !== streamContentIndex;
-    const itemIdChangedWithoutIndexes =
-      (previousStreamContentIndex === undefined || streamContentIndex === undefined) &&
-      Boolean(previousStreamItemId && streamItemId && previousStreamItemId !== streamItemId);
-    if (contentIndexChanged || itemIdChangedWithoutIndexes) {
-      streamItemChanged = true;
+    streamItemChanged = pairedIndices
+      ? priorBlockIndex !== streamContentIndex
+      : Boolean(previousStreamItemId && streamItemId && previousStreamItemId !== streamItemId);
+    if (streamItemChanged) {
       void ctx.flushBlockReplyBuffer({ assistantMessageIndex: ctx.state.assistantMessageIndex });
       ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
       ctx.state.blockReplyScopeStart = {
@@ -245,190 +209,200 @@ export function handleMessageUpdate(
         itemId: streamItemId,
       };
       emitAssistantMessageStart(ctx);
-    } else if (
-      previousStreamContentIndex !== undefined &&
-      streamContentIndex === previousStreamContentIndex &&
-      previousStreamItemId
-    ) {
-      // Snapshot-extension items can rotate provider ids while retaining one logical block.
-      // Keep the original live key so downstream commentary accumulators do not split it.
+    } else if (pairedIndices && previousStreamItemId) {
       deliveryItemId = previousStreamItemId;
     }
     ctx.state.lastAssistantStreamItemId = deliveryItemId;
   }
   if (streamContentIndex !== undefined) {
-    if (streamContentIndex !== ctx.state.lastAssistantStreamContentIndex) {
+    if (!streamItemChanged && streamContentIndex !== priorBlockIndex) {
       ctx.flushAssistantStream();
       ctx.state.streamBlockText = "";
-      ctx.state.streamBlockFinal = false;
     }
     ctx.state.lastAssistantStreamContentIndex = streamContentIndex;
   }
-  const chunk = resolveAssistantTextChunk({
+  let chunk = resolveAssistantTextChunk({
     evtType,
     delta,
     content,
     accumulatedText: ctx.state.streamBlockText,
   });
   ctx.state.streamBlockText += chunk;
-  ctx.state.streamBlockFinal = evtType === "text_end";
-  // Responses text_start snapshots may already contain text replayed by the first delta.
-  // Keep starts lifecycle-only so commentary and final-answer lanes consume each byte once.
-  if (evtType === "text_start" && isResponsesApiAssistantMessage(partialAssistant)) {
+  ctx.state.streamBlockFinal = finalText;
+  if (evtType === "text_start" && isResponsesTextEvent) {
     return undefined;
   }
   if (deliveryPhase === "commentary") {
     if (ctx.state.assistantStream?.projection) {
-      ctx.state.assistantStream.projection.directiveCodePrefix = undefined;
+      ctx.state.assistantStream.projection = undefined;
     }
-    const isResponsesCommentary = isResponsesApiAssistantMessage(partialAssistant);
+    const isResponsesCommentary = isResponsesTextEvent;
     const hadResponsesCommentaryText = isResponsesCommentary && Boolean(ctx.state.deltaBuffer);
-    if (isResponsesCommentary && chunk) {
-      // Keep cumulative end events monotonic without feeding commentary into reply buffers.
-      ctx.state.deltaBuffer += chunk;
+    const hasCompletedText = evtType === "text_end" && typeof assistantRecord?.content === "string";
+    if (isResponsesCommentary && (chunk || hasCompletedText)) {
       ctx.state.deltaBufferIsCommentary = true;
+      if (hasCompletedText) {
+        // Responses can replace earlier deltas when the item completes.
+        ctx.state.streamBlockText = content;
+        ctx.state.deltaBuffer = content;
+      } else {
+        ctx.state.deltaBuffer += chunk;
+        ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
+      }
     }
+    if (textDelta && Date.now() < (ctx.state.nextCommentaryAt ?? 0)) {
+      return undefined;
+    }
+    ctx.state.nextCommentaryAt = Date.now() + 75;
     const commentaryText = isResponsesCommentary
       ? ctx.state.deltaBuffer
-      : extractAssistantCommentaryText(streamAssistant);
-    if (commentaryText && (chunk || !hadResponsesCommentaryText || evtType === "text_end")) {
+      : readAssistantTextBlocksForPhase(streamAssistant, "commentary")
+          .map((block) => block.text)
+          .join("");
+    const previousCommentaryText = ctx.getPartialReplySourceText();
+    const preparedDelta = ctx.consumePartialReplyDirectiveSnapshot(commentaryText, {
+      final: finalText,
+      append: isResponsesCommentary ? ctx.state.commentaryDelta : undefined,
+    });
+    ctx.state.commentaryDelta = undefined;
+    const preparedCommentarySource = ctx.getPartialReplySourceText();
+    let preparedCommentaryText: string;
+    if (
+      Array.isArray(streamAssistant.content) &&
+      streamAssistant.content.length === 1 &&
+      streamAssistant.content[0]?.type === "text" &&
+      parseAssistantTextSignature(streamAssistant.content[0])?.phase !== "final_answer" &&
+      streamAssistant.stopReason !== "error"
+    ) {
+      const previousProjection = ctx.state.commentaryTextProjection;
+      const projection = (ctx.state.commentaryTextProjection ??=
+        createAssistantCommentaryProjection());
+      if (preparedDelta !== null && previousProjection) {
+        projection.append(preparedDelta, preparedCommentarySource);
+      } else if (projection.source !== preparedCommentarySource) {
+        projection.replace(preparedCommentarySource);
+      }
+      preparedCommentaryText = projection.text;
+    } else {
+      ctx.state.commentaryTextProjection = undefined;
+      preparedCommentaryText = extractAssistantCommentaryText(streamAssistant, (_text, final) =>
+        final ? preparedCommentarySource : "",
+      );
+    }
+    if (
+      (preparedCommentaryText || previousCommentaryText) &&
+      (chunk || !hadResponsesCommentaryText || finalText)
+    ) {
       ctx.emitAssistantStreamData(
         {
-          text: commentaryText,
+          text: preparedCommentaryText,
           delta: "",
           replace: true,
           phase: "commentary",
           itemId: deliveryItemId,
         },
-        { finalMessage: evtType === "text_end" },
+        { finalMessage: finalText },
       );
     }
     return undefined;
   }
+  ctx.state.commentaryTextProjection = undefined;
+  ctx.state.commentaryDelta = undefined;
   if (isPhasePendingResponsesTextItem) {
     return undefined;
   }
-  // Subagents have no live consumer; their final result is delivered from
-  // message_end. Keep accumulating deltaBuffer, but skip per-chunk visible-text
-  // parsing so long parallel subagent streams do not monopolize the event loop.
-  const skipLiveStream = ctx.params.suppressLiveStreamOutput === true;
-  const shouldUsePhaseAwareBlockReply = Boolean(deliveryPhase);
-  const reprojectBlockReply =
-    shouldUsePhaseAwareBlockReply &&
-    !ctx.params.enforceFinalTag &&
-    ctx.state.assistantStream?.projection?.kind !== "final" &&
-    ctx.blockChunker.consumedLength === 0;
-  const finalText = evtType === "text_end";
-
-  // A completions stream cannot classify text interrupted by later reasoning
-  // until terminal. Keep that text out of live reply lanes until its phase resolves.
-  if (isReasoningCompletionsText) {
-    return undefined;
-  }
-
   if (chunk) {
     ctx.state.deltaBuffer += chunk;
     ctx.state.deltaBufferIsCommentary = false;
   }
 
-  if (skipLiveStream) {
+  if (ctx.params.suppressLiveStreamOutput === true) {
     return undefined;
   }
 
-  // Handle partial <think> tags: stream whatever reasoning is visible so far.
-  // Emit-always: emitReasoningStream reaches the bus/archive; rendering +
-  // message_tool_only suppression are gated downstream (#92738).
+  const finalAnswer = deliveryPhase === "final_answer";
+  const reprojectBlockReply =
+    finalAnswer &&
+    !ctx.params.enforceFinalTag &&
+    ctx.state.assistantStream?.projection?.kind !== "final" &&
+    ctx.blockChunker.consumedLength === 0;
+
   ctx.emitReasoningStream(
     extractThinkingFromTaggedStream(ctx.state.deltaBuffer, ctx.state.thinkingTagStream, chunk),
   );
-  const wasThinking = ctx.state.partialBlockState.thinking;
+  const wasThinking = ctx.state.partialBlockState.reasoningDepth > 0;
   let visibleDelta = "";
   let textIsAppend = false;
   let appendDelta: string | null = null;
   let previousText = ctx.state.assistantStream?.raw ?? "";
-  // A text_start partial may already contain text that the following text_delta replays.
-  // Use starts only for lifecycle boundaries; consume their text from delta/end events.
   const shouldReadPartialText =
     streamItemChanged ||
-    (evtType === "text_end" && assistantRecord?.partial !== undefined) ||
-    (shouldUsePhaseAwareBlockReply && (evtType === "text_end" || !chunk));
-  const isTerminalSnapshot = evtType === "text_end" && shouldReadPartialText;
-  let selectedAssistant =
-    shouldUsePhaseAwareBlockReply || isResponsesTextEvent ? streamAssistant : partialAssistant;
-  if (
-    isTerminalSnapshot &&
-    selectedAssistant === partialAssistant &&
-    streamContentIndex !== undefined &&
-    Array.isArray(partialAssistant.content) &&
-    streamContentIndex + 1 < partialAssistant.content.length
-  ) {
-    // Queued provider events can share a mutable partial already containing
-    // later blocks. This checkpoint owns only the prefix through its index.
-    selectedAssistant = {
-      ...partialAssistant,
-      content: partialAssistant.content.slice(0, streamContentIndex + 1),
-    };
+    (finalText && assistantRecord?.partial !== undefined) ||
+    (finalAnswer && (finalText || !chunk));
+  const selectedAssistant =
+    finalAnswer || isResponsesTextEvent ? streamAssistant : partialAssistant;
+  const snapshot = shouldReadPartialText
+    ? extractAssistantStreamSnapshot(ctx, selectedAssistant, {
+        final: finalText,
+        // A shared partial may already include later blocks. Clip it after identifying native calls.
+        throughIndex:
+          finalText && selectedAssistant === partialAssistant ? streamContentIndex : undefined,
+      })
+    : undefined;
+  const previousPreparedSource = ctx.getPartialReplySourceText();
+  if (snapshot) {
+    ctx.resetPartialReplyDirectives();
   }
-  const snapshot = isTerminalSnapshot
-    ? extractAssistantStreamSnapshot(ctx, selectedAssistant)
-    : undefined;
-  let next = shouldReadPartialText
-    ? (snapshot?.text ?? extractAssistantVisibleText(selectedAssistant)).trimEnd()
-    : undefined;
+  const parsedStreamDirectives = ctx.consumePartialReplyDirectives(snapshot?.rawText ?? chunk, {
+    final: finalText,
+  });
+  const preparedSource = ctx.getPartialReplySourceText();
+  chunk = snapshot
+    ? preparedSource
+    : (ctx.getPartialReplySourceAppend() ?? preparedSource.slice(previousPreparedSource.length));
+  let next = snapshot?.text.trimEnd();
   if (snapshot) {
     ctx.state.deltaBuffer = snapshot.rawText;
     ctx.state.thinkingTagStream = createThinkingTagStreamState();
     ctx.state.partialBlockState = snapshot.state;
-    ctx.resetPartialReplyDirectives();
   }
-  // Empty intermediate snapshots carry no new text; an end snapshot can retract it.
-  if (!next && evtType !== "text_end") {
+  if (!next && !finalText) {
     next = undefined;
   }
   const hasSnapshotText = next !== undefined;
   let nextRawStreamText = next ?? "";
   let projection: NonNullable<EmbeddedAgentSubscribeState["assistantStream"]>["projection"];
-  if (next === undefined && deliveryPhase === "final_answer" && (reprojectBlockReply || chunk)) {
-    // A late phase can reveal inline examples; retain already scoped snapshots above.
+  let blockProjected: TextProjection | undefined;
+  let rawDirectiveDelta: string | undefined;
+  if (next === undefined && finalAnswer && (reprojectBlockReply || chunk)) {
     visibleDelta = reprojectBlockReply
-      ? ctx.state.deltaBuffer
+      ? preparedSource
       : ctx.params.enforceFinalTag
         ? ctx.stripBlockTags(chunk, ctx.state.partialBlockState, { final: finalText })
         : chunk;
     next = visibleDelta;
     textIsAppend = true;
-    if (reprojectBlockReply) {
-      ctx.resetPartialReplyDirectives();
-    }
-  } else if (next === undefined && deliveryPhase !== "final_answer") {
+  } else if (next === undefined && !finalAnswer) {
     const pendingTagFragment = ctx.state.partialBlockState.pendingTagFragment;
-    const shouldRecomputeFullStream = Boolean(pendingTagFragment) || REASONING_TAG_RE.test(chunk);
+    const reasoningTags = scanReasoningTags(chunk, false);
+    const shouldRecomputeFullStream =
+      Boolean(pendingTagFragment) ||
+      reasoningTags.tags.length > 0 ||
+      reasoningTags.pendingStart !== undefined;
     if (shouldRecomputeFullStream) {
-      const recomputeState: EmbeddedAgentSubscribeState["partialBlockState"] = {
-        thinking: false,
-        final: false,
-        inlineCode: createInlineCodeState(),
-      };
-      const recomputedRawText = ctx.stripBlockTags(ctx.state.deltaBuffer, recomputeState, {
+      const recomputeState = createAssistantStreamBlockState();
+      const recomputedRawText = ctx.stripBlockTags(preparedSource, recomputeState, {
         final: finalText,
       });
-      const isFullStreamReplacement = !recomputedRawText.startsWith(previousText);
-      if (isFullStreamReplacement) {
-        ctx.resetPartialReplyDirectives();
-      }
-      textIsAppend = !isFullStreamReplacement;
+      textIsAppend = recomputedRawText.startsWith(previousText);
       next = recomputedRawText;
-      visibleDelta = isFullStreamReplacement
-        ? recomputedRawText
-        : recomputedRawText.slice(previousText.length);
-      nextRawStreamText = recomputedRawText;
+      visibleDelta = textIsAppend ? next.slice(previousText.length) : next;
+      nextRawStreamText = next;
       ctx.state.partialBlockState = recomputeState;
     } else {
       visibleDelta =
-        chunk || evtType === "text_end"
-          ? ctx.stripBlockTags(chunk, ctx.state.partialBlockState, {
-              final: finalText,
-            })
+        chunk || finalText
+          ? ctx.stripBlockTags(chunk, ctx.state.partialBlockState, { final: finalText })
           : "";
       if (ctx.state.partialBlockState.pendingTagFragment) {
         visibleDelta = "";
@@ -439,30 +413,28 @@ export function handleMessageUpdate(
         textIsAppend = true;
       }
     }
-  } else if (!isTerminalSnapshot && next !== undefined && (chunk || evtType === "text_end")) {
-    visibleDelta = ctx.stripBlockTags(chunk, ctx.state.partialBlockState, {
-      final: finalText,
-    });
+  } else if (!finalText && chunk) {
+    visibleDelta = ctx.stripBlockTags(chunk, ctx.state.partialBlockState, { final: false });
   }
   if (next !== undefined) {
-    // Held fence fragments change this delta before the visible projection trims it.
-    const unchangedBlockAppend = textIsAppend && visibleDelta === chunk;
+    const unchangedBlockAppend =
+      visibleDelta === chunk &&
+      ctx.state.assistantStream?.projection?.projector.matchesTrimmedSource !== false;
     if (!hasSnapshotText) {
-      const kind =
-        deliveryPhase !== "final_answer"
-          ? "raw"
-          : ctx.params.enforceFinalTag
-            ? "delivery"
-            : "final";
+      const kind = !finalAnswer ? "raw" : ctx.params.enforceFinalTag ? "delivery" : "final";
       const previousStream = reprojectBlockReply ? undefined : ctx.state.assistantStream;
       projection = previousStream?.projection;
-      if (!projection || projection.kind !== kind) {
+      if (projection?.kind === kind) {
+        rawDirectiveDelta = textIsAppend ? visibleDelta : undefined;
+      } else {
         projection = {
           kind,
+          resolveReply: createStreamingReplyResolver(),
           projector:
             kind === "raw"
               ? createTextProjection([
                   downgradedToolCallTextFilter(),
+                  toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }, true),
                   trimTextFilter("both", { preserveCodeIndentation: true }),
                 ])
               : createAssistantVisibleStreamText(kind === "final" ? "final_answer" : undefined),
@@ -470,44 +442,31 @@ export function handleMessageUpdate(
         projection.projector.replace(previousStream?.raw ?? "");
       }
       previousText = projection.projector.text;
-      if (!textIsAppend) {
-        projection.directiveCodePrefix = undefined;
-      }
       const projected = textIsAppend
-        ? projection.projector.append(visibleDelta)
+        ? projection.projector.append(
+            visibleDelta,
+            unchangedBlockAppend && projection.projector.source === previousPreparedSource
+              ? preparedSource
+              : undefined,
+          )
         : projection.projector.replace(nextRawStreamText);
       nextRawStreamText = projection.projector.source;
+      blockProjected = textIsAppend
+        ? projection.blockProjector?.append(visibleDelta, nextRawStreamText)
+        : projection.blockProjector?.replace(nextRawStreamText);
       next = projected.text;
       appendDelta = projected.delta;
-      // Generic directives retain their raw chunk coordinates: restored trim whitespace
-      // could otherwise make an inline tag look like an indented code block.
-      if (kind !== "raw") {
+      if (kind !== "raw" || !projection.projector.matchesTrimmedSource) {
         visibleDelta = projected.delta ?? (previousText.startsWith(next) ? "" : next);
       }
     }
-    if (
-      !suppressMessageToolOnlySourceReplyOutput &&
-      !wasThinking &&
-      ctx.state.partialBlockState.thinking
-    ) {
-      openReasoningStream(ctx);
+    if (!suppressSourceReplyOutput) {
+      if (!wasThinking && ctx.state.partialBlockState.reasoningDepth > 0) {
+        openReasoningStream(ctx);
+      } else if (wasThinking && ctx.state.partialBlockState.reasoningDepth === 0) {
+        emitReasoningEnd(ctx);
+      }
     }
-    // Detect when thinking block ends (</think> tag processed)
-    if (
-      !suppressMessageToolOnlySourceReplyOutput &&
-      wasThinking &&
-      !ctx.state.partialBlockState.thinking
-    ) {
-      emitReasoningEnd(ctx);
-    }
-    const parsedStreamDirectives = isTerminalSnapshot
-      ? ctx.consumePartialReplyDirectives(next, { final: finalText })
-      : mergeReplyDirectiveResults(
-          visibleDelta ? ctx.consumePartialReplyDirectives(visibleDelta) : null,
-          evtType === "text_end"
-            ? ctx.consumePartialReplyDirectives("", { final: finalText })
-            : null,
-        );
     const previousCleaned = ctx.state.assistantStream?.text ?? "";
     const {
       text: cleanedText,
@@ -516,8 +475,7 @@ export function handleMessageUpdate(
       hasText,
       replyDirectives,
       audioDirectiveCount,
-      directiveCodePrefix,
-    } = resolveStreamingReply({
+    } = (projection?.resolveReply ?? createStreamingReplyResolver())({
       evtType,
       next,
       previousText,
@@ -527,11 +485,8 @@ export function handleMessageUpdate(
       parsedStreamDirectives,
       previousAudioDirectiveCount: ctx.state.lastAssistantAudioDirectiveCount,
       rawDirectiveSource: projection?.kind === "raw" ? nextRawStreamText : undefined,
-      directiveCodePrefix: projection?.kind === "raw" ? projection.directiveCodePrefix : undefined,
+      rawDirectiveDelta,
     });
-    if (projection?.kind === "raw") {
-      projection.directiveCodePrefix = directiveCodePrefix;
-    }
     recordPendingAssistantReplyDirectives(ctx.state, replyDirectives, {
       previous: ctx.state.lastAssistantAudioDirectiveCount,
       current: audioDirectiveCount,
@@ -539,32 +494,58 @@ export function handleMessageUpdate(
     ctx.state.lastAssistantAudioDirectiveCount = audioDirectiveCount;
     const hasAudio = Boolean(replyDirectives?.audioAsVoice);
 
-    const hasVisibleReply = hasText || hasAudio;
-    const deltaText = hasVisibleReply ? replyDelta : "";
-    let shouldEmit =
-      (hasVisibleReply || replace) &&
-      (replace ? cleanedText !== previousCleaned || hasAudio : Boolean(deltaText || hasAudio));
+    const shouldEmit =
+      hasAudio || (replace ? cleanedText !== previousCleaned : hasText && Boolean(replyDelta));
 
-    if (!isPhasePendingAnthropicText && !isPhasePendingCompletionsText) {
-      const plainAppend =
-        evtType === "text_delta" &&
-        unchangedBlockAppend &&
+    if (ctx.params.onBlockReply) {
+      const sameBlockAppend =
+        textDelta &&
+        textIsAppend &&
         !snapshot &&
         !reprojectBlockReply &&
         !replace &&
         !ctx.params.enforceFinalTag &&
         (priorBlockIndex === streamContentIndex ||
-          (priorBlockIndex === undefined && !priorBlockText)) &&
-        previousText === previousCleaned &&
-        next === cleanedText &&
-        next === nextRawStreamText.trim();
-      if (plainAppend) {
+          (priorBlockIndex === undefined && !priorBlockText));
+      const unchangedText = previousText === previousCleaned && next === cleanedText;
+      const unchangedDelta = appendDelta !== null && replyDelta === appendDelta;
+      if (
+        sameBlockAppend &&
+        unchangedBlockAppend &&
+        projection?.projector.matchesTrimmedSource &&
+        (previousText.length > 0 || appendDelta === chunk) &&
+        (unchangedText || unchangedDelta)
+      ) {
+        projection.blockProjector = undefined;
+        projection.blockSourceLength = undefined;
         ctx.blockChunker.append(chunk);
+      } else if (
+        sameBlockAppend &&
+        unchangedText &&
+        unchangedDelta &&
+        projection?.kind === "final" &&
+        projection.blockSourceLength !== undefined &&
+        ctx.blockChunker.sourceLength === projection.blockSourceLength &&
+        blockProjected &&
+        blockProjected.delta !== null
+      ) {
+        ctx.blockChunker.append(blockProjected.delta);
+        projection.blockSourceLength = blockProjected.text.length;
       } else {
+        if (projection) {
+          projection.blockSourceLength = undefined;
+        }
+        const priorSourceIndex = streamItemChanged
+          ? blockSourceIndex
+          : (resolveAssistantStreamBlockIndex(
+              partialAssistant,
+              priorBlockIndex,
+              previousStreamItemId,
+            ) ?? priorBlockIndex);
         const previousBlock = extractAssistantStreamSnapshot(ctx, partialAssistant, {
-          throughIndex: streamItemChanged ? blockSourceIndex : priorSourceIndex,
+          throughIndex: priorSourceIndex,
           observedText: streamItemChanged ? "" : priorBlockText,
-          final: streamItemChanged ? false : priorBlockFinal,
+          final: !streamItemChanged && priorBlockFinal,
         });
         const nextBlock = extractAssistantStreamSnapshot(ctx, partialAssistant, {
           throughIndex: blockSourceIndex,
@@ -572,24 +553,29 @@ export function handleMessageUpdate(
           final: finalText,
         });
         reconcileBlockReplySnapshot(ctx, previousBlock, nextBlock);
+        if (projection?.kind === "final") {
+          if (!projection.projector.matchesTrimmedSource && !projection.blockProjector) {
+            projection.blockProjector = createAssistantVisibleStreamText("final_answer", {
+              preserveTrailingWhitespace: true,
+            });
+            projection.blockProjector.replace(nextRawStreamText);
+          }
+          if (
+            nextBlock.blockText === projection.blockProjector?.text &&
+            ctx.blockChunker.sourceLength === nextBlock.blockText.length
+          ) {
+            projection.blockSourceLength = nextBlock.blockText.length;
+          }
+        }
       }
     }
-    if (isTerminalSnapshot) {
+    if (finalText && snapshot) {
       ctx.state.streamBlockText = content;
     }
 
-    // Snapshot recovery discards incremental state; its scoped source seeds the next append.
     ctx.state.assistantStream = { raw: nextRawStreamText, text: cleanedText, projection };
 
-    if (
-      ctx.params.silentExpected ||
-      suppressDeterministicApprovalOutput ||
-      suppressMessageToolOnlySourceReplyOutput
-    ) {
-      shouldEmit = false;
-    }
-
-    if (shouldEmit) {
+    if (!suppressReply && shouldEmit) {
       const currentSourcePartial =
         ctx.params.sourceReplyDeliveryMode !== "message_tool_only"
           ? resolveCurrentSourceMessagingToolPartial(ctx.state, {
@@ -602,27 +588,33 @@ export function handleMessageUpdate(
       ctx.emitAssistantStreamData(
         {
           text: currentSourcePartial.text,
-          delta: releaseHeldSnapshot ? currentSourcePartial.text : deltaText,
+          delta: releaseHeldSnapshot ? currentSourcePartial.text : replyDelta,
           replace: releaseHeldSnapshot || replace || undefined,
-          phase: deliveryPhase ?? assistantPhase,
+          phase: deliveryPhase,
         },
         { emitPartialReply: !currentSourcePartial.hold },
       );
     }
   }
 
-  if (
-    ctx.params.silentExpected ||
-    suppressDeterministicApprovalOutput ||
-    suppressMessageToolOnlySourceReplyOutput ||
-    ctx.state.blockReplyBreak !== "text_end"
-  ) {
+  if (suppressReply || ctx.state.blockReplyBreak !== "text_end") {
     return undefined;
   }
   if (ctx.params.onBlockReply && ctx.blockChunking) {
-    ctx.blockChunker.drain({ force: false, emit: ctx.emitBlockChunk });
+    const projector = projection?.projector;
+    const unsettled =
+      finalAnswer &&
+      !finalText &&
+      ((projector
+        ? projector.settledLength < projector.text.length
+        : ctx.state.blockReplyTextUnsettled) ||
+        hasUnsettledPlainTextToolCall(ctx.blockChunker.bufferedText));
+    ctx.state.blockReplyTextUnsettled = unsettled;
+    if (!unsettled) {
+      ctx.blockChunker.drain({ force: false, emit: ctx.emitBlockChunk });
+    }
   }
-  if (evtType === "text_end") {
+  if (finalText) {
     const assistantMessageIndex = ctx.state.assistantMessageIndex;
     const onFlushError = (err: unknown) => {
       ctx.log.debug(`text_end block reply flush failed: ${String(err)}`);

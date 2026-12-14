@@ -115,6 +115,23 @@ describe("gateway startup config validation", () => {
     });
   });
 
+  it("reports prepared config warnings once", async () => {
+    const warn = vi.fn();
+    const initialSnapshotRead = {
+      snapshot: snapshot(validConfig, {
+        path: `${configPath}.warnings`,
+        warnings: [{ path: "tools", message: "write matches both allow and deny." }],
+      }),
+      pluginMetadataSnapshot,
+    };
+    const options = { initialSnapshotRead, log: { info: vi.fn(), warn } };
+    await loadStartup(options);
+    await loadStartup(options);
+    expect(warn.mock.calls).toEqual([
+      ["Config warnings: tools: write matches both allow and deny."],
+    ]);
+  });
+
   it("preserves materialized provider overlays and empty model allowlists after auto-enable", async () => {
     const overlay: ModelProviderConfigInput = { apiKey: "test-api-key" };
     const sourceConfig = {
@@ -130,7 +147,7 @@ describe("gateway startup config validation", () => {
     } as OpenClawConfig;
     const runtimeConfig: OpenClawConfig = {
       ...sourceConfig,
-      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { mode: "safeguard" } } },
+      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { enabled: true } } },
       models: { providers: { anthropic: { baseUrl: "", models: [], apiKey: "test-api-key" } } },
       channels: { telegram: { ...sourceConfig.channels?.telegram, dmPolicy: "pairing" } },
       messages: { ackReactionScope: "group-mentions" },
@@ -168,29 +185,6 @@ describe("gateway startup config validation", () => {
     );
     expect(configIo.readConfigFileSnapshotWithPluginMetadata).not.toHaveBeenCalled();
     expectAutoEnableSource(validConfig);
-  });
-
-  it("keeps plugin auto-enable runtime-only in Nix mode", async () => {
-    const config: OpenClawConfig = {
-      channels: { telegram: { botToken: "test-token" } },
-      gateway: { mode: "local" },
-    };
-    const activated = { ...config, plugins: { allow: ["telegram"] } };
-    const initial = snapshot(config);
-    mockSnapshot(initial);
-    autoEnable(activated);
-    configMode.nix = true;
-    const log = { info: vi.fn(), warn: vi.fn() };
-    await expect(loadStartup({ minimalTestGateway: false, log })).resolves.toEqual({
-      snapshot: { ...initial, runtimeConfig: activated, config: activated },
-      pluginMetadataSnapshot,
-    });
-    expect(configMutate.replaceConfigFile).not.toHaveBeenCalled();
-    expect(configIo.readConfigFileSnapshotWithPluginMetadata).toHaveBeenCalledTimes(1);
-    expect(log.info).toHaveBeenCalledWith(
-      `gateway: auto-enabled plugins for this runtime without writing config:\n- ${autoEnableChange}`,
-    );
-    expect(log.warn).not.toHaveBeenCalled();
   });
 
   it("preserves storage read failures without invalid-config repair guidance", async () => {

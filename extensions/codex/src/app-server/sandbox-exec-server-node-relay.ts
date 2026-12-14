@@ -13,7 +13,6 @@ const CODEX_NODE_EXEC_SERVER_MAX_FAILURE_DETAIL_CHARS = 240;
 const CODEX_NODE_HTTP_CREDENTIAL_BODY_MAX_BYTES = 1024 * 1024;
 const CODEX_NODE_HTTP_CREDENTIAL_SCAN_MAX_FIELDS = 256;
 const CODEX_NODE_HTTP_CREDENTIAL_SCAN_MAX_DEPTH = 8;
-// Plugin SDK exposes no credential classifiers; mirror canonical names without deep core imports.
 const CODEX_NODE_HTTP_CREDENTIAL_HEADER_NAMES = new Set([
   "authorization",
   "proxy-authorization",
@@ -38,7 +37,15 @@ const CODEX_NODE_HTTP_CREDENTIAL_FIELD_NAME_PATTERN =
   /^(?:(?:[a-z\d]+_)*(?:token|secret|password|passwd|pwd|passphrase|passcode|credentials?|authorization|api_?key|private_key|secret_key|secret_access_key|jwt|assertion|verifier|signature|hmac|bearer|ticket|(?:oauth|consumer|auth|access)_key|otp|totp|pin)|(?:device|authorization|auth|verification|mfa)_code|session(?:_id)?|jsessionid|saml(?:_?response|_?assertion)?|auth|jwt|code|sig|signature|hmac|key|pass)$/u;
 const nodeExecServerTextDecoder = new TextDecoder("utf-8", { fatal: true });
 
-/** Produces the bounded, redacted terminal failure shared by pending and claimed node leases. */
+class CodexNodeExecServerDisconnectedError extends Error {
+  readonly code = "codex_node_disconnected";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "CodexNodeExecServerDisconnectedError";
+  }
+}
+
 export function createCodexNodeExecServerDisconnectError(reason: string, cause?: unknown): Error {
   const detail =
     cause === undefined
@@ -47,12 +54,11 @@ export function createCodexNodeExecServerDisconnectError(reason: string, cause?:
           redactSensitiveText(formatErrorMessage(cause), { mode: "tools" }),
           CODEX_NODE_EXEC_SERVER_MAX_FAILURE_DETAIL_CHARS,
         )}`;
-  return new Error(
+  return new CodexNodeExecServerDisconnectedError(
     `Codex execution node disconnected; start a fresh attempt. (${reason}${detail})`,
   );
 }
 
-/** Relays one authorized, single-use Codex exec-server channel without interpreting its protocol. */
 export async function startCodexNodeExecServerRelay(params: {
   lease: CodexNodeExecServerLease;
   socket: WebSocket;
@@ -80,7 +86,6 @@ export async function startCodexNodeExecServerRelay(params: {
     }
     finish();
   };
-  // The shared loopback server can outlive this lease, so release owns its exact socket.
   params.lease.closeRelay = closeBoth;
 
   const failUnexpectedly = (code: number, reason: string, cause?: unknown) => {
@@ -104,7 +109,6 @@ export async function startCodexNodeExecServerRelay(params: {
     if (closed) {
       return;
     }
-    // Stop reading the app-server socket until node-carrier backpressure clears.
     socket.pause();
     toNode = toNode
       .then(async () => {
@@ -285,7 +289,6 @@ function hasCredentialedCodexNodeHttpBody(
     !declaredText &&
     value.length > Math.ceil(CODEX_NODE_HTTP_CREDENTIAL_BODY_MAX_BYTES / 3) * 4
   ) {
-    // Missing content-type or binary disguise must not bypass bounded credential inspection.
     return true;
   }
   let body: string;

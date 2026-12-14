@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import type { Command } from "commander";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
@@ -21,22 +23,22 @@ import type { MatrixVerificationSummary } from "./matrix/sdk/verification-manage
 import { getMatrixRuntime } from "./runtime.js";
 import type { CoreConfig } from "./types.js";
 
-let matrixCliExitScheduled = false;
 const MATRIX_CLI_RECOVERY_KEY_STDIN_MAX_BYTES = 1024 * 1024;
 
-function scheduleMatrixCliExit(): void {
-  if (matrixCliExitScheduled || process.env.VITEST) {
-    return;
-  }
-  matrixCliExitScheduled = true;
-  // matrix-js-sdk rust crypto can leave background async work alive after command completion.
-  setTimeout(() => {
-    process.stdout.write("", () => {
-      process.stderr.write("", () => {
-        process.exit(process.exitCode ?? 0);
-      });
-    });
-  }, 0);
+export function withMatrixVerificationBootstrapOptions(command: Command): Command {
+  return command
+    .option("--account <id>", "Account ID (for multi-account setups)")
+    .option(
+      "--recovery-key <key>",
+      "Recovery key to apply before bootstrap (prefer --recovery-key-stdin)",
+    )
+    .option("--recovery-key-stdin", "Read the Matrix recovery key from stdin")
+    .option(
+      "--force-reset-cross-signing",
+      "Force reset cross-signing identity before bootstrap (requires active recovery key)",
+    )
+    .option("--verbose", "Show detailed diagnostics")
+    .option("--json", "Output as JSON");
 }
 
 async function readMatrixCliRecoveryKeyFromStdin(): Promise<string> {
@@ -115,7 +117,6 @@ export function createMatrixCliAccountConfigPublisher({
   previousCfg: CoreConfig;
 }): (update: (cfg: CoreConfig) => CoreConfig) => Promise<void> {
   const configApi = getMatrixRuntime().config;
-  // Bind the host's source/runtime pair before crypto, including its absence.
   const pairedSource =
     getRuntimeConfigSnapshot() === previousCfg ? getRuntimeConfigSourceSnapshot() : null;
   const comparisonBase = pairedSource ? "sourceConfig" : "runtimeConfig";
@@ -132,7 +133,6 @@ export function createMatrixCliAccountConfigPublisher({
     await configApi.mutateConfigFile({
       afterWrite: { mode: "auto" },
       mutate: (draft, { snapshot }) => {
-        // Preserve refs and unrelated edits without activating a replaced account.
         const current = snapshot[comparisonBase];
         if (
           (current.channels?.matrix?.enabled !== false) !== expectedChannelEnabled ||
@@ -231,9 +231,45 @@ type MatrixCliCommandConfig<TResult> = {
   onJson?: (result: TResult) => unknown;
   shouldFail?: (result: TResult) => boolean;
   errorPrefix: string;
-  onJsonError?: (message: string) => unknown;
   onTextError?: (message: string) => void;
+  gateway?: {
+    method: string;
+    params: () => Record<string, unknown> | Promise<Record<string, unknown>>;
+    onAccount?: (accountId: string) => void;
+  };
 };
+
+export async function runMatrixCliAccountCommand<TResult>(
+  options: MatrixCliOptions,
+  config: Omit<MatrixCliCommandConfig<TResult>, "run" | "onText"> & {
+    run: (context: ReturnType<typeof resolveMatrixCliAccountContext>) => Promise<TResult>;
+    onText: (result: TResult, verbose: boolean, accountId: string) => void;
+  },
+): Promise<void> {
+  let accountId = normalizeAccountId(options.account);
+  await runMatrixCliCommand(options, {
+    ...config,
+    ...(config.gateway
+      ? {
+          gateway: {
+            ...config.gateway,
+            onAccount: (id: string) => {
+              accountId = id;
+            },
+          },
+        }
+      : {}),
+    run: () => {
+      const context = resolveMatrixCliAccountContext(options.account);
+      accountId = context.accountId;
+      return config.run(context);
+    },
+    onText: (result, verbose) => {
+      printAccountLabel(accountId);
+      config.onText(result, verbose, accountId);
+    },
+  });
+}
 
 export async function runMatrixCliCommand<TResult>(
   options: Pick<MatrixCliOptions, "verbose" | "json">,
@@ -244,7 +280,17 @@ export async function runMatrixCliCommand<TResult>(
   setMatrixSdkLogMode(verbose ? "default" : "quiet");
   setMatrixConsoleLogging(verbose);
   try {
-    const result = await config.run();
+    const outcome = await runWithLocalStateOwner<{ result: TResult; accountId?: string }>({
+      method: config.gateway?.method ?? "matrix.cli",
+      params: (await config.gateway?.params()) ?? {},
+      target: "Matrix account state",
+      ...(config.gateway ? {} : { onForeignOwner: "refuse" as const }),
+      runLocal: async () => ({ result: await config.run() }),
+    });
+    if (outcome.accountId) {
+      config.gateway?.onAccount?.(outcome.accountId);
+    }
+    const result = outcome.result;
     if (json) {
       printJson(config.onJson ? config.onJson(result) : result);
     } else {
@@ -254,16 +300,13 @@ export async function runMatrixCliCommand<TResult>(
       process.exitCode = 1;
     }
   } catch (err) {
-    const message = formatErrorMessage(err);
     if (json) {
-      printJson(config.onJsonError ? config.onJsonError(message) : { error: message });
-    } else {
-      console.error(`${config.errorPrefix}: ${formatMatrixCliText(message)}`);
-      config.onTextError?.(message);
+      throw err;
     }
+    const message = formatErrorMessage(err);
+    console.error(`${config.errorPrefix}: ${formatMatrixCliText(message)}`);
+    config.onTextError?.(message);
     process.exitCode = 1;
-  } finally {
-    scheduleMatrixCliExit();
   }
 }
 
@@ -302,7 +345,6 @@ export function sanitizeMatrixCliText(value: string): string {
     }
   }
 
-  // Strip terminal controls and directional overrides after removing escape sequences.
   return withoutAnsi.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, "");
 }
 
@@ -331,21 +373,6 @@ export type MatrixCliSelfVerificationCommandOptions = {
 
 type MatrixCliVerificationSas = NonNullable<MatrixVerificationSummary["sas"]>;
 
-export function resolveBackupStatus(status: {
-  backupVersion: string | null;
-  backup?: MatrixRoomKeyBackupStatus;
-}): MatrixRoomKeyBackupStatus {
-  return {
-    serverVersion: status.backup?.serverVersion ?? status.backupVersion ?? null,
-    activeVersion: status.backup?.activeVersion ?? null,
-    trusted: status.backup?.trusted ?? null,
-    matchesDecryptionKey: status.backup?.matchesDecryptionKey ?? null,
-    decryptionKeyCached: status.backup?.decryptionKeyCached ?? null,
-    keyLoadAttempted: status.backup?.keyLoadAttempted ?? false,
-    keyLoadError: status.backup?.keyLoadError ?? null,
-  };
-}
-
 function yesNoUnknown(value: boolean | null): string {
   return value === true ? "yes" : value === false ? "no" : "unknown";
 }
@@ -368,20 +395,6 @@ export function printVerificationIdentity(status: {
 }): void {
   console.log(`User: ${formatMatrixCliText(status.userId)}`);
   console.log(`Device: ${formatMatrixCliText(status.deviceId)}`);
-}
-
-export function printVerificationBackupSummary(status: {
-  backupVersion: string | null;
-  backup?: MatrixRoomKeyBackupStatus;
-}): void {
-  printBackupSummary(resolveBackupStatus(status));
-}
-
-export function printVerificationBackupStatus(status: {
-  backupVersion: string | null;
-  backup?: MatrixRoomKeyBackupStatus;
-}): void {
-  printBackupStatus(resolveBackupStatus(status));
 }
 
 export function printVerificationTrustDiagnostics(status: {
@@ -484,7 +497,7 @@ function buildVerificationGuidance(
   status: MatrixCliVerificationStatus,
   accountId?: string,
 ): string[] {
-  const backup = resolveBackupStatus(status);
+  const backup = status.backup;
   const nextSteps = new Set<string>();
   if (!status.verified) {
     if (status.recoveryKeyAccepted === true && status.backupUsable === true) {
@@ -587,14 +600,13 @@ export function printVerificationStatus(
   if (status.serverDeviceKnown === false) {
     console.log("Device issue: current Matrix device is missing from the homeserver device list");
   }
-  const backup = resolveBackupStatus(status);
+  const backup = status.backup;
   const backupIssue = resolveMatrixRoomKeyBackupIssue(backup);
   printBackupSummary(backup);
   if (backupIssue.message) {
     console.log(`Backup issue: ${backupIssue.message}`);
   }
   console.log(`Recovery key stored: ${status.recoveryKeyStored ? "yes" : "no"}`);
-  // Only JSON output may expose the explicitly requested raw key.
   if (status.recoveryKey) {
     console.log(
       "Recovery key: available (re-run with --json to include the raw key value in output)",
@@ -603,9 +615,7 @@ export function printVerificationStatus(
   if (verbose) {
     console.log("Diagnostics:");
     printVerificationIdentity(status);
-    if (status.serverDeviceKnown !== undefined) {
-      console.log(`Device present on server: ${yesNoUnknown(status.serverDeviceKnown ?? null)}`);
-    }
+    console.log(`Device present on server: ${yesNoUnknown(status.serverDeviceKnown)}`);
     printVerificationTrustDiagnostics(status);
     printBackupStatus(backup);
     printTimestamp("Recovery key created at", status.recoveryKeyCreatedAt);

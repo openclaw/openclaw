@@ -1,6 +1,5 @@
-import { validateProviderSettings } from "../config/provider-settings.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { coerceSecretRef } from "../config/types.secrets.js";
+import { parseSecretRef } from "../config/types.secrets.js";
 import type { StorageLocationConfig } from "../config/types.storage.js";
 import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -97,7 +96,6 @@ export function storageLocationError(error: unknown): StorageLocationError {
       "Storage directory is unavailable. Reconnect the disk and check the configured path; storage init requires an existing directory.",
     );
   }
-  // Provider errors may contain credentials or signed URLs; do not project them into RPC/CLI output.
   return new StorageLocationError(
     "error",
     "Storage could not be accessed. Check its provider settings, credentials, and connection.",
@@ -112,10 +110,6 @@ function probeFailure(error: unknown): StorageProbeResult {
 async function prepare(params: StorageLocationParams) {
   params.signal?.throwIfAborted();
   const location = configuredLocation(params);
-  const invalid = validateProviderSettings(location.settings, "Storage location");
-  if (invalid) {
-    throw new StorageLocationError("error", invalid);
-  }
   const acquired = await acquireStorageProvider({
     providerId: location.provider,
     config: params.config,
@@ -137,7 +131,6 @@ async function prepare(params: StorageLocationParams) {
         config: params.config,
         value: location.encryption.passphrase,
         env,
-        // Passphrase bytes, including whitespace, are part of the encryption key.
         normalize: (value) => (typeof value === "string" && value.length > 0 ? value : undefined),
       });
     }
@@ -152,7 +145,7 @@ async function prepare(params: StorageLocationParams) {
       settings: location.settings,
       signal: params.signal,
       resolveSecret: async (value) => {
-        const ref = coerceSecretRef(value, params.config.secrets?.defaults);
+        const ref = parseSecretRef(value, params.config.secrets?.defaults);
         if (!ref) {
           throw new Error("Storage provider credentials must use SecretRefs.");
         }
@@ -270,7 +263,6 @@ async function makeLocation(
           if (opts.sizeBytes !== undefined && plaintextBytes !== opts.sizeBytes) {
             throw new Error("Storage object does not match its declared size.");
           }
-          // Recheck identity after consuming a potentially long producer, before publication.
           await check(operation.signal);
           try {
             await opts.precondition?.(operation.signal);
@@ -294,7 +286,6 @@ async function makeLocation(
             if (!preconditionFailure || error === preconditionFailure.error) {
               throw error;
             }
-            // Keep the caller's refusal and provider diagnostics, including failed cleanup.
             throw new Error(
               `${formatErrorMessage(preconditionFailure.error)}\n${formatErrorMessage(error)}`,
               { cause: error },
@@ -335,7 +326,6 @@ async function makeLocation(
             continue;
           }
           const key = object.key.slice(namespace.length);
-          // Consumers can ignore foreign objects before interpreting encrypted sizes.
           if (object.key !== STORAGE_MARKER_KEY && (!opts?.acceptKey || opts.acceptKey(key))) {
             yield {
               ...info(object),
@@ -397,7 +387,6 @@ export async function initStorageLocation(params: StorageLocationParams): Promis
         );
         marker = candidate;
       } catch (error) {
-        // Concurrent init may have won its conditional create; verify that winner.
         marker = await readStorageMarker(prepared.backend, params.signal);
         if (!marker || marker.locationId === candidate.locationId) {
           throw error;
@@ -426,7 +415,6 @@ export async function probeStorageLocation(
   }
 }
 
-/** Configuration projection only; no provider activation or destination I/O. */
 export function listStorageLocations(
   config: OpenClawConfig,
   registry?: StorageRegistry,

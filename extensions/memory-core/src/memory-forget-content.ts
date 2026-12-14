@@ -1,4 +1,4 @@
-import { parseUsageCountedSessionIdFromFileName } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { parseUsageCountedSessionIdFromFileName } from "openclaw/plugin-sdk/session-key-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 
 export function referencesSession(
@@ -11,8 +11,6 @@ export function referencesSession(
     `(?:^|[\\s[/:])(?:sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#;:/]+)`,
     "gu",
   );
-  // Decode archive filenames with the session owner's grammar; a shared prefix
-  // or an arbitrary dotted suffix is not the selected session's identity.
   return (
     [...value.matchAll(references)].some(([, reference]) =>
       sessionIds.has(parseUsageCountedSessionIdFromFileName(reference!) ?? reference!),
@@ -33,7 +31,6 @@ export function scrubMemoryContent(params: {
   corpusSnippets: ReadonlySet<string>;
   agentId: string;
 }): { content: string; removedEntries: number; removedLines: number } {
-  // Preserve surviving line endings so unrelated artifacts do not enter the purge plan.
   const lines = params.content.split("\n");
   const corpusSnippets = [...params.corpusSnippets];
   let removedEntries = 0;

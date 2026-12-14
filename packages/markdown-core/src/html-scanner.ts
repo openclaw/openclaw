@@ -1,24 +1,5 @@
-// Rendering and visibility retain their malformed-input policies over one tag scanner.
 type HtmlTagMode = "render" | "visibility";
 export const RAW_TEXT_TAGS = new Set(["script", "style", "noscript"]);
-
-type HtmlTagToken = {
-  closing: boolean;
-  name: string;
-  raw: string;
-  attrs: string;
-  selfClosing: boolean;
-};
-
-type ReadTagResult = {
-  token: HtmlTagToken | null;
-  next: number;
-};
-
-type TagEndResult = {
-  end: number;
-  rawTextStart?: number;
-};
 
 export function isAsciiWhitespace(value: string): boolean {
   return value === " " || value === "\n" || value === "\r" || value === "\t" || value === "\f";
@@ -98,7 +79,7 @@ export function startsLikeHtmlTag(html: string, start: number): boolean {
   return next === "!" || next === "?" || next === "/" || isTagNameStartChar(next ?? "");
 }
 
-function findTagEnd(html: string, start: number, mode: HtmlTagMode = "render"): TagEndResult {
+function findTagEnd(html: string, start: number, mode: HtmlTagMode = "render") {
   const rendering = mode === "render";
   let afterEquals = false;
   let rawTextStartInQuote: number | undefined;
@@ -171,11 +152,7 @@ export function skipHtmlComment(html: string, start: number): number {
   return html.length;
 }
 
-export function readTagToken(
-  html: string,
-  start: number,
-  mode: HtmlTagMode = "render",
-): ReadTagResult | null {
+export function readTagToken(html: string, start: number, mode: HtmlTagMode = "render") {
   const rendering = mode === "render";
   if (rendering && html.startsWith("<!--", start)) {
     return { token: null, next: skipHtmlComment(html, start) };
@@ -227,14 +204,12 @@ export function readRawTextBounds(
   tagName: string,
   contentStart: number,
   mode: HtmlTagMode = "render",
-): { contentEnd: number; end: number } {
+) {
   if (tagName === "script") {
-    // In double-escaped script data, </script> is text that returns to the escaped state.
     let state: "data" | "escaped" | "double-escaped" = "data";
     for (let cursor = contentStart; cursor < html.length; cursor += 1) {
       if (state === "data" && html.startsWith("<!--", cursor)) {
         state = "escaped";
-        // Revisit the dashes so <!--> also returns to normal script data.
         cursor += 1;
         continue;
       }

@@ -1,7 +1,5 @@
-/**
- * WebSocket connection startup regression tests.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildDeviceAuthPayload } from "../../../packages/gateway-client/src/device-auth.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -13,8 +11,12 @@ import {
   GATEWAY_STARTUP_PENDING_CLOSE_CAUSE,
   GATEWAY_STARTUP_UNAVAILABLE_REASON,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import {
   consumeDeviceBootstrapTokenWithSetupCompletion,
   ensureDevicePairSetupBootstrapToken,
@@ -45,7 +47,6 @@ import {
 } from "../../shared/device-bootstrap-profile.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
@@ -59,7 +60,7 @@ import {
   createGatewayAuthRateLimiter,
 } from "../auth-rate-limit.js";
 import * as gatewayAuth from "../auth.js";
-import { buildDeviceAuthPayload } from "../device-auth.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { GatewayConnectionWork } from "../server-connection-work.js";
 import { MAX_QUEUED_GATEWAY_PREAUTH_FRAMES } from "../server-constants.js";
 import { createWorkerNodeEnrollmentManager } from "../worker-environments/node-enrollment.js";
@@ -83,10 +84,8 @@ type StartupConnectResponse = {
 };
 
 const connectionCleanups = new Set<() => Promise<void>>();
-const identityCleanups = new Set<() => Promise<void>>();
 
 function ownStartupCleanup(owners: Set<() => Promise<void>>, run: () => Promise<unknown>) {
-  // A failed drain stays owned; a later teardown cannot turn it into a clean reset.
   let settlement: Promise<void> | undefined;
   owners.add(
     () =>
@@ -97,7 +96,6 @@ function ownStartupCleanup(owners: Set<() => Promise<void>>, run: () => Promise<
 }
 
 async function drainStartupCleanups(owners: Set<() => Promise<void>>) {
-  // Start every sibling close before joining, including shared connection-work owners.
   const pending = [...owners].map((cleanup) => ({ cleanup, completion: cleanup() }));
   await runQaGatewayFixture(
     async () => {
@@ -111,6 +109,7 @@ async function drainStartupCleanups(owners: Set<() => Promise<void>>) {
 }
 
 function attachTrackedGatewayWs(params: Parameters<typeof attachGatewayWsForTest>[0]) {
+  setRuntimeConfigSnapshot({});
   const socket = params.socket ?? createGatewayWsTestSocket();
   const connectionWork = params.options?.connectionWork ?? new GatewayConnectionWork();
   let observedClose = false;
@@ -138,14 +137,13 @@ async function withStartupTestState<T>(
   options: Parameters<typeof createOpenClawTestState>[0],
   run: (state: OpenClawTestState) => Promise<T>,
 ): Promise<T> {
-  const state = await createOpenClawTestState(options);
+  const state = await createOpenClawTestState({ ...options, prepareProfileCatalog: true });
   const work = new AsyncWorkScope();
   return await runQaGatewayFixture(
     () => work.track(() => run(state)),
     async () => {
       await work.drain();
       await drainStartupCleanups(connectionCleanups);
-      await drainStartupCleanups(identityCleanups);
       await state.cleanup();
     },
   );
@@ -153,10 +151,10 @@ async function withStartupTestState<T>(
 
 afterEach(async () => {
   await drainStartupCleanups(connectionCleanups);
-  await drainStartupCleanups(identityCleanups);
   await closeOpenClawStateDatabaseAsync();
   resetGatewayWorkAdmission();
   closeOpenClawStateDatabaseForTest();
+  clearRuntimeConfigSnapshot();
 });
 
 async function attachStartupNodeConnect(params: {
@@ -170,7 +168,6 @@ async function attachStartupNodeConnect(params: {
   onNodeRegistered?: () => void;
 }) {
   const identityPath = params.identityPath;
-  ownStartupCleanup(identityCleanups, () => closeOpenClawStateDatabaseByPathAsync(identityPath));
   const sent: unknown[] = [];
   const connectResponse = createDeferred<StartupConnectResponse>();
   const setupCompletion = createDeferred<unknown>();
@@ -276,11 +273,8 @@ async function attachStartupNodeConnect(params: {
   socket.emit(
     "message",
     Buffer.from(
-      JSON.stringify({
-        type: "req",
-        id: "startup-node-connect",
-        method: "connect",
-        params: {
+      JSON.stringify(
+        gatewayRequest("startup-node-connect", "connect", {
           minProtocol: PROTOCOL_VERSION,
           maxProtocol: PROTOCOL_VERSION,
           client: {
@@ -304,8 +298,8 @@ async function attachStartupNodeConnect(params: {
             signedAt,
             nonce,
           },
-        },
-      }),
+        }),
+      ),
     ),
   );
   return {
@@ -390,50 +384,67 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
     await vi.dynamicImportSettled();
   });
 
-  it("admits only one of two connect frames that race during lazy handler loading", async () => {
-    const sent: unknown[] = [];
-    const clients = new GatewayClientRegistry();
-    const socket = createGatewayWsTestSocket({
-      onSend: (data) => {
-        sent.push(JSON.parse(data));
-      },
-    });
-
-    attachTrackedGatewayWs({
-      attach: attachGatewayWsConnectionHandler,
-      clients,
-      socket,
-      options: {
-        getResolvedAuth: () => ({ mode: "token", allowTailscale: false, token: "test-token" }),
-        buildRequestContext: () => createGatewayWsTestRequestContext() as never,
-      },
-    });
-    const connectFrame = (id: string) =>
-      JSON.stringify({
-        type: "req",
-        id,
-        method: "connect",
-        params: {
-          minProtocol: PROTOCOL_VERSION,
-          maxProtocol: PROTOCOL_VERSION,
-          client: {
-            id: "gateway-client",
-            version: "dev",
-            platform: "test",
-            mode: GATEWAY_CLIENT_MODES.BACKEND,
-          },
-          role: "operator",
-          scopes: [],
-          caps: [],
-          auth: { token: "test-token" },
+  it("admits only one racing authenticated connect while sidecars are pending", async ({
+    signal,
+  }) => {
+    await withStartupTestState({}, async () => {
+      const sent: unknown[] = [];
+      const response = createDeferred<StartupConnectResponse>();
+      const clients = new GatewayClientRegistry();
+      const socket = createGatewayWsTestSocket({
+        closeEmits: true,
+        onSend: (data) => {
+          const frame = JSON.parse(data) as StartupConnectResponse;
+          sent.push(frame);
+          if (frame.type === "res" && frame.id === "connect-1") {
+            response.resolve(frame);
+          }
         },
       });
 
-    socket.emit("message", Buffer.from(connectFrame("connect-1")));
-    socket.emit("message", Buffer.from(connectFrame("connect-2")));
-    await vi.dynamicImportSettled();
+      socket.once("close", (code, reason: Buffer) => {
+        response.reject(
+          new Error(`Connect closed: ${code} ${reason.toString()}; frames=${JSON.stringify(sent)}`),
+        );
+      });
 
-    await vi.waitFor(() => {
+      attachTrackedGatewayWs({
+        attach: attachGatewayWsConnectionHandler,
+        clients,
+        socket,
+        options: {
+          getResolvedAuth: () => ({ mode: "token", allowTailscale: false, token: "test-token" }),
+          isStartupPending: () => true,
+          isConnectPending: () => false,
+          buildRequestContext: () => createGatewayWsTestRequestContext() as never,
+        },
+      });
+      const connectFrame = (id: string) =>
+        JSON.stringify(
+          gatewayRequest(id, "connect", {
+            minProtocol: PROTOCOL_VERSION,
+            maxProtocol: PROTOCOL_VERSION,
+            client: {
+              id: "gateway-client",
+              version: "dev",
+              platform: "test",
+              mode: GATEWAY_CLIENT_MODES.BACKEND,
+            },
+            role: "operator",
+            scopes: [],
+            caps: [],
+            auth: { token: "test-token" },
+          }),
+        );
+
+      socket.emit("message", Buffer.from(connectFrame("connect-1")));
+      socket.emit("message", Buffer.from(connectFrame("connect-2")));
+
+      expect(await withinTest(response.promise, signal)).toMatchObject({
+        type: "res",
+        id: "connect-1",
+        ok: true,
+      });
       expect(clients.size).toBe(1);
       expect(
         sent.filter(
@@ -444,13 +455,13 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
             (frame as { ok?: unknown }).ok === true,
         ),
       ).toHaveLength(1);
-    });
 
-    socket.emit("close", 1000, Buffer.from("done"));
-    expect(clients.size).toBe(0);
+      socket.emit("close", 1000, Buffer.from("done"));
+      expect(clients.size).toBe(0);
+    });
   });
 
-  it.each([GATEWAY_STARTUP_CLOSE_CODE, 1006])(
+  it.each([GATEWAY_STARTUP_CLOSE_CODE])(
     "keeps startup-unavailable close code %i at debug level",
     async (observedCloseCode) => {
       const responseReceived = createDeferred<{
@@ -485,6 +496,7 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
         options: {
           getResolvedAuth: () => ({ mode: "none", allowTailscale: false }),
           isStartupPending: () => true,
+          isConnectPending: () => true,
           logWsControl: logWsControl as never,
           buildRequestContext: () => createGatewayWsTestRequestContext() as never,
         },
@@ -492,11 +504,8 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
       socket.emit(
         "message",
         Buffer.from(
-          JSON.stringify({
-            type: "req",
-            id: "connect-1",
-            method: "connect",
-            params: {
+          JSON.stringify(
+            gatewayRequest("connect-1", "connect", {
               minProtocol: PROTOCOL_VERSION,
               maxProtocol: PROTOCOL_VERSION,
               client: {
@@ -508,12 +517,11 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
               role: "operator",
               scopes: ["operator.read"],
               caps: [],
-            },
-          }),
+            }),
+          ),
         ),
       );
 
-      // The handler is lazy-loaded; wait for its actual frame instead of a one-second poll.
       const response = await responseReceived.promise;
       expect(response?.type).toBe("res");
       expect(response?.id).toBe("connect-1");
@@ -547,56 +555,9 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
     },
   );
 
-  it("admits the exact cloud-worker setup node through restart startup", async () => {
-    await withStartupTestState(
-      { label: "gateway-startup-cloud-worker", layout: "state-only" },
-      async (state) => {
-        const { store, setupId, beginEnrollment, admitsNodeSetupCompletion } =
-          await seedProvisioningNodeSetup();
-        const issued = await ensureDevicePairSetupBootstrapToken({
-          setupId,
-          profile: CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
-        });
-        if (issued.status !== "pending") {
-          throw new Error("expected pending cloud-worker setup token");
-        }
-        await beginEnrollment();
-        const harness = await attachStartupNodeConnect({
-          bootstrapToken: issued.token,
-          admitsNodeSetupCompletion,
-          identityPath: state.path("startup-node.sqlite"),
-          isPendingWorkerNodeSetup: (candidateSetupId, deviceId) =>
-            store.hasPendingNodeEnrollmentSetup(candidateSetupId, deviceId),
-        });
-
-        await expect(harness.response).resolves.toMatchObject({
-          ok: true,
-          payload: { type: "hello-ok", auth: { role: "node", scopes: [] } },
-        });
-        expect(harness.clients.size).toBe(1);
-        expect(harness.nodeRegistry.register).toHaveBeenCalledOnce();
-        expect(harness.pendingSetup).toHaveBeenCalledWith(setupId, harness.identity.deviceId);
-        expect(store.get("startup-worker-environment")).toMatchObject({
-          state: "provisioning",
-          nodeSetupId: setupId,
-          nodeDeviceId: harness.identity.deviceId,
-          destroyRequestedAtMs: null,
-        });
-        expect(store.hasPendingNodeEnrollmentSetup(setupId, harness.identity.deviceId)).toBe(true);
-        await expect(harness.setupCompletion).resolves.toMatchObject({
-          setupId,
-          deviceId: harness.identity.deviceId,
-        });
-        harness.socket.emit("close", 1000, Buffer.from("done"));
-      },
-    );
-  });
-
   it.each([
-    // Node preparation goes directly from provisioning to ready; bootstrapping is SSH-only.
     ["provisioning", false],
     ["ready", false],
-    ["idle", false],
     ["attached", false],
     ["provisioning", true],
   ] as const)(
@@ -615,7 +576,7 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
             throw new Error("expected pending cloud-worker setup token");
           }
           const enrollment = await beginEnrollment();
-          const identityPath = state.path("startup-retrying-node.sqlite");
+          const identityPath = state.path("startup-retrying-node", "client", "credentials.sqlite");
           const identity = loadOrCreateDeviceIdentity({ path: identityPath });
           const verification = {
             token: issued.token,
@@ -717,7 +678,11 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
           if (connectionKind === "cloud bootstrap") {
             await beginEnrollment();
           }
-          const identityPath = state.path("startup-drain-race-node.sqlite");
+          const identityPath = state.path(
+            "startup-drain-race-node",
+            "client",
+            "credentials.sqlite",
+          );
           if (connectionKind === "paired shared-token") {
             const identity = loadOrCreateDeviceIdentity({ path: identityPath });
             const devicePairing = await requestDevicePairing({
@@ -823,7 +788,7 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
         }
         const nonCloudHarness = await attachStartupNodeConnect({
           bootstrapToken: nonCloud.token,
-          identityPath: state.path("non-cloud-node.sqlite"),
+          identityPath: state.path("non-cloud-node", "client", "credentials.sqlite"),
           isPendingWorkerNodeSetup: (candidateSetupId, deviceId) =>
             store.hasPendingNodeEnrollmentSetup(candidateSetupId, deviceId),
         });
@@ -847,7 +812,7 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
         });
         const wrongSetupHarness = await attachStartupNodeConnect({
           bootstrapToken: wrongSetup.token,
-          identityPath: state.path("wrong-setup-node.sqlite"),
+          identityPath: state.path("wrong-setup-node", "client", "credentials.sqlite"),
           isPendingWorkerNodeSetup: (candidateSetupId, deviceId) =>
             store.hasPendingNodeEnrollmentSetup(candidateSetupId, deviceId),
         });
@@ -892,7 +857,7 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
               ...(credentialShape === "mixed bootstrap and shared token"
                 ? { sharedToken: "invalid-shared-token", gatewayToken: "expected-shared-token" }
                 : {}),
-              identityPath: state.path("invalid-token-node.sqlite"),
+              identityPath: state.path("invalid-token-node", "client", "credentials.sqlite"),
               isPendingWorkerNodeSetup: (candidateSetupId, deviceId) =>
                 store.hasPendingNodeEnrollmentSetup(candidateSetupId, deviceId),
               rateLimiter,

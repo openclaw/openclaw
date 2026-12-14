@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   formatNativeToolOutput,
   formatNativeToolSummary,
@@ -10,11 +9,11 @@ import {
 import {
   formatToolProgressOutput,
   projectAgentToolActivity,
-  sanitizeToolResult,
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { sha256Hex as hashText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { AgentsApiEvent, AgentsApiItem } from "./agentsapi-client.js";
 import {
@@ -52,7 +51,6 @@ type NativeToolState = {
   recoveredOutputTruncated?: boolean;
 };
 
-/** Native tools own lifecycle, bounded output, and canonical transcript facts. */
 export class AgentsApiNativeToolProjection {
   private readonly items = new Map<string, NativeToolState>();
   private readonly turnByItem = new Map<string, string>();
@@ -134,8 +132,6 @@ export class AgentsApiNativeToolProjection {
     if (canonical) {
       state.canonicalItem = item;
     }
-    // Saved state has no replay cursor. Recovered partial output waits for an
-    // authoritative completion; new native tool items continue streaming.
     if (canonical && !terminal) {
       state.recoveredPartial = true;
       if (item.type === "command_execution" && typeof item.output === "string") {
@@ -173,8 +169,6 @@ export class AgentsApiNativeToolProjection {
         continue;
       }
       if (!state.resultRecorded && !currentItemIds.has(state.item.id)) {
-        // Retain previously retrieved facts, but do not promise their original
-        // position when the terminal snapshot no longer contains this item.
         transcriptReady = false;
       }
       await this.finishTool(state, status, true);
@@ -196,7 +190,7 @@ export class AgentsApiNativeToolProjection {
       return;
     }
     const id = this.identity(state.turnId, state.item.id);
-    const delta = sanitizeToolResult(event.delta);
+    const delta = event.delta;
     this.output.append(id, delta);
     if (
       state.commandOutputChars < TOOL_PROGRESS_OUTPUT_MAX_CHARS &&
@@ -314,8 +308,6 @@ export class AgentsApiNativeToolProjection {
       isError: outcome.isError,
     });
     if (canonical && recordTranscript && state.canonicalItem && !state.resultRecorded) {
-      // Only retrieved items supply durable calls and results. Streamed tool
-      // names, arguments, and output may still be partial.
       state.resultRecorded = await recordAgentsApiNativeToolTranscript(
         this.params,
         this.remoteSessionId,
@@ -378,10 +370,8 @@ export class AgentsApiNativeToolProjection {
     const commandFacts = commandBearing
       ? {
           title: typeof args.command === "string" ? args.command : "Command output",
-          ...(!savedItemUnavailable && typeof item.exit_code === "number"
-            ? { exitCode: item.exit_code }
-            : {}),
-          ...(!savedItemUnavailable && typeof item.duration_ms === "number"
+          ...(!savedItemUnavailable && item.exit_code != null ? { exitCode: item.exit_code } : {}),
+          ...(!savedItemUnavailable && item.duration_ms != null
             ? { durationMs: item.duration_ms }
             : {}),
           ...(typeof args.cwd === "string" ? { cwd: args.cwd } : {}),
@@ -423,13 +413,13 @@ export class AgentsApiNativeToolProjection {
           status: outcome.status,
         }
       : undefined;
-    // The bounded digest detects changed projected facts without retaining a
-    // second payload. Canonical enrichment replaces the same terminal item.
-    const projectionHash = nativeTerminalProjectionHash({
-      tool: toolSnapshot,
-      item: itemSnapshot,
-      command: commandSnapshot,
-    });
+    const projectionHash = hashText(
+      JSON.stringify({
+        tool: toolSnapshot,
+        item: itemSnapshot,
+        command: commandSnapshot,
+      }),
+    );
     if (state.terminalProjectionHash === projectionHash) {
       return;
     }
@@ -462,9 +452,8 @@ export class AgentsApiNativeToolProjection {
       return;
     }
     const remaining = TOOL_PROGRESS_OUTPUT_MAX_CHARS - state.outputProgressChars;
-    const sanitized = sanitizeToolResult(output);
-    const truncated = sanitized.length > remaining;
-    const text = truncateUtf16Safe(sanitized, remaining);
+    const truncated = output.length > remaining;
+    const text = truncateUtf16Safe(output, remaining);
     state.outputProgressChars += text.length;
     state.outputProgressMessages += 1;
     await this.emitToolProgress(
@@ -530,21 +519,4 @@ export class AgentsApiNativeToolProjection {
   private identity(turnId: string, itemId: string): string {
     return `agentsapi:${this.remoteSessionId}:${turnId}:${itemId}`;
   }
-}
-
-function nativeTerminalProjectionHash(snapshot: Record<string, unknown>): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify(snapshot, (_key, value: unknown) => {
-        if (value === null || typeof value !== "object" || Array.isArray(value)) {
-          return value;
-        }
-        return Object.fromEntries(
-          Object.entries(value).toSorted(([left], [right]) =>
-            left < right ? -1 : left > right ? 1 : 0,
-          ),
-        );
-      }),
-    )
-    .digest("hex");
 }

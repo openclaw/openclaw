@@ -3,11 +3,15 @@ import type {
   ConfigWriteOptions,
   ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "../config/io.types.js";
+import type { ConfigReplaceResult } from "../config/mutate.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 
 export type ConfigCliSnapshotReader = (
-  options?: Pick<ConfigSnapshotMetadataReadOptions, "observe" | "prepareValidation">,
+  options?: Pick<
+    ConfigSnapshotMetadataReadOptions,
+    "observe" | "prepareValidation" | "completePluginMetadata"
+  >,
 ) => Promise<ConfigFileSnapshot>;
 
 export type ConfigCliWriter = (
@@ -15,7 +19,19 @@ export type ConfigCliWriter = (
   options?: Pick<ConfigWriteOptions, "unsetPaths" | "explicitSetPaths"> & { auditOrigin?: "cli" },
 ) => Promise<void>;
 
-/** Preserve the IO producer's prepared validation facts in registered CLI unit fixtures. */
+export async function replaceConfigCliSnapshot(
+  write: ConfigCliWriter,
+  params: {
+    sourceConfig: OpenClawConfig;
+    writeOptions?: Parameters<ConfigCliWriter>[1] & { assertConfigPathForWrite?: () => void };
+  },
+): Promise<Pick<ConfigReplaceResult, "nextConfig">> {
+  params.writeOptions?.assertConfigPathForWrite?.();
+  const nextConfig = params.sourceConfig;
+  await write(nextConfig, params.writeOptions);
+  return { nextConfig };
+}
+
 export async function readConfigCliSnapshotWithMetadata(
   read: ConfigCliSnapshotReader,
   ...args: Parameters<ConfigCliSnapshotReader>

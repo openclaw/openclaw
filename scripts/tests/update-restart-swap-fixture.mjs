@@ -1,5 +1,3 @@
-// Filesystem companion to the production restart-seam regression. It exercises
-// real swap/integrity/retirement owners, not a packaged CLI or service supervisor.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -7,6 +5,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { transformSync } from "esbuild";
+import { resolveRuntimeProcessEntrypointUrl } from "../../src/infra/runtime-process-url.ts";
+import { resolveRuntimeWorkerThreadExecArgv } from "../../src/infra/runtime-worker-url.ts";
 
 export async function createDiskSwap(sourceRoot, base) {
   const require = createRequire(path.join(sourceRoot, "package.json"));
@@ -18,14 +18,11 @@ export async function createDiskSwap(sourceRoot, base) {
   assert.equal(installed, expected, "filesystem dependency must match the candidate manifest");
   const atomic = await import(pathToFileURL(require.resolve("@openclaw/fs-safe/atomic")).href);
   const fsSafe = new Map();
-  for (const subpath of ["errors", "root"]) {
+  for (const subpath of ["errors", "path", "root"]) {
     const specifier = `@openclaw/fs-safe/${subpath}`;
     fsSafe.set(specifier, await import(pathToFileURL(require.resolve(specifier)).href));
   }
   const unexpected = [];
-  // Logging, failure-fact presentation, and manifest parsing are bounded seams.
-  // Package fingerprints, rename/copy/removal, transaction policy and deadlines
-  // run their complete production bodies. Unexpected service/repair calls fail.
   const values = {
     formatErrorMessage: String,
     hasErrnoCode: (error, code) => error?.code === code,
@@ -37,10 +34,11 @@ export async function createDiskSwap(sourceRoot, base) {
     MAX_TIMER_TIMEOUT_MS: 2_147_483_647,
     movePathWithCopyFallback: atomic.movePathWithCopyFallback,
     createUpdateFailureFact: (value) => value,
+    resolveRuntimeProcessEntrypointUrl,
+    resolveRuntimeWorkerThreadExecArgv,
+    supportsPathExchange: () => false,
   };
   const context = vm.createContext({
-    // Model an unowned npm prefix; OS package-manager ownership is a separate contract.
-    // The imported filesystem and fs-safe primitives still run on the real host.
     process: { env: {}, platform: "linux", pid: process.pid },
     Date,
     Error,
@@ -57,11 +55,15 @@ export async function createDiskSwap(sourceRoot, base) {
     "infra/mutation-authority",
     "infra/package-update-backup-paths",
     "infra/package-update-swap",
+    "infra/package-update-swap-publish",
     "infra/package-update-swap-results",
     "infra/package-update-swap-target",
     "infra/package-update-swap-retirement",
     "infra/package-update-filesystem",
+    "infra/package-update-launcher-names",
     "infra/package-update-integrity",
+    "infra/package-update-integrity-drift",
+    "infra/package-update-integrity-hasher",
     "infra/package-update-npm-root",
     "infra/package-update-local-overrides",
     "infra/package-update-swap-contract",
@@ -81,7 +83,6 @@ export async function createDiskSwap(sourceRoot, base) {
     }).code;
     const mod = new vm.SourceTextModule(code, { context, identifier: filename });
     modules.set(path.basename(name) + ".js", mod);
-    // Native namespaces must survive mixed, namespace, and side-effect imports.
     for (const specifier of mod.dependencySpecifiers) {
       if (specifier.startsWith("node:") || fsSafe.has(specifier)) {
         external.set(specifier, new Set());
@@ -164,7 +165,6 @@ export async function createDiskSwap(sourceRoot, base) {
       'export const late = () => import("./' + chunk + '");\n',
     );
   }
-  // Import only the old entry; its old hashed child remains genuinely cold.
   const oldEntry = await import(pathToFileURL(path.join(root, "dist/entry.mjs")).href);
   let transaction;
   const result = await entry.namespace.swapStagedPackageInstall({

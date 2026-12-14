@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared in-container lifecycle helpers for Docker/Bash E2E lanes.
+
 OPENCLAW_E2E_INSTANCE_LIB_DIR="${BASH_SOURCE[0]}"
 if [[ "$OPENCLAW_E2E_INSTANCE_LIB_DIR" == */* ]]; then
   OPENCLAW_E2E_INSTANCE_LIB_DIR="${OPENCLAW_E2E_INSTANCE_LIB_DIR%/*}"
@@ -109,7 +109,7 @@ openclaw_e2e_maybe_timeout() {
           set -- "$resolved_command" "${@:2}"
         fi
       fi
-      # Keep stdin attached to the child instead of consuming it as watchdog source.
+
       node "$OPENCLAW_E2E_INSTANCE_LIB_DIR/docker-e2e-watchdog.mjs" e2e "$timeout_value" "$@"
       return
     fi
@@ -147,8 +147,8 @@ openclaw_e2e_print_log() {
   fi
 }
 openclaw_e2e_enable_failure_diagnostics() {
-  # Keep diagnostics outside command log redirections, including inherited traps.
-  # Scenarios reserve fd 4 and provide dump_debug_logs before enabling this handler.
+
+
   exec 4>&2
   set -E
   trap 'status=$?; dump_debug_logs "$status" "$BASH_COMMAND" >&4 2>&4; exit "$status"' ERR
@@ -314,7 +314,7 @@ openclaw_e2e_terminate_gateways() {
 }
 openclaw_e2e_start_mock_openai() { openclaw_e2e_start_tracked_process "$2" env "MOCK_PORT=$1" node scripts/e2e/mock-openai-server.mjs; }
 openclaw_e2e_wait_mock_openai() {
-  # Port 0 uses the supplied process/log receipt and prints its allocated port.
+
   local port="$1" attempts="${2:-80}" timeout_ms="${3:-400}" _
   local base_url="${4:-}" pid="${5:-}" log="${6:-}" ready_port="$port" line
   if [ "$port" = "0" ] && { [ -z "$pid" ] || [ -z "$log" ] || [ -n "$base_url" ]; }; then
@@ -323,8 +323,8 @@ openclaw_e2e_wait_mock_openai() {
   fi
   for _ in $(seq 1 "$attempts"); do
     if [ "$port" = "0" ]; then
-      # Only the actual listener publishes this complete line. An unrelated
-      # server's /health response cannot attest to ownership of the mock port.
+
+
       openclaw_e2e_process_alive "$pid" || break
       ready_port=""
       while IFS= read -r line; do
@@ -358,8 +358,8 @@ openclaw_e2e_gateway_log_port_from_text() {
 openclaw_e2e_wait_gateway_ready() {
   local pid="$1" log="$2" attempts="${3:-300}" ready_port="${4:-}" readiness_mode="${5:-strict}" _ saw_ready_log=false
   local ready_scan_offset=0 ready_scan_carry="" ready_scan_carry_chars=256
-  local ready_log_pattern='\[gateway\] ready'
-  # Published baselines logged their listener before the modern ready marker existed.
+  local ready_log_pattern='\[gateway\] (ready|http server listening)'
+
   if [ "$readiness_mode" = "legacy-ready-log-ok" ]; then
     ready_log_pattern='\[gateway\] (ready|listening on)'
   fi
@@ -401,11 +401,13 @@ openclaw_e2e_wait_gateway_ready() {
     fi
     if [ "$saw_ready_log" = "true" ]; then
       [ -n "$ready_port" ] || ready_port="${OPENCLAW_E2E_GATEWAY_READY_PORT:-18789}"
-      if [ "$readiness_mode" = "legacy-ready-log-ok" ]; then
-        openclaw_e2e_probe_tcp 127.0.0.1 "$ready_port" 400 && return 0
-      else
-        openclaw_e2e_probe_http "http://127.0.0.1:${ready_port}/readyz" ok 400 && return 0
-      fi
+    fi
+    if [ "$readiness_mode" = "legacy-ready-log-ok" ]; then
+      [ "$saw_ready_log" = "true" ] && openclaw_e2e_probe_tcp 127.0.0.1 "$ready_port" 400 && return 0
+    elif [ -n "$ready_port" ]; then
+
+
+      openclaw_e2e_probe_http "http://127.0.0.1:${ready_port}/readyz" gateway-ready 400 && return 0
     fi
     sleep 0.25
   done
@@ -440,7 +442,9 @@ openclaw_e2e_probe_http() {
     let response;
     try {
       response = await fetch(process.argv[1], { signal: controller.signal });
-      const passed = expected === "ok" ? response.ok : response.status === Number(expected);
+      const passed = expected === "gateway-ready"
+        ? response.status === 200 && (await response.json())?.ready === true
+        : expected === "ok" ? response.ok : response.status === Number(expected);
       exitCode = passed ? 0 : 1;
     } catch {
       exitCode = 1;
@@ -482,10 +486,10 @@ openclaw_e2e_fixture_plugin_command() {
   done
   shift
   local help consent
-  # Preserve the successful candidate help result for evidence checks after mutation.
-  # Clear it first so a failed replacement probe cannot expose stale capabilities.
+
+
   OPENCLAW_E2E_LAST_FIXTURE_PLUGIN_CAPABILITY_CONSENT_SUPPORTED=
-  # Use the caller's bounded runner for both calls; never cache across package replacement.
+
   help="$("${runner[@]}" "$1" "$2" --help)" || {
     local probe_status=$?
     printf '%s\nPlugin fixture help probe failed with status %s: %s %s\n' "$help" "$probe_status" "$1" "$2" >&2

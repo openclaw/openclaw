@@ -4,10 +4,13 @@ import {
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
 import { AgentSelectionRequiredError } from "../agents/agent-scope.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { SessionOperatorScope } from "../shared/session-method-scopes-base.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { sessionMethodDatabaseAdmission } from "./session-method-policy.js";
 import {
   resolveRequestedSessionAgentId,
   resolveRequestedSessionAgentInput,
@@ -15,24 +18,55 @@ import {
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import {
-  hiddenSessionNotFound,
-  resolveSessionSharingTarget,
-  type SessionSharingTarget,
-} from "./session-sharing-policy.js";
+import { readSessionSharingMemoryFacts } from "./session-sharing-incognito.js";
+import { hiddenSessionNotFound, type SessionSharingTarget } from "./session-sharing-policy.js";
+import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 import {
   resolveDirectSessionTargets,
   type SessionMutationTarget,
 } from "./session-sharing-target-input.js";
-import type { GatewaySessionStoreDiscoveryCache } from "./session-utils-store-candidates.js";
-import type { GatewaySessionStoreCache } from "./session-utils-store-lookup.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
+
+export function isSameSessionSharingTarget(
+  target: SessionSharingTarget | null,
+  selected: SessionSharingTarget,
+): boolean {
+  return Boolean(
+    target &&
+    target.agentId === selected.agentId &&
+    target.canonicalKey === selected.canonicalKey &&
+    target.storeKey === selected.storeKey &&
+    target.storePath === selected.storePath &&
+    target.entry.sessionId === selected.entry.sessionId &&
+    target.entry.lifecycleRevision === selected.entry.lifecycleRevision &&
+    target.readSource?.path === selected.readSource?.path &&
+    target.readSource?.agentId === selected.readSource?.agentId &&
+    target.readSource?.databaseIdentity === selected.readSource?.databaseIdentity &&
+    target.readSource?.databaseBirthtime === selected.readSource?.databaseBirthtime,
+  );
+}
+
+export function prepareSessionSharingRead(params: {
+  cfg: OpenClawConfig;
+  sessionKey: string;
+  agentId: string;
+  preserveQualifiedAddress?: boolean;
+}) {
+  return prepareSessionMutationFacts({ ...params, allowMissing: true });
+}
 
 export const readProjectedSessionMutationTarget = (
   targetRef: SessionMutationTarget,
   cfg: OpenClawConfig,
-  projection: SessionRowProjection,
+  projection: Pick<SessionRowProjection, "sharingTargetState" | "readSource">,
+  admission: "read" | "write" = "write",
 ): { status: "ready"; target: SessionSharingTarget } | { status: "pending" | "unavailable" } => {
-  const agent = resolveRequestedSessionAgentId(cfg, targetRef.sessionKey, targetRef.agentId);
+  const agent = resolveRequestedSessionAgentId(
+    cfg,
+    targetRef.sessionKey,
+    targetRef.agentId,
+    admission,
+  );
   if (!agent.ok) {
     return { status: "unavailable" };
   }
@@ -42,12 +76,7 @@ export const readProjectedSessionMutationTarget = (
     return { status: state.status === "pending" ? "pending" : "unavailable" };
   }
   const readSource = projection.readSource({ ...query, storePath: state.target.storePath });
-  // Legacy selectors and filesystem aliases retain the native candidate-selection contract.
-  if (
-    !readSource ||
-    readSource.path !== state.target.storePath ||
-    typeof readSource.databaseIdentity !== "string"
-  ) {
+  if (!readSource || readSource.path !== state.target.storePath) {
     return { status: "unavailable" };
   }
   assertExistingDatabaseIdentity(
@@ -65,13 +94,9 @@ export function readSessionMutationTarget(params: {
   method: string;
   requestParams: unknown;
   sessionScope?: SessionOperatorScope;
+  databaseAdmission?: "read" | "write";
   sessionRowRead?: SessionRowReadView;
   targetRef: SessionMutationTarget;
-  targetCount: number;
-  lookupCaches: () => {
-    storeCache: GatewaySessionStoreCache;
-    targetDiscoveryCache: GatewaySessionStoreDiscoveryCache;
-  };
 }):
   | {
       target: SessionSharingTarget | null;
@@ -87,10 +112,25 @@ export function readSessionMutationTarget(params: {
     return { error: input.error };
   }
   try {
+    if (isIncognitoSessionKey(params.targetRef.sessionKey)) {
+      const { agentId, canonicalKey } = resolveSessionStoreIdentity({
+        cfg: params.cfg,
+        ...params.targetRef,
+      });
+      const facts = readSessionSharingMemoryFacts({
+        agentId,
+        sessionKey: canonicalKey,
+        resolved: {
+          storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
+        },
+      });
+      return { target: facts?.target ?? null };
+    }
     const projection = getSessionRowProjection(params.context);
+    const admission = params.databaseAdmission ?? sessionMethodDatabaseAdmission(params.method);
     const projected =
-      projection && readProjectedSessionMutationTarget(params.targetRef, params.cfg, projection);
-    // Prepared callers retain logical locators; resident rows expose physical store paths.
+      projection &&
+      readProjectedSessionMutationTarget(params.targetRef, params.cfg, projection, admission);
     if (
       projected?.status === "ready" &&
       (!params.expectedTarget || projected.target.storePath === params.expectedTarget.storePath)
@@ -113,6 +153,7 @@ export function readSessionMutationTarget(params: {
         params.sessionRowRead.state.cfg,
         params.targetRef.sessionKey,
         params.targetRef.agentId,
+        admission,
       );
       if (!agent.ok) {
         return { error: agent.error };
@@ -141,13 +182,7 @@ export function readSessionMutationTarget(params: {
       };
     }
     return {
-      target: resolveSessionSharingTarget({
-        cfg: params.cfg,
-        sessionKey: params.targetRef.sessionKey,
-        agentId: input.value,
-        ...params.lookupCaches(),
-        exactRead: params.targetCount === 1,
-      }),
+      error: errorShape(ErrorCodes.UNAVAILABLE, "Session facts are unavailable; retry the request"),
     };
   } catch (error) {
     if (error instanceof AgentSelectionRequiredError) {

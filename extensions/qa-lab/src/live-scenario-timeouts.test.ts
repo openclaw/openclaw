@@ -1,3 +1,5 @@
+import { Script } from "node:vm";
+import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import { describe, expect, it } from "vitest";
 import { nestedToolHistoryFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
@@ -60,6 +62,7 @@ function runCompletionPolicyFlow(
   params: {
     childFinalText?: string;
     delayedParentReplyHistoryReads?: number;
+    spawnDirectory?: "matched" | "unmatched";
     parentExecCompletedAt?: number;
     parentExecCommand?: string;
     parentExecMode?: "direct" | "code-mode";
@@ -93,8 +96,38 @@ function runCompletionPolicyFlow(
     sessions_yield: 1,
     exec: 1,
   };
-  const successfulParentToolCalls = params.successfulParentToolCalls ?? parentToolCalls;
+  const spawnTool = { id: "openclaw:core:sessions_spawn", name: "sessions_spawn" };
+  const directoryCalls = params.spawnDirectory
+    ? [
+        {
+          toolName: "tool_describe",
+          toolCallId: "describe",
+          input: { input: { id: " sessions_spawn " } },
+          result: {
+            details: { persistedDetailsTruncated: true, name: spawnTool.name },
+            content: [{ type: "text", text: JSON.stringify(spawnTool) }],
+          },
+          successful: true,
+        },
+        {
+          toolName: "dispatch_action",
+          toolCallId: "dispatch",
+          input: { id: " openclaw:core:sessions_spawn " },
+          result: { details: { tool: spawnTool } },
+          successful: true,
+        },
+      ]
+    : [];
+  const successfulParentToolCalls = params.successfulParentToolCalls ?? {
+    ...parentToolCalls,
+    ...Object.fromEntries(directoryCalls.map((call) => [call.toolName, 1])),
+  };
   const successfulParentToolEvents = params.successfulParentToolEvents ?? [
+    ...directoryCalls.map((call) => ({
+      name: call.toolName,
+      toolCallId: call.toolCallId,
+      timestamp: completionAttemptStartedAt,
+    })),
     {
       name: "sessions_spawn",
       timestamp: params.parentSpawnCompletedAt ?? completionAttemptStartedAt + 1,
@@ -156,9 +189,11 @@ function runCompletionPolicyFlow(
                     message.direction === "inbound" &&
                     message.conversation.id === "issue-109025-completion",
                 )?.text ?? "";
-            const commandTemplate = inboundText.match(/run this exact command: ([^\n]+)/u)?.[1];
-            const childMarker = workspaceWrites.at(-1)?.content.trim();
-            if (!commandTemplate || !childMarker) {
+            const childReply = workspaceWrites.at(-1)?.content.trim();
+            const deliveredExecCommand = childReply?.match(
+              /REQUESTER_ACTION: Call exec exactly once with this command: (.+) Then reply with exactly the command's trimmed stdout\.$/u,
+            )?.[1];
+            if (!inboundText || !deliveredExecCommand) {
               throw new Error("completion fixture is missing its command or child marker");
             }
             const execToolCall = {
@@ -166,9 +201,7 @@ function runCompletionPolicyFlow(
               id: params.parentExecToolCallId ?? completionExecToolCallId,
               name: "exec",
               arguments: {
-                command:
-                  params.parentExecCommand ??
-                  commandTemplate.replace("__CHILD_COMPLETION_TOKEN__", childMarker),
+                command: params.parentExecCommand ?? deliveredExecCommand,
               },
             };
             const parentReplyIsVisible =
@@ -260,7 +293,8 @@ function runCompletionPolicyFlow(
       },
       fs: {
         readFile: async () => {
-          const childMarker = workspaceWrites.at(-1)?.content.trim() ?? "";
+          const childMarker =
+            workspaceWrites.at(-1)?.content.match(/^(CHILD_DONE:[0-9a-f-]+)/u)?.[1] ?? "";
           const completionText =
             params.proofCompletionText === undefined ||
             params.proofCompletionText === "__DELIVERED_CHILD_TOKEN__"
@@ -273,11 +307,16 @@ function runCompletionPolicyFlow(
           workspaceWrites.push({ content, filePath });
         },
       },
-      readGatewayLogs: () =>
-        `${state
-          .getSnapshot()
-          .messages.map((message) => message.text)
-          .join("\n")}\n${completionProofMarker}`,
+      readGatewayLogs: () => "",
+      extractQaToolPayload,
+      readSessionToolActivity: async () => [
+        ...directoryCalls,
+        {
+          toolName: "sessions_spawn",
+          parentToolCallId: params.spawnDirectory === "matched" ? "dispatch" : "other",
+          successful: true,
+        },
+      ],
       readSessionTranscriptSummary: async (
         _env: unknown,
         sessionKey: string,
@@ -826,6 +865,15 @@ describe("live subagent scenario timeouts", () => {
     },
   );
 
+  it("credits a deferred spawn only when its receipt belongs to the dispatcher", async () => {
+    await expect(
+      runCompletionPolicyFlow({ spawnDirectory: "matched" }).result,
+    ).resolves.toMatchObject({ status: "pass" });
+    await expect(runCompletionPolicyFlow({ spawnDirectory: "unmatched" }).result).rejects.toThrow(
+      "parent used an unexpected successful tool",
+    );
+  });
+
   it("waits until the exact final requester reply is visible after the exec result", async () => {
     const { gatewayCalls, result } = runCompletionPolicyFlow({ delayedParentReplyHistoryReads: 2 });
 
@@ -858,9 +906,16 @@ describe("live subagent scenario timeouts", () => {
     const { result, state, workspaceWrites } = runCompletionPolicyFlow();
 
     await expect(result).resolves.toMatchObject({ status: "pass" });
-    expect(workspaceWrites).toHaveLength(4);
+    expect(workspaceWrites).toHaveLength(5);
 
-    const chainFileNames = workspaceWrites.map(({ filePath }) => filePath.split("/").at(-1));
+    const [helperWrite, ...chainWrites] = workspaceWrites;
+    const helperFileName = helperWrite?.filePath.split("/").at(-1);
+    expect(helperFileName).toMatch(/^issue-109025-completion-exec-[0-9a-f-]+\.cjs$/u);
+    expect(helperWrite?.content).toContain("ISSUE109025_COMPLETION_EXEC_OK");
+    expect(helperWrite?.content).not.toContain("__CHILD_COMPLETION_TOKEN__");
+    expect(() => new Script(helperWrite?.content ?? "")).not.toThrow();
+
+    const chainFileNames = chainWrites.map(({ filePath }) => filePath.split("/").at(-1));
     const chainUuids = chainFileNames.map(
       (fileName) =>
         fileName?.match(
@@ -869,19 +924,28 @@ describe("live subagent scenario timeouts", () => {
     );
     expect(chainUuids.every((uuid) => uuid !== undefined)).toBe(true);
     expect(new Set(chainUuids).size).toBe(4);
-    expect(workspaceWrites.slice(0, -1).map(({ content }) => content.trim())).toEqual(
+    expect(chainWrites.slice(0, -1).map(({ content }) => content.trim())).toEqual(
       chainFileNames.slice(1),
     );
 
-    const terminalMarker = workspaceWrites.at(-1)?.content.trim();
-    expect(terminalMarker).toMatch(/^CHILD_DONE:[0-9a-f-]+$/u);
+    const terminalReply = chainWrites.at(-1)?.content.trim() ?? "";
+    const terminalToken = terminalReply.match(/^CHILD_DONE:[0-9a-f-]+/u)?.[0];
+    expect(terminalToken).toBeDefined();
+    expect(terminalReply).toContain("REQUESTER_ACTION: Call exec exactly once with this command:");
+    expect(terminalReply).toContain("Then reply with exactly the command's trimmed stdout.");
     const inboundText = state.getSnapshot().messages[0]?.text ?? "";
     expect(inboundText).toContain(chainFileNames[0]);
-    expect(inboundText).toContain("__CHILD_COMPLETION_TOKEN__");
+    expect(terminalReply).toContain(
+      `node ${JSON.stringify(helperFileName)} ${JSON.stringify(terminalToken)}`,
+    );
+    expect(inboundText).not.toContain(helperFileName);
+    expect(inboundText).not.toContain("__CHILD_COMPLETION_TOKEN__");
+    expect(inboundText).not.toContain("node -e");
     for (const chainFileName of chainFileNames.slice(1)) {
       expect(inboundText).not.toContain(chainFileName);
     }
-    expect(inboundText).not.toContain(terminalMarker);
+    expect(inboundText).not.toContain(terminalReply);
+    expect(inboundText).not.toContain(terminalToken);
   });
 
   it("accepts authenticated spawn, yield, completion, and exec in the same millisecond", async () => {

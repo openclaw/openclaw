@@ -13,16 +13,15 @@ export class TeamReportsRunner {
   private readonly requests = new Set<Promise<unknown>>();
 
   constructor(workerUrl: URL) {
-    // Long network collection owns one ordered worker, not a shared CPU permit.
     this.pool = new WorkerTaskPool<ReportWorkerInput, Record<string, SourceStatus>>({
       workerUrl,
-      maxWorkers: 1,
+      workerClass: "writer",
       maxPendingTasks: 1,
     });
   }
 
   async run(params: ReportRunRequest): Promise<Record<string, SourceStatus>> {
-    const deadline = Date.now() + REPORT_RUN_TIMEOUT_MS;
+    const deadline = performance.now() + REPORT_RUN_TIMEOUT_MS;
     try {
       return await this.pool.run(
         {
@@ -63,7 +62,7 @@ export class TeamReportsRunner {
                 };
               }
               signal.throwIfAborted();
-              return { input: response, timeoutMs: Math.max(1, deadline - Date.now()) };
+              return { input: response, timeoutMs: Math.max(1, deadline - performance.now()) };
             })();
             this.requests.add(pending);
             void pending.finally(() => this.requests.delete(pending)).catch(() => {});
@@ -72,7 +71,6 @@ export class TeamReportsRunner {
         },
       );
     } finally {
-      // Pool retirement joins the isolate; accepted host writes and LLM cleanup also need settlement.
       await Promise.allSettled(this.requests);
     }
   }

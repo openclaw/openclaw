@@ -7,19 +7,18 @@ import { isDeepStrictEqual } from "node:util";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
+import { buildDeviceAuthPayloadV3 } from "../../../packages/gateway-client/src/device-auth.js";
 import {
   PROTOCOL_VERSION,
   type SkillsLibraryReceipt,
   type SkillLibrarySelection,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { waitForGatewayStartup } from "../../../test/helpers/gateway-startup.js";
 import {
   acquireGatewayTestWebSocket,
   closeGatewayTestWebSocket,
 } from "../../../test/helpers/gateway-websocket.js";
-import {
-  writeOpenAiResponsesSse,
-  writeOpenAiResponsesText,
-} from "../../../test/helpers/openai-responses-sse.js";
+import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.js";
 import { prepareDirectCompactionAttempt } from "../../agents/embedded-agent-runner/direct-compaction-preparation.js";
 import {
   buildPreparedCompactionRuntime,
@@ -52,7 +51,7 @@ import { setTestEnvValue } from "../../test-utils/env.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
-import { buildDeviceAuthPayloadV3 } from "../device-auth.js";
+import { writeToolCallResponse } from "../gateway-provider-fixture.test-support.js";
 import { startGatewayServer } from "../server.js";
 import { startClaimedGateway } from "../test-helpers.listener.js";
 import { buildMockOpenAiResponsesProvider } from "../test-openai-responses-model.js";
@@ -102,7 +101,6 @@ async function rpc(ws: WebSocket, method: string, params: unknown): Promise<unkn
   return frame.payload;
 }
 
-// Synthetic trusted-proxy headers stand in for human authentication. No production OAuth is used.
 async function connectProfile(port: number, email: string, identityPath: string) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
     headers: {
@@ -125,8 +123,6 @@ async function connectProfile(port: number, email: string, identityPath: string)
       platform: "test",
       mode: GATEWAY_CLIENT_MODES.WEBCHAT,
     };
-    // Same test-only pre-pairing contract as server.auth.presence-audience.test.ts.
-    // Approval is scoped to this disposable state, not a production sign-in.
     const pairing = await requestDevicePairing({
       deviceId: identity.deviceId,
       publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
@@ -193,10 +189,8 @@ describe("Gateway pinned manual library read", () => {
         layout: "home",
         prefix: "gateway-manual-library-",
         env: {
-          // This regression must execute production snapshot preparation, not fast-test shortcuts.
           OPENCLAW_TEST_FAST: undefined,
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          // The synthetic provider belongs to this process, not an inherited HTTP proxy.
           NO_PROXY: "127.0.0.1,localhost,::1",
           no_proxy: "127.0.0.1,localhost,::1",
           OPENCLAW_GATEWAY_TOKEN: undefined,
@@ -214,7 +208,6 @@ describe("Gateway pinned manual library read", () => {
       const emptyPlugins = state.path("empty-bundled-plugins");
       await fs.mkdir(emptyPlugins);
       setTestEnvValue("OPENCLAW_BUNDLED_PLUGINS_DIR", emptyPlugins);
-      // Keep repository discovery inside this synthetic workspace, not its enclosing test checkout.
       execFileSync("git", ["init", "--quiet", state.workspaceDir]);
       let gateway: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
       const sockets: WebSocket[] = [];
@@ -230,8 +223,6 @@ describe("Gateway pinned manual library read", () => {
             void (async () => {
               const body = JSON.parse(await readText(request)) as ProviderRequest;
               requests.push(body);
-              // The provider sees normalized call IDs. Correlate the observed wire call,
-              // rather than assuming our synthetic response ID survives normalization.
               for (const input of body.input ?? []) {
                 if (input.type === "function_call" && input.call_id && input.arguments) {
                   const args: unknown = JSON.parse(input.arguments);
@@ -269,29 +260,7 @@ describe("Gateway pinned manual library read", () => {
                 arguments: JSON.stringify(call.args),
                 status: "completed",
               };
-              writeOpenAiResponsesSse(response, [
-                {
-                  type: "response.output_item.added",
-                  output_index: 0,
-                  item: { ...item, status: "in_progress", arguments: "" },
-                },
-                {
-                  type: "response.function_call_arguments.done",
-                  item_id: item.id,
-                  output_index: 0,
-                  arguments: item.arguments,
-                },
-                { type: "response.output_item.done", output_index: 0, item },
-                {
-                  type: "response.completed",
-                  response: {
-                    id: `resp_${call.id}`,
-                    status: "completed",
-                    output: [item],
-                    usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
-                  },
-                },
-              ]);
+              writeToolCallResponse(response, item, `resp_${call.id}`, 10, 10);
             })().catch((error: unknown) => {
               providerErrors.push(error);
               response.writeHead(500).end(String(error));
@@ -359,16 +328,17 @@ describe("Gateway pinned manual library read", () => {
               startGatewayServer(port, { bind: "loopback", controlUiEnabled: false }),
             );
             await gateway.startupSettled;
+            await waitForGatewayStartup(port);
             const alice = await connectProfile(
               port,
               "alice@example.test",
-              state.path("alice-device.sqlite"),
+              state.path("alice-device", "client", "credentials.sqlite"),
             );
             sockets.push(alice);
             const bob = await connectProfile(
               port,
               "bob@example.test",
-              state.path("bob-device.sqlite"),
+              state.path("bob-device", "client", "credentials.sqlite"),
             );
             sockets.push(bob);
             const saved = (await rpc(alice, "skills.library.save", {
@@ -460,8 +430,6 @@ describe("Gateway pinned manual library read", () => {
             ];
             if (proof === "prepared compaction") {
               const entry = loadSessionEntry({ agentId: "main", sessionKey });
-              // Compaction rebuilds tools independently of the ordinary attempt. Exercise that real
-              // preparation with the persisted session pin rather than copying a read-root list.
               const hydrated = (
                 await resolveReusableWorkspaceSkillSnapshot({
                   workspaceDir: state.workspaceDir,
@@ -534,8 +502,6 @@ describe("Gateway pinned manual library read", () => {
               idempotencyKey: randomUUID(),
             })) as { runId: string; status: string };
             expect(started.status).toBe("started");
-            // Session settlement publishes after releasing the live run context. A completed
-            // run must remain visible to its current session owner, but not another profile.
             const settled = getAgentRunContext(started.runId)
               ? waitForFrame(
                   alice,
@@ -580,9 +546,7 @@ describe("Gateway pinned manual library read", () => {
                     return parsed.content;
                   }
                 }
-              } catch {
-                // Plain-text tool content is also a valid Responses output.
-              }
+              } catch {}
               return raw;
             };
             expect(outputText("instructions")).toBe(instructions);

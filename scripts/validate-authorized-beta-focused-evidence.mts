@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,8 +182,34 @@ function git(repoRoot: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd: repoRoot,
     encoding: "utf8",
+    env: args[0] === "cat-file" ? { ...process.env, GIT_NO_LAZY_FETCH: "1" } : process.env,
     maxBuffer: 16 * 1024 * 1024,
+    timeout: args[0] === "fetch" ? 120_000 : undefined,
   }).trimEnd();
+}
+
+export function ensurePinnedCommit(repoRoot: string, sha: string) {
+  const hasCommit = () =>
+    spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`], {
+      cwd: repoRoot,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      stdio: "ignore",
+    }).status === 0;
+  if (!hasCommit()) {
+    const shallow = git(repoRoot, ["rev-parse", "--is-shallow-repository"]) === "true";
+    git(repoRoot, [
+      "fetch",
+      ...(shallow ? ["--depth=1"] : []),
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "origin",
+      sha,
+    ]);
+    if (!hasCommit()) {
+      fail("trusted focused evidence commit is unavailable: " + sha);
+    }
+  }
 }
 
 function gh(args: string[]): string {
@@ -415,19 +441,18 @@ export function assertAuthorizedBetaFocusedCandidate(
   if (actualHead !== policy.candidateSha) {
     fail(`candidate checkout must be ${policy.candidateSha}, got ${actualHead}`);
   }
-  const parents = git(candidateRoot, ["rev-list", "--parents", "-n1", policy.candidateSha]).split(
-    " ",
+  const [headers] = git(candidateRoot, ["cat-file", "commit", policy.candidateSha]).split(
+    "\n\n",
+    1,
   );
-  if (parents.length !== 2 || parents[1] !== policy.baseCandidateSha) {
+  const parents = headers?.split("\n").filter((line) => line.startsWith("parent "));
+  if (parents?.length !== 1 || parents[0] !== "parent " + policy.baseCandidateSha) {
     fail("candidate must be the direct child of the frozen base candidate");
   }
+  ensurePinnedCommit(candidateRoot, policy.baseCandidateSha);
+  ensurePinnedCommit(candidateRoot, policy.reviewedHeadSha);
   const candidateTree = git(candidateRoot, ["rev-parse", `${policy.candidateSha}^{tree}`]);
   const baseTree = git(candidateRoot, ["rev-parse", `${policy.baseCandidateSha}^{tree}`]);
-  try {
-    git(candidateRoot, ["cat-file", "-e", `${policy.reviewedHeadSha}^{commit}`]);
-  } catch {
-    git(candidateRoot, ["fetch", "--no-tags", "origin", policy.reviewedHeadSha]);
-  }
   const reviewedTree = git(candidateRoot, ["rev-parse", `${policy.reviewedHeadSha}^{tree}`]);
   if (
     candidateTree !== policy.candidateTreeSha ||
@@ -640,20 +665,21 @@ async function produceAuthorizedEligibilityPlan(
   policy: AuthorizedBetaFocusedPolicy,
   candidateRoot: string,
 ) {
+  ensurePinnedCommit(candidateRoot, policy.historicalToolingSha);
   const directory = mkdtempSync(join(tmpdir(), "authorized-beta-focused-tooling-"));
   const toolingRoot = join(directory, "tooling");
+  let worktreeAdded = false;
   try {
-    // The producer binds its execution checkout to toolingSha. Run the frozen
-    // producer itself so this evidence cannot substitute the current workflow.
     git(candidateRoot, [
-      "clone",
-      "--quiet",
-      "--shared",
-      "--no-checkout",
-      candidateRoot,
+      "-c",
+      "core.hooksPath=" + join(directory, "disabled-hooks"),
+      "worktree",
+      "add",
+      "--detach",
       toolingRoot,
+      policy.historicalToolingSha,
     ]);
-    git(toolingRoot, ["checkout", "--quiet", "--detach", policy.historicalToolingSha]);
+    worktreeAdded = true;
     symlinkSync(
       resolve(SCRIPT_ROOT, "..", "node_modules"),
       join(toolingRoot, "node_modules"),
@@ -686,15 +712,17 @@ async function produceAuthorizedEligibilityPlan(
     const { parseReleasePlanLockJson } = await import("./release-plan-contract.mjs");
     return parseReleasePlanLockJson(lockJson).plan;
   } finally {
-    rmSync(directory, { force: true, recursive: true });
+    try {
+      if (worktreeAdded) {
+        git(candidateRoot, ["worktree", "remove", "--force", toolingRoot]);
+      }
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
   }
 }
 
-async function collectInventory(
-  policy: AuthorizedBetaFocusedPolicy,
-  candidateRoot: string,
-  includeTrust: boolean,
-) {
+async function collectInventory(policy: AuthorizedBetaFocusedPolicy, candidateRoot: string) {
   const plan = await produceAuthorizedEligibilityPlan(policy, candidateRoot);
   const eligibilityPlanDigest = await assertAuthorizedEligibilityPlanDigest(
     plan,
@@ -706,34 +734,30 @@ async function collectInventory(
   const clawHubNames = plan.inventory.packages
     .filter((entry) => entry.targets.includes("clawhub"))
     .map((entry) => entry.name);
-  const inventory = {
+  const packageInventory = {
     eligibilityPlanDigest,
     npmCount: npmNames.length,
     npmNamesSha256: digestAuthorizedPackageNames(npmNames),
     clawHubCount: clawHubNames.length,
     clawHubNamesSha256: digestAuthorizedPackageNames(clawHubNames),
-    trustedPublisherCount: policy.inventory.trustedPublisherCount,
-    trustedPublisherNamesSha256: policy.inventory.trustedPublisherNamesSha256,
-    bootstrapCount: policy.inventory.bootstrapCount,
-    bootstrapNamesSha256: policy.inventory.bootstrapNamesSha256,
-    missingTrustedPublisherCount: policy.inventory.missingTrustedPublisherCount,
   };
-  if (includeTrust) {
-    const { collectPluginClawHubReleasePlan } = await import("./lib/plugin-clawhub-release.ts");
-    const trustPlan = await collectPluginClawHubReleasePlan({
-      rootDir: candidateRoot,
-      selectionMode: "all-publishable",
-    });
-    const trusted = trustPlan.candidates.map((entry) => entry.packageName);
-    const bootstrap = [...trustPlan.bootstrapCandidates, ...trustPlan.missingTrustedPublisher].map(
-      (entry) => entry.packageName,
-    );
-    inventory.trustedPublisherCount = trusted.length;
-    inventory.trustedPublisherNamesSha256 = digestAuthorizedPackageNames(trusted);
-    inventory.bootstrapCount = bootstrap.length;
-    inventory.bootstrapNamesSha256 = digestAuthorizedPackageNames(bootstrap);
-    inventory.missingTrustedPublisherCount = trustPlan.missingTrustedPublisher.length;
-  }
+  const { collectPluginClawHubReleasePlan } = await import("./lib/plugin-clawhub-release.ts");
+  const trustPlan = await collectPluginClawHubReleasePlan({
+    rootDir: candidateRoot,
+    selectionMode: "all-publishable",
+  });
+  const trusted = trustPlan.candidates.map((entry) => entry.packageName);
+  const bootstrap = [...trustPlan.bootstrapCandidates, ...trustPlan.missingTrustedPublisher].map(
+    (entry) => entry.packageName,
+  );
+  const inventory = {
+    ...packageInventory,
+    trustedPublisherCount: trusted.length,
+    trustedPublisherNamesSha256: digestAuthorizedPackageNames(trusted),
+    bootstrapCount: bootstrap.length,
+    bootstrapNamesSha256: digestAuthorizedPackageNames(bootstrap),
+    missingTrustedPublisherCount: trustPlan.missingTrustedPublisher.length,
+  };
   for (const [key, expected] of Object.entries(policy.inventory)) {
     if (inventory[key as keyof typeof inventory] !== expected) {
       fail(
@@ -803,7 +827,7 @@ async function main() {
   assertHistoricalAndFocusedEvidence(policy);
 
   if (command === "create") {
-    const inventory = await collectInventory(policy, candidateRoot, true);
+    const inventory = await collectInventory(policy, candidateRoot);
     const evidence: AuthorizedBetaFocusedEvidence = {
       schema: "openclaw.authorized-beta-focused-evidence.v1",
       mode: "authorized-beta-focused-v1",

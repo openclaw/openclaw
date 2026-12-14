@@ -5,7 +5,6 @@ import {
 } from "./channel-config-activation.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Detects static channel configuration from known env vars or `channels.<id>` config. */
 export function isStaticallyChannelConfigured(
   cfg: OpenClawConfig,
   channelId: string,
@@ -16,5 +15,5 @@ export function isStaticallyChannelConfigured(
       return true;
     }
   }
-  return hasMeaningfulChannelConfigShallow(resolveChannelConfigRecord(cfg, channelId));
+  return hasMeaningfulChannelConfigShallow(resolveChannelConfigRecord(cfg, channelId), channelId);
 }

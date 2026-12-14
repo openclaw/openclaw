@@ -9,7 +9,7 @@ import { parseQaYamlWithContext } from "./qa-yaml.js";
 import { isRepoRootRelativeRef, resolveQaRepoPath, type QaRepoPathKind } from "./repo-path.js";
 import { qaScenarioModuleFlow } from "./scenario-module-flow.js";
 
-export const DEFAULT_QA_AGENT_IDENTITY_MARKDOWN = `# Dev C-3PO
+const DEFAULT_QA_AGENT_IDENTITY_MARKDOWN = `# Dev C-3PO
 
 You are the OpenClaw QA operator agent.
 
@@ -97,6 +97,7 @@ const qaFlowScenarioExecutionSchema = z
         message: "scenario execution channel ids must be unique",
       })
       .optional(),
+    expectedUpdateOutcome: z.enum(["activation", "preparation", "rollback"]).optional(),
     suiteIsolation: z.literal("isolated").optional(),
     isolationReason: z.string().trim().min(1).optional(),
     transportPolicy: qaScenarioTransportPolicySchema.optional(),
@@ -111,13 +112,16 @@ const qaTestFileScenarioExecutionBaseSchema = z.object({
   config: qaScenarioConfigSchema.optional(),
 });
 
+const qaVitestScenarioExecutionBaseSchema = qaTestFileScenarioExecutionBaseSchema.extend({
+  testNamePattern: z.string().trim().min(1).optional(),
+});
+
 const qaTestFileScenarioExecutionSchema = z.discriminatedUnion("kind", [
-  qaTestFileScenarioExecutionBaseSchema.extend({
+  qaVitestScenarioExecutionBaseSchema.extend({
     kind: z.literal("vitest"),
   }),
-  qaTestFileScenarioExecutionBaseSchema.extend({
+  qaVitestScenarioExecutionBaseSchema.extend({
     kind: z.literal("playwright"),
-    testNamePattern: z.string().trim().min(1).optional(),
   }),
   qaTestFileScenarioExecutionBaseSchema.extend({
     kind: z.literal("script"),
@@ -183,7 +187,6 @@ const qaScenarioGatewayRuntimeSchema = z.object({
   allowUnhealthyStartup: z.boolean().optional(),
   forwardHostHome: z.boolean().optional(),
   preserveDebugArtifacts: z.boolean().optional(),
-  // QA-only child-gateway knobs (for example diagnostic timing overrides).
   env: z.record(z.string().regex(/^QA_[A-Z0-9_]+$/u), z.string()).optional(),
 });
 
@@ -394,12 +397,6 @@ export type QaScenarioPack = z.infer<typeof qaScenarioPackSchema> & {
   scenarios: QaSeedScenarioWithSource[];
 };
 
-export type QaBootstrapScenarioCatalog = {
-  agentIdentityMarkdown: string;
-  kickoffTask: string;
-  scenarios: QaSeedScenarioWithSource[];
-};
-
 export function resolveQaScenarioRequiredProviderMode(
   scenario: Pick<QaSeedScenarioWithSource, "id" | "execution">,
 ) {
@@ -454,14 +451,6 @@ function readTextFile(relativePath: string): string {
   return fs.readFileSync(resolved, "utf8");
 }
 
-function parseQaYamlFileWithContext<T>(schema: z.ZodType<T>, relativePath: string): T {
-  return parseQaYamlWithContext(
-    schema,
-    YAML.parse(readTextFile(relativePath)) as unknown,
-    relativePath,
-  );
-}
-
 export function readQaScenarioPackYamlSource(): string {
   const chunks = [readTextFile(QA_SCENARIO_PACK_INDEX_PATH).trim()];
   for (const relativePath of listQaScenarioYamlPaths()) {
@@ -488,7 +477,6 @@ export function readQaScenarioFile(
     parsedScenario.execution ?? {},
     sourcePath,
   );
-  // Keep the authored kind so planning can reject unsupported module flows.
   const flowKind = qaScenarioModuleFlow.resolveKind(parsedScenarioFile.flow);
   const flow = qaScenarioModuleFlow.resolveFlow(parsedScenarioFile.flow, parsedScenarioFile.title);
   qaScenarioModuleFlow.assertDefined({
@@ -512,10 +500,8 @@ export function readQaScenarioPack(): QaScenarioPack {
   if (qaScenarioPackCache) {
     return qaScenarioPackCache;
   }
-  const packYaml = readTextFile(QA_SCENARIO_PACK_INDEX_PATH).trim();
-  if (!packYaml) {
-    // The QA scenario pack is absent from some npm distributions. Return an
-    // empty pack so completion cache updates and other consumers remain safe.
+  const packYaml = readTextFile(QA_SCENARIO_PACK_INDEX_PATH);
+  if (!packYaml.trim()) {
     qaScenarioPackCache = {
       version: 1,
       agent: { identityMarkdown: DEFAULT_QA_AGENT_IDENTITY_MARKDOWN },
@@ -524,8 +510,9 @@ export function readQaScenarioPack(): QaScenarioPack {
     };
     return qaScenarioPackCache;
   }
-  const parsedPackFile = parseQaYamlFileWithContext(
+  const parsedPackFile = parseQaYamlWithContext(
     qaScenarioPackFileSchema,
+    YAML.parse(packYaml) as unknown,
     QA_SCENARIO_PACK_INDEX_PATH,
   );
   const scenarios = listQaScenarioYamlPaths().map((relativePath) => {
@@ -575,7 +562,7 @@ function listQaScenarioYamlPaths(): string[] {
   return qaScenarioYamlPathsCache;
 }
 
-export function readQaBootstrapScenarioCatalog(): QaBootstrapScenarioCatalog {
+export function readQaBootstrapScenarioCatalog() {
   const pack = readQaScenarioPack();
   return {
     agentIdentityMarkdown: pack.agent.identityMarkdown,

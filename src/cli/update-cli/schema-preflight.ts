@@ -1,16 +1,16 @@
-import fs from "node:fs";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/env-vars.js";
 import { createConfigIO } from "../../config/io.js";
+import { isConfigValidationFailedError } from "../../config/io.write-errors.js";
 import { resolveConfigPath } from "../../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../../config/sessions/targets.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
+import { preflightOpenClawDatabaseSchemaContexts } from "../../state/openclaw-database-preflight-contexts.js";
 import {
   OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
-  preflightOpenClawDatabaseSchemas,
   type IncompatibleOpenClawDatabase,
   type IndeterminateOpenClawDatabase,
   type OpenClawDatabaseSchemaPreflight,
@@ -28,11 +28,43 @@ type TargetDatabaseSchemaContext = {
 
 export type TargetDatabaseSchemaContextOptions = {
   legacyConfigPlan?: LegacyConfigUpdatePlan;
-  /** Candidate admission owns schema validation; the installed process still pins source bytes. */
-  configValidation?: "candidate";
-};
+} & (
+  | {
+      validateConfigForAdmission: (
+        snapshot: ConfigFileSnapshot,
+      ) => Promise<OpenClawConfig | undefined>;
+      configValidation?: never;
+    }
+  | {
+      validateConfigForAdmission?: never;
+      configValidation?: "candidate";
+    }
+);
 
-/** Candidate admission sees only the invoking process's config and shared-state selectors. */
+export function assertReadableGitMetadata(
+  metadataUnreadable: string | undefined,
+  code: Parameters<typeof createUpdatePreflightFailure>[0] = "target-git-metadata",
+): void {
+  if (metadataUnreadable) {
+    const failure = createUpdatePreflightFailure(code, metadataUnreadable);
+    throw new UpdatePreMutationError("target-metadata-preflight", failure.message, {
+      failureFacts: failure.failureFacts,
+    });
+  }
+}
+
+export function updateConfigSource(snapshot: ConfigFileSnapshot) {
+  return {
+    path: snapshot.path,
+    exists: snapshot.exists,
+    raw: snapshot.raw,
+    hash: snapshot.hash,
+    includedPaths: snapshot.includedPaths ?? [],
+    includeProvenance: snapshot.includeProvenance ?? [],
+    sourceConfig: snapshot.sourceConfig,
+  };
+}
+
 export function isCandidateAdmissionContextCovered(
   env: NodeJS.ProcessEnv,
   admissionEnv: NodeJS.ProcessEnv = process.env,
@@ -65,34 +97,6 @@ export function formatSchemaRefusalLines(
   ];
 }
 
-async function checkTargetDatabaseSchemas(
-  supportedVersions: OpenClawSchemaVersions,
-  context: TargetDatabaseSchemaContext,
-): Promise<OpenClawDatabaseSchemaPreflight> {
-  let configuredAgentDatabaseCandidatePaths: string[];
-  try {
-    configuredAgentDatabaseCandidatePaths = resolveConfiguredAgentDatabaseCandidatePaths(
-      context.config,
-      { env: context.env },
-    );
-  } catch (error) {
-    throw new UpdatePreMutationError(
-      "database-schema-preflight",
-      `Update refused: could not inspect configured database paths: ${formatErrorMessage(error)}`,
-    );
-  }
-  return preflightOpenClawDatabaseSchemas({
-    env: context.env,
-    supportedVersions,
-    preserveSourceArtifacts: isArtifactPreservingStateRead(),
-    // Include default on-disk stores that update-time Doctor can later touch,
-    // without resolving configured candidates into writable migration owners.
-    configuredAgentDatabaseTargets: [],
-    // Inspection keeps registered paths without adopting their migration ownership.
-    configuredAgentDatabaseCandidatePaths,
-  });
-}
-
 export async function captureTargetDatabaseSchemaContext(
   env: NodeJS.ProcessEnv,
   options?: TargetDatabaseSchemaContextOptions,
@@ -101,7 +105,6 @@ export async function captureTargetDatabaseSchemaContext(
     options?.configValidation === "candidate" && isCandidateAdmissionContextCovered(env)
       ? ("candidate" as const)
       : undefined;
-  // Discover stores without plugins, recovery, observations, or caller environment changes.
   const inspectionEnv = cloneEnvWithPlatformSemantics(env);
   const readEnv = cloneEnvWithPlatformSemantics(env);
   const { snapshot, writeOptions } = await createConfigIO({
@@ -109,41 +112,42 @@ export async function captureTargetDatabaseSchemaContext(
     observe: false,
     pluginValidation: "core-only",
   }).readConfigFileSnapshotForWrite();
-  // A Doctor-validated projection is usable only for its exact authored source.
-  // Keep the original snapshot intact for checkpointing and later revalidation;
-  // a caller's plan must not authorize a different managed service's config.
   const planned = options?.legacyConfigPlan;
   const before = planned?.snapshot;
   let legacyConfigPlan =
     before &&
-    before.path === snapshot.path &&
-    before.exists === snapshot.exists &&
-    before.raw === snapshot.raw &&
-    before.hash === snapshot.hash &&
-    isDeepStrictEqual(before.includedPaths ?? [], snapshot.includedPaths ?? []) &&
-    isDeepStrictEqual(before.includeProvenance ?? [], snapshot.includeProvenance ?? []) &&
-    isDeepStrictEqual(before.sourceConfig, snapshot.sourceConfig) &&
-    isDeepStrictEqual(
-      planned.includeIdentity.includeFileHashesForWrite ?? {},
-      writeOptions.includeFileHashesForWrite ?? {},
-    ) &&
-    isDeepStrictEqual(
-      planned.includeIdentity.includeFileTargetsForWrite ?? {},
-      writeOptions.includeFileTargetsForWrite ?? {},
+    isDeepStrictEqual(updateConfigSource(before), updateConfigSource(snapshot)) &&
+    (["includeFileHashesForWrite", "includeFileTargetsForWrite"] as const).every((key) =>
+      isDeepStrictEqual(planned.includeIdentity[key] ?? {}, writeOptions[key] ?? {}),
     )
       ? planned
       : undefined;
-  if (before?.path === snapshot.path && !legacyConfigPlan) {
-    // This is read-only admission. A concurrent save needs a fresh projection,
-    // never reuse of the old source's plan or refusal merely because it changed.
-    if (!snapshot.valid) {
-      const { planLegacyConfigForUpdateChannel } =
-        await import("../../commands/doctor/legacy-config-repair.js");
-      legacyConfigPlan = planLegacyConfigForUpdateChannel(snapshot, writeOptions);
+  if (before?.path === snapshot.path && !legacyConfigPlan && !snapshot.valid) {
+    const { planLegacyConfigForUpdateChannel } =
+      await import("../../commands/doctor/legacy-config-repair.js");
+    legacyConfigPlan = planLegacyConfigForUpdateChannel(snapshot, writeOptions);
+  }
+  const validateConfigForAdmission = options?.validateConfigForAdmission;
+  if (validateConfigForAdmission && !isArtifactPreservingStateRead()) {
+    throw new Error("Candidate config projection requires artifact-preserving admission.");
+  }
+  let admissionConfig: OpenClawConfig | undefined;
+  try {
+    admissionConfig =
+      validateConfigForAdmission && !legacyConfigPlan
+        ? await validateConfigForAdmission(snapshot)
+        : undefined;
+  } catch (error) {
+    if (!isConfigValidationFailedError(error)) {
+      throw error;
     }
+    throw createUpdateConfigFailure({ ...snapshot, issues: error.issues });
   }
   if (
-    (!snapshot.valid && !legacyConfigPlan && configValidation !== "candidate") ||
+    ((!snapshot.valid || validateConfigForAdmission) &&
+      !legacyConfigPlan &&
+      !admissionConfig &&
+      configValidation !== "candidate") ||
     snapshot.readError
   ) {
     throw createUpdateConfigFailure(snapshot);
@@ -153,28 +157,17 @@ export async function captureTargetDatabaseSchemaContext(
     config:
       configValidation === "candidate"
         ? snapshot.sourceConfig
-        : (legacyConfigPlan?.config ?? snapshot.sourceConfig ?? snapshot.config),
+        : (legacyConfigPlan?.config ?? admissionConfig ?? snapshot.sourceConfig ?? snapshot.config),
     configSnapshot: snapshot,
     readEnv,
     ...(legacyConfigPlan ? { legacyConfigPlan } : {}),
+    ...(admissionConfig && !isDeepStrictEqual(admissionConfig, snapshot.sourceConfig)
+      ? { configProjectedForAdmission: true }
+      : {}),
     ...(configValidation ? { configValidation } : {}),
   };
 }
 
-function canonicalDatabaseIdentity(database: { kind: "agent" | "state"; path: string }): string {
-  let canonical: string;
-  try {
-    // Native traversal must see the original locator before any lexical
-    // normalization: link/../file can name a different database from resolve().
-    canonical = fs.realpathSync.native(database.path);
-  } catch {
-    canonical = path.resolve(database.path);
-  }
-  const comparable = process.platform === "win32" ? canonical.toLowerCase() : canonical;
-  return `${database.kind}\0${comparable}`;
-}
-
-/** Inspect the union of caller/service stores without granting migration ownership. */
 export async function checkTargetDatabaseSchemasForContexts(
   supportedVersions: OpenClawSchemaVersions | undefined,
   contexts: readonly TargetDatabaseSchemaContext[],
@@ -182,23 +175,34 @@ export async function checkTargetDatabaseSchemasForContexts(
   if (!supportedVersions) {
     return { incompatible: [], indeterminate: [] };
   }
-  const incompatible = new Map<string, IncompatibleOpenClawDatabase>();
-  const indeterminate = new Map<string, IndeterminateOpenClawDatabase>();
-  for (const context of contexts) {
-    const result = await checkTargetDatabaseSchemas(supportedVersions, context);
-    for (const database of result.incompatible) {
-      const identity = canonicalDatabaseIdentity(database);
-      incompatible.set(identity, incompatible.get(identity) ?? database);
-      indeterminate.delete(identity);
-    }
-    for (const database of result.indeterminate) {
-      const identity = canonicalDatabaseIdentity(database);
-      if (!incompatible.has(identity) && !indeterminate.has(identity)) {
-        indeterminate.set(identity, database);
+  const { resolveDatabaseEngineSelection } = await import("../../infra/database-engine/config.js");
+  const inspectionContexts = await Promise.all(
+    contexts.map(async (context) => {
+      try {
+        return {
+          env: context.env,
+          databaseEngineSelection: await resolveDatabaseEngineSelection(
+            context.config,
+            context.env,
+          ),
+          configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
+            context.config,
+            { env: context.env },
+          ),
+        };
+      } catch (error) {
+        throw new UpdatePreMutationError(
+          "database-schema-preflight",
+          `Update refused: could not inspect configured database paths: ${formatErrorMessage(error)}`,
+        );
       }
-    }
-  }
-  return { incompatible: [...incompatible.values()], indeterminate: [...indeterminate.values()] };
+    }),
+  );
+  return preflightOpenClawDatabaseSchemaContexts({
+    contexts: inspectionContexts,
+    supportedVersions,
+    preserveSourceArtifacts: isArtifactPreservingStateRead(),
+  });
 }
 
 export function hasSchemaRefusal(schemas: OpenClawDatabaseSchemaPreflight): boolean {

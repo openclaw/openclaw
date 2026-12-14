@@ -16,8 +16,7 @@ struct DebugSettings: View {
     @State private var sessionStorePath: String = SessionLoader.defaultStorePath
     @State private var sessionStoreSaveError: String?
     @State private var debugSendInFlight = false
-    @State private var debugSendStatus: String?
-    @State private var debugSendError: String?
+    @State private var debugSendResult: Result<String, DebugActionError>?
     @State private var testNotificationOutcome: TestNotificationOutcome?
     @State private var portCheckInFlight = false
     @State private var portReports: [PortGuardian.PortReport] = []
@@ -69,14 +68,13 @@ struct DebugSettings: View {
     private var launchdSection: some View {
         Section("Gateway startup") {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("Attach only (skip launchd install)", isOn: self.$launchAgentWriteDisabled)
-                    .onChange(of: self.launchAgentWriteDisabled) { _, newValue in
+                Toggle("Attach only (skip launchd install)", isOn: Binding(
+                    get: { self.launchAgentWriteDisabled },
+                    set: { newValue in
                         self.launchAgentWriteError = GatewayLaunchAgentManager.setLaunchAgentWriteDisabled(newValue)
-                        if self.launchAgentWriteError != nil {
-                            self.launchAgentWriteDisabled = GatewayLaunchAgentManager.isLaunchAgentWriteDisabled()
-                            return
-                        }
-                    }
+                        self.launchAgentWriteDisabled = self.launchAgentWriteError == nil
+                            ? newValue : GatewayLaunchAgentManager.isLaunchAgentWriteDisabled()
+                    }))
 
                 Text(String(
                     format: String(localized: """
@@ -106,11 +104,13 @@ struct DebugSettings: View {
                     tint: self.healthStore.state.tint,
                     subtitle: self.healthStore.summaryLine)
 
+                let gateway = self.healthStore.debugGatewayIndicator(
+                    mode: self.state.connectionMode, startup: self.gatewayManager.status)
                 DebugMetricCard(
                     title: "Gateway",
-                    value: self.gatewayManager.status.label,
+                    value: gateway.label,
                     icon: "antenna.radiowaves.left.and.right",
-                    tint: self.gatewayManager.status.debugTint,
+                    tint: gateway.tint,
                     subtitle: self.canRestartGateway ? "Local process" : "Remote connection")
 
                 DebugMetricCard(
@@ -129,6 +129,15 @@ struct DebugSettings: View {
         Text(text)
             .foregroundStyle(.secondary)
             .frame(width: self.labelColumnWidth, alignment: .leading)
+    }
+
+    private func pathLabel(_ path: String) -> some View {
+        Text(path)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .lineLimit(1)
+            .truncationMode(.middle)
     }
 
     private var appInfoSection: some View {
@@ -158,12 +167,7 @@ struct DebugSettings: View {
                 }
                 GridRow {
                     self.gridLabel("Binary path")
-                    Text(Bundle.main.bundlePath)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    self.pathLabel(Bundle.main.bundlePath)
                 }
             }
         }
@@ -174,7 +178,7 @@ struct DebugSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
                     GridRow {
-                        self.gridLabel("Status")
+                        self.gridLabel(String(localized: "Gateway startup"))
                         HStack(spacing: 8) {
                             Text(self.gatewayManager.status.label)
                         }
@@ -187,12 +191,7 @@ struct DebugSettings: View {
                     Text("Key")
                         .foregroundStyle(.secondary)
                         .frame(width: self.labelColumnWidth, alignment: .leading)
-                    Text(key)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    self.pathLabel(key)
                     Button("Copy") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(key, forType: .string)
@@ -251,12 +250,7 @@ struct DebugSettings: View {
                         HStack(spacing: 8) {
                             Button("Open") { DebugActions.openLog() }
                                 .buttonStyle(.bordered)
-                            Text(DebugActions.pinoLogPath())
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            self.pathLabel(DebugActions.pinoLogPath())
                         }
                     }
                 }
@@ -271,17 +265,14 @@ struct DebugSettings: View {
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
-                        .help("Controls the macOS app log verbosity.")
 
                         Toggle("Write rolling diagnostics log (JSONL)", isOn: self.$diagnosticsFileLogEnabled)
                             .toggleStyle(.checkbox)
-                            .help(
-                                "Writes a rotating, local-only log under ~/Library/Logs/OpenClaw/. " +
-                                    "Enable only while actively debugging.")
+                            .help("Local rotating log: ~/Library/Logs/OpenClaw/. Enable only for debugging.")
 
                         HStack(spacing: 8) {
                             Button("Open folder") {
-                                NSWorkspace.shared.open(DiagnosticsFileLog.logDirectoryURL())
+                                AppActivation.shared.open(DiagnosticsFileLog.logDirectoryURL())
                             }
                             .buttonStyle(.bordered)
                             Button("Clear") {
@@ -289,12 +280,7 @@ struct DebugSettings: View {
                             }
                             .buttonStyle(.bordered)
                         }
-                        Text(DiagnosticsFileLog.logFileURL().path)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        self.pathLabel(DiagnosticsFileLog.logFileURL().path)
                     }
                 }
             }
@@ -488,12 +474,12 @@ struct DebugSettings: View {
                     .disabled(self.debugSendInFlight)
 
                     if !self.debugSendInFlight {
-                        if let debugSendStatus {
-                            Text(debugSendStatus)
+                        if case let .success(message) = self.debugSendResult {
+                            Text(message)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                        } else if let debugSendError {
-                            Text(debugSendError)
+                        } else if case let .failure(error) = self.debugSendResult {
+                            Text(error.localizedDescription)
                                 .font(.caption)
                                 .foregroundStyle(.red)
                         } else {
@@ -533,7 +519,7 @@ struct DebugSettings: View {
                 HStack(spacing: 8) {
                     Button("Restart app") { DebugActions.restartApp() }
                     Button("Restart onboarding") { DebugActions.restartOnboarding() }
-                    Button("Reveal app in Finder") { self.revealApp() }
+                    Button("Reveal app in Finder") { AppActivation.shared.revealFiles([Bundle.main.bundleURL]) }
                     Spacer(minLength: 0)
                 }
                 .buttonStyle(.bordered)
@@ -564,7 +550,7 @@ struct DebugSettings: View {
                     }
                     .buttonStyle(.bordered)
                     Button("Write sample page") {
-                        Task { await self.canvasWriteSamplePage() }
+                        Task { await self.canvasPresent(writeSample: true) }
                     }
                     .buttonStyle(.bordered)
                     Spacer(minLength: 0)
@@ -605,7 +591,7 @@ struct DebugSettings: View {
                 GridRow {
                     self.gridLabel("Chat")
                     Toggle("Use native conversation view", isOn: self.$useNativeConversation)
-                        .help("Use the Swift conversation view in newly opened chat windows.")
+                        .help("Applies to newly opened chat windows.")
                 }
             }
         }
@@ -615,8 +601,7 @@ struct DebugSettings: View {
     private func runPortCheck() async {
         self.portCheckInFlight = true
         self.portKillStatus = nil
-        let reports = await DebugActions.checkGatewayPorts()
-        self.portReports = reports
+        self.portReports = await DebugActions.checkGatewayPorts()
         self.portCheckInFlight = false
     }
 
@@ -624,12 +609,11 @@ struct DebugSettings: View {
     private func resetGatewayTunnel() async {
         self.tunnelResetInFlight = true
         self.tunnelResetStatus = nil
-        let result = await DebugActions.resetGatewayTunnel()
-        switch result {
+        self.tunnelResetStatus = switch await DebugActions.resetGatewayTunnel() {
         case let .success(message):
-            self.tunnelResetStatus = message
+            message
         case let .failure(err):
-            self.tunnelResetStatus = err.localizedDescription
+            err.localizedDescription
         }
         await self.runPortCheck()
         self.tunnelResetInFlight = false
@@ -649,8 +633,8 @@ struct DebugSettings: View {
         let result = await DebugActions.killProcess(Int(pid))
         switch result {
         case .success:
-            self.portKillStatus = "Sent kill to \(pid)."
             await self.runPortCheck()
+            self.portKillStatus = "Sent kill to \(pid)."
         case let .failure(err):
             self.portKillStatus = "Kill \(pid) failed: \(err.localizedDescription)"
         }
@@ -658,20 +642,12 @@ struct DebugSettings: View {
 
     private func sendVoiceDebug() async {
         self.debugSendInFlight = true
-        self.debugSendError = nil
-        self.debugSendStatus = nil
+        self.debugSendResult = nil
 
         let result = await DebugActions.sendDebugVoice()
 
         self.debugSendInFlight = false
-        switch result {
-        case let .success(message):
-            self.debugSendStatus = message
-            self.debugSendError = nil
-        case let .failure(error):
-            self.debugSendStatus = nil
-            self.debugSendError = error.localizedDescription
-        }
+        self.debugSendResult = result
     }
 
     @MainActor
@@ -681,25 +657,13 @@ struct DebugSettings: View {
         self.testNotificationOutcome = await TestNotificationAction.send()
     }
 
-    private func revealApp() {
-        let url = Bundle.main.bundleURL
-        NSWorkspace.shared.activateFileViewerSelecting([url])
-    }
-
     private func saveRelayRoot() {
         CommandResolver.setProjectRoot(self.gatewayRootInput)
     }
 
     private func loadSessionStorePath() {
-        let parsed = OpenClawConfigFile.loadDict()
-        guard
-            let session = parsed["session"] as? [String: Any],
-            let path = session["store"] as? String
-        else {
-            self.sessionStorePath = SessionLoader.defaultStorePath
-            return
-        }
-        self.sessionStorePath = path
+        let session = OpenClawConfigFile.loadDict()["session"] as? [String: Any]
+        self.sessionStorePath = session?["store"] as? String ?? SessionLoader.defaultStorePath
     }
 
     private func saveSessionStorePath() {
@@ -740,23 +704,15 @@ extension DebugSettings {
     // MARK: - Canvas debug actions
 
     @MainActor
-    private func canvasPresent() async {
+    private func canvasPresent(writeSample: Bool = false) async {
         self.canvasError = nil
         let session = self.canvasSessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let dir = try CanvasManager.shared.show(sessionKey: session.isEmpty ? "main" : session, path: "/")
-            self.canvasStatus = "dir: \(dir)"
-        } catch {
-            self.canvasError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func canvasWriteSamplePage() async {
-        self.canvasError = nil
-        let session = self.canvasSessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            let dir = try CanvasManager.shared.show(sessionKey: session.isEmpty ? "main" : session, path: "/")
+            guard writeSample else {
+                self.canvasStatus = "dir: \(dir)"
+                return
+            }
             let url = URL(fileURLWithPath: dir).appendingPathComponent("index.html", isDirectory: false)
             let now = ISO8601DateFormatter().string(from: Date())
             let html = """
@@ -878,6 +834,18 @@ extension GatewayProcessManager.Status {
         case .failed: .red
         case .stopped: .secondary
         }
+    }
+}
+
+extension HealthStore {
+    func debugGatewayIndicator(
+        mode: AppState.ConnectionMode, startup: GatewayProcessManager.Status) -> (label: String, tint: Color)
+    {
+        if mode == .local, let ready = self.coreReady {
+            if ready { return (String(localized: "Ready"), .green) }
+            if startup != .starting { return (String(localized: "Unavailable"), .orange) }
+        }
+        return (startup.label, startup.debugTint)
     }
 }
 

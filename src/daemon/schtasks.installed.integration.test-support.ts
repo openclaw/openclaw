@@ -18,6 +18,7 @@ import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.
 import { run, type CommandRecord } from "./schtasks.installed-command.test-support.js";
 import {
   assertInstalledSiblingBuildRefusal,
+  assertInstalledTaskDefinition,
   doctorReportSchema,
   inspectDisabledDiscoveryTasks,
   inspectInstalledUpdateFailure,
@@ -74,16 +75,12 @@ export async function runInstalledLifecycle(
 ) {
   const { resolveGatewayWindowsTaskName } = await import("./constants.js");
   const { execSchtasks } = await import("./schtasks-exec.js");
-  const { setScheduledTaskXmlEnabled } = await import("./schtasks-control.js");
-  const { resolveTaskScriptPath } = await import("./schtasks.js");
+  const { setScheduledTaskXmlEnabled } = await import("./schtasks-xml-enabled.js");
+  const { resolveTaskScriptPath } = await import("./schtasks-layout.js");
   const { probeScheduledTaskExists, probeScheduledTaskState, ScheduledTaskInspectionError } =
     await import("./schtasks-state-probe.js");
-  const {
-    assertInteractiveLeastPrivilegeTask,
-    readTaskPrincipal,
-    readTaskXml,
-    readRelatedProcessDiagnostics,
-  } = await import("./schtasks.integration-observation.test-support.js");
+  const { readTaskPrincipal, readTaskXml, readRelatedProcessDiagnostics } =
+    await import("./schtasks.integration-observation.test-support.js");
   const { waitForProcessExit } = await import("./schtasks.task-supervisor.native-test-support.js");
   const key = z.enum(keys).parse(process.env.CI_WINDOWS_SCHTASKS_INSTALLED_CELL);
   const cellIndex = keys.indexOf(key);
@@ -160,7 +157,7 @@ export async function runInstalledLifecycle(
     const readiness = await waitForGatewayHttpReadiness({
       port: task.gatewayPort,
       attempts: Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS),
-      deadlineAt: Date.now() + deadlineMs,
+      deadlineAt: started + deadlineMs,
       delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
       signal,
       onObservation: (value) => {
@@ -268,7 +265,6 @@ export async function runInstalledLifecycle(
       scriptPath: task.scriptPath,
     });
     await fs.writeFile(admissionPath, JSON.stringify(admissions, null, 2));
-    // Both published CLIs support these options; 9.3 has no --runtime-path.
     await cli(task, [
       "gateway",
       "install",
@@ -278,13 +274,13 @@ export async function runInstalledLifecycle(
       String(gatewayPort),
       "--json",
     ]);
-    // Installation acknowledges activation; the service owner has not checked readiness yet.
     await awaitReadiness(task, `${role}-startup`);
     return task;
   };
   const status = async (
     task: Task,
     expected: Awaited<ReturnType<typeof readInstalledBuildIdentity>>,
+    definition: "published" | "candidate",
   ) => {
     const value = installedStatusSchema.parse(
       JSON.parse(await cli(task, ["gateway", "status", "--json"])),
@@ -304,12 +300,7 @@ export async function runInstalledLifecycle(
           arg.toLowerCase().startsWith((packageRoot(task.installRoot) + path.sep).toLowerCase()),
       ),
     );
-    const xml = await readTaskXml(task.taskName);
-    assert.ok(xml);
-    assertInteractiveLeastPrivilegeTask({
-      taskXml: xml,
-      principal: readTaskPrincipal(task.taskName),
-    });
+    await assertInstalledTaskDefinition(task, definition);
     return value;
   };
   try {
@@ -323,7 +314,11 @@ export async function runInstalledLifecycle(
       installRoot,
       key === "fresh" ? input.candidate.version : key,
     );
-    const before = await status(selected, beforeIdentity);
+    const before = await status(
+      selected,
+      beforeIdentity,
+      key === "fresh" ? "candidate" : "published",
+    );
     observations.before = before;
     await recordProgress("selected-status-verified");
     let candidateStatus = before;
@@ -332,7 +327,7 @@ export async function runInstalledLifecycle(
       const peer = await createTask("peer");
       authorityPeerRoot = peer.installRoot;
       const peerIdentity = await readInstalledBuildIdentity(peer.installRoot, key);
-      const peerBefore = await status(peer, peerIdentity);
+      const peerBefore = await status(peer, peerIdentity, "published");
       const peerXml = await readTaskXml(peer.taskName);
       const peerConfig = await fs.readFile(peer.configPath);
       const peerInstallBefore = await hashInstall(peer.installRoot);
@@ -347,11 +342,11 @@ export async function runInstalledLifecycle(
           recordProgress,
           verifyContinuity: async () => {
             assert.equal(
-              (await status(selected, beforeIdentity)).service.runtime.pid,
+              (await status(selected, beforeIdentity, "published")).service.runtime.pid,
               before.service.runtime.pid,
             );
             assert.equal(
-              (await status(peer, peerIdentity)).service.runtime.pid,
+              (await status(peer, peerIdentity, "published")).service.runtime.pid,
               peerBefore.service.runtime.pid,
             );
           },
@@ -381,7 +376,7 @@ export async function runInstalledLifecycle(
         input.candidate.version,
       );
       await awaitReadiness(selected, "candidate-startup");
-      const after = await status(selected, candidateIdentity);
+      const after = await status(selected, candidateIdentity, "candidate");
       assert.notEqual(after.service.runtime.pid, before.service.runtime.pid);
       observations.after = after;
       candidateStatus = after;
@@ -391,7 +386,7 @@ export async function runInstalledLifecycle(
       );
       assert.equal(await readTaskXml(peer.taskName), peerXml);
       assert.deepEqual(await fs.readFile(peer.configPath), peerConfig);
-      const peerAfter = await status(peer, peerIdentity);
+      const peerAfter = await status(peer, peerIdentity, "published");
       assert.equal(peerAfter.service.runtime.pid, peerBefore.service.runtime.pid);
       observations.peer = { before: peerBefore, after: peerAfter };
       const extras = await doctor(selected, 0);
@@ -441,7 +436,6 @@ export async function runInstalledLifecycle(
       await owners.waitForLoopbackPortRelease(peer.gatewayPort);
       await cli(peer, ["gateway", "uninstall", "--json"]);
     }
-    // The packaged candidate must reach its real strict inspection preview, not exit-zero skip.
     const preview = async (task: Task = selected) =>
       parseInstalledPreview(
         await cli(task, ["update", "--dry-run", "--tag", input.tarball, "--json"]),
@@ -482,7 +476,7 @@ export async function runInstalledLifecycle(
     await cli(selected, ["gateway", "restart", "--json"]);
     await waitForProcessExit(beforeRestartPid);
     await awaitReadiness(selected, "candidate-restart");
-    const restarted = await status(selected, restartIdentity);
+    const restarted = await status(selected, restartIdentity, "candidate");
     assert.notEqual(restarted.service.runtime.pid, beforeRestartPid);
     assert.equal(await readTaskXml(selected.taskName), beforeRestartXml);
     observations.restart = {
@@ -640,12 +634,9 @@ export async function runInstalledLifecycle(
         if (registration.status === "unknown") {
           throw new ScheduledTaskInspectionError(registration);
         }
-        // Successful uninstall or failed registration leaves no definition to stop.
         if (registration.status === "missing") {
           return;
         }
-        // The installed CLI owns the admitted profile, unlike Vitest's synthetic ambient state.
-        // Cleanup has its own bounded command lifetime even when the test body was aborted.
         await run(
           [task.entry, "--profile", task.profile, "gateway", "stop", "--force", "--json"],
           task.env,

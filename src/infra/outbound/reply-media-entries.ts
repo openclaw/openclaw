@@ -4,13 +4,13 @@ import {
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import type { ReplyMediaAttachment, ReplyPayload } from "../../shared/reply-payload.types.js";
 
 function mediaReferenceKeys(urls: readonly string[]): string[] {
   return [...new Set(urls.map(normalizeMediaReferenceForComparison).filter(Boolean))];
 }
 
-/** Record an accepted modifier decision without retaining a stale media snapshot. */
 export function recordReplyPayloadMediaSelectionChange(
   previousMediaUrls: readonly string[],
   payload: ReplyPayload,
@@ -23,7 +23,6 @@ export function recordReplyPayloadMediaSelectionChange(
     : setReplyPayloadMetadata(payload, { replyMediaSelectionChanged: true });
 }
 
-/** Recover media without undoing modifiers or duplicating a current prepared reference. */
 export function preserveReplyPayloadMediaSelectionCore(
   source: ReplyPayload,
   recovered: ReplyPayload,
@@ -33,29 +32,22 @@ export function preserveReplyPayloadMediaSelectionCore(
   if (!selectionChanged && current.length === 0) {
     return recovered;
   }
-  const aliases = new Set<string>();
-  const seen = new Set<string>();
-  const entries: ReturnType<typeof collectReplyMediaEntries> = [];
-  const append = (entry: (typeof entries)[number]) => {
-    const key = normalizeMediaReferenceForComparison(entry.url);
-    if (key && !seen.has(key)) {
-      seen.add(key);
-      entries.push(entry);
-    }
-  };
-  for (const entry of current) {
-    append(entry);
-    for (const alias of entry.sourceUrls ?? []) {
-      aliases.add(normalizeMediaReferenceForComparison(alias));
-    }
-  }
-  if (!selectionChanged) {
-    for (const entry of collectReplyMediaEntries(recovered)) {
-      if (!aliases.has(normalizeMediaReferenceForComparison(entry.url))) {
-        append(entry);
-      }
-    }
-  }
+  const aliases = new Set(
+    current.flatMap((entry) => entry.sourceUrls ?? []).map(normalizeMediaReferenceForComparison),
+  );
+  const byReference = indexFirstByKey(
+    selectionChanged
+      ? current
+      : [
+          ...current,
+          ...collectReplyMediaEntries(recovered).filter(
+            ({ url }) => !aliases.has(normalizeMediaReferenceForComparison(url)),
+          ),
+        ],
+    ({ url }) => normalizeMediaReferenceForComparison(url),
+  );
+  byReference.delete("");
+  const entries = [...byReference.values()];
   const mediaUrls = entries.map(({ url }) => url);
   const payload = copyReplyPayloadMetadata(recovered, {
     ...recovered,
@@ -70,7 +62,6 @@ export function preserveReplyPayloadMediaSelectionCore(
     : payload;
 }
 
-/** Preserve attachment associations before media URLs are filtered or deduplicated. */
 export function collectReplyMediaEntries(
   payload: Pick<ReplyPayload, "mediaUrls" | "mediaUrl" | "attachments">,
   projectedMediaUrls?: readonly string[],
@@ -93,7 +84,6 @@ export function collectReplyMediaEntries(
     if (reference && !attachmentByReference.has(reference)) {
       attachmentByReference.set(reference, attachment);
     }
-    // Compact referenced records do not identify other media through their array positions.
     positionalAttachments.push(reference ? undefined : attachment);
   }
   const mediaEntries = [
@@ -108,17 +98,16 @@ export function collectReplyMediaEntries(
   if (!projectedMediaUrls) {
     return mediaEntries.map(withSourceUrls);
   }
-  const attachmentByUrl = new Map(attachmentByReference);
   for (const { url, attachment } of mediaEntries) {
     const key = normalizeMediaReferenceForComparison(url);
-    if (key && attachment && !attachmentByUrl.has(key)) {
-      attachmentByUrl.set(key, attachment);
+    if (key && attachment && !attachmentByReference.has(key)) {
+      attachmentByReference.set(key, attachment);
     }
   }
   return projectedMediaUrls.map((url) =>
     withSourceUrls({
       url,
-      attachment: attachmentByUrl.get(normalizeMediaReferenceForComparison(url)),
+      attachment: attachmentByReference.get(normalizeMediaReferenceForComparison(url)),
     }),
   );
 }

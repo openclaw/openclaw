@@ -1,79 +1,33 @@
 # Agent Runtime And Tests
 
-This directory owns agent assembly, run authority, and their focused tests.
-Agent tests are often import-bound; treat slow files as architecture signals,
-not just runner noise.
-
 ## Guardrails
 
-- Benchmark before and after performance edits. Prefer existing grouped
-  artifacts when comparing suites, or use `/usr/bin/time -l pnpm test <file>`
-  for a scoped hotspot.
-- If a test only needs schema, capability, routing, or static discovery data,
-  do not cold-load full bundled plugin/channel/provider runtime. Add or reuse a
-  lightweight typed artifact and keep full runtime as a fallback.
-- Keep expensive bootstrap, embedded runner, provider, plugin, and channel
-  runtime work behind dependency injection or narrow helpers so tests can cover
-  behavior without starting the whole runtime.
-- Treat channel/plugin lookups inside agent hot paths as suspect. If the code
-  only needs target parsing, peer-kind inference, setup hints, or static
-  descriptors, use a local pure helper or lightweight public artifact before
-  reaching for `getChannelPlugin()` / bundled runtime fallback.
-- In spawn/session/requester-origin logic, keep routing and delivery-context
-  normalization deterministic and runtime-free. Add explicit parser coverage for
-  channel-specific prefixes instead of loading a channel plugin just to classify
-  a target.
-- Prepared model/tool selection follows the plugin owner's
-  [availability and selection contract](../plugins/AGENTS.md#availability-and-selection).
-  Keep network discovery outside repeated selection; this does not forbid the
-  model or tool request that the user actually asked to execute.
-- If moving coverage out of a slow integration test, preserve the exact
-  production composition in a named helper and test that helper. Do not remove
-  the behavior proof just because the old proof was slow.
-- Avoid broad `importOriginal()` partial mocks and module resets in hot agent
-  tests. Use explicit mock factories, one-time imports, and reset only the
-  state the test mutates.
+- Describe enabled capabilities, next actions and optional feature discovery without extra turns. Derive references from enabled tools. Drop stale arguments.
+- Test performance: [openclaw-test-performance](../../.agents/skills/openclaw-test-performance/SKILL.md).
+- Test schemas, capabilities, routing and discovery with light typed public artifacts, not direct plugin imports or cold runtimes. Isolate expensive bootstrap and runners while preserving runtime fallbacks.
+- Spawn/session/requester-origin normalization: deterministic, runtime-free; test channel-prefix parsing. Channel descriptors: [channels](../channels/AGENTS.md).
+- Model/tool selection: [availability and selection](../plugins/AGENTS.md#availability-and-selection).
+- Moving slow integration coverage: preserve + test exact production composition in named helper.
+- Module mocks: pass the real module through or annotate `// mock-isolation:` (`check:test-mock-exports`); reset only mutated state.
+- Append transcript messages only through awaited `SessionManager.appendMessageAsync`; it assigns `parentId` and persists. Never write transcript rows directly.
 
 ## Client Capability Scope
 
-- Tools that act through an attached client derive availability from the current
-  connection/session capability contract. Backend process flags describe the
-  host, not what a remote client supports; one backend can serve different clients.
-- Keep client-dependent capability caches within their connection/session
-  lifecycle. Process-stable provider metadata can be shared; a cached answer for
-  one client's capabilities cannot select another client's tool set.
-- Availability is not authorization. Preserve server validation, tool grants,
-  and live execution authority. Backend-owned tools that produce portable
-  artifacts do not require a client merely because the UI can display the result.
-- Verify differing clients on one backend and a supported remote client without
-  a backend-local UI flag. Retired client capabilities must not survive through
-  a cached tool selection.
+- List attached tools from recorded session operator capabilities, not turn or host flags. Execute with current client authority and verify the live recipient ([capabilities](../../docs/gateway/protocol/handshake.md#client-capabilities)). Portable backend artifacts need no display client.
+- Cache by connection/session. Share only stable provider metadata. Test selection changes with two distinct clients on one backend.
 
 ## Run Authority
 
-- Prepare one admitted run context after runtime selection. Retries and fallbacks reuse that exact context; they do not mint replacement authority.
-- The lifecycle owner closes admission in `finally`. Terminal, error, cancellation, and unsupported recovery paths must all release it.
-- Harness host capabilities capture the exact admitted authority. Gate tool binding, preparation, execution, hooks, and approvals, and revalidate after awaited work before an allowed result crosses the action boundary.
-- Retained tools, preparers, callbacks, and approval handles must fail after close, replacement, release, abort, claim loss, or lifecycle rotation.
+- After runtime selection, reuse one [admission](../gateway/AGENTS.md#operator-admission) across turn retries and fallbacks. Lifecycle `finally` closes every exit, including unsupported recovery.
+- Bind exact authority to harness capabilities, tool binding, preparation, execution, hooks and approvals. Retained handles reject calls after closure, replacement, release, abort, claim loss or rotation. Active calls may finish unless signaled to abort.
+- One resolver must run listed models across turns, `/model`, spawn, isolated/utility calls, `agent --local` and `sessions.create`, except [outdated Codex](../plugins/AGENTS.md#model-listing).
+- Use the signed-in runtime and credential. Never silently switch runtime or API billing. Allow documented fallbacks only. Core asks for native consent once at setup. Chats, approvals and subagents honor it.
 
 ## Source Reply Completion
 
-- A message action suppresses required-reply finalization only through the
-  canonical host-owned current-source completion fact after settled, complete,
-  non-dry-run delivery. A terminal reaction qualifies only when explicit
-  `final: true` adds a nonempty reaction to the current
-  channel/account/conversation/message. Acknowledgments, progress reactions,
-  removals, empty reactions, wrong targets, failures, partial delivery, no-ops,
-  and dry runs never qualify. Do not special-case a channel or the fallback
-  finalizer.
-- A `final: false` text send to the current source becomes that completion fact
-  only at runtime settlement, when it was the settled turn's last tool batch and
-  the terminal response is empty or `NO_REPLY`. Any tool work after or beside it,
-  including after an asynchronous send, keeps finalization.
-
-## Verification
-
-- For agent performance changes, record seconds and RSS before/after in the
-  handoff or benchmark report.
-- If the change touches lazy-loading, plugin runtime imports, or bundled
-  artifacts, run `pnpm build`.
+- `agent-run-terminal-reply.ts` prepares `meta.terminalReply` and full payloads. Every terminal producer publishes both. Delivery, channels and UI never reparse.
+- `isSilentReplyText(text)` matches only the trimmed whole `NO_REPLY`, case-insensitively. Without `<final>`, terminal preparation alone also accepts the exact token after the last reasoning close if `stripReasoningTagsFromMarkdown` leaves only that token.
+- Terminal, stream and history recognize the exact token or one leading control line inside `<final>` after optional inline reasoning. Producers strip one leading `NO_REPLY\n` or standalone trailing token line case-insensitively. Leading wins. Show the remainder without reclassification.
+- Stored readers honor display, phase, endTurn and final-source-mirror facts before checking authored assistant text. Never classify user text.
+- `resolveCommandReplyExpectation` owns required internal results. Consume `reply-completion.ts` reconciliation. Recover empty finals. Silence needs no delivery proof and never proves delivery, clears failure or cancels work.
+- The host counts only settled, complete, non-dry-run current-source delivery. Reactions require `final: true` and a nonempty addition on the current channel, account, conversation and message. Acknowledgments, progress, removals and no-ops never count. Keep `final: false` sends for duplicate suppression only.

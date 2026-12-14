@@ -3,14 +3,15 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.MainViewModel.GatewayAdditionRequest
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.formatGatewayAuthority
+import ai.openclaw.app.hasPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -42,10 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -86,20 +83,22 @@ internal fun GatewayAdditionDialog(
   var token by remember(request) { mutableStateOf("") }
   var password by remember(request) { mutableStateOf("") }
   var cameraAllowed by remember {
-    mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    mutableStateOf(context.hasPermission(Manifest.permission.CAMERA))
   }
-  val scanner =
-    remember(request) {
-      BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
-    }
+  val scanner = remember(request) { createSetupBarcodeScanner() }
   val handoff by viewModel.gatewayConnectionHandoff.collectAsState()
+  val proxySaveFailure by request.proxySaveFailure.collectAsState()
+  val savingProxy = handoff.pending && proxySaveFailure == null
   val gateways by viewModel.pairedGateways.collectAsState()
 
   fun isCurrent() = active.get() && viewModel.gatewayAdditionRequest.value === request
 
-  fun cancel() = viewModel.dismissGatewayAddition(request)
+  fun cancel() {
+    if (!savingProxy) viewModel.dismissGatewayAddition(request)
+  }
 
   fun back() {
+    if (savingProxy) return
     step =
       when (val current = step) {
         is GatewayAdditionStep.Review -> {
@@ -132,11 +131,10 @@ internal fun GatewayAdditionDialog(
     }
 
   fun stageCode(
-    raw: String,
+    decoded: GatewayScannedSetupCodeResult,
     previous: GatewayAdditionStep,
   ) {
     if (!isCurrent()) return
-    val decoded = resolveScannedSetupCodeResult(raw)
     val config =
       decoded.setupCode?.let { code ->
         resolveGatewayConnectConfig(true, code, "", "", false, "", "", "")
@@ -169,11 +167,11 @@ internal fun GatewayAdditionDialog(
         .process(image)
         .addOnSuccessListener { barcodes ->
           if (!isCurrent() || step !== reading) return@addOnSuccessListener
-          val raw = barcodes.firstNotNullOfOrNull { it.rawValue?.takeIf(String::isNotBlank) }
-          if (raw == null) {
+          val scanned = resolveScannedSetupCodeResult(barcodes.asSequence().map { it.rawValue })
+          if (scanned == null) {
             step = GatewayAdditionStep.ScanError(nativeString("No QR code found in the selected image."))
           } else {
-            stageCode(raw, GatewayAdditionStep.Scan)
+            stageCode(scanned, GatewayAdditionStep.Scan)
           }
         }.addOnFailureListener {
           if (isCurrent() && step === reading) step = GatewayAdditionStep.ScanError(nativeString("Could not read the QR code from this image."))
@@ -207,7 +205,7 @@ internal fun GatewayAdditionDialog(
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, nativeString("Back")) }
+          IconButton(onClick = ::back, enabled = !savingProxy) { Icon(Icons.AutoMirrored.Filled.ArrowBack, nativeString("Back")) }
           Text(nativeString("Add Gateway"), style = ClawTheme.type.title)
         }
         when (val current = step) {
@@ -220,7 +218,7 @@ internal fun GatewayAdditionDialog(
               onClick = { step = GatewayAdditionStep.Scan },
               onClose = ::cancel,
               onRequestCameraPermission = { permission.launch(Manifest.permission.CAMERA) },
-              onCodeScanned = { raw -> if (step == GatewayAdditionStep.Scan) stageCode(raw, GatewayAdditionStep.Scan) },
+              onCodeScanned = { raw -> if (step == GatewayAdditionStep.Scan) stageCode(resolveScannedSetupCodeResult(raw), GatewayAdditionStep.Scan) },
               onCameraError = { if (isCurrent() && step == GatewayAdditionStep.Scan) step = GatewayAdditionStep.ScanError(nativeString("Could not start the camera.")) },
             )
             ClawSecondaryButton(text = nativeString("Enter setup code"), onClick = { step = GatewayAdditionStep.Code() }, modifier = Modifier.fillMaxWidth())
@@ -249,7 +247,7 @@ internal fun GatewayAdditionDialog(
               modifier = Modifier.testTag("gateway-add-code"),
             )
             current.error?.let { Text(it, color = ClawTheme.colors.warning) }
-            ClawPrimaryButton(text = nativeString("Continue"), onClick = { stageCode(setupCode, GatewayAdditionStep.Code()) }, modifier = Modifier.fillMaxWidth())
+            ClawPrimaryButton(text = nativeString("Continue"), onClick = { stageCode(resolveScannedSetupCodeResult(setupCode), GatewayAdditionStep.Code()) }, modifier = Modifier.fillMaxWidth())
           }
 
           is GatewayAdditionStep.Manual -> {
@@ -290,21 +288,30 @@ internal fun GatewayAdditionDialog(
           is GatewayAdditionStep.Review -> {
             val config = current.config
             val endpoint = GatewayEndpoint.manual(config.host, config.port, config.tls, config.contextPath)
+            var proxyAction by remember(config) { mutableStateOf<GatewayProxyAuthAction>(GatewayProxyAuthAction.Keep) }
+            GatewayProxyAuthentication(endpoint, viewModel.gatewayProxyPrincipal(endpoint.stableId), proxyAction, { proxyAction = it }, viewModel.hasGatewayProxyCredentials(endpoint.stableId), enabled = !handoff.pending)
             Text(nativeString("Connect to this gateway?"), style = ClawTheme.type.section)
             Text((if (config.tls) "wss://" else "ws://") + formatGatewayAuthority(config.host, config.port) + config.contextPath, modifier = Modifier.testTag("gateway-add-preview"))
             Text(nativeString("Your current connection stays unchanged until you choose Connect."), style = ClawTheme.type.body)
             if (gateways.any { it.stableId == endpoint.stableId }) {
               Text(nativeString("Already saved. Your saved connection settings will be used."), style = ClawTheme.type.caption)
             }
+            proxySaveFailure?.let { failure ->
+              Text(
+                if (failure == GatewayProxySaveResult.ACCOUNT_LOCKED) gatewayProxyAccountLockedMessage() else nativeString("Could not save proxy login. Try again."),
+                color = ClawTheme.colors.warning,
+                modifier = Modifier.testTag("gateway-add-proxy-error"),
+              )
+            }
             ClawPrimaryButton(
-              text = nativeString("Connect"),
+              text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),
               enabled = !handoff.pending,
-              onClick = { if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP), request) },
+              onClick = { if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, proxyAction), request) },
               modifier = Modifier.fillMaxWidth().testTag("gateway-add-connect"),
             )
           }
         }
-        TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) { Text(nativeString("Cancel")) }
+        TextButton(onClick = ::cancel, enabled = !savingProxy, modifier = Modifier.fillMaxWidth()) { Text(nativeString("Cancel")) }
       }
     }
   }

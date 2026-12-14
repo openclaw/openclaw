@@ -1,8 +1,3 @@
-/**
- * Conversation label resolver.
- *
- * Builds readable labels from inbound context while preserving useful id disambiguators.
- */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -19,15 +14,10 @@ function extractConversationId(from?: string): string | undefined {
   return parts.length > 0 ? parts[parts.length - 1] : trimmed;
 }
 
-// Numeric ids and address-like ids are useful disambiguators. Human labels, hashtags,
-// and handles are already readable enough and should not get redundant "id:" suffixes.
 function shouldAppendId(id: string): boolean {
   return /^[0-9]+$/.test(id) || /^[^\s:@]+@[^\s:@]+$/.test(id);
 }
 
-/**
- * Resolves the most readable conversation label from normalized inbound message context.
- */
 export function resolveConversationLabel(ctx: MsgContext): string | undefined {
   const explicit = normalizeOptionalString(ctx.ConversationLabel);
   if (explicit) {

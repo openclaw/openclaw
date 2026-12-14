@@ -1,31 +1,29 @@
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { isDefinitiveRunLifecycle } from "../../agents/agent-run-terminal-outcome.js";
-import {
-  capLiveExecResult,
-  sanitizeToolArgs,
-  sanitizeToolResult,
-} from "../../agents/embedded-agent-tool-results.js";
+import { capLiveExecResult, sanitizeToolResult } from "../../agents/embedded-agent-tool-results.js";
 import { normalizeToolPolicyName } from "../../agents/tool-policy.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import type { WorkerTurnTranscriptSource } from "./placement-turn-claim-events.js";
+
+const log = createSubsystemLogger("gateway/worker-trajectory");
 
 export type WorkerLiveTrajectoryRecorder = ReturnType<typeof createTrajectoryRuntimeRecorder>;
 
 export function prepareWorkerLiveEventData(
   event: WorkerLiveEventParams["event"],
 ): Record<string, unknown> {
-  const payload = structuredClone(event.payload) as Record<string, unknown>;
   if (event.kind !== "tool") {
-    return payload;
+    return structuredClone(event.payload);
   }
   const toolName = normalizeToolPolicyName(event.payload.name);
-  payload.name = toolName;
-  if (event.payload.phase === "start") {
-    payload.args = sanitizeToolArgs(event.payload.args);
-  } else if (event.payload.phase === "update") {
+  const payload: Record<string, unknown> = { ...event.payload, name: toolName };
+  delete payload.parentToolCallId;
+  if (event.payload.phase === "update") {
     const partialResult = sanitizeToolResult(event.payload.partialResult);
     payload.partialResult = toolName === "exec" ? capLiveExecResult(partialResult) : partialResult;
-  } else {
+  } else if (event.payload.phase === "result") {
     const result = sanitizeToolResult(event.payload.result);
     payload.result = toolName === "exec" ? capLiveExecResult(result) : result;
   }
@@ -45,23 +43,26 @@ export function createWorkerLiveTrajectoryRecorder(params: {
 }): WorkerLiveTrajectoryRecorder {
   const target = params.source.sessionTarget;
   return createTrajectoryRuntimeRecorder({
+    env: { ...target.env, OPENCLAW_TRAJECTORY: process.env.OPENCLAW_TRAJECTORY },
     runId: params.runId,
     sessionId: target.sessionId,
     sessionKey: target.sessionKey,
     sessionTarget: target,
     assertCommitAllowed: params.source.receiptAuthority,
+  }).catch((error: unknown) => {
+    log.warn(`Trajectory preparation failed for run ${params.runId}: ${formatErrorMessage(error)}`);
+    return null;
   });
 }
 
-export function recordWorkerLiveTrajectoryEvent(
-  recorder: WorkerLiveTrajectoryRecorder,
+export async function recordWorkerLiveTrajectoryEvent(
+  preparingRecorder: WorkerLiveTrajectoryRecorder,
   event: WorkerLiveEventParams["event"],
-): Promise<void> | undefined {
+): Promise<void> {
+  const recorder = await preparingRecorder;
   if (!recorder) {
     return undefined;
   }
-  // Live listeners can mutate their copy; prepare independent diagnostics only
-  // for phases that the trajectory records.
   if (event.kind === "tool") {
     if (event.payload.phase === "start") {
       recorder.recordEvent("tool.call", prepareWorkerLiveEventData(event));
@@ -104,7 +105,5 @@ export function recordWorkerLiveTrajectoryEvent(
   } else {
     return undefined;
   }
-  // Live delivery is authoritative; trajectory diagnostics must never reject a
-  // worker event, but its acknowledgment still owns the accepted write through settlement.
   return recorder.flush().catch(() => undefined);
 }

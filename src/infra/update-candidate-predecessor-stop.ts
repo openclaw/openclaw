@@ -1,6 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
-import { needsCandidateManagedServiceStop } from "../cli/update-cli/update-command-legacy-service-stop.js";
 import { UpdateCommandRecoveryPendingError } from "../cli/update-cli/update-command-recovery-error.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-context-types.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
@@ -11,25 +10,24 @@ import {
 } from "../daemon/service-inspection-error.js";
 import { GatewayServiceAuthorityError } from "../daemon/service-update-authority.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-doctor-schema.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { readGatewayOwnerLease } from "./gateway-owner-lease.js";
+import { defaultRuntime } from "../runtime.js";
+import {
+  captureOpenClawStateWorkerContext,
+  prepareOpenClawStateReadSource,
+} from "../state/openclaw-state-worker-context.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "./gateway-shutdown-budget.js";
-import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
+import {
+  createSqliteLifecycleAggregateError,
+  throwSqliteLifecycleErrors,
+} from "./sqlite-lifecycle-errors.js";
 import type { UpdateRunLedgerOptions } from "./update-run-codec.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
+import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 import { recordUpdateRunStepAsync } from "./update-run-write.async.js";
 import type { UpdateRunResult } from "./update-runner-types.js";
 
-/**
- * Ledger receipt the delegated Doctor records at the native stop boundary.
- * The `finalize:` prefix keeps it through count eviction in both this codec and
- * the published parents'; the identity lives in the key because those parents
- * strip `detail` from retained steps under the byte limit.
- */
 const RECEIPT_PREFIX = "finalize:predecessor-stop:";
 
-/** Identity of the service the Doctor stopped; finalization adopts only a matching service. */
 type StoppedServiceIdentity = {
   pid?: number;
   fingerprint?: string;
@@ -53,7 +51,11 @@ function serviceIdentity(
 function encodeReceipt(identity: StoppedServiceIdentity): string {
   const field = (value: number | string | undefined) =>
     value === undefined ? "-" : String(value).replaceAll(":", "_");
-  return `${RECEIPT_PREFIX}${identity.stoppedAtMs}:${field(identity.managerUid)}:${field(identity.pid)}:${field(identity.fingerprint)}`;
+  const pid =
+    identity.pid !== undefined && identity.pid >= 100_000
+      ? `p${identity.pid}`
+      : field(identity.pid);
+  return `${RECEIPT_PREFIX}${identity.stoppedAtMs}:${field(identity.managerUid)}:${pid}:${field(identity.fingerprint)}`;
 }
 
 function decodeReceipt(step: string): StoppedServiceIdentity | undefined {
@@ -68,7 +70,7 @@ function decodeReceipt(step: string): StoppedServiceIdentity | undefined {
   const number = (value: string | undefined) =>
     value === undefined || value === "-" || !/^\d+$/.test(value) ? undefined : Number(value);
   const identity: StoppedServiceIdentity = { stoppedAtMs };
-  const parsedPid = number(pid);
+  const parsedPid = number(pid?.replace(/^p/u, ""));
   const parsedUid = number(managerUid);
   if (parsedPid !== undefined) {
     identity.pid = parsedPid;
@@ -95,43 +97,119 @@ async function readDoctorStop(runId: string, ledger: UpdateRunLedgerOptions) {
   return undefined;
 }
 
-/**
- * A legacy updater (through 2026.9.5) that could not inspect the managed
- * service leaves the predecessor Gateway running and then delegates Doctor to
- * this candidate. That supervised owner keeps gateway-lifecycle until its
- * service manager stops it, so Doctor can never enter maintenance. Stop it
- * here with this candidate's adapter and record the stopped service's identity
- * at the mutation boundary; finalization restarts the updated service.
- */
+type PredecessorStopParams = {
+  root: string;
+  assertCurrent: () => void;
+  serviceInspectionBudget?: () => number | undefined;
+  warn: (message: string) => void;
+  databaseWriteCapture?: ReturnType<
+    typeof import("./update-doctor-result.js").createUpdateDoctorDatabaseWriteCapture
+  >;
+};
+
+async function recordCapturedPredecessorStop(
+  runId: string,
+  step: UpdateRunStep,
+  capture: NonNullable<PredecessorStopParams["databaseWriteCapture"]>,
+  params: PredecessorStopParams,
+  env: NodeJS.ProcessEnv,
+  persist: () => Promise<UpdateRunRecord | undefined>,
+) {
+  let cleanupFailed = false;
+  try {
+    const [
+      { acquireDoctorGatewayMaintenanceOwner },
+      { createOpenClawDatabaseMaintenanceScope },
+      { closeOpenClawStateDatabaseWorkersByPathAsync },
+      { resolveOpenClawStateSqlitePath },
+      { withStateDatabaseSchemaMaintenance },
+      { recordUpdateRunStep },
+    ] = await Promise.all([
+      import("../commands/doctor-maintenance-foreground.js"),
+      import("../state/openclaw-state-db-async-lifecycle.js"),
+      import("../state/openclaw-state-db-cache.js"),
+      import("../state/openclaw-state-db.paths.js"),
+      import("./state-database-maintenance.js"),
+      import("./update-run-ledger.js"),
+    ]);
+    const pathname = resolveOpenClawStateSqlitePath(env);
+    const remaining = params.serviceInspectionBudget?.();
+    const owner = await acquireDoctorGatewayMaintenanceOwner(pathname, env, {
+      options: { repair: true },
+      runtime: defaultRuntime,
+      assertCurrent: params.assertCurrent,
+      deadlineMs: remaining === undefined ? undefined : performance.now() + remaining,
+    });
+    const errors: unknown[] = [];
+    let resources: ReturnType<typeof createOpenClawDatabaseMaintenanceScope> | undefined;
+    let result: UpdateRunRecord | undefined;
+    try {
+      resources = createOpenClawDatabaseMaintenanceScope({
+        schemaMaintenance: true,
+        assertOwnerCurrent: () => owner.assertCurrent(params.assertCurrent),
+        assertDatabaseAccess: owner.assertDatabaseAccess,
+      });
+      const scope = resources;
+      await owner.run(() => scope.run(() => capture.admit("predecessor-stop")));
+      await owner.run(() => closeOpenClawStateDatabaseWorkersByPathAsync(pathname));
+      result = owner.run(() =>
+        withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () =>
+          scope.run(() =>
+            capture.run(() => {
+              params.assertCurrent();
+              return recordUpdateRunStep(runId, step, { env, attributeUpdateWrite: true });
+            }),
+          ),
+        ),
+      );
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await resources?.close();
+    } catch (error) {
+      cleanupFailed = true;
+      errors.push(error);
+    }
+    try {
+      await owner.release();
+    } catch (error) {
+      cleanupFailed = true;
+      errors.push(error);
+    }
+    throwSqliteLifecycleErrors(errors, "Predecessor stop receipt and cleanup failed.");
+    return result;
+  } catch (error) {
+    if (cleanupFailed || hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    try {
+      await persist();
+    } catch (receiptError) {
+      throw createSqliteLifecycleAggregateError(
+        [error, receiptError],
+        "Predecessor stop attribution and recovery receipt persistence failed.",
+        error,
+      );
+    }
+    throw error;
+  }
+}
+
 export async function stopSupervisedPredecessorGateway(
   input: { runId: string; repair: boolean },
-  params: {
-    root: string;
-    timeoutMs?: number;
-    assertCurrent: () => void;
-    warn: (message: string) => void;
-  },
+  params: PredecessorStopParams,
 ): Promise<boolean> {
   if (!input.repair || process.platform === "win32") {
-    return false;
-  }
-  let owner: ReturnType<typeof readGatewayOwnerLease>;
-  try {
-    owner = readGatewayOwnerLease({
-      env: process.env,
-      current: true,
-      openStateSchemaReadAdmission: openDoctorStateSchemaReadAdmission,
-    });
-  } catch {
-    return false;
-  }
-  if (owner?.state !== "live" || owner.mode !== "supervised") {
     return false;
   }
   params.assertCurrent();
   const runId = input.runId;
   const env = cloneEnvWithPlatformSemantics(process.env);
   const context = captureOpenClawStateWorkerContext({ env });
+  const source = params.databaseWriteCapture
+    ? prepareOpenClawStateReadSource({ path: context.admission.databasePath, env })
+    : undefined;
   let recorded = false;
   let receipt: Promise<void> | undefined;
   const record = (state: PreManagedServiceStop) => {
@@ -140,21 +218,31 @@ export async function stopSupervisedPredecessorGateway(
     }
     const stoppedAtMs = state.stoppedAtMs ?? Date.now();
     const step = encodeReceipt(serviceIdentity(state, stoppedAtMs));
-    receipt = recordUpdateRunStepAsync(
-      runId,
-      { step, status: "completed", endedAtMs: stoppedAtMs },
-      {
+    const recordedStep: UpdateRunStep = { step, status: "completed", endedAtMs: stoppedAtMs };
+    const persist = () =>
+      recordUpdateRunStepAsync(runId, recordedStep, {
         env,
-        context,
+        context: source?.workerContext() ?? context,
         assertCurrent: params.assertCurrent,
         retainSettlement(completion) {
           const release = registerSignalExitGate(completion);
           void completion.then(release, release);
         },
-      },
+      });
+    receipt = (
+      params.databaseWriteCapture
+        ? recordCapturedPredecessorStop(
+            runId,
+            recordedStep,
+            params.databaseWriteCapture,
+            params,
+            env,
+            persist,
+          )
+        : persist()
     ).then((result) => {
       if (
-        result.runId !== runId ||
+        result?.runId !== runId ||
         result.status !== "running" ||
         !result.steps.some((stored) => stored.step === step && stored.status === "completed")
       ) {
@@ -164,23 +252,24 @@ export async function stopSupervisedPredecessorGateway(
       }
       recorded = true;
     });
-    // The native callback stays synchronous; join its receipt after native cleanup below.
-    void receipt.catch(() => undefined);
+    const release = registerSignalExitGate(receipt);
+    void receipt.then(release, release);
   };
   let stopFailure: { error: unknown } | undefined;
   try {
-    // The native stop reports its mutation before later checks can still throw;
-    // the ledger keeps that fact for finalization and recovery either way.
+    const doctorRemainingMs = params.serviceInspectionBudget?.();
+    params.assertCurrent();
     const state = await maybeStopManagedServiceBeforeMutableUpdate({
       updateInstallKind: "package",
       root: params.root,
       shouldRestart: true,
       jsonMode: true,
       phase: "prepare",
-      // The delegated Doctor input carries no step budget; bound the drain and
-      // stop by the service stop budget so a stuck predecessor cannot outlive
-      // the parent's Doctor allowance.
-      timeoutMs: params.timeoutMs ?? GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+      timeoutMs:
+        doctorRemainingMs === undefined
+          ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
+          : Math.min(GATEWAY_SERVICE_STOP_TIMEOUT_MS, doctorRemainingMs),
+      assertDeadline: params.serviceInspectionBudget,
       onStopped: record,
       assertCurrent: params.assertCurrent,
       warn: params.warn,
@@ -207,7 +296,6 @@ export async function stopSupervisedPredecessorGateway(
     if (!recorded || hasCommandProcessCleanupError(stopFailure.error)) {
       throw stopFailure.error;
     }
-    // The joined stop already happened; Doctor decides whether the lock is free now.
     params.warn(
       `Predecessor Gateway stop reported an error after its native mutation: ${String(stopFailure.error)}`,
     );
@@ -215,13 +303,6 @@ export async function stopSupervisedPredecessorGateway(
   return recorded;
 }
 
-/**
- * Finalization: adopt a stop the delegated Doctor recorded for this run, or
- * perform the candidate's own stop when a legacy parent transferred an
- * uninspected service. A recorded stop is adopted only after a mutation-free
- * inspection reports the same service identity, and a Gateway the candidate
- * itself stopped is never left down under --no-restart.
- */
 export async function adoptCandidateManagedServiceStop(params: {
   transferred: PreManagedServiceStop | undefined;
   shouldRestart: boolean;
@@ -254,7 +335,6 @@ export async function adoptCandidateManagedServiceStop(params: {
   const doctorStop = await readDoctorStop(params.runId, params.ledger);
   params.assertCurrent();
   if (doctorStop) {
-    // Inspect without mutating: a service replaced after Doctor must not inherit the stop.
     let inspected: PreManagedServiceStop;
     try {
       inspected = await maybeStopManagedServiceBeforeMutableUpdate({
@@ -307,7 +387,6 @@ export async function adoptCandidateManagedServiceStop(params: {
       return unchanged;
     }
     if (inspected.running) {
-      // The same service was started again after Doctor; nothing to restore.
       return { stopped: inspected, restartRequired: false };
     }
     const restartRequired = !params.shouldRestart;
@@ -325,7 +404,12 @@ export async function adoptCandidateManagedServiceStop(params: {
   }
   if (
     params.status !== "ok" ||
-    !needsCandidateManagedServiceStop({ ...params, preManagedServiceStop: params.transferred })
+    !params.shouldRestart ||
+    params.mode === "unknown" ||
+    params.transferred?.serviceUpdateVerdict?.kind !== "unavailable" ||
+    params.transferred.stopped ||
+    params.transferred.inspected ||
+    params.windowsTaskAutoStartSuspended === true
   ) {
     return unchanged;
   }

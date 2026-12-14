@@ -1,5 +1,3 @@
-// Resolves plugin SDK aliases for public package imports.
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +22,9 @@ import {
   readPluginCacheDirectory,
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
+import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
 import {
+  cachePluginSdkAliases,
   getPluginSdkAliasFacts,
   getPluginSdkHostFacts,
   type PluginRuntimeModuleResolution,
@@ -35,12 +35,14 @@ import { getPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
   createJitiAliasContentCacheKey,
   normalizePluginLoaderAliasMapForJiti,
+  sanitizeJitiCachePathSegment,
 } from "./sdk-alias-normalization.js";
 import {
   WORKSPACE_PACKAGE_ALIAS_ENTRIES,
   WORKSPACE_PACKAGE_EXPORT_DIRS,
   WORKSPACE_PACKAGE_ALIAS_NAMES,
-  ROOT_PACKAGED_WORKSPACE_PACKAGE_DIRS,
+  workspacePackageExportAliasEntries,
+  workspacePackageAliasCandidates,
 } from "./sdk-alias-workspace.js";
 
 type PluginSdkAliasCandidateKind = "dist" | "src";
@@ -71,11 +73,6 @@ function readSdkJsonFile(filePath: string): unknown {
   });
   const parsed = file.ok ? parsePluginCacheJson(file) : undefined;
   return parsed?.ok ? parsed.value : null;
-}
-
-function sanitizeJitiCachePathSegment(value: string): string {
-  const normalized = value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
-  return normalized.length > 0 ? normalized : "unknown";
 }
 
 function resolveJitiFsCacheRoot(): string {
@@ -145,9 +142,7 @@ function resolveJitiCacheModulePath(params: LoaderModuleResolveParams = {}): str
   if (params.modulePath?.startsWith("file://")) {
     try {
       return fileURLToPath(params.modulePath);
-    } catch {
-      // Fall through to the shared module resolver for malformed test inputs.
-    }
+    } catch {}
   }
   return resolveLoaderModulePath(params);
 }
@@ -248,18 +243,23 @@ function resolveTrustedOpenClawRootFromArgvHint(params: {
   return hasTrustedOpenClawRootIndicator({ packageRoot, packageJson }) ? packageRoot : null;
 }
 
-function findNearestPluginSdkPackageRoot(startDir: string, maxDepth = 12): string | null {
+function* pluginSdkAncestorDirs(startDir: string): Generator<string> {
   let cursor = path.resolve(startDir);
-  for (let i = 0; i < maxDepth; i += 1) {
-    const subpaths = readPluginSdkSubpathsFromPackageRoot(cursor);
-    if (subpaths) {
-      return cursor;
-    }
+  for (let i = 0; i < 12; i += 1) {
+    yield cursor;
     const parent = path.dirname(cursor);
     if (parent === cursor) {
       break;
     }
     cursor = parent;
+  }
+}
+
+function findNearestPluginSdkPackageRoot(startDir: string): string | null {
+  for (const dir of pluginSdkAncestorDirs(startDir)) {
+    if (readPluginSdkSubpathsFromPackageRoot(dir)) {
+      return dir;
+    }
   }
   return null;
 }
@@ -297,22 +297,14 @@ function dedupeResolvedPaths(paths: readonly string[]): string[] {
 function listAncestorPluginRuntimeModuleCandidates(params: {
   starts: readonly (string | undefined)[];
   orderedKinds: readonly PluginSdkAliasCandidateKind[];
-  maxDepth?: number;
 }): string[] {
   const candidates: string[] = [];
   for (const start of params.starts) {
     if (!start) {
       continue;
     }
-    let cursor = path.resolve(start);
-    const maxDepth = params.maxDepth ?? 12;
-    for (let i = 0; i < maxDepth; i += 1) {
-      candidates.push(...listPluginRuntimeModuleCandidates(cursor, params.orderedKinds));
-      const parent = path.dirname(cursor);
-      if (parent === cursor) {
-        break;
-      }
-      cursor = parent;
+    for (const dir of pluginSdkAncestorDirs(start)) {
+      candidates.push(...listPluginRuntimeModuleCandidates(dir, params.orderedKinds));
     }
   }
   return dedupeResolvedPaths(candidates);
@@ -353,7 +345,6 @@ function resolveLoaderPluginSdkPackageRoot(
     return devSourceRoot;
   }
   const cwd = params.cwd ?? path.dirname(params.modulePath);
-  // The running loader owns the SDK, even when plugin source lives in another checkout.
   return (
     (params.moduleUrl ? resolveOpenClawPackageRootSync({ moduleUrl: params.moduleUrl }) : null) ??
     resolveOpenClawPackageRootSync({ cwd }) ??
@@ -392,8 +383,8 @@ const PRIVATE_QA_ONLY_PLUGIN_SDK_SUBPATHS = new Set([
   "agent-runtime-test-contracts",
   "channel-contract-testing",
   "channel-ingress-test-runtime",
-  "channel-target-testing",
   "channel-test-helpers",
+  "compiled-subprocess-testing",
   "plugin-test-api",
   "plugin-test-contracts",
   "plugin-state-test-runtime",
@@ -449,33 +440,6 @@ const PRIVATE_PLUGIN_SDK_SUBPATH_OWNERS: readonly PrivatePluginSdkSubpathOwner[]
   },
 ];
 const BUNDLED_PLUGIN_PUBLIC_SURFACE_SOURCE_PATTERN = /^(?:api|runtime-api|test-api|.+-api)$/u;
-const JS_STATIC_RELATIVE_DEPENDENCY_PATTERN =
-  /(?:\bfrom\s*["']|\bimport\s*\(\s*["']|\brequire\s*\(\s*["'])(\.{1,2}\/[^"']+)["']/g;
-
-function normalizePackageExportSubpath(exportKey: string): string | null {
-  if (exportKey === ".") {
-    return "";
-  }
-  if (!exportKey.startsWith("./")) {
-    return null;
-  }
-  const subpath = exportKey.slice(2);
-  return subpath && !subpath.includes("..") ? subpath : null;
-}
-
-function resolvePackageExportImportPath(value: unknown): string | null {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (!isRecord(value)) {
-    return null;
-  }
-  return typeof value.import === "string"
-    ? value.import
-    : typeof value.default === "string"
-      ? value.default
-      : null;
-}
 
 function listRootPackagedWorkspacePackageAliasEntries(params: {
   packageRoot: string;
@@ -531,67 +495,11 @@ export function listWorkspacePackageExportAliasEntries(params: {
   const packageJson = readPluginSdkPackageJson(
     path.join(params.packageRoot, "packages", params.packageDir),
   );
-  const entries: WorkspacePackageAliasEntry[] = [];
-  for (const [exportKey, value] of Object.entries(packageJson?.exports ?? {})) {
-    const subpath = normalizePackageExportSubpath(exportKey);
-    const importPath = resolvePackageExportImportPath(value);
-    if (subpath === null || !importPath?.startsWith("./dist/") || !importPath.endsWith(".mjs")) {
-      continue;
-    }
-    const distFile = importPath.slice("./dist/".length);
-    const srcFile = distFile.replace(/\.mjs$/u, ".ts");
-    entries.push({
-      packageName: params.packageName,
-      packageDir: params.packageDir,
-      subpath,
-      srcFile,
-      distFile,
-    });
-  }
+  const entries = workspacePackageExportAliasEntries({ ...params, exports: packageJson?.exports });
   const result =
-    entries.length > 0
-      ? entries.toSorted((a, b) => a.subpath.localeCompare(b.subpath))
-      : listRootPackagedWorkspacePackageAliasEntries(params);
+    entries.length > 0 ? entries : listRootPackagedWorkspacePackageAliasEntries(params);
   cache.set(key, result);
   return result;
-}
-
-function isUsableDistPluginSdkArtifact(candidate: string): boolean {
-  const cache = getPluginCache().sdk.usableDistArtifacts;
-  const cached = cache.get(candidate);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const usable = checkDistPluginSdkArtifact(candidate);
-  cache.set(candidate, usable);
-  return usable;
-}
-
-function checkDistPluginSdkArtifact(candidate: string): boolean {
-  if (!pluginCacheExistsSync(candidate)) {
-    return false;
-  }
-  switch (normalizeLowercaseStringOrEmpty(path.extname(candidate))) {
-    case ".js":
-    case ".mjs":
-    case ".cjs":
-      break;
-    default:
-      return true;
-  }
-  try {
-    const source = fs.readFileSync(candidate, "utf-8");
-    for (const match of source.matchAll(JS_STATIC_RELATIVE_DEPENDENCY_PATTERN)) {
-      const specifier = match[1];
-      if (!specifier || pluginCacheExistsSync(path.resolve(path.dirname(candidate), specifier))) {
-        continue;
-      }
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
 }
 
 function readPrivateLocalOnlyPluginSdkSubpaths(packageRoot: string): string[] {
@@ -688,7 +596,7 @@ function resolveBundledPluginPackagePublicSurfaceAliasMap(
     return cached;
   }
   const extensionsRoot = path.join(packageRoot, "extensions");
-  let extensionDirs: fs.Dirent[];
+  let extensionDirs: PluginDirectoryEntry[];
   try {
     extensionDirs = readPluginCacheDirectory(extensionsRoot);
   } catch {
@@ -734,8 +642,6 @@ function resolveWorkspacePackageAliasMap(
   if (!packageRoot) {
     return {};
   }
-  // Raw modes with the same effective preference order resolve identical targets.
-  // Key the process-stable cache by that target-affecting order, not the caller spelling.
   const cacheKey = `${packageRoot}::${orderedKinds.join(",")}`;
   const cachedWorkspacePackageAliasMaps = sdkHost(packageRoot).workspaceAliasesByMode;
   const cached = cachedWorkspacePackageAliasMaps.get(cacheKey);
@@ -756,22 +662,9 @@ function resolveWorkspacePackageAliasMap(
   for (const entry of workspacePackageAliasEntries) {
     const alias = entry.subpath ? `${entry.packageName}/${entry.subpath}` : entry.packageName;
     for (const kind of orderedKinds) {
-      const candidates =
-        kind === "dist"
-          ? [
-              ...(ROOT_PACKAGED_WORKSPACE_PACKAGE_DIRS.has(entry.packageDir)
-                ? [
-                    path.join(
-                      packageRoot,
-                      "dist",
-                      entry.packageDir,
-                      entry.distFile.replace(/\.mjs$/u, ".js"),
-                    ),
-                  ]
-                : []),
-              path.join(packageRoot, "packages", entry.packageDir, "dist", entry.distFile),
-            ]
-          : [path.join(packageRoot, "packages", entry.packageDir, "src", entry.srcFile)];
+      const candidates = workspacePackageAliasCandidates(entry, kind).map((candidate) =>
+        path.join(packageRoot, candidate),
+      );
       const candidate = candidates.find((candidatePath) => pluginCacheExistsSync(candidatePath));
       if (candidate) {
         aliasMap[alias] = normalizeJitiAliasTargetPath(candidate);
@@ -786,92 +679,52 @@ function resolveWorkspacePackageAliasMap(
 function isBundledPluginModulePath(params: {
   packageRoot: string;
   modulePath: string;
-  pluginId: string;
+  pluginId?: string;
 }) {
   const normalizedModulePath = path.resolve(params.modulePath);
-  const roots = [
-    path.join(params.packageRoot, "extensions", params.pluginId),
-    path.join(params.packageRoot, "dist", "extensions", params.pluginId),
-    path.join(params.packageRoot, "dist-runtime", "extensions", params.pluginId),
-  ];
-  return roots.some(
-    (root) =>
-      normalizedModulePath === root || normalizedModulePath.startsWith(`${root}${path.sep}`),
-  );
-}
-
-function isAnyBundledPluginModulePath(params: { packageRoot: string; modulePath: string }) {
-  const normalizedModulePath = path.resolve(params.modulePath);
-  return ["extensions", path.join("dist", "extensions"), path.join("dist-runtime", "extensions")]
-    .map((segment) => path.join(params.packageRoot, segment))
-    .some((root) => normalizedModulePath.startsWith(`${root}${path.sep}`));
-}
-
-function isOfficialInstalledPluginPackageRoot(params: {
-  packageRoot: string;
-  packageName: string;
-}) {
-  const [scope, name] = params.packageName.split("/");
-  if (!scope || !name) {
-    return false;
-  }
-  const segments = path.resolve(params.packageRoot).split(path.sep).filter(Boolean);
-  const last = segments.at(-1);
-  const packageScope = segments.at(-2);
-  const nodeModules = segments.at(-3);
-  return last === name && packageScope === scope && nodeModules === "node_modules";
+  return ["", "dist", "dist-runtime"].some((layout) => {
+    const root = path.join(params.packageRoot, layout, "extensions", params.pluginId ?? "");
+    return (
+      (params.pluginId !== undefined && normalizedModulePath === root) ||
+      normalizedModulePath.startsWith(`${root}${path.sep}`)
+    );
+  });
 }
 
 function isOfficialInstalledPluginModulePath(params: { modulePath: string; packageName: string }) {
-  let cursor = path.dirname(path.resolve(params.modulePath));
-  for (let depth = 0; depth < 12; depth += 1) {
+  for (const cursor of pluginSdkAncestorDirs(path.dirname(path.resolve(params.modulePath)))) {
     const packageJson = readPluginSdkPackageJson(cursor);
-    if (packageJson) {
-      return (
-        packageJson.name === params.packageName &&
-        isOfficialInstalledPluginPackageRoot({
-          packageRoot: cursor,
-          packageName: params.packageName,
-        })
-      );
+    if (!packageJson) {
+      continue;
     }
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
-      break;
+    if (packageJson.name !== params.packageName) {
+      return false;
     }
-    cursor = parent;
+    const [scope, name] = params.packageName.split("/");
+    const segments = path.resolve(cursor).split(path.sep).filter(Boolean);
+    return Boolean(
+      scope &&
+      name &&
+      segments.at(-1) === name &&
+      segments.at(-2) === scope &&
+      segments.at(-3) === "node_modules",
+    );
   }
   return false;
-}
-
-function isTrustedPrivatePluginSdkOwnerPath(params: {
-  packageRoot: string;
-  modulePath: string;
-  owner: PrivatePluginSdkSubpathOwner;
-}) {
-  if (
-    isBundledPluginModulePath({
-      packageRoot: params.packageRoot,
-      modulePath: params.modulePath,
-      pluginId: params.owner.bundledPluginId,
-    })
-  ) {
-    return true;
-  }
-  return params.owner.officialInstalledPackageName
-    ? isOfficialInstalledPluginModulePath({
-        modulePath: params.modulePath,
-        packageName: params.owner.officialInstalledPackageName,
-      })
-    : false;
 }
 
 function listTrustedPrivatePluginSdkOwnerKeys(params: {
   packageRoot: string;
   modulePath: string;
 }): string[] {
-  return PRIVATE_PLUGIN_SDK_SUBPATH_OWNERS.filter((owner) =>
-    isTrustedPrivatePluginSdkOwnerPath({ ...params, owner }),
+  return PRIVATE_PLUGIN_SDK_SUBPATH_OWNERS.filter(
+    (owner) =>
+      isBundledPluginModulePath({ ...params, pluginId: owner.bundledPluginId }) ||
+      (owner.officialInstalledPackageName &&
+        isOfficialInstalledPluginModulePath({
+          modulePath: params.modulePath,
+          packageName: owner.officialInstalledPackageName,
+        })),
   ).map((owner) => owner.bundledPluginId);
 }
 
@@ -886,8 +739,6 @@ function shouldIncludePrivateLocalOnlyPluginSdkSubpath(
     owner.subpaths.includes(subpath),
   );
   if (owners.length === 0) {
-    // Demoted public helpers remain available to bundled plugins; sensitive
-    // helpers retain their explicitly captured owner grants.
     return context.bundledPlugin || context.includePrivateQa;
   }
   return owners.some(
@@ -938,8 +789,6 @@ function listPluginSdkExportedSubpaths(context: PluginLoaderAliasContext): strin
 
 function createPluginSdkScopedAliases(context: PluginLoaderAliasContext) {
   const { packageRoot, orderedKinds } = context;
-  // Only permitted inventory names enter the cache; missing targets are also
-  // generation-owned facts. A first import must not validate every SDK artifact.
   const targets = new Map<string, string | null | undefined>(
     listPluginSdkExportedSubpaths(context).map((subpath) => [subpath, undefined]),
   );
@@ -957,7 +806,7 @@ function createPluginSdkScopedAliases(context: PluginLoaderAliasContext) {
       if (kind === "dist") {
         distArtifacts ??= listDistPluginSdkArtifactSubpaths(packageRoot);
         const candidate = path.join(packageRoot, "dist", "plugin-sdk", `${subpath}.js`);
-        if (distArtifacts.has(subpath) && isUsableDistPluginSdkArtifact(candidate)) {
+        if (distArtifacts.has(subpath)) {
           targets.set(subpath, candidate);
           return candidate;
         }
@@ -993,7 +842,6 @@ function createPluginSdkScopedAliases(context: PluginLoaderAliasContext) {
   };
 }
 
-/** Captures host and private authority now; only complete artifact preparation is deferred. */
 export function preparePluginLoaderAliases(
   params: LoaderModuleResolveParams & { modulePath: string },
 ) {
@@ -1002,9 +850,7 @@ export function preparePluginLoaderAliases(
   if (params.moduleUrl) {
     try {
       hostModulePath = fileURLToPath(params.moduleUrl);
-    } catch {
-      // Invalid optional host hints follow the package-root resolver's fallback.
-    }
+    } catch {}
   }
   const captured = { ...params, modulePath, devSourceRoot: resolveDevSourceRootParam(params) };
   const packageRoot = resolveLoaderPluginSdkPackageRoot(captured);
@@ -1027,7 +873,7 @@ export function preparePluginLoaderAliases(
       ? listTrustedPrivatePluginSdkOwnerKeys({ packageRoot: ownerPackageRoot, modulePath })
       : [],
     bundledPlugin: ownerPackageRoot
-      ? isAnyBundledPluginModulePath({ packageRoot: ownerPackageRoot, modulePath })
+      ? isBundledPluginModulePath({ packageRoot: ownerPackageRoot, modulePath })
       : false,
   };
   const cache = getPluginCache();
@@ -1060,8 +906,6 @@ export function preparePluginLoaderAliases(
     );
   const prepared = {
     packageRoot,
-    // These are all inputs to the three map builders; installed artifacts stay
-    // stable for the loader lifecycle. Key the captured authority, not raw hints.
     cacheKey,
     sdkRoots: packageRoot
       ? context.orderedKinds.map((kind) => {
@@ -1088,12 +932,9 @@ export function preparePluginLoaderAliases(
       });
     },
   };
-  cache.sdk.contexts.set(cacheKey, prepared);
-  return prepared;
+  return cachePluginSdkAliases(cache.sdk, prepared);
 }
 
-// SDK and workspace namespaces are canonical above. Bundled package names are
-// manifest-owned, but their alias surface is restricted to these API basenames.
 function isPluginLoaderAliasSpecifier(specifier: string): boolean {
   const packageName = specifier.split("/", 2).join("/");
   const basename = specifier.slice(packageName.length + 1);
@@ -1128,14 +969,12 @@ export function buildPluginLoaderAliasMap(
 }
 
 export function resolvePluginRuntimeModulePathWithDiagnostics(
-  params: LoaderModuleResolveParams = {},
+  params: Omit<LoaderModuleResolveParams, "cwd" | "moduleUrl"> = {},
 ): PluginRuntimeModuleResolution {
   const cache = getPluginCache().sdk.runtimeModules;
   const key = JSON.stringify([
     params.modulePath,
     params.argv1 ?? process.argv[1],
-    params.cwd,
-    params.moduleUrl,
     resolveDevSourceRootParam(params),
     params.pluginSdkResolution,
     process.cwd(),
@@ -1213,11 +1052,7 @@ export function buildPluginLoaderJitiOptions(
   return {
     interopDefault: true,
     fsCache,
-    // Prefer Node's native sync ESM loader for built dist/*.js modules so
-    // bundled plugins and plugin-sdk subpaths stay on the canonical module graph.
     tryNative: true,
-    // When jiti must transform a plugin entry, keep OpenClaw's own package
-    // chunks on the native module graph instead of re-evaluating them in jiti.
     nativeModules: resolvePluginLoaderJitiNativeModules(),
     extensions: [...PLUGIN_SOURCE_MODULE_EXTENSIONS, ".js", ".mjs", ".cjs", ".json"],
     ...(hasAliases
@@ -1236,5 +1071,3 @@ export function createPluginLoaderModuleCacheKey(params: {
   const aliasMapKey = (facts.moduleKey ??= createJitiAliasContentCacheKey(params.aliasMap));
   return `${params.tryNative ? "native" : "transform"}\0${aliasMapKey}`;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

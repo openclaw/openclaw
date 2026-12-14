@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   if (return 0 2>/dev/null); then
     printf '%s\n' 'Run this installer with /bin/bash on macOS instead of sourcing it.' >&2
@@ -8,7 +8,7 @@ if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 
   fi
   case "${BASH_SOURCE[0]:-}" in
     ""|bash|-bash|/dev/stdin)
-      # Bash reads piped scripts unbuffered; stdin now starts after this guard.
+
       OPENCLAW_INSTALLER_REEXEC_FILE="$(mktemp "${TMPDIR:-/tmp}/openclaw-installer.XXXXXX")" || exit 1
       export OPENCLAW_INSTALLER_REEXEC_FILE
       trap 'rm -f -- "$OPENCLAW_INSTALLER_REEXEC_FILE"' EXIT
@@ -21,33 +21,47 @@ fi
 
 set -euo pipefail
 
+
+
+umask go-w
+
+
+
 # BEGIN GENERATED UPDATE NETWORK BUDGET
 # Source: src/infra/update-network-budget.ts; regenerate: node scripts/generate-update-network-budget.mjs
 UPDATE_NETWORK_TIMEOUT_SECONDS=300
 # END GENERATED UPDATE NETWORK BUDGET
 
-# The re-executed shell has the script open, so unlink its private copy now.
+
+
 if [[ -n "${OPENCLAW_INSTALLER_REEXEC_FILE:-}" && "${BASH_SOURCE[0]:-}" == "$OPENCLAW_INSTALLER_REEXEC_FILE" ]]; then
   rm -f -- "$OPENCLAW_INSTALLER_REEXEC_FILE"
 fi
 unset OPENCLAW_INSTALLER_REEXEC_FILE
 
-# Shared policy is inlined when building standalone distribution scripts.
+
 # shellcheck source=scripts/install-policy.sh
 source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"
 
 installer_node() { "$(node_bin)" "$@"; }
 installer_npm() { "$(npm_bin)" "$@"; }
 installer_step() { shift; "$@"; }
+installer_error() {
+  local msg="$1"
+  emit_json error message "$msg"
+  log "ERROR: $msg"
+  log "Support: https://community.openclaw.ai/"
+}
 installer_npm_version_error() {
   log "ERROR: unable to determine npm version; no package changes were made"
+  log "Support: https://community.openclaw.ai/" >&2
 }
 installer_clone_error() {
   fail "Could not publish the cloned checkout: ${1}. Inspect the destination for partial files, move it or choose another --git-dir, then retry."
 }
 
-# OpenClaw CLI installer (non-interactive, no onboarding)
-# Usage: curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash -s -- [--json] [--prefix <path>] [--version <ver>] [--node-version <ver>] [--onboard]
+
+
 
 ensure_home_env() {
   if [[ -n "${HOME:-}" && "${HOME}" != "/" && -d "${HOME}" ]]; then
@@ -74,9 +88,9 @@ ensure_home_env() {
 
 ensure_home_env
 
-# Track temp paths so fail/exit paths do not leak mktemp dirs/files.
-# Register paths in the caller: command substitutions run in a subshell, so
-# array mutations inside a helper would not reach this shell.
+
+
+
 TMPFILES=()
 WRAPPER_BACKUP_TARGET=""
 WRAPPER_BACKUP_PATH=""
@@ -116,12 +130,13 @@ OPENCLAW_EFFECTIVE_HOME="$(resolve_home_path "${OPENCLAW_HOME:-$HOME}")"
 PREFIX="${OPENCLAW_PREFIX:-${HOME}/.openclaw}"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
 REQUIRED_COMPATIBLE_VERSION=""
-DEFAULT_NODE_VERSION="24.21.0"
+DEFAULT_NODE_VERSION="24.22.1"
 NODE_VERSION="${OPENCLAW_NODE_VERSION:-${DEFAULT_NODE_VERSION}}"
 NODE_VERSION_REQUESTED=0
 if [[ -n "${OPENCLAW_NODE_VERSION:-}" ]]; then
   NODE_VERSION_REQUESTED=1
 fi
+
 MIN_NODE_24_VERSION="24.16.0"
 MIN_NODE_26_VERSION="26.1.0"
 SUPPORTED_NODE_VERSION_LABEL="Node 24.16.0+ or Node 26.1.0+"
@@ -132,6 +147,7 @@ INSTALL_METHOD="${OPENCLAW_INSTALL_METHOD:-npm}"
 GIT_DIR="${OPENCLAW_GIT_DIR:-${OPENCLAW_EFFECTIVE_HOME}/openclaw}"
 GIT_UPDATE="${OPENCLAW_GIT_UPDATE:-1}"
 JSON=0
+JSON_EVENT_FD=1
 RUN_ONBOARD=0
 NODE_ONLY=0
 RUNTIME_ONLY=0
@@ -143,15 +159,20 @@ FRESH_GIT_MIN_FREE_KIB=$((6 * 1024 * 1024))
 print_usage() {
   cat <<EOF
 Usage: install-cli.sh [options]
+
+Support: https://community.openclaw.ai/
+FAQ: https://docs.openclaw.ai/start/faq
+
   --json                              Emit NDJSON events (no human output)
   --prefix <path>                     Install prefix (default: ~/.openclaw; use \$OPENCLAW_PREFIX to override)
   --install-method, --method npm|git  Install via npm (default) or from a git checkout
   --npm                               Shortcut for --install-method npm
   --git, --github                     Shortcut for --install-method git
   --git-dir, --dir <path>             Checkout directory (default: ~/openclaw, or \$OPENCLAW_HOME/openclaw)
+  --no-git-update                     Skip rebasing local main (Git fetches can still occur)
   --version <ver>                     OpenClaw version (default: latest)
   --compatible-with <ver>             Refuse a CLI that cannot modify config written by <ver>
-  --node-version <ver>                Node version (default: 24.21.0)
+  --node-version <ver>                Node version (default: 24.22.1)
   --node-only                         Install only a private Node runtime (no system package changes)
   --runtime-only                      Install CLI runtime without Gateway probes, service changes, or onboarding
   --onboard                           Run "openclaw onboard" after install
@@ -176,47 +197,6 @@ log() {
 }
 
 DOWNLOADER=""
-detect_downloader() {
-  if command -v curl >/dev/null 2>&1; then
-    DOWNLOADER="curl"
-    return 0
-  fi
-  if command -v wget >/dev/null 2>&1; then
-    DOWNLOADER="wget"
-    return 0
-  fi
-  fail "Missing downloader (curl or wget required)"
-}
-
-download_file() {
-  local url="$1"
-  local output="$2"
-  if [[ -z "$DOWNLOADER" ]]; then
-    detect_downloader
-  fi
-  if [[ "$DOWNLOADER" == "curl" ]]; then
-    # Bound connection and transfer stalls without a total download duration.
-    curl -fsSL --proto '=https' --tlsv1.2 \
-      --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
-      --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
-      --retry 3 --retry-delay 1 --retry-connrefused \
-      -o "$output" "$url"
-    return
-  fi
-  wget -q --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$UPDATE_NETWORK_TIMEOUT_SECONDS" -O "$output" "$url"
-}
-
-cleanup_legacy_submodules() {
-  local repo_dir="${1:-${OPENCLAW_GIT_DIR:-${OPENCLAW_EFFECTIVE_HOME}/openclaw}}"
-  local legacy_dir="${repo_dir}/Peekaboo"
-  if [[ -d "$legacy_dir" ]]; then
-    emit_json step name legacy-submodule status start path "$legacy_dir"
-    log "Removing legacy submodule checkout: ${legacy_dir}"
-    rm -rf "$legacy_dir"
-    emit_json step name legacy-submodule status ok path "$legacy_dir"
-  fi
-}
-
 sha256_file() {
   local file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -238,8 +218,8 @@ JSON_STRING=""
 quote_json_string() {
   local value="${1:-}"
   local char code escaped index
-  # Byte iteration escapes every C0 control without rewriting valid UTF-8 bytes.
-  # The final emitter can therefore guarantee one physical line per event.
+
+
   local LC_ALL=C
 
   JSON_STRING='"'
@@ -250,7 +230,7 @@ quote_json_string() {
       \\) JSON_STRING+="\\\\" ;;
       *)
         printf -v code '%d' "'$char"
-        # Bash 3.2 reports high UTF-8 bytes as negative integers, not C0 controls.
+
         if ((code >= 0 && code < 32)); then
           printf -v escaped '\\u%04x' "$code"
           JSON_STRING+="$escaped"
@@ -273,7 +253,7 @@ emit_json() {
   shift
   quote_json_string "$event"
   output="{\"event\":${JSON_STRING}"
-  # `ok` is the installer's only non-string event field and belongs to done.
+
   if [[ "$event" == "done" ]]; then
     output+=',"ok":true'
   fi
@@ -286,14 +266,36 @@ emit_json() {
     quote_json_string "$value"
     output+="$JSON_STRING"
   done
-  printf '%s}\n' "$output"
+  printf '%s}\n' "$output" >&"$JSON_EVENT_FD"
 }
 
 fail() {
-  local msg="$1"
-  emit_json error message "$msg"
-  log "ERROR: $msg"
+  installer_error "$@"
   exit 1
+}
+
+
+has_controlling_tty() {
+  if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then
+    return 1
+  fi
+  if ! { : </dev/tty; } 2>/dev/null; then
+    return 1
+  fi
+  return 0
+}
+
+
+
+
+controlling_tty_path() {
+  local name=""
+  name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
+  if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
+    echo "/dev/$name"
+  else
+    echo "/dev/tty"
+  fi
 }
 
 fail_freebsd_source_install() {
@@ -335,7 +337,7 @@ preflight_fresh_git_disk_space() {
   local available_kib
   local available_gib
 
-  if [[ -d "$repo_dir/.git" ]]; then
+  if [[ -e "$repo_dir/.git" ]]; then
     return 0
   fi
 
@@ -548,7 +550,7 @@ command_path_without_node_prefix() {
   local -a path_entries=()
 
   prefix_bin="$(node_dir)/bin"
-  # The extra delimiter preserves a trailing (or sole) empty cwd entry.
+
   IFS=: read -r -a path_entries <<<"${PATH}:"
   for path_entry in "${path_entries[@]}"; do
     if [[ "$path_entry" == "$prefix_bin" ]] ||
@@ -579,13 +581,13 @@ link_node_runtime_paths() {
   local dir
   local runtime_bin
   local resolved
-  # PATH entries resolve from this cwd; published links must work from any cwd.
+
   [[ "$node_path" == /* ]] || node_path="$PWD/$node_path"
   [[ "$npm_path" == /* ]] || npm_path="$PWD/$npm_path"
   dir="$(node_dir)"
   runtime_bin="${node_path%/*}"
 
-  mkdir -p "${dir}/bin" "${PREFIX}/tools"
+  (umask 077; mkdir -p "${dir}/bin" "${PREFIX}/tools")
   ln -sfn "$node_path" "${dir}/bin/node"
   ln -sfn "$npm_path" "${dir}/bin/npm"
   for name in npx corepack; do
@@ -593,7 +595,7 @@ link_node_runtime_paths() {
       ln -sfn "${runtime_bin}/${name}" "${dir}/bin/${name}"
       continue
     fi
-    # These optional tools cannot point through the alias we republish below.
+
     resolved="$(command_path_without_node_prefix "$name" 1 || true)"
     if [[ -n "$resolved" && "$resolved" != "${dir}/bin/${name}" ]]; then
       [[ "$resolved" == /* ]] || resolved="$PWD/$resolved"
@@ -623,66 +625,11 @@ linked_node_is_usable() {
     return 1
   fi
   candidate_bin="${candidate_node%/*}"
-  if ! PATH="${candidate_bin}:${PATH}" "$candidate_npm" --version >/dev/null 2>&1; then
+  if ! PATH="${candidate_bin}:${PATH}" "$candidate_npm" --version --global >/dev/null 2>&1; then
     return 1
   fi
 
-  "$candidate_node" -e '
-    const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(":memory:");
-    try {
-      const value = db.prepare("SELECT sqlite_version() AS version").get()?.version;
-      const match = typeof value === "string" ? /^(\d+)\.(\d+)\.(\d+)$/.exec(value) : null;
-      const major = Number(match?.[1]);
-      const minor = Number(match?.[2]);
-      const patch = Number(match?.[3]);
-      const safe =
-        major > 3 ||
-        (major === 3 &&
-          (minor > 51 ||
-            (minor === 51 && patch >= 3) ||
-            (minor === 50 && patch >= 7) ||
-            (minor === 44 && patch >= 6)));
-      const text = "a\u0000b\u0000";
-      const bytes = Buffer.from(text, "utf8");
-      const json = JSON.stringify({ value: text });
-      db.exec("CREATE TABLE probe (text_value TEXT, blob_value BLOB, json_value TEXT)");
-      db.prepare("INSERT INTO probe VALUES (?, ?, ?)").run(text, bytes, json);
-      const row = db.prepare("SELECT text_value, blob_value, json_value FROM probe").get();
-      const textSafe = typeof row?.text_value === "string" && row.text_value.length === text.length && Buffer.from(row.text_value, "utf8").equals(bytes);
-      const blobSafe = row?.blob_value instanceof Uint8Array && Buffer.from(row.blob_value).equals(bytes);
-      const jsonSafe = row?.json_value === json && JSON.parse(row.json_value).value === text;
-      if (!textSafe) {
-        console.error("Node " + process.versions.node + ": node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.16+/26.1+ or a build with the fix");
-      } else if (!blobSafe || !jsonSafe) {
-        console.error("Node " + process.versions.node + ": node:sqlite NUL round-trip capability probe failed; use 24.16+/26.1+ or a build with the fix");
-      } else if (!safe) {
-        console.error("Node " + process.versions.node + ": SQLite " + value + " is not WAL-reset-safe");
-      }
-      if (!safe || !textSafe || !blobSafe || !jsonSafe) process.exitCode = 1;
-    } finally {
-      db.close();
-    }
-  ' --no-warnings >/dev/null
-}
-
-linked_node_sqlite_version() {
-  local candidate_node="${1-$(node_bin)}"
-  if [[ ! -x "$candidate_node" ]]; then
-    printf 'unavailable\n'
-    return
-  fi
-  local version
-  version="$("$candidate_node" -e '
-    const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(":memory:");
-    try {
-      process.stdout.write(String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? "unknown"));
-    } finally {
-      db.close();
-    }
-  ' 2>/dev/null || true)"
-  printf '%s\n' "${version:-unavailable}"
+  node_binary_has_safe_sqlite "$candidate_node"
 }
 
 semver_at_least() {
@@ -722,7 +669,7 @@ parse_node_release_version() {
   NODE_RELEASE_VERSION_CORE=""
   while [[ "$version" == [[:space:]]* ]]; do version="${version#?}"; done
   while [[ "$version" == *[[:space:]] ]]; do version="${version%?}"; done
-  if [[ ! "$version" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+  if [[ ! "$version" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
     return 1
   fi
   major="${BASH_REMATCH[1]}"
@@ -733,6 +680,9 @@ parse_node_release_version() {
       return 1
     fi
   done
+  if [[ -n "${BASH_REMATCH[4]}" ]] && ((major <= 26)); then
+    return 1
+  fi
 
   NODE_RELEASE_VERSION_CORE="${major}.${minor}.${patch}"
 }
@@ -742,9 +692,9 @@ node_release_version_is_supported() {
   node_version_is_supported "$NODE_RELEASE_VERSION_CORE"
 }
 
-# Download labels are plain numeric Node distribution versions. Installed
-# runtimes use node_release_version_is_supported, which accepts canonical
-# release labels with a leading v or build metadata.
+
+
+
 node_version_is_supported() {
   local version="${1#v}"
   local major minor patch
@@ -781,13 +731,13 @@ try_link_usable_node_runtime_from_path() {
   local path_entry
   local -a path_entries=()
 
-  # The extra delimiter preserves a trailing (or sole) empty cwd entry.
+
   IFS=: read -r -a path_entries <<<"${PATH}:"
   for path_entry in "${path_entries[@]}"; do
     if [[ -z "$path_entry" ]]; then
       path_entry="."
     fi
-    # Never publish links back into the runtime prefix being replaced.
+
     if is_installer_node_bin "$path_entry"; then
       continue
     fi
@@ -821,11 +771,11 @@ install_alpine_node() {
   fi
 
   if [[ -x "${APK_NODE_BIN_DIR}/node" && -x "${APK_NODE_BIN_DIR}/npm" ]]; then
-    # Failed package prerequisites must leave the prefix's existing runtime intact.
+
     if ! linked_node_is_usable "${APK_NODE_BIN_DIR}/node" "${APK_NODE_BIN_DIR}/npm"; then
       installed_version="$("${APK_NODE_BIN_DIR}/node" -v 2>/dev/null || echo unknown)"
       required_version="$(required_node_version)"
-      sqlite_version="$(linked_node_sqlite_version "${APK_NODE_BIN_DIR}/node")"
+      sqlite_version="$(node_binary_sqlite_version "${APK_NODE_BIN_DIR}/node")"
       fail "Alpine Node package must provide Node >= ${required_version} with WAL-reset-safe SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x; found Node ${installed_version}, SQLite ${sqlite_version}."
     fi
     link_node_runtime_paths "${APK_NODE_BIN_DIR}/node" "${APK_NODE_BIN_DIR}/npm"
@@ -940,7 +890,7 @@ require_openclaw_version_compatible() {
 
 resolve_npm_openclaw_version() {
   local requested="$1"
-  "$(npm_bin)" view "openclaw@${requested}" version 2>/dev/null | awk 'NF { value = $0 } END { print value }'
+  installer_npm_view "openclaw@${requested}" version 2>/dev/null | awk 'NF { value = $0 } END { print value }'
 }
 
 resolve_git_checkout_openclaw_version() {
@@ -954,89 +904,44 @@ resolve_git_checkout_openclaw_version() {
   ' "$repo_dir"
 }
 
-checkout_git_openclaw_ref() {
-  local repo_dir="$1"
-  local ref="$2"
-  local original_head=""
-  local original_status=""
-  local namespaces=(heads tags)
+private_node_is_usable() {
+  local bin="$1/bin"
 
-  GIT_REF_KIND=""
-
-  if [[ -z "$ref" ]]; then
-    return 0
-  fi
-
-  # Full commit IDs pin source bytes, even when a remote ref has the same name.
-  # Bundled/existing checkouts already have the object and need no remote lookup.
-  if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
-    if ! git -C "$repo_dir" cat-file -e "$ref" 2>/dev/null; then
-      git -C "$repo_dir" fetch --no-tags origin "$ref" ||
-        fail "Could not fetch requested git commit: ${ref}"
-    fi
-    git -C "$repo_dir" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null ||
-      fail "Requested git version is not a commit: ${ref}"
-    git -C "$repo_dir" checkout --detach "$ref"
-    GIT_REF_KIND="immutable"
-    return 0
-  fi
-
-  if [[ "$ref" == "main" ]]; then
-    git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
-    git -C "$repo_dir" checkout main
-    if [[ "$GIT_UPDATE" == "1" ]]; then
-      if ! original_head="$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null)"; then
-        fail "Could not record repository state before updating from origin/main"
-      fi
-      if ! original_status="$(git -C "$repo_dir" status --porcelain=v1 --untracked-files=all 2>/dev/null)"; then
-        fail "Could not record repository state before updating from origin/main"
-      fi
-      if ! git -C "$repo_dir" rebase origin/main; then
-        if verify_git_rebase_recovery "$repo_dir" "$original_head" "$original_status"; then
-          fail "Could not update repository from origin/main; the checkout was restored to its pre-update state"
-        fi
-        fail "Could not update repository from origin/main; checkout recovery was not verified. Run git -C \"$repo_dir\" rebase --abort and inspect the checkout before retrying"
-      fi
-    fi
-    GIT_REF_KIND="moving"
-    return 0
-  fi
-
-  # Normalized release selectors prefer immutable tags. A same-name branch
-  # remains a fallback for operator-supplied v-prefixed branch names.
-  if [[ "$ref" == v[0-9]* ]]; then
-    namespaces=(tags heads)
-  fi
-
-  local namespace=""
-  local probe_status=0
-  for namespace in "${namespaces[@]}"; do
-    if git -C "$repo_dir" ls-remote --exit-code origin "refs/${namespace}/${ref}" >/dev/null 2>&1; then
-      if [[ "$namespace" == "heads" ]]; then
-        git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
-        git -C "$repo_dir" checkout -B "$ref" "origin/$ref"
-        GIT_REF_KIND="moving"
-      else
-        git -C "$repo_dir" fetch --no-tags origin "refs/tags/${ref}:refs/tags/${ref}"
-        git -C "$repo_dir" rev-parse --verify --quiet "refs/tags/${ref}^{commit}" >/dev/null ||
-          fail "Requested git version is not a commit: ${ref}"
-        git -C "$repo_dir" checkout --detach "refs/tags/${ref}"
-        GIT_REF_KIND="immutable"
-      fi
-      return 0
-    else
-      probe_status=$?
-    fi
-    (( probe_status == 2 )) || fail "Could not resolve requested git ref: ${ref}"
-  done
-
-  fail "Requested git version not found: ${ref}"
+  linked_node_is_usable "$bin/node" "$bin/npm" &&
+    PATH="$bin:$PATH" "$bin/npm" install --help --offline --no-update-notifier --logs-max=0 \
+      --cache "${TMPDIR:-$HOME/.npm}" >/dev/null 2>&1
 }
 
+publish_node_archive() {
+  local stage="$1" dir="$2" prefix="${3:-}" entry path
+  for entry in "$stage/$prefix"*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    path="$prefix${entry##*/}"
+    [[ "$path" != bin/npm ]] || continue
+    if [[ -d "$entry" && ! -L "$entry" ]]; then
+      case "$path" in
+        lib/node_modules/*|include/node|share/doc/node)
+
+          if [[ -e "$dir/$path" || -L "$dir/$path" ]]; then
+            mv "$dir/$path" "$entry.previous"
+          fi
+          ;;
+        *)
+          [[ ! -L "$dir/$path" ]] || fail "Cannot repair Node through a symlinked runtime directory: $dir/$path"
+          mkdir -p "$dir/$path"
+          publish_node_archive "$stage" "$dir" "$path/"
+          continue
+          ;;
+      esac
+    fi
+    [[ ! -d "$dir/$path" ]] || fail "Expected a runtime file, found a directory: $dir/$path"
+    mv -f "$entry" "$dir/$prefix"
+  done
+}
 
 install_node() {
-  # Packaging provisions each requested architecture in a fresh private prefix.
-  # It must execute that Node (Rosetta for x64 on ARM), never link the host runtime.
+
+
   local os="$1"
   local arch="$2"
   local url
@@ -1061,8 +966,8 @@ install_node() {
     system_node="$(command_path_without_node_prefix node || true)"
     system_npm="$(command_path_without_node_prefix npm || true)"
     emit_json step name node status start method system
-    # FreeBSD has no official Node binary archive. Validate the package-owned
-    # runtime before publishing links so a failed prerequisite leaves the CLI intact.
+
+
     if ! linked_node_is_usable "$system_node" "$system_npm"; then
       fail "FreeBSD requires ${SUPPORTED_NODE_VERSION_LABEL}, working npm, and WAL-reset-safe SQLite. Ask the system administrator to install or update node24 and npm-node24 with pkg, then retry with node and npm on PATH."
     fi
@@ -1071,25 +976,28 @@ install_node() {
     link_node_runtime_paths "$system_node" "$system_npm"
     installed_version="$("$(node_bin)" -v)"
     emit_json step name node status ok method system version "$installed_version"
+    warn_node_security_patch "$installed_version"
     return
   fi
 
   if [[ "$os" == "linux" ]] && command -v apk >/dev/null 2>&1 && is_musl_linux; then
     install_alpine_node
+    warn_node_security_patch "$("$(node_bin)" -v)"
     return
   fi
 
-  if linked_node_is_usable; then
+  if private_node_is_usable "$dir"; then
     ln -sfn "$dir" "${PREFIX}/tools/node"
     emit_json step name node status skip path "$dir"
+    warn_node_security_patch "$("$(node_bin)" -v)"
     return
   fi
 
   emit_json step name node status start version "$NODE_VERSION"
   log "Installing Node ${NODE_VERSION} (user-space)..."
 
-  mkdir -p "${PREFIX}/tools"
-  # Darwin's default mktemp location can ignore TMPDIR; use the prepared path explicitly.
+  (umask 077; mkdir -p "${PREFIX}/tools")
+
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-node.XXXXXX")"
   TMPFILES+=("$tmp")
   base_url="https://nodejs.org/dist/v${NODE_VERSION}"
@@ -1111,30 +1019,49 @@ install_node() {
     fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})"
   fi
 
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  tar -xzf "$tmp/node.tgz" -C "$dir" --strip-components=1
+  if [[ -L "$dir" || -L "$dir/bin" || -L "$dir/lib" || -L "$dir/lib/node_modules" ]]; then
+    fail "Cannot repair Node through a symlinked runtime or library directory: $dir"
+  fi
+  local stage stage_parent="${PREFIX}/tools"
+  if [[ -e "$dir" ]]; then
+    [[ -d "$dir" ]] || fail "Expected a runtime directory: $dir"
+    chmod 700 "$dir"
+    stage_parent="$dir"
+  fi
+  stage="$(mktemp -d "$stage_parent/.openclaw-node.XXXXXX")"
+  TMPFILES+=("$stage")
+  tar -xzf "$tmp/node.tgz" -C "$stage" --strip-components=1
   rm -rf "$tmp"
 
-  if ! linked_node_is_usable; then
+  if ! private_node_is_usable "$stage"; then
     local installed_version
     local required_version
     local sqlite_version
-    installed_version="$("$(node_bin)" -v 2>/dev/null || echo unknown)"
+    installed_version="$("$stage/bin/node" -v 2>/dev/null || echo unknown)"
     required_version="$(required_node_version)"
-    sqlite_version="$(linked_node_sqlite_version)"
-    fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version 24.21.0 (or newer)"
+    sqlite_version="$(node_binary_sqlite_version "$stage/bin/node")"
+    fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version 24.22.1 (or newer)"
   fi
-  # Existing CLI wrappers use this alias; activate only a runtime that can start.
+  if [[ ! -e "$dir" ]]; then
+    mv "$stage" "$dir"
+  else
+
+
+    rm -f "$dir/bin/npm"
+    publish_node_archive "$stage" "$dir"
+    mv "$stage/bin/npm" "$dir/bin/"
+  fi
+
   ln -sfn "$dir" "${PREFIX}/tools/node"
   emit_json step name node status ok version "$NODE_VERSION"
+  warn_node_security_patch "$("$(node_bin)" -v)"
 }
 
 ensure_pnpm() {
   local repo_dir="${1:-$PWD}"
   local spec version pnpm_dir corepack_cmd="" npm_cmd lifecycle_arg selected_version
   spec="$(repo_pnpm_spec "$repo_dir" || true)"
-  [[ "$spec" == pnpm@* ]] || spec="pnpm@12.5.1"
+  [[ "$spec" == pnpm@* ]] || spec="pnpm@12.15.0"
   version="${spec#pnpm@}"
   version="${version%%+*}"
   pnpm_dir="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-pnpm.XXXXXX")" || return 1
@@ -1161,7 +1088,7 @@ ensure_pnpm() {
   log "Installing pnpm ${version} via npm..."
   npm_cmd="$(npm_bin)"
   lifecycle_arg="$(npm_lifecycle_allow_arg "$npm_cmd" "pnpm@${version}" "$repo_dir" "pnpm@${version}")" || return 1
-  # The explicit npm prefix owns this executable; never rediscover ambient pnpm.
+
   "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || return 1
   set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
   if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
@@ -1171,13 +1098,13 @@ ensure_pnpm() {
 }
 
 fix_npm_prefix_if_needed() {
-  # only meaningful on Linux, non-root installs
+
   if [[ "$(os_detect)" != "linux" ]]; then
     return
   fi
 
   local prefix
-  prefix="$("$(npm_bin)" config get prefix 2>/dev/null || true)"
+  prefix="$("$(npm_bin)" config get prefix --global 2>/dev/null || true)"
   if [[ -z "$prefix" ]]; then
     return
   fi
@@ -1187,11 +1114,12 @@ fix_npm_prefix_if_needed() {
   fi
 
   local target="${HOME}/.npm-global"
-  mkdir -p "$target"
-  "$(npm_bin)" config set prefix "$target"
+  (umask 077; mkdir -p "$target")
+  "$(npm_bin)" config set prefix "$target" --location=user --no-update-notifier
 
   local path_line="export PATH=\"${target}/bin:\$PATH\""
-  for rc in "${HOME}/.bashrc" "${HOME}/.zshrc"; do
+  local zsh_rc_dir="${ZDOTDIR:-$HOME}"
+  for rc in "${HOME}/.bashrc" "${zsh_rc_dir}/.zshrc"; do
     if [[ -f "$rc" ]] && ! grep -q ".npm-global" "$rc"; then
       echo "$path_line" >> "$rc"
     fi
@@ -1205,10 +1133,11 @@ fix_npm_prefix_if_needed() {
 publish_executable_wrapper() {
   local target="$1" target_dir="" temp="" backup=""
   target_dir="${target%/*}"
-  mkdir -p "$target_dir"
+  (umask 077; mkdir -p "$target_dir")
   temp="$(mktemp "${target_dir}/.openclaw-wrapper.XXXXXX")" || return 1
   TMPFILES+=("$temp")
-  cat > "$temp"
+
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nexec %q %q "$@"\n' "$2" "$3" > "$temp"
   chmod +x "$temp"
   if [[ -z "$WRAPPER_BACKUP_PATH" && ( -e "$target" || -L "$target" ) ]]; then
     backup="$(mktemp "${target}.backup.XXXXXX")" || return 1
@@ -1234,18 +1163,8 @@ install_openclaw() {
     fi
     fail "npm installs do not support OpenClaw GitHub source targets like '${requested}'. Use --install-method git --version main, latest, beta, an exact version, or a built .tgz package."
   fi
-  local freshness_flag="--min-release-age=0"
-  local min_release_age=""
-  min_release_age="$(env -u NPM_CONFIG_BEFORE -u npm_config_before "$(npm_bin)" config get min-release-age --global 2>/dev/null || true)"
-  if npm_config_has_raw_key "$(npm_bin)" "min-release-age"; then
-    freshness_flag="--min-release-age=0"
-  elif [[ -z "$min_release_age" || "$min_release_age" == "null" || "$min_release_age" == "undefined" ]]; then
-    local before_value=""
-    before_value="$(env -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$(npm_bin)" config get before --global 2>/dev/null || true)"
-    if [[ -n "$before_value" && "$before_value" != "null" && "$before_value" != "undefined" ]]; then
-      freshness_flag="--before=$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')"
-    fi
-  fi
+  local freshness_flag
+  freshness_flag="$(npm_freshness_flag "$(npm_bin)")"
   local npm_args=(
     --loglevel "$NPM_LOGLEVEL"
     --no-fund
@@ -1254,16 +1173,16 @@ install_openclaw() {
   )
   local resolved_requested="$requested"
   if [[ -n "${REQUIRED_COMPATIBLE_VERSION:-}" ]]; then
-    # || true: a failed npm view must reach the explicit fail below instead
-    # of dying silently through set -e with no error event.
+
+
     resolved_requested="$(resolve_npm_openclaw_version "$requested" || true)"
-    if [[ -z "$resolved_requested" ]]; then
+    if ! is_published_npm_version "$resolved_requested"; then
       fail "Could not resolve OpenClaw ${requested} before compatibility checking."
     fi
     require_openclaw_version_compatible "$resolved_requested"
   fi
   local install_spec="openclaw@${resolved_requested}"
-  if [[ "$resolved_requested" == *"://"* || "$resolved_requested" == /* || "$resolved_requested" == ./* || "$resolved_requested" == ../* || "$resolved_requested" =~ ^(file|github|git\+|npm): || "$resolved_requested" =~ \.(tgz|tar\.gz)$ ]]; then
+  if [[ "$resolved_requested" == *"://"* || "$resolved_requested" == /* || "$resolved_requested" == ./* || "$resolved_requested" == ../* || "$resolved_requested" =~ ^(file|github|git\+|npm): || "$(to_lowercase_ascii "$resolved_requested")" =~ \.(tgz|tar|tar\.gz)$ ]]; then
     install_spec="$resolved_requested"
   fi
   local npm_cmd="" lifecycle_arg=""
@@ -1286,51 +1205,14 @@ install_openclaw() {
   if ! env -u NPM_CONFIG_BEFORE -u npm_config_before -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" "${npm_install_args[@]}" || [[ ! -f "$installed_entry" || -e "$lifecycle_pending" || -e "$legacy_install_guard" ]]; then
     log "npm install openclaw@${resolved_requested} did not produce a usable package; retrying once"
     if ! env -u NPM_CONFIG_BEFORE -u npm_config_before -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" "${npm_install_args[@]}" || [[ ! -f "$installed_entry" || -e "$lifecycle_pending" || -e "$legacy_install_guard" ]]; then
-      emit_json error message "npm install did not produce a usable OpenClaw package"
-      log "ERROR: npm install did not produce a usable OpenClaw package"
+      installer_error "npm install did not produce a usable OpenClaw package"
       return 1
     fi
   fi
 
-  mkdir -p "${PREFIX}/bin"
-  publish_executable_wrapper "${PREFIX}/bin/openclaw" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-exec "${PREFIX}/tools/node/bin/node" "$(node_dir)/lib/node_modules/openclaw/dist/entry.js" "\$@"
-EOF
+  publish_executable_wrapper "${PREFIX}/bin/openclaw" \
+    "${PREFIX}/tools/node/bin/node" "$(node_dir)/lib/node_modules/openclaw/dist/entry.js"
   emit_json step name openclaw status ok version "$requested"
-}
-
-ensure_pnpm_git_prepare_allowlist() {
-  local repo_dir="$1"
-  local workspace_file="${repo_dir}/pnpm-workspace.yaml"
-  local dep="@tloncorp/api"
-  local tmp
-
-  if [[ -f "$workspace_file" ]] && ! grep -Fq "\"${dep}\"" "$workspace_file" && ! grep -Fq "${dep}:" "$workspace_file" && ! grep -Fq -- "- ${dep}" "$workspace_file"; then
-    tmp="$(mktemp "${TMPDIR:-/tmp}/openclaw-workspace.XXXXXX")"
-    TMPFILES+=("$tmp")
-    if grep -q '^allowBuilds:[[:space:]]*$' "$workspace_file"; then
-      awk -v dep="$dep" '
-        BEGIN { inserted = 0 }
-        {
-          print
-          if (!inserted && $0 ~ /^allowBuilds:[[:space:]]*$/) {
-            print "  \"" dep "\": true"
-            inserted = 1
-          }
-        }
-      ' "$workspace_file" >"$tmp"
-    else
-      cat "$workspace_file" >"$tmp"
-      printf '\nallowBuilds:\n  "%s": true\n' "$dep" >>"$tmp"
-    fi
-    mv "$tmp" "$workspace_file"
-  elif [[ ! -f "$workspace_file" ]]; then
-    printf 'allowBuilds:\n  "%s": true\n' "$dep" >"$workspace_file"
-  fi
-
-  log "Updated pnpm allowlist for git-hosted build dependency: ${dep}"
 }
 
 install_openclaw_from_git() {
@@ -1341,7 +1223,7 @@ install_openclaw_from_git() {
   if [[ -z "$repo_dir" ]]; then
     fail "Git install dir cannot be empty"
   fi
-  mkdir -p "$(dirname "$repo_dir")"
+  (umask 077; mkdir -p "$(dirname "$repo_dir")")
   if [[ -d "$repo_dir" ]]; then
     repo_dir="$(cd "$repo_dir" && pwd -P)"
   else
@@ -1349,7 +1231,7 @@ install_openclaw_from_git() {
   fi
 
   emit_json step name openclaw status start method git repo "$repo_url"
-  if [[ -d "$repo_dir/.git" ]]; then
+  if [[ -e "$repo_dir/.git" ]]; then
     log "Installing Openclaw from git checkout: ${repo_dir}"
   else
     log "Installing Openclaw from GitHub (${repo_url})..."
@@ -1359,24 +1241,29 @@ install_openclaw_from_git() {
   ensure_git
   emit_json step name git-tools status ok
 
-  if [[ -d "$repo_dir/.git" ]] &&
-    ! git --git-dir="$repo_dir/.git" --work-tree="$repo_dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
-    fail "Git checkout has no commit: ${repo_dir}. Move or remove this incomplete checkout, then retry."
-  fi
+  validate_git_checkout "$repo_dir" || return 1
 
-  if [[ ! -d "$repo_dir/.git" ]]; then
-    if [[ -d "$repo_dir" && -n "$(ls -A "$repo_dir" 2>/dev/null || true)" ]]; then
-      fail "Git install dir exists but is not a git repo: ${repo_dir}"
-    fi
+  if [[ ! -e "$repo_dir/.git" ]]; then
     emit_json step name git-clone status start
     clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
     emit_json step name git-clone status ok
     fresh_checkout=1
   fi
 
-  local git_ref
-  git_ref="$(resolve_git_openclaw_ref)"
-  if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+  classify_git_install_checkout "$repo_dir" "$OPENCLAW_VERSION" || return 1
+  local tools="$PREFIX/tools" new_tools=0
+  [[ -e "$tools" ]] || new_tools=1
+  install_node "$(os_detect)" "$(arch_detect)"
+  if [[ -z "$GIT_REF_KIND" ]]; then
+    if [[ "$new_tools" == 1 && -d "$tools/node" && "$(cd "$tools" && pwd -P)" == "$repo_dir"/* ]]; then
+      {
+        printf '/.gitignore\n/node\n'
+        git -C "$(node_dir)" ls-files --others --exclude-standard |
+          sed 's|^|/node-v[0-9]*.[0-9]*.[0-9]*/|'
+      } > "$tools/.gitignore"
+    fi
+    local git_ref
+    git_ref="$(resolve_git_openclaw_ref)"
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
@@ -1388,11 +1275,6 @@ install_openclaw_from_git() {
   else
     log "Repo is dirty; skipping git checkout/update"
     emit_json step name git-update status warn reason dirty
-    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-      GIT_REF_KIND="moving"
-    else
-      GIT_REF_KIND="immutable"
-    fi
   fi
 
   if [[ -n "${REQUIRED_COMPATIBLE_VERSION:-}" ]]; then
@@ -1404,8 +1286,6 @@ install_openclaw_from_git() {
     require_openclaw_version_compatible "$resolved_version"
   fi
 
-  cleanup_legacy_submodules "$repo_dir"
-  ensure_pnpm_git_prepare_allowlist "$repo_dir"
   ensure_pnpm "$repo_dir"
 
   local install_lockfile_flag
@@ -1429,68 +1309,103 @@ install_openclaw_from_git() {
   run_pnpm -C "$repo_dir" build
   emit_json step name cli-build status ok
 
-  mkdir -p "${PREFIX}/bin"
-  publish_executable_wrapper "${PREFIX}/bin/openclaw" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-exec "${PREFIX}/tools/node/bin/node" "${repo_dir}/dist/entry.js" "\$@"
-EOF
+  activate_git_checkout_cli "${PREFIX}/tools/node/bin/node" "$repo_dir"
+
+  publish_executable_wrapper "${PREFIX}/bin/openclaw" \
+    "${PREFIX}/tools/node/bin/node" "${repo_dir}/dist/entry.js"
   emit_json step name openclaw status ok method git
 }
 
-is_gateway_daemon_loaded() {
+gateway_service_refresh_scope() {
   local claw="$1"
-  if [[ -z "$claw" || ! -x "$claw" ]]; then
-    return 1
-  fi
 
-  local status_json=""
-  # Unlike daemon status, gateway status reports service.loaded during pending migrations.
-  status_json="$("$claw" gateway status --json 2>/dev/null || true)"
-  if [[ -z "$status_json" ]]; then
-    return 1
-  fi
-
-  # Managed installs must parse with their provisioned Node even when the system has none.
-  local node_bin="${PREFIX}/tools/node/bin/node"
-  if [[ ! -x "$node_bin" ]]; then
-    if command -v node >/dev/null 2>&1; then
-      node_bin="$(command -v node)"
-    else
-      # Approximate POSIX-safe fallback when neither managed nor system Node is available.
-      printf '%s\n' "$status_json" | grep -Eq '"loaded"[[:space:]]*:[[:space:]]*true'
-      return
-    fi
-  fi
-
-  printf '%s' "$status_json" | "$node_bin" -e '
-const fs = require("fs");
-const raw = fs.readFileSync(0, "utf8").trim();
-if (!raw) process.exit(1);
-try {
-  const data = JSON.parse(raw);
-  process.exit(data?.service?.loaded ? 0 : 1);
-} catch {
-  process.exit(1);
+  { "$claw" gateway status --json 2>/dev/null || true; } | "${PREFIX}/tools/node/bin/node" -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const [prefix, gitDir] = process.argv.slice(1);
+const { service, gateway } = JSON.parse(fs.readFileSync(0, "utf8"));
+if (service?.loaded !== true) {
+  console.log("not-loaded");
+} else {
+  const tools = fs.realpathSync(path.join(prefix, "tools"));
+  const root = service.layout?.packageRootReal;
+  // An upgrade may move the package between private Node versions within one prefix.
+  const ownsPackage = file => file && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, file));
+  const runner = service.command?.programArguments?.[0];
+  function resolveRecordedPath(file) {
+    // A removed private Node (or its whole version directory) is still repairable.
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
+    return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
+  }
+  function ownsGitCheckout(file) {
+    // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+    return service.layout?.entrypointSourceCheckout === true && fs.existsSync(gitDir) &&
+      file === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+      /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
+  }
+  function ownsConvertedPackage() {
+    // Status follows the selected slot even when the unit still names the forwarding checkout.
+    const entry = service.layout?.entrypoint;
+    if (!root || !entry || !path.isAbsolute(entry)) return false;
+    const slot = path.dirname(path.dirname(entry));
+    if (path.basename(slot) !== "openclaw" || entry !== path.join(slot, "dist", "index.js")) return false;
+    const dir = fs.realpathSync(path.dirname(slot));
+    const isResidentRelease = file => /^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, file));
+    if (!isResidentRelease(root) || fs.realpathSync(slot) !== root) return false;
+    // A later release-to-release trial no longer identifies the original installation.
+    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
+    if (trial.v !== 2 || trial.phase !== "committed" || path.resolve(dir, trial.target) !== root) return false;
+    const previous = fs.realpathSync(path.resolve(dir, trial.previous));
+    if (isResidentRelease(previous)) return false;
+    const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
+    return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
+  }
+  if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
+    // Failed systemd units also report stopped; reinstall must still repair and start those.
+    const state = service.runtime?.state;
+    let scope = "owned";
+    if (process.platform === "linux" && state !== "active" && state !== "failed") {
+      scope = state === "inactive" ? "inactive" : "runtime-unknown";
+    }
+    console.log(scope, gateway?.portSource === "service args" ? gateway.port : "");
+  } else {
+    console.log("unowned");
+  }
 }
-' >/dev/null 2>&1
+' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
-  local claw="${PREFIX}/bin/openclaw" refresh_output
+  local claw="${PREFIX}/bin/openclaw" refresh_output scope port
+  local install_args=(gateway install --force)
   if [[ ! -x "$claw" ]]; then
     return 0
   fi
 
-  if ! is_gateway_daemon_loaded "$claw"; then
-    emit_json step name gateway-service status skip reason not-loaded
+  read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
+  if [[ "$scope" == inactive ]]; then
+    if ! can_refresh_stopped_gateway "$claw"; then
+      emit_json step name gateway-service status skip reason stage-unavailable
+      return 0
+    fi
+    install_args+=(--stage-only)
+  elif [[ "$scope" != owned ]]; then
+    emit_json step name gateway-service status skip reason "$scope"
+    if [[ "$scope" == runtime-unknown ]]; then
+      log "Leaving the Gateway unchanged: could not tell whether it was running."
+    elif [[ "$scope" != not-loaded ]]; then
+      log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
+    fi
     return 0
   fi
 
   emit_json step name gateway-service status start
   log "Refreshing loaded gateway service..."
+  if [[ -n "$port" ]]; then
+    install_args+=(--port "$port")
+  fi
 
-  if ! refresh_output="$({ set +x; "$claw" gateway install --force; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+  if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
     refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
     if [[ -n "$refresh_output" ]]; then
       emit_json step name gateway-service status warn reason definition-mutation-denied
@@ -1499,23 +1414,38 @@ refresh_gateway_service_if_loaded() {
       return 0
     fi
     emit_json step name gateway-service status warn reason install-failed
-    log "Warning: gateway service refresh failed; continuing."
+    if [[ "$scope" == inactive ]]; then
+      log "OpenClaw was installed, but the stopped Gateway's service files could not be refreshed."
+    else
+      log "Warning: gateway service refresh failed; continuing."
+    fi
     return 0
   fi
   if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
     printf '%s\n' "Gateway service Node runtime replaced." >&2
   fi
 
-  # `gateway install --force` activates the replacement service. A second
-  # restart can kill startup migrations and strand their lock until expiry.
-  "$claw" gateway status --probe --json >/dev/null 2>&1 || true
+
+
+  if [[ "$scope" != inactive ]]; then
+    "$claw" gateway status --json >/dev/null 2>&1 || true
+  fi
   emit_json step name gateway-service status ok
 }
 
 main() {
   parse_args "$@"
-  # Reject unsupported source installs before changing runtime links or checkouts.
-  # Node-only recovery owns its separate platform refusal and ignores the method.
+  if [[ "$JSON" -eq 1 ]]; then
+
+    exec 3>&1 1>&2
+    JSON_EVENT_FD=3
+  fi
+
+  if [[ "$NODE_ONLY" -eq 0 && "$INSTALL_METHOD" != "npm" && "$INSTALL_METHOD" != "git" ]]; then
+    fail "Unknown install method: ${INSTALL_METHOD} (use npm or git)"
+  fi
+
+
   if [[ "$NODE_ONLY" -eq 0 && "$INSTALL_METHOD" == "git" && "$(os_detect)" == "freebsd" ]]; then
     fail_freebsd_source_install
   fi
@@ -1541,13 +1471,14 @@ main() {
   fi
 
   select_node_version_for_platform "$(os_detect)" "$(arch_detect)"
+  local original_path="${PATH-}"
   PATH="$(node_dir)/bin:${PREFIX}/bin:${PATH}"
   export PATH
 
-  install_node "$(os_detect)" "$(arch_detect)"
   if [[ "$INSTALL_METHOD" == "git" ]]; then
     install_openclaw_from_git "$GIT_DIR"
-  elif [[ "$INSTALL_METHOD" == "npm" ]]; then
+  else
+    install_node "$(os_detect)" "$(arch_detect)"
     if [[ "$RUNTIME_ONLY" -eq 0 ]]; then
       ensure_git
     fi
@@ -1555,8 +1486,6 @@ main() {
       fix_npm_prefix_if_needed
     fi
     install_openclaw
-  else
-    fail "Unknown install method: ${INSTALL_METHOD} (use npm or git)"
   fi
 
   local installed_version
@@ -1566,7 +1495,7 @@ main() {
   fi
   commit_wrapper_backup
 
-  # Services and onboarding outlive staging; never persist its temporary path.
+
   if [[ "$original_tmpdir_set" == x ]]; then
     export TMPDIR="$original_tmpdir"
   else
@@ -1577,11 +1506,67 @@ main() {
   else
     refresh_gateway_service_if_loaded
   fi
+  local onboard_tty="" onboard_with_stdio=0
+  if [[ "$RUN_ONBOARD" -eq 1 && "$RUNTIME_ONLY" -eq 0 ]]; then
+    if [[ -t 0 && -t 1 ]]; then
+      onboard_with_stdio=1
+    elif has_controlling_tty; then
+      onboard_tty="$(controlling_tty_path)"
+    else
+
+
+      emit_json step name onboarding status skip reason no-terminal
+    fi
+  fi
   emit_json "done" version "$installed_version"
   log "OpenClaw installed (${installed_version})."
+  local bin_dir="${PREFIX%/}/bin"
+  if [[ "$JSON" -eq 0 && ":${original_path}:" != *":${bin_dir}:"* ]]; then
+    local shell_name="${SHELL:-}" quoted_dir="$bin_dir" fish_dir="$bin_dir" quote_escape="'\\''"
+    shell_name="${shell_name##*/}"
+    quoted_dir="${quoted_dir//\'/$quote_escape}"
+    quoted_dir="'$quoted_dir'"
+    fish_dir="${fish_dir//\\/\\\\}"
+    fish_dir="${fish_dir//\"/\\\"}"
+    fish_dir="${fish_dir//\$/\\\$}"
 
-  if [[ "$RUN_ONBOARD" -eq 1 && "$RUNTIME_ONLY" -eq 0 ]]; then
+    echo ""
+    echo "Warning: PATH missing prefix bin dir: ${bin_dir}"
+    echo "  This directory was not on PATH when the installer started."
+    case "$shell_name" in
+      bash|zsh)
+        echo "  For this shell, run:"
+        printf "    export PATH=%s:\"\$PATH\"; hash -r\n" "$quoted_dir"
+        ;;
+      fish)
+        echo "  For this shell, run:"
+        printf "    set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
+        ;;
+      *)
+        echo "  Add this directory to PATH using your shell's syntax. Examples:"
+        printf "    Bash/zsh: export PATH=%s:\"\$PATH\"; hash -r\n" "$quoted_dir"
+        printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
+        ;;
+    esac
+    echo "  For future shells, check your shell startup file."
+
+    if [[ "$RUN_ONBOARD" -eq 0 || "$RUNTIME_ONLY" -eq 1 ]]; then
+      local quoted_claw=""
+      printf -v quoted_claw '%q' "${bin_dir}/openclaw"
+      echo "Run ${quoted_claw} onboard to finish setup."
+    fi
+  fi
+  log "Support: https://community.openclaw.ai/"
+
+  if [[ "$onboard_with_stdio" -eq 1 ]]; then
     "${PREFIX}/bin/openclaw" onboard
+  elif [[ -n "$onboard_tty" ]]; then
+
+    "${PREFIX}/bin/openclaw" onboard <>"$onboard_tty" >&0
+  elif [[ "$RUN_ONBOARD" -eq 1 && "$RUNTIME_ONLY" -eq 0 ]]; then
+    local quoted_claw=""
+    printf -v quoted_claw '%q' "${bin_dir}/openclaw"
+    printf '%s\n' "No terminal available; run ${quoted_claw} onboard to finish setup." >&2
   fi
 }
 

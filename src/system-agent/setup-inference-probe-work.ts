@@ -3,8 +3,6 @@ import { registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { SetupInferenceFailureStatus } from "./setup-inference-core.js";
 
-export const SETUP_INFERENCE_TEST_MAX_TOKENS = 256;
-
 export type SetupTurnFailure = {
   ok: false;
   status: SetupInferenceFailureStatus;
@@ -16,9 +14,9 @@ export type SetupTurnSuccess = {
   latencyMs: number;
   text: string;
   auth: AgentExecutionAuthBinding;
+  contextTokens?: number;
 };
 
-/** The probe is setup evidence, not a chat turn: its events must never reach Gateway projection. */
 export function registerHiddenSetupInferenceProbeRun(
   runId: string,
   agentId: string,
@@ -34,7 +32,6 @@ export function registerHiddenSetupInferenceProbeRun(
   });
 }
 
-/** Setup must release the isolated probe generation before activation can replace it. */
 export async function runSetupInferenceProbeWork<TParams, TResult>(
   run: (params: TParams) => Promise<TResult>,
   params: TParams,
@@ -51,7 +48,7 @@ export async function runSetupInferenceProbeWork<TParams, TResult>(
     );
   }
   if (failures.size > 0) {
-    throw new AggregateError([...failures], "Inference setup probe cleanup did not finish safely.");
+    throw new AggregateError([...failures], "Inference setup check cleanup did not finish safely.");
   }
   return result;
 }

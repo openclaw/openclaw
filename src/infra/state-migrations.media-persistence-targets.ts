@@ -5,19 +5,20 @@ import { resolveAgentSessionDirsFromAgentsDirSync } from "../agents/session-dirs
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
-import { listSqliteTargetCandidatePathsInDirectory } from "../config/sessions/session-sqlite-target-paths.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { createAgentDatabaseDeletionClassifier } from "../state/agent-deletion-discovery.js";
 import { readAgentDatabaseDeletionSnapshot } from "../state/agent-deletion-journal.read.js";
 import type { AgentDeletionJournalDisposition } from "../state/agent-deletion-journal.types.js";
+import { resolveOpenClawAgentDatabaseDiscoveryPaths } from "../state/openclaw-agent-db-discovery-paths.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
   isPersistentOpenClawAgentDatabasePath,
 } from "../state/openclaw-agent-db.paths.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { hasErrnoCode } from "./errno.js";
 import { isPathInside } from "./path-guards.js";
-import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
+import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
 export type AgentDatabaseMigrationTarget = {
@@ -31,6 +32,7 @@ type CandidateTarget = Omit<AgentDatabaseMigrationTarget, "realPath">;
 
 export type PreparedAgentDatabaseMigrationDiscovery = {
   preparedTranscriptArchives?: Set<string>;
+  versionMigrations?: readonly { path: string; foundVersion: number }[];
   stateDir: string;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
@@ -41,7 +43,6 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
   env: NodeJS.ProcessEnv;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases?: readonly { agentId: string; path: string }[];
-  deletionJournal?: AgentDeletionJournalDisposition;
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
 }): PreparedAgentDatabaseMigrationDiscovery {
   const stateDir = resolveStateDir(params.env);
@@ -49,7 +50,7 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
     params.preparedDiscovery?.stateDir === stateDir &&
     params.preparedDiscovery.discovery.deletionJournal.status === "unavailable"
       ? params.preparedDiscovery.discovery.deletionJournal
-      : params.deletionJournal;
+      : undefined;
   const snapshot =
     params.registeredAgentDatabases && preparedJournal
       ? undefined
@@ -72,12 +73,14 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
       deletionJournal,
     }),
     ...(params.preparedDiscovery?.stateDir === stateDir
-      ? { preparedTranscriptArchives: params.preparedDiscovery.preparedTranscriptArchives }
+      ? {
+          preparedTranscriptArchives: params.preparedDiscovery.preparedTranscriptArchives,
+          versionMigrations: params.preparedDiscovery.versionMigrations,
+        }
       : {}),
   };
 }
 
-/** Discover maintenance targets without mutating the registry or creating stores. */
 export function discoverAgentDatabaseMigrationTargets(params: {
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
@@ -119,8 +122,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       registryRemovals.push({ agentId: candidate.agentId, path: candidate.path, change });
     }
   };
-  // Owner authority is explicit config, then the recorded registry fact, then
-  // directory-name inference. Recorded identity must beat a stale directory basename.
   const candidates: CandidateTarget[] = [
     ...params.configuredAgentDatabaseTargets.map((target) => ({
       ...target,
@@ -130,13 +131,22 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       ...entry,
       source: "registry" as const,
     })),
-    ...retainedDeletions.flatMap((entry) =>
-      entry.databasePaths.map((pathname) => ({
-        agentId: entry.agentId,
-        path: pathname,
-        source: "disk" as const,
-      })),
-    ),
+    ...retainedDeletions.flatMap((entry) => {
+      const recordedPaths = new Set(entry.databasePaths);
+      return entry.databasePaths
+        .filter(
+          (pathname) =>
+            !SQLITE_SIDECAR_SUFFIXES.some(
+              (suffix) =>
+                pathname.endsWith(suffix) && recordedPaths.has(pathname.slice(0, -suffix.length)),
+            ),
+        )
+        .map((pathname) => ({
+          agentId: entry.agentId,
+          path: pathname,
+          source: "disk" as const,
+        }));
+    }),
     ...(knownDeletions?.held ?? []).map((target) => ({
       agentId: target.agentId,
       path: target.path,
@@ -149,18 +159,13 @@ export function discoverAgentDatabaseMigrationTargets(params: {
     for (const sessionsDir of resolveAgentSessionDirsFromAgentsDirSync(agentsDir)) {
       const agentDir = path.dirname(sessionsDir);
       const databaseDir = path.join(agentDir, "agent");
-      const paths = new Set([path.join(databaseDir, "openclaw-agent.sqlite")]);
-      if (deletionJournal.status === "unavailable") {
-        for (const candidate of listSqliteTargetCandidatePathsInDirectory(databaseDir)) {
-          paths.add(candidate);
-        }
-      }
-      for (const pathname of paths) {
-        candidates.push({
-          agentId: normalizeAgentId(path.basename(agentDir)),
-          path: pathname,
-          source: "disk",
-        });
+      const agentId = normalizeAgentId(path.basename(agentDir));
+      for (const pathname of resolveOpenClawAgentDatabaseDiscoveryPaths({
+        agentDir: databaseDir,
+        agentId,
+        env: params.env,
+      })) {
+        candidates.push({ agentId, path: pathname, source: "disk" });
       }
     }
   } catch (error) {
@@ -179,12 +184,11 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   }
   const configuredPathMatcher = createOpenClawAgentDatabasePathMatcher();
   const targets: AgentDatabaseMigrationTarget[] = [];
+  const pendingDeletionTargets: AgentDatabaseMigrationTarget[] = [];
   const retainedTargets: AgentDatabaseMigrationTarget[] = [];
   const unverifiedTargets: AgentDatabaseMigrationTarget[] = [];
   const seenTargets = new Set<string>();
   for (const candidate of candidates) {
-    // Preserve the original locator: lexical normalization of `link/../file`
-    // can select a different file than filesystem symlink traversal does.
     const pathname = candidate.path;
     if (!isPersistentOpenClawAgentDatabasePath(pathname, params.env)) {
       discard(
@@ -256,9 +260,17 @@ export function discoverAgentDatabaseMigrationTargets(params: {
           failure(pathname, `Could not inspect held database family ${pathname}: ${String(error)}`);
         }
       }
-      discard(candidate, `Removed missing agent database registry entry ${pathname}.`);
       if (candidate.source === "registry") {
-        warnings.push(`Skipped missing registered agent database ${pathname}.`);
+        const retirable =
+          !isReservedSystemAgentId(candidate.agentId) &&
+          !params.configuredAgentDatabaseTargets.some(
+            (target) => normalizeAgentId(target.agentId) === normalizeAgentId(candidate.agentId),
+          );
+        warnings.push(
+          retirable
+            ? `Skipped missing registered agent database ${pathname}. If agent "${sanitizeForLog(candidate.agentId)}" is retired, run ${formatCliCommand(`openclaw agents delete ${candidate.agentId}`, params.env)} to remove its registration.`
+            : `Skipped missing registered agent database ${pathname}.`,
+        );
       }
       continue;
     }
@@ -270,8 +282,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       );
       continue;
     }
-    // Recovery holds retain every owner/locator; adjacent credentials belong to
-    // their agent directory even when two locators share one physical database.
     const targetIdentity =
       typeof deletion === "string"
         ? JSON.stringify([normalizeAgentId(candidate.agentId), pathname])
@@ -280,17 +290,27 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       continue;
     }
     if (deletion) {
-      // A deleted alias must not claim a surviving owner's physical file.
       if (classifyDeletion(pathname)) {
         seenTargets.add(targetIdentity);
         if (typeof deletion === "string") {
           unverifiedTargets.push({ ...candidate, realPath });
         } else {
-          retainedTargets.push({ ...candidate, agentId: deletion.agentId, realPath });
+          const target = { ...candidate, agentId: deletion.agentId, realPath };
+          if (!deletion.cleanupCompleted && !deletion.manualTemplateRemoval) {
+            pendingDeletionTargets.push(target);
+          } else {
+            retainedTargets.push(target);
+          }
         }
-        warnings.push(
-          `Held agent ${sanitizeForLog(typeof deletion === "string" ? candidate.agentId : deletion.agentId)} database ${sanitizeForLog(pathname)} (${typeof deletion === "string" ? (deletion === "held" ? "deletion journal reconstructed" : "deletion journal unavailable") : "retained-by-deletion"}); run ${formatCliCommand("openclaw doctor --fix", params.env)} to inspect restoration.`,
-        );
+        if (
+          typeof deletion === "string" ||
+          deletion.cleanupCompleted ||
+          deletion.manualTemplateRemoval
+        ) {
+          warnings.push(
+            `Held agent ${sanitizeForLog(typeof deletion === "string" ? candidate.agentId : deletion.agentId)} database ${sanitizeForLog(pathname)} (${typeof deletion === "string" ? (deletion === "held" ? "deletion journal reconstructed" : "deletion journal unavailable") : "retained-by-deletion"}); run ${formatCliCommand("openclaw doctor --fix", params.env)} to inspect restoration.`,
+          );
+        }
       }
       continue;
     }
@@ -304,6 +324,8 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   }
   return {
     targets,
+    pendingDeletionTargets,
+    schemaTargets: [...targets, ...pendingDeletionTargets],
     retainedTargets,
     unverifiedTargets,
     deletionJournal,
@@ -315,13 +337,13 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   };
 }
 
-/** Held-only inventories need no writer lease; their advisory must survive unavailable admission. */
 export function agentDatabaseMigrationAdvisory(
   discovery: PreparedAgentDatabaseMigrationDiscovery["discovery"],
 ): MigrationMessages | undefined {
   if (
     discovery.deletionJournal.status !== "unavailable" &&
     (discovery.targets.length > 0 ||
+      discovery.pendingDeletionTargets.length > 0 ||
       discovery.registryRemovals.length > 0 ||
       discovery.failures.length > 0)
   ) {
@@ -334,16 +356,18 @@ export function agentDatabaseMigrationAdvisory(
   };
 }
 
-/** Migration alone owns cleanup of stale registry entries discovered above. */
 export function resolveAgentDatabaseMigrationTargets(params: {
   changes: string[];
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   env: NodeJS.ProcessEnv;
   warnings: string[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
-}): { targets: AgentDatabaseMigrationTarget[]; recoverableWarningCount: number } {
+}): {
+  targets: AgentDatabaseMigrationTarget[];
+  pendingDeletionTargets: AgentDatabaseMigrationTarget[];
+  recoverableWarningCount: number;
+} {
   const snapshot = readAgentDatabaseDeletionSnapshot(params.env);
-  // Rediscover after schema repair and admission; initialization cannot replace unknown history.
   const deletionJournal: AgentDeletionJournalDisposition =
     params.preparedDiscovery?.stateDir === resolveStateDir(params.env) &&
     params.preparedDiscovery.discovery.deletionJournal.status === "unavailable"
@@ -365,10 +389,9 @@ export function resolveAgentDatabaseMigrationTargets(params: {
     }
   }
   params.warnings.push(...discovery.warnings);
-  // Deliberate registry omissions are reported without blocking authorized stores.
-  // Failed discovery never grants that disposition, even if it also omitted a foreign entry.
   return {
     targets: discovery.targets,
+    pendingDeletionTargets: discovery.pendingDeletionTargets,
     recoverableWarningCount: discovery.failures.length > 0 ? 0 : discovery.warnings.length,
   };
 }

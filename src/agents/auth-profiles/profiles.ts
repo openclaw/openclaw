@@ -1,16 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { removePersistedPluginModelCatalogCredentials } from "../plugin-model-catalog.js";
+import { removePersistedPluginModelCatalogCredentials } from "../plugin-model-catalog-credentials.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
+import { replaceAuthProfileAuthorization } from "./authorization-lifetime.js";
 import {
   listCandidateAuthProfileStores,
-  loadCandidateAuthProfileStore,
+  loadCandidateAuthProfileStoreAsync,
 } from "./candidate-stores.js";
 import { normalizeAuthProfileCredential } from "./credential-normalize.js";
 import { withOAuthProfileLocks, type OAuthProfileLockKey } from "./oauth-profile-lock.js";
@@ -19,27 +19,36 @@ import {
   removeOAuthRefreshGenerationPeers,
   type OAuthRefreshGenerationPeer,
 } from "./oauth-refresh-peers.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
+import { preparePersonalAuthProfileUsage } from "./personal-usage.js";
 import { dedupeProfileIds, listProfilesForProvider } from "./profile-list.js";
 import { removeRuntimeExternalProfileReferences } from "./runtime-external-profile-references.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
+import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
   ensureAuthProfileStoreForLocalUpdate,
-  loadAuthProfileStoreWithoutExternalProfiles,
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
   saveAuthProfileStore,
-  saveAuthProfileStoreIfPersistenceSnapshotMatches,
   updateAuthProfileStoreWithLock,
 } from "./store-runtime.js";
+import { publishAuthProfileStoreUpdate } from "./store-update-publication.js";
 import {
-  captureAuthProfileStorePersistenceSnapshot,
+  createAuthProfileStoreUpdatePublisher,
+  runAuthProfileStoreUpdate,
+} from "./store-update.js";
+import {
   isSharedMainAuthProfileAgentDir,
-  resolvePersistedAuthProfileOwnerAgentDir,
   resolveRuntimeAuthProfileAgentDir,
-  restoreAuthProfileStorePersistenceSnapshot,
+  applyScopedAuthReadThrough,
+  getScopedAuthProfileEnv,
+  getScopedSharedAuthStore,
 } from "./store.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
-import { resetAuthProfileFailureState } from "./usage-state.js";
+import { runAuthProfileUsage } from "./usage-lifecycle.js";
+import { withAuthProfileUsage } from "./usage-write.js";
 export {
   dedupeProfileIds,
   listProfilesForProvider,
@@ -47,7 +56,6 @@ export {
 } from "./profile-list.js";
 export { upsertAuthProfileWithLock, upsertAuthProfileWithLockOrThrow } from "./upsert-with-lock.js";
 
-const authProfileProfilesLog = createSubsystemLogger("agent/embedded");
 const OAUTH_REMOVAL_MAX_ATTEMPTS = 3;
 
 function listProviderAuthStateEntries<T>(
@@ -58,17 +66,6 @@ function listProviderAuthStateEntries<T>(
   return Object.entries(entries ?? {})
     .filter(([key]) => resolveProviderIdForAuth(key) === canonicalProvider)
     .toSorted(([left], [right]) => left.localeCompare(right));
-}
-
-function readProviderAuthState<T>(
-  entries: Record<string, T> | undefined,
-  provider: string,
-): T | undefined {
-  const canonicalProvider = resolveProviderIdForAuth(provider);
-  const matches = listProviderAuthStateEntries(entries, canonicalProvider);
-  return (
-    matches.find(([key]) => normalizeProviderId(key) === canonicalProvider)?.[1] ?? matches[0]?.[1]
-  );
 }
 
 function replaceProviderAuthState<T>(
@@ -88,7 +85,6 @@ function replaceProviderAuthState<T>(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-/** Sets or clears explicit auth profile order for a provider. */
 export async function setAuthProfileOrder(params: {
   agentDir?: string;
   provider: string;
@@ -96,90 +92,61 @@ export async function setAuthProfileOrder(params: {
   sharedStoreWrite?: boolean;
 }): Promise<AuthProfileStore | null> {
   const providerKey = resolveProviderIdForAuth(params.provider);
-  const sanitized =
-    params.order && Array.isArray(params.order) ? normalizeStringEntries(params.order) : [];
+  const sanitized = params.order ? normalizeStringEntries(params.order) : [];
   const deduped = dedupeProfileIds(sanitized);
+  const order = deduped.length > 0 ? deduped : undefined;
 
   return await updateAuthProfileStoreWithLock({
     agentDir: params.agentDir,
     sharedStoreWrite: params.sharedStoreWrite,
-    // Keep inherited IDs in local order; pruning them silently undoes the requested switch.
-    ...(deduped.length > 0 ? { saveOptions: { preserveOrderProfileIds: deduped } } : {}),
+    ...(order ? { saveOptions: { preserveOrderProfileIds: order } } : {}),
     updater: (store) => {
-      if (deduped.length === 0) {
-        if (listProviderAuthStateEntries(store.order, providerKey).length === 0) {
-          return false;
-        }
-        store.order = replaceProviderAuthState(store.order, providerKey);
-        return true;
+      if (!order && listProviderAuthStateEntries(store.order, providerKey).length === 0) {
+        return false;
       }
-      store.order = replaceProviderAuthState(store.order, providerKey, deduped);
+      store.order = replaceProviderAuthState(store.order, providerKey, order);
       return true;
     },
   });
 }
 
-/** Promotes across shared-credential/local-order owners; otherwise relogin leaves stale order. */
-export async function promoteAuthProfileInOrder(params: {
-  agentDir?: string;
-  provider: string;
-  profileId: string;
-  createIfMissing?: boolean;
-  createFromOrder?: string[];
-}): Promise<Result<AuthProfileStore, "lock-contention">> {
-  const providerKey = resolveProviderIdForAuth(params.provider);
-  const effectiveStore = ensureAuthProfileStoreForLocalUpdate(params.agentDir);
-  const updated = await updateAuthProfileStoreWithLock({
-    agentDir: params.agentDir,
-    saveOptions: { preserveOrderProfileIds: [params.profileId, ...(params.createFromOrder ?? [])] },
-    updater: (store) => {
-      const profile = store.profiles[params.profileId] ?? effectiveStore.profiles[params.profileId];
-      if (!profile || resolveProviderIdForAuth(profile.provider) !== providerKey) {
-        return false;
-      }
-      const matchingOrderEntries = listProviderAuthStateEntries(store.order, providerKey);
-      const existing = readProviderAuthState(store.order, providerKey);
-      if (!existing?.length && !params.createIfMissing) {
-        return false;
-      }
-      const next = dedupeProfileIds([
-        params.profileId,
-        ...(existing?.length
-          ? existing
-          : params.createFromOrder !== undefined
-            ? params.createFromOrder
-            : listProfilesForProvider(store, providerKey)),
-      ]);
-      if (
-        existing?.length &&
-        next.length === existing.length &&
-        next.every((profileId, idx) => profileId === existing[idx]) &&
-        matchingOrderEntries.length === 1 &&
-        matchingOrderEntries[0]?.[0] === providerKey
-      ) {
-        return false;
-      }
-      store.order = replaceProviderAuthState(store.order, providerKey, next);
-      return true;
-    },
-  });
-  return updated === null ? err("lock-contention") : ok(updated);
-}
-
-/** Upserts an auth profile immediately into the local store. */
+/** @deprecated Use upsertAuthProfileAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
 export function upsertAuthProfile(params: {
   profileId: string;
   credential: AuthProfileCredential;
   agentDir?: string;
 }): void {
+  warnPluginSdkDeprecation({
+    family: "auth-profiles",
+    method: "upsertAuthProfile",
+    replacement: "upsertAuthProfileAsync",
+  });
   const credential = normalizeAuthProfileCredential(params.credential);
   const store = ensureAuthProfileStoreForLocalUpdate(params.agentDir);
-  store.profiles[params.profileId] = credential;
+  store.profiles[params.profileId] = replaceAuthProfileAuthorization(credential);
   saveAuthProfileStore(store, params.agentDir, {
     filterExternalAuthProfiles: false,
     sharedStoreWrite: true,
     syncExternalCli: false,
   });
+}
+
+export async function upsertAuthProfileAsync(
+  params: Parameters<typeof upsertAuthProfile>[0],
+): Promise<void> {
+  const credential = normalizeAuthProfileCredential(params.credential);
+  const updated = await updateAuthProfileStoreWithLock({
+    agentDir: params.agentDir,
+    sharedStoreWrite: true,
+    saveOptions: { filterExternalAuthProfiles: false, syncExternalCli: false },
+    updater(store) {
+      store.profiles[params.profileId] = credential;
+      return true;
+    },
+  });
+  if (!updated) {
+    throw new Error("Failed to update auth profile store; retry when its writer is available.");
+  }
 }
 
 function providerAuthStoreOwners(requestedAgentDir?: string): Array<string | undefined> {
@@ -191,29 +158,29 @@ function providerAuthStoreOwners(requestedAgentDir?: string): Array<string | und
     resolveAuthProfileDatabasePath(agentDir) ===
       resolveAuthProfileDatabasePath(resolveSharedMainAuthAgentDir())
   ) {
-    // Main login writes shared credentials; clear that owner before its local overrides.
-    // Other agents must not erase credentials inherited from the shared store.
     owners.unshift(undefined);
   }
   return owners;
 }
 
-/** Removes auth profiles and related state for a provider, optionally narrowed to exact IDs. */
 export async function removeProviderAuthProfilesWithLock(params: {
   cfg?: OpenClawConfig;
   provider: string;
   agentDir?: string;
   profileIds?: readonly string[];
 }): Promise<AuthProfileStore | null> {
+  await prepareSharedAuthStoreOwnership(getScopedAuthProfileEnv());
   const owners = providerAuthStoreOwners(params.agentDir);
   for (let attempt = 0; attempt < OAUTH_REMOVAL_MAX_ATTEMPTS; attempt += 1) {
-    const targets = owners.map((owner) =>
-      createAuthProfileRemovalTarget({
-        agentDir: owner,
-        ...(params.profileIds
-          ? { profileIds: new Set(params.profileIds) }
-          : { provider: params.provider }),
-      }),
+    const targets = await Promise.all(
+      owners.map((owner) =>
+        createAuthProfileRemovalTarget({
+          agentDir: owner,
+          ...(params.profileIds
+            ? { profileIds: new Set(params.profileIds) }
+            : { provider: params.provider }),
+        }),
+      ),
     );
     const result = await removeAuthProfileTargetsWithLocks(targets, params.cfg ?? {});
     if (result.kind === "updated") {
@@ -253,13 +220,19 @@ type AuthProfileRemovalTarget = {
   expectedProfiles: ReadonlyMap<string, AuthProfileCredential | undefined>;
 };
 
-function createAuthProfileRemovalTarget(params: {
+function loadRemovalStore(agentDir?: string): Promise<AuthProfileStore> {
+  return loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir, {
+    allowKeychainPrompt: false,
+    inheritedAuthDir: agentDir,
+  });
+}
+
+async function createAuthProfileRemovalTarget(params: {
   agentDir?: string;
   profileIds?: ReadonlySet<string>;
   provider?: string;
-}): AuthProfileRemovalTarget {
-  // Removal compares the physical write target, without inherited credentials.
-  const store = loadAuthProfileStoreWithoutExternalProfiles(params.agentDir, {
+}): Promise<AuthProfileRemovalTarget> {
+  const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
     allowKeychainPrompt: false,
     inheritedAuthDir: params.agentDir,
   });
@@ -303,7 +276,6 @@ type AuthProfileRemovalResult =
   | { kind: "contention" }
   | { kind: "updated"; stores: AuthProfileStore[] };
 
-/** Physical credential owners affected by one explicit removal. No secret material. */
 export type AuthProfileRemovalScope = {
   readonly agentDir?: string;
   readonly databasePath: string;
@@ -326,7 +298,6 @@ async function prepareAuthProfileRemovalPeers(
         profileId,
         generation: credential,
       })) {
-        // Direct targets own their reference cleanup and generation check already.
         if (
           !targets.some(
             (owner) =>
@@ -341,11 +312,14 @@ async function prepareAuthProfileRemovalPeers(
   return [...peers.values()];
 }
 
-function readRemovalProfileState(
+async function readRemovalProfileState(
   targets: readonly AuthProfileRemovalTarget[],
   peers: readonly OAuthRefreshGenerationPeer[],
   current = false,
-): { profiles: ReadonlyMap<string, AuthProfileCredential>; scopes: AuthProfileRemovalScope[] } {
+): Promise<{
+  profiles: ReadonlyMap<string, AuthProfileCredential>;
+  scopes: AuthProfileRemovalScope[];
+}> {
   const profiles = new Map<string, AuthProfileCredential>();
   const scopes = new Map<
     string,
@@ -370,12 +344,7 @@ function readRemovalProfileState(
     }
   };
   for (const target of targets) {
-    const store = current
-      ? loadAuthProfileStoreWithoutExternalProfiles(target.agentDir, {
-          allowKeychainPrompt: false,
-          inheritedAuthDir: target.agentDir,
-        })
-      : undefined;
+    const store = current ? await loadRemovalStore(target.agentDir) : undefined;
     for (const profileId of target.profileIds) {
       add(
         target,
@@ -386,7 +355,7 @@ function readRemovalProfileState(
   }
   for (const peer of peers) {
     const credential = current
-      ? loadCandidateAuthProfileStore(peer.candidate)?.profiles[peer.profileId]
+      ? (await loadCandidateAuthProfileStoreAsync(peer.candidate))?.profiles[peer.profileId]
       : peer.credential;
     add(peer.candidate, peer.profileId, credential);
   }
@@ -423,83 +392,103 @@ async function removeAuthProfileTargetsWithLocks(
   }
   const catalogStores = credentials.size > 0 ? await listCandidateAuthProfileStores({ cfg }) : [];
   return await withOAuthProfileLocks(lockKeys, async () => {
-    for (const target of targets) {
-      const current = loadAuthProfileStoreWithoutExternalProfiles(target.agentDir, {
-        allowKeychainPrompt: false,
-        inheritedAuthDir: target.agentDir,
-      });
-      if (!authProfileRemovalTargetMatches(target, current)) {
-        return { kind: "retry" };
-      }
-    }
-    // Scrub first so a failed catalog write leaves the saved profile available
-    // for a retry. Only captured secret values are removed, never other accounts.
-    for (const candidate of catalogStores) {
-      await removePersistedPluginModelCatalogCredentials({ ...candidate, credentials });
-    }
-
-    removeOAuthRefreshGenerationPeers(await prepareAuthProfileRemovalPeers(targets, cfg));
-
+    const restoreRemovedStores: Array<() => Promise<void>> = [];
     const stores: AuthProfileStore[] = [];
-    const restoreRemovedStores: Array<() => void> = [];
-    for (const target of targets) {
-      let stale = false;
-      let publishRemoval: (() => boolean) | undefined;
-      const updated = await updateAuthProfileStoreWithLock({
-        agentDir: target.agentDir,
-        updater: (store) => {
-          if (!authProfileRemovalTargetMatches(target, store)) {
-            stale = true;
-            return false;
-          }
-          const before = captureAuthProfileStorePersistenceSnapshot(target.agentDir);
-          if (!removeProfileReferences(store, target.profileIds, target.provider)) {
-            return false;
-          }
-          const saved = saveAuthProfileStoreIfPersistenceSnapshotMatches({
-            store,
-            snapshot: before,
-            agentDir: target.agentDir,
-          });
-          restoreRemovedStores.push(() =>
-            restoreAuthProfileStorePersistenceSnapshot(before, saved.owned, target.agentDir),
-          );
-          publishRemoval = saved.publishRuntimeSnapshots;
-          // The guarded save supplies the exact compensation receipt.
-          return false;
-        },
-      });
-      if (updated === null) {
-        return { kind: "contention" };
-      }
-      if (stale) {
-        return { kind: "retry" };
-      }
-      publishRemoval?.();
-      stores.push(updated);
-    }
+    let result: AuthProfileRemovalResult = { kind: "updated", stores };
+    let removalFailure: { error: unknown } | undefined;
     try {
-      for (const candidate of catalogStores) {
-        await removePersistedPluginModelCatalogCredentials({ ...candidate, credentials });
+      await removeOAuthRefreshGenerationPeers(await prepareAuthProfileRemovalPeers(targets, cfg));
+
+      for (const target of targets) {
+        let stale = false;
+        let updated: AuthProfileStore;
+        await runAuthProfileStoreUpdate({
+          agentDir: target.agentDir,
+          envOnly: false,
+          options: { env: getScopedAuthProfileEnv() },
+          update(prepared) {
+            const store = applyScopedAuthReadThrough(prepared.store);
+            updated = store;
+            if (!authProfileRemovalTargetMatches(target, store)) {
+              stale = true;
+              return { save: false };
+            }
+            if (!removeProfileReferences(store, target.profileIds, target.provider)) {
+              return { save: false };
+            }
+            return {
+              save: true,
+              store,
+              captureCompensation: true,
+              externalProfiles: [],
+              scopedSharedStore: getScopedSharedAuthStore(),
+            };
+          },
+          async publish(committed, owner, assertCurrent, nativeCommits, committedIsCurrent) {
+            if (!committed) {
+              return;
+            }
+            const compensation = committed.compensation;
+            if (compensation) {
+              restoreRemovedStores.push(() =>
+                runAuthProfileStoreUpdate({
+                  agentDir: target.agentDir,
+                  envOnly: false,
+                  options: { env: owner.env },
+                  update(_prepared, currentOwner) {
+                    if (currentOwner.databasePath !== owner.databasePath) {
+                      throw new Error("auth profile rollback belongs to another database");
+                    }
+                    return { save: true, restore: compensation };
+                  },
+                  publish: createAuthProfileStoreUpdatePublisher(),
+                }),
+              );
+            }
+            updated = committed.store;
+            await publishAuthProfileStoreUpdate(
+              owner,
+              committed,
+              assertCurrent,
+              nativeCommits,
+              committedIsCurrent,
+            );
+          },
+        });
+        if (stale) {
+          result = { kind: "retry" };
+          break;
+        }
+        stores.push(updated!);
       }
     } catch (error) {
-      const failures: unknown[] = [error];
+      if (isSqliteLockError(error)) {
+        result = { kind: "contention" };
+      } else {
+        removalFailure = { error };
+      }
+    }
+    try {
+      await removePersistedPluginModelCatalogCredentials({
+        candidates: catalogStores,
+        credentials,
+      });
+    } catch (error) {
+      const failures: unknown[] = removalFailure ? [removalFailure.error, error] : [error];
       for (let index = restoreRemovedStores.length - 1; index >= 0; index -= 1) {
         try {
-          restoreRemovedStores[index]?.();
+          await restoreRemovedStores[index]?.();
         } catch (restoreError) {
           failures.push(restoreError);
         }
       }
-      const restored = targets.every((target) =>
-        authProfileRemovalTargetMatches(
-          target,
-          loadAuthProfileStoreWithoutExternalProfiles(target.agentDir, {
-            allowKeychainPrompt: false,
-            inheritedAuthDir: target.agentDir,
-          }),
-        ),
-      );
+      const restored = (
+        await Promise.all(
+          targets.map(async (target) =>
+            authProfileRemovalTargetMatches(target, await loadRemovalStore(target.agentDir)),
+          ),
+        )
+      ).every(Boolean);
       throw new AggregateError(
         failures,
         restored
@@ -508,15 +497,13 @@ async function removeAuthProfileTargetsWithLocks(
         { cause: error },
       );
     }
-    return { kind: "updated", stores };
+    if (removalFailure) {
+      throw removalFailure.error;
+    }
+    return result;
   });
 }
 
-/**
- * Removes profiles from every store that owns them. Auth profiles can be
- * adopted by a provider-specific owner agent dir, so removing only the caller's
- * store lets the profile reappear on the next status read and auth warmup.
- */
 export async function removeAuthProfilesAcrossOwnerStores(params: {
   cfg?: OpenClawConfig;
   provider?: string;
@@ -537,11 +524,10 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
       "Personal model accounts are managed in Settings → Profile → Connected accounts. Clearing a default keeps the credential; revoke access with the provider instead of removing a shared auth profile.",
     );
   }
+  await prepareSharedAuthStoreOwnership(getScopedAuthProfileEnv());
   for (let attempt = 0; attempt < OAUTH_REMOVAL_MAX_ATTEMPTS; attempt += 1) {
     const owners =
       params.provider === undefined ? [params.agentDir] : providerAuthStoreOwners(params.agentDir);
-    // An explicit main dir and the implicit shared owner can name one legacy database.
-    // Capture it once, or the first removal makes its duplicate target look stale.
     const profilesByOwner = new Map(
       owners.map((owner) => [
         isSharedMainAuthProfileAgentDir(owner) ? undefined : owner,
@@ -549,7 +535,7 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
       ]),
     );
     for (const profileId of profileIds) {
-      const ownerAgentDir = resolvePersistedAuthProfileOwnerAgentDir({
+      const ownerAgentDir = await resolvePersistedAuthProfileOwnerAgentDirAsync({
         agentDir: params.agentDir,
         profileId,
       });
@@ -557,31 +543,34 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
       ownerProfiles.add(profileId);
       profilesByOwner.set(ownerAgentDir, ownerProfiles);
     }
-    const targets = [...profilesByOwner].map(([agentDir, ownerProfileIds]) =>
-      createAuthProfileRemovalTarget({
-        agentDir,
-        ...(params.provider !== undefined
-          ? { provider: params.provider }
-          : { profileIds: ownerProfileIds }),
-      }),
+    const targets = await Promise.all(
+      [...profilesByOwner].map(([agentDir, ownerProfileIds]) =>
+        createAuthProfileRemovalTarget({
+          agentDir,
+          ...(params.provider !== undefined
+            ? { provider: params.provider }
+            : { profileIds: ownerProfileIds }),
+        }),
+      ),
     );
     const peers =
       params.beforeRemove || params.onIncomplete
         ? await prepareAuthProfileRemovalPeers(targets, params.cfg ?? {})
         : [];
-    const reconcileSurvivors = async () => {
+    const reconcileSurvivors = async (onlyIfPresent = false) => {
       if (!params.onIncomplete) {
         return;
       }
-      const surviving = readRemovalProfileState(targets, peers, true);
-      await params.onIncomplete(surviving.profiles, surviving.scopes);
+      const surviving = await readRemovalProfileState(targets, peers, true);
+      if (!onlyIfPresent || surviving.profiles.size > 0) {
+        await params.onIncomplete(surviving.profiles, surviving.scopes);
+      }
     };
-    // Config cleanup must not make a later credential generation eligible for this removal.
     let result: AuthProfileRemovalResult;
     try {
       await params.beforeRemove?.(
         [...new Set(targets.flatMap((target) => [...target.profileIds]))],
-        readRemovalProfileState(targets, peers).scopes,
+        (await readRemovalProfileState(targets, peers)).scopes,
       );
       result = await removeAuthProfileTargetsWithLocks(targets, params.cfg ?? {});
     } catch (error) {
@@ -589,13 +578,7 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
       throw error;
     }
     if (result.kind === "updated") {
-      if (params.onIncomplete) {
-        const surviving = readRemovalProfileState(targets, peers, true);
-        // A captured peer may have reconnected while config cleanup was awaiting I/O.
-        if (surviving.profiles.size > 0) {
-          await params.onIncomplete(surviving.profiles, surviving.scopes);
-        }
-      }
+      await reconcileSurvivors(true);
       return true;
     }
     if (result.kind === "contention" || params.beforeRemove) {
@@ -606,7 +589,6 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
   return false;
 }
 
-/** Clear the last-good profile pointer for a provider under the store lock. */
 export async function clearLastGoodProfileWithLock(params: {
   provider: string;
   profileId: string;
@@ -627,16 +609,16 @@ export async function clearLastGoodProfileWithLock(params: {
   });
 }
 
-/** Mark a profile as successfully used and update ordering/usage metadata. */
 export async function markAuthProfileSuccess(params: {
   store: AuthProfileStore;
   provider: string;
   profileId: string;
+  modelId?: string;
   agentDir?: string;
 }): Promise<void> {
   const { store, provider, profileId, agentDir } = params;
   const providerKey = resolveProviderIdForAuth(provider);
-  const profile = store.profiles[profileId];
+  const profile = structuredClone(store.profiles[profileId]);
   if (
     !profile ||
     profile.setup?.replacement ||
@@ -644,58 +626,21 @@ export async function markAuthProfileSuccess(params: {
   ) {
     return;
   }
-  const ownerAgentDir = resolvePersistedAuthProfileOwnerAgentDir({ agentDir, profileId });
-  const personal = isUserModelAuthProfileId(profileId);
-  const inherited =
-    !personal && ownerAgentDir === undefined && !isSharedMainAuthProfileAgentDir(agentDir);
-  const updatesSelection = !inherited && !personal;
-  const lastUsed = Date.now();
-  let applied = false;
-  const updated = await updateAuthProfileStoreWithLock({
-    agentDir: ownerAgentDir,
-    profileId,
-    updater: (freshStore) => {
-      const freshProfile = freshStore.profiles[profileId];
-      if (
-        !freshProfile ||
-        freshProfile.setup?.replacement ||
-        resolveProviderIdForAuth(freshProfile.provider) !== providerKey
-      ) {
-        return false;
-      }
-      // Inherited selection ownership is not defined. Clear shared health in
-      // the credential owner without changing its last-good or rotation state.
-      if (updatesSelection) {
-        freshStore.lastGood = replaceProviderAuthState(freshStore.lastGood, providerKey, profileId);
-      }
-      freshStore.usageStats ??= {};
-      freshStore.usageStats[profileId] = resetAuthProfileFailureState(
-        freshStore.usageStats[profileId] ?? {},
-        { lastProbeAt: Date.now(), ...(inherited ? {} : { lastUsed }) },
-      );
-      applied = true;
-      return true;
-    },
-  });
-  if (updated && applied) {
-    const usage = updated.usageStats?.[profileId];
-    if (usage) {
-      store.usageStats = { ...store.usageStats, [profileId]: usage };
+  const updated = await runAuthProfileUsage(async () => {
+    const reduction = {
+      kind: "success" as const,
+      expectedProfile: profile,
+      lastUsed: Date.now(),
+      modelId: params.modelId,
+    };
+    if (isUserModelAuthProfileId(profileId)) {
+      return preparePersonalAuthProfileUsage(store, profileId).record(reduction);
     }
-    if (updatesSelection) {
-      store.lastGood = replaceProviderAuthState(store.lastGood, providerKey, profileId);
-    }
-    return;
-  }
-  if (updated === null) {
-    authProfileProfilesLog.warn(
-      "dropped auth profile bookkeeping after locked store update failed",
-      {
-        event: "auth_profile_bookkeeping_dropped",
-        kind: "success",
-        profileId,
-        tags: ["auth_profiles", "persistence"],
-      },
+    return withAuthProfileUsage(store, profileId, agentDir, (usage) =>
+      usage.record(reduction, providerKey),
     );
+  });
+  if (updated === null) {
+    logDroppedAuthProfileBookkeeping("success", profileId);
   }
 }

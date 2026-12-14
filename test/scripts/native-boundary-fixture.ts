@@ -1,12 +1,23 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { resolveTypeCheckTool } from "../../scripts/lib/local-check-runtime.mts";
 import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
 
 const require = createRequire(import.meta.url);
+const platformPackage = `@typescript/typescript-${process.platform}-${process.arch}`;
+const nativeExecutable = process.platform === "win32" ? "tsc.exe" : "tsc";
 
-/** Availability only; integration assertions still verify the actual kernel scope. */
+function resolvePlatformPackageDir() {
+  const nativeRequire = createRequire(require.resolve("typescript/package.json"));
+  return path.dirname(nativeRequire.resolve(`${platformPackage}/package.json`));
+}
+
+export function resolveInstalledNativeCompiler() {
+  return path.join(resolvePlatformPackageDir(), "lib", nativeExecutable);
+}
+
 export function hasSemanticTestBackend(): boolean {
   if (process.platform !== "linux") {
     return false;
@@ -25,59 +36,104 @@ export function hasSemanticTestBackend(): boolean {
   }
 }
 
-/** Native receipts and default libraries must belong to the fixture's own install. */
-export function materializeNativeCompiler(rootDir: string) {
+export function materializeNativeCompiler(rootDir: string, { javaScriptApi = true } = {}) {
   const root = fs.realpathSync.native(rootDir);
-  const platformPackage = `@typescript/typescript-${process.platform}-${process.arch}`;
-  // The platform binary belongs to the native compiler's optional dependencies.
-  const nativeRequire = createRequire(require.resolve("typescript/package.json"));
+  const installedExecutable = resolveInstalledNativeCompiler();
+  const fixtureExecutable = path.join(
+    root,
+    "node_modules",
+    platformPackage,
+    "lib",
+    nativeExecutable,
+  );
   const modules = path.join(root, "node_modules");
   fs.mkdirSync(modules, { recursive: true });
   if (fs.realpathSync.native(modules) !== modules) {
     throw new Error("Native compiler fixtures need their own node_modules directory");
   }
-  // Shared declaration fixtures start with tool links. Detach those fixture-owned
-  // links before copying so no write can follow them back into the real install.
   for (const name of [".bin", "@typescript", "typescript", platformPackage]) {
     const target = path.join(root, "node_modules", name);
     if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
       fs.unlinkSync(target);
     }
   }
-  for (const name of ["typescript", platformPackage]) {
-    const owner = name === platformPackage ? nativeRequire : require;
-    const source = path.dirname(owner.resolve(`${name}/package.json`));
+  for (const [name, source] of [
+    ["typescript", path.dirname(require.resolve("typescript/package.json"))],
+    [platformPackage, resolvePlatformPackageDir()],
+  ] as const) {
+    const omitted =
+      name === "typescript" && !javaScriptApi
+        ? [path.join(source, "dist"), path.join(source, "vendor")]
+        : [];
     const destination = path.join(root, "node_modules", name);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    copyTreeCloseOnExec(source, destination, { dereference: true });
+    copyTreeCloseOnExec(source, destination, {
+      dereference: true,
+      filter: (file) => file !== installedExecutable && !omitted.includes(file),
+    });
   }
+  copyExecutableOutOfProcess(installedExecutable, fixtureExecutable);
   const bin = path.join(root, "node_modules/.bin/tsgo");
   fs.mkdirSync(path.dirname(bin), { recursive: true });
   fs.symlinkSync("../typescript/bin/tsc", bin, "file");
   if (process.platform === "win32") {
     fs.writeFileSync(`${bin}.cmd`, '@node "%~dp0..\\typescript\\bin\\tsc" %*\r\n');
   }
-  return path.join(
-    root,
-    "node_modules",
-    platformPackage,
-    "lib",
-    process.platform === "win32" ? "tsc.exe" : "tsc",
+  return fixtureExecutable;
+}
+
+function copyExecutableOutOfProcess(source: string, destination: string) {
+  execFileSync(process.execPath, [
+    "--input-type=module",
+    "--eval",
+    'import { copyFileSync, constants } from "node:fs"; copyFileSync(process.argv[1], process.argv[2], constants.COPYFILE_FICLONE);',
+    source,
+    destination,
+  ]);
+}
+
+export function materializeTypeChecker(rootDir: string) {
+  if (resolveTypeCheckTool() !== "tsrs") {
+    return;
+  }
+  const root = fs.realpathSync.native(rootDir);
+  const source = path.dirname(require.resolve("tsrs/package.json"));
+  const getExePath: { default: () => string } = require(path.join(source, "lib/getExePath.js"));
+  const installedExecutable = getExePath.default();
+  const platformSource = path.dirname(installedExecutable);
+  const platformName: string = JSON.parse(
+    fs.readFileSync(path.join(platformSource, "package.json"), "utf8"),
+  ).name;
+  for (const [name, from] of [
+    ["tsrs", source],
+    [platformName, platformSource],
+  ] as const) {
+    const destination = path.join(root, "node_modules", name);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    copyTreeCloseOnExec(from, destination, {
+      dereference: true,
+      filter: (file) => file !== installedExecutable,
+    });
+  }
+  copyExecutableOutOfProcess(
+    installedExecutable,
+    path.join(root, "node_modules", platformName, path.basename(installedExecutable)),
   );
 }
 
-/** Intercept a fixture compiler process without changing the production resolver. */
 export function overrideNativeFixtureExecutable(root: string, executable: string) {
-  const nativeRoot = path.join(root, "node_modules/typescript");
-  fs.mkdirSync(path.join(nativeRoot, "lib"), { recursive: true });
-  if (!fs.existsSync(path.join(nativeRoot, "package.json"))) {
-    fs.writeFileSync(path.join(nativeRoot, "package.json"), '{"type":"module"}\n');
-  }
   const launcher = process.platform === "win32" ? `${executable}.cmd` : executable;
-  fs.writeFileSync(
-    path.join(nativeRoot, "lib/getExePath.js"),
-    `export default function getExePath() { return ${JSON.stringify(launcher)}; }\n`,
-  );
+  for (const name of ["typescript", "tsrs"]) {
+    const nativeRoot = path.join(root, "node_modules", name);
+    fs.mkdirSync(path.join(nativeRoot, "lib"), { recursive: true });
+    if (!fs.existsSync(path.join(nativeRoot, "package.json"))) {
+      fs.writeFileSync(path.join(nativeRoot, "package.json"), '{"type":"module"}\n');
+    }
+    fs.writeFileSync(
+      path.join(nativeRoot, "lib/getExePath.js"),
+      `export default function getExePath() { return ${JSON.stringify(launcher)}; }\n`,
+    );
+  }
 }
 
 export function resolveNativeFixtureShortPath(directory: string) {
@@ -86,7 +142,6 @@ export function resolveNativeFixtureShortPath(directory: string) {
     ["/d", "/c", 'for %I in ("%DECLARATION_ALIAS_ROOT%") do @echo %~sI'],
     {
       encoding: "utf8",
-      // cmd.exe owns these quotes; libuv must not backslash-escape them.
       windowsVerbatimArguments: true,
       env: { ...process.env, DECLARATION_ALIAS_ROOT: directory },
     },
@@ -112,7 +167,6 @@ export function writeNativeFixtureFile(root: string, file: string, text: string)
   return target;
 }
 
-/** Conflicting ancestor and importer-local @types exercise native triple-reference priority. */
 export function installNativeAncestorTypes(ancestor: string, root: string) {
   const write = (file: string, text: string) => writeNativeFixtureFile(root, file, text);
   const core = (origin: string) =>

@@ -20,23 +20,25 @@ Explicit `minimal`, `coding`, `messaging`, and `full` profiles and other tool
 policies remain unchanged. Existing configs are not automatically migrated.
 </Note>
 
-Full selects tools; it does not grant **Full Access** execution permissions.
-The chat **Execution permissions** menu controls what available tools may do in
+Full selects tools; it does not grant **Full access** execution permissions.
+The chat **Permissions** menu controls what available tools may do in
 that session. Global, agent, provider, allow/deny, owner, filesystem, sandbox, and
 execution restrictions still apply. A catalog entry does not mean a tool or plugin
 is configured, connected, or authorized in the current session.
+
+In **Agents → Tools**, tools blocked by global settings have no switch. When you grant an agent its first extra tool, its own list starts with the tools it already inherits. Later changes to global grants don't change that list. Turning a tool off doesn't stop the agent from inheriting grants.
 
 The agent's **Tools** settings include run-dependent tools such as
 `github_identity_status`, `github_publish`, and `transcripts`, so **Disable All**
 also adds explicit denies for them. Their catalog rows do not bypass the GitHub
 workspace and identity checks or the meeting transcript caller checks.
 
-| Profile     | Includes                                                                                                                                                                                                                                                                         |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `minimal`   | `session_status`, `gateway` (update only)                                                                                                                                                                                                                                        |
-| `coding`    | `group:fs`, `group:runtime`, `group:web`, `group:sessions`, `group:memory`, `cron`, `gateway` (update only), `get_goal`, `create_goal`, `update_goal`, `progress_card`, `ask_user`, `skill_workshop`, `view_image`, `image_generate`, `music_generate`, `video_generate`         |
-| `messaging` | `group:messaging`, `sessions`, `sessions_list`, `sessions_history`, `sessions_search`, `conversations_list`, `conversations_send`, `conversations_turn`, `sessions_send`, `sessions_spawn`, `sessions_yield`, `subagents`, `session_status`, `gateway` (update only), `ask_user` |
-| `full`      | No core profile filtering; selects optional plugin tools too                                                                                                                                                                                                                     |
+| Profile     | Includes                                                                                                                                                                                                                                                                                                       |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `minimal`   | `session_status`, `gateway` (maintenance only)                                                                                                                                                                                                                                                                 |
+| `coding`    | `group:fs`, `group:runtime`, `group:web`, `group:sessions`, `group:github`, `group:memory`, `cron`, `gateway` (maintenance only), `get_goal`, `create_goal`, `update_goal`, `progress_card`, `ask_user`, `skill_workshop`, `skill_library`, `view_image`, `image_generate`, `music_generate`, `video_generate` |
+| `messaging` | `group:messaging`, `sessions`, `sessions_list`, `sessions_history`, `sessions_search`, `conversations_list`, `conversations_send`, `conversations_turn`, `sessions_send`, `sessions_spawn`, `sessions_yield`, `subagents`, `session_status`, `gateway` (maintenance only), `ask_user`                          |
+| `full`      | No core profile filtering; selects optional plugin tools too                                                                                                                                                                                                                                                   |
 
 `coding` and `messaging` also include the [theme tool](/tools/theme) and implicitly
 allow `bundle-mcp` (configured MCP servers).
@@ -51,12 +53,14 @@ optional plugin tools. Explicit `full` contributes a wildcard to plugin tool
 selection, including optional tools from enabled plugins. Plugin configuration,
 availability, and independent policy restrictions still apply.
 
-The `minimal`, `coding`, and `messaging` profiles include `gateway` with only the
-`update.run` action. This lets owners request an OpenClaw update through the
-existing tool without granting configuration reads. Updates use the same Gateway
-handler as `/update` and the Control UI. External-chat updates require current
-owner authorization and `commands.restart`; Control UI updates retain their
-operator authorization.
+The `minimal`, `coding`, and `messaging` profiles include `gateway` maintenance
+actions: `update.run`, `restart`, and `update.cleanup`, without configuration
+reads. Each requires an explicit owner request or operator-scheduled admission.
+Updates and restarts use runtime-supervised paths. Cleanup keeps the Gateway
+serving and permanently retires eligible rollback copies; `dryRun` previews.
+External-chat updates and restarts require current owner authorization and
+`commands.restart`; cleanup does not restart and is independent of that flag.
+Control UI requests retain their operator authorization.
 
 The `full` profile and an unset profile retain the tool's configuration-read
 actions. In a limited profile, explicitly add `gateway` to `tools.alsoAllow` to
@@ -67,23 +71,31 @@ whether the tool is available. Subagent and non-owner restrictions still apply.
 
 ## Tool groups
 
-| Group              | Tools                                                                                                                                                                                                                                                    |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `group:runtime`    | `exec`, `process`, `code_execution` (`bash` is accepted as an alias for `exec`)                                                                                                                                                                          |
-| `group:fs`         | `read`, `write`, `edit`, `apply_patch`                                                                                                                                                                                                                   |
-| `group:sessions`   | `sessions`, `sessions_list`, `sessions_history`, `sessions_search`, `conversations_list`, `conversations_send`, `conversations_turn`, `sessions_send`, `sessions_spawn`, `sessions_yield`, `subagents`, `session_status`, `suggest_task`, `dismiss_task` |
-| `group:memory`     | `memory_search`, `memory_get`                                                                                                                                                                                                                            |
-| `group:web`        | `web_search`, `x_search`, `web_fetch`                                                                                                                                                                                                                    |
-| `group:ui`         | `browser`, `screen`, `theme`, `dashboard`, `terminal`, `portal`, `canvas`, `show_widget`                                                                                                                                                                 |
-| `group:automation` | `heartbeat_respond`, `automations` (`cron` alias), `gateway`, `plugins`, `openclaw`                                                                                                                                                                      |
-| `group:messaging`  | `message`                                                                                                                                                                                                                                                |
-| `group:nodes`      | `nodes`, `computer`                                                                                                                                                                                                                                      |
-| `group:agents`     | `agents_list`, `get_goal`, `create_goal`, `update_goal`, `progress_card`, `ask_user`, `skill_workshop`                                                                                                                                                   |
-| `group:media`      | `view_image`, `image_generate`, `music_generate`, `video_generate`, `tts`, `pdf`                                                                                                                                                                         |
-| `group:openclaw`   | All built-in tools above except `read`/`write`/`edit`/`apply_patch`/`exec`/`process`/`canvas` (excludes plugin tools)                                                                                                                                    |
-| `group:plugins`    | Tools owned by loaded plugins, including configured MCP servers exposed through `bundle-mcp`                                                                                                                                                             |
+| Group              | Tools                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `group:runtime`    | `exec`, `process`, `code_execution`, `secrets` (`bash` is accepted as an alias for `exec`)                                                                                                                                                                                                                                                                            |
+| `group:fs`         | `ls`, `read`, `write`, `edit`, `apply_patch`                                                                                                                                                                                                                                                                                                                          |
+| `group:sessions`   | `presence`, `sessions`, `sessions_create`, `sessions_list`, `sessions_history`, `sessions_search`, `conversations_list`, `conversations_send`, `conversations_turn`, `sessions_send`, `sessions_spawn`, `session_project`, `agents_wait`, `sessions_yield`, `subagents`, `session_status`, `suggest_task`, `dismiss_task`, `github_identity_status`, `github_publish` |
+| `group:github`     | `github_identity_status`, `github_publish`                                                                                                                                                                                                                                                                                                                            |
+| `group:memory`     | `memory_search`, `memory_get`, `personal_instructions`                                                                                                                                                                                                                                                                                                                |
+| `group:web`        | `web_search`, `web_fetch`, `x_search`                                                                                                                                                                                                                                                                                                                                 |
+| `group:ui`         | `browser`, `screen`, `theme`, `dashboard`, `terminal`, `portal`, `canvas`, `show_widget`                                                                                                                                                                                                                                                                              |
+| `group:automation` | `automations` (`cron` alias), `gateway`, `plugins`, `openclaw`                                                                                                                                                                                                                                                                                                        |
+| `group:messaging`  | `message`                                                                                                                                                                                                                                                                                                                                                             |
+| `group:nodes`      | `nodes`, `computer`, `mobile_ui`                                                                                                                                                                                                                                                                                                                                      |
+| `group:agents`     | `decision_evaluate`, `agents_list`, `get_goal`, `create_goal`, `update_goal`, `progress_card`, `ask_user`, `skill_workshop`, `skill_library`, `skills_search`, `skills_read`                                                                                                                                                                                          |
+| `group:media`      | `view_image`, `image_generate`, `music_generate`, `video_generate`, `tts`, `pdf`                                                                                                                                                                                                                                                                                      |
+| `group:openclaw`   | All built-in tools above except `ls`/`read`/`write`/`edit`/`apply_patch`/`exec`/`process`/`canvas` (excludes plugin tools)                                                                                                                                                                                                                                            |
+| `group:plugins`    | Tools owned by loaded plugins, including configured MCP servers exposed through `bundle-mcp`                                                                                                                                                                                                                                                                          |
 
-`suggest_task` lets an agent propose confirmed follow-up work without starting it. The working directory must be absolute, but does not need to be a Git checkout. Local debugging and non-code tasks are supported. The Control UI shows the title and summary as an actionable chip; a Gateway-backed TUI shows an equivalent interactive prompt. **Start in a new session** opens a normal session in that directory and sends the full task prompt. The new session is instructed to ask the user before creating or switching to a worktree if isolation becomes necessary. There is no up-front worktree or execution-destination choice. `dismiss_task` withdraws a still-pending suggestion by the ephemeral `task_id` returned from `suggest_task`.
+`group:github` covers only the built-in GitHub tools, so denying it turns off
+GitHub publishing and keeps the session tools. `group:sessions` also includes
+them, so denying `group:sessions` removes them too. The `github_read` and
+`github_search` tools come from the bundled `github` plugin, not from this
+group. To remove them, deny the plugin id `github` or disable the plugin with
+`plugins.entries.github.enabled: false`.
+
+`suggest_task` lets an agent propose confirmed follow-up work without starting it. The working directory must be absolute, but does not need to be a Git checkout. Local debugging and non-code tasks are supported. The Gateway-backed TUI shows the title and summary and lets you start or dismiss the task. **Start in a new session** opens a normal session in that directory and sends the full task prompt. The new session is instructed to ask the user before creating or switching to a worktree if isolation becomes necessary. There is no up-front worktree or execution-destination choice. `dismiss_task` withdraws a still-pending suggestion by the ephemeral `task_id` returned from `suggest_task`.
 
 The tools are offered only when the initiating operator surface can receive and action Gateway task-suggestion events. Channel sessions and local/embedded TUI sessions do not receive them; channel transports need a portable typed task action before they can safely expose this flow. Suggestions are process-local and disappear when the Gateway restarts. Both tools remain in the `coding` profile and `group:sessions`, so normal `tools.allow` and `tools.deny` policy configures them automatically when the surface supports them.
 
@@ -191,13 +203,30 @@ Global tool allow/deny policy (deny wins). Case-insensitive, supports `*` wildca
 }
 ```
 
-`write` and `apply_patch` are separate tool ids. `allow: ["write"]` also enables `apply_patch` for compatible models, but `deny: ["write"]` does not deny `apply_patch`. To block all file mutation, deny `group:fs` or list each mutating tool explicitly:
+`write` and `apply_patch` are separate tool ids. `allow: ["write"]` also enables `apply_patch` unless that write grant is denied. A deny-only `deny: ["write"]` does not deny `apply_patch`, and an independent `apply_patch` grant remains allowed. Config validation, Doctor, and startup warn when a policy allows and denies `write` but has no independent patch grant. The warning does not change permissions. To block all file mutation, deny `group:fs` or list each mutating tool explicitly:
 
 ```json5
 {
   tools: { deny: ["write", "edit", "apply_patch"] },
 }
 ```
+
+### Turning off a built-in tool
+
+To turn off one built-in tool, deny it by name:
+
+```json5
+{
+  tools: { deny: ["secrets", "github_publish", "nodes", "presence"] },
+}
+```
+
+On the Codex harness, a deny of tools in the
+[audited safe-deny set](/plugins/codex-harness-reference/restricted-turns#restricted-turns),
+for example `secrets`, `terminal`, `github_publish`, `plugins`, `get_goal`,
+`nodes`, `mobile_ui`, or `presence`, removes only those tools. Codex keeps its
+native shell, exec, and code tools. A deny of other tools, such as `computer` or
+`browser`, puts the turn on the restricted native surface.
 
 <Note>
 `allow` and `alsoAllow` cannot both be set in the same scope (`tools`, `tools.byProvider.<id>`, `agents.entries.*.tools`) — config validation rejects it. Merge `alsoAllow` entries into `allow`, or drop `allow` and use `profile` + `alsoAllow` instead.
@@ -210,6 +239,77 @@ Gateway policy surfaces. Doctor preserves patterns such as `image*` that may
 still match other tools and adds `view_image` when the pattern no longer covers
 inspection. Patterns that already cover both names, such as `*` or `*image*`,
 remain unchanged.
+
+Personal-library authoring uses its own `skill_library` tool, separate from
+`skill_workshop`. Once, for a config written before the split, `openclaw doctor --fix`
+adds `skill_library` beside `skill_workshop` in allow, `alsoAllow`, and deny lists so
+the policy keeps covering personal authoring. Patterns that already cover both names
+remain unchanged. A `tools.gatewayPolicy` that allowed `skill_workshop` gains
+`skill_library` with only the personal-library actions its `skill_workshop` action list
+permitted. Doctor then records `meta.migrations.skillLibraryToolSplit: true`, which config
+writes also record, and never changes tool policy for the split again.
+
+<a id="toolsgatewaypolicy" />
+
+## `tools.gatewayPolicy`
+
+Deployment owners can require a concrete tool and action allowlist for model-directed work. OpenClaw applies this limit after ordinary tool and plugin grants, including owner-started conversations. Without this setting, existing tool policies behave as before.
+
+```json5
+{
+  tools: {
+    gatewayPolicy: {
+      allow: ["read", "exec", "sessions_list", "sessions"],
+      actions: { sessions: ["patch"] },
+    },
+  },
+}
+```
+
+This example permits only those underlying tools, subject to the other tool policies. `allow` is required; an empty array permits no underlying tools. Use concrete tool identities, including individual plugin tool names. Wildcards, tool groups and plugin-wide grants are rejected. Existing tool aliases, such as `cron` for `automations`, resolve to the same identity.
+
+Every selected tool with an `action` field also needs an explicit `actions` entry. Its published schema contains only those actions, and execution requires an explicit permitted action. An empty action list withholds the tool. Action filtering supports a top-level string action field; unsupported action schemas fail clearly during assembly.
+
+Tool Search and Code Mode remain available as dispatchers over the permitted catalog. They do not grant access to omitted tools. The execution check runs after hooks and approval preparation, so a hook cannot rewrite an allowed request into a prohibited action. Tool assembly captures the deployment policy; retained executors and catalogs keep that policy.
+
+Adding, changing or removing `tools.gatewayPolicy` requires a Gateway restart. Deployment owners such as OCE supply the policy when deploying the Gateway and activate changes through restart or replacement after affected old work ends. Newly assembled tools then use the new deployment policy. Ordinary tool-policy settings keep their existing reload behavior.
+
+This policy limits model-directed tools. Direct human Gateway administration keeps its existing authorization. It does not configure native Codex tools or restrict arbitrary Harness-local programs.
+
+### Automation scope and command jobs
+
+The tool/action allowlist alone cannot distinguish an ordinary Agent-turn schedule from a command job. Add automation restrictions when model turns should keep caller-scoped scheduling:
+
+```json5
+{
+  tools: {
+    gatewayPolicy: {
+      allow: ["automations"],
+      actions: {
+        automations: [
+          "status",
+          "list",
+          "get",
+          "add",
+          "update",
+          "remove",
+          "run",
+          "runs",
+          "next_check",
+          "wake",
+        ],
+      },
+      automations: { scope: "caller", allowCommandJobs: false },
+    },
+  },
+}
+```
+
+`scope: "caller"` withholds administrative automation grants from model turns, including conversations started by administrators or configured channel owners and restored continuations. Existing caller ownership and visibility checks still apply.
+
+`allowCommandJobs: false` rejects model creation, conversion, editing, enablement and manual execution of command jobs and on-exit command watchers. The Gateway checks the stored job as well as the requested change, so a patch that omits the payload kind cannot bypass the restriction. Ordinary Agent-turn schedules remain available. Use `cron.triggers.enabled: false` separately to disable streams, script payloads, condition triggers and event sources; that setting also applies to humans.
+
+These automation fields affect model-directed calls. Direct authorized human UI, CLI and RPC administration remains available. Omit the fields to retain existing conversational administrator management. Changes follow the Gateway restart contract above.
 
 ## `tools.byProvider`
 
@@ -227,6 +327,25 @@ Further restrict tools for specific providers or models. Order: base profile →
 }
 ```
 
+### Per-model exec ceiling
+
+`exec.mode` in a `byProvider` entry caps host exec for turns that run on that provider or `provider/model`. The ceiling only restricts: the lower security level applies, allowlist misses stay denied when either side denies them, a human `ask` beats reviewer `auto`, and a configured `ask: "always"` keeps prompting for every command. It caps per-run `/exec` overrides and full-permission sessions too. Global and agent `byProvider` entries both apply.
+
+Use `auto` to put only one model's exec misses behind the [exec reviewer](/tools/permission-modes) while other models keep their normal mode:
+
+```json5
+{
+  tools: {
+    exec: { mode: "full" },
+    byProvider: {
+      "local-llm/small-model": { exec: { mode: "auto" } },
+    },
+  },
+}
+```
+
+The reviewer uses `tools.exec.reviewer.model` when set, otherwise the agent's primary model. Native Codex app-server sessions keep their own Guardian mapping from `tools.exec.mode`.
+
 ## `tools.toolsBySender`
 
 Restricts tools for the current turn's originating requester. This is defense-in-depth on top of channel access control; sender values must come from the channel adapter, not message text. It does not authenticate other content in the model prompt; see [Requester-scoped controls and prompt context](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
@@ -243,7 +362,7 @@ Restricts tools for the current turn's originating requester. This is defense-in
 }
 ```
 
-Keys use explicit prefixes: `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, or `"*"`. Channel ids are canonical OpenClaw ids; aliases such as `teams` normalize to `msteams`. Run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries. Matching order is channel+id, id, e164, username, name, then wildcard.
+Keys use explicit prefixes: `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, or `"*"`. Channel ids are standard OpenClaw ids; aliases such as `teams` normalize to `msteams`. Run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries. Matching order is channel+id, id, e164, username, name, then wildcard. Prefer `id:` or `channel:` keys when granting extra tools because `username:` and `name:` match mutable sender attributes.
 
 Per-agent `agents.entries.*.tools.toolsBySender` overrides the global sender match when it matches, even with an empty `{}` policy.
 

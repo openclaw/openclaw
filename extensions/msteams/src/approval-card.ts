@@ -20,9 +20,6 @@ export type MSTeamsApprovalActionToken = {
 };
 
 export type MSTeamsPendingApprovalCard = {
-  approvalId: string;
-  approvalKind: ChannelApprovalKind;
-  expiresAtMs: number;
   card: Record<string, unknown>;
   actionTokens: MSTeamsApprovalActionToken[];
   allowedDecisions: readonly ExecApprovalDecision[];
@@ -30,7 +27,6 @@ export type MSTeamsPendingApprovalCard = {
 
 type MSTeamsApprovalBodyItem = Record<string, unknown>;
 
-// View-model cards use different system-agent wording from canonical terminal cards.
 function formatMSTeamsApprovalKind(kind: ChannelApprovalKind): string {
   return kind === "plugin" ? "Plugin" : kind === "system-agent" ? "OpenClaw Change" : "Exec";
 }
@@ -117,9 +113,6 @@ export function buildMSTeamsPendingApprovalCard(params: {
     buildApprovalMetadata(view.approvalId, view.metadata),
   ];
   return {
-    approvalId: view.approvalId,
-    approvalKind: view.approvalKind,
-    expiresAtMs: view.expiresAtMs,
     card: buildAdaptiveCard(body, actions),
     actionTokens,
     allowedDecisions: view.actions.map(({ decision }) => decision),

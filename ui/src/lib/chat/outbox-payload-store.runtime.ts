@@ -12,8 +12,6 @@ import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
 const STORE_NAME = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
-// Never evict a queued input to admit another one. The origin-wide bound also
-// bounds orphaned payloads after a tab closes without retiring its metadata.
 const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
@@ -57,7 +55,6 @@ export async function writeOutboxPayload(
     const transaction = database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
     const completed = transactionComplete(transaction);
     const store = transaction.objectStore(STORE_NAME);
-    // IDB serializes this capacity check with every writer, including other tabs.
     const records: unknown[] = await requestResult(store.getAll()).catch(async (error: unknown) => {
       await completed;
       throw error;
@@ -161,9 +158,6 @@ export async function readOutboxPayload(
 
 export async function removeOutboxPayloads(references: readonly PayloadReference[]): Promise<void> {
   try {
-    // Duplicated storage carries the source marker until adoption finishes. Only
-    // the current document identity can authorize deletion. Lockless documents
-    // rotate that identity before touching copied metadata.
     const tabId = await outboxPayloadTab();
     const owned = references.filter((reference) => reference.tabId === tabId);
     if (!owned.length) {
@@ -176,10 +170,7 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
       store.delete(reference.key);
     }
     await transactionComplete(transaction);
-  } catch {
-    // Metadata retirement is authoritative. A failed cleanup consumes the bounded
-    // origin budget; it must not resurrect the row or turn an ACK into a retry.
-  }
+  } catch {}
 }
 
 const TAB_STORAGE_KEY = "openclaw.control.outboxTab.v1";
@@ -192,9 +183,6 @@ export function outboxPayloadTab(): Promise<string> {
     }
     const locks = globalThis.navigator?.locks;
     if (!locks) {
-      // Plain HTTP has IndexedDB and sessionStorage but no Web Locks. A fresh
-      // document identity makes reloads and duplicated tabs adopt copied bytes
-      // without ever gaining deletion authority over the source payload.
       const id = generateUUID();
       storage.setItem(TAB_STORAGE_KEY, id);
       return id;
@@ -204,8 +192,6 @@ export function outboxPayloadTab(): Promise<string> {
         void locks
           .request(`openclaw-outbox:${id}`, { ifAvailable: true }, (lock) => {
             resolve(Boolean(lock));
-            // A document holds its tab identity until the browser destroys it. A
-            // duplicated sessionStorage must claim a new identity before using bytes.
             return lock ? new Promise<void>(() => {}) : undefined;
           })
           .catch(reject);
@@ -234,20 +220,15 @@ export function outboxStorageScope(host: RecoveryHost): string | undefined {
     ? JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner])
     : undefined;
 }
-export function observeOutboxRecoveryOwner(host: RecoveryHost): string | undefined {
-  return readOfflineStorageScope(host);
-}
 
-/** Explicit legacy review may assign unowned input, but never another account's input. */
 export function outboxPayloadCanRecover(host: RecoveryHost, item: ChatQueueItem): boolean {
   return (
     (!item.storageScope || item.storageScope === outboxStorageScope(host)) &&
     (!item.attachmentPayload ||
-      item.attachmentPayload.recoveryScope === observeOutboxRecoveryOwner(host))
+      item.attachmentPayload.recoveryScope === readOfflineStorageScope(host))
   );
 }
 
-/** Normal projection and delivery require provenance captured by an admission owner. */
 export function outboxPayloadMatchesOwner(host: RecoveryHost, item: ChatQueueItem): boolean {
   return Boolean(item.storageScope && outboxPayloadCanRecover(host, item));
 }

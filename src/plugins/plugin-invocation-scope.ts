@@ -1,3 +1,4 @@
+import { runWithAsyncStore } from "../shared/async-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import {
@@ -6,88 +7,91 @@ import {
   pluginInvocationContext,
   type PluginInstanceHandle,
   type PluginInvocationBinding,
+  type PluginInvocationContext,
 } from "./plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "./plugin-instance.types.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/** Host teardown may cross exact plugin owners after ordinary admission closes. */
 export async function runPluginCleanupScope<T>(values: readonly object[], run: () => Promise<T>) {
   const instances = new Set(
     values.map(getPluginValueInstance).filter((instance) => instance !== undefined),
   );
   const parent = pluginInvocationContext.getStore();
-  let closed = false;
-  const assertOpen = () => {
-    if (closed) {
-      throw new Error("Plugin cleanup scope is closed");
-    }
-  };
+  let released = false;
   const bindings = new Map(
     [...instances].map((instance) => [
       instance,
       {
-        run: <R>(operation: () => R) => {
-          assertOpen();
-          return instance.runCleanup(operation);
-        },
-        wrap: <R>(value: R) => {
-          assertOpen();
-          return instance.wrap(value);
-        },
+        run: <R>(operation: () => R) => instance.runCleanup(operation),
+        wrap: <R>(value: R) => instance.wrap(value),
       },
     ]),
   );
   try {
-    return await pluginInvocationContext.run(
+    return await runWithAsyncStore(
+      pluginInvocationContext,
       {
-        assertCurrent: (instance) => {
-          if (bindings.has(instance)) {
-            assertOpen();
-          } else {
-            parent?.assertCurrent?.(instance);
-          }
-        },
-        lookup: (instance) => {
-          const binding = bindings.get(instance);
-          if (binding) {
-            assertOpen();
-          }
-          return binding ?? parent?.lookup(instance);
-        },
+        lookup: (instance) =>
+          (released ? undefined : bindings.get(instance)) ?? parent?.lookup(instance),
       },
       run,
     );
   } finally {
-    closed = true;
+    released = true;
   }
 }
 
-/** Finite execution custody for one host-selected registry and its exact instances. */
 export class PluginInvocationScope {
-  private readonly bindings = new Map<PluginInstanceHandle, PluginInvocationBinding>();
-  private readonly consumers = new Map<PluginInstanceHandle, PluginInstanceConsumer>();
-  private closed = false;
-  private readonly consumerKind: "work" | "custody";
+  private readonly bindings: Map<PluginInstanceHandle, PluginInvocationBinding>;
+  private readonly consumers?: Map<PluginInstanceHandle, PluginInstanceConsumer>;
+  private readonly work?: {
+    instances: ReadonlySet<PluginInstanceHandle>;
+    retain: (instance: PluginInstanceHandle) => void;
+  };
+  private readonly parent?: PluginInvocationContext;
+  private readonly registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
+  private released = false;
 
   constructor(
     readonly registry: PluginRegistry,
     instances: Iterable<PluginInstanceHandle>,
-    options: { retained?: boolean; parent?: PluginInvocationScope; kind?: "work" | "custody" } = {},
+    options: {
+      retained?: boolean | ((instance: PluginInstanceHandle) => boolean);
+      work?: PluginInvocationScope["work"];
+      parent?: PluginInvocationContext;
+      kind?: "work" | "custody";
+      registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
+    } = {},
   ) {
-    this.consumerKind = options.kind ?? "work";
+    this.bindings = new Map();
+    this.consumers = options.retained ? new Map() : undefined;
+    this.work = options.work;
+    this.parent = options.parent ?? pluginInvocationContext.getStore();
+    this.registryByInstance = options.registryByInstance;
+    const consumerKind = options.kind ?? "work";
+    const invoke = <T>(run: () => T): T => this.run(run);
     try {
-      for (const instance of new Set(instances)) {
-        if (options.retained) {
+      for (const instance of instances) {
+        if (this.bindings.has(instance)) {
+          continue;
+        }
+        const instanceRegistry = options.registryByInstance?.get(instance) ?? registry;
+        if (
+          this.consumers &&
+          (typeof options.retained !== "function" || options.retained(instance))
+        ) {
           const acquire = () =>
-            instance.retainConsumer((run) => this.run(run), registry, this.consumerKind);
-          const parent = options.parent?.consumer(instance);
+            instance.retainConsumer(invoke, instanceRegistry, consumerKind, {
+              reason: "invocation-scope",
+            });
+          const parent = options.parent?.lookup(instance);
           const consumer = parent ? parent.run(acquire) : acquire();
           this.consumers.set(instance, consumer);
           this.bindings.set(instance, consumer);
-        } else {
+        } else if (!this.work) {
           this.bindings.set(instance, {
-            run: (run) => this.run(() => instance.runInRegistry(registry, run)),
-            wrap: instance.createRegistryView(registry, (run) => this.run(run)),
+            run: (run) => this.run(() => instance.runInRegistry(instanceRegistry, run)),
+            wrap: instance.createRegistryView(instanceRegistry, invoke),
           });
         }
       }
@@ -97,35 +101,62 @@ export class PluginInvocationScope {
     }
   }
 
-  private consumer(instance: PluginInstanceHandle): PluginInstanceConsumer | undefined {
-    this.assertOpen();
-    return this.consumers.get(instance);
+  get retainedInstances(): readonly PluginInstanceHandle[] {
+    return this.released
+      ? []
+      : [
+          ...new Set([
+            ...(this.consumers?.keys() ?? []),
+            ...(this.work?.instances ?? []),
+            ...(this.parent?.retainedInstances ?? []),
+          ]),
+        ];
   }
 
-  private assertOpen(): void {
-    if (this.closed) {
-      throw new Error("Plugin invocation scope is closed");
-    }
+  get pendingReplacementInstances(): readonly PluginInstanceHandle[] {
+    return this.retainedInstances.filter((instance) => instance.replacementPending);
   }
 
-  /** Open retained consumers are drained by a reload that reserved their instance. */
   get holdsPendingReplacement(): boolean {
-    return (
-      !this.closed && [...this.consumers.keys()].some((instance) => instance.replacementPending)
-    );
+    return this.pendingReplacementInstances.length > 0;
+  }
+
+  retainInvocation(instance: PluginInstanceHandle): void {
+    if (!this.released) {
+      if (!this.consumers?.has(instance)) {
+        this.work?.retain(instance);
+      }
+      this.parent?.retainInvocation?.(instance);
+    }
   }
 
   lookup(instance: PluginInstanceHandle): PluginInvocationBinding | undefined {
-    const binding = this.bindings.get(instance);
-    if (binding) {
-      this.assertOpen();
+    if (this.released) {
+      return undefined;
     }
+    let binding = this.bindings.get(instance);
+    const registry = this.registryByInstance?.get(instance);
+    if (!binding && this.work && registry) {
+      binding = {
+        run: (run) => this.run(() => instance.runInRegistry(registry, run)),
+        wrap: instance.createRegistryView(registry, (run) => this.run(run)),
+      };
+      this.bindings.set(instance, binding);
+    }
+    this.retainInvocation(instance);
     return binding;
   }
 
   run<T>(run: () => T): T {
-    this.assertOpen();
-    return pluginInvocationContext.run(this, run);
+    if (this.released) {
+      return run();
+    }
+    if (this.consumers?.size && pluginInvocationContext.getStore() !== this) {
+      return pluginInstanceInvocation.exit(() =>
+        runWithAsyncStore(pluginInvocationContext, this, run),
+      );
+    }
+    return runWithAsyncStore(pluginInvocationContext, this, run);
   }
 
   wrap<T>(value: T): T {
@@ -136,25 +167,28 @@ export class PluginInvocationScope {
     return instance ? (this.lookup(instance)?.wrap(value) ?? value) : value;
   }
 
-  /** Transfer custody before revoking callbacks captured by ordinary engine operations. */
   beginCleanup(): { scope: PluginInvocationScope; release: () => Promise<void> } {
-    this.assertOpen();
-    const cleanup = new PluginInvocationScope(this.registry, this.bindings.keys());
+    if (this.released) {
+      return { scope: new PluginInvocationScope(this.registry, []), release: async () => {} };
+    }
+    const cleanup = new PluginInvocationScope(
+      this.registry,
+      [...this.bindings.keys()].filter((instance) => !this.consumers?.has(instance)),
+    );
     const finished = createDeferredCore();
-    // Retirement may already await these exact consumers. Revoke their callbacks
-    // now, but keep their physical completion until the cleanup owner drains.
     const closed = Promise.all(
-      [...this.consumers].map(([instance, consumer]) =>
+      [...(this.consumers ?? [])].map(([instance, consumer]) =>
         consumer.close(() => {
           const teardown = pluginInstanceInvocation.getStore();
           if (!teardown) {
             throw new Error("Plugin consumer cleanup has no invocation");
           }
-          // Transfer only the teardown token, never the closed operation scope or caller authority.
           const run = <T>(operation: () => T): T =>
-            cleanup.run(() =>
-              pluginInstanceInvocation.run(teardown, () => instance.runCleanup(operation)),
-            );
+            cleanup.released
+              ? instance.run(operation)
+              : cleanup.run(() =>
+                  pluginInstanceInvocation.run(teardown, () => instance.runCleanup(operation)),
+                );
           cleanup.bindings.set(instance, {
             run,
             wrap: instance.createRegistryView(this.registry, run),
@@ -164,7 +198,8 @@ export class PluginInvocationScope {
       ),
     );
     void closed.catch(() => {});
-    this.closed = true;
+    this.released = true;
+    this.bindings.clear();
     return {
       scope: cleanup,
       release: async () => {
@@ -176,46 +211,60 @@ export class PluginInvocationScope {
   }
 
   release(): void {
-    if (this.closed) {
+    if (this.released) {
       return;
     }
-    this.closed = true;
-    for (const consumer of this.consumers.values()) {
+    this.released = true;
+    this.bindings.clear();
+    for (const consumer of this.consumers?.values() ?? []) {
       consumer.release();
     }
   }
 }
 
-/** Enumerate exact instances already represented by this finite registry view. */
 export function collectRegistryInvocationInstances(
   registry: PluginRegistry,
+  overlapOnly = false,
 ): Set<PluginInstanceHandle> {
   const instances = new Set<PluginInstanceHandle>();
-  const records = [
-    ...registry.plugins,
-    ...registry.decisionProviders.map(({ host }) => host.record),
-    ...registry.channels.flatMap(({ borrowedRuntimeRecord }) => borrowedRuntimeRecord ?? []),
-  ];
-  for (const record of records) {
-    const instance = getPluginInstance(record);
-    if (instance) {
+  const add = (instance: PluginInstanceHandle | undefined) => {
+    if (instance && (!overlapOnly || instance.owner?.record.generationOverlap === true)) {
       instances.add(instance);
+    }
+  };
+  for (const record of registry.plugins) {
+    if (record.status === "loaded") {
+      add(getPluginInstance(record));
     }
   }
-  const values = [
-    ...registry.tools.map(({ factory }) => factory),
-    ...registry.channels.map(({ plugin }) => plugin),
-    ...[...registry.contextEngines.values()].map(({ factory }) => factory),
-    ...registry.widgetPresenters.map(({ presenter }) => presenter),
-    ...registry.memoryCorpusSupplements.map(({ supplement }) => supplement),
-    ...registry.memoryPromptPreparations.map(({ prepare }) => prepare),
-    ...registry.memoryPromptSupplements.map(({ builder }) => builder),
-  ];
-  for (const value of values) {
-    const instance = getPluginValueInstance(value);
-    if (instance) {
-      instances.add(instance);
+  for (const { host } of registry.decisionProviders) {
+    add(getPluginInstance(host.record));
+  }
+  for (const { borrowedRuntimeRecord } of registry.channels) {
+    if (borrowedRuntimeRecord) {
+      add(getPluginInstance(borrowedRuntimeRecord));
     }
+  }
+  for (const { factory } of registry.tools) {
+    add(getPluginValueInstance(factory));
+  }
+  for (const { plugin } of registry.channels) {
+    add(getPluginValueInstance(plugin));
+  }
+  for (const { factory } of registry.contextEngines.values()) {
+    add(getPluginValueInstance(factory));
+  }
+  for (const { presenter } of registry.widgetPresenters) {
+    add(getPluginValueInstance(presenter));
+  }
+  for (const { supplement } of registry.memoryCorpusSupplements) {
+    add(getPluginValueInstance(supplement));
+  }
+  for (const { prepare } of registry.memoryPromptPreparations) {
+    add(getPluginValueInstance(prepare));
+  }
+  for (const { builder } of registry.memoryPromptSupplements) {
+    add(getPluginValueInstance(builder));
   }
   return instances;
 }

@@ -2,10 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  writeOpenAiResponsesSse,
-  writeOpenAiResponsesText,
-} from "../../test/helpers/openai-responses-sse.js";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -14,6 +11,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { isLiveTestEnabled, logLiveProgress } from "../agents/live-test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 const describeLive = isLiveTestEnabled() ? describe : describe.skip;
@@ -51,7 +49,6 @@ describeLive("Gateway exec loopback HTTP under the secret egress proxy", () => {
         },
       });
       instance = gateway;
-      // The default fixture can reuse stamped dist; this wrapper checks candidate freshness.
       const prepared = await gateway.cli(["--help"], { timeoutMs: 120_000 });
       expect(prepared.code, prepared.stderr).toBe(0);
       await gateway.startGateway();
@@ -93,7 +90,6 @@ function createConfig(url: string): OpenClawConfig {
     secrets: { egressProxy: { enabled: true } },
     agents: {
       defaults: {
-        heartbeat: { every: "0m" },
         model: { primary: MODEL_REF },
         models: { [MODEL_REF]: { agentRuntime: { id: "openclaw" } } },
         skipBootstrap: true,
@@ -183,7 +179,6 @@ async function startFixture() {
       });
       return;
     }
-    // curl deliberately ignores uppercase HTTP_PROXY; pass the injected grant explicitly.
     const command =
       'test -n "$HTTP_PROXY" && curl --proxy "$HTTP_PROXY" --noproxy "" --fail --silent --show-error ' +
       `${url}/ok`;
@@ -195,29 +190,7 @@ async function startFixture() {
       arguments: JSON.stringify({ command }),
       status: "completed",
     };
-    writeOpenAiResponsesSse(response, [
-      {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...item, status: "in_progress", arguments: "" },
-      },
-      {
-        type: "response.function_call_arguments.done",
-        item_id: item.id,
-        output_index: 0,
-        arguments: item.arguments,
-      },
-      { type: "response.output_item.done", output_index: 0, item },
-      {
-        type: "response.completed",
-        response: {
-          id: "resp_egress_call",
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-        },
-      },
-    ]);
+    writeToolCallResponse(response, item, "resp_egress_call", 1, 1);
   }
 
   return {

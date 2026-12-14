@@ -1,5 +1,5 @@
-import type { Project as AsyncProject } from "typescript/unstable/async";
-import { DiagnosticCategory, type Diagnostic, type Project } from "typescript/unstable/sync";
+import type { Project as AsyncProject } from "typescript/async";
+import { DiagnosticCategory, type Diagnostic, type Project } from "typescript/sync";
 
 type DiagnosticOptions = { includeSemantic?: boolean };
 
@@ -26,7 +26,6 @@ function uniqueDiagnostics(diagnostics: readonly Diagnostic[]): Diagnostic[] {
   });
 }
 
-/** Preserve compiler diagnostics across the native program's separate query surfaces. */
 export function collectNativeTypeScriptDiagnostics(
   project: Project,
   options: DiagnosticOptions = {},

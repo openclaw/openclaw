@@ -1,6 +1,10 @@
 import type { IncomingMessage } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { readTailscaleWhoisIdentity, type TailscaleWhoisIdentity } from "../infra/tailscale.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { GatewayTrustedProxyConfig } from "../config/types.gateway.js";
+import { createDedupeCache } from "../infra/dedupe.js";
+import type { TailscaleWhoisIdentity } from "../infra/tailscale.js";
+import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { firstHeaderValue } from "./http-header-value.js";
 import {
   hasForwardedRequestHeaders,
@@ -9,10 +13,13 @@ import {
   resolveClientIp,
   resolveRequestClientIpFromHeaders,
 } from "./net.js";
+import type { RemoteControlUiIngressContext } from "./server/client-identity-types.js";
 
 export const PROXY_ATTRIBUTION_REQUIRED_REASON = "proxy_attribution_required";
 export const PROXY_ATTRIBUTION_GUIDANCE =
   "Configure gateway.trustedProxies narrowly and make the proxy overwrite or safely rebuild forwarded client headers.";
+const UNATTRIBUTABLE_PROXY_WARNING_WINDOW_MS = 5 * 60_000;
+const UNATTRIBUTABLE_PROXY_WARNING_MAX_SOURCES = 16;
 
 export type GatewayTailscaleIngressMode = "serve" | "funnel";
 
@@ -23,7 +30,15 @@ export type GatewayTailscaleIngressEndpoint = {
 
 export type GatewayIngressTransport =
   | { kind: "ordinary" }
-  | { kind: "managed-tailscale"; mode: GatewayTailscaleIngressMode };
+  | { kind: "remote-forwarded"; context: RemoteControlUiIngressContext }
+  | { kind: "managed-tailscale"; mode: GatewayTailscaleIngressMode }
+  | OpenClawIdTunnelIngressTransport;
+
+type OpenClawIdTunnelIngressTransport = {
+  kind: "openclaw-id-tunnel";
+  peerKey: string;
+  clientIp: string;
+};
 
 export type VerifiedTailscaleIngressIdentity = {
   login: string;
@@ -46,16 +61,17 @@ type AttributedGatewayIngress = {
 export type GatewayIngressAttribution =
   | (AttributedGatewayIngress & { kind: "direct-local" })
   | (AttributedGatewayIngress & { kind: "direct-remote" })
+  | (AttributedGatewayIngress & { kind: "remote-forwarded" })
   | (AttributedGatewayIngress & {
       kind: "trusted-proxy";
-      /** Deny-only observation; this never grants managed Tailscale provenance. */
       externalTailscaleExposure?: "funnel";
     })
   | (AttributedGatewayIngress & {
       kind: "tailscale-serve";
-      verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | undefined>;
+      verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | null | undefined>;
     })
   | (AttributedGatewayIngress & { kind: "tailscale-funnel" })
+  | (AttributedGatewayIngress & { kind: "openclaw-id-tunnel"; peerKey: string })
   | {
       kind: "unattributable-proxy";
       reason: typeof PROXY_ATTRIBUTION_REQUIRED_REASON;
@@ -73,7 +89,6 @@ type TailscaleWhoisLookup = (ip: string) => Promise<TailscaleWhoisIdentity | nul
 const requestTransport = new WeakMap<IncomingMessage, GatewayIngressTransport>();
 const preparedAttribution = new WeakMap<IncomingMessage, GatewayIngressAttribution>();
 
-/** Records listener-owned provenance before any request-time policy runs. */
 export function markGatewayIngressTransport(
   req: IncomingMessage,
   transport: GatewayIngressTransport,
@@ -82,15 +97,67 @@ export function markGatewayIngressTransport(
   if (existing) {
     if (
       existing.kind !== transport.kind ||
+      (existing.kind === "remote-forwarded" &&
+        transport.kind === "remote-forwarded" &&
+        existing.context !== transport.context) ||
       (existing.kind === "managed-tailscale" &&
         transport.kind === "managed-tailscale" &&
-        existing.mode !== transport.mode)
+        existing.mode !== transport.mode) ||
+      (existing.kind === "openclaw-id-tunnel" &&
+        transport.kind === "openclaw-id-tunnel" &&
+        existing.peerKey !== transport.peerKey)
     ) {
       throw new Error("Gateway ingress transport was already assigned");
     }
     return;
   }
-  requestTransport.set(req, transport);
+  if (preparedAttribution.has(req)) {
+    throw new Error("Gateway ingress policy already prepared before transport assignment");
+  }
+  requestTransport.set(req, Object.freeze({ ...transport }));
+}
+
+export function readGatewayIngressTransport(
+  req: IncomingMessage,
+): GatewayIngressTransport | undefined {
+  return requestTransport.get(req);
+}
+
+export function isManagedTailscaleServeRequest(
+  req: IncomingMessage,
+  attribution: GatewayIngressAttribution,
+): boolean {
+  const transport = readGatewayIngressTransport(req);
+  return (
+    attribution.kind === "tailscale-serve" &&
+    transport?.kind === "managed-tailscale" &&
+    transport.mode === "serve"
+  );
+}
+
+export function getRemoteControlUiIngressContext(
+  req: IncomingMessage,
+): RemoteControlUiIngressContext | undefined {
+  const transport = readGatewayIngressTransport(req);
+  return transport?.kind === "remote-forwarded" ? transport.context : undefined;
+}
+
+export function assertRemoteControlUiIngressCurrent(
+  context: RemoteControlUiIngressContext | undefined,
+): void {
+  context?.signal.throwIfAborted();
+  context?.assertCurrent();
+}
+
+export function hasCurrentRemoteControlUiIngress(
+  context: RemoteControlUiIngressContext | undefined,
+): boolean {
+  try {
+    assertRemoteControlUiIngressCurrent(context);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function unattributableProxy(remoteAddress: string): GatewayIngressAttribution {
@@ -170,16 +237,21 @@ function resolveManagedTailscaleIngress(params: {
   const headerLogin = normalizeOptionalString(req.headers?.["tailscale-user-login"]);
   const headerName = normalizeOptionalString(req.headers?.["tailscale-user-name"]);
   const profilePic = normalizeOptionalString(req.headers?.["tailscale-user-profile-pic"]);
-  let identityPromise: Promise<VerifiedTailscaleIngressIdentity | undefined> | undefined;
+  const hasIdentityEvidence = [
+    "tailscale-user-login",
+    "tailscale-user-name",
+    "tailscale-user-profile-pic",
+  ].some((name) => req.headers[name] !== undefined);
+  let identityPromise: Promise<VerifiedTailscaleIngressIdentity | null | undefined> | undefined;
   const verifyIdentity = () => {
     if (!headerLogin) {
-      return Promise.resolve(undefined);
+      return Promise.resolve(hasIdentityEvidence ? null : undefined);
     }
     identityPromise ??= (async () => {
       try {
         const whois = await tailscaleWhois(clientIp);
         if (!whois?.login || whois.login.toLowerCase() !== headerLogin.toLowerCase()) {
-          return undefined;
+          return null;
         }
         return {
           login: whois.login,
@@ -187,7 +259,7 @@ function resolveManagedTailscaleIngress(params: {
           ...(profilePic ? { profilePic } : {}),
         };
       } catch {
-        return undefined;
+        return null;
       }
     })();
     return identityPromise;
@@ -195,9 +267,24 @@ function resolveManagedTailscaleIngress(params: {
   return { ...attributed("tailscale-serve", clientIp), verifyIdentity };
 }
 
+export function hasGatewayProxyIdentityHeaders(
+  req: IncomingMessage,
+  trustedProxy?: Pick<GatewayTrustedProxyConfig, "userHeader" | "requiredHeaders">,
+): boolean {
+  return [
+    "cf-access-authenticated-user-email",
+    "cf-access-jwt-assertion",
+    "remote-user",
+    "x-remote-user",
+    trustedProxy?.userHeader,
+    ...(trustedProxy?.requiredHeaders ?? []),
+  ].some((name) => name && req.headers[name.trim().toLowerCase()] !== undefined);
+}
+
 function resolveGatewayIngressAttribution(params: {
   req: IncomingMessage;
   trustedProxies?: string[];
+  trustedProxy?: Pick<GatewayTrustedProxyConfig, "userHeader" | "requiredHeaders">;
   allowRealIpFallback?: boolean;
   tailscaleWhois?: TailscaleWhoisLookup;
 }): GatewayIngressAttribution {
@@ -208,18 +295,54 @@ function resolveGatewayIngressAttribution(params: {
     "unknown";
   const transport = requestTransport.get(req) ?? { kind: "ordinary" as const };
 
+  if (transport.kind === "remote-forwarded") {
+    return Object.freeze({
+      kind: "remote-forwarded",
+      clientIp: remoteAddress,
+      rateLimit: Object.freeze({
+        subject: Object.freeze({ key: `remote-control-ui:${transport.context.pluginId}` }),
+        resetOnSuccess: true as const,
+      }),
+    });
+  }
+
+  if (transport.kind === "openclaw-id-tunnel") {
+    return Object.freeze({
+      kind: "openclaw-id-tunnel",
+      clientIp: transport.clientIp,
+      peerKey: transport.peerKey,
+      rateLimit: Object.freeze({
+        subject: Object.freeze({ key: `openclaw-id:${transport.peerKey}` }),
+        resetOnSuccess: true as const,
+      }),
+    });
+  }
+
   if (transport.kind === "managed-tailscale") {
     return resolveManagedTailscaleIngress({
       req,
       mode: transport.mode,
       remoteAddress,
-      tailscaleWhois: params.tailscaleWhois ?? readTailscaleWhoisIdentity,
+      tailscaleWhois:
+        params.tailscaleWhois ??
+        (async (ip) => {
+          const { readTailscaleWhoisIdentity } = await import("../infra/tailscale.js");
+          return readTailscaleWhoisIdentity(ip);
+        }),
     });
   }
 
   const hasProxyHeaders = hasForwardedRequestHeaders(req);
   const hasTailscaleHeaders = hasTailscaleOwnedHeaders(req);
-  if (isLoopbackAddress(remoteAddress) && !hasProxyHeaders && !hasTailscaleHeaders) {
+  const hasIdentityHeaders =
+    isOpenClawIdEnabled(getRuntimeConfigSnapshot()?.gateway?.openclawId) &&
+    hasGatewayProxyIdentityHeaders(req, params.trustedProxy);
+  if (
+    isLoopbackAddress(remoteAddress) &&
+    !hasProxyHeaders &&
+    !hasTailscaleHeaders &&
+    !hasIdentityHeaders
+  ) {
     return attributed("direct-local", remoteAddress);
   }
   if (isTrustedProxyAddress(remoteAddress, params.trustedProxies)) {
@@ -238,9 +361,7 @@ function resolveGatewayIngressAttribution(params: {
         : {}),
     };
   }
-  // Tailscale-owned headers grant managed semantics only on the dedicated listener.
-  // An explicitly trusted ordinary proxy remains generic; every other source fails closed.
-  if (hasProxyHeaders || hasTailscaleHeaders) {
+  if (hasProxyHeaders || hasTailscaleHeaders || hasIdentityHeaders) {
     return unattributableProxy(remoteAddress);
   }
   return attributed("direct-remote", remoteAddress);
@@ -268,16 +389,34 @@ export type GatewayUnattributableProxyReporter = (
   attribution: Extract<GatewayIngressAttribution, { kind: "unattributable-proxy" }>,
 ) => void;
 
-/** Emits one actionable warning per runtime without attacker-controlled log growth. */
 export function createGatewayUnattributableProxyReporter(log: {
   warn: (message: string) => void;
 }): GatewayUnattributableProxyReporter {
-  let emitted = false;
+  const reportedSources = createDedupeCache({
+    ttlMs: UNATTRIBUTABLE_PROXY_WARNING_WINDOW_MS,
+    maxSize: UNATTRIBUTABLE_PROXY_WARNING_MAX_SOURCES * 2,
+  });
+  let windowStartedAt = Date.now();
+  let lastObservedAt = windowStartedAt;
+  let emittedInWindow = 0;
   return (attribution) => {
-    if (emitted) {
+    const now = Date.now();
+    if (now < lastObservedAt || now - windowStartedAt >= UNATTRIBUTABLE_PROXY_WARNING_WINDOW_MS) {
+      windowStartedAt = now;
+      emittedInWindow = 0;
+      if (now < lastObservedAt) {
+        reportedSources.clear();
+      }
+    }
+    lastObservedAt = now;
+    if (
+      emittedInWindow >= UNATTRIBUTABLE_PROXY_WARNING_MAX_SOURCES ||
+      reportedSources.peek(attribution.remoteAddress, now)
+    ) {
       return;
     }
-    emitted = true;
+    reportedSources.check(attribution.remoteAddress, now);
+    emittedInWindow += 1;
     log.warn(
       `gateway: observed unattributable proxy-shaped traffic from ${attribution.remoteAddress}; Gateway-authenticated routes reject it, while plugin-authenticated routes ignore forwarded claims. ${attribution.guidance}`,
     );

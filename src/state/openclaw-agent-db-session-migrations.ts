@@ -5,44 +5,96 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { parseSqliteSessionEntryRecord } from "../config/sessions/session-entry-json.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { buildConversationRef, normalizeConversationPeerId } from "../routing/conversation-ref.js";
 import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
 import { migrateLegacySessionCreator } from "./creator-namespace-migration.js";
-import { ensurePendingInputConsumptionColumn } from "./openclaw-agent-pending-inputs-schema.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS } from "./openclaw-agent-db-additive-columns.js";
+import type { DB } from "./openclaw-agent-db.generated.js";
+import { migrateAgentMemberAccessInTransaction } from "./openclaw-agent-member-access-schema.js";
+import { AGENT_TRAJECTORY_ARCHIVE_SQL } from "./openclaw-agent-trajectory-archive-schema.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
+import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
 
-type MigratedConversationEntry = Record<string, unknown>;
-
-export function dropLegacySessionTranscriptSearchSchema(db: DatabaseSync): void {
-  // The pre-landing sessions_search branch tracked JSONL file watermarks and
-  // stored session_key inside the FTS table. Both are derived caches; drop
-  // them so reconcile rebuilds the row-native index shape.
-  db.exec("DROP TABLE IF EXISTS session_transcript_files;");
-  const columns = db.prepare("PRAGMA table_info(session_transcript_fts)").all();
-  if (columns.some((row) => row.name === "session_key")) {
-    db.exec(`
-      DROP TABLE IF EXISTS session_transcript_fts;
-      DROP TABLE IF EXISTS session_transcript_index_state;
-    `);
+export function migrateSessionAccessVersionSteps(
+  db: DatabaseSync,
+  crossesVersion: (version: number) => boolean,
+): void {
+  if (crossesVersion(AGENT_MEMBER_ACCESS_SCHEMA_VERSION)) {
+    migrateAgentMemberAccessInTransaction(db);
+  }
+  if (crossesVersion(AGENT_ARCHIVE_UNDO_SCHEMA_VERSION)) {
+    migrateSessionArchiveUndoMarker(db);
+  }
+  if (crossesVersion(AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION)) {
+    db.exec(AGENT_TRAJECTORY_ARCHIVE_SQL);
   }
 }
 
-export function assertSupportedRuntimeJournalSchemas(db: DatabaseSync, pathname: string): void {
-  const acpParentStreamColumns = readSqliteTableColumns(db, "acp_parent_stream_events");
-  const trajectoryColumns = readSqliteTableColumns(db, "trajectory_runtime_events");
-  if (
-    (acpParentStreamColumns && !acpParentStreamColumns.has("session_id")) ||
-    trajectoryColumns?.has("event_id")
-  ) {
+function migrateSessionArchiveUndoMarker(db: DatabaseSync): void {
+  if (ensureColumn(db, "session_nodes", "archive_undo_marker TEXT")) {
+    return;
+  }
+  const existing = getNodeSqliteKysely<DB>(db)
+    .selectFrom("session_nodes")
+    .select("session_key")
+    .where("archive_undo_marker", "is not", null)
+    .limit(1);
+  if (executeSqliteQueryTakeFirstSync(db, existing)) {
     throw new SqliteSchemaMismatchError(
-      `OpenClaw agent database ${pathname} has an unsupported runtime journal schema. Upgrades from pre-July-2026 state are no longer migrated; restore a backup produced by a July 2026 or newer release before retrying.`,
+      "Cannot migrate an agent database with an archive undo marker predating schema 45.",
     );
   }
 }
 
-/** Backfill one generation token without copying or rewriting transcript rows. */
+export function assertSupportedAgentMigrationSchemas(
+  db: DatabaseSync,
+  pathname: string,
+  userVersion: number,
+): void {
+  if (
+    (userVersion < 8 &&
+      ["sessions", "session_entries", "transcript_events"].some((table) =>
+        tableExists(db, table),
+      )) ||
+    tableExists(db, "session_transcript_files") ||
+    readSqliteTableColumns(db, "session_transcript_fts")?.has("session_key")
+  ) {
+    throw new SqliteSchemaMismatchError(
+      `OpenClaw agent database ${pathname} contains an unreleased session schema (version ${userVersion}). Preserve a complete copy of your state directory and configuration, including shared agent registration. Run "openclaw doctor --fix" with OpenClaw 2026.9.7 against that copy. If a store is held, follow Doctor's explicit agent-restoration instructions, then rerun Doctor before retrying the upgrade.`,
+    );
+  }
+  if (
+    userVersion === 44 &&
+    readSqliteTableColumns(db, "session_nodes")?.has("archive_undo_marker") &&
+    !readSqliteTableColumns(db, "session_members")?.has("access")
+  ) {
+    throw new SqliteSchemaMismatchError(
+      "Automatic upgrade of the preview archive-marker schema 44 is unsupported. Keep writers stopped, preserve this store, and restore a verified pre-preview backup with its matching build.",
+    );
+  }
+  const acpParentStreamColumns = readSqliteTableColumns(db, "acp_parent_stream_events");
+  const trajectoryColumns = readSqliteTableColumns(db, "trajectory_runtime_events");
+  const memorySourceColumns = readSqliteTableColumns(db, "memory_index_sources");
+  if (
+    (acpParentStreamColumns && !acpParentStreamColumns.has("session_id")) ||
+    trajectoryColumns?.has("event_id") ||
+    memorySourceColumns?.has("source_kind")
+  ) {
+    throw new SqliteSchemaMismatchError(
+      `OpenClaw agent database ${pathname} has an unsupported legacy schema. Upgrades from pre-July-2026 state are no longer migrated; restore a backup produced by a July 2026 or newer release before retrying.`,
+    );
+  }
+}
+
 export function migrateSessionTranscriptGenerations(
   db: DatabaseSync,
   previousVersion: number,
@@ -78,8 +130,6 @@ export function migrateSessionTranscriptActiveProjection(
       "ALTER TABLE session_transcript_index_state ADD COLUMN active_message_count INTEGER NOT NULL DEFAULT 0;",
     );
   }
-  // This table is derived state. Gateway startup rebuilds it after all legacy
-  // imports finish, keeping schema-open work cheap and history reads bounded.
   db.exec(`
     DELETE FROM session_transcript_active_events;
     UPDATE session_transcript_index_state
@@ -90,19 +140,15 @@ export function migrateSessionTranscriptActiveProjection(
   `);
 }
 
-function parseConversationEntry(value: unknown): MigratedConversationEntry | undefined {
-  return typeof value === "string" ? safeParseJsonRecord(value) : undefined;
-}
-
 function inferMigratedChatType(params: {
-  entry: MigratedConversationEntry;
+  entry: Record<string, unknown>;
   persistedChatType?: string;
   sessionKey?: string;
   deliveryTarget?: string;
 }): ChatType {
   const explicit =
     normalizeChatType(normalizeOptionalString(params.entry.chatType)) ??
-    normalizeChatType(normalizeOptionalString(params.persistedChatType));
+    normalizeChatType(params.persistedChatType);
   if (explicit) {
     return explicit;
   }
@@ -124,7 +170,7 @@ function inferMigratedChatType(params: {
 }
 
 function migratedConversation(
-  entry: MigratedConversationEntry,
+  entry: Record<string, unknown>,
   persistedChatType?: string,
   sessionKey?: string,
 ) {
@@ -133,14 +179,14 @@ function migratedConversation(
     asOptionalRecord(canonicalDelivery?.context) ?? asOptionalRecord(entry.deliveryContext);
   const origin = asOptionalRecord(canonicalDelivery?.origin) ?? asOptionalRecord(entry.origin);
   const deliveryRouteTarget = normalizeOptionalString(delivery?.to);
+  const originTarget = normalizeOptionalString(origin?.from);
   const kind = inferMigratedChatType({
     entry,
     persistedChatType,
     sessionKey,
-    deliveryTarget: deliveryRouteTarget ?? normalizeOptionalString(origin?.from),
+    deliveryTarget: deliveryRouteTarget ?? originTarget,
   });
-  const deliveryTarget =
-    deliveryRouteTarget ?? (kind === "direct" ? normalizeOptionalString(origin?.from) : undefined);
+  const deliveryTarget = deliveryRouteTarget ?? (kind === "direct" ? originTarget : undefined);
   if (!deliveryTarget) {
     return undefined;
   }
@@ -165,15 +211,10 @@ function migratedConversation(
     typeof threadIdRaw === "number" && Number.isFinite(threadIdRaw)
       ? String(threadIdRaw)
       : normalizeOptionalString(threadIdRaw);
-  // The routable target is authoritative for both identity and delivery. Stale
-  // native metadata must never label one peer while sending to another.
   const peerId = channel ? normalizeConversationPeerId(channel, deliveryTarget) : undefined;
   if (!channel || !peerId) {
     return undefined;
   }
-  // Stable threaded identity hashes the routed peer plus thread id. Parent
-  // refs are transient correlation hints; persisting one would diverge from
-  // live ingress identity for the same thread.
   return {
     conversationRef: buildConversationRef({ channel, accountId, kind, peerId, threadId }),
     channel,
@@ -192,7 +233,6 @@ function migratedConversation(
   };
 }
 
-/** Backfills canonical external addresses once when conversation routing becomes active. */
 export function backfillSessionConversations(db: DatabaseSync): void {
   if (
     !readSqliteTableColumns(db, "session_entries") ||
@@ -216,8 +256,6 @@ export function backfillSessionConversations(db: DatabaseSync): void {
       );
     `);
   }
-  // Earlier schemas did not retain an exact delivery target. Remove their
-  // derived projection, then rebuild only addresses recoverable from sessions.
   db.exec(`
     UPDATE sessions
     SET primary_conversation_id = NULL
@@ -293,7 +331,8 @@ export function backfillSessionConversations(db: DatabaseSync): void {
   }
   for (const row of rows) {
     const sessionId = normalizeOptionalString(row.session_id);
-    const entry = parseConversationEntry(row.entry_json);
+    const entry =
+      typeof row.entry_json === "string" ? safeParseJsonRecord(row.entry_json) : undefined;
     const updatedAt = typeof row.updated_at === "number" ? row.updated_at : Date.now();
     const conversation = entry
       ? migratedConversation(
@@ -325,8 +364,6 @@ export function backfillSessionConversations(db: DatabaseSync): void {
     );
     if (role === "primary") {
       demotePrimary.run(updatedAt, sessionId);
-      // The newly selected address may be the prior primary we just demoted.
-      // Remove that related row before restoring its single canonical role.
       deleteMatchingRelated.run(sessionId, conversation.conversationRef);
     }
     linkConversation.run(sessionId, conversation.conversationRef, role, updatedAt, updatedAt);
@@ -347,25 +384,16 @@ export function readSqliteTableColumns(db: DatabaseSync, tableName: string): Set
   return new Set(rows.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])));
 }
 
-/** Installs same-version session projections on first updated-binary open. */
 export function ensureSessionAdditiveColumns(db: DatabaseSync): void {
-  ensurePendingInputConsumptionColumn(db);
-  if (hasPendingSessionTranscriptContextEligibilityColumn(db)) {
-    // NULL records an older writer's unclassified projection; the transcript
-    // reconcile owner fills it without parsing payloads during schema open.
-    db.exec("ALTER TABLE session_transcript_active_events ADD COLUMN context_eligible INTEGER;");
+  for (const { tableName, columnName, dataType } of STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
+    ensureColumn(db, tableName, `${columnName} ${dataType}`);
   }
-  const columns = readSqliteTableColumns(db, "session_nodes");
-  if (columns && !columns.has("project_id")) {
-    db.exec("ALTER TABLE session_nodes ADD COLUMN project_id TEXT;");
-  }
-  const conversationColumns = readSqliteTableColumns(db, "session_conversations");
-  if (conversationColumns && !conversationColumns.has("route_context_json")) {
-    db.exec("ALTER TABLE session_conversations ADD COLUMN route_context_json TEXT");
-  }
-  if (conversationColumns) {
-    // Same-version older writers leave the envelope byte-identical. Clear it on their update so
-    // stale owner facts cannot survive a downgrade/re-upgrade cycle with an unchanged timestamp.
+  if (
+    tableExists(db, "session_conversations") &&
+    !getAdmittedSqliteSchemaFacts(db)?.triggers.has(
+      "session_conversations_route_context_invalidate_after_update",
+    )
+  ) {
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS session_conversations_route_context_invalidate_after_update
       AFTER UPDATE OF role, last_seen_at ON session_conversations
@@ -381,33 +409,37 @@ export function ensureSessionAdditiveColumns(db: DatabaseSync): void {
   }
 }
 
-export function hasPendingSessionConversationRouteContextColumn(db: DatabaseSync): boolean {
-  const columns = readSqliteTableColumns(db, "session_conversations");
-  return Boolean(columns && !columns.has("route_context_json"));
-}
-
-export function hasPendingSessionProjectColumn(db: DatabaseSync): boolean {
-  const columns = readSqliteTableColumns(db, "session_nodes");
-  return Boolean(columns && !columns.has("project_id"));
-}
-
-export function hasPendingSessionTranscriptContextEligibilityColumn(db: DatabaseSync): boolean {
-  const columns = readSqliteTableColumns(db, "session_transcript_active_events");
-  return Boolean(columns && !columns.has("context_eligible"));
-}
-
-/** Adds the v11 exact delivery target before the conversation backfill writes canonical rows. */
 export function migrateConversationDeliveryTargetColumn(db: DatabaseSync): void {
-  const columns = readSqliteTableColumns(db, "conversations");
-  if (!columns || columns.has("delivery_target")) {
-    return;
-  }
-  // SQLite requires a default for a NOT NULL additive column. The canonical
-  // session projection replaces recoverable rows; backfill drops the rest.
-  db.exec("ALTER TABLE conversations ADD COLUMN delivery_target TEXT NOT NULL DEFAULT '';");
+  ensureColumn(db, "conversations", "delivery_target TEXT NOT NULL DEFAULT ''");
 }
 
-/** Adds the validity projection and settles only rows left pending by older writers. */
+export function hasPendingSessionEntryValidity(db: DatabaseSync): boolean {
+  const columns = readSqliteTableColumns(db, "session_nodes");
+  if (!columns) {
+    return false;
+  }
+  return (
+    !columns.has("entry_valid") ||
+    Boolean(db.prepare("SELECT 1 FROM session_nodes WHERE entry_valid = 0 LIMIT 1").get())
+  );
+}
+
+export function hasPendingSessionAdditiveSchema(db: DatabaseSync): boolean {
+  const missingColumn = STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS.some(
+    ({ tableName, columnName }) => {
+      const columns = readSqliteTableColumns(db, tableName);
+      return columns !== null && !columns.has(columnName);
+    },
+  );
+  return (
+    missingColumn ||
+    (tableExists(db, "session_conversations") &&
+      !(getAdmittedSqliteSchemaFacts(db) ?? captureSqliteSchemaFacts(db)).triggers.has(
+        "session_conversations_route_context_invalidate_after_update",
+      ))
+  );
+}
+
 export function ensureSessionEntryValidityProjection(db: DatabaseSync): void {
   const columns = readSqliteTableColumns(db, "session_nodes");
   if (!columns) {
@@ -419,32 +451,12 @@ export function ensureSessionEntryValidityProjection(db: DatabaseSync): void {
       "ALTER TABLE session_nodes ADD COLUMN entry_valid INTEGER NOT NULL DEFAULT 0 CHECK (entry_valid IN (-1, 0, 1))",
     );
   }
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS session_nodes_entry_valid_after_insert
-    AFTER INSERT ON session_nodes
-    BEGIN
-      UPDATE session_nodes SET entry_valid = 0 WHERE session_key = NEW.session_key;
-    END;
-    CREATE TRIGGER IF NOT EXISTS session_nodes_entry_valid_after_entry_update
-    AFTER UPDATE OF entry_json ON session_nodes
-    BEGIN
-      UPDATE session_nodes SET entry_valid = 0 WHERE session_key = NEW.session_key;
-    END;
-    CREATE TRIGGER IF NOT EXISTS session_nodes_entry_valid_after_identity_update
-    AFTER UPDATE OF current_session_id, updated_at ON session_nodes
-    BEGIN
-      UPDATE session_nodes SET entry_valid = 0 WHERE session_key = NEW.session_key;
-    END;
-  `);
   const selectPending = db.prepare(
     "SELECT current_session_id, entry_json, session_key, updated_at FROM session_nodes WHERE entry_valid = 0 ORDER BY session_key LIMIT 256",
   );
   const update = db.prepare("UPDATE session_nodes SET entry_valid = ? WHERE session_key = ?");
-  // run() also returns the connection's last insert rowid, including after rollback.
   update.setReadBigInts(true);
   while (true) {
-    // Exhaust the bounded SELECT before updating its source table; SQLite does not define
-    // stepping a cursor while the same connection mutates rows visible to that cursor.
     const rows = selectPending.all() as Array<{
       current_session_id: string;
       entry_json: string;
@@ -456,29 +468,6 @@ export function ensureSessionEntryValidityProjection(db: DatabaseSync): void {
     }
     for (const row of rows) {
       update.run(parseSqliteSessionEntryRecord(row) ? 1 : -1, row.session_key);
-    }
-  }
-}
-
-export function migrateSessionEntryStatusProjection(
-  db: DatabaseSync,
-  readStatus: (entryJson: unknown) => string | null,
-): void {
-  const columns = readSqliteTableColumns(db, "session_entries");
-  if (!columns) {
-    return;
-  }
-  if (!columns.has("status")) {
-    db.exec(
-      "ALTER TABLE session_entries ADD COLUMN status TEXT CHECK (status IS NULL OR status IN ('running', 'done', 'failed', 'killed', 'timeout'));",
-    );
-  }
-  const rows = db.prepare("SELECT session_key, entry_json FROM session_entries").all();
-  const update = db.prepare("UPDATE session_entries SET status = ? WHERE session_key = ?");
-  update.setReadBigInts(true);
-  for (const row of rows) {
-    if (typeof row.session_key === "string") {
-      update.run(readStatus(row.entry_json), row.session_key);
     }
   }
 }

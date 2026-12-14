@@ -7,17 +7,17 @@ import {
   createProviderHttpError,
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
-import { fetchWithSsrFGuard, type MSTeamsConfig } from "../runtime-api.js";
+import { fetchWithSsrFGuard, type OpenClawConfig } from "../runtime-api.js";
+import { resolveMSTeamsRuntimeAccount } from "./accounts.js";
 import { GRAPH_ROOT } from "./attachments/shared.js";
 import { resolveMSTeamsSdkCloudOptions } from "./cloud.js";
 import {
-  MSTEAMS_REQUEST_TIMEOUT_MS,
   resolveMSTeamsRequestTimeoutMs,
   type MSTeamsRequestDeadline,
   withMSTeamsRequestDeadline,
 } from "./request-timeout.js";
 import { createMSTeamsTokenProvider, loadMSTeamsSdkWithAuth } from "./sdk.js";
-import { resolveDelegatedAccessToken, resolveMSTeamsCredentials } from "./token.js";
+import { resolveDelegatedAccessToken } from "./token.js";
 import { buildUserAgent } from "./user-agent.js";
 
 const GRAPH_BETA = "https://graph.microsoft.com/beta";
@@ -37,7 +37,6 @@ function captureGraphRequestCurrentness(assertReadAuthority: (() => void) | unde
   if (!assertCurrent) {
     return assertReadAuthority;
   }
-  // Carry the caller through Graph preparation without fencing accepted mutation results.
   return () => {
     assertReadAuthority?.();
     assertCurrent();
@@ -51,21 +50,11 @@ export type GraphUser = {
   mail?: string;
 };
 
-export type GraphGroup = {
-  id?: string;
-  displayName?: string;
-};
+export type GraphGroup = Pick<GraphUser, "id" | "displayName">;
 
-export type GraphChannel = {
-  id?: string;
-  displayName?: string;
-};
+export type GraphChannel = Pick<GraphUser, "id" | "displayName">;
 
 export type GraphResponse<T> = { value?: T[]; "@odata.nextLink"?: string };
-
-export function normalizeQuery(value?: string | null): string {
-  return value?.trim() ?? "";
-}
 
 export function escapeOData(value: string): string {
   return value.replace(/'/g, "''");
@@ -76,6 +65,7 @@ async function requestGraph(params: {
   path: string;
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   root?: string;
+  absoluteUrl?: string;
   headers?: Record<string, string>;
   body?: unknown;
   errorPrefix?: string;
@@ -85,7 +75,7 @@ async function requestGraph(params: {
   const assertRequestCurrent = captureGraphRequestCurrentness(assertReadAuthority);
   assertRequestCurrent?.();
   const hasBody = params.body !== undefined;
-  const url = `${params.root ?? GRAPH_ROOT}${params.path}`;
+  const url = params.absoluteUrl ?? `${params.root ?? GRAPH_ROOT}${params.path}`;
   const { response, release } = await fetchWithSsrFGuard({
     url,
     init: {
@@ -98,7 +88,7 @@ async function requestGraph(params: {
       },
       body: hasBody ? JSON.stringify(params.body) : undefined,
     },
-    auditContext: "msteams.graph",
+    auditContext: params.absoluteUrl ? "msteams.graph.absolute" : "msteams.graph",
     timeoutMs: resolveMSTeamsRequestTimeoutMs(params.deadline),
     beforeRequest: assertRequestCurrent,
   });
@@ -150,7 +140,6 @@ export async function fetchGraphJson<T>(params: {
   token: string;
   path: string;
   headers?: Record<string, string>;
-  /** Optional shared operation deadline; actively aborts the guarded fetch when spent. */
   deadline?: MSTeamsRequestDeadline;
 }): Promise<T> {
   const assertReadAuthority = captureChannelReadAuthority();
@@ -167,43 +156,17 @@ export async function fetchGraphJson<T>(params: {
   }
 }
 
-/**
- * Fetch JSON from an absolute Graph API URL (for example @odata.nextLink
- * pagination URLs) without prepending GRAPH_ROOT.
- */
-export async function fetchGraphAbsoluteUrl<T>(params: {
-  token: string;
-  url: string;
-  headers?: Record<string, string>;
-}): Promise<T> {
+export async function fetchGraphAbsoluteUrl<T>(params: { token: string; url: string }): Promise<T> {
   const assertReadAuthority = captureChannelReadAuthority();
-  const assertRequestCurrent = captureGraphRequestCurrentness(assertReadAuthority);
-  assertRequestCurrent?.();
-  const { response, release } = await fetchWithSsrFGuard({
-    url: params.url,
-    init: {
-      headers: {
-        "User-Agent": buildUserAgent(),
-        Authorization: `Bearer ${params.token}`,
-        ...params.headers,
-      },
-    },
-    auditContext: "msteams.graph.absolute",
-    timeoutMs: MSTEAMS_REQUEST_TIMEOUT_MS,
-    beforeRequest: assertRequestCurrent,
-  });
   try {
-    assertReadAuthority?.();
-    if (!response.ok) {
-      throw await createProviderHttpError(response, `Graph ${params.url} failed`);
-    }
+    const response = await requestGraph({
+      token: params.token,
+      path: params.url,
+      absoluteUrl: params.url,
+    });
     return await readProviderJsonResponse<T>(response, `Graph ${params.url} failed`);
   } finally {
-    try {
-      await release();
-    } finally {
-      assertReadAuthority?.();
-    }
+    assertReadAuthority?.();
   }
 }
 
@@ -213,19 +176,13 @@ export type PaginatedResult<T> = {
   found?: T;
 };
 
-/**
- * Fetch all pages of a Graph API collection, following @odata.nextLink.
- * Optionally stop early when `findOne` matches an item.
- */
 export async function fetchAllGraphPages<T>(params: {
   token: string;
   path: string;
   headers?: Record<string, string>;
-  /** Max pages to fetch before stopping. Default: 50. */
+  deadline?: MSTeamsRequestDeadline;
   maxPages?: number;
-  /** Stop pagination early when this predicate returns true. */
   findOne?: (item: T) => boolean;
-  /** Find-only callers can skip retaining every traversed page. */
   collectItems?: boolean;
 }): Promise<PaginatedResult<T>> {
   const maxPages = params.maxPages ?? 50;
@@ -237,6 +194,7 @@ export async function fetchAllGraphPages<T>(params: {
       token: params.token,
       path: nextPath,
       headers: params.headers,
+      ...(params.deadline ? { deadline: params.deadline } : {}),
     });
 
     const pageItems = res.value ?? [];
@@ -249,7 +207,6 @@ export async function fetchAllGraphPages<T>(params: {
       return { items, truncated: false, found: match };
     }
 
-    // @odata.nextLink is an absolute URL; strip the Graph root to get a relative path
     const rawNext: string | undefined = res["@odata.nextLink"];
     if (rawNext) {
       nextPath = rawNext
@@ -265,12 +222,22 @@ export async function fetchAllGraphPages<T>(params: {
 
 export async function resolveGraphToken(
   cfg: unknown,
-  options?: { preferDelegated?: boolean },
+  options?: { accountId?: string | null; preferDelegated?: boolean },
 ): Promise<string> {
   const assertRequestCurrent = captureGraphRequestCurrentness(captureChannelReadAuthority());
   assertRequestCurrent?.();
-  const msteamsCfg = (cfg as { channels?: { msteams?: MSTeamsConfig } })?.channels?.msteams;
-  const creds = resolveMSTeamsCredentials(msteamsCfg);
+  const openClawCfg = cfg as OpenClawConfig;
+  const {
+    accountId,
+    config: msteamsCfg,
+    credentials: creds,
+  } = resolveMSTeamsRuntimeAccount({
+    cfg: openClawCfg,
+    accountId: options?.accountId,
+  });
+  if (openClawCfg.channels?.msteams?.enabled === false || msteamsCfg.enabled === false) {
+    throw new Error("MS Teams account disabled: " + accountId);
+  }
   if (!creds) {
     throw new Error("MS Teams credentials missing");
   }
@@ -280,18 +247,17 @@ export async function resolveGraphToken(
     );
   }
 
-  // Try delegated token if requested and configured
   if (options?.preferDelegated && msteamsCfg?.delegatedAuth?.enabled && creds.type === "secret") {
     const delegated = await resolveDelegatedAccessToken({
       tenantId: creds.tenantId,
       clientId: creds.appId,
       clientSecret: creds.appPassword,
+      accountId,
     });
     assertRequestCurrent?.();
     if (delegated) {
       return delegated;
     }
-    // Fall through to app-only token
   }
 
   const { app } = await loadMSTeamsSdkWithAuth(creds, resolveMSTeamsSdkCloudOptions(msteamsCfg));
@@ -306,10 +272,6 @@ export async function resolveGraphToken(
     throw new Error("MS Teams graph token unavailable");
   }
   return accessToken;
-}
-
-export async function listTeamsByName(token: string, query: string): Promise<GraphGroup[]> {
-  return (await listTeamsByNameWithPageInfo(token, query)).items;
 }
 
 export async function listTeamsByNameWithPageInfo(
@@ -330,10 +292,6 @@ export async function deleteGraphRequest(params: { token: string; path: string }
     errorPrefix: "Graph DELETE",
   });
   await response.body?.cancel().catch(() => undefined);
-}
-
-export async function listChannelsForTeam(token: string, teamId: string): Promise<GraphChannel[]> {
-  return (await listChannelsForTeamWithPageInfo(token, teamId)).items;
 }
 
 export async function listChannelsForTeamWithPageInfo(

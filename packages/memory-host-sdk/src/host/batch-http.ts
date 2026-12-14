@@ -1,16 +1,16 @@
 import { retryAsync } from "@openclaw/retry";
 import type { SsrFPolicy } from "./openclaw-runtime-network.js";
 import { postJson } from "./post-json.js";
+import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 
-// JSON POST helper for batch APIs with provider-style transient retry.
-
-/** POST JSON and retry provider 429/5xx failures with bounded backoff. */
 export async function postJsonWithRetry<T>(params: {
   url: string;
   headers: Record<string, string>;
   ssrfPolicy?: SsrFPolicy;
   fetchImpl?: typeof fetch;
+  resolveRequestHeaders?: RemoteEmbeddingRequestAuth;
   retryImpl?: typeof retryAsync;
+  signal?: AbortSignal;
   body: unknown;
   errorPrefix: string;
 }): Promise<T> {
@@ -18,12 +18,7 @@ export async function postJsonWithRetry<T>(params: {
   return await retry(
     async () => {
       return await postJson<T>({
-        url: params.url,
-        headers: params.headers,
-        ssrfPolicy: params.ssrfPolicy,
-        fetchImpl: params.fetchImpl,
-        body: params.body,
-        errorPrefix: params.errorPrefix,
+        ...params,
         parse: async (payload) => payload as T,
       });
     },

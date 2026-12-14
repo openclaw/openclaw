@@ -1,9 +1,7 @@
-// Windows launcher normalization for npm/bun wrappers that duplicate node.exe in argv.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const CONTROL_CHARS = new RegExp(String.raw`[\u0000-\u001f\u007f]`, "g");
 
-/** Remove duplicated Windows node launcher argv entries while preserving normal POSIX argv. */
 export function normalizeWindowsArgv(
   argv: string[],
   options: {

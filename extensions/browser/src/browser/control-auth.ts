@@ -1,20 +1,18 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGatewayAuth, ensureGatewayStartupAuth } from "openclaw/plugin-sdk/gateway-runtime";
-import { getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { persistBrowserControlCredential } from "./config-mutations.js";
 
-/** Auth material accepted by browser-control HTTP middleware and clients. */
 export type BrowserControlAuth = {
   token?: string;
   password?: string;
 };
 
-/** Resolve browser-control auth material from config and environment. */
 export function resolveBrowserControlAuth(
   cfg?: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -39,36 +37,33 @@ export function resolveBrowserControlAuth(
   }
 }
 
-/** Return true when startup may auto-generate browser-control auth. */
 export function shouldAutoGenerateBrowserAuth(env: NodeJS.ProcessEnv): boolean {
   const nodeEnv = normalizeLowercaseStringOrEmpty(env.NODE_ENV);
   if (nodeEnv === "test") {
     return false;
   }
   const vitest = normalizeLowercaseStringOrEmpty(env.VITEST);
-  if (vitest && vitest !== "0" && vitest !== "false" && vitest !== "off") {
-    return false;
-  }
-  return true;
+  return !vitest || ["0", "false", "off"].includes(vitest);
 }
 
-function hasExplicitNonStringGatewayCredentialForMode(params: {
-  cfg?: OpenClawConfig;
-  mode: "none" | "trusted-proxy";
-}): boolean {
-  const { cfg, mode } = params;
-  const auth = cfg?.gateway?.auth;
-  if (!auth) {
-    return false;
+let trustedProxyBrowserPassword: string | undefined;
+
+function resolveTrustedProxyBrowserPassword(): {
+  auth: BrowserControlAuth;
+  generatedToken?: string;
+} {
+  if (trustedProxyBrowserPassword) {
+    return { auth: { password: trustedProxyBrowserPassword } };
   }
-  if (mode === "none") {
-    return auth.token != null && typeof auth.token !== "string";
-  }
-  return auth.password != null && typeof auth.password !== "string";
+  trustedProxyBrowserPassword = crypto.randomBytes(24).toString("hex");
+  return {
+    auth: { password: trustedProxyBrowserPassword },
+    generatedToken: trustedProxyBrowserPassword,
+  };
 }
 
 async function generateAndPersistBrowserControlCredential(params: {
-  kind: "token" | "password";
+  kind: "token";
   env: NodeJS.ProcessEnv;
 }): Promise<{
   auth: BrowserControlAuth;
@@ -77,7 +72,6 @@ async function generateAndPersistBrowserControlCredential(params: {
   const credential = crypto.randomBytes(24).toString("hex");
   await persistBrowserControlCredential({ kind: params.kind, value: credential });
 
-  // Re-read to stay consistent with any concurrent config writer.
   const persistedAuth = resolveBrowserControlAuth(getRuntimeConfig(), params.env);
   if (persistedAuth.token || persistedAuth.password) {
     return {
@@ -89,7 +83,6 @@ async function generateAndPersistBrowserControlCredential(params: {
   return { auth: { [params.kind]: credential }, generatedToken: credential };
 }
 
-/** Ensure browser-control auth exists, generating and persisting it when allowed. */
 export async function ensureBrowserControlAuth(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -106,12 +99,10 @@ export async function ensureBrowserControlAuth(params: {
     return { auth };
   }
 
-  // Respect explicit password mode even if currently unset.
   if (params.cfg.gateway?.auth?.mode === "password") {
     return { auth };
   }
 
-  // Re-read latest config to avoid racing with concurrent config writers.
   const latestCfg = getRuntimeConfig();
   const latestAuth = resolveBrowserControlAuth(latestCfg, env);
   if (latestAuth.token || latestAuth.password) {
@@ -122,21 +113,15 @@ export async function ensureBrowserControlAuth(params: {
   }
   const latestMode = latestCfg.gateway?.auth?.mode;
   if (latestMode === "none" || latestMode === "trusted-proxy") {
-    if (
-      hasExplicitNonStringGatewayCredentialForMode({
-        cfg: latestCfg,
-        mode: latestMode,
-      })
-    ) {
-      // Avoid silently overwriting SecretRef-style gateway auth inputs with generated plaintext.
-      // Startup will fail closed if no resolved browser auth is available.
+    const kind = latestMode === "trusted-proxy" ? "password" : "token";
+    const credential = latestCfg.gateway?.auth?.[kind];
+    if (credential != null && typeof credential !== "string") {
       return { auth: latestAuth };
     }
-    // trusted-proxy must use a browser-only password, never a gateway auth token.
-    return await generateAndPersistBrowserControlCredential({
-      kind: latestMode === "trusted-proxy" ? "password" : "token",
-      env,
-    });
+    if (kind === "password") {
+      return resolveTrustedProxyBrowserPassword();
+    }
+    return await generateAndPersistBrowserControlCredential({ kind, env });
   }
 
   const ensured = await ensureGatewayStartupAuth({

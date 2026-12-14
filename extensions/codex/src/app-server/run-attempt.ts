@@ -1,6 +1,8 @@
-import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { activateCodexAttemptTurn } from "./run-attempt-active-turn.js";
 import { cleanupCodexAttempt } from "./run-attempt-cleanup.js";
 import { prepareCodexAttemptConnection } from "./run-attempt-connection.js";
@@ -21,150 +23,200 @@ import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 
 export async function runCodexAppServerAttempt(
-  params: EmbeddedRunAttemptParamsV2,
+  params: CodexRunAttemptParams,
   options: CodexRunAttemptOptions,
 ): Promise<EmbeddedRunAttemptResult> {
   if (
     params.requireWorkspaceOnly === true &&
     (params.disableTools === true ||
-      typeof params.hostCapabilities?.createToolSurface !== "function")
+      typeof params.hostCapabilities?.createToolSurfaceAsync !== "function")
   ) {
     throw new Error("Codex required-root execution requires an enabled host-mediated tool surface");
   }
   const preparation = createCodexAttemptPreparationTiming(params);
   const connection = await preparation.measure("connection", () =>
-    prepareCodexAttemptConnection({ params, options }),
+    prepareCodexAttemptConnection({
+      params: params.continuation
+        ? { ...params, prompt: `${params.continuation.prompt}\n\n${params.prompt}` }
+        : params,
+      options,
+    }),
   );
   try {
+    const fittedPrompt =
+      (await connection.params.hostCapabilities.fitCurrentInput?.({
+        prompt: connection.params.prompt,
+        maxChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
+        stageAttachment: async (maxChars, media) =>
+          (
+            await connection.prepareInputAttachments({
+              maxChars,
+              turn: { media },
+              assertCurrent: () => {},
+            })
+          )?.text,
+      })) ?? connection.params.prompt;
+    const fittedConnection =
+      fittedPrompt === connection.params.prompt
+        ? connection
+        : {
+            ...connection,
+            params: {
+              ...connection.params,
+              prompt: fittedPrompt,
+              transcriptPrompt: connection.params.transcriptPrompt ?? connection.params.prompt,
+            },
+          };
     const runtime = await preparation.measure("runtime", () =>
-      prepareCodexAttemptRuntime(connection),
+      prepareCodexAttemptRuntime(fittedConnection),
     );
-    const attemptTools = await preparation.measure("tools", () =>
-      prepareCodexAttemptTools(runtime),
-    );
-    // Tool preparation transfers these leases before context or native startup can fail.
     try {
-      const attemptContext = await preparation.measure("context", () =>
-        prepareCodexAttemptContext(runtime, attemptTools),
+      const attemptTools = await preparation.measure("tools", () =>
+        prepareCodexAttemptTools(runtime),
       );
-      const attemptPrompt = await preparation.measure("prompt", () =>
-        prepareCodexAttemptPrompt(attemptContext),
-      );
-      const resources = prepareCodexAttemptResources(attemptPrompt);
-      attemptTools.runtimeYieldCompletionClaim.current = () =>
-        resources.state.nativeHookRelay?.hasClaimedDirectChild() ?? false;
-      let activeTurnOwnsCleanup = false;
       try {
-        await preparation.measure("runtime-start", () => startCodexAttemptRuntime(resources));
-
-        const turnRuntime = createCodexAttemptTurnState(resources);
+        const attemptContext = await preparation.measure("context", () =>
+          prepareCodexAttemptContext(runtime, attemptTools),
+        );
+        const attemptPrompt = await preparation.measure("prompt", () =>
+          prepareCodexAttemptPrompt(attemptContext),
+        );
+        const resources = prepareCodexAttemptResources(attemptPrompt);
+        attemptTools.runtimeYieldCompletionClaim.current = () => {
+          if (resources.state.nativeHookRelay?.hasClaimedDirectChild()) {
+            return true;
+          }
+          const pendingChildren =
+            resources.state.nativeSubagentMonitor?.listPendingChildren() ?? [];
+          return pendingChildren.length > 0 ? { pendingChildren } : false;
+        };
+        let activeTurnOwnsCleanup = false;
         try {
-          const lifecycle = createCodexAttemptLifecycleController(resources, turnRuntime);
-          const notifications = createCodexAttemptNotificationController(
-            resources,
-            turnRuntime,
-            lifecycle,
+          const startedResources = await preparation.measure("runtime-start", () =>
+            startCodexAttemptRuntime(resources),
           );
-          const serverRequests = createCodexAttemptServerRequestController(
-            resources,
-            turnRuntime,
-            lifecycle,
-            notifications.waitForNativeTerminalItems,
-          );
-          const { ensureCurrentThreadRoute } = await preparation.measure("thread-route", () =>
-            prepareCodexAttemptRoute(
-              resources,
+
+          const turnRuntime = createCodexAttemptTurnState(startedResources);
+          try {
+            const lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
+            const notifications = createCodexAttemptNotificationController(
+              startedResources,
+              turnRuntime,
+              lifecycle,
+            );
+            const serverRequests = createCodexAttemptServerRequestController(
+              startedResources,
+              turnRuntime,
+              lifecycle,
+              notifications.waitForNativeTerminalItems,
+            );
+            const { ensureCurrentThreadRoute } = await preparation.measure("thread-route", () =>
+              prepareCodexAttemptRoute(
+                startedResources,
+                turnRuntime,
+                notifications,
+                serverRequests.handleServerRequest,
+              ),
+            );
+            const turnRequest = await preparation.measure("turn-request", () =>
+              prepareCodexAttemptTurnRequest(
+                startedResources,
+                turnRuntime,
+                ensureCurrentThreadRoute,
+                notifications.waitForActiveNativeTurnCompletion,
+              ),
+            );
+            preparation.ready();
+            const turnStart = await startCodexAttemptTurn(
+              startedResources,
               turnRuntime,
               notifications,
-              serverRequests.handleServerRequest,
-            ),
-          );
-          const turnRequest = await preparation.measure("turn-request", () =>
-            prepareCodexAttemptTurnRequest(
-              resources,
+              turnRequest,
+            );
+            if ("result" in turnStart) {
+              connection.assertModelExecutionCurrent();
+              return turnStart.result;
+            }
+            const activeTurn = activateCodexAttemptTurn(
+              startedResources,
               turnRuntime,
-              ensureCurrentThreadRoute,
-              notifications.waitForActiveNativeTurnCompletion,
-            ),
-          );
-          preparation.ready();
-          const turnStart = await startCodexAttemptTurn(
-            resources,
-            turnRuntime,
-            notifications,
-            turnRequest,
-          );
-          if ("result" in turnStart) {
-            connection.assertModelExecutionCurrent();
-            return turnStart.result;
-          }
-          const activeTurn = activateCodexAttemptTurn(
-            resources,
-            turnRuntime,
-            lifecycle,
-            notifications,
-            turnStart,
-          );
-          activeTurnOwnsCleanup = true;
-          let finalizedResult: EmbeddedRunAttemptResult | undefined;
-          try {
+              lifecycle,
+              notifications,
+              turnStart,
+              turnRequest.codexModelCallDiagnostics.emitResponseObserved,
+            );
+            activeTurnOwnsCleanup = true;
+            let finalizedResult: EmbeddedRunAttemptResult | undefined;
             try {
-              await activeTurn.ready;
-              finalizedResult = await finalizeCodexAttempt(
-                resources,
-                turnRuntime,
-                lifecycle,
-                notifications,
-                turnRequest,
-                activeTurn,
-              );
-            } finally {
-              await cleanupCodexAttempt(resources, turnRuntime, lifecycle, turnRequest, activeTurn);
+              try {
+                await activeTurn.ready;
+                finalizedResult = await finalizeCodexAttempt(
+                  startedResources,
+                  turnRuntime,
+                  lifecycle,
+                  notifications,
+                  turnRequest,
+                  activeTurn,
+                );
+              } finally {
+                await cleanupCodexAttempt(
+                  startedResources,
+                  turnRuntime,
+                  lifecycle,
+                  turnRequest,
+                  activeTurn,
+                );
+              }
+            } catch (error) {
+              connection.assertModelExecutionCurrent();
+              if (!finalizedResult || !turnRuntime.state.pluginRuntimeRefreshStop) {
+                throw error;
+              }
+              const original = attemptTerminal.project(finalizedResult.terminal).promptError;
+              finalizedResult.terminal = attemptTerminal.merge(finalizedResult.terminal, {
+                kind: "failed",
+                source: "prompt",
+                error: new AggregateError(
+                  original ? [original, error] : [error],
+                  "Plugin runtime changed, but native continuation failed. Inspect the existing thread before continuing; do not repeat completed actions.",
+                ),
+              });
+              delete finalizedResult.pluginRuntimeRefreshMessages;
+              delete finalizedResult.settledTurnFinalizationContext;
             }
-          } catch (error) {
-            if (!finalizedResult || !turnRuntime.state.pluginRuntimeRefreshStop) {
-              throw error;
+            if (
+              startedResources.state.executionDisconnectError &&
+              !connection.terminalState.explicitCancellationObserved
+            ) {
+              throw startedResources.state.executionDisconnectError;
             }
-            // A failed handoff still owns completed effects. Return their replay
-            // evidence rather than throwing them away at the cleanup boundary.
-            const original = attemptTerminal.project(finalizedResult.terminal).promptError;
-            finalizedResult.terminal = attemptTerminal.merge(finalizedResult.terminal, {
-              kind: "failed",
-              source: "prompt",
-              error: new AggregateError(
-                original ? [original, error] : [error],
-                "Plugin runtime changed, but native continuation failed. Inspect the existing thread before continuing; do not repeat completed actions.",
-              ),
-            });
-            delete finalizedResult.pluginRuntimeRefreshMessages;
-            delete finalizedResult.settledTurnFinalizationContext;
+            connection.assertModelExecutionCurrent();
+            return finalizedResult;
+          } finally {
+            turnRuntime.deadlines.dispose();
           }
-          // Cleanup retires the execution lease; only then can device loss no longer
-          // race the final result captured during asynchronous terminal processing.
-          if (
-            resources.state.executionDisconnectError &&
-            !connection.terminalState.explicitCancellationObserved
-          ) {
-            throw resources.state.executionDisconnectError;
-          }
-          connection.assertModelExecutionCurrent();
-          return finalizedResult;
         } finally {
-          turnRuntime.deadlines.dispose();
+          if (!activeTurnOwnsCleanup) {
+            await resources.cleanupBeforeActiveTurn();
+          }
         }
       } finally {
-        if (!activeTurnOwnsCleanup) {
-          await resources.cleanupBeforeActiveTurn();
-        }
+        await attemptTools.disposeTools(
+          connection.runAbortController.signal.aborted ? "cancel" : "error",
+        );
       }
     } finally {
-      await attemptTools.disposeTools(
-        connection.runAbortController.signal.aborted ? "cancel" : "error",
-      );
+      runtime.nativeExecutionPolicy.release();
     }
+  } catch (error) {
+    throw codexPrewriteRejectionCause(error);
   } finally {
-    // Preparation can fail before the active turn installs its terminal freeze.
-    connection.cancellation.dispose();
-    connection.releaseModelExecution();
+    try {
+      connection.cancellation.dispose();
+      connection.releaseModelExecution();
+      connection.releaseSandboxContext();
+    } finally {
+      connection.releaseBindingAuthority();
+    }
   }
 }

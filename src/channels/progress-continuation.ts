@@ -1,7 +1,7 @@
 import type { ChannelProgressDraftCompositorSnapshot } from "./progress-draft-compositor.types.js";
+import type { ItemProgressPayload } from "./progress-draft-events.js";
 
-/** Positive platform evidence plus data-only presentation state, never a transport callback. */
-type ProgressContinuationReceipt = {
+export type ProgressContinuationReceipt = {
   channel: string;
   accountId?: string;
   to: string;
@@ -15,7 +15,12 @@ export type ProgressContinuationState = {
   operationId: string;
 };
 
+export type ProgressContinuationDraft = {
+  push: (item: ItemProgressPayload) => void;
+  retire: () => void;
+};
+
 export type ProgressContinuationCapability = {
-  adopt: (this: void, receipt: ProgressContinuationReceipt) => Promise<boolean>;
+  adopt: (this: void, draft: ProgressContinuationDraft) => boolean;
   close: () => void;
 };

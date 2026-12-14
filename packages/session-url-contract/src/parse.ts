@@ -14,13 +14,7 @@ export type ControlUiSessionPathTarget =
       kind: "short";
       agentId: string;
       shortId: string;
-      /** Exact decoded key candidate for route resolution after a short lookup misses. */
       literalSessionKey: string;
-      /**
-       * Display-name slug that preceded the id, when the reference carried one. The id
-       * stays authoritative; this only breaks a tie between sessions whose ids share the
-       * given prefix, so a short link keeps resolving to one session.
-       */
       slugHint?: string;
     }
   | {
@@ -30,15 +24,6 @@ export type ControlUiSessionPathTarget =
       sessionKey: string;
       slugCandidate?: string;
     };
-
-function normalizePath(path: string): string {
-  const trimmed = path.trim();
-  if (!trimmed) {
-    return "/";
-  }
-  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withSlash.length > 1 && withSlash.endsWith("/") ? withSlash.slice(0, -1) : withSlash;
-}
 
 function decodePathSegment(segment: string): string | null {
   if (segment === "~dot") {
@@ -59,7 +44,10 @@ export function parseControlUiSessionPath(
   basePath = "",
   mainKey?: string,
 ): ControlUiSessionPathTarget | null {
-  const normalizedPath = normalizePath(pathname);
+  const trimmed = pathname.trim();
+  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const normalizedPath =
+    withSlash.length > 1 && withSlash.endsWith("/") ? withSlash.slice(0, -1) : withSlash;
   for (const namespace of ["chat", "dashboard"] as const) {
     const prefix = `${normalizeControlUiBasePath(basePath)}/${namespace}/`;
     if (!normalizedPath.startsWith(prefix)) {

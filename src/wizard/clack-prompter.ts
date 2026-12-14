@@ -35,8 +35,6 @@ import {
 import type { WizardProgress, WizardPrompter, WizardPromptNavigation } from "./prompts.js";
 import { WizardCancelledError, WizardNavigationError } from "./prompts.js";
 
-// Same species as the pixel-mascot banner, compressed into a four-column
-// spinner for long-running wizard steps.
 const CLAW_SPINNER_FRAMES = ["(\\/)", "(||)", "(--)", "(||)"];
 function guardCancel<T>(value: T | symbol, output: NodeJS.WriteStream, signal?: AbortSignal): T {
   if (value === CANCEL_SYMBOL) {
@@ -67,43 +65,16 @@ function resolveNavigationDirection(
   return undefined;
 }
 
-function hasPromptNavigation(navigation: WizardPromptNavigation | undefined): boolean {
-  return navigation?.canGoBack === true || navigation?.canGoForward === true;
-}
-
-async function withHorizontalCursorActionsDisabled<T>(
-  disabled: boolean,
-  work: () => Promise<T>,
-): Promise<T> {
-  if (!disabled) {
-    return await work();
-  }
-
-  const hadLeft = settings.actions.has("left");
-  const hadRight = settings.actions.has("right");
-  settings.actions.delete("left");
-  settings.actions.delete("right");
-  try {
-    return await work();
-  } finally {
-    if (hadLeft) {
-      settings.actions.add("left");
-    }
-    if (hadRight) {
-      settings.actions.add("right");
-    }
-  }
-}
-
 async function runPromptWithNavigation<T>(
   navigation: WizardPromptNavigation | undefined,
   work: (signal: AbortSignal | undefined) => Promise<T | symbol>,
   output: NodeJS.WriteStream,
   externalSignal?: AbortSignal,
 ): Promise<T> {
-  // Restore cursor actions after cancellation handling and stdin cleanup, so
-  // Clack cannot consume navigation keys during prompt finalization.
-  return await withHorizontalCursorActionsDisabled(hasPromptNavigation(navigation), async () => {
+  const navigationEnabled = navigation?.canGoBack === true || navigation?.canGoForward === true;
+  const hadLeft = navigationEnabled && settings.actions.delete("left");
+  const hadRight = navigationEnabled && settings.actions.delete("right");
+  try {
     const controller = new AbortController();
     const signal = externalSignal
       ? AbortSignal.any([controller.signal, externalSignal])
@@ -115,8 +86,6 @@ async function runPromptWithNavigation<T>(
       if (cancellationImmediate || signal.aborted || navigationDirection) {
         return;
       }
-      // Input completion can settle Clack in the same event dispatch. Defer the
-      // fallback abort so Clack owns finalization when it consumed the input.
       cancellationImmediate = setImmediate(() => {
         cancellationImmediate = undefined;
         if (!promptSettled && !signal.aborted && !navigationDirection) {
@@ -158,10 +127,17 @@ async function runPromptWithNavigation<T>(
       process.stdin.off("end", queueCancellation);
       process.stdin.off("keypress", onKeypress);
     }
-  });
+  } finally {
+    if (hadLeft) {
+      settings.actions.add("left");
+    }
+    if (hadRight) {
+      settings.actions.add("right");
+    }
+  }
 }
 
-export function tokenizedOptionFilter<T>(search: string, option: Option<T>): boolean {
+function tokenizedOptionFilter<T>(search: string, option: Option<T>): boolean {
   const tokens = normalizeLowercaseStringOrEmpty(search)
     .split(/\s+/)
     .filter((token) => token.length > 0);
@@ -206,7 +182,7 @@ export function createClackPrompter(
             : params.navigation
               ? selectWithNavigationFooter
               : select;
-          return await prompt({
+          return await prompt<(typeof params.options)[number]["value"]>({
             message,
             options,
             initialValue: params.initialValue,
@@ -311,8 +287,6 @@ export function createClackPrompter(
         fallback: "none",
         stream: output,
       });
-      // Drive both Clack spinner UI and OSC progress output for terminals that
-      // display command progress outside the prompt line.
       return {
         update: (message) => {
           spin.message(message);

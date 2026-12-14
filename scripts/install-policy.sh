@@ -1,5 +1,143 @@
 #!/bin/bash
-# Shared by both installer profiles; only function definitions belong here.
+
+
+can_refresh_stopped_gateway() {
+
+    if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
+        return 0
+    fi
+    printf "Leaving the stopped Gateway's service files unchanged. Check them with: %q gateway status --deep\n" "$1" >&2
+    return 1
+}
+
+validate_git_checkout() {
+    local repo_dir="$1"
+    if [[ ! -e "$repo_dir/.git" ]]; then
+        [[ ! -d "$repo_dir" || -z "$(ls -A "$repo_dir" 2>/dev/null || true)" ]] && return 0
+        installer_error "Git install dir exists but is not a git repo: ${repo_dir}. Choose the checkout root containing .git or a new empty directory, then retry."
+        return 1
+    fi
+
+
+    if git --git-dir="$repo_dir/.git" --work-tree="$repo_dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
+        return 0
+    fi
+    installer_error "Git checkout has no commit: ${repo_dir}. Move or remove this incomplete checkout, then retry."
+    return 1
+}
+
+detect_downloader() {
+    if command -v curl &> /dev/null; then
+        DOWNLOADER="curl"
+        return 0
+    fi
+    if command -v wget &> /dev/null; then
+        DOWNLOADER="wget"
+        return 0
+    fi
+    installer_error "Missing downloader (curl or wget required)"
+    exit 1
+}
+
+download_file() {
+    local url="$1"
+    local output="$2"
+    local redirect_mode="${3:-follow}"
+    if [[ -z "$DOWNLOADER" ]]; then
+        detect_downloader
+    fi
+    if [[ "$DOWNLOADER" == "curl" ]]; then
+        if [[ "$redirect_mode" == "deny" ]]; then
+            curl -fsSL --max-redirs 0 --proto '=https' --tlsv1.2 \
+                --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
+                --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
+                --retry 3 --retry-delay 1 --retry-connrefused \
+                -o "$output" "$url"
+            return
+        fi
+
+        curl -fsSL --proto '=https' --tlsv1.2 \
+            --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
+            --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
+            --retry 3 --retry-delay 1 --retry-connrefused \
+            -o "$output" "$url"
+        return
+    fi
+    if [[ "$redirect_mode" == "deny" ]]; then
+        wget -q --max-redirect=0 --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$UPDATE_NETWORK_TIMEOUT_SECONDS" -O "$output" "$url"
+        return
+    fi
+    wget -q --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$UPDATE_NETWORK_TIMEOUT_SECONDS" -O "$output" "$url"
+}
+
+warn_node_security_patch() {
+    local version="${1#v}" major minor patch
+    [[ "${NODE_SECURITY_WARNING_PRINTED:-0}" != 1 ]] || return 0
+    [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
+    major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+    if { ((major == 24)) && { ((minor < 22)) || ((minor == 22 && patch < 1)); }; } ||
+        { ((major == 26)) && { ((minor < 12)) || ((minor == 12 && patch < 1)); }; }; then
+        printf '%s\n' "SECURITY WARNING: Node.js ${version} may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime." >&2
+        NODE_SECURITY_WARNING_PRINTED=1
+    fi
+    return 0
+}
+
+node_binary_has_safe_sqlite() {
+    local node_bin="$1"
+    "$node_bin" -e '
+        const { DatabaseSync } = require("node:sqlite");
+        const db = new DatabaseSync(":memory:");
+        try {
+            const value = db.prepare("SELECT sqlite_version() AS version").get()?.version;
+            const match = typeof value === "string" ? /^(\d+)\.(\d+)\.(\d+)$/.exec(value) : null;
+            const major = Number(match?.[1]);
+            const minor = Number(match?.[2]);
+            const patch = Number(match?.[3]);
+            const safe =
+                major > 3 ||
+                (major === 3 &&
+                    (minor > 51 ||
+                        (minor === 51 && patch >= 3) ||
+                        (minor === 50 && patch >= 7) ||
+                        (minor === 44 && patch >= 6)));
+            const text = "a\u0000b\u0000";
+            const bytes = Buffer.from(text, "utf8");
+            const json = JSON.stringify({ value: text });
+            db.exec("CREATE TABLE probe (text_value TEXT, blob_value BLOB, json_value TEXT)");
+            db.prepare("INSERT INTO probe VALUES (?, ?, ?)").run(text, bytes, json);
+            const row = db.prepare("SELECT text_value, blob_value, json_value FROM probe").get();
+            const textSafe = typeof row?.text_value === "string" && row.text_value.length === text.length && Buffer.from(row.text_value, "utf8").equals(bytes);
+            const blobSafe = row?.blob_value instanceof Uint8Array && Buffer.from(row.blob_value).equals(bytes);
+            const jsonSafe = row?.json_value === json && JSON.parse(row.json_value).value === text;
+            if (!textSafe) {
+                console.error("Node " + process.versions.node + ": node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.16+/26.1+ or a build with the fix");
+            } else if (!blobSafe || !jsonSafe) {
+                console.error("Node " + process.versions.node + ": node:sqlite NUL round-trip capability check failed; use 24.16+/26.1+ or a build with the fix");
+            } else if (!safe) {
+                console.error("Node " + process.versions.node + ": SQLite " + value + " is not WAL-reset-safe");
+            }
+            if (!safe || !textSafe || !blobSafe || !jsonSafe) process.exitCode = 1;
+        } finally {
+            db.close();
+        }
+    ' --no-warnings >/dev/null
+}
+
+node_binary_sqlite_version() {
+    local node_bin="$1"
+    local version
+    version="$("$node_bin" -e '
+        const { DatabaseSync } = require("node:sqlite");
+        const db = new DatabaseSync(":memory:");
+        try {
+            process.stdout.write(String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? "unknown"));
+        } finally {
+            db.close();
+        }
+    ' 2>/dev/null || true)"
+    printf '%s\n' "${version:-unavailable}"
+}
 
 resolve_npm_config_path() {
     local raw="$1"
@@ -86,9 +224,26 @@ npm_config_has_raw_key() {
     return 1
 }
 
+npm_freshness_flag() {
+    local npm_cmd="$1"
+    local freshness_flag="--min-release-age=0"
+    local min_release_age=""
+    min_release_age="$(env -u NPM_CONFIG_BEFORE -u npm_config_before "$npm_cmd" config get min-release-age --global 2>/dev/null || true)"
+    if npm_config_has_raw_key "$npm_cmd" "min-release-age"; then
+        freshness_flag="--min-release-age=0"
+    elif [[ -z "$min_release_age" || "$min_release_age" == "null" || "$min_release_age" == "undefined" ]]; then
+        local before_value=""
+        before_value="$(env -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" config get before --global 2>/dev/null || true)"
+        if [[ -n "$before_value" && "$before_value" != "null" && "$before_value" != "undefined" ]]; then
+            freshness_flag="--before=$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')"
+        fi
+    fi
+    printf '%s\n' "$freshness_flag"
+}
+
 npm_lifecycle_allow_arg() {
     local npm_cmd="$1" spec="$2" npm_cwd="${3:-$PWD}" exact_identity="${4:-}" version="" output=""
-    if ! version="$("$npm_cmd" --version 2>/dev/null)"; then
+    if ! version="$("$npm_cmd" --version --global 2>/dev/null)"; then
         installer_npm_version_error "$npm_cmd"
         return 1
     fi
@@ -147,8 +302,8 @@ run_pnpm() (
         shift 2
     fi
     cd "$repo_dir" || return 1
-    # Pin nested commands and inherited roots only for this child. Corepack's
-    # cold-cache prompt would otherwise wait invisibly in the version probe.
+
+
     env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH="${PNPM_CMD[0]%/*}:$PATH" \
       NPM_CONFIG_WORKSPACE_DIR="$PWD" npm_config_workspace_dir="$PWD" \
       PNPM_CONFIG_LOCKFILE_DIR="$PWD" pnpm_config_lockfile_dir="$PWD" \
@@ -163,14 +318,27 @@ should_prefer_offline_pnpm_install() {
     [[ -z "$configured" || "$configured" == "undefined" || "$configured" == "null" ]]
 }
 
+
+
+installer_npm_view() {
+    installer_npm view "$@" --global --no-json
+}
+
+is_published_npm_version() {
+    local value="${1:-}"
+    [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]] || return 1
+
+    [[ ! "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ ]]
+}
+
 resolve_git_openclaw_ref() {
     local requested="${OPENCLAW_VERSION:-latest}"
     local resolved_version=""
 
     case "$requested" in
         ""|latest|next|beta)
-            resolved_version="$(installer_npm view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
-            if [[ -n "$resolved_version" ]]; then
+            resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
+            if is_published_npm_version "$resolved_version"; then
                 echo "v${resolved_version}"
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
                 echo "main"
@@ -206,12 +374,232 @@ verify_git_rebase_recovery() {
         [[ ! -d "$git_dir/rebase-merge" && ! -d "$git_dir/rebase-apply" ]]
 }
 
+probe_git_remote_ref() {
+    local repo_dir="$1" ref="$2" attempt diagnostic probe_status
+    for attempt in 1 2 3; do
+        if diagnostic="$(git -C "$repo_dir" ls-remote --exit-code origin "$ref" "${ref}^{}" 2>&1)"; then
+            printf '%s\n' "$diagnostic"
+            return 0
+        else
+            probe_status=$?
+        fi
+
+        (( probe_status != 2 )) || return 2
+
+        printf '%s\n' "$diagnostic" | sed -E \
+            -e 's#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+#[redacted-url]#g' \
+            -e 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]):.*/\1: [redacted]/g' \
+            -e 's/(gh[pousr]_[[:alnum:]_]+|github_pat_[[:alnum:]_]+)/[redacted]/g' >&2
+        if (( attempt == 3 )) || printf '%s\n' "$diagnostic" | grep -Eqi \
+            'Authentication failed|Permission denied|Host key verification failed|could not read (Username|Password)|certificate verification failed|SSL certificate problem' ||
+            ! printf '%s\n' "$diagnostic" | grep -Eqi \
+            'Could not resolve (host|proxy)|Failed to connect|Connection.*(timed out|reset|closed|refused)|timed out|Network is unreachable|No route to host|Broken pipe|TLS connection was non-properly terminated|Empty reply from server|Send failure|Recv failure|GnuTLS recv error|Error in the pull function|SSL_ERROR_SYSCALL|transfer closed with|HTTP/2 stream .*not closed cleanly|RPC failed; curl (5|6|7|18|28|35|52|55|56|92)( |$)|requested URL returned error: (408|429|5[0-9][0-9])'; then
+            return "$probe_status"
+        fi
+        printf 'Retrying Git ref lookup (%s/3)\n' "$((attempt + 1))" >&2
+        sleep "$attempt"
+    done
+}
+
+checkout_git_openclaw_ref() {
+    local repo_dir="$1" ref="$2"
+    local original_head="" original_status="" branch_worktree=""
+    local namespaces=(heads tags)
+
+    GIT_REF_KIND=""
+
+    [[ -n "$ref" ]] || return 0
+
+
+
+    if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
+        if ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "$ref" 2>/dev/null; then
+            if ! installer_step "Fetching requested commit" git -C "$repo_dir" fetch --no-tags origin "$ref"; then
+                installer_error "Could not fetch requested git commit: ${ref}"
+                return 1
+            fi
+        fi
+        if ! git -C "$repo_dir" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
+            installer_error "Requested git version is not a commit: ${ref}"
+            return 1
+        fi
+        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$ref"
+        GIT_REF_KIND="immutable"
+        return 0
+    fi
+
+    if [[ "$ref" == "main" ]]; then
+        if [[ "$(git -C "$repo_dir" symbolic-ref --quiet HEAD || true)" != "refs/heads/main" ]]; then
+            branch_worktree="$(git -C "$repo_dir" branch --list main --format='%(worktreepath)')"
+        fi
+        installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
+        local checkout_args=(main)
+        if [[ -n "$branch_worktree" ]]; then
+            checkout_args=(--detach refs/heads/main)
+        elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
+            checkout_args=(-b main refs/remotes/origin/main)
+        fi
+        installer_step "Checking out main" git -C "$repo_dir" checkout "${checkout_args[@]}"
+        if [[ "$GIT_UPDATE" == "1" ]]; then
+            if ! original_head="$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null)" ||
+               ! original_status="$(git -C "$repo_dir" status --porcelain=v1 --untracked-files=all 2>/dev/null)"; then
+                installer_error "Could not record repository state before updating from origin/main"
+                return 1
+            fi
+            if ! installer_step "Updating repository" git -C "$repo_dir" rebase origin/main; then
+                if verify_git_rebase_recovery "$repo_dir" "$original_head" "$original_status"; then
+                    installer_error "Could not update repository from origin/main; the checkout was restored to its pre-update state"
+                else
+                    installer_error "Could not update repository from origin/main; checkout recovery was not verified. Run git -C \"$repo_dir\" rebase --abort and inspect the checkout before retrying"
+                fi
+                return 1
+            fi
+        fi
+        GIT_REF_KIND="moving"
+        return 0
+    fi
+
+
+
+    if [[ "$ref" == v[0-9]* ]]; then
+        namespaces=(tags heads)
+    fi
+
+    local namespace="" remote_refs=""
+    local probe_status=0
+    for namespace in "${namespaces[@]}"; do
+        if remote_refs="$(probe_git_remote_ref "$repo_dir" "refs/${namespace}/${ref}")"; then
+            if [[ "$namespace" == "heads" ]]; then
+                installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
+                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/remotes/origin/$ref"
+                GIT_REF_KIND="moving"
+            else
+                local tag_depth="" tag_commit=""
+                tag_commit="$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${ref}" '$2 == ref { direct=$1 } $2 == ref"^{}" { peeled=$1 } END { print peeled ? peeled : direct }')"
+
+
+                if [[ "$(git -C "$repo_dir" rev-parse --is-shallow-repository)" == true ]] &&
+                    ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "${tag_commit}^{commit}" 2>/dev/null; then
+                    tag_depth="--depth=1"
+                fi
+                installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/tags/${ref}:refs/tags/${ref}" ${tag_depth:+"$tag_depth"}
+                if ! git -C "$repo_dir" rev-parse --verify --quiet "refs/tags/${ref}^{commit}" >/dev/null; then
+                    installer_error "Requested git version is not a commit: ${ref}"
+                    return 1
+                fi
+                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/tags/${ref}"
+                GIT_REF_KIND="immutable"
+            fi
+            return 0
+        else
+            probe_status=$?
+        fi
+        if (( probe_status != 2 )); then
+            installer_error "Could not resolve requested git ref: ${ref}"
+            return 1
+        fi
+    done
+
+    installer_error "Requested git version not found: ${ref}"
+    return 1
+}
+
+git_install_checkout_status() {
+    local repo_dir="$1" status
+    shift
+    status="$(git -C "$repo_dir" status --porcelain "$@")" || return $?
+    printf '%s\n' "$status" | sed '/^?? \.openclaw-launcher$/d'
+}
+
+classify_git_install_checkout() {
+    local repo_dir="$1" ref="$2" status
+    GIT_REF_KIND=""
+    if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
+        if ! status="$(git_install_checkout_status "$repo_dir" --untracked-files=normal)"; then
+            installer_error "Cannot install commit $ref: could not check the checkout for local changes."
+            return 1
+        fi
+        [[ -z "$status" ]] && return 0
+        installer_error "Cannot install commit $ref: the checkout has local changes. Commit or stash them (including untracked files), or choose a clean --git-dir."
+        return 1
+    fi
+    [[ -n "$(git_install_checkout_status "$repo_dir" 2>/dev/null || true)" ]] || return 0
+    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
+        GIT_REF_KIND="moving"
+    else
+        GIT_REF_KIND="immutable"
+    fi
+}
+
+activate_git_checkout_cli() {
+    local node_bin="$1" repo_dir="$2"
+    if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
+        installer_error "Git replacement failed CLI verification"
+        return 1
+    fi
+    rm -f "$repo_dir/.openclaw-launcher" || return $?
+    if [[ -d "$repo_dir/.git" ]]; then
+        rm -f "$repo_dir/.git/openclaw-launcher" || return $?
+    fi
+}
+
 git_install_lockfile_flag() {
     if [[ "$1" == "moving" ]]; then
         echo "--no-frozen-lockfile"
     else
         echo "--frozen-lockfile"
     fi
+}
+
+publish_git_clone_staging() {
+    local source="$1" target="$2" preserve_target="$3"
+    if [[ "$preserve_target" == 0 ]]; then
+        if [[ -e "$target" || -L "$target" ]]; then
+            echo "Git install dir appeared while cloning: ${target}" >&2
+            return 1
+        fi
+        mv "$source" "$target"
+        return
+    fi
+    if [[ ! -d "$target" || -L "$target" || "$(ls -A "$target")" != "$(basename "$source")" ]]; then
+        echo "Git install dir appeared while cloning: ${target}" >&2
+        return 1
+    fi
+    local entry name git_entry="" moved_count=0 publish_failed=0 rollback_failed=0 recovery
+    local -a entries=() moved=()
+    while IFS= read -r entry; do
+        name="${entry##*/}"
+        if [[ "$name" == ".git" ]]; then
+            git_entry="$name"
+        else
+            entries+=("$name")
+        fi
+    done < <(find "$source" -mindepth 1 -maxdepth 1 -print)
+
+    [[ -n "$git_entry" ]] && entries+=("$git_entry")
+    if (( ${#entries[@]} > 0 )); then
+        for name in "${entries[@]}"; do
+            if ! mv "${source}/${name}" "${target}/${name}"; then
+                publish_failed=1
+                break
+            fi
+            moved+=("$name")
+            moved_count=$((moved_count + 1))
+        done
+    fi
+    if (( publish_failed == 0 )) && rmdir "$source"; then
+        return 0
+    fi
+    while (( moved_count > 0 )); do
+        moved_count=$((moved_count - 1))
+        mv "${target}/${moved[$moved_count]}" "${source}/${moved[$moved_count]}" || rollback_failed=1
+    done
+    if (( rollback_failed != 0 )); then
+        recovery="$source"
+        mv "$source" "${source}.recovery" && recovery="${source}.recovery"
+        echo "Could not publish or fully roll back the cloned checkout at ${target}; recovery files remain at ${recovery}" >&2
+    fi
+    return 1
 }
 
 clone_git_checkout_transactionally() {
@@ -238,58 +626,8 @@ clone_git_checkout_transactionally() {
         return "$clone_status"
     fi
 
-    if ! node - "$staging_dir" "$repo_dir" "$preserve_repo_dir" <<'NODE'
-const fs = require("node:fs");
-const [source, target, preserveTarget] = process.argv.slice(2);
-if (preserveTarget === "0") {
-  try {
-    fs.lstatSync(target);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-    fs.renameSync(source, target);
-    process.exit(0);
-  }
-  throw new Error(`Git install dir appeared while cloning: ${target}`);
-}
-const expected = preserveTarget === "1" ? [source.slice(source.lastIndexOf("/") + 1)] : [];
-if (!fs.statSync(target).isDirectory() || fs.readdirSync(target).sort().join("\0") !== expected.sort().join("\0")) {
-  throw new Error(`Git install dir appeared while cloning: ${target}`);
-}
-const entries = fs.readdirSync(source).sort((a, b) => (a === ".git" ? 1 : b === ".git" ? -1 : 0));
-const moved = [];
-try {
-  for (const entry of entries) {
-    fs.renameSync(`${source}/${entry}`, `${target}/${entry}`);
-    moved.push(entry);
-  }
-  fs.rmdirSync(source);
-} catch (error) {
-  const rollbackErrors = [];
-  for (const entry of moved.reverse()) {
-    try {
-      fs.renameSync(`${target}/${entry}`, `${source}/${entry}`);
-    } catch (rollbackError) {
-      rollbackErrors.push(rollbackError);
-    }
-  }
-  if (rollbackErrors.length > 0) {
-    let recovery = source;
-    try {
-      recovery = `${source}.recovery`;
-      fs.renameSync(source, recovery);
-    } catch (recoveryError) {
-      rollbackErrors.push(recoveryError);
-      recovery = source;
-    }
-    throw new AggregateError(
-      [error, ...rollbackErrors],
-      `Could not publish or fully roll back the cloned checkout at ${target}; recovery files remain at ${recovery}`,
-    );
-  }
-  throw error;
-}
-NODE
-    then
+
+    if ! publish_git_clone_staging "$staging_dir" "$repo_dir" "$preserve_repo_dir"; then
         installer_clone_error "$repo_dir"
     fi
 }
@@ -306,7 +644,7 @@ repo_pnpm_spec() {
 }
 
 to_lowercase_ascii() {
-    # macOS still ships Bash 3.2, so avoid `${value,,}` here.
+
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'
 }
 

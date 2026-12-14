@@ -19,29 +19,25 @@ export type A2aMessageRecord = {
   metadata?: Record<string, unknown>;
 };
 
-type A2aTaskStatus =
-  | { state: "TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING"; timestamp: string }
-  | {
-      state:
-        | "TASK_STATE_COMPLETED"
-        | "TASK_STATE_FAILED"
-        | "TASK_STATE_CANCELED"
-        | "TASK_STATE_REJECTED";
-      timestamp: string;
-      message?: A2aMessageRecord;
-    };
-
-type A2aTaskArtifact = {
-  artifactId: string;
-  name?: string;
-  parts: A2aMessagePart[];
-};
-
 export type A2aTaskRecord = {
   id: string;
   contextId: string;
-  status: A2aTaskStatus;
-  artifacts: A2aTaskArtifact[];
+  status:
+    | { state: "TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING"; timestamp: string }
+    | {
+        state:
+          | "TASK_STATE_COMPLETED"
+          | "TASK_STATE_FAILED"
+          | "TASK_STATE_CANCELED"
+          | "TASK_STATE_REJECTED";
+        timestamp: string;
+        message?: A2aMessageRecord;
+      };
+  artifacts: {
+    artifactId: string;
+    name?: string;
+    parts: A2aMessagePart[];
+  }[];
   history: A2aMessageRecord[];
 };
 
@@ -86,8 +82,6 @@ export const A2aTaskRequestParamsSchema = z.object({
 
 type A2aCanonicalMethod = "SendMessage" | "GetTask";
 
-// Hermes-generation A2A 0.3 peers use dotted RPC names; only these three
-// explicitly supported interoperability aliases are accepted.
 const A2A_METHOD_ALIASES: Readonly<Record<string, A2aCanonicalMethod>> = {
   SendMessage: "SendMessage",
   GetTask: "GetTask",
@@ -96,21 +90,21 @@ const A2A_METHOD_ALIASES: Readonly<Record<string, A2aCanonicalMethod>> = {
 };
 
 const A2A_UNSUPPORTED_METHODS = new Set([
-  // Cancellation is refused rather than faked: a dispatched agent run has no
-  // plugin-facing abort seam, so acknowledging it would report a terminal state
-  // while the run kept using tools.
   "CancelTask",
   "tasks/cancel",
   "ListTasks",
   "SendStreamingMessage",
   "SubscribeToTask",
+  "GetExtendedAgentCard",
+]);
+
+const A2A_UNSUPPORTED_PUSH_METHODS = new Set([
   "CreateTaskPushNotificationConfig",
   "SetTaskPushNotificationConfig",
   "GetTaskPushNotificationConfig",
   "ListTaskPushNotificationConfig",
   "ListTaskPushNotificationConfigs",
   "DeleteTaskPushNotificationConfig",
-  "GetExtendedAgentCard",
 ]);
 
 export function resolveA2aRpcMethod(
@@ -118,6 +112,9 @@ export function resolveA2aRpcMethod(
 ): A2aCanonicalMethod | "unsupported" | undefined {
   if (Object.hasOwn(A2A_METHOD_ALIASES, method)) {
     return A2A_METHOD_ALIASES[method];
+  }
+  if (A2A_UNSUPPORTED_PUSH_METHODS.has(method)) {
+    throw new A2aProtocolError(-32003, "Push notifications are not supported");
   }
   return A2A_UNSUPPORTED_METHODS.has(method) ? "unsupported" : undefined;
 }
@@ -129,7 +126,7 @@ export function extractA2aMessageText(parts: unknown[]): string | undefined {
     if (!parsed.success) {
       continue;
     }
-    if (typeof parsed.data.text === "string") {
+    if (parsed.data.text !== undefined) {
       textParts.push(parsed.data.text);
     } else if (Object.hasOwn(parsed.data, "data") && parsed.data.data !== undefined) {
       textParts.push(JSON.stringify(parsed.data.data));
@@ -145,7 +142,6 @@ export function extractA2aMessageText(parts: unknown[]): string | undefined {
   }
 
   const prefixBytes = A2A_MESSAGE_MAX_BYTES - Buffer.byteLength(A2A_TRUNCATION_MARKER);
-  // Preserve TextDecoder's leading-BOM removal for truncated messages.
   return truncateUtf8Prefix(text, prefixBytes).replace(/^\uFEFF/, "") + A2A_TRUNCATION_MARKER;
 }
 

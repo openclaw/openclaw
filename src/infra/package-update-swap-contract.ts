@@ -1,4 +1,6 @@
 import type { LocalPackageOverridesResult } from "./package-local-overrides-shared.js";
+import type { PackageReleaseRecord, PackageReleaseTarget } from "./package-release-slot.js";
+import type { PackageActivationRuntime } from "./package-update-activation-runtime.types.js";
 import type { PackagePostInstallVerifier } from "./package-update-verification-step.js";
 import type { ResolvedGlobalInstallTarget } from "./update-global.js";
 import type { NativePackageStage } from "./update-native-package-stage.js";
@@ -6,26 +8,18 @@ import type { NpmGlobalPrefixLayout } from "./update-npm-prefix.js";
 import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-export type PackageActivationRuntime = {
-  kind: "node" | "bun";
-  path: string;
-  identity: string;
-  /** Preflight snapshot filtered by the daemon runtime probe owner. */
-  env?: NodeJS.ProcessEnv;
-};
-
 export type PackageActivationOptions = {
   fence: UpdateRecoveryFence;
   runtime: PackageActivationRuntime;
   onPrepared: (command: string) => void;
   onUnavailable?: (message: string) => void;
+  onWarning?: (message: string) => void;
 };
 
-/** The orchestrator owns schema safety and service verification before confirming or restoring. */
 export type PackageUpdateTransaction = {
   backupRoot: string;
-  /** Migration snapshots must outlive the journal's package-only retirement. */
   databaseBackupRoot?: string;
+  discardDatabaseCaptures?: () => Promise<void>;
   assertRollbackSafe?: () => Promise<void>;
   rollback: (
     assertCurrent: () => void,
@@ -36,10 +30,9 @@ export type PackageUpdateTransaction = {
     outcome: { activationVerified: boolean },
     assertCurrent: () => void,
   ) => Promise<UpdateStepResult | void>;
+  afterVerifiedCommit?: () => Promise<void>;
 };
 
-// Service suspension and cancellation belong to the caller. Carry their exact
-// cause through package failure handling without reclassifying service safety.
 export class PackageUpdateActivationError extends Error {
   constructor(cause: unknown) {
     super("Package activation preparation failed", { cause });
@@ -53,6 +46,8 @@ export type StagedPackageInstall = {
   installTarget: ResolvedGlobalInstallTarget;
   native?: NativePackageStage;
   activationCustody?: boolean;
+  release?: PackageReleaseTarget;
+  releaseUnavailable?: string;
 };
 
 export type StagedPackageSwapParams = {
@@ -69,6 +64,7 @@ export type StagedPackageSwapParams = {
   activation?: PackageActivationOptions;
   localOverrides?: { reapply: boolean; env?: NodeJS.ProcessEnv };
   onLocalOverrides?: (result: LocalPackageOverridesResult) => void;
+  onPackageRelease?: (release: PackageReleaseRecord) => void | Promise<void>;
 };
 
 export type StagedPackageSwapResult =

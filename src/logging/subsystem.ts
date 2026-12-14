@@ -1,4 +1,6 @@
+import util from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -38,37 +40,8 @@ export type SubsystemLogger = {
 
 type ChalkInstance = InstanceType<typeof Chalk>;
 
-const inspectValue: ((value: unknown) => string) | null = (() => {
-  const getBuiltinModule = (
-    process as NodeJS.Process & {
-      getBuiltinModule?: (id: string) => unknown;
-    }
-  ).getBuiltinModule;
-  if (typeof getBuiltinModule !== "function") {
-    return null;
-  }
-  try {
-    const utilNamespace = getBuiltinModule("util") as {
-      inspect?: (value: unknown) => string;
-    };
-    return typeof utilNamespace.inspect === "function" ? utilNamespace.inspect : null;
-  } catch {
-    return null;
-  }
-})();
-
 function formatRuntimeArg(arg: unknown): string {
-  if (typeof arg === "string") {
-    return arg;
-  }
-  if (inspectValue) {
-    return inspectValue(arg);
-  }
-  try {
-    return JSON.stringify(arg);
-  } catch {
-    return String(arg);
-  }
+  return typeof arg === "string" ? arg : util.inspect(arg);
 }
 
 function isRichConsoleEnv(): boolean {
@@ -79,21 +52,7 @@ function isRichConsoleEnv(): boolean {
   return term.length > 0 && term !== "dumb";
 }
 
-// Chalk caches style builders per instance; select between fixed levels on each message.
 const consoleColors: [ChalkInstance?, ChalkInstance?] = [];
-
-function getColorForConsole(): ChalkInstance {
-  const hasForceColor =
-    typeof process.env.FORCE_COLOR === "string" &&
-    process.env.FORCE_COLOR.trim().length > 0 &&
-    process.env.FORCE_COLOR.trim() !== "0";
-  const level =
-    hasForceColor ||
-    (!process.env.NO_COLOR && (process.stdout.isTTY || process.stderr.isTTY || isRichConsoleEnv()))
-      ? 1
-      : 0;
-  return (consoleColors[level] ??= new Chalk({ level }));
-}
 
 const SUBSYSTEM_COLORS = ["cyan", "green", "yellow", "blue", "magenta", "red"] as const;
 const SUBSYSTEM_COLOR_OVERRIDES = new Map<string, (typeof SUBSYSTEM_COLORS)[number]>([
@@ -156,13 +115,10 @@ function formatSubsystemForConsole(subsystem: string): string {
   if (CHANNEL_SUBSYSTEM_PREFIXES.has(normalizeLowercaseStringOrEmpty(first))) {
     return first;
   }
-  if (parts.length > SUBSYSTEM_MAX_SEGMENTS) {
-    return parts.slice(-SUBSYSTEM_MAX_SEGMENTS).join("/");
-  }
-  return parts.join("/");
+  return parts.slice(-SUBSYSTEM_MAX_SEGMENTS).join("/");
 }
 
-export function stripRedundantSubsystemPrefixForConsole(
+function stripRedundantSubsystemPrefixForConsole(
   message: string,
   displaySubsystem: string,
 ): string {
@@ -170,7 +126,6 @@ export function stripRedundantSubsystemPrefixForConsole(
     return message;
   }
 
-  // Common duplication when a message manually includes the subsystem tag.
   if (message.startsWith("[")) {
     const closeIdx = message.indexOf("]");
     if (closeIdx > 1) {
@@ -179,11 +134,7 @@ export function stripRedundantSubsystemPrefixForConsole(
         normalizeLowercaseStringOrEmpty(bracketTag) ===
         normalizeLowercaseStringOrEmpty(displaySubsystem)
       ) {
-        let i = closeIdx + 1;
-        while (message[i] === " ") {
-          i += 1;
-        }
-        return message.slice(i);
+        return message.slice(closeIdx + 1).replace(/^ */, "");
       }
     }
   }
@@ -200,17 +151,7 @@ export function stripRedundantSubsystemPrefixForConsole(
     return message;
   }
 
-  let i = displaySubsystem.length;
-  while (message[i] === " ") {
-    i += 1;
-  }
-  if (message[i] === ":") {
-    i += 1;
-  }
-  while (message[i] === " ") {
-    i += 1;
-  }
-  return message.slice(i);
+  return message.slice(displaySubsystem.length).replace(/^ *:? */, "");
 }
 
 function createConsoleLineFormatter(subsystem: string) {
@@ -218,7 +159,17 @@ function createConsoleLineFormatter(subsystem: string) {
   const prefix = `[${displaySubsystem}]`;
   const prefixColor = pickSubsystemColor(displaySubsystem);
   return (level: LogLevel, message: string, style: "pretty" | "compact"): string => {
-    const color = getColorForConsole();
+    const hasForceColor =
+      typeof process.env.FORCE_COLOR === "string" &&
+      process.env.FORCE_COLOR.trim().length > 0 &&
+      process.env.FORCE_COLOR.trim() !== "0";
+    const colorLevel =
+      hasForceColor ||
+      (!process.env.NO_COLOR &&
+        (process.stdout.isTTY || process.stderr.isTTY || isRichConsoleEnv()))
+        ? 1
+        : 0;
+    const color = (consoleColors[colorLevel] ??= new Chalk({ level: colorLevel }));
     const levelColor =
       level === "error" || level === "fatal"
         ? color.red
@@ -248,10 +199,6 @@ function writeConsoleLine(level: LogLevel, line: string, opts: { redacted?: bool
     process.platform === "win32" && process.env.GITHUB_ACTIONS === "true"
       ? line.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "?").replace(/[\uD800-\uDFFF]/g, "?")
       : line;
-  // Subsystem console output bypasses the patched console.* capture handler in
-  // ./console.ts to avoid recursion. Normal formatted messages are redacted
-  // before colorization; keep this exit guard for raw writes and structured
-  // lines that reach the sink already serialized (#73284).
   const redacted = opts.redacted ? sanitized : redactSensitiveText(sanitized);
   const sink = loggingState.rawConsole ?? console;
   if (loggingState.forceConsoleToStderr || level === "error" || level === "fatal") {
@@ -299,46 +246,47 @@ function formatConsoleMetaValue(value: unknown): string | undefined {
     return undefined;
   }
   if (typeof value === "string") {
-    return /\s|=/.test(value) || value.length === 0 ? JSON.stringify(value) : value;
+    return /[\s=\p{Cc}]/u.test(value) || value.length === 0
+      ? stringifyConsoleMetaValue(value)
+      : value;
   }
   if (value === null || typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
-  // Redaction returned parsed JSON, so anything left is a plain array or object.
-  return JSON.stringify(value);
+  return stringifyConsoleMetaValue(value);
 }
 
-/** Keeps an Error's message, which a JSON round-trip would otherwise reduce to `{}`. */
-function prepareConsoleMetaRecord(meta: Record<string, unknown>): Record<string, unknown> {
+function stringifyConsoleMetaValue(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\u009f\u2028\u2029]/gu,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+function prepareLogMetaRecord(
+  meta: Record<string, unknown>,
+  stackHeadOnly = false,
+): Record<string, unknown> {
   let prepared: Record<string, unknown> | undefined;
   for (const [key, value] of Object.entries(meta)) {
     if (value instanceof Error) {
       prepared ??= { ...meta };
-      prepared[key] = value.message;
+      prepared[key] = {
+        name: value.name,
+        message: value.message,
+        errorCode: extractErrorCode(value),
+        stack: stackHeadOnly ? value.stack?.split("\n").slice(0, 6).join("\n") : value.stack,
+      };
     }
   }
   return prepared ?? meta;
 }
 
-/**
- * Renders structured fields as one compact `key=value` tail so warn/error/fatal
- * records keep their diagnostics in plain-text sinks such as journald, which only
- * see the console line. The JSON console style and the file sink carry the same
- * fields natively, so only plain styles call this.
- *
- * Fields pass through the shared console transport redactor before flattening, so
- * key-aware protection such as `apiToken` survives the loss of structure and the
- * length cap can only clip text that is already masked. That redactor also owns
- * circular references, bigints, and values with no JSON form, and returns parsed
- * data, so rendering a value here cannot re-enter a stateful `toJSON`.
- */
 function formatConsoleMeta(meta: Record<string, unknown>): string {
   let redacted: Record<string, unknown>;
   try {
-    redacted = redactLogRecordForTransport(prepareConsoleMetaRecord(meta), { format: "console" });
+    redacted = redactLogRecordForTransport(meta);
   } catch {
-    // A record this sink cannot serialize must not cost the console its message.
-    // The file log and `openclaw logs --json` remain the full-fidelity record.
     return "";
   }
   const parts: string[] = [];
@@ -372,7 +320,6 @@ function logToFile(
 
 export function createSubsystemLogger(subsystem: string): SubsystemLogger {
   const resolvedSubsystem = normalizeOptionalString(subsystem) ?? "unknown";
-  // Namespace membership is fixed; verbosity and sink settings remain per-message.
   const suppressProbeMessages =
     resolvedSubsystem === "agent/embedded" ||
     resolvedSubsystem.startsWith("agent/embedded/") ||
@@ -387,13 +334,14 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
     if (
       level === "error" ||
       level === "fatal" ||
-      (areDiagnosticsEnabledForProcess() && hasInternalDiagnosticEventInterest("log.record"))
+      (level !== "info" &&
+        areDiagnosticsEnabledForProcess() &&
+        hasInternalDiagnosticEventInterest("log.record"))
     ) {
       return fileChild;
     }
     if (!fileChildWithoutStack) {
       fileChildWithoutStack = fileChild.getSubLogger({ stack: { capture: "off" } });
-      // Preserve the subsystem's logger ancestry across capture variants.
       fileChildWithoutStack.settings.parentNames = fileChild.settings.parentNames;
     }
     return fileChildWithoutStack;
@@ -402,6 +350,7 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
   const emitLog = (level: LogLevel, message: string, meta?: Record<string, unknown>) => {
     const consoleSettings = getConsoleSettings();
     const consoleEnabled =
+      meta?.consoleMessage !== false &&
       isLogLevelEnabled(level, consoleSettings.level) &&
       shouldLogSubsystemToConsole(resolvedSubsystem);
     const fileEnabled = isFileLogLevelEnabled(level);
@@ -410,14 +359,14 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
     }
     let consoleMessageOverride: string | undefined;
     let fileMeta = meta;
+    let consoleFields = meta;
     if (meta && Object.keys(meta).length > 0) {
-      const { consoleMessage, ...rest } = meta as Record<string, unknown> & {
-        consoleMessage?: unknown;
-      };
+      const { consoleMessage, ...rest } = meta;
       if (typeof consoleMessage === "string") {
         consoleMessageOverride = consoleMessage;
       }
-      fileMeta = Object.keys(rest).length > 0 ? rest : undefined;
+      fileMeta = Object.keys(rest).length > 0 ? prepareLogMetaRecord(rest) : undefined;
+      consoleFields = fileMeta && consoleEnabled ? prepareLogMetaRecord(rest, true) : undefined;
     }
     if (fileEnabled) {
       logToFile(getFileLogger(level), level, message, fileMeta);
@@ -425,15 +374,12 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
     if (!consoleEnabled) {
       return;
     }
-    // An explicit consoleMessage is the owner's chosen console text; only default
-    // warn/error/fatal console lines carry the structured fields. The JSON style
-    // serializes the same fields itself, so it must not also flatten them here.
     const consoleMeta =
       consoleSettings.style !== "json" &&
       consoleMessageOverride === undefined &&
-      fileMeta &&
+      consoleFields &&
       CONSOLE_META_LEVELS.has(level)
-        ? formatConsoleMeta(fileMeta)
+        ? formatConsoleMeta(consoleFields)
         : "";
     const consoleMessage =
       consoleMessageOverride ?? (consoleMeta ? `${message} ${consoleMeta}` : message);
@@ -442,7 +388,7 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
         level,
         suppressProbeMessages,
         message: consoleMessage,
-        meta: fileMeta,
+        meta: consoleFields,
       })
     ) {
       return;
@@ -450,7 +396,12 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
     writeConsoleLine(
       level,
       consoleSettings.style === "json"
-        ? formatJsonConsoleLine({ level, subsystem: resolvedSubsystem, message, meta: fileMeta })
+        ? formatJsonConsoleLine({
+            level,
+            subsystem: resolvedSubsystem,
+            message,
+            meta: consoleFields,
+          })
         : (formatConsoleLine ??= createConsoleLineFormatter(resolvedSubsystem))(
             level,
             consoleMessage,
@@ -536,16 +487,22 @@ export function runtimeForLogger(
 ): OutputRuntimeEnv {
   return {
     log(...args) {
-      logger.info(args.map(formatRuntimeArg).join(" ").trim());
+      if (logger.isEnabled("info")) {
+        logger.info(args.map(formatRuntimeArg).join(" ").trim());
+      }
     },
     error(...args) {
-      logger.error(args.map(formatRuntimeArg).join(" ").trim());
+      if (logger.isEnabled("error")) {
+        logger.error(args.map(formatRuntimeArg).join(" ").trim());
+      }
     },
     writeStdout(value) {
       logger.info(value);
     },
     writeJson(value: unknown, space = 2) {
-      logger.info(JSON.stringify(value, undefined, space > 0 ? space : undefined));
+      if (logger.isEnabled("info")) {
+        logger.info(JSON.stringify(value, undefined, space > 0 ? space : undefined));
+      }
     },
     exit,
   };

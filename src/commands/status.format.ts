@@ -1,6 +1,3 @@
-// Formatting helpers for status tokens, prompt-cache stats, and daemon runtime snippets.
-// These helpers are shared by report rows and command output surfaces.
-
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -11,11 +8,7 @@ import { getSystemdCgroupHygieneSummary } from "../daemon/service-runtime.js";
 import { formatRuntimeStatusWithDetails } from "../infra/runtime-status.ts";
 import type { SessionStatus } from "../status/types.js";
 import { formatTokenCount, resolvePromptCacheStats } from "../utils/token-format.js";
-export { shortenText } from "./text-format.js";
 
-export const formatKTokens = formatTokenCount;
-
-/** Formats the actionable entries shown under status config diagnostic headings. */
 export const formatStatusConfigDiagnosticEntries = (
   diagnostics: NonNullable<BestEffortConfigSnapshot["configDiagnostics"]>,
 ): string[] => [
@@ -24,7 +17,6 @@ export const formatStatusConfigDiagnosticEntries = (
   `- Fix: ${formatCliCommand("openclaw doctor --fix")}`,
 ];
 
-/** Formats session token usage and prompt-cache hit rate for the sessions table. */
 export const formatTokensCompact = (
   sess: Pick<
     SessionStatus,
@@ -36,41 +28,39 @@ export const formatTokensCompact = (
 
   let result;
   if (used == null) {
-    result = ctx ? `unknown/${formatKTokens(ctx)} (?%)` : "unknown used";
+    result = ctx ? `unknown/${formatTokenCount(ctx)} (?%)` : "unknown used";
   } else if (!ctx) {
-    result = `${formatKTokens(used)} used`;
+    result = `${formatTokenCount(used)} used`;
   } else {
     const pctLabel = sess.percentUsed != null ? `${sess.percentUsed}%` : "?%";
-    result = `${formatKTokens(used)}/${formatKTokens(ctx)} (${pctLabel})`;
+    result = `${formatTokenCount(used)}/${formatTokenCount(ctx)} (${pctLabel})`;
   }
 
   const cacheStats = resolvePromptCacheStats(sess);
-  if (cacheStats.cacheRead > 0) {
+  if (cacheStats && cacheStats.cacheRead > 0) {
     result += ` · 🗄️ ${cacheStats.hitRate}% cached`;
   }
 
   return result;
 };
 
-/** Formats prompt-cache details for verbose sessions table output. */
 export const formatPromptCacheCompact = (
   sess: Pick<SessionStatus, "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite">,
 ) => {
   const cacheStats = resolvePromptCacheStats(sess);
-  if (cacheStats.cacheRead === 0 && cacheStats.cacheWrite === 0) {
+  if (!cacheStats || (cacheStats.cacheRead === 0 && cacheStats.cacheWrite === 0)) {
     return "";
   }
   const parts = [`${cacheStats.hitRate}% hit`];
   if (cacheStats.cacheRead > 0) {
-    parts.push(`read ${formatKTokens(cacheStats.cacheRead)}`);
+    parts.push(`read ${formatTokenCount(cacheStats.cacheRead)}`);
   }
   if (cacheStats.cacheWrite > 0) {
-    parts.push(`write ${formatKTokens(cacheStats.cacheWrite)}`);
+    parts.push(`write ${formatTokenCount(cacheStats.cacheWrite)}`);
   }
   return parts.join(" · ");
 };
 
-/** Formats daemon runtime status plus launchd/systemd details into one compact string. */
 export const formatDaemonRuntimeShort = (runtime?: GatewayServiceRuntime) => {
   if (!runtime) {
     return null;
@@ -80,7 +70,6 @@ export const formatDaemonRuntimeShort = (runtime?: GatewayServiceRuntime) => {
   const noisyLaunchctlDetail =
     runtime.missingUnit === true &&
     normalizeLowercaseStringOrEmpty(detail).includes("could not find service");
-  // launchctl reports missing units noisily; installed=false already carries that signal.
   if (detail && !noisyLaunchctlDetail) {
     details.push(detail);
   }

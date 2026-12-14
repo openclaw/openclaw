@@ -455,23 +455,56 @@ def run_scenario(recorder, driver_obj, sut, actions, seconds, barrier_dir=""):
                     text, _run = driver.apply_template(action["text"], sut)
                     # replyToPrevious targets the newest message this scenario sent.
                     reply_to = sent_ids[-1] if action.get("replyToPrevious") and sent_ids else None
+                    quote = None
+                    reply_to_sut = action.get("replyToSut")
+                    if reply_to_sut:
+                        # The newest SUT message whose latest content (after preview edits)
+                        # contains the text, quoted manually when asked.
+                        target_id, target_text, target_content = next((
+                            (message_id, message_text(message), message.get("content") or {})
+                            for message_id, message in reversed(recorder.messages.items())
+                            if recorder.message_fields.get(message_id, {}).get("isSut")
+                            and reply_to_sut["text"] in message_text(message)
+                        ), (None, "", {}))
+                        if target_id is None:
+                            raise driver.DriverError(f"No SUT message contains {reply_to_sut['text']!r}")
+                        reply_to = target_id
+                        if reply_to_sut.get("quote"):
+                            position = target_text.find(reply_to_sut["quote"])
+                            if position < 0:
+                                raise driver.DriverError("replyToSut.quote is not in the target message")
+                            # Telegram positions are UTF-16 units.
+                            position = len(target_text[:position].encode("utf-16-le")) // 2
+                            bold = [
+                                (reply_to_sut["quote"].find(span), len(span))
+                                for span in reply_to_sut.get("quoteBold", [])
+                            ]
+                            if any(offset < 0 for offset, _length in bold):
+                                raise driver.DriverError("replyToSut.quoteBold is not in the quote")
+                            rich = target_content.get("@type") == "messageRichMessage"
+                            quote = (reply_to_sut["quote"], position, bold, rich)
                     photo = action.get("photo")
+                    photos = action.get("photos") or ([photo] if photo else [])
+                    album_ids = []
                     try:
-                        if photo:
+                        if photos:
                             results = driver_obj.send_photos(
                                 recorder.chat_id,
-                                [photo],
+                                photos,
                                 text,
                                 reply_to=reply_to,
                                 forum_topic_id=action.get("forumTopicId"),
                             )
                             result = results[0] if results else None
+                            if action.get("photos"):
+                                album_ids = [message.get("id") for message in results]
                         else:
                             result = driver_obj.send_text(
                                 recorder.chat_id,
                                 text,
                                 reply_to=reply_to,
                                 forum_topic_id=action.get("forumTopicId"),
+                                **({"quote": quote} if quote else {}),
                             )
                     except driver.DriverError as error:
                         failure = recorder._append(
@@ -490,7 +523,7 @@ def run_scenario(recorder, driver_obj, sut, actions, seconds, barrier_dir=""):
                         recorder.pump(max(0, deadline - time.time()))
                         raise
                     message_id = (result or {}).get("id")
-                    sent_ids.append(message_id)
+                    sent_ids.extend(album_ids or [message_id])
                     recorder._append(
                         "action",
                         message_id,
@@ -499,6 +532,7 @@ def run_scenario(recorder, driver_obj, sut, actions, seconds, barrier_dir=""):
                         status="completed",
                         text=text,
                         **({"photo": photo} if photo else {}),
+                        **({"photos": photos, "messageIds": album_ids} if album_ids else {}),
                         **(recorder._reply_fields(result or {}) if action.get("awaitReply")
                            else {"replyToMessageId": reply_to} if reply_to else {}),
                     )

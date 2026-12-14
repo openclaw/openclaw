@@ -3,24 +3,22 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
-// Cron store tests cover persisted scheduled job state and run metadata.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   loadCronJobsStoreWithConfigJobs,
-  loadCronJobsStoreWithConfigJobsReadOnly,
   loadCronStore,
   resolveCronStorePath,
   saveCronJobsStore,
   saveCronStore,
 } from "./store.js";
 import { createStorePathFixture, expectPathMissing, makeStore } from "./store.test-support.js";
+import { withCronStore } from "./store.worker.test-support.js";
 import { cronStoreKey } from "./store/key.js";
 import type { CronStoreFile } from "./types.js";
 
@@ -46,8 +44,8 @@ describe("resolveCronStorePath", () => {
 
 describe("cron store", () => {
   it("reads an absent cron table without touching source WAL artifacts", async () => {
-    await withOpenClawTestState({ prefix: "openclaw-cron-readonly-wal-" }, async (state) => {
-      const databasePath = resolveOpenClawStateSqlitePath(state.env);
+    await withCronStore("cron-readonly-wal", async (state) => {
+      const { databasePath } = state;
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       const writer = new DatabaseSync(databasePath);
       writer.exec(
@@ -64,12 +62,7 @@ describe("cron store", () => {
         );
       const before = await hashes();
       try {
-        const loaded = await withArtifactPreservingStateReads(() =>
-          loadCronJobsStoreWithConfigJobsReadOnly(
-            path.join(state.stateDir, "cron", "jobs.json"),
-            state.env,
-          ),
-        );
+        const loaded = await state.read(true);
         expect(loaded.store).toEqual({ version: 1, jobs: [] });
         expect(await hashes()).toEqual(before);
         expect(writer.prepare("SELECT value FROM marker").all()).toEqual([{ value: "committed" }]);
@@ -202,6 +195,31 @@ describe("cron store", () => {
     ]);
   });
 
+  it("rejects alias-only job identities without replacing existing rows", async () => {
+    await withOpenClawTestState({ label: "cron-canonical-identity" }, async (state) => {
+      const storePath = state.statePath("cron", "jobs.json");
+      const store = makeStore("retained", true);
+      await saveCronStore(storePath, store);
+      const database = openOpenClawStateDatabase().db;
+      const rows = () =>
+        database
+          .prepare("SELECT * FROM cron_jobs WHERE store_key = ? ORDER BY job_id")
+          .all(cronStoreKey(storePath));
+      const before = rows();
+      const aliasOnly = { ...makeStore("alias-only", true).jobs[0], jobId: "alias-only" };
+      Reflect.deleteProperty(aliasOnly, "id");
+
+      await expect(
+        saveCronStore(storePath, {
+          version: 1,
+          jobs: [{ ...store.jobs[0], name: "must not change" }, aliasOnly],
+        }),
+      ).rejects.toThrow("Cannot persist cron store with 1 invalid job(s)");
+
+      expect(rows()).toEqual(before);
+    });
+  });
+
   it("replaces cron jobs in SQLite without rewriting legacy files", async () => {
     const store = await makeStorePath();
     const first = makeStore("job-1", true);
@@ -210,7 +228,7 @@ describe("cron store", () => {
     expectDefined(first.jobs[0], "prior job").description = "x".repeat(128 * 1024);
     await saveCronStore(store.storePath, first);
     const counter = trackSqliteStatementExecutions(
-      openOpenClawStateDatabase().db,
+      requireNativeSqliteDatabase(openOpenClawStateDatabase().db),
       ["priorRows"],
       (sql) => (/^select\b/i.test(sql) && sql.includes('"cron_jobs"') ? "priorRows" : null),
     );
@@ -267,21 +285,21 @@ describe("cron store", () => {
     expect(retained()).toEqual(before);
   });
 
+  function runtimeUpdate(includeLastRun: boolean) {
+    const first = makeStore("job-1", true);
+    const second = structuredClone(first);
+    const job = second.jobs[0];
+    job.updatedAtMs += 60_000;
+    job.state.nextRunAtMs = job.createdAtMs + 60_000;
+    if (includeLastRun) {
+      job.state.lastRunAtMs = job.createdAtMs + 30_000;
+    }
+    return { first, second };
+  }
+
   it("persists runtime-only state churn in SQLite", async () => {
     const store = await makeStorePath();
-    const first = makeStore("job-1", true);
-    const second: CronStoreFile = {
-      ...first,
-      jobs: first.jobs.map((job) => ({
-        ...job,
-        updatedAtMs: job.updatedAtMs + 60_000,
-        state: {
-          ...job.state,
-          nextRunAtMs: job.createdAtMs + 60_000,
-          lastRunAtMs: job.createdAtMs + 30_000,
-        },
-      })),
-    };
+    const { first, second } = runtimeUpdate(true);
 
     await saveCronStore(store.storePath, first);
     await saveCronStore(store.storePath, second);
@@ -337,12 +355,12 @@ describe("cron store", () => {
     const store = await makeStorePath();
     const payload = makeStore("job-queued-phase", true);
     const job = payload.jobs[0];
-    job.state = {
-      nextRunAtMs: job.createdAtMs,
+    const queuedFields = {
       startupCatchupAtMs: job.createdAtMs,
       pacedNextRunAtMs: job.createdAtMs,
       queuedAtMs: job.createdAtMs + 1,
     };
+    job.state = { nextRunAtMs: job.createdAtMs, ...queuedFields };
 
     await saveCronStore(store.storePath, payload);
 
@@ -351,16 +369,8 @@ describe("cron store", () => {
       .get(job.id) as { state_json: string };
     const queuedState = JSON.parse(queuedRow.state_json) as Record<string, unknown>;
     expect(queuedState.runningAtMs).toBeUndefined();
-    expect(queuedState).toMatchObject({
-      queuedAtMs: job.createdAtMs + 1,
-      startupCatchupAtMs: job.createdAtMs,
-      pacedNextRunAtMs: job.createdAtMs,
-    });
-    expect((await loadCronStore(store.storePath)).jobs[0]?.state).toMatchObject({
-      queuedAtMs: job.createdAtMs + 1,
-      startupCatchupAtMs: job.createdAtMs,
-      pacedNextRunAtMs: job.createdAtMs,
-    });
+    expect(queuedState).toMatchObject(queuedFields);
+    expect((await loadCronStore(store.storePath)).jobs[0]?.state).toMatchObject(queuedFields);
 
     job.state.queuedAtMs = undefined;
     job.state.runningAtMs = job.createdAtMs + 2;
@@ -436,19 +446,11 @@ describe("cron store", () => {
       noOutputTimeoutSeconds: 10,
       outputMaxBytes: 4096,
     };
+    const expected = structuredClone(payload.jobs[0].payload);
 
     await saveCronStore(store.storePath, payload);
 
-    expect((await loadCronStore(store.storePath)).jobs[0]?.payload).toEqual({
-      kind: "command",
-      argv: ["sh", "-lc", 'printf %s "$1"', "  "],
-      cwd: "/srv/example",
-      env: { FOO: "bar" },
-      input: "stdin",
-      timeoutSeconds: 45,
-      noOutputTimeoutSeconds: 10,
-      outputMaxBytes: 4096,
-    });
+    expect((await loadCronStore(store.storePath)).jobs[0]?.payload).toEqual(expected);
   });
 
   it("round-trips a trigger-script systemEvent tool cap through SQLite", async () => {
@@ -462,15 +464,11 @@ describe("cron store", () => {
       toolsAllow: ["read", "cron"],
       toolsAllowIsDefault: true,
     };
+    const expected = structuredClone(job.payload);
 
     await saveCronStore(store.storePath, payload);
 
-    expect((await loadCronStore(store.storePath)).jobs[0]?.payload).toEqual({
-      kind: "systemEvent",
-      text: "changed",
-      toolsAllow: ["read", "cron"],
-      toolsAllowIsDefault: true,
-    });
+    expect((await loadCronStore(store.storePath)).jobs[0]?.payload).toEqual(expected);
   });
 
   it("round-trips a command payload tool cap through SQLite", async () => {
@@ -484,15 +482,11 @@ describe("cron store", () => {
       toolsAllow: ["read", "cron"],
       toolsAllowIsDefault: true,
     };
+    const expected = structuredClone(job.payload);
 
     await saveCronStore(store.storePath, payload);
 
-    expect((await loadCronStore(store.storePath)).jobs[0]?.payload).toEqual({
-      kind: "command",
-      argv: ["echo", "hi"],
-      toolsAllow: ["read", "cron"],
-      toolsAllowIsDefault: true,
-    });
+    expect((await loadCronStore(store.storePath)).jobs[0]?.payload).toEqual(expected);
   });
 
   it("round-trips completion destinations through canonical cron job JSON", async () => {
@@ -510,21 +504,11 @@ describe("cron store", () => {
         to: "https://example.invalid/legacy-completion",
       },
     };
+    const expected = structuredClone(job.delivery);
 
     await saveCronStore(storePath, { version: 1, jobs: [job] });
 
-    expect((await loadCronStore(storePath)).jobs[0]?.delivery).toEqual({
-      mode: "announce",
-      channel: "telegram",
-      to: "telegram:chat-1",
-      threadId: "topic-9",
-      accountId: "bot-1",
-      bestEffort: true,
-      completionDestination: {
-        mode: "webhook",
-        to: "https://example.invalid/legacy-completion",
-      },
-    });
+    expect((await loadCronStore(storePath)).jobs[0]?.delivery).toEqual(expected);
   });
 
   it.each(["1737500000.123456", "007"])(
@@ -622,18 +606,7 @@ describe("cron store", () => {
   it("keeps custom store paths separated by SQLite store key", async () => {
     const store = await makeStorePath();
     const storePath = store.storePath.replace(/\.json$/, "");
-    const first = makeStore("job-1", true);
-    const second: CronStoreFile = {
-      ...first,
-      jobs: first.jobs.map((job) => ({
-        ...job,
-        updatedAtMs: job.updatedAtMs + 60_000,
-        state: {
-          ...job.state,
-          nextRunAtMs: job.createdAtMs + 60_000,
-        },
-      })),
-    };
+    const { first, second } = runtimeUpdate(false);
 
     await saveCronStore(storePath, first);
     await saveCronStore(storePath, second);

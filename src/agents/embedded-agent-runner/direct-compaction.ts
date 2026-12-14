@@ -33,6 +33,7 @@ export async function compactEmbeddedAgentSessionDirectOnce(
   const cleanupWork = new AsyncWorkScope();
   const cleanupContext = cleanupWork.run(() => AsyncLocalStorage.snapshot());
   let cleanup: PreparedCompactionCleanup | undefined;
+  let releaseSandbox = () => {};
   const runAttempt = async () => {
     const preparation = await prepareDirectCompactionAttempt({
       ...params,
@@ -41,6 +42,7 @@ export async function compactEmbeddedAgentSessionDirectOnce(
     if (!preparation.ok) {
       return preparation.result;
     }
+    releaseSandbox = preparation.value.releaseSandbox;
     try {
       const runtime = await buildPreparedCompactionRuntime(preparation.value, (preparedCleanup) => {
         cleanup = preparedCleanup;
@@ -70,7 +72,6 @@ export async function compactEmbeddedAgentSessionDirectOnce(
       callerResult.reject(error);
     } finally {
       try {
-        // Session retirement has already revoked authority. Its accepted work still needs tools.
         await AsyncWorkScope.runWhenAllIdle(
           () => [work],
           () => context(() => work.beginClose()),
@@ -91,6 +92,7 @@ export async function compactEmbeddedAgentSessionDirectOnce(
               Promise.all([context(() => work.drain()), cleanupContext(() => cleanupWork.drain())]),
           );
         } finally {
+          releaseSandbox();
           cancellationSignal?.removeEventListener("abort", closeWork);
         }
       }

@@ -1,4 +1,3 @@
-// Smoke Common helper supports OpenClaw script workflows.
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
@@ -6,7 +5,7 @@ import { stripLeadingPackageManagerSeparator } from "../../lib/arg-utils.mts";
 import { resolveProviderConfig } from "../../lib/cross-os-release-checks/config.ts";
 import { parseTcpPort } from "./env-limits.ts";
 import { extractLastOpenClawVersionFromLog } from "./filesystem.ts";
-import { run, say, die, shellQuote } from "./host-command.ts";
+import { run, say, die, shellQuote, warn } from "./host-command.ts";
 import {
   resolveHostIp,
   resolveHostPort,
@@ -20,7 +19,15 @@ import {
   packOpenClaw,
 } from "./package-artifact.ts";
 import { ensureValue, parseMode, parseProvider } from "./provider-auth.ts";
-import type { HostServer, Mode, PackageArtifact, Provider, SnapshotInfo } from "./types.ts";
+import type {
+  CommandResult,
+  HostServer,
+  Mode,
+  PackageArtifact,
+  Provider,
+  ProviderAuth,
+  SnapshotInfo,
+} from "./types.ts";
 
 interface SmokeHostOptions {
   hostIp?: string;
@@ -46,6 +53,32 @@ export interface SmokeCliOptions extends SmokeHostOptions, SmokeRunOptions {
   modelId?: string;
   vmName: string;
 }
+
+export const smokeDefaultOptions = {
+  hostIp: undefined,
+  hostPortExplicit: false,
+  installVersion: "",
+  json: false,
+  keepServer: false,
+  latestVersion: "",
+  mode: "both",
+  modelId: undefined,
+  npmRegistry: undefined,
+  provider: "openai",
+  targetPackageSpec: "",
+} satisfies Omit<SmokeCliOptions, "hostPort" | "installUrl" | "snapshotHint" | "vmName">;
+
+export const smokeDefaultStatus = {
+  freshAgent: "skip",
+  freshGateway: "skip",
+  freshMain: "skip",
+  freshVersion: "skip",
+  latestInstalledVersion: "skip",
+  upgrade: "skip",
+  upgradeAgent: "skip",
+  upgradeGateway: "skip",
+  upgradeVersion: "skip",
+};
 
 type SmokeCliParserConfig<TOptions extends SmokeCliOptions> = {
   flagHandlers?: Record<string, (options: TOptions) => void>;
@@ -117,43 +150,7 @@ export function parseSmokeCliArgs<TOptions extends SmokeCliOptions>(
   return options;
 }
 
-interface SmokeLaneStatuses {
-  freshAgent: string;
-  freshGateway: string;
-  freshMain: string;
-  freshVersion: string;
-  latestInstalledVersion: string;
-  upgrade: string;
-  upgradeAgent: string;
-  upgradeGateway: string;
-  upgradeVersion: string;
-}
-
-interface CommonSmokeSummary {
-  currentHead: string;
-  freshMain: {
-    agent: string;
-    gateway: string;
-    status: string;
-    version: string;
-  };
-  installVersion: string;
-  latestVersion: string;
-  mode: Mode;
-  provider: Provider;
-  runDir: string;
-  snapshotHint: string;
-  snapshotId: string;
-  targetPackageSpec: string;
-  upgrade: {
-    agent: string;
-    gateway: string;
-    latestVersionInstalled: string;
-    mainVersion: string;
-    status: string;
-  };
-  vm: string;
-}
+type SmokeLaneStatuses = typeof smokeDefaultStatus;
 
 export abstract class SmokeRunController<TOptions extends SmokeRunOptions & SmokeHostOptions> {
   protected hostIp = "";
@@ -234,6 +231,54 @@ export function npmRegistryEnv(registry?: string): Record<string, string> {
   return registry ? { NPM_CONFIG_REGISTRY: registry, npm_config_registry: registry } : {};
 }
 
+export function posixRefOnboardArgs(
+  auth: ProviderAuth,
+  daemonFlag?: "--install-daemon" | "--skip-health",
+): string[] {
+  return [
+    "/usr/bin/env",
+    `${auth.apiKeyEnv}=${auth.apiKeyValue}`,
+    "openclaw",
+    "onboard",
+    "--non-interactive",
+    "--mode",
+    "local",
+    "--auth-choice",
+    auth.authChoice,
+    ...(auth.tokenProvider ? ["--token-provider", auth.tokenProvider] : []),
+    "--secret-input-mode",
+    "ref",
+    "--gateway-port",
+    "18789",
+    "--gateway-bind",
+    "loopback",
+    ...(daemonFlag ? [daemonFlag] : []),
+    "--skip-skills",
+    ...(daemonFlag ? [] : ["--skip-health"]),
+    "--accept-risk",
+    "--json",
+  ];
+}
+
+export function verifyPosixGateway(guest: {
+  run(args: string[], options: { check: false }): CommandResult;
+}): void {
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    const result = guest.run(
+      ["openclaw", "gateway", "status", "--deep", "--require-rpc", "--timeout", "15000"],
+      { check: false },
+    );
+    if (result.status === 0) {
+      return;
+    }
+    if (attempt < 8) {
+      warn(`gateway-status retry ${attempt}`);
+      run("sleep", ["5"]);
+    }
+  }
+  throw new Error("gateway status did not become RPC-ready");
+}
+
 export function posixAgentTurnScript(input: {
   command: string;
   sessionIdExpression: string;
@@ -278,18 +323,36 @@ fi`;
 }
 
 export function posixStopGatewayScript(managedCommand?: string): string {
-  // Embedded turns require exclusive state ownership. Unmanaged stop sends
-  // SIGTERM without waiting; Darwin pads the run loop's process title with spaces.
   const stop = managedCommand
     ? `gateway_stop_args=(gateway stop)
 if ${managedCommand} gateway stop --help | grep -Eq '^[[:space:]]+--force([[:space:]]|$)'; then
   gateway_stop_args+=(--force)
 fi
 ${managedCommand} "\${gateway_stop_args[@]}"`
-    : "pkill -f '^openclaw-gateway([[:space:]]|$)' || [ \"$?\" -eq 1 ]";
-  return `${stop}
+    : `[ -z "$gateway_stop_pids" ] || kill $gateway_stop_pids 2>/dev/null || true`;
+  return `gateway_listener_pids() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -tiTCP:18789 -sTCP:LISTEN 2>/dev/null || true
+  elif command -v ss >/dev/null 2>&1; then
+    ss -Hltnp 'sport = :18789' 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 || true
+  else
+    echo "cannot find the Gateway listening on 18789: neither lsof nor ss is available" >&2
+    return 1
+  fi
+}
+gateway_stop_pids="$({ pgrep -f '^openclaw-gateway([[:space:]]|$)' || true; gateway_listener_pids; } | sort -u | xargs)"
+gateway_stop_running() {
+  local pid
+  for pid in $gateway_stop_pids; do
+    if ps -p "$pid" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+${stop}
 gateway_stop_deadline=$((SECONDS + 30))
-while pgrep -f '^openclaw-gateway([[:space:]]|$)' >/dev/null; do
+while gateway_stop_running; do
   if [ "$SECONDS" -ge "$gateway_stop_deadline" ]; then
     echo "gateway did not release state ownership before the local agent turn" >&2
     exit 1
@@ -385,7 +448,6 @@ fi`);
     say("Reuse supported guest Node, npm, and Git; install candidate directly");
     return;
   }
-  // Older pristine snapshots have no Node/npm; retain their installer bootstrap.
   say("Bootstrap missing or unsupported guest runtime prerequisites");
   input.bootstrap();
 }
@@ -403,8 +465,6 @@ export async function installSmokeRuntimeCompanions(input: {
     return;
   }
   const help = input.readCli(["plugins", "install", "--help"]);
-  // Stable 2026.7.1-2 predates capability consent and provisions its own
-  // companion version during onboarding; it must not receive the newer flag.
   if (!/^\s+--accept-capabilities(?:\s|$)/mu.test(help)) {
     say("Installed CLI predates capability consent; using its onboarding contract");
     return;
@@ -415,8 +475,6 @@ export async function installSmokeRuntimeCompanions(input: {
   if (!version) {
     throw new Error("could not resolve installed OpenClaw version for runtime companions");
   }
-  // Candidate registries bind reviewed companion artifacts to the core version.
-  // Only the selected provider's required packages receive explicit consent.
   for (const packageName of providerConfig.requiredCompanionPackages) {
     say(`Install reviewed runtime companion: ${packageName}@${version}`);
     await input.installCli([
@@ -478,7 +536,7 @@ export function buildCommonSmokeSummary(input: {
   snapshot: SnapshotInfo;
   status: SmokeLaneStatuses;
   vmName: string;
-}): CommonSmokeSummary {
+}) {
   return {
     currentHead: input.artifact?.buildCommitShort || currentGitHeadShort(),
     freshMain: {
@@ -520,5 +578,5 @@ export function printSmokeTargetSummary(input: {
 }
 
 function currentGitHeadShort(): string {
-  return run("git", ["rev-parse", "--short", "HEAD"], { quiet: true }).stdout.trim();
+  return run("git", ["rev-parse", "--short", "HEAD"]).stdout.trim();
 }

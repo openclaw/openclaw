@@ -1,8 +1,3 @@
-/**
- * Resolves model catalog entries visible to browse/UI surfaces. Visibility
- * combines explicit policy, configured models, defaults, and runtime
- * auth-backed availability.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -10,13 +5,14 @@ import type {
   ModelAuthAvailabilityEvaluation,
   ModelAuthAvailabilityRef,
 } from "./model-auth-availability.js";
-import { compareModelCatalogEntries, orderModelCatalogForPicker } from "./model-catalog-order.js";
-import type {
-  ModelCatalogRoutePolicy,
-  ModelCatalogRouteProjection,
-} from "./model-catalog-route.js";
+import {
+  compareModelCatalogEntries,
+  createModelPickerRecommendationRank,
+  orderModelCatalogForPicker,
+} from "./model-catalog-order.js";
+import type { ModelCatalogRouteProjection } from "./model-catalog-route.js";
 import { createModelCatalogView } from "./model-catalog-view.js";
-import type { ModelCatalogEntry } from "./model-catalog.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { ModelRef } from "./model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "./model-selection-shared.js";
 import {
@@ -26,6 +22,7 @@ import {
 } from "./model-visibility-policy.js";
 import {
   createModelCatalogIdentityKeyResolver,
+  openAIModelCatalogRoutePolicy,
   resolveModelCatalogIdentityKey,
 } from "./openai-model-routes.js";
 
@@ -35,27 +32,19 @@ export type ModelCatalogAuthChecker = (
   ref?: ModelAuthAvailabilityRef,
 ) => boolean | Promise<boolean>;
 
-type LogicalModelCatalogEntryState = {
-  authBacked: boolean;
-  compatible: boolean;
-  routeManaged: boolean;
-  routeProjection: ModelCatalogRouteProjection;
-  nativeRuntime?: string;
-};
+type LogicalModelCatalogEntryState = ReturnType<typeof resolveLogicalModelCatalogEntryState>;
 
-/** Maps one shared auth evaluation into logical catalog selection state. */
 export function resolveLogicalModelCatalogEntryState(params: {
   evaluation: ModelAuthAvailabilityEvaluation;
   authBacked?: boolean;
-  routePolicy: ModelCatalogRoutePolicy;
-}): LogicalModelCatalogEntryState {
+}) {
   const routeManaged = params.evaluation.routeResolution !== null;
   const selectedRoute = params.evaluation.selectedRoute;
   const routeProjection: ModelCatalogRouteProjection = !routeManaged
     ? { kind: "unmanaged" }
     : selectedRoute
-      ? { kind: "selected", route: selectedRoute, policy: params.routePolicy }
-      : { kind: "unresolved", policy: params.routePolicy };
+      ? { kind: "selected", route: selectedRoute }
+      : { kind: "unresolved" };
   return {
     authBacked: params.authBacked ?? params.evaluation.availability === true,
     compatible: params.evaluation.routeResolution?.kind !== "incompatible",
@@ -63,10 +52,6 @@ export function resolveLogicalModelCatalogEntryState(params: {
     routeProjection,
     ...(params.evaluation.runtimeAuth ? { nativeRuntime: params.evaluation.runtimeAuth.id } : {}),
   };
-}
-
-function sortModelCatalogEntries(entries: ModelCatalogEntry[]): ModelCatalogEntry[] {
-  return entries.toSorted(compareModelCatalogEntries);
 }
 
 type LogicalModelCatalogParams = {
@@ -78,16 +63,13 @@ type LogicalModelCatalogParams = {
   workspaceDir?: string;
   view?: ModelCatalogVisibilityView;
   policy?: ModelVisibilityPolicy;
-  routePolicy: ModelCatalogRoutePolicy;
   routeVariants?: readonly ModelCatalogEntry[];
   retainedModel?: ModelRef;
   selectedModel?: ModelRef;
   metadataSnapshot?: PluginMetadataSnapshot;
-  /** Only a lifecycle owner can certify that captured catalog policy remains current. */
   isCurrent?: () => boolean;
 };
 
-/** Resolves logical rows while keeping provider-owned physical route precedence. */
 export async function resolveLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
     evaluateEntry(
@@ -106,13 +88,13 @@ export async function resolveLogicalVisibleModelCatalog(
   return read();
 }
 
-/** Prepare host facts once; observe revocable state only in the synchronous publication. */
 export async function prepareLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
+    projection?: "entry" | "runtimeEntry";
     prepareEntry(
       entry: ModelCatalogEntry,
       routeVariants: readonly ModelCatalogEntry[],
-    ): Promise<() => LogicalModelCatalogEntryState>;
+    ): (() => LogicalModelCatalogEntryState) | Promise<() => LogicalModelCatalogEntryState>;
   },
 ): Promise<() => ModelCatalogEntry[]> {
   const policy =
@@ -125,39 +107,41 @@ export async function prepareLogicalVisibleModelCatalog(
       agentId: params.agentId,
       ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
     });
+  const chatCatalog = params.catalog.filter((entry) => entry.inference?.chat !== false);
   const keyOf = createModelCatalogIdentityKeyResolver();
   const catalogView = createModelCatalogView({
     cfg: params.cfg,
-    catalog: params.catalog,
-    routeVariants: params.routeVariants?.length ? params.routeVariants : params.catalog,
-    routePolicy: params.routePolicy,
+    catalog: chatCatalog,
+    routeVariants: params.routeVariants?.length ? params.routeVariants : chatCatalog,
     keyOf,
   });
   const { configuredKeys, retainedKeys } = policy;
   const retainedKey = params.retainedModel
     ? keyOf({ provider: params.retainedModel.provider, id: params.retainedModel.model })
     : undefined;
-  const retained = params.catalog.filter(
+  const retained = chatCatalog.filter(
     (entry) => retainedKeys.has(keyOf(entry)) || keyOf(entry) === retainedKey,
   );
   const wildcard = policy.allowAny || policy.hasProviderWildcards;
-  const configuredCatalog = wildcard ? sortModelCatalogEntries([...policy.configuredCatalog]) : [];
+  const configuredCatalog = wildcard
+    ? policy.configuredCatalog.toSorted(compareModelCatalogEntries)
+    : [];
   const candidates =
     params.view === "all"
-      ? params.catalog
+      ? chatCatalog
       : [
-          ...(wildcard ? params.catalog : []),
+          ...(wildcard ? chatCatalog : []),
           ...configuredCatalog,
           ...policy.allowedCatalog,
           ...retained,
         ];
   const readers = new Map<string, () => LogicalModelCatalogEntryState>();
   for (const entry of candidates) {
-    // Preparation can mutate later rows or replace the policy owner across each await.
     const key = resolveModelCatalogIdentityKey(entry);
     if (!readers.has(key)) {
       const variants = catalogView.variantsOf(entry, key) ?? [entry];
-      readers.set(key, await params.prepareEntry(variants[0] ?? entry, variants));
+      const prepared = params.prepareEntry(variants[0] ?? entry, variants);
+      readers.set(key, typeof prepared === "function" ? prepared : await prepared);
     }
   }
   const { buildManifestBuiltInModelSuppressionResolver } =
@@ -167,11 +151,10 @@ export async function prepareLogicalVisibleModelCatalog(
     workspaceDir: params.workspaceDir,
     metadataSnapshot: params.metadataSnapshot,
   });
-  const catalogKeys = new Set(params.catalog.map(createModelCatalogIdentityKeyResolver()));
+  const catalogKeys = new Set(chatCatalog.map(createModelCatalogIdentityKeyResolver()));
   let previousStates: Map<string, LogicalModelCatalogEntryState> | undefined;
   let previousCatalog: ModelCatalogEntry[] | undefined;
   return () => {
-    // Observe revocable readiness each time; stable membership keeps its prepared ordering.
     const states = new Map([...readers].map(([key, read]) => [key, read()]));
     const retainedStates = previousStates;
     if (
@@ -189,8 +172,6 @@ export async function prepareLogicalVisibleModelCatalog(
           previous.routeManaged === state.routeManaged &&
           previous.nativeRuntime === state.nativeRuntime &&
           previousRoute?.kind === route.kind &&
-          (route.kind === "unmanaged" ||
-            (previousRoute.kind !== "unmanaged" && previousRoute.policy === route.policy)) &&
           (route.kind !== "selected" ||
             (previousRoute.kind === "selected" && previousRoute.route === route.route))
         );
@@ -204,12 +185,7 @@ export async function prepareLogicalVisibleModelCatalog(
         previousCatalog = undefined;
         return catalog;
       }
-      previousStates = new Map(
-        [...states].map(([key, state]) => [
-          key,
-          { ...state, routeProjection: { ...state.routeProjection } },
-        ]),
-      );
+      previousStates = states;
       previousCatalog = [...catalog];
       return catalog;
     };
@@ -228,12 +204,12 @@ export async function prepareLogicalVisibleModelCatalog(
           entry,
           state.routeProjection,
           publicationKeyOf(entry),
-        ).entry;
-        // A selected native runtime owns its opaque model; a donor label does not.
+        )[params.projection ?? "entry"];
         if (
-          !state.nativeRuntime &&
-          suppression({ provider: row.provider, id: row.id, api: row.api, baseUrl: row.baseUrl })
-            ?.retirement
+          row.inference?.chat === false ||
+          (!state.nativeRuntime &&
+            suppression({ provider: row.provider, id: row.id, api: row.api, baseUrl: row.baseUrl })
+              ?.retirement)
         ) {
           return [];
         }
@@ -242,35 +218,37 @@ export async function prepareLogicalVisibleModelCatalog(
       return orderModelCatalogForPicker(
         dedupeByKey(projected, publicationKeyOf),
         params.selectedModel ?? params.retainedModel,
+        createModelPickerRecommendationRank(params.cfg),
       );
     };
     if (params.view === "all") {
-      return publish(projectEntries(params.catalog));
+      return publish(projectEntries(chatCatalog));
     }
     const defaultVisibleCatalog = wildcard
-      ? sortModelCatalogEntries(
-          dedupeModelCatalogEntries([
-            ...configuredCatalog,
-            ...params.catalog.filter((entry) => getEntryState(entry).authBacked),
-          ]),
-        )
+      ? dedupeModelCatalogEntries([
+          ...configuredCatalog,
+          ...chatCatalog.filter(
+            (entry) =>
+              configuredKeys.has(publicationKeyOf(entry)) || getEntryState(entry).authBacked,
+          ),
+        ]).toSorted(compareModelCatalogEntries)
       : [];
-    const visible = sortModelCatalogEntries(
-      dedupeModelCatalogEntries(
-        policy.visibleCatalog({
-          catalog: params.catalog,
-          defaultVisibleCatalog,
-          view: params.view,
-        }),
-      ),
-    ).filter(
-      (entry) =>
-        catalogKeys.has(publicationKeyOf(entry)) || configuredKeys.has(publicationKeyOf(entry)),
-    );
+    const visible = dedupeModelCatalogEntries(
+      policy.visibleCatalog({
+        catalog: chatCatalog,
+        defaultVisibleCatalog,
+        view: params.view,
+      }),
+    )
+      .toSorted(compareModelCatalogEntries)
+      .filter(
+        (entry) =>
+          catalogKeys.has(publicationKeyOf(entry)) || configuredKeys.has(publicationKeyOf(entry)),
+      );
     const preferredKeys = new Set([...visible, ...retained].map(publicationKeyOf));
     const preferred: ModelCatalogEntry[] = [];
     const routeBacked = new Set<ModelCatalogEntry>();
-    for (const entry of params.catalog) {
+    for (const entry of chatCatalog) {
       const key = publicationKeyOf(entry);
       const preferredKey = preferredKeys.has(key);
       const wildcardRoute =
@@ -287,7 +265,7 @@ export async function prepareLogicalVisibleModelCatalog(
       if (
         preferredKey &&
         state.routeProjection.kind === "selected" &&
-        params.routePolicy.matchesRoute(entry, state.routeProjection.route)
+        openAIModelCatalogRoutePolicy.matchesRoute(entry, state.routeProjection.route)
       ) {
         preferred.push(entry);
       }
@@ -303,15 +281,15 @@ export async function prepareLogicalVisibleModelCatalog(
         (!state.routeManaged || configured || routeBacked.has(entry))
       );
     });
-    // Selected physical routes must lead dedupe so sibling metadata cannot win.
-    // Deprecated/disabled rows stay selectable; configured and current refs remain picker-visible.
     return publish(
       projectEntries([...preferred, ...kept, ...retained, ...routeBacked]).filter(
         (entry) =>
           (params.view === "configured" ||
             policy.allows({ provider: entry.provider, model: entry.id })) &&
           (publicationKeyOf(entry) === retainedKey ||
-            (entry.status !== "deprecated" && entry.status !== "disabled") ||
+            (entry.status !== "deprecated" &&
+              entry.status !== "disabled" &&
+              entry.inference?.chatEvidence !== "unlikely") ||
             configuredKeys.has(publicationKeyOf(entry))),
       ),
     );

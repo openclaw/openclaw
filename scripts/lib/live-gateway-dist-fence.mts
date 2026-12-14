@@ -34,7 +34,6 @@ async function tryRealpath(value: string): Promise<string> {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
-    // Missing output keeps its physical parent; dangling links never prove separation.
     const entry = await fs.lstat(resolved).catch((failure: unknown) => {
       if (!hasErrnoCode(failure, "ENOENT")) {
         throw failure;
@@ -97,10 +96,6 @@ async function samePathIdentity(
   );
 }
 
-/**
- * True when a written output root physically overlaps the serving Gateway
- * artifacts. Logical current/releases ownership is not enough.
- */
 export async function gatewayServiceCommandOverlapsPhysicalCheckout(
   checkoutRoot: string,
   command: GatewayServiceState["command"],
@@ -127,8 +122,6 @@ export async function gatewayServiceCommandOverlapsPhysicalCheckout(
     outputPaths.map((output) => tryRealpath(path.join(servingRoot, output))),
   );
   const statCache = new Map<string, Promise<Awaited<ReturnType<typeof fs.stat>> | null>>();
-  // A source entry outside generated outputs does not hold their imports open.
-  // The packaged launcher imports generated outputs from its package root.
   if (
     !servingOutputs.some((output) => runtime.isPathInside(output, servingEntryReal)) &&
     servingEntryReal !== path.join(servingRoot, "openclaw.mjs")
@@ -177,10 +170,6 @@ async function resolveFenceBindings(
   }
 }
 
-/**
- * Returns a refuse decision when a managed Gateway ExecStart resolves into
- * `checkoutRoot` and the service still holds a live process.
- */
 export async function resolveLiveManagedGatewayDistFence(
   checkoutRoot: string,
   options: {
@@ -215,8 +204,6 @@ export async function resolveLiveManagedGatewayDistFence(
         continue;
       }
       if (options.requireVerified && process.platform === "linux") {
-        // Artifact separation needs the loaded command, not protected service credentials.
-        // An unavailable location never grants permission; the full owner may still prove absence.
         const { readSystemdServiceCommandLocation } =
           await import("../../src/daemon/systemd-service-files.ts");
         const location = await readSystemdServiceCommandLocation(
@@ -240,7 +227,6 @@ export async function resolveLiveManagedGatewayDistFence(
           continue;
         }
       }
-      // A discovered sibling keeps its own selectors, rather than ambient profile overrides.
       const state = await runtime.readManagedGatewayBindingState(binding);
       const matches = await gatewayServiceCommandOverlapsPhysicalCheckout(
         root,
@@ -251,7 +237,6 @@ export async function resolveLiveManagedGatewayDistFence(
         continue;
       }
       if (matches === null) {
-        // Native readers can prove absence without setting the optional missingUnit hint.
         unverified ||= Boolean(
           state.command ||
           state.installed ||
@@ -261,7 +246,11 @@ export async function resolveLiveManagedGatewayDistFence(
         );
         continue;
       }
-      if (!runtime.isGatewayServiceStateLive(state)) {
+      const occupiedWindowsTask =
+        process.platform === "win32" &&
+        !binding.windowsStartupEntry &&
+        (state.runtime?.state === "Running" || state.runtime?.state === "Queued");
+      if (!runtime.isGatewayServiceStateLive(state) && !occupiedWindowsTask) {
         unverified ||= state.runtime?.status !== "stopped" || state.loadState.status === "unknown";
         continue;
       }

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -5,15 +6,29 @@ import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
-import {
-  MAX_VISIBLE_MESSAGE_MAX_BYTES,
-  MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-} from "../../config/sessions/session-accessor.sqlite-visible-cursor.js";
+import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionContextAdmission } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 
-/** Memory inference owns a detached view; an admission excludes its waiting user. */
+export function deriveMemoryFlushId(params: {
+  sourceSessionId: string;
+  sourceLifecycleRevision: string | undefined;
+  compactionCount: number;
+}): string {
+  const bytes = crypto
+    .createHash("sha256")
+    .update(
+      `openclaw-memory-flush\0${params.sourceSessionId}\0${params.sourceLifecycleRevision ?? ""}\0${params.compactionCount}`,
+    )
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export async function prepareMemoryFlushSession(params: {
   admission?: UserTurnTranscriptAdmissionReceipt;
   source: SessionTranscriptRuntimeTarget & { agentId: string; sessionKey: string };
@@ -25,15 +40,13 @@ export async function prepareMemoryFlushSession(params: {
   await waitForSessionTranscriptProjection(params.source, params.signal);
   params.signal?.throwIfAborted();
   const sessionManager = await withSessionContextAdmission(params.source, params.admission, () =>
-    SessionManager.openDetachedBoundedAsync(params.source, {
-      signal: params.signal,
-      cwd: params.workspaceDir,
-      maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
-      maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-      onTruncated: () => {
-        throw new Error("Memory flush exceeds the bounded conversation view.");
-      },
-    }),
+    withSessionTranscriptHydrationCaller("memory-flush", () =>
+      SessionManager.openDetachedBoundedAsync(params.source, {
+        signal: params.signal,
+        cwd: params.workspaceDir,
+        compaction: true,
+      }),
+    ),
   );
   const identity = resolveInternalSessionEffectsIdentity({
     agentId: params.source.agentId,

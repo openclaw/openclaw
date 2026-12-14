@@ -7,9 +7,29 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasErrnoCode } from "../../infra/errors.js";
 import { FsSafeError, readLocalFileSafely } from "../../infra/fs-safe.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { statIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../security/scan-paths.js";
 import { escapeRegExp } from "../../shared/regexp.js";
-import { formatScanEvidence, LITERAL_SECRET_SKILL_CONTENT_RULE } from "./scan-evidence.js";
+import { type CodeRegion, findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
+
+const LITERAL_SECRET_PATTERN =
+  /\b(?:sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])|-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----\r?\n(?=(?:[A-Za-z0-9+/=]\r?\n?){48,}-----END \1-----)(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----/;
+
+const LITERAL_SECRET_SKILL_CONTENT_RULE = {
+  ruleId: "literal-secret",
+  severity: "critical",
+  message: "Skill text contains a recognized literal credential",
+  pattern: LITERAL_SECRET_PATTERN,
+} as const;
+
+function formatScanEvidence(evidence: string): string {
+  const normalized = evidence.trim();
+  return LITERAL_SECRET_PATTERN.test(normalized)
+    ? "[REDACTED CREDENTIAL]"
+    : normalized.length > 120
+      ? `${truncateUtf16Safe(normalized, 120)}…`
+      : normalized;
+}
 
 type SkillScanSeverity = "info" | "warn" | "critical";
 
@@ -22,22 +42,8 @@ export type SkillScanFinding = {
   evidence: string;
 };
 
-type SkillScanSummary = {
-  scannedFiles: number;
-  critical: number;
-  warn: number;
-  info: number;
-  truncated: boolean;
-  findings: SkillScanFinding[];
-};
-
 export type SkillScanOptions = {
-  excludeTestFiles?: boolean;
-  includeHiddenDirectories?: boolean;
-  includeNestedNodeModulesTestFiles?: boolean;
-  includeNodeModules?: boolean;
   includeFiles?: string[];
-  onlyIncludeFiles?: boolean;
   maxFiles?: number;
   maxFileBytes?: number;
 };
@@ -53,13 +59,13 @@ const SCANNABLE_EXTENSIONS = new Set([
   ".tsx",
 ]);
 
+const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown"]);
+
 const DEFAULT_MAX_SCAN_FILES = 500;
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LINE_RULE_FINDINGS_PER_RULE = 32;
 const FILE_SCAN_CACHE_MAX = 5000;
 const MAX_SCAN_DIRECTORY_ENTRIES = 100_000;
-const TEST_DIRECTORY_NAMES = new Set(["__fixtures__", "__mocks__", "__tests__", "test", "tests"]);
-const TEST_FILE_NAME_PATTERN = /\.(?:mock|spec|test|test-helper|test-support)\.[^.]+$/i;
 
 type FileScanIdentity = Pick<Stats, "dev" | "ino" | "size" | "mtimeMs" | "ctimeMs">;
 
@@ -80,23 +86,15 @@ export function isScannable(filePath: string): boolean {
   return SCANNABLE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
-function getCachedFileScanResult(params: {
-  filePath: string;
-  identity: FileScanIdentity;
-  maxFileBytes: number;
-}): FileScanCacheEntry | undefined {
-  const cached = FILE_SCAN_CACHE.get(params.filePath);
-  if (!cached) {
+function findMarkdownCodePayloads(source: string): CodeRegion[] | undefined {
+  try {
+    return findCodeRegions(source, { includeFenceBounds: true }).map((region) => ({
+      start: region.fence?.openEnd ?? region.start,
+      end: region.fence?.closeStart ?? region.end,
+    }));
+  } catch {
     return undefined;
   }
-  if (
-    !sameFileScanIdentity(cached.identity, params.identity) ||
-    cached.maxFileBytes !== params.maxFileBytes
-  ) {
-    FILE_SCAN_CACHE.delete(params.filePath);
-    return undefined;
-  }
-  return cached;
 }
 
 function fileScanIdentity({ dev, ino, size, mtimeMs, ctimeMs }: Stats): FileScanIdentity {
@@ -113,9 +111,10 @@ function sameFileScanIdentity(left: FileScanIdentity, right: FileScanIdentity): 
   );
 }
 
-function setCachedFileScanResult(filePath: string, entry: FileScanCacheEntry): void {
+function setCachedFileScanResult(filePath: string, entry: FileScanCacheEntry) {
   pruneMapToMaxSize(FILE_SCAN_CACHE, FILE_SCAN_CACHE_MAX - 1);
   FILE_SCAN_CACHE.set(filePath, entry);
+  return { scanned: entry.scanned, findings: entry.findings };
 }
 
 type LineRule = {
@@ -123,12 +122,10 @@ type LineRule = {
   severity: SkillScanSeverity;
   message: string;
   pattern: RegExp;
-  /** If set, the rule only fires when the *full source* also matches this pattern. */
   requiresContext?: RegExp;
 };
 
 type SourceRule = LineRule & {
-  /** If set, secondary context must be within this many lines of the primary match. */
   requiresContextWindowLines?: number;
 };
 
@@ -137,7 +134,6 @@ const LINE_RULES: LineRule[] = [
     ruleId: "dangerous-exec",
     severity: "critical",
     message: "Shell command execution detected (child_process)",
-    // Capture the method in group 1 for direct calls and group 2 for computed calls.
     pattern:
       /\b(exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(|["'](exec|execSync|spawn|spawnSync|execFile|execFileSync)["']\s*\]\s*\(/,
     requiresContext: /child_process/,
@@ -238,36 +234,27 @@ type ChildProcessBindings = {
   namespaceAliases: Set<string>;
 };
 
-// Only imports/requires establish provenance; unrelated aliases must not match.
 function collectChildProcessBindings(source: string): ChildProcessBindings {
   const methodAliases = new Set<string>();
   const namespaceAliases = new Set<string>();
 
-  // ESM named imports: import { spawn as launch, execFile } from "child_process"
   const esmNamed = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["']/g;
-  // ESM default namespace: import cp from "child_process"
   const esmDefault = /\bimport\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
-  // ESM namespace import: import * as proc from "child_process"
   const esmNamespace = /\bimport\s*\*\s*as\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
-  // CJS destructured: const { exec: run, spawn } = require("child_process")
   const cjsDestructured =
     /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
-  // CJS namespace: const proc = require("child_process")
   const cjsNamespace =
     /\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
 
   const collectSpecifiers = (specText: string): void => {
     for (const rawSpec of specText.split(",")) {
       const spec = rawSpec.trim();
-      // Renamed binding: `spawn as launch` (ESM) or `exec: run` (CJS)
       const asMatch = spec.match(/^(\w+)\s+(?:as)\s+(\w+)$/) ?? spec.match(/^(\w+)\s*:\s*(\w+)$/);
       if (asMatch?.[1] && asMatch[2]) {
         if (CHILD_PROCESS_EXEC_METHODS.has(asMatch[1])) {
           methodAliases.add(asMatch[2]);
         }
       }
-      // Bare imported method name (`execFile`) is already matched by the
-      // literal pattern, so no alias entry is needed for it.
     }
   };
 
@@ -285,7 +272,6 @@ function collectChildProcessBindings(source: string): ChildProcessBindings {
   return { methodAliases, namespaceAliases };
 }
 
-// Report every standalone alias call in source order, excluding object members.
 function matchAliasedChildProcessCalls(line: string, methodAliases: Set<string>): number[] {
   const calls: number[] = [];
   for (const alias of methodAliases) {
@@ -297,7 +283,6 @@ function matchAliasedChildProcessCalls(line: string, methodAliases: Set<string>)
   return calls.toSorted((a, b) => a - b);
 }
 
-// Retain the conventional child_process names alongside proven namespace aliases.
 const LITERAL_NAMESPACE_RECEIVERS = new Set(["cp", "childProcess", "child_process"]);
 
 function isBenignMemberExecMatch(
@@ -305,7 +290,6 @@ function isBenignMemberExecMatch(
   match: RegExpExecArray,
   namespaceAliases: Set<string>,
 ): boolean {
-  // group 1 = direct call command, group 2 = computed-member command.
   const command = match[1] ?? match[2];
   if (!command) {
     return false;
@@ -314,8 +298,6 @@ function isBenignMemberExecMatch(
   const matchIndex = match.index;
   const charAtMatch = line[matchIndex];
   let receiver: string | undefined;
-  // Computed calls require a known receiver for every watched method;
-  // direct calls require it only for .exec, excluding RegExp.exec.
   if (charAtMatch === '"' || charAtMatch === "'") {
     receiver = line.slice(0, matchIndex).match(/(\w+)\s*\[\s*$/)?.[1];
   } else if (command === "exec" && matchIndex > 0 && line[matchIndex - 1] === ".") {
@@ -332,23 +314,10 @@ function stripCommentsForHeuristics(source: string): string {
   let stripped = "";
   let quote: "'" | '"' | "`" | null = null;
   let escaped = false;
-  let inBlockComment = false;
 
   for (let i = 0; i < source.length; i++) {
     const ch = source[i] ?? "";
     const next = source[i + 1] ?? "";
-
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i++;
-        continue;
-      }
-      if (ch === "\n") {
-        stripped += "\n";
-      }
-      continue;
-    }
 
     if (quote) {
       stripped += ch;
@@ -368,19 +337,11 @@ function stripCommentsForHeuristics(source: string): string {
       continue;
     }
 
-    if (ch === "/" && next === "/") {
-      while (i < source.length && source[i] !== "\n") {
-        i++;
-      }
-      if (source[i] === "\n") {
-        stripped += "\n";
-      }
-      continue;
-    }
-
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i++;
+    if (ch === "/" && (next === "/" || next === "*")) {
+      const end = source.indexOf(next === "/" ? "\n" : "*/", i + 2);
+      const afterComment = end < 0 ? source.length : end + (next === "/" ? 1 : 2);
+      stripped += source.slice(i, afterComment).replace(/[^\n]/g, "");
+      i = afterComment - 1;
       continue;
     }
 
@@ -424,8 +385,6 @@ function findSourceRuleMatch(params: {
     return null;
   }
 
-  // Multiline rules cannot match any one line. Preserve the actual match start
-  // so stored findings point at the dangerous text instead of file metadata.
   let line = 1;
   for (let i = 0; i < sourceMatch.index; i++) {
     if (params.source.charCodeAt(i) === 10) {
@@ -439,6 +398,9 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
   const findings: SkillScanFinding[] = [];
   const lines = source.split("\n");
   const heuristicSource = stripCommentsForHeuristics(source);
+  const markdownCode = MARKDOWN_EXTENSIONS.has(path.extname(filePath).toLowerCase())
+    ? findMarkdownCodePayloads(source)
+    : undefined;
 
   const { methodAliases, namespaceAliases } = collectChildProcessBindings(heuristicSource);
 
@@ -446,6 +408,9 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
     if (rule.requiresContext && !rule.requiresContext.test(source)) {
       continue;
     }
+
+    const proseExempt = markdownCode && rule.ruleId === "dynamic-code-execution";
+    let lineOffset = 0;
 
     let acceptedMatches = 0;
     let omittedMatches = 0;
@@ -489,13 +454,20 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           }
         }
 
+        if (
+          proseExempt &&
+          match[0].startsWith("eval") &&
+          !isInsideCode(lineOffset + match.index, markdownCode)
+        ) {
+          continue;
+        }
+
         addFinding(line, i + 1);
         if (rule.ruleId === "dangerous-exec") {
           literalDangerousExecIndexes.add(match.index);
         }
       }
 
-      // Aliases follow literal matches; don't emit a call twice if both patterns match.
       if (rule.ruleId === "dangerous-exec" && methodAliases.size > 0) {
         for (const index of matchAliasedChildProcessCalls(line, methodAliases)) {
           if (literalDangerousExecIndexes.has(index)) {
@@ -504,6 +476,7 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           addFinding(line, i + 1);
         }
       }
+      lineOffset += line.length + 1;
     }
     if (lastOmittedLine !== undefined) {
       findings.push({
@@ -545,7 +518,6 @@ function scanSourceRules(
       file: filePath,
       line: match.line,
       message: rule.message,
-      // Scanner output is user-visible; redact the whole evidence line if any rule sees a key.
       evidence:
         rule.ruleId === "literal-secret"
           ? "[REDACTED CREDENTIAL]"
@@ -556,59 +528,31 @@ function scanSourceRules(
   return findings;
 }
 
-function normalizeScanOptions(opts?: SkillScanOptions): Required<SkillScanOptions> {
-  return {
-    excludeTestFiles: opts?.excludeTestFiles ?? false,
-    includeHiddenDirectories: opts?.includeHiddenDirectories ?? false,
-    includeNestedNodeModulesTestFiles: opts?.includeNestedNodeModulesTestFiles ?? false,
-    includeNodeModules: opts?.includeNodeModules ?? false,
-    includeFiles: opts?.includeFiles ?? [],
-    onlyIncludeFiles: opts?.onlyIncludeFiles ?? false,
-    maxFiles: Math.max(1, opts?.maxFiles ?? DEFAULT_MAX_SCAN_FILES),
-    maxFileBytes: Math.max(1, opts?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES),
-  };
-}
-
-async function statIfPresent(filePath: string): Promise<Stats | null> {
-  try {
-    return await fs.stat(filePath);
-  } catch (err) {
-    if (hasErrnoCode(err, "ENOENT")) {
-      return null;
-    }
-    throw err;
-  }
-}
-
 async function resolveForcedFiles(params: {
   rootDir: string;
   includeFiles: string[];
 }): Promise<string[]> {
   const seen = new Set<string>();
-  const out: string[] = [];
 
   for (const rawIncludePath of params.includeFiles) {
     const includePath = path.resolve(params.rootDir, rawIncludePath);
-    if (!isPathInside(params.rootDir, includePath)) {
-      continue;
-    }
-    if (!isScannable(includePath)) {
-      continue;
-    }
-    if (seen.has(includePath)) {
+    if (
+      !isPathInside(params.rootDir, includePath) ||
+      !isScannable(includePath) ||
+      seen.has(includePath)
+    ) {
       continue;
     }
 
-    const st = await statIfPresent(includePath);
+    const st = await statIfExists(includePath);
     if (!st?.isFile()) {
       continue;
     }
 
-    out.push(includePath);
     seen.add(includePath);
   }
 
-  return out;
+  return [...seen];
 }
 
 async function collectScannableFiles(
@@ -619,27 +563,13 @@ async function collectScannableFiles(
     rootDir: dirPath,
     includeFiles: opts.includeFiles,
   });
-  if (opts.onlyIncludeFiles) {
-    return {
-      files: forcedFiles.slice(0, opts.maxFiles),
-      truncated: forcedFiles.length > opts.maxFiles,
-    };
-  }
   if (forcedFiles.length > opts.maxFiles) {
     return { files: forcedFiles.slice(0, opts.maxFiles), truncated: true };
   }
 
-  const seen = new Set(forcedFiles.map((f) => path.resolve(f)));
-  const files = [...forcedFiles];
-  const include = ({ name, kind, relativePath }: WalkDirectoryEntry) =>
-    (opts.includeHiddenDirectories || !name.startsWith(".")) &&
-    (opts.includeNodeModules || name !== "node_modules") &&
-    (!opts.excludeTestFiles ||
-      !(kind === "directory"
-        ? TEST_DIRECTORY_NAMES.has(name)
-        : TEST_FILE_NAME_PATTERN.test(name)) ||
-      (opts.includeNestedNodeModulesTestFiles &&
-        relativePath.split(/[\\/]+/u).includes("node_modules")));
+  const files = new Set(forcedFiles);
+  const include = ({ name }: WalkDirectoryEntry) =>
+    !name.startsWith(".") && name !== "node_modules";
   const walked = await walkDirectory(dirPath, {
     maxEntries: Math.max(
       MAX_SCAN_DIRECTORY_ENTRIES,
@@ -648,18 +578,17 @@ async function collectScannableFiles(
     symlinks: "skip",
     include: (entry) => {
       if (
-        files.length <= opts.maxFiles &&
+        files.size <= opts.maxFiles &&
         entry.kind === "file" &&
         isScannable(entry.name) &&
         include(entry) &&
-        !seen.has(entry.path)
+        !files.has(entry.path)
       ) {
-        seen.add(entry.path);
-        files.push(entry.path);
+        files.add(entry.path);
       }
       return false;
     },
-    descend: (entry) => files.length <= opts.maxFiles && include(entry),
+    descend: (entry) => files.size <= opts.maxFiles && include(entry),
   });
   for (const { error } of walked.failedDirs) {
     if (!hasErrnoCode(error, "ENOENT")) {
@@ -667,57 +596,46 @@ async function collectScannableFiles(
     }
   }
   return {
-    files: files.slice(0, opts.maxFiles),
-    truncated: walked.truncated || files.length > opts.maxFiles,
+    files: [...files].slice(0, opts.maxFiles),
+    truncated: walked.truncated || files.size > opts.maxFiles,
   };
 }
 
-async function scanFileWithCache(params: {
-  filePath: string;
-  maxFileBytes: number;
-}): Promise<{ scanned: boolean; findings: SkillScanFinding[] }> {
-  const { filePath, maxFileBytes } = params;
-  const st = await statIfPresent(filePath);
+async function scanFileWithCache(
+  filePath: string,
+  maxFileBytes: number,
+): Promise<{ scanned: boolean; findings: SkillScanFinding[] }> {
+  const st = await statIfExists(filePath);
   if (!st?.isFile()) {
     return { scanned: false, findings: [] };
   }
-  const cached = getCachedFileScanResult({
-    filePath,
-    identity: st,
-    maxFileBytes,
-  });
-  if (cached) {
-    return {
-      scanned: cached.scanned,
-      findings: cached.findings,
-    };
+  const cached = FILE_SCAN_CACHE.get(filePath);
+  if (cached && sameFileScanIdentity(cached.identity, st) && cached.maxFileBytes === maxFileBytes) {
+    return cached;
   }
+  FILE_SCAN_CACHE.delete(filePath);
 
   if (st.size > maxFileBytes) {
-    const skippedEntry: FileScanCacheEntry = {
+    return setCachedFileScanResult(filePath, {
       identity: fileScanIdentity(st),
       maxFileBytes,
       scanned: false,
       findings: [],
-    };
-    setCachedFileScanResult(filePath, skippedEntry);
-    return { scanned: false, findings: [] };
+    });
   }
 
   try {
-    // Explicitly included entrypoints may be symlinked outside the scan directory.
     const { buffer, stat } = await readLocalFileSafely({
       filePath: await fs.realpath(filePath),
       maxBytes: maxFileBytes,
     });
     const findings = scanSource(buffer.toString("utf8"), filePath);
-    setCachedFileScanResult(filePath, {
+    return setCachedFileScanResult(filePath, {
       identity: fileScanIdentity(stat),
       maxFileBytes,
       scanned: true,
       findings,
     });
-    return { scanned: true, findings };
   } catch (err) {
     if (
       hasErrnoCode(err, "ENOENT") ||
@@ -730,21 +648,19 @@ async function scanFileWithCache(params: {
   }
 }
 
-export async function scanDirectoryWithSummary(
-  dirPath: string,
-  opts?: SkillScanOptions,
-): Promise<SkillScanSummary> {
-  const scanOptions = normalizeScanOptions(opts);
+export async function scanDirectoryWithSummary(dirPath: string, opts?: SkillScanOptions) {
+  const scanOptions = {
+    includeFiles: opts?.includeFiles ?? [],
+    maxFiles: Math.max(1, opts?.maxFiles ?? DEFAULT_MAX_SCAN_FILES),
+    maxFileBytes: Math.max(1, opts?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES),
+  };
   const { files, truncated } = await collectScannableFiles(dirPath, scanOptions);
   const allFindings: SkillScanFinding[] = [];
   let scannedFiles = 0;
   const counts = { critical: 0, warn: 0, info: 0 };
 
   for (const file of files) {
-    const scanResult = await scanFileWithCache({
-      filePath: file,
-      maxFileBytes: scanOptions.maxFileBytes,
-    });
+    const scanResult = await scanFileWithCache(file, scanOptions.maxFileBytes);
     if (!scanResult.scanned) {
       continue;
     }

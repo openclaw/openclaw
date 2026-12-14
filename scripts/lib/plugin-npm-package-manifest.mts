@@ -1,4 +1,3 @@
-// Augments plugin npm package manifests with generated runtime/package metadata.
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,6 +9,8 @@ import { pathToFileURL } from "node:url";
 import JSON5 from "json5";
 import { parse as parseYaml } from "yaml";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/categories.ts";
+import { loadPluginControlUiDeclaration } from "../../src/plugins/control-ui-build-manifest.ts";
+import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.ts";
 import {
   generateNpmPackageLock,
   packageJsonForNpmLock,
@@ -19,7 +20,6 @@ import {
   type NpmLocalPackageArtifact,
 } from "../generate-npm-package-lock.mts";
 import { resolveNpmRunner } from "../npm-runner.mts";
-import type { NpmRunnerParams } from "../npm-runner.mts";
 import { mapPluginCatalogEntries } from "./bundled-plugin-build-entries.mjs";
 import {
   listPluginNpmRuntimeBuildOutputs,
@@ -64,10 +64,6 @@ function writeJsonFile(filePath: string, value: unknown) {
 
 function resolvePackageDir(repoRoot: string, packageDir: string) {
   return path.isAbsolute(packageDir) ? packageDir : path.resolve(repoRoot, packageDir);
-}
-
-function resolvePackageJsonPath(packageDir: string) {
-  return path.join(packageDir, "package.json");
 }
 
 function normalizePackPath(value: string) {
@@ -149,7 +145,6 @@ function assertPluginNpmRuntimeBuildExists(plan: PluginNpmRuntimeBuildPlan) {
   assertPackageFilesDoNotExcludeRequiredRuntimeArtifacts(plan);
 }
 
-/** Map channel probes to the selected build outputs relative to the emitted package.json. */
 export function resolvePluginRuntimeChannelMetadata(
   channel: unknown,
   params: { pluginDir: string; runtimeBuildOutputs: string[]; runtimeRoot: "." | "dist" },
@@ -161,7 +156,6 @@ export function resolvePluginRuntimeChannelMetadata(
   const packagedChannel: JsonRecord = { ...channel };
   for (const metadataKey of ["configuredState", "persistedAuthState"]) {
     const metadata = channel[metadataKey];
-    // Incomplete pairs may be env-backed; only module-backed probes need outputs.
     if (
       !Object.hasOwn(channel, metadataKey) ||
       !isRecord(metadata) ||
@@ -187,8 +181,6 @@ export function resolvePluginRuntimeChannelMetadata(
         `channel ${metadataKey} specifier '${metadata.specifier}' has no runtime output for ${params.pluginDir}`,
       );
     }
-    // Native Node resolution does not infer .cjs from a stem. Both checkout and
-    // standalone metadata must name the exact sidecar selected by their build.
     packagedChannel[metadataKey] = { ...metadata, specifier: runtimeSpecifier };
   }
   return packagedChannel;
@@ -219,15 +211,8 @@ function listConfiguredBundledDependencyNames(packageJson: PluginPackageJson) {
   return [];
 }
 
-export function resolvePluginNpmCommand(
-  args: string[],
-  params: Omit<NpmRunnerParams, "npmArgs"> = {},
-) {
-  return resolveNpmRunner({ ...params, npmArgs: args });
-}
-
 function spawnNpmSync(args: string[], options: SpawnSyncOptions = {}) {
-  const invocation = resolvePluginNpmCommand(args, { env: options.env ?? process.env });
+  const invocation = resolveNpmRunner({ npmArgs: args, env: options.env ?? process.env });
   return spawnSync(invocation.command, invocation.args, {
     ...options,
     ...(invocation.env ? { env: invocation.env } : {}),
@@ -257,7 +242,11 @@ export function runPluginNpmCiWithRetry(
 
   let result: SpawnResult | undefined;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    result = spawn(args, { ...options, timeout: timeoutMs });
+    result = spawn(args, {
+      ...options,
+      timeout: timeoutMs,
+      ...(process.platform === "linux" ? { killSignal: "SIGKILL" } : {}),
+    });
     if (!result) {
       throw new Error(`npm ci returned no result for ${pluginDir}`);
     }
@@ -265,9 +254,6 @@ export function runPluginNpmCiWithRetry(
       return result;
     }
 
-    // A timed-out npm process can leave a partial tree that makes the next
-    // package attempt nondeterministic. Restore the staging invariant even
-    // when the retry budget is exhausted.
     cleanupAttempt();
     if (attempt === attempts) {
       return result;
@@ -506,7 +492,6 @@ function isolatedPnpmPackageDirectory(
   if (typeof maxLength !== "number" || !Number.isSafeInteger(maxLength) || maxLength < 1) {
     throw new Error("frozen pnpm install has an invalid virtualStoreDirMaxLength");
   }
-  // pnpm 12's PkgNameVerPeer::to_virtual_store_name and shorten_virtual_store_name.
   let filename = dependencyPath.replace(/[\\/:*?"<>|#]/gu, "+");
   if (filename.includes("(")) {
     filename = filename.replace(/\)$/u, "").replaceAll(")(", "_").replace(/[()]/gu, "_");
@@ -538,7 +523,6 @@ function collectWorkspacePatchedDependencies(
     return [];
   }
   const names = new Set(listPackageRuntimeDependencyNames(packageJson));
-  // check-package-patches owns the allowlist and permits only exact-version selectors.
   let selected = Object.entries(declared).flatMap(([selector, patchPath]) => {
     const parsed = parsePnpmPackageKey(selector);
     return parsed && names.has(parsed.name) ? [{ ...parsed, selector, patchPath }] : [];
@@ -578,8 +562,6 @@ function collectWorkspacePatchedDependencies(
     ? installedLock.importers[importerKey]
     : undefined;
   const require = createRequire(path.join(packageDir, "package.json"));
-  // A root declaration alone does not prove the installed bytes were patched.
-  // Bind the patch hash, importer and actual installed package before packing it.
   return selected.map(({ name, version, selector, patchPath }) => {
     const patchHash =
       typeof patchPath === "string"
@@ -660,11 +642,14 @@ function packPatchedDependencies(packageDir: string, dependencies: WorkspacePatc
   try {
     const artifacts: NpmLocalPackageArtifact[] = dependencies.map(
       ({ name, version, packageDir: source }) => {
+        const packSource = path.join(outputDir, name);
+        fs.cpSync(source, packSource, { recursive: true });
         const result = spawnNpmSync(
           [
             "pack",
-            source,
+            packSource,
             "--json",
+            "--loglevel=verbose",
             "--ignore-scripts",
             "--workspaces=false",
             "--pack-destination",
@@ -674,14 +659,16 @@ function packPatchedDependencies(packageDir: string, dependencies: WorkspacePatc
             cwd: packageDir,
             env: process.env,
             encoding: "utf8",
-            stdio: ["ignore", "pipe", "inherit"],
+            stdio: ["ignore", "pipe", "pipe"],
           },
         );
         if (result.error) {
           throw result.error;
         }
         if (result.status !== 0) {
-          throw new Error(`packing patched runtime dependency failed: ${name}@${version}`);
+          throw new Error(
+            `packing patched runtime dependency failed: ${name}@${version}\n${String(result.stdout ?? "")}${String(result.stderr ?? "")}`,
+          );
         }
         const output = JSON.parse(String(result.stdout));
         const entries = Array.isArray(output) ? output : Object.values(output);
@@ -721,10 +708,15 @@ function shouldBundleDependencies(
   patchedDependencies: WorkspacePatchedDependency[] = [],
 ) {
   if (packageJson?.openclaw?.release?.bundleRuntimeDependencies === false) {
-    if (patchedDependencies.length > 0) {
+    const configured = packageJson.bundleDependencies ?? packageJson.bundledDependencies;
+    if (
+      patchedDependencies.some(
+        ({ name }) => !Array.isArray(configured) || !configured.includes(name),
+      )
+    ) {
       throw new Error("patched runtime dependencies conflict with bundleRuntimeDependencies=false");
     }
-    return false;
+    return patchedDependencies.length > 0;
   }
   return patchedDependencies.length > 0 || value === true || value === "1" || value === "true";
 }
@@ -753,7 +745,7 @@ function installPackageLocalBundledDependencies(params: PluginPackageContext) {
   }
 
   console.error(`[plugin-npm-publish] installing bundled dependencies for ${params.pluginDir}`);
-  const packageJsonPath = resolvePackageJsonPath(params.packageDir);
+  const packageJsonPath = path.join(params.packageDir, "package.json");
   const packedPackageJsonText = fs.readFileSync(packageJsonPath, "utf8");
   const installPackageJsonBase = {
     ...params.packageJson,
@@ -768,8 +760,6 @@ function installPackageLocalBundledDependencies(params: PluginPackageContext) {
   );
   const installPackageJsonText = `${JSON.stringify(installPackageJson, null, 2)}\n`;
   if (installPackageJsonText !== packedPackageJsonText) {
-    // npm validates peer edges against the package lock during ci even when peers are omitted.
-    // The peer metadata belongs in the packed plugin, not in this temporary dependency install.
     fs.writeFileSync(packageJsonPath, installPackageJsonText, "utf8");
   }
   try {
@@ -830,7 +820,7 @@ function installPackageLocalBundledDependencies(params: PluginPackageContext) {
 export function resolveAugmentedPluginNpmPackageJson(params: PluginPackageParams) {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
   const packageDir = resolvePackageDir(repoRoot, params.packageDir);
-  const packageJsonPath = resolvePackageJsonPath(packageDir);
+  const packageJsonPath = path.join(packageDir, "package.json");
   if (!fs.existsSync(packageJsonPath)) {
     return {
       packageJsonPath,
@@ -908,7 +898,6 @@ export function resolveAugmentedPluginNpmPackageJson(params: PluginPackageParams
   };
 }
 
-/** Read generated bundled channel config metadata keyed by plugin id. */
 export function readGeneratedBundledChannelConfigs(repoRoot: string) {
   const metadataPath = path.join(repoRoot, GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA_PATH);
   if (!fs.existsSync(metadataPath)) {
@@ -956,24 +945,29 @@ function readGeneratedBundledChannelConfigEntries(source: string): unknown {
     }
   }
 
-  const compactMatch = source.match(
-    /const RAW_BUNDLED_CHANNEL_CONFIG_METADATA = \[([\s\S]*?)\]\.join\(""\);/u,
-  );
-  if (!compactMatch?.[1]) {
+  const rowsMatch = source.match(/^const loadPackedChannelRows = \(\) => (\[[\s\S]*?^\]);/mu);
+  const packedMatch =
+    rowsMatch ??
+    source.match(/const RAW_BUNDLED_CHANNEL_CONFIG_METADATA = (\[[\s\S]*?\])\.join\(""\);/u);
+  if (!packedMatch?.[1]) {
     return undefined;
   }
   try {
-    const chunks = JSON5.parse(`[${compactMatch[1]}]`);
-    if (!Array.isArray(chunks) || chunks.some((chunk) => typeof chunk !== "string")) {
+    const packed: unknown = JSON5.parse(packedMatch[1]);
+    const rows = rowsMatch ? packed : [packed];
+    if (
+      !Array.isArray(rows) ||
+      !rows.every((row) => Array.isArray(row) && row.every((chunk) => typeof chunk === "string"))
+    ) {
       return undefined;
     }
-    return JSON.parse(chunks.join(""));
+    const entries = rows.map((row) => JSON.parse(row.join("")));
+    return rowsMatch ? entries : entries[0];
   } catch {
     return undefined;
   }
 }
 
-/** Merge generated channel config schemas into a plugin manifest without clobbering labels. */
 export function mergeGeneratedChannelConfigs(
   manifest: JsonRecord,
   generatedChannelConfigs: GeneratedChannelConfigs | undefined,
@@ -1036,8 +1030,8 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
   if (params.clawhubMetadataDir) {
     const metadataDir = path.resolve(params.clawhubMetadataDir);
     const metadata = readJsonFile(path.join(metadataDir, "openclaw.plugin.json"));
-    const sourcePackage = readJsonFile(resolvePackageJsonPath(packageDir));
-    const toolingPackage = readJsonFile(resolvePackageJsonPath(metadataDir));
+    const sourcePackage = readJsonFile(path.join(packageDir, "package.json"));
+    const toolingPackage = readJsonFile(path.join(metadataDir, "package.json"));
     if (
       typeof manifest.id !== "string" ||
       !manifest.id ||
@@ -1052,16 +1046,12 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
     if (!result.ok || result.categories?.length !== 1) {
       throw new Error("ClawHub metadata must declare exactly one supported plugin category");
     }
-    // The published 2026.9.4 reader rejects the renamed agent-runtimes slug.
-    // Remove this pack-only encoding when recovery no longer packs 2026.9.4.
     if (sourcePackage.version === "2026.9.4" && result.categories[0] === "agent-runtimes") {
       if (!Array.isArray(manifest.categories) || !manifest.categories.includes("runtime")) {
         throw new Error("ClawHub 2026.9.4 metadata requires the candidate to declare runtime");
       }
       result.categories = ["runtime"];
     }
-    // Tooling owns reviewed catalog metadata; the candidate owns every runtime
-    // field and version. These revisions intentionally need not share a version.
     publicationManifest = { ...manifest, categories: result.categories };
   }
   const pluginId =
@@ -1074,10 +1064,9 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
   ) {
     throw new Error("QA Channel fixtures require the canonical generated channel config metadata.");
   }
-  // Manifest-only overlays have no package runtime to rewrite.
   const runtimePlan =
     (manifest.providerCatalogEntry || manifest.capabilityCatalogEntry) &&
-    fs.existsSync(resolvePackageJsonPath(packageDir))
+    fs.existsSync(path.join(packageDir, "package.json"))
       ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile })
       : null;
   const augmentedManifest = mergeGeneratedChannelConfigs(
@@ -1085,16 +1074,31 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
       ? mapPluginCatalogEntries(publicationManifest, (entry: string) =>
           toPackageRuntimeEntry(entry, runtimePlan.runtimeFormat),
         )
-      : publicationManifest,
+      : { ...publicationManifest },
     generatedChannelConfigs,
   );
+  const controlUi = withPluginCache(createPluginCache(), () =>
+    loadPluginControlUiDeclaration({
+      rootDir: packageDir,
+      controlUi: manifest.controlUi,
+      channels: manifest.channels,
+      pluginId: manifest.id,
+      rejectHardlinks: false,
+    }),
+  );
+  if (!controlUi.ok) {
+    throw new Error(`${manifestPath}: ${controlUi.error}`);
+  }
+  if (controlUi.value) {
+    augmentedManifest.controlUi = controlUi.value;
+  }
   const changed = JSON.stringify(augmentedManifest) !== JSON.stringify(manifest);
   return {
     manifestPath,
     pluginId,
     changed,
     manifest: augmentedManifest,
-    reason: changed ? "generated-channel-configs" : "unchanged",
+    reason: changed ? "generated-plugin-metadata" : "unchanged",
   };
 }
 
@@ -1115,7 +1119,7 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
 ): T {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
   const packageDir = resolvePackageDir(repoRoot, params.packageDir);
-  const packageJsonPath = resolvePackageJsonPath(packageDir);
+  const packageJsonPath = path.join(packageDir, "package.json");
   const packageJson =
     params.profile === "qa-gateway-fixture"
       ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile })
@@ -1136,26 +1140,19 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
     !params.clawhubMetadataDir &&
     (!packageJson || !bundleDependencies || !hasPackageRuntimeDependencies(packageJson))
   ) {
-    return withPluginNpmManifestOverlay(resolvedParams, callback);
+    return withPluginNpmManifestOverlay(resolvedParams, bundleDependencies, callback);
   }
 
-  // pnpm owns the source install. npm bundling needs a separate tree so its
-  // production-only install and cleanup cannot replace source versions or links.
-  // ClawHub metadata overlays likewise never write into the frozen candidate.
   const stagingRoot = fs.mkdtempSync(path.join(tmpdir(), "openclaw-plugin-npm-pack-"));
   const stagedPackageDir = path.join(stagingRoot, path.basename(packageDir));
   try {
     fs.cpSync(packageDir, stagedPackageDir, {
       recursive: true,
-      // Historical candidates contain npm shrinkwraps. npm ci prefers them to
-      // the fresh pnpm-policy lock, so exclude only the bundle's root shrinkwrap
-      // from staging; preserve the frozen source and dependency-owned locks.
-      filter: (source) =>
-        path.basename(source) !== "node_modules" &&
-        (!bundleDependencies || source !== path.join(packageDir, "npm-shrinkwrap.json")),
+      filter: (source) => path.basename(source) !== "node_modules",
     });
     return withPluginNpmManifestOverlay(
       { ...resolvedParams, repoRoot, packageDir: stagedPackageDir },
+      bundleDependencies,
       callback,
     );
   } finally {
@@ -1165,23 +1162,11 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
 
 function withPluginNpmManifestOverlay<T>(
   params: PluginPackageParams,
+  bundleDependencies: boolean,
   callback: (context: ManifestOverlayContext) => T,
 ): T {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
   const packageDir = resolvePackageDir(repoRoot, params.packageDir);
-  const packageJsonPath = resolvePackageJsonPath(packageDir);
-  const packageJsonForBundlePolicy =
-    params.profile === "qa-gateway-fixture"
-      ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile })
-          ?.packageJson
-      : fs.existsSync(packageJsonPath)
-        ? readJsonFile(packageJsonPath)
-        : undefined;
-  const bundleDependencies = shouldBundleDependencies(
-    params.bundleDependencies,
-    packageJsonForBundlePolicy,
-    params.patchedDependencies,
-  );
   const resolvedManifest = resolveAugmentedPluginNpmManifest({
     repoRoot,
     packageDir,
@@ -1196,26 +1181,24 @@ function withPluginNpmManifestOverlay<T>(
     profile: params.profile,
   });
 
-  const originalManifest =
-    resolvedManifest.changed && resolvedManifest.manifest
-      ? fs.readFileSync(resolvedManifest.manifestPath, "utf8")
-      : undefined;
-  const originalPackageJson =
-    resolvedPackageJson.changed && resolvedPackageJson.packageJson
-      ? fs.readFileSync(resolvedPackageJson.packageJsonPath, "utf8")
-      : undefined;
+  const overlays = [
+    {
+      file: resolvedManifest.manifestPath,
+      value: resolvedManifest.changed && resolvedManifest.manifest,
+      message: `[plugin-npm-publish] overlaying plugin manifest metadata for ${resolvedManifest.pluginId}`,
+    },
+    {
+      file: resolvedPackageJson.packageJsonPath,
+      value: resolvedPackageJson.changed && resolvedPackageJson.packageJson,
+      message: `[plugin-npm-publish] overlaying package-local runtime metadata for ${resolvedPackageJson.pluginDir}`,
+    },
+  ]
+    .filter(({ value }) => value)
+    .map((overlay) => Object.assign(overlay, { original: fs.readFileSync(overlay.file, "utf8") }));
   try {
-    if (resolvedManifest.changed && resolvedManifest.manifest) {
-      console.error(
-        `[plugin-npm-publish] overlaying plugin manifest metadata for ${resolvedManifest.pluginId}`,
-      );
-      writeJsonFile(resolvedManifest.manifestPath, resolvedManifest.manifest);
-    }
-    if (resolvedPackageJson.changed && resolvedPackageJson.packageJson) {
-      console.error(
-        `[plugin-npm-publish] overlaying package-local runtime metadata for ${resolvedPackageJson.pluginDir}`,
-      );
-      writeJsonFile(resolvedPackageJson.packageJsonPath, resolvedPackageJson.packageJson);
+    for (const overlay of overlays) {
+      console.error(overlay.message);
+      writeJsonFile(overlay.file, overlay.value);
     }
     if (bundleDependencies && resolvedPackageJson.packageJson) {
       installPackageLocalBundledDependencies({
@@ -1233,11 +1216,8 @@ function withPluginNpmManifestOverlay<T>(
       packageJsonApplied: resolvedPackageJson.changed && Boolean(resolvedPackageJson.packageJson),
     });
   } finally {
-    if (originalManifest !== undefined) {
-      fs.writeFileSync(resolvedManifest.manifestPath, originalManifest, "utf8");
-    }
-    if (originalPackageJson !== undefined) {
-      fs.writeFileSync(resolvedPackageJson.packageJsonPath, originalPackageJson, "utf8");
+    for (const overlay of overlays) {
+      fs.writeFileSync(overlay.file, overlay.original, "utf8");
     }
   }
 }
@@ -1308,8 +1288,6 @@ function main(argv: string[] = process.argv.slice(2)) {
     ({ packageDir: cwd }) => {
       const commandArgs = [...args];
       if (command === "npm" && args[0] === "pack" && cwd !== path.resolve(packageDir)) {
-        // Pack output outlives the temporary dependency tree. Preserve npm's
-        // source-relative destination, including its default current directory.
         const destinationIndex = args.findLastIndex(
           (arg) => arg === "--pack-destination" || arg.startsWith("--pack-destination="),
         );

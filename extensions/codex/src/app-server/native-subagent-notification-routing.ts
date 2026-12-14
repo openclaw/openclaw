@@ -101,6 +101,18 @@ export function createCodexNativeSubagentNotificationRouter(
       if (state && parentThreadId) {
         const turnId = readString(params, "turnId");
         const owner = deps.resolveParentOwner(state, turnId, parentThreadId);
+        const registerSpawn = (childThreadId: string, agentPath?: string) =>
+          deps.registerDirectSpawnChild(
+            state,
+            turnId,
+            {
+              parentThreadId: state.parentThreadId,
+              nativeParentThreadId: parentThreadId,
+              childThreadId,
+              ...(agentPath === undefined ? {} : { agentPath }),
+            },
+            owner,
+          );
         if (notification.method === "item/completed") {
           if (
             readString(item, "type") === "subAgentActivity" &&
@@ -143,8 +155,6 @@ export function createCodexNativeSubagentNotificationRouter(
             return undefined;
           }
         }
-        // Codex multi-agent V2 exposes the child only through this parent-scoped
-        // activity item; its later wait item has no receiver thread ids.
         if (
           notification.method === "item/completed" &&
           readString(item, "type") === "subAgentActivity" &&
@@ -153,17 +163,7 @@ export function createCodexNativeSubagentNotificationRouter(
           const childThreadId = readString(item, "agentThreadId")?.trim();
           const agentPath = readString(item, "agentPath");
           if (childThreadId) {
-            deps.registerDirectSpawnChild(
-              state,
-              turnId,
-              {
-                parentThreadId: state.parentThreadId,
-                nativeParentThreadId: parentThreadId,
-                childThreadId,
-                ...(agentPath === undefined ? {} : { agentPath }),
-              },
-              owner,
-            );
+            registerSpawn(childThreadId, agentPath);
           }
           return state;
         }
@@ -173,33 +173,18 @@ export function createCodexNativeSubagentNotificationRouter(
           normalizeIdentifier(readString(item, "tool")) === "spawnagent" &&
           normalizeIdentifier(readString(item, "status")) === "completed";
         if (normalizeIdentifier(readString(item, "tool")) === "closeagent") {
-          // closeAgent names an existing child before shutdown; treating its
-          // receiver as discovery resurrects completed tasks and repins parents.
           return state;
         }
         if (parentThreadId !== state.parentThreadId && !isCompletedSpawnAgentTool) {
-          // Nested waits observe receivers; only accepted spawn/input paths claim them.
           return state;
         }
-        // Pinned Codex derives both fields from the spawn ID, but agentsStates is
-        // observational status metadata. Only receiverThreadIds is authoritative
-        // direct-spawn evidence and may mint retained child authority.
         const childThreadIds = new Set(readNativeSubagentThreadIds(item?.receiverThreadIds));
         let accepted = true;
         for (const childThreadId of childThreadIds) {
           accepted =
             Boolean(
               isCompletedSpawnAgentTool
-                ? deps.registerDirectSpawnChild(
-                    state,
-                    turnId,
-                    {
-                      parentThreadId: state.parentThreadId,
-                      nativeParentThreadId: parentThreadId,
-                      childThreadId,
-                    },
-                    owner,
-                  )
+                ? registerSpawn(childThreadId)
                 : deps.registerChildThread(state, childThreadId),
             ) && accepted;
         }

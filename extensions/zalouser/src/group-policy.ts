@@ -11,8 +11,6 @@ export function buildZalouserGroupCandidates(params: {
   groupId?: string | null;
   groupChannel?: string | null;
   groupName?: string | null;
-  includeGroupIdAlias?: boolean;
-  includeWildcard?: boolean;
   allowNameMatching?: boolean;
 }): string[] {
   const groupId = toGroupCandidate(params.groupId);
@@ -20,16 +18,14 @@ export function buildZalouserGroupCandidates(params: {
   const groupName = toGroupCandidate(params.groupName);
 
   const candidates = [groupId];
-  if (params.includeGroupIdAlias === true && groupId) {
+  if (groupId) {
     candidates.push(`group:${groupId}`);
   }
   if (params.allowNameMatching !== false) {
     candidates.push(groupChannel, groupName, normalizeChannelSlug(groupName));
   }
-  if (params.includeWildcard !== false) {
-    candidates.push("*");
-  }
-  return uniqueStrings(candidates.map(toGroupCandidate).filter(Boolean));
+  candidates.push("*");
+  return uniqueStrings(candidates.filter(Boolean));
 }
 
 export function findZalouserGroupEntry(
@@ -45,9 +41,6 @@ export function resolveZalouserGroupScope(
   groups: ZalouserGroups | undefined,
   candidates: string[],
 ) {
-  // Whole-entry selection: an exact candidate hides every wildcard field.
-  // Candidate construction owns aliases, names, and wildcard opt-in; the monitor
-  // requests group:<id>, groupName, and "*" through buildZalouserGroupCandidates.
   const tree: ScopeTree = { scopes: groups ?? {} };
   const key =
     candidates.find((candidate) => candidate !== "*" && Object.hasOwn(tree.scopes, candidate)) ??

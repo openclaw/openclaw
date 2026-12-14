@@ -21,7 +21,25 @@ public struct ChatSessionsSheet: View {
     }
 
     @Bindable var viewModel: OpenClawChatViewModel
+    private let agentID: String?
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.openClawChatWindowCommands) private var windowCommands
+    private var canEditPins: Bool {
+        self.windowCommands?.sessionMenuActions.canEditPins == true
+    }
+
+    private func canTogglePin(_ session: OpenClawChatSessionEntry) -> Bool {
+        self.windowCommands?.sessionMenuActions.canTogglePin(
+            session,
+            at: self.viewModel.sidebarRosterClock.gatewayDate()) == true
+    }
+    #else
+    private let canEditPins = true
+    private func canTogglePin(_: OpenClawChatSessionEntry) -> Bool {
+        true
+    }
+    #endif
     @State private var searchText = ""
     @State private var scope: SessionScope = .active
     @State private var scopedIDs: [String] = []
@@ -39,15 +57,16 @@ public struct ChatSessionsSheet: View {
     @State private var isPresentingGroups = false
 
     // periphery:ignore - ChatWindowShell constructs this sheet; Xcode 27 indexing misses the reference.
-    public init(viewModel: OpenClawChatViewModel) {
+    public init(viewModel: OpenClawChatViewModel, agentID: String? = nil) {
         self.viewModel = viewModel
+        self.agentID = agentID
     }
 
     /// Live view-model sessions serve the default active list; search and the
     /// archived scope fetch one-shot lists (server-side search with local
     /// cached fallback inside the view model).
     private var usesScopedFetch: Bool {
-        self.scope == .archived || !self.trimmedSearchText.isEmpty
+        self.agentID != nil || self.scope == .archived || !self.trimmedSearchText.isEmpty
     }
 
     private var trimmedSearchText: String {
@@ -68,7 +87,13 @@ public struct ChatSessionsSheet: View {
     }
 
     private var scopedFetchID: String {
-        "\(self.viewModel.selectedAgentID ?? "")|\(self.scope.rawValue)|\(self.trimmedSearchText.lowercased())"
+        let current = [self.viewModel.selectedAgentID ?? "", self.scope.rawValue, self.trimmedSearchText.lowercased()]
+            .joined(separator: "|")
+        return self.agentID
+            .map { agent in
+                "\(agent)|\(current)|\(self.viewModel.sessionKey)|\(self.viewModel.sidebarData?.scopeRevision ?? 0)"
+            } ??
+            current
     }
 
     // periphery:ignore - The public View conformance requires this public witness.
@@ -100,7 +125,11 @@ public struct ChatSessionsSheet: View {
                 }
             }
             .searchable(text: self.$searchText, prompt: "Search threads")
-            .navigationTitle("Threads")
+            .navigationTitle(self.agentID.map { id in
+                Text(String(
+                    format: String(localized: "Threads for %@"),
+                    self.viewModel.agentChoices.first { $0.id == id }?.displayName ?? id))
+            } ?? Text("Threads"))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if self.isSelecting, self.scope == .active {
                     self.batchActionBar
@@ -139,7 +168,9 @@ public struct ChatSessionsSheet: View {
                 await self.refreshScopedSessionsIfNeeded(debounce: !self.trimmedSearchText.isEmpty)
             }
             .onAppear {
-                self.viewModel.refreshSessions(limit: OpenClawChatViewModel.sessionListFetchLimit)
+                if self
+                    .agentID ==
+                    nil { self.viewModel.refreshSessions(limit: OpenClawChatViewModel.sessionListFetchLimit) }
             }
             .onChange(of: self.scope) {
                 self.isSelecting = false
@@ -198,7 +229,7 @@ public struct ChatSessionsSheet: View {
                     Task { await self.runBatch(.delete) }
                 }
             } message: {
-                Text("Each selected thread and its transcript will be removed from the gateway.")
+                Text("Each selected chat will be removed from the gateway.")
                     .font(OpenClawChatTypography.body)
             }
         }
@@ -207,7 +238,8 @@ public struct ChatSessionsSheet: View {
 
     private var refreshButton: some View {
         Button {
-            self.viewModel.refreshSessions(limit: OpenClawChatViewModel.sessionListFetchLimit)
+            if self
+                .agentID == nil { self.viewModel.refreshSessions(limit: OpenClawChatViewModel.sessionListFetchLimit) }
             self.refreshScopedSessionsSoon()
         } label: {
             Image(systemName: "arrow.clockwise")
@@ -226,14 +258,8 @@ public struct ChatSessionsSheet: View {
         Button {
             self.isPresentingGroups = true
         } label: {
-            Label {
-                Text("Groups")
-                    .font(OpenClawChatTypography.body)
-            } icon: {
-                Image(systemName: "folder")
-            }
+            chatActionLabel(Text("Groups"), systemImage: "folder")
         }
-        .help("Manage thread groups")
     }
 
     private var selectButton: some View {
@@ -289,7 +315,7 @@ public struct ChatSessionsSheet: View {
             }
         } label: { self.sessionRowContent(session) }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                if !session.isArchived {
+                if !session.isArchived, self.canTogglePin(session) {
                     self.pinButton(session)
                         .tint(OpenClawChatTheme.accent)
                 }
@@ -297,13 +323,13 @@ public struct ChatSessionsSheet: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if ChatSessionSidebarModel.canArchiveSession(
                     session,
-                    mainSessionKey: self.viewModel.resolvedMainSessionKey)
+                    mainSessionKey: self.viewModel.mainSessionKey(for: session))
                 {
                     self.archiveButton(session, title: archiveActionTitle)
                         .tint(session.isArchived ? OpenClawChatTheme.accent : OpenClawChatTheme.danger)
                 }
             }
-            .contextMenu {
+            .chatActionContextMenu {
                 OpenClawSessionColorMenu(color: session.color) { color in
                     Task {
                         await self.viewModel.setSessionColor(key: session.key, color: color, agentID: session.agentId)
@@ -313,21 +339,22 @@ public struct ChatSessionsSheet: View {
                 Button {
                     self.inspectedSession = session
                 } label: {
-                    self.actionLabel("Get Info…", systemImage: "info.circle")
+                    chatActionLabel("Get Info…", systemImage: "info.circle")
                 }
                 Divider()
                 Button {
                     self.renameText = session.displayName ?? ""
                     self.renameTarget = session
                 } label: {
-                    self.actionLabel("Rename", systemImage: "pencil")
+                    chatActionLabel("Rename", systemImage: "pencil")
                 }
                 if !session.isArchived {
                     self.pinButton(session)
+                        .disabled(!self.canTogglePin(session))
                 }
                 if ChatSessionSidebarModel.canArchiveSession(
                     session,
-                    mainSessionKey: self.viewModel.resolvedMainSessionKey)
+                    mainSessionKey: self.viewModel.mainSessionKey(for: session))
                 {
                     self.archiveButton(session, title: archiveActionTitle)
                 }
@@ -339,7 +366,7 @@ public struct ChatSessionsSheet: View {
                             agentID: session.agentId)
                     }
                 } label: {
-                    self.actionLabel(
+                    chatActionLabel(
                         LocalizedStringKey(
                             session.hasActiveRun == true
                                 ? String(localized: "Fork from last completed message")
@@ -353,7 +380,7 @@ public struct ChatSessionsSheet: View {
                         agentID: session.agentId)
                     self.refreshScopedSessionsSoon()
                 } label: {
-                    self.actionLabel(
+                    chatActionLabel(
                         LocalizedStringKey(session.unread == true
                             ? String(localized: "Mark Read")
                             : String(localized: "Mark Unread")),
@@ -363,16 +390,23 @@ public struct ChatSessionsSheet: View {
     }
 
     private func pinButton(_ session: OpenClawChatSessionEntry) -> some View {
-        Button {
+        #if os(macOS)
+        let saved = self.windowCommands?.sessionMenuActions.isPinnedForAction(
+            session,
+            at: self.viewModel.sidebarRosterClock.gatewayDate()) ?? session.isPinned
+        #else
+        let saved = session.isPinned
+        #endif
+        return Button {
             self.viewModel.setSessionPinned(
                 key: session.key,
-                pinned: !session.isPinned,
+                pinned: !saved,
                 agentID: session.agentId)
             self.refreshScopedSessionsSoon()
         } label: {
-            self.actionLabel(
-                session.isPinned ? "Unpin" : "Pin",
-                systemImage: session.isPinned ? "pin.slash" : "pin")
+            chatActionLabel(
+                saved ? "Unpin" : "Pin",
+                systemImage: saved ? "pin.slash" : "pin")
         }
     }
 
@@ -381,7 +415,7 @@ public struct ChatSessionsSheet: View {
             self.viewModel.setSessionArchived(session, archived: !session.isArchived)
             self.refreshScopedSessionsSoon()
         } label: {
-            self.actionLabel(title, systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+            chatActionLabel(title, systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
         }
     }
 
@@ -421,8 +455,18 @@ public struct ChatSessionsSheet: View {
 
     private var batchActionBar: some View {
         HStack(spacing: 12) {
-            Button("Pin") { Task { await self.runBatch(.pin) } }
-            Button("Unpin") { Task { await self.runBatch(.unpin) } }
+            Group {
+                Button("Pin") { Task { await self.runBatch(.pin) } }
+                    #if os(macOS)
+                        .disabled(self.displayedSessions
+                            .contains {
+                                self.selectedSessionKeys.contains($0.key) && $0
+                                    .isSnoozed(at: self.viewModel.sidebarRosterClock.gatewayDate())
+                            })
+                    #endif
+                Button("Unpin") { Task { await self.runBatch(.unpin) } }
+            }
+            .disabled(!self.canEditPins)
             Button("Archive") { Task { await self.runBatch(.archive) } }
             Spacer()
             Button("Delete", role: .destructive) {
@@ -451,15 +495,6 @@ public struct ChatSessionsSheet: View {
         self.refreshScopedSessionsSoon()
     }
 
-    private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Label {
-            Text(title)
-                .font(OpenClawChatTypography.body)
-        } icon: {
-            Image(systemName: systemImage)
-        }
-    }
-
     private func refreshScopedSessionsIfNeeded(debounce: Bool) async {
         guard self.usesScopedFetch else {
             self.scopedSessions = []
@@ -478,7 +513,9 @@ public struct ChatSessionsSheet: View {
         let read = owner?.beginRead()
         let rows = await self.viewModel.fetchSessionList(
             search: query.isEmpty ? nil : query,
-            archived: self.scope == .archived)
+            archived: self.scope == .archived,
+            agentID: self.agentID,
+            preservingPersonalPinOrder: owner != nil)
         // A superseded task must not repaint stale rows over the newer query.
         guard !Task.isCancelled else { return }
         if let owner, let read {

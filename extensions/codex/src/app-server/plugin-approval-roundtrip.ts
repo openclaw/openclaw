@@ -1,21 +1,15 @@
-/**
- * Routes Codex app-server plugin approval prompts through OpenClaw's gateway
- * approval tool and maps gateway decisions back to Codex outcomes.
- */
 import type {
   EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   ExecApprovalDecision,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isApprovalNotFoundError, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveCodexGatewayTimeoutWithGraceMs } from "./attempt-timeouts.js";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 type AgentHarnessHostCapabilities = EmbeddedRunAttemptParams["hostCapabilities"];
 
 const DEFAULT_CODEX_APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_PLUGIN_APPROVAL_TITLE_LENGTH = 80;
-// Matches the gateway protocol's PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH; the card
-// must fit the MCP server line, the operator remedy, and the tool parameters.
 const MAX_PLUGIN_APPROVAL_DESCRIPTION_LENGTH = 512;
 const ANSI_OSC_SEQUENCE_RE = new RegExp(
   String.raw`(?:\u001b]|\u009d)[^\u001b\u009c\u0007]*(?:\u0007|\u001b\\|\u009c)`,
@@ -46,7 +40,6 @@ export function codexApprovalTimeoutText(kind: CodexApprovalKind): string {
   return `${CODEX_APPROVAL_TIMEOUT_SUBJECTS[kind]} timed out before an operator responded.`;
 }
 
-/** Normalized Codex app-server approval outcome after a gateway decision. */
 export type AppServerApprovalOutcome =
   | "approved-once"
   | "approved-session"
@@ -56,12 +49,12 @@ export type AppServerApprovalOutcome =
 
 export type PluginApprovalOutcome = AppServerApprovalOutcome | "timed-out";
 
-/** Starts a two-phase plugin approval request through the OpenClaw gateway. */
 export async function requestPluginApproval(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
   signal?: AbortSignal;
   title: string;
   description: string;
+  reviewEvidence?: string;
   severity: "info" | "warning";
   toolName: string;
   toolCallId?: string;
@@ -78,32 +71,18 @@ export async function requestPluginApproval(params: {
       MAX_PLUGIN_APPROVAL_DESCRIPTION_LENGTH,
     ),
     severity: params.severity,
+    ...(params.reviewEvidence !== undefined ? { reviewEvidence: params.reviewEvidence } : {}),
     toolName: params.toolName,
     toolCallId: params.toolCallId,
     ...(params.mcpTool
       ? { mcpTool: params.mcpTool, isMcpToolApprovalActive: params.isMcpToolApprovalActive }
       : {}),
     timeoutMs,
-    transportTimeoutMs: resolveCodexGatewayTimeoutWithGraceMs(timeoutMs),
+    transportTimeoutMs: timeoutMs + 10_000,
     ...(params.allowedDecisions ? { allowedDecisions: params.allowedDecisions } : {}),
   });
 }
 
-/** Detects the gateway's explicit null-decision marker for unavailable approvals. */
-export function approvalRequestExplicitlyUnavailable(result: unknown): boolean {
-  if (result === null || result === undefined || typeof result !== "object") {
-    return false;
-  }
-  let descriptor: PropertyDescriptor | undefined;
-  try {
-    descriptor = Object.getOwnPropertyDescriptor(result, "decision");
-  } catch {
-    return false;
-  }
-  return descriptor !== undefined && "value" in descriptor && descriptor.value === null;
-}
-
-/** Waits for the gateway's final approval decision, respecting turn aborts. */
 export async function waitForPluginApprovalDecision(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
   approvalId: string;
@@ -114,7 +93,7 @@ export async function waitForPluginApprovalDecision(params: {
     .waitForApproval({
       approvalId: params.approvalId,
       timeoutMs,
-      transportTimeoutMs: resolveCodexGatewayTimeoutWithGraceMs(timeoutMs),
+      transportTimeoutMs: timeoutMs + 10_000,
       signal: params.signal,
     })
     .catch((error: unknown) => {
@@ -123,28 +102,11 @@ export async function waitForPluginApprovalDecision(params: {
       }
       throw error;
     });
-  if (!params.signal) {
-    return await waitPromise;
-  }
-  let onAbort: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    if (params.signal!.aborted) {
-      reject(toErrorObject(params.signal!.reason, "Non-Error rejection"));
-      return;
-    }
-    onAbort = () => reject(toErrorObject(params.signal!.reason, "Non-Error rejection"));
-    params.signal!.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([waitPromise, abortPromise]);
-  } finally {
-    if (onAbort) {
-      params.signal.removeEventListener("abort", onAbort);
-    }
-  }
+  return await racePromiseWithAbortSignal(waitPromise, params.signal, ({ reason }) =>
+    toErrorObject(reason, "Non-Error rejection"),
+  );
 }
 
-/** Converts a gateway exec approval decision into the app-server approval outcome enum. */
 export function mapExecDecisionToOutcome(
   decision: ExecApprovalDecision | null | undefined,
 ): Exclude<AppServerApprovalOutcome, "cancelled"> {
@@ -160,7 +122,6 @@ export function mapExecDecisionToOutcome(
   }
 }
 
-/** Runs one complete host approval request and maps transport failures to a closed outcome. */
 export async function requestPluginApprovalOutcome(
   params: Omit<Parameters<typeof requestPluginApproval>[0], "severity">,
 ): Promise<PluginApprovalOutcome> {
@@ -173,13 +134,10 @@ export async function requestPluginApprovalOutcome(
     if (!approvalId) {
       return "unavailable";
     }
-    const approvalResult = approvalRequestExplicitlyUnavailable(requestResult)
-      ? undefined
-      : await waitForPluginApprovalDecision({
-          hostCapabilities: params.hostCapabilities,
-          approvalId,
-          signal: params.signal,
-        });
+    const approvalResult =
+      requestResult?.decision === null
+        ? undefined
+        : await waitForPluginApprovalDecision({ ...params, approvalId });
     if (params.signal?.aborted) {
       return "cancelled";
     }
@@ -198,7 +156,7 @@ export async function requestPluginApprovalOutcome(
 }
 
 export function truncateCodexApprovalDisplayText(value: string, maxLength: number): string {
-  return value.length <= maxLength ? value : `${truncateUtf16Safe(value, maxLength - 3)}...`;
+  return truncateWithMarker(value, maxLength, { marker: "...", reserve: 3, trimEnd: false });
 }
 
 export function stripDanglingCodexApprovalTerminalSequence(value: string): string {

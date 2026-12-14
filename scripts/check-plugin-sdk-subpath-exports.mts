@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
-// Verifies plugin SDK subpath exports and generated entrypoint metadata.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { normalizeRepoPath } from "./lib/guard-inventory-utils.mjs";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectTypeScriptFilesFromRoots,
@@ -74,8 +73,6 @@ function isGeneratedBuildArtifact(filePath: string): boolean {
 }
 
 function isRuntimeModuleReference(node: ts.Node): boolean {
-  // With verbatimModuleSyntax, inline `type` specifiers emit an empty import/export and still
-  // resolve the module. Only declaration-level `import type` and `export type` are erased.
   if (ts.isImportDeclaration(node)) {
     return node.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword;
   }
@@ -96,7 +93,11 @@ function compareEntries(left: PluginSdkViolation, right: PluginSdkViolation): nu
 }
 
 async function collectViolations(): Promise<PluginSdkViolation[]> {
-  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   const entrypoints = readEntrypoints();
   const exports = readPackageExports();
   const privateLocalOnlySubpaths = readPrivateLocalOnlySubpaths();
@@ -109,15 +110,17 @@ async function collectViolations(): Promise<PluginSdkViolation[]> {
 
   for (const filePath of files) {
     const sourceText = readFileSync(filePath, "utf8");
-    // Escaped module names need parsing even when the literal SDK prefix is absent.
     if (!sourceText.includes("plugin-sdk") && !sourceText.includes("\\")) {
       continue;
     }
     const repoPath = normalizeRepoPath(repoRoot, filePath);
-    // Workspace packages resolve private facades through TS paths; core runtime stays relative.
     const isCoreRuntimeFile =
       repoPath.startsWith("src/") && !isTestLikeTypeScriptFile(filePath, extraTestSuffixes);
-    const sourceFile = parser.parseSourceFile(filePath, sourceText);
+    using retainedSource = (parser.api ??= new API({ cwd: repoRoot })).createSourceFile(
+      filePath,
+      sourceText,
+    );
+    const sourceFile = retainedSource.sourceFile;
 
     visitModuleSpecifiers(
       sourceFile,

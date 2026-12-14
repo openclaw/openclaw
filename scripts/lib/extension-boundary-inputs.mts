@@ -28,7 +28,6 @@ export const BOUNDARY_PLUGIN_UNITS = [
   ["whatsapp", "api"],
 ] as const;
 
-/** The hashed native compiler/API owns declaration bytes; Node's major fences its client. */
 export function boundaryRuntimeVersion() {
   return `node-${process.versions.node.split(".")[0]}`;
 }
@@ -46,7 +45,6 @@ export function sdkBoundaryUnit(roots?: string[]) {
   };
 }
 
-/** One request format seals both local preparation and transported SDK receipts. */
 export function boundaryPreparationArgs(
   rootDir: string,
   unit: { config: string; outDir: string; rootDir: string; roots?: string[] },
@@ -66,8 +64,6 @@ export function boundaryPreparationArgs(
 const GENERATOR_INPUTS = [
   "pnpm-lock.yaml",
   "package.json",
-  // Pnpm's manifest carries machine-local store metadata. Native membership,
-  // installed topology, and input bytes own dependency invalidation here.
   "scripts/lib/extension-boundary-inputs.mts",
   "scripts/lib/native-declaration-emitter.mts",
   "scripts/lib/native-declaration-filesystem.mts",
@@ -98,15 +94,14 @@ const GENERATOR_INPUTS = [
   "src/plugins/package-entrypoints.ts",
   "scripts/run-tsgo.mts",
 ];
-/** Successful bounded compiler membership feeds the shared snapshot policy. */
 export class BoundaryInputSnapshot extends CompilerInputSnapshot {
   private readonly boundary: ReturnType<typeof createDeclarationInputBoundary>;
   private readonly lookupFacts = new Map<string, DeclarationLookup>();
+  private readonly receiptPaths = new Set<string>();
 
   constructor(rootDir: string, generatorInputs: string[] = []) {
     const boundary = createDeclarationInputBoundary(rootDir);
     const assertInput = (file: string) => boundary.assert(file);
-    // Bind compiler identity to this checkout, never ambient cwd.
     const require = createRequire(path.join(boundary.root, "package.json"));
     const nativePackage = assertInput(require.resolve("typescript/package.json"));
     super(boundary.root, {
@@ -139,10 +134,14 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
       if (typeof file !== "string" || !file || path.isAbsolute(file)) {
         throw new Error(`Invalid bounded compiler lookup path: ${receipt}`);
       }
-      const normalized = portableRelativePath(this.rootDir, this.boundary.assert(file)) || ".";
-      if (normalized !== file) {
+      if (this.receiptPaths.has(file)) {
+        return file;
+      }
+      const normalized = portableRelativePath(this.rootDir, this.boundary.resolve(file)) || ".";
+      if (normalized !== file || normalized === ".." || normalized.startsWith("../")) {
         throw new Error(`Invalid bounded compiler lookup path: ${receipt}`);
       }
+      this.receiptPaths.add(file);
       return file;
     };
     const names = (value: unknown): value is string[] =>
@@ -198,7 +197,6 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
       }
       throw new Error(`Invalid bounded compiler lookup result: ${receipt}`);
     });
-    const inputs = info.inputs.map(normalizedPath);
     const keys = lookups.map(({ kind, path: file }) => `${kind}\0${file}`);
     const reads = lookups
       .filter((lookup) => lookup.kind === "readFile" && lookup.result)
@@ -207,23 +205,25 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
     if (
       new Set(keys).size !== keys.length ||
       JSON.stringify(keys) !== JSON.stringify(keys.toSorted()) ||
-      JSON.stringify(inputs) !== JSON.stringify(reads)
+      JSON.stringify(info.inputs) !== JSON.stringify(reads)
     ) {
       throw new Error(`Incomplete or ambiguous bounded compiler input receipt: ${receipt}`);
     }
-    return { inputs, lookups };
+    return { inputs: reads, lookups };
   }
 
-  private resolutionFingerprint(lookups: DeclarationLookup[]) {
+  private resolutionFingerprint(
+    lookups: DeclarationLookup[],
+    onMismatch?: (reason: string) => void,
+  ) {
     const expected = JSON.stringify(lookups);
     const pending = lookups.filter(
       (lookup) => !this.lookupFacts.has(`${lookup.kind}\0${lookup.path}`),
     );
-    // Match byte/topology snapshot lifetime; a new before/after owner probes again.
     if (pending.length) {
       const observed = replayDeclarationLookups(
         this.rootDir,
-        (file) => this.boundary.assert(file),
+        (file) => file,
         pending,
         this.readText,
       );
@@ -233,6 +233,16 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
     }
     const current = lookups.map((lookup) => this.lookupFacts.get(`${lookup.kind}\0${lookup.path}`));
     if (JSON.stringify(current) !== expected) {
+      if (onMismatch) {
+        const changed = lookups.find(
+          (lookup, index) => JSON.stringify(lookup) !== JSON.stringify(current[index]),
+        );
+        onMismatch(
+          changed
+            ? `compiler resolution lookup changed: ${changed.kind} ${JSON.stringify(changed.path)}`
+            : "compiler resolution lookups changed",
+        );
+      }
       throw new Error("Bounded compiler resolution lookups changed");
     }
     return createHash("sha256").update(expected).digest("hex");
@@ -245,19 +255,24 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
     required: string[],
     inputReceipt: string,
     outputRoot?: string,
+    onMismatch?: (reason: string) => void,
   ) {
+    let lookupMismatch: string | undefined;
+    const mismatch = (reason: string) => {
+      onMismatch?.(reason);
+      return false;
+    };
     try {
       const receiptPath = portableRelativePath(this.rootDir, this.boundary.assert(inputReceipt));
-      if (
-        !record ||
-        !required.includes(receiptPath) ||
-        record.outputs[receiptPath] !== this.hash(receiptPath)
-      ) {
-        return false;
+      if (!record || !required.includes(receiptPath)) {
+        return mismatch("compiler receipt is missing from the required output inventory");
+      }
+      if (record.outputs[receiptPath] !== this.hash(receiptPath)) {
+        return mismatch("compiler receipt bytes changed");
       }
       const receipt = this.readReceipt(inputReceipt);
       if (JSON.stringify(receipt.inputs) !== JSON.stringify(record.inputs)) {
-        return false;
+        return mismatch("compiler receipt input inventory changed");
       }
       return this.matches(
         record,
@@ -265,10 +280,18 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
         args,
         required,
         outputRoot,
-        this.resolutionFingerprint(receipt.lookups),
+        this.resolutionFingerprint(
+          receipt.lookups,
+          onMismatch
+            ? (reason) => {
+                lookupMismatch = reason;
+              }
+            : undefined,
+        ),
+        onMismatch,
       );
     } catch {
-      return false;
+      return mismatch(lookupMismatch ?? "compiler receipt or resolution inputs could not be read");
     }
   }
 
@@ -277,20 +300,16 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
     args: string[],
     inputReceipt: string,
     outputs: string[],
-    before: BoundaryInputSnapshot,
-    startedAt: number,
     outputRoot?: string,
   ): ArtifactRecord {
     const { inputs, lookups } = this.readReceipt(inputReceipt);
     if (!outputs.includes(portableRelativePath(this.rootDir, this.boundary.assert(inputReceipt)))) {
       throw new Error("Bounded compiler receipt is absent from its output inventory");
     }
-    // Fresh compilation still seals the entire namespace before narrowing reuse.
-    const sealed = this.seal(config, args, inputs, before, startedAt, outputRoot);
     const fingerprint = this.resolutionFingerprint(lookups);
     return {
       version: ARTIFACT_CACHE_VERSION,
-      ...sealed,
+      inputs,
       signature: this.signature(config, args, inputs, outputRoot, fingerprint),
       outputs: Object.fromEntries(outputs.map((file) => [file, this.hash(file)])),
     };

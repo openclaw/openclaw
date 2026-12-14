@@ -1,18 +1,14 @@
 import { isReplyPayloadTargetSuppressed } from "../../auto-reply/reply-payload.js";
-// Reply policy coordinates explicit and implicit reply-to ids across chunked or
-// multi-payload outbound delivery.
 import { isSingleUseReplyToMode } from "../../auto-reply/reply/reply-reference.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import type { ReplyToMode } from "../../config/types.js";
 
-/** Per-payload reply target override passed to outbound channel adapters. */
 export type ReplyToOverride = {
   replyToId?: string | null | undefined;
   replyToIdSource?: ReplyToResolution["source"] | undefined;
 };
 
-/** Resolved reply target plus whether it came from payload or ambient context. */
 export type ReplyToResolution = {
   replyToId?: string;
   source?: "explicit" | "implicit";
@@ -34,7 +30,6 @@ export function normalizeOutboundReplyFacts(params: {
     : undefined;
 }
 
-/** Creates a reply-to supplier that consumes implicit single-use reply ids once. */
 export function createReplyToFanout(params: {
   replyToId?: string | null;
   replyToMode?: ReplyToMode;
@@ -54,21 +49,16 @@ export function createReplyToFanout(params: {
   };
 }
 
-/** Builds per-payload reply routing policy for outbound delivery batches. */
 export function createReplyToDeliveryPolicy(params: {
   reply?: OutboundReplyFacts;
   replyToId?: string | null;
   replyToMode?: ReplyToMode;
 }): {
   resolveCurrentReplyTo: (payload: ReplyPayload) => ReplyToResolution;
-  applyReplyToConsumption: <T extends ReplyToOverride>(
-    overrides: T,
-    options?: { consumeImplicitReply?: boolean },
-  ) => T;
+  applyReplyToConsumption: <T extends ReplyToOverride>(overrides: T) => T;
 } {
-  const reply = normalizeOutboundReplyFacts(params);
+  let reply = normalizeOutboundReplyFacts(params);
   const singleUseReplyTo = reply?.source === "implicit" && isSingleUseReplyToMode(reply.mode);
-  let replyToConsumed = false;
 
   const resolveCurrentReplyTo = (payload: ReplyPayload): ReplyToResolution => {
     if (isReplyPayloadTargetSuppressed(payload)) {
@@ -80,24 +70,17 @@ export function createReplyToDeliveryPolicy(params: {
     if (!reply) {
       return {};
     }
-    return singleUseReplyTo && replyToConsumed
-      ? {}
-      : { replyToId: reply.replyToId, source: reply.source };
+    return { replyToId: reply.replyToId, source: reply.source };
   };
 
-  const applyReplyToConsumption = <T extends ReplyToOverride>(
-    overrides: T,
-    options?: { consumeImplicitReply?: boolean },
-  ): T => {
-    if (!options?.consumeImplicitReply || !overrides.replyToId || !singleUseReplyTo) {
+  const applyReplyToConsumption = <T extends ReplyToOverride>(overrides: T): T => {
+    if (overrides.replyToIdSource !== "implicit" || !overrides.replyToId || !singleUseReplyTo) {
       return overrides;
     }
-    if (replyToConsumed) {
-      // Single-use implicit reply targets apply to the first delivered payload only;
-      // later payloads must not accidentally thread into the same source message.
+    if (!reply) {
       return { ...overrides, replyToId: undefined };
     }
-    replyToConsumed = true;
+    reply = undefined;
     return overrides;
   };
 

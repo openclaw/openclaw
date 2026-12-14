@@ -1,12 +1,12 @@
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
+import { structuredPatch, type StructuredPatchHunk } from "diff";
+import { countNewlines } from "../../line-endings.js";
+import { WRITE_DIFF_MAX_BYTES } from "./limits.js";
 
 export type FileDiff = {
   diff: string;
-  patch: string;
   firstChangedLine?: number;
 };
 
-/** Both receipts describe the same hunks from one diff computation. */
 export function prepareFileDiff(
   path: string,
   oldContent: string,
@@ -20,10 +20,7 @@ export function prepareFileDiff(
   if (!patch) {
     return undefined;
   }
-  return {
-    ...formatDiffString(oldContent, newContent, patch.hunks),
-    patch: formatPatch(patch, FILE_HEADERS_ONLY),
-  };
+  return formatDiffString(oldContent, newContent, patch.hunks);
 }
 
 function formatDiffString(
@@ -69,25 +66,15 @@ function formatDiffString(
   return { diff: output.join("\n"), firstChangedLine };
 }
 
-export const WRITE_DIFF_MAX_BYTES = 1024 * 1024;
 const WRITE_DIFF_MAX_COMBINED_LINES = 20_000;
 const WRITE_DIFF_MAX_EDIT_LENGTH = 2_000;
-
-function countNewlines(text: string): number {
-  let count = 0;
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
-    count += 1;
-  }
-  return count;
-}
 
 export function prepareFileWriteDiff(params: {
   path: string;
   content: string;
   beforeText?: string;
-  created?: boolean;
 }): FileDiff | undefined {
-  const beforeText = params.created ? "" : params.beforeText;
+  const beforeText = params.beforeText;
   if (
     beforeText === undefined ||
     beforeText.includes("\uFFFD") ||
@@ -98,10 +85,7 @@ export function prepareFileWriteDiff(params: {
   ) {
     return undefined;
   }
-  return prepareFileDiff(
-    params.path,
-    beforeText,
-    params.content,
-    params.created ? {} : { maxEditLength: WRITE_DIFF_MAX_EDIT_LENGTH },
-  );
+  return prepareFileDiff(params.path, beforeText, params.content, {
+    maxEditLength: WRITE_DIFF_MAX_EDIT_LENGTH,
+  });
 }

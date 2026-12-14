@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { readFileWindowFully } from "openclaw/plugin-sdk/file-access-runtime";
-import { readJsonFileWithFallback } from "openclaw/plugin-sdk/json-store";
 import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createWikiPageFilename, extractHumanNotesBlock } from "./markdown.js";
+import { createWikiPageFilename, decodeWikiPageUtf8, extractHumanNotesBlock } from "./markdown.js";
 
 export type MemoryWikiImportedSourceGroup = "bridge" | "unsafe-local";
 
@@ -22,7 +20,7 @@ type MemoryWikiImportedSourceStateEntry = {
   renderFingerprint: string;
 };
 
-type MemoryWikiImportedSourceState = {
+export type MemoryWikiImportedSourceState = {
   version: 1;
   entries: Record<string, MemoryWikiImportedSourceStateEntry>;
 };
@@ -51,36 +49,17 @@ type MemoryWikiSourceSyncStateRecord = MemoryWikiImportedSourceStateEntry & {
   syncKey: string;
 };
 
-export const MEMORY_WIKI_SOURCE_SYNC_STATE_NAMESPACE = "source-sync";
-export const MEMORY_WIKI_SOURCE_SYNC_STATE_MAX_ENTRIES = 20_000;
+const MEMORY_WIKI_SOURCE_SYNC_STATE_NAMESPACE = "source-sync";
+const MEMORY_WIKI_SOURCE_SYNC_STATE_MAX_ENTRIES = 20_000;
 const MAX_MEMORY_WIKI_NOTES_RECOVERY_BYTES = 16 * 1024 * 1024;
 const MAX_MEMORY_WIKI_SOURCE_PAGE_HEADER_BYTES = 64 * 1024;
 const MAX_MEMORY_WIKI_SOURCE_PAGE_SCAN_BYTES = 32 * 1024 * 1024;
 
-const EMPTY_STATE: MemoryWikiImportedSourceState = {
-  version: 1,
-  entries: {},
-};
-
 let configuredSourceSyncStore: MemoryWikiSourceSyncStateStore | undefined;
-const memorySourceSyncStateByVault = new Map<string, MemoryWikiImportedSourceState>();
 const sourceSyncStateChanges = new WeakMap<
   MemoryWikiImportedSourceState,
   MemoryWikiSourceSyncStateChanges
 >();
-
-export function resolveMemoryWikiSourceSyncStatePath(vaultRoot: string): string {
-  return path.join(vaultRoot, ".openclaw-wiki", "source-sync.json");
-}
-
-function cloneSourceSyncState(state: MemoryWikiImportedSourceState): MemoryWikiImportedSourceState {
-  return {
-    version: 1,
-    entries: Object.fromEntries(
-      Object.entries(state.entries).map(([key, value]) => [key, { ...value }]),
-    ),
-  };
-}
 
 function normalizeSourceSyncEntry(value: unknown): MemoryWikiImportedSourceStateEntry | null {
   const entry = asNullableRecord(value);
@@ -105,41 +84,12 @@ function normalizeSourceSyncEntry(value: unknown): MemoryWikiImportedSourceState
   };
 }
 
-function normalizeSourceSyncState(value: unknown): MemoryWikiImportedSourceState {
-  const parsed = asNullableRecord(value);
-  if (parsed?.version !== 1 || !parsed.entries || typeof parsed.entries !== "object") {
-    return EMPTY_STATE;
-  }
-  const entries: Record<string, MemoryWikiImportedSourceStateEntry> = {};
-  for (const [syncKey, rawEntry] of Object.entries(parsed.entries)) {
-    const entry = normalizeSourceSyncEntry(rawEntry);
-    if (entry) {
-      entries[syncKey] = entry;
-    }
-  }
-  return { version: 1, entries };
-}
-
 function resolveVaultRootKey(vaultRoot: string): string {
   return createHash("sha256").update(path.resolve(vaultRoot), "utf8").digest("hex").slice(0, 32);
 }
 
 function resolveStateEntryKey(vaultRootKey: string, syncKey: string): string {
   return createHash("sha256").update(`${vaultRootKey}\0${syncKey}`, "utf8").digest("hex");
-}
-
-function createMemoryFallbackStateStore(): MemoryWikiSourceSyncStateStore {
-  return {
-    async read(vaultRoot) {
-      const vaultRootKey = resolveVaultRootKey(vaultRoot);
-      return cloneSourceSyncState(memorySourceSyncStateByVault.get(vaultRootKey) ?? EMPTY_STATE);
-    },
-    async write(vaultRoot, state) {
-      assertSourceSyncStateWithinLimit(Object.keys(state.entries).length);
-      const vaultRootKey = resolveVaultRootKey(vaultRoot);
-      memorySourceSyncStateByVault.set(vaultRootKey, cloneSourceSyncState(state));
-    },
-  };
 }
 
 function assertSourceSyncStateWithinLimit(count: number): void {
@@ -195,31 +145,21 @@ export function createMemoryWikiSourceSyncStateStore(
         for (const syncKey of plan.deleteKeys) {
           await store.delete(resolveStateEntryKey(vaultRootKey, syncKey));
         }
-        for (const syncKey of plan.upsertKeys) {
-          const entry = state.entries[syncKey];
-          if (!entry) {
-            throw new Error(`Missing tracked Memory Wiki source sync entry: ${syncKey}`);
+      } else {
+        const nextKeys = new Set(
+          Object.keys(state.entries).map((syncKey) => resolveStateEntryKey(vaultRootKey, syncKey)),
+        );
+        for (const row of await store.entries()) {
+          if (row.value.vaultRootKey === vaultRootKey && !nextKeys.has(row.key)) {
+            await store.delete(row.key);
           }
-          await store.register(resolveStateEntryKey(vaultRootKey, syncKey), {
-            ...entry,
-            vaultRootKey,
-            syncKey,
-          });
-        }
-        return;
-      }
-      const normalized = normalizeSourceSyncState(state);
-      const nextKeys = new Set(
-        Object.keys(normalized.entries).map((syncKey) =>
-          resolveStateEntryKey(vaultRootKey, syncKey),
-        ),
-      );
-      for (const row of await store.entries()) {
-        if (row.value.vaultRootKey === vaultRootKey && !nextKeys.has(row.key)) {
-          await store.delete(row.key);
         }
       }
-      for (const [syncKey, entry] of Object.entries(normalized.entries)) {
+      for (const syncKey of plan?.upsertKeys ?? Object.keys(state.entries)) {
+        const entry = state.entries[syncKey];
+        if (!entry) {
+          throw new Error(`Missing tracked Memory Wiki source sync entry: ${syncKey}`);
+        }
         await store.register(resolveStateEntryKey(vaultRootKey, syncKey), {
           ...entry,
           vaultRootKey,
@@ -236,10 +176,11 @@ export function configureMemoryWikiSourceSyncStateStore(
   configuredSourceSyncStore = store;
 }
 
-function resolveSourceSyncStore(
-  store?: MemoryWikiSourceSyncStateStore,
-): MemoryWikiSourceSyncStateStore {
-  return store ?? configuredSourceSyncStore ?? createMemoryFallbackStateStore();
+function resolveSourceSyncStore(store = configuredSourceSyncStore): MemoryWikiSourceSyncStateStore {
+  if (!store) {
+    throw new Error("Memory Wiki source sync state store is not configured.");
+  }
+  return store;
 }
 
 export async function readMemoryWikiSourceSyncState(
@@ -249,14 +190,6 @@ export async function readMemoryWikiSourceSyncState(
   const state = await resolveSourceSyncStore(store).read(vaultRoot);
   sourceSyncStateChanges.set(state, { upsertKeys: new Set(), deleteKeys: new Set() });
   return state;
-}
-
-export async function readLegacyMemoryWikiSourceSyncState(
-  vaultRoot: string,
-): Promise<MemoryWikiImportedSourceState> {
-  const statePath = resolveMemoryWikiSourceSyncStatePath(vaultRoot);
-  const { value: parsed } = await readJsonFileWithFallback<unknown>(statePath, EMPTY_STATE);
-  return normalizeSourceSyncState(parsed);
 }
 
 export async function writeMemoryWikiSourceSyncState(
@@ -279,36 +212,6 @@ export async function writeMemoryWikiSourceSyncState(
   changes?.deleteKeys.clear();
 }
 
-export async function shouldSkipImportedSourceWrite(params: {
-  vaultRoot: string;
-  syncKey: string;
-  expectedPagePath: string;
-  expectedSourcePath: string;
-  sourceUpdatedAtMs: number;
-  sourceSize: number;
-  renderFingerprint: string;
-  state: MemoryWikiImportedSourceState;
-}): Promise<boolean> {
-  const entry = params.state.entries[params.syncKey];
-  if (!entry) {
-    return false;
-  }
-  if (
-    entry.pagePath !== params.expectedPagePath ||
-    entry.sourcePath !== params.expectedSourcePath ||
-    entry.sourceUpdatedAtMs !== params.sourceUpdatedAtMs ||
-    entry.sourceSize !== params.sourceSize ||
-    entry.renderFingerprint !== params.renderFingerprint
-  ) {
-    return false;
-  }
-  const pagePath = path.join(params.vaultRoot, params.expectedPagePath);
-  return await fs
-    .access(pagePath)
-    .then(() => true)
-    .catch(() => false);
-}
-
 function removeImportedSourceStateEntry(
   state: MemoryWikiImportedSourceState,
   syncKey: string,
@@ -324,17 +227,16 @@ async function readImportedSourcePageForNotes(
   pagePath: string,
 ): Promise<string> {
   try {
-    return await vault.readText(pagePath, {
-      maxBytes: MAX_MEMORY_WIKI_NOTES_RECOVERY_BYTES,
-    });
+    return decodeWikiPageUtf8(
+      await vault.readBytes(pagePath, { maxBytes: MAX_MEMORY_WIKI_NOTES_RECOVERY_BYTES }),
+      pagePath,
+    );
   } catch (error) {
     if (!(error instanceof FsSafeError && error.code === "too-large")) {
       throw error;
     }
   }
 
-  // Pin the same safe file while reading only its source header and trailing
-  // Notes; large generated source content must not prevent safe pruning.
   const opened = await vault.open(pagePath);
   try {
     const headerBytes = Math.min(MAX_MEMORY_WIKI_SOURCE_PAGE_HEADER_BYTES, opened.stat.size);
@@ -342,20 +244,18 @@ async function readImportedSourcePageForNotes(
     if ((await readFileWindowFully(opened.handle, headerBuffer, 0)) !== headerBytes) {
       throw new Error("Memory Wiki source page changed during bounded Notes recovery");
     }
-    const header = headerBuffer.toString("utf8");
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const header = decoder.decode(headerBuffer, { stream: true });
 
     const contentFence = /(?:^|\r?\n)## Content\r?\n(`+)[^\r\n]*(?=\r?\n|$)/u.exec(header);
     if (!contentFence) {
       throw new Error("Memory Wiki source content fence is missing from the recovery header");
     }
     const fence = contentFence[1];
-    // Scan from the pinned descriptor so the first complete producer-owned
-    // boundary wins; a similar fence inside later human Notes cannot qualify.
     const notesBoundary = new RegExp(
       `\\r?\\n${fence}\\r?\\n(?:[\\t ]*\\r?\\n)*## Notes\\r?\\n<!-- openclaw:human:start -->(?=\\r?\\n|$)`,
       "u",
     );
-    const decoder = new TextDecoder();
     let pending = "";
     let notes = "";
     let notesBytes = 0;
@@ -423,8 +323,6 @@ export async function pruneImportedSourceEntries(params: {
     if (entry.group !== params.group || params.activeKeys.has(syncKey)) {
       continue;
     }
-    // Pruning is the first vault mutation when every active source was unchanged.
-    // Activate here so no-change polls keep using the process snapshot.
     await params.prepareWrite?.();
     try {
       vault ??= await fsRoot(params.vaultRoot);
@@ -436,8 +334,6 @@ export async function pruneImportedSourceEntries(params: {
       removedCount += 1;
       continue;
     }
-    // Recover durable Notes before removing an imported source page. The root
-    // handle applies containment and no-follow checks to each operation.
     let pageContent: string | undefined;
     try {
       pageContent = await readImportedSourcePageForNotes(vault, entry.pagePath);
@@ -455,7 +351,6 @@ export async function pruneImportedSourceEntries(params: {
         path.join(".salvage", createWikiPageFilename(`${salvageStem}.${contentHash}`, ".notes.md")),
       ];
       let notesSalvaged = false;
-      // Content-addressed retries preserve prior recoveries without growing on failed removes.
       for (const salvagePath of salvagePaths) {
         try {
           await vault.create(salvagePath, notesBlock, { mkdir: true });

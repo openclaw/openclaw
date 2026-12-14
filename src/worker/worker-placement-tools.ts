@@ -1,15 +1,15 @@
 import type { WorkerToolSurface } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import { createCoreCodingTools } from "../agents/core-coding-tools.js";
-import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.js";
+import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import type { WorkerLaunchPlan } from "./launch-descriptor.js";
-import type { WorkerToolAuthority } from "./tool-authority.js";
+import type { WorkerLaunchPlan, WorkerToolAuthority } from "./launch-descriptor.js";
+import type { NodeExecutionContext } from "./node-execution-context.js";
 
 export const WORKER_TOOL_CONFIG = { plugins: { enabled: false } } satisfies OpenClawConfig;
 
-/** Gateway definition preparation and placement execution use the same constructors. */
 export function createWorkerPlacementTools(params: {
   policy: WorkerToolSurface["policy"];
   cwd: string;
@@ -21,9 +21,10 @@ export function createWorkerPlacementTools(params: {
   sessionId: string;
   runId: string;
   github?: PreparedGitHubToolEnvironment;
+  nodeExecution?: NodeExecutionContext;
   skillsSnapshot?: SkillSnapshot;
+  createApprovalTransport?: ExecToolDefaults["createApprovalTransport"];
 }) {
-  // Workers have no node/sandbox execution transport; host approval grants are not portable.
   const execUnavailable =
     params.execAuthority === undefined ||
     params.execAuthority.host === "sandbox" ||
@@ -38,6 +39,11 @@ export function createWorkerPlacementTools(params: {
     overrides: execAuthority,
     permissionPolicy: params.permissionMode ? { mode: params.permissionMode } : undefined,
   });
+  const processOwner = {
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    scopeKey: params.sessionKey,
+  };
   return createCoreCodingTools({
     ...params.policy,
     skillsSnapshot: params.skillsSnapshot,
@@ -46,26 +52,44 @@ export function createWorkerPlacementTools(params: {
     includeBaseCodingTools: true,
     shellTools: execUnavailable ? "patch-only" : "full",
     execDefaults: {
+      ...params.policy.execDefaults,
+      pathPrepend: params.policy.execDefaults?.pathPrepend?.filter((dir) =>
+        params.nodeExecution?.pathPrepend?.includes(dir),
+      ),
+      ...(params.nodeExecution && {
+        preparedLocalToolEnv: {
+          ...(params.nodeExecution.gitConfigFile && {
+            GIT_CONFIG_SYSTEM: params.nodeExecution.gitConfigFile,
+          }),
+          ...(params.nodeExecution.toolData && {
+            OPENCLAW_WORKER_TOOL_DATA: JSON.stringify(params.nodeExecution.toolData),
+          }),
+        },
+      }),
       ...policy,
+      workerMemoryBoundary: params.execAuthority?.memoryBoundary,
+      strictInlineEval: execAuthority.strictInlineEval,
       safeBins: execAuthority.safeBins ?? [],
       node: execAuthority.host === "node" ? execAuthority.node : undefined,
-      // Worker LLM review and interactive approval transport remain a separate contract.
-      nonInteractiveApproval: Boolean(params.permissionMode && params.permissionMode !== "full"),
-      approvalFollowupText: params.permissionMode
-        ? `Exec denied (approval_required) in worker ${params.permissionMode} permission mode. Run this command locally for interactive approval, or ask an administrator to clear the session permission mode.`
-        : undefined,
+      createApprovalTransport: params.createApprovalTransport,
+      autoReviewer: () => {
+        throw new Error("Worker automatic review requires the Gateway approval transport");
+      },
+      nonInteractiveApproval: !params.createApprovalTransport,
+      approvalFollowupText:
+        "Worker exec approval is unavailable. Reconnect to an updated Gateway and retry.",
       config: WORKER_TOOL_CONFIG,
+      preparedStoreEnvironment: {},
+      preparedSubagentExecution: false,
       ...(params.github ? { preparedRunEnvironment: params.github } : {}),
       commandHighlighting: false,
-      agentId: params.agentId,
+      ...processOwner,
       allowBackground: true,
-      scopeKey: params.sessionKey,
-      sessionKey: params.sessionKey,
       runId: params.runId,
       notifySessionKey: params.sessionKey,
       sessionId: params.sessionId,
       eventRouting: { preserveSessionKey: false },
     },
-    processDefaults: { scopeKey: params.sessionKey },
+    processDefaults: { ...processOwner, includeAncestors: false },
   });
 }

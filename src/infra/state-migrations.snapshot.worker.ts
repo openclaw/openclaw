@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import { endianness } from "node:os";
 import path from "node:path";
@@ -7,6 +6,13 @@ import { text } from "node:stream/consumers";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { openLocalFileSafely } from "@openclaw/fs-safe/root";
 import { formatErrorMessage } from "./errors.js";
+import {
+  readUint32,
+  SQLITE_WAL_MAGIC_BE,
+  SQLITE_WAL_MAGIC_LE,
+  type SqliteChecksumByteOrder,
+  sqliteWalChecksum,
+} from "./sqlite-wal-checksum.js";
 
 const SQLITE_FILE_HEADER = Buffer.from("SQLite format 3\0", "utf8");
 const SQLITE_SHM_REGION_BYTES = 32_768;
@@ -14,47 +20,18 @@ const SQLITE_WAL_INDEX_HEADER_COPY_BYTES = 48;
 const SQLITE_WAL_INDEX_HEADER_BYTES = SQLITE_WAL_INDEX_HEADER_COPY_BYTES * 2;
 const SQLITE_WAL_INDEX_VERSION = 3_007_000;
 const SQLITE_WAL_HEADER_BYTES = 32;
-const SQLITE_WAL_MAGIC_LE = 0x377f_0682;
-const SQLITE_WAL_MAGIC_BE = 0x377f_0683;
 const SQLITE_SHM_VOLATILE_RANGES = [
   [96, 120],
   [128, 132],
 ] as const;
 const SNAPSHOT_HASH_BUFFER_BYTES = 1024 * 1024;
 
-type SqliteChecksumByteOrder = "BE" | "LE";
-type SnapshotEntry = {
-  path: string;
-  stat: Awaited<ReturnType<typeof fs.lstat>>;
-  children?: string[];
-};
 export type ConfigInputHashes = {
   root: string;
   includes: readonly { path: string; hash: string }[];
 };
 
-function readUint32(buffer: Buffer, offset: number, byteOrder: SqliteChecksumByteOrder): number {
-  return byteOrder === "LE" ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
-}
-
-function sqliteWalChecksum(
-  buffer: Buffer,
-  byteOrder: SqliteChecksumByteOrder,
-): readonly [number, number] {
-  let first = 0;
-  let second = 0;
-  for (let offset = 0; offset < buffer.length; offset += 8) {
-    first = (first + readUint32(buffer, offset, byteOrder) + second) >>> 0;
-    second = (second + readUint32(buffer, offset + 4, byteOrder) + first) >>> 0;
-  }
-  return [first, second];
-}
-
-async function digestFile(
-  filePath: string,
-  observedEntries: SnapshotEntry[],
-  hashPrefix = "",
-): Promise<string> {
+async function digestFile(filePath: string, hashPrefix = ""): Promise<string> {
   const before = await fs.lstat(filePath);
   if (!before.isFile()) {
     throw new Error(`Snapshot path is not a regular file: ${filePath}`);
@@ -62,7 +39,6 @@ async function digestFile(
   if (before.nlink !== 1) {
     throw new Error(`Snapshot path has unbound hard links: ${filePath}`);
   }
-  observedEntries.push({ path: filePath, stat: before });
   const handle = await openSnapshotRegularFile(filePath);
   if (!handle) {
     throw new Error(`Snapshot path is not a regular file: ${filePath}`);
@@ -215,16 +191,20 @@ async function digestSnapshotFileHandle(
   const hash = createHash("sha256").update(hashPrefix);
   const buffer = Buffer.alloc(SNAPSHOT_HASH_BUFFER_BYTES);
   let position = 0;
-  try {
-    const opened = await handle.stat();
+  const assertUnchanged = (
+    current: Awaited<ReturnType<typeof fs.lstat>>,
+    phase: "before" | "while",
+  ) => {
     if (
-      expectedStat.dev !== opened.dev ||
-      expectedStat.ino !== opened.ino ||
-      expectedStat.size !== opened.size ||
-      expectedStat.mtimeMs !== opened.mtimeMs
+      (["dev", "ino", "size", "mtimeMs"] as const).some(
+        (field) => expectedStat[field] !== current[field],
+      )
     ) {
-      throw new Error(`Snapshot file changed before hashing: ${filePath}`);
+      throw new Error(`Snapshot file changed ${phase} hashing: ${filePath}`);
     }
+  };
+  try {
+    assertUnchanged(await handle.stat(), "before");
     for (;;) {
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
       if (bytesRead === 0) {
@@ -241,25 +221,14 @@ async function digestSnapshotFileHandle(
       hash.update(chunk);
       position += bytesRead;
     }
-    const after = await handle.stat();
-    if (
-      expectedStat.dev !== after.dev ||
-      expectedStat.ino !== after.ino ||
-      expectedStat.size !== after.size ||
-      expectedStat.mtimeMs !== after.mtimeMs
-    ) {
-      throw new Error(`Snapshot file changed while hashing: ${filePath}`);
-    }
+    assertUnchanged(await handle.stat(), "while");
   } finally {
     await handle.close();
   }
   return hash.digest("hex");
 }
 
-async function digestDirectory(
-  directory: string,
-  observedEntries: SnapshotEntry[],
-): Promise<string> {
+async function digestDirectory(directory: string): Promise<string> {
   const rootStat = await fs.lstat(directory);
   if (!rootStat.isDirectory()) {
     throw new Error(`Snapshot state path is not a directory: ${directory}`);
@@ -271,14 +240,11 @@ async function digestDirectory(
   >();
   const visit = async (current: string, relative: string): Promise<void> => {
     const stat = await fs.lstat(current);
-    // A symlink can escape the copied tree after identity capture. Plans bind only
-    // regular entries owned by the supplied snapshot.
     if (stat.isSymbolicLink()) {
       throw new Error(`Snapshot tree contains a symbolic link: ${current}`);
     }
     const portableRelative = relative.split(path.sep).join("/");
     if (stat.isFile()) {
-      observedEntries.push({ path: current, stat });
       const hardLinkKey = `${stat.dev}:${stat.ino}`;
       const existingHardLink = hardLinks.get(hardLinkKey);
       if (existingHardLink) {
@@ -300,9 +266,6 @@ async function digestDirectory(
         observed: 1,
         expected: stat.nlink,
       });
-      // Read-only SQLite opens can rebuild the wal-index header and checkpoint
-      // counters. Authenticate it against its database/WAL before normalizing
-      // those coordination fields; every other byte remains bound.
       const sharedMemoryHandle = await openSqliteSharedMemoryEntry(
         path.dirname(current),
         path.basename(current),
@@ -325,7 +288,6 @@ async function digestDirectory(
     }
     hash.update("directory\0").update(portableRelative).update("\0");
     const entries = (await fs.readdir(current)).toSorted();
-    observedEntries.push({ path: current, stat, children: entries });
     for (const entry of entries) {
       await visit(path.join(current, entry), path.join(relative, entry));
     }
@@ -339,36 +301,6 @@ async function digestDirectory(
   return `sha256:${hash.digest("hex")}`;
 }
 
-function verifySnapshotEntries(observedEntries: readonly SnapshotEntry[]): void {
-  // Earlier entries can change while later files are hashed. Validate the whole
-  // observed set without yielding before returning its identity, not per subtree.
-  for (const entry of observedEntries) {
-    const after = lstatSync(entry.path);
-    const before = entry.stat;
-    if (
-      before.isFile() !== after.isFile() ||
-      before.isDirectory() !== after.isDirectory() ||
-      before.dev !== after.dev ||
-      before.ino !== after.ino ||
-      before.nlink !== after.nlink ||
-      before.size !== after.size ||
-      before.mtimeMs !== after.mtimeMs ||
-      before.ctimeMs !== after.ctimeMs
-    ) {
-      throw new Error(`Snapshot entry changed while hashing: ${entry.path}`);
-    }
-    if (entry.children) {
-      const children = readdirSync(entry.path).toSorted();
-      if (
-        entry.children.length !== children.length ||
-        entry.children.some((child, index) => child !== children[index])
-      ) {
-        throw new Error(`Snapshot directory changed while hashing: ${entry.path}`);
-      }
-    }
-  }
-}
-
 export type LegacyStateSnapshotInput = {
   configPath: string;
   stateDir: string;
@@ -380,13 +312,10 @@ export type LegacyStateSnapshotIdentity = {
   warnings: string[];
 };
 
-// Raw source descriptors must close only in the snapshot child. A close in the
-// caller process would release its SQLite POSIX locks on the same inode.
 export async function captureLegacyStateSnapshotIdentityInProcess(
   params: LegacyStateSnapshotInput,
 ): Promise<LegacyStateSnapshotIdentity> {
   const warnings: string[] = [];
-  const observedEntries: SnapshotEntry[] = [];
   const capture = async (label: string, pathname: string, read: () => Promise<string>) => {
     try {
       return await read();
@@ -398,15 +327,14 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
   };
   const configPath = path.resolve(params.configPath);
   const stateDir = path.resolve(params.stateDir);
-  let configDigest = await capture("config", configPath, async () => {
-    const rootDigest = await digestFile(configPath, observedEntries);
+  const configDigest = await capture("config", configPath, async () => {
+    const rootDigest = await digestFile(configPath);
     if (params.configInputHashes) {
       if (rootDigest !== `sha256:${params.configInputHashes.root}`) {
         throw new Error(`Snapshot config changed while planning: ${configPath}`);
       }
       for (const input of params.configInputHashes.includes) {
-        // The config owner hashes present includes with this domain prefix.
-        const actual = await digestFile(input.path, observedEntries, "present\0");
+        const actual = await digestFile(input.path, "present\0");
         if (actual !== `sha256:${input.hash}`) {
           throw new Error(`Snapshot config input changed while planning: ${input.path}`);
         }
@@ -414,18 +342,7 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
     }
     return rootDigest;
   });
-  let stateDigest = await capture("state", stateDir, () =>
-    digestDirectory(stateDir, observedEntries),
-  );
-  if (warnings.length === 0) {
-    try {
-      verifySnapshotEntries(observedEntries);
-    } catch (error) {
-      warnings.push(`Could not bind copied snapshot: ${formatErrorMessage(error)}`);
-      configDigest = undefined;
-      stateDigest = undefined;
-    }
-  }
+  const stateDigest = await capture("state", stateDir, () => digestDirectory(stateDir));
   return {
     ...(configDigest ? { configDigest } : {}),
     ...(stateDigest ? { stateDigest } : {}),

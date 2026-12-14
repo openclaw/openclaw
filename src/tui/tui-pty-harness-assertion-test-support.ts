@@ -1,4 +1,3 @@
-// Shared assertions and exercises for the fake-backend TUI PTY harness.
 import { readFile } from "node:fs/promises";
 import { expect } from "vitest";
 import type { FixtureReceiptChannel } from "../../test/helpers/fixture-receipts.js";
@@ -33,7 +32,6 @@ export const COMPACT_TERMINAL_SIZES = [
 export async function readFixtureLog(logPath: string): Promise<FixtureLogEntry[]> {
   try {
     const text = await readFile(logPath, "utf8");
-    // A concurrent append can expose an unfinished record; its newline commits it.
     return text
       .slice(0, text.lastIndexOf("\n") + 1)
       .split("\n")
@@ -64,8 +62,6 @@ export async function waitForFixtureLogEntry(
       await withinTest(receipts.waitFor(logPath, "", entries.length + 1), signal);
     }
   };
-  // Exit can overtake the receipt socket. The fixture commits its record before replying,
-  // so consult that record before treating an early exit as a missing callback.
   const exited = run.exited.then(async () => {
     const match = await readMatch();
     if (match) {
@@ -341,7 +337,6 @@ export async function exerciseNarrowTerminalRendering(
   try {
     await fixture.run.waitForOutput("PTY_RESPONSE: terminal rendering proof", startupTimeoutMs);
     await fixture.run.waitForOutput("café 東京 👩🏽‍💻", startupTimeoutMs);
-    // sendChat commits its log entry before emitting the response observed above.
     const sent = (await readFixtureLog(fixture.logPath)).find(
       (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", message),
     );
@@ -390,8 +385,6 @@ async function exerciseGatewayOutputSafety(
     await fixture.run.waitForOutput("local ready", startupTimeoutMs);
     await fixture.run.write("/gateway-status\r", { delay: false });
     await fixture.waitForLogEntry((entry) => entry.method === "disconnect", signal);
-    // Replay omits zero-width bidi isolates but preserves authenticated cells.
-    // The complete disconnect row must exist before reconnect replaces it.
     await assertHistoricalTerminalAttackSanitized(
       fixture,
       idlePayload,
@@ -404,7 +397,6 @@ async function exerciseGatewayOutputSafety(
       (rows) => rows.some((row) => row.includes("(no output)")),
       startupTimeoutMs,
     );
-    // Reconnect rebuilds history; release it only after both sanitized outputs were painted.
     await fixture.releaseReconnect();
     await waitForSynchronizedFrameRows(
       fixture.run,
@@ -472,7 +464,6 @@ async function exerciseMarkdownAndAutocompleteOutputSafety(
       5_000,
     );
 
-    // Ctrl+U replaces the input without a lone Escape absorbing it as an Alt chord over SSH.
     await fixture.run.write("\x15/think ", { delay: false });
     await fixture.run.waitForOutput("T08_SAFE_THINKING", 5_000);
     const raw = fixture.run.output();
@@ -539,7 +530,6 @@ export async function exerciseTerminalOutputSafety(
   }
 }
 
-/** Proves fixture-local fragmentation preserves a Unicode prompt through the real TUI loop. */
 export async function exerciseFragmentedUnicodePrompt(
   startFixture: StartTuiPtyFixture,
   startupTimeoutMs: number,
@@ -553,7 +543,6 @@ export async function exerciseFragmentedUnicodePrompt(
     await fixture.run.waitForOutput("local ready", startupTimeoutMs);
     await fixture.run.write(`${message}\r`);
     await fixture.run.waitForOutput(`PTY_RESPONSE: ${message}`);
-    // sendChat commits its log entry before emitting the response observed above.
     expect(await readFixtureLog(fixture.logPath)).toContainEqual({
       method: "sendChat",
       payload: expect.objectContaining({ message }),
@@ -563,7 +552,6 @@ export async function exerciseFragmentedUnicodePrompt(
   }
 }
 
-/** Approves a workspace skill using exact fragments that survive narrow-terminal wrapping. */
 export async function approveWorkspaceSkill(
   fixture: {
     run: PtyRun;
@@ -576,9 +564,8 @@ export async function approveWorkspaceSkill(
   signal: AbortSignal,
 ) {
   await fixture.run.write(`${message}\r`);
-  await fixture.run.waitForOutput("workspace skill approval: Apply workspace skill proposal");
+  await fixture.run.waitForOutput("plugin approval: Apply workspace skill proposal");
   await fixture.run.waitForOutput("Plugin: workspace-skills");
-  // A compact PTY wraps the request; exact fragments avoid matching across terminal redraws.
   await fixture.run.waitForOutput("Apply a pending workspace skill proposal");
   await fixture.run.waitForOutput("into live workspace");
   await fixture.run.waitForOutput("skills.");

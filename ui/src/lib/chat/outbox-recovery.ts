@@ -1,4 +1,5 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { resolveUiConversationIdentity, hasUiSessionDefaults } from "../sessions/session-key.ts";
 import type {
@@ -8,15 +9,14 @@ import type {
   ChatReplyTarget,
   HumanMention,
 } from "./chat-types.ts";
-import {
-  observeOutboxRecoveryOwner,
-  outboxPayloadCanRecover,
-} from "./outbox-payload-store.runtime.ts";
-import { normalizeStoredSession } from "./outbox-store-codec.ts";
+import { findChatSubmissionMessage } from "./history-message-identity.ts";
+import { outboxPayloadCanRecover } from "./outbox-payload-store.runtime.ts";
 import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
 import type { ComposerStorageTarget, StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
+  hasStoredComposerDraftInput,
   notifyStoredChatOutboxChanges,
+  parseStoredChatOutboxScope,
   readStoredOutboxStore,
   resolvePendingComposerSessions,
   storedChatOutboxScopeKey,
@@ -28,7 +28,10 @@ import {
   type StoredComposerState,
 } from "./outbox-store.ts";
 
-export type ChatOutboxRecoveryEntry = StoredComposerRecovery & { id: string };
+export type ChatOutboxRecoveryEntry = StoredComposerRecovery & {
+  id: string;
+  owner: { gatewayOwner: string; recoveryScope?: string };
+};
 export type ChatOutboxRecoveryResult = "restored" | "conflict" | "storage-failed";
 
 type RecoveryHost = ChatComposerScope & {
@@ -41,12 +44,10 @@ type RecoveryHost = ChatComposerScope & {
   chatReplyTarget?: ChatReplyTarget | null;
   chatAttachments?: readonly ChatAttachment[];
   chatQueue?: readonly ChatQueueItem[];
+  chatMessages?: readonly unknown[];
 };
 
-// An existing recovery row owns an interrupted transfer, not a second live queue.
-// Its key carries the account claim; the row retains the complete original input.
 const TRANSFER_PREFIX = "transfer:";
-const transferring = new WeakSet<Storage>();
 function readTransfer(id: string): { account: string; sourceId: string } | undefined {
   if (!id.startsWith(TRANSFER_PREFIX)) {
     return undefined;
@@ -67,7 +68,7 @@ function readTransfer(id: string): { account: string; sourceId: string } | undef
 
 function sameRecovery(
   left: StoredComposerRecovery | undefined,
-  right: StoredComposerRecovery,
+  right: StoredComposerRecovery | undefined,
 ): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -89,8 +90,6 @@ function removeLegacySource(store: StoredComposerState, id: string): void {
   }
 }
 
-// A retired source claim may already live only in an account recovery bucket.
-// Discovery must not offer identical resurrected bytes to another account.
 function transferClaims(
   storage: Storage,
   target: ComposerStorageTarget,
@@ -130,8 +129,6 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
   }
   const target = storageTargetForComposer(state);
   const store = readStoredOutboxStore(storage, target);
-  // Legacy tab metadata has no account claim. Keep it in its original bucket
-  // until an explicit review transfers a row; no login adopts or drains it.
   const legacy = target.recoveryScope
     ? readStoredOutboxStore(storage, storageTargetForGateway(state.settings?.gatewayUrl))
     : null;
@@ -173,10 +170,17 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
   }
   return {
     entries: Object.entries(recovery)
-      .filter(([, entry]) =>
-        (entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)),
+      .filter(
+        ([, entry]) =>
+          (hasStoredComposerDraftInput(entry.session) || Boolean(entry.session.queue?.length)) &&
+          (entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)),
       )
-      .map(([id, entry]) => Object.assign({}, entry, { id })),
+      .map(([id, entry]) =>
+        Object.assign({}, entry, {
+          id,
+          owner: { gatewayOwner: target.gatewayOwner, recoveryScope: target.recoveryScope },
+        }),
+      ),
     blocked: store.recoveryBlocked === true || legacy?.recoveryBlocked === true,
   };
 }
@@ -186,7 +190,7 @@ export function captureChatOutboxRecoveryDestination(
   scope: StoredChatOutboxScope,
 ) {
   const storage = getSafeSessionStorage();
-  const recoveryScope = observeOutboxRecoveryOwner(state);
+  const recoveryScope = readOfflineStorageScope(state);
   if (
     !storage ||
     !recoveryScope ||
@@ -231,66 +235,151 @@ export function restoreChatOutboxRecovery(
   destination: NonNullable<ReturnType<typeof captureChatOutboxRecoveryDestination>>,
   minimumRevision = 0,
 ): ChatOutboxRecoveryResult {
+  const result = consumeChatOutboxRecovery(state, entry, destination, minimumRevision);
+  return result === "completed" ? "restored" : result;
+}
+
+export function discardChatOutboxRecovery(
+  state: RecoveryHost,
+  entry: ChatOutboxRecoveryEntry,
+  isCurrent: () => boolean = () => true,
+): "discarded" | "conflict" | "storage-failed" {
+  const result = consumeChatOutboxRecovery(state, entry, null, 0, isCurrent);
+  return result === "completed" ? "discarded" : result;
+}
+
+export function retireDeliveredChatOutboxRecovery(
+  state: RecoveryHost,
+  entries: readonly ChatOutboxRecoveryEntry[],
+): "retired" | "unchanged" | "conflict" | "storage-failed" {
+  if (!entries.length || !state.sessionKey || !hasUiSessionDefaults(state)) {
+    return "unchanged";
+  }
+  const messages = state.chatMessages;
+  const sessionId = state.currentSessionId;
+  const scopeKey = storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey));
+  const isCurrent = () =>
+    state.chatMessages === messages &&
+    state.currentSessionId === sessionId &&
+    Boolean(state.sessionKey) &&
+    storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey!)) === scopeKey;
+  const delivered = (item: ChatQueueItem) => {
+    if (item.sessionId && item.sessionId !== sessionId) {
+      return false;
+    }
+    const proof = findChatSubmissionMessage(messages, item.sendRunId, true);
+    return Boolean(proof && (proof.id !== null || proof.sequence !== null));
+  };
+  let retired = false;
+  for (const entry of entries) {
+    const source = parseStoredChatOutboxScope(entry.sourceScopeKey);
+    if (
+      !source ||
+      storedChatOutboxScopeKey(source) !== scopeKey ||
+      !entry.session.queue?.some(delivered)
+    ) {
+      continue;
+    }
+    const unowned =
+      entry.id.startsWith("legacy-session:") || entry.id.startsWith("legacy-recovery:");
+    if (
+      unowned &&
+      (hasStoredComposerDraftInput(entry.session) || !entry.session.queue.every(delivered))
+    ) {
+      continue;
+    }
+    const result = consumeChatOutboxRecovery(state, entry, null, 0, isCurrent, delivered);
+    if (result !== "completed") {
+      return result;
+    }
+    retired = true;
+  }
+  return retired ? "retired" : "unchanged";
+}
+
+function consumeChatOutboxRecovery(
+  state: RecoveryHost,
+  entry: ChatOutboxRecoveryEntry,
+  destination: ReturnType<typeof captureChatOutboxRecoveryDestination>,
+  minimumRevision = 0,
+  isCurrentRequest: () => boolean = () => true,
+  delivered?: (item: ChatQueueItem) => boolean,
+): "completed" | "conflict" | "storage-failed" {
   const storage = getSafeSessionStorage();
   if (!storage) {
     return "storage-failed";
   }
-  // Storage adapters can reenter synchronously. Durable staging owns resumption
-  // after this call/document; this guard only serializes the current invocation.
-  if (transferring.has(storage)) {
-    return "conflict";
-  }
-  transferring.add(storage);
   try {
     const client = state.client;
-    const isCurrent = () =>
-      getSafeSessionStorage() === storage &&
-      state.client === client &&
-      JSON.stringify(captureChatOutboxRecoveryDestination(state, destination.scope)) ===
-        JSON.stringify(destination);
-    if (!isCurrent()) {
-      return "conflict";
-    }
     const target = storageTargetForComposer(state);
-    let store = readStoredOutboxStore(storage, target);
-    const initialScope = resolveUiConversationIdentity(
-      state,
-      destination.scope.sessionKey,
-      destination.scope.agentId,
-    );
-    const initialKey = storedChatOutboxScopeKey(initialScope);
-    const initial = store.sessions[initialKey];
+    const connectionEpoch = state.connectionEpoch;
+    const isCurrent = () =>
+      isCurrentRequest() &&
+      state.client === client &&
+      state.connectionEpoch === connectionEpoch &&
+      !state.selectedChatSessionIncognito &&
+      !isIncognitoSessionKey(state.sessionKey) &&
+      Boolean(target.recoveryScope) &&
+      entry.owner.gatewayOwner === target.gatewayOwner &&
+      entry.owner.recoveryScope === target.recoveryScope &&
+      storageTargetForComposer(state).key === target.key;
     if (
-      initialKey !== storedChatOutboxScopeKey(destination.scope) ||
-      initial?.draft ||
-      initial?.goalMode ||
-      initial?.replyTarget ||
-      initial?.queue?.length
+      !isCurrent() ||
+      !(entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)) ||
+      (destination &&
+        JSON.stringify(captureChatOutboxRecoveryDestination(state, destination.scope)) !==
+          JSON.stringify(destination))
     ) {
       return "conflict";
     }
-    const { id, ...expected } = entry;
+    const commit = (
+      commitTarget: ComposerStorageTarget,
+      next: StoredComposerState,
+      requiredSessionKey?: string,
+    ) =>
+      writeStoredOutboxStore(storage, commitTarget, next, {
+        requiredSessionKey,
+        beforeCommit: () => {
+          if (!isCurrent()) {
+            throw new RecoveryConflict();
+          }
+        },
+      });
+    const resolveDestination = (store: StoredComposerState) => {
+      if (!destination) {
+        return null;
+      }
+      const scope = resolveUiConversationIdentity(
+        state,
+        destination.scope.sessionKey,
+        destination.scope.agentId,
+      );
+      const key = storedChatOutboxScopeKey(scope);
+      const session = store.sessions[key];
+      return key !== storedChatOutboxScopeKey(destination.scope) ||
+        session?.draft ||
+        session?.goalMode ||
+        session?.replyTarget ||
+        session?.queue?.length
+        ? null
+        : { scope, key };
+    };
+    const store = readStoredOutboxStore(storage, target);
+    if (destination && !resolveDestination(store)) {
+      return "conflict";
+    }
+    const { id, owner: _owner, ...expected } = entry;
     const legacyTarget = storageTargetForGateway(state.settings?.gatewayUrl);
     const transfer = readTransfer(id);
     const account = transfer?.account;
     const sourceId = transfer?.sourceId ?? id;
     let recoveryId = id;
-    const legacyTransfer = Boolean(account || id.startsWith("legacy-"));
-    const sourceRetired = () => {
-      if (!legacyTransfer) {
-        return true;
-      }
-      const current = readStoredOutboxStore(storage, legacyTarget);
-      return (
-        !current.recovery[recoveryId] && !sameRecovery(legacySource(current, sourceId), expected)
-      );
-    };
     if (account || id.startsWith("legacy-")) {
-      if (account && account !== destination.recoveryScope) {
+      if (account && account !== target.recoveryScope) {
         return "conflict";
       }
-      let legacy = readStoredOutboxStore(storage, legacyTarget);
-      recoveryId = account ? id : TRANSFER_PREFIX + JSON.stringify([destination.recoveryScope, id]);
+      const legacy = readStoredOutboxStore(storage, legacyTarget);
+      recoveryId = account ? id : TRANSFER_PREFIX + JSON.stringify([target.recoveryScope, id]);
       if (!account) {
         const source = legacySource(legacy, id);
         if (source) {
@@ -301,20 +390,13 @@ export function restoreChatOutboxRecovery(
             ) ||
             legacy.recovery[recoveryId] ||
             store.recovery[recoveryId] ||
-            !(entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)) ||
             !isCurrent()
           ) {
             return "conflict";
           }
-          // Claim and retire the unowned source in one verified bucket write.
-          // A failed claim never publishes input into any destination.
           legacy.recovery[recoveryId] = expected;
           removeLegacySource(legacy, id);
-          writeStoredOutboxStore(storage, legacyTarget, legacy);
-          legacy = readStoredOutboxStore(storage, legacyTarget);
-          if (!sameRecovery(legacy.recovery[recoveryId], expected)) {
-            return "storage-failed";
-          }
+          commit(legacyTarget, legacy);
         }
       }
       let claimed = legacy.recovery[recoveryId];
@@ -323,145 +405,105 @@ export function restoreChatOutboxRecovery(
         (!claimed && !staged) ||
         (claimed && !sameRecovery(claimed, expected)) ||
         (staged && !sameRecovery(staged, expected)) ||
-        !(entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)) ||
         !isCurrent()
       ) {
         return "conflict";
       }
       if (account && sameRecovery(legacySource(legacy, sourceId), expected)) {
-        // Explicit resumption can retire an identical reappearance only while a
-        // verified staging copy owns every byte. Different newer input stays put.
         legacy.recovery[recoveryId] = expected;
         removeLegacySource(legacy, sourceId);
-        writeStoredOutboxStore(storage, legacyTarget, legacy, {
-          beforeCommit: () => {
-            if (
-              !isCurrent() ||
-              !sameRecovery(
-                legacySource(readStoredOutboxStore(storage, legacyTarget), sourceId),
-                expected,
-              )
-            ) {
-              throw new RecoveryConflict();
-            }
-          },
-        });
-        legacy = readStoredOutboxStore(storage, legacyTarget);
+        commit(legacyTarget, legacy);
         claimed = legacy.recovery[recoveryId];
-        if (
-          !sameRecovery(claimed, expected) ||
-          sameRecovery(legacySource(legacy, sourceId), expected)
-        ) {
-          return "storage-failed";
-        }
       }
       if (claimed) {
-        // Copy into the existing account recovery bucket before releasing the
-        // claim. Both copies remain inert and expose one recovery entry.
-        store = readStoredOutboxStore(storage, target);
-        if (store.recovery[recoveryId] && !sameRecovery(store.recovery[recoveryId], expected)) {
-          return "conflict";
-        }
         if (!store.recovery[recoveryId]) {
           if (!isCurrent()) {
             return "conflict";
           }
           store.recovery[recoveryId] = expected;
-          writeStoredOutboxStore(storage, target, store);
-          store = readStoredOutboxStore(storage, target);
-          if (!sameRecovery(store.recovery[recoveryId], expected)) {
-            return "storage-failed";
-          }
-        }
-        legacy = readStoredOutboxStore(storage, legacyTarget);
-        if (
-          !sameRecovery(legacy.recovery[recoveryId], expected) ||
-          sameRecovery(legacySource(legacy, sourceId), expected) ||
-          !isCurrent()
-        ) {
-          return "conflict";
+          commit(target, store);
         }
         delete legacy.recovery[recoveryId];
-        writeStoredOutboxStore(storage, legacyTarget, legacy);
-        if (!sourceRetired()) {
-          return "conflict";
-        }
+        commit(legacyTarget, legacy);
       }
-      store = readStoredOutboxStore(storage, target);
     }
-    if (
-      !sameRecovery(store.recovery[recoveryId], expected) ||
-      !(entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)) ||
-      !isCurrent()
-    ) {
+    if (!sameRecovery(store.recovery[recoveryId], expected) || !isCurrent()) {
       return "conflict";
     }
-    const scope = resolveUiConversationIdentity(
-      state,
-      destination.scope.sessionKey,
-      destination.scope.agentId,
-    );
-    const key = storedChatOutboxScopeKey(scope);
-    if (key !== storedChatOutboxScopeKey(destination.scope)) {
-      return "conflict";
-    }
-    const existing = store.sessions[key];
-    if (existing?.draft || existing?.goalMode || existing?.replyTarget || existing?.queue?.length) {
-      return "conflict";
-    }
-    const session = entry.session;
-    store.sessions[key] = {
-      ...session,
-      awaitingDefaults: undefined,
-      draftRevision: nextDraftRevision(
-        Math.max(minimumRevision, destination.revision, session.draftRevision ?? 0),
-      ),
-      queue: session.queue?.map((item) =>
-        Object.assign({}, item, scope, {
-          storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
-          sendState:
-            item.sendState === "held"
-              ? "held"
-              : (item.sendAttempts ?? 0) > 0 || item.sendState === "unconfirmed"
-                ? "unconfirmed"
+    let key: string | undefined;
+    if (destination) {
+      const resolved = resolveDestination(store);
+      if (!resolved) {
+        return "conflict";
+      }
+      const { scope } = resolved;
+      key = resolved.key;
+      const session = entry.session;
+      const source = parseStoredChatOutboxScope(entry.sourceScopeKey);
+      const changesConversation =
+        source &&
+        storedChatOutboxScopeKey(
+          resolveUiConversationIdentity(state, source.sessionKey, source.agentId),
+        ) !== key;
+      store.sessions[key] = {
+        ...session,
+        awaitingDefaults: undefined,
+        draftRevision: nextDraftRevision(
+          Math.max(minimumRevision, destination.revision, session.draftRevision ?? 0),
+        ),
+        queue: session.queue?.map((item) => {
+          const freshAdmission =
+            changesConversation &&
+            !item.intent &&
+            !item.localCommandName &&
+            item.queueMode !== "steer";
+          return Object.assign({}, item, scope, {
+            storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
+            ...(freshAdmission
+              ? {
+                  sessionId: undefined,
+                  sendRunId: undefined,
+                  sendAttempts: 0,
+                  sendRequestStartedAtMs: undefined,
+                }
+              : {}),
+            sendState:
+              !freshAdmission &&
+              (item.sendState === "held" ||
+                (item.sendAttempts ?? 0) > 0 ||
+                item.sendRequestStartedAtMs !== undefined)
+                ? "held"
                 : "failed",
-          sendError:
-            item.sendError ??
-            "Recovered message. Review this destination and retry only if it did not arrive.",
+            sendError:
+              (freshAdmission ? undefined : item.sendError) ??
+              "Recovered message. Review this destination and retry when ready.",
+          });
         }),
-      ),
-    };
-    // The only publication consumes the account recovery row in the same write.
-    // No rollback is needed: every earlier failure retains an inert durable owner.
-    delete store.recovery[recoveryId];
+      };
+    }
+    const current = store.recovery[recoveryId]!;
+    const remainingQueue = delivered
+      ? current.session.queue?.filter((item) => !delivered(item))
+      : [];
+    const retained =
+      delivered && (hasStoredComposerDraftInput(current.session) || remainingQueue?.length)
+        ? {
+            ...current,
+            session: { ...current.session, queue: remainingQueue },
+          }
+        : undefined;
+    if (retained) {
+      store.recovery[recoveryId] = retained;
+    } else {
+      delete store.recovery[recoveryId];
+    }
     if (!isCurrent()) {
       return "conflict";
     }
-    writeStoredOutboxStore(storage, target, store, {
-      requiredSessionKey: key,
-      beforeCommit: () => {
-        if (
-          !isCurrent() ||
-          !sameRecovery(readStoredOutboxStore(storage, target).recovery[recoveryId], expected) ||
-          !sourceRetired()
-        ) {
-          throw new RecoveryConflict();
-        }
-      },
-    });
-    const written = readStoredOutboxStore(storage, target);
-    if (
-      written.recovery[recoveryId] ||
-      JSON.stringify(written.sessions[key]) !==
-        JSON.stringify(normalizeStoredSession(store.sessions[key]))
-    ) {
-      return "storage-failed";
-    }
+    commit(target, store, key);
     notifyStoredChatOutboxChanges();
-    return "restored";
+    return "completed";
   } catch (error) {
     return error instanceof RecoveryConflict ? "conflict" : "storage-failed";
-  } finally {
-    transferring.delete(storage);
   }
 }

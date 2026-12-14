@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Trusted host controller; candidate gets no broker, TDLib, capture or host socket.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
@@ -240,19 +239,15 @@ async function run() {
       "Usage: run-request-telegram.mts <sha> <fresh-public-output> [runtime-image] [trusted-bridge-image]",
     );
   }
-  const subject = {
-    repositoryId: process.env.GITHUB_REPOSITORY_ID ?? "",
-    pullRequest: Number(process.env.TARGET_PR),
-    candidateSha: candidate,
-  };
   const identity = telegramProofIdentitySchema.parse({
-    // The consumer binds the request to its source comment and target snapshot.
-    // Recomputing it from PR/head would lose that identity and collapse new requests.
     request_id: process.env.REQUEST_ID,
     plan_sha256: process.env.PLAN_SHA256,
-    repository: { id: subject.repositoryId, full_name: process.env.GITHUB_REPOSITORY },
-    pull_request: subject.pullRequest,
-    candidate_sha: subject.candidateSha,
+    repository: {
+      id: process.env.GITHUB_REPOSITORY_ID ?? "",
+      full_name: process.env.GITHUB_REPOSITORY,
+    },
+    pull_request: Number(process.env.TARGET_PR),
+    candidate_sha: candidate,
     scenario: "telegram-bot-e2e-proof",
     workflow: {
       path: ".github/workflows/mantis-telegram-bot-e2e-proof.yml",
@@ -313,8 +308,6 @@ async function run() {
   const authorityFile = path.join(privateRoot, "review-deadline");
   authorityState.file = authorityFile;
   await writeFile(authorityFile, String(reviewDeadline), { mode: 0o600 });
-  // Keep lease recovery records separate from credential material. On uncertain
-  // candidate deletion they remain available to the trusted cleanup operator.
   const boxRoot = await mkdtemp(path.join(path.dirname(output), ".telegram-crabbox-"));
   await chmod(boxRoot, 0o700);
   const salt = randomBytes(32),
@@ -325,7 +318,7 @@ async function run() {
   const boxEnv = {
     PATH: process.env.PATH,
     HOME: boxRoot,
-    XDG_CONFIG_HOME: path.join(boxRoot, "config"),
+    XDG_STATE_HOME: path.join(boxRoot, "state"),
     XDG_CACHE_HOME: path.join(boxRoot, "cache"),
     ...ready.storageEnvironment,
   };
@@ -408,7 +401,6 @@ async function run() {
         deadline.abort();
       }
     }
-    // Independently inspect physical deletion even if CLI bookkeeping failed.
     await box([
       "stop",
       "--provider",
@@ -435,7 +427,6 @@ async function run() {
     if (networks.length !== 1 || (networks[0].internal ?? networks[0].Internal) !== true) {
       throw new Error("Candidate network is not internal");
     }
-    // First broker call is after exact runtime and driver preparation.
     stage = "lease-acquisition";
     lease = await acquireQaLease({
       kind: "telegram-test-userbot",
@@ -528,18 +519,13 @@ async function run() {
         "/bridge.sock",
       ])
     ).trim();
-    // Capture the identity before startup can fail after creating the container.
     await podman(["start", bridgeId]);
     const config = telegramCandidateConfig(alias, credential.testerUserId, plan);
     const configPath = path.join(privateRoot, "candidate-config.json");
     await writeFile(configPath, JSON.stringify(config), { mode: 0o644 });
-    // The controller's private umask must not make this alias-only config root-only.
     await chmod(configPath, 0o644);
     boxAttempted = true;
     quiescent = false;
-    // Podman normalizes Config.Image to a canonical tag; Crabbox validates that
-    // field literally. Bind a private tag to the immutable image before creation,
-    // then verify the created container's immutable image before Gateway startup.
     assertPodmanProofStorage();
     const tagged = proofImageInspectionSchema.parse(
       JSON.parse(await podman(["image", "inspect", ready.imageTag])),
@@ -801,9 +787,7 @@ async function run() {
     if (!quiescent) {
       try {
         await stopSut();
-      } catch {
-        /* Keep the lease unreleased below; never infer quiescence from a failed command. */
-      }
+      } catch {}
     }
     const ingressClosed = await attempt(async () => {
       await ingress?.close();
@@ -832,8 +816,6 @@ async function run() {
       }
     } else if (lease) {
       const acquired = lease;
-      // Ingress and TDLib own revocation. An uncertain teardown never frees
-      // an identity early; the unchanged broker's existing TTL reclaims it.
       await attempt(() => acquired.abandon());
     }
     process.off("SIGTERM", abort);

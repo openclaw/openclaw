@@ -1,18 +1,16 @@
-/** Shared sender identity helpers for authorization checks. */
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import {
+  normalizeStringEntries,
+  normalizeTrimmedStringList,
+} from "@openclaw/normalization-core/string-normalization";
+import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 function isConversationLikeIdentity(value: string): boolean {
-  const normalized = normalizeOptionalLowercaseString(value);
-  if (!normalized) {
-    return false;
-  }
+  const normalized = value.toLowerCase();
   if (normalized.startsWith("chat_id:")) {
     return true;
   }
@@ -41,22 +39,42 @@ export type AllowFromParams = {
 };
 
 export function formatAllowFromList(
-  params: AllowFromParams & { allowFrom: Array<string | number> },
+  params: AllowFromParams & { allowFrom: Array<string | number>; ownerComparison?: boolean },
 ): string[] {
   const { plugin, cfg, accountId, allowFrom } = params;
   if (!allowFrom || allowFrom.length === 0) {
     return [];
   }
-  if (plugin?.config?.formatAllowFrom) {
-    return plugin.config.formatAllowFrom({ cfg, accountId, allowFrom });
+  const formatted = plugin?.config?.formatAllowFrom
+    ? plugin.config.formatAllowFrom({ cfg, accountId, allowFrom })
+    : normalizeStringEntries(allowFrom);
+  const resolveKey = params.ownerComparison
+    ? plugin?.commands?.resolveOwnerComparisonKey
+    : undefined;
+  if (!resolveKey) {
+    return formatted;
   }
-  return normalizeStringEntries(allowFrom);
+  return [
+    ...formatted,
+    ...normalizeStringEntries(allowFrom).flatMap((entry) => {
+      const key = resolveKey(entry);
+      return key ? [key] : [];
+    }),
+  ];
 }
 
 export function normalizeAllowFromEntry(params: AllowFromParams & { value: string }): string[] {
   return formatAllowFromList({ ...params, allowFrom: [params.value] }).filter((entry) =>
     Boolean(entry.trim()),
   );
+}
+
+export function isWildcardAllowFromEntry(entry: string): boolean {
+  return entry.trim() === "*";
+}
+
+export function stripWildcardAllowFrom(list: string[]): string[] {
+  return list.filter((entry) => !isWildcardAllowFromEntry(entry));
 }
 
 export function resolveSenderCandidates(
@@ -66,36 +84,33 @@ export function resolveSenderCandidates(
     commandSenderId?: string;
     from?: string | null;
     chatType?: string | null;
+    ownerComparison?: boolean;
   },
 ): string[] {
   const { plugin, cfg, accountId } = params;
-  const candidates: string[] = [];
-  const pushCandidate = (value?: string | null) => {
-    const trimmed = normalizeOptionalString(value) ?? "";
-    if (!trimmed) {
-      return;
-    }
-    candidates.push(trimmed);
-  };
-  if (plugin?.commands?.preferSenderE164ForCommands) {
-    pushCandidate(params.senderE164);
-    pushCandidate(params.senderId);
-  } else {
-    pushCandidate(params.senderId);
-    pushCandidate(params.senderE164);
-  }
+  const candidates = normalizeTrimmedStringList(
+    plugin?.commands?.preferSenderE164ForCommands
+      ? [params.senderE164, params.senderId]
+      : [params.senderId, params.senderE164],
+  );
   if (
     candidates.length === 0 &&
     shouldUseFromAsSenderFallback({ from: params.from, chatType: params.chatType })
   ) {
-    pushCandidate(params.from);
+    candidates.push(...normalizeTrimmedStringList([params.from]));
   }
 
-  pushCandidate(params.commandSenderId);
+  candidates.push(...normalizeTrimmedStringList([params.commandSenderId]));
   return [
     ...new Set(
       candidates.flatMap((sender) =>
-        normalizeAllowFromEntry({ plugin, cfg, accountId, value: sender }),
+        formatAllowFromList({
+          plugin,
+          cfg,
+          accountId,
+          allowFrom: [sender],
+          ownerComparison: params.ownerComparison,
+        }).filter((entry) => Boolean(entry.trim())),
       ),
     ),
   ];

@@ -1,4 +1,3 @@
-// Parses Chrome MCP tool results and formats redacted tool failures.
 import path from "node:path";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
@@ -11,7 +10,6 @@ import { redactCdpUrl } from "./cdp.helpers.js";
 import {
   CHROME_CONNECTION_TOOL_ERROR_RE,
   DEVTOOLS_ACTIVE_PORT_RE,
-  STALE_SELECTED_PAGE_ERROR,
   type ChromeMcpStructuredPage,
   type ChromeMcpToolResult,
   type NormalizedChromeMcpProfileOptions,
@@ -93,10 +91,11 @@ function normalizeSnapshotFields(record: Record<string, unknown>): ChromeMcpSnap
   };
 }
 
-function normalizeSnapshotNode(value: unknown): ChromeMcpSnapshotNode | null {
-  const rootRecord = asNullableRecord(value);
+export function extractSnapshot(result: ChromeMcpToolResult): ChromeMcpSnapshotNode {
+  const structured = extractStructuredContent(result);
+  const rootRecord = asNullableRecord(structured.snapshot);
   if (!rootRecord) {
-    return null;
+    throw new Error("Chrome MCP snapshot response was missing structured snapshot data.");
   }
   const root = normalizeSnapshotFields(rootRecord);
   const pending = [{ record: rootRecord, node: root }];
@@ -118,15 +117,6 @@ function normalizeSnapshotNode(value: unknown): ChromeMcpSnapshotNode | null {
     current.node.children = children;
   }
   return root;
-}
-
-export function extractSnapshot(result: ChromeMcpToolResult): ChromeMcpSnapshotNode {
-  const structured = extractStructuredContent(result);
-  const snapshot = normalizeSnapshotNode(structured.snapshot);
-  if (!snapshot) {
-    throw new Error("Chrome MCP snapshot response was missing structured snapshot data.");
-  }
-  return snapshot;
 }
 
 function extractMessageText(result: ChromeMcpToolResult): string {
@@ -153,7 +143,6 @@ export function extractChromeMcpToolError(
   if (name !== "navigate_page") {
     return undefined;
   }
-  // Chrome MCP catches page.goto failures without setting isError.
   return [extractMessageText(result), ...extractTextContent(result)]
     .flatMap((text) => text.split(/\r?\n/))
     .find((line) => line.startsWith("Unable to navigate in the selected page:"));
@@ -190,10 +179,6 @@ export function formatChromeMcpToolErrorMessage(params: {
   return detail;
 }
 
-export function shouldReconnectForToolError(name: string, message: string): boolean {
-  return name === "list_pages" && message.includes(STALE_SELECTED_PAGE_ERROR);
-}
-
 export function extractJsonMessage(result: ChromeMcpToolResult): unknown {
   const candidates = [extractMessageText(result), ...extractTextContent(result)].filter((text) =>
     text.trim(),
@@ -201,7 +186,6 @@ export function extractJsonMessage(result: ChromeMcpToolResult): unknown {
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
-      // MCP fence delimiters occupy lines; backticks inside JSON strings are data.
       const match = candidate.match(
         /^[\t ]*```json[\t ]*\r?\n([\s\S]*?)\r?\n[\t ]*```[\t ]*\r?$/im,
       );

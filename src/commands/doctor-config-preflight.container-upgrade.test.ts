@@ -1,4 +1,3 @@
-// Keep host service effects isolated while exercising the real Doctor repair flow.
 import "../flows/doctor-health.test-support.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -7,9 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
+import {
+  updateFinishCommand,
+  updateMigrateCommand,
+} from "../cli/update-cli/update-command-migrate.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
-import { runDoctorHealthFlow } from "../flows/doctor-health.js";
-import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
+import * as doctorHealth from "../flows/doctor-health.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
@@ -19,6 +21,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { agentV19Schema } from "../state/openclaw-historical-imports.test-support.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -30,7 +33,6 @@ import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.
 import * as configFlow from "./doctor-config-flow.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
-import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 import { runStartupConfigPreflight } from "./startup-config-preflight.js";
 
@@ -52,7 +54,7 @@ afterEach(async () => {
 
 async function repairContainerState() {
   const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-  await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
+  await doctorHealth.runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
   expect(runtime.exit, runtime.error.mock.calls.flat().join("\n")).not.toHaveBeenCalled();
 }
 
@@ -73,16 +75,12 @@ async function withContainerState(run: (stateDir: string, workspace: string) => 
 function seedSchema19Agent(stateDir: string, unsafe = false): string {
   const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
   const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
-  const schema = fs.readFileSync(
-    new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v19.sql", import.meta.url),
-    "utf8",
-  );
+  const schema = agentV19Schema();
   expect(createHash("sha256").update(schema).digest("hex")).toBe(
     "fe93217454642e911608f81afc53c9fb3bb7c20cc32bc73f8f6eeaaf232b91b8",
   );
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
-  // The released installation has shared history before this immutable agent snapshot.
   openOpenClawStateDatabase({ env });
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
@@ -110,22 +108,24 @@ function seedSchema19Agent(stateDir: string, unsafe = false): string {
 }
 
 describe("container image replacement Doctor repair and startup readiness", () => {
-  it("preserves schema 19 at startup, then backs it up and repairs it through Doctor", async () => {
+  it("backs up and repairs schema 19 through Doctor before container startup", async () => {
     await withContainerState(async (stateDir) => {
       const databasePath = seedSchema19Agent(stateDir);
-      const original = fs.readFileSync(databasePath);
-      await withAgentDatabaseStartupAdmission(async () => {
-        await expect(runStartupConfigPreflight({ gateway: true })).rejects.toMatchObject({
-          code: 78,
-        });
-        expect(fs.readFileSync(databasePath)).toEqual(original);
-        await repairContainerState();
-        await runStartupConfigPreflight({ gateway: true });
-        expect(listAgentDatabaseAdmissionRefusals()).toEqual([]);
-      });
+      await withAgentDatabaseStartupAdmission(
+        async () => {
+          await repairContainerState();
+          await runStartupConfigPreflight({ gateway: true });
+          expect(listAgentDatabaseAdmissionRefusals()).toEqual([]);
+        },
+        { deferInspections: false },
+      );
       const backups = fs
         .readdirSync(path.dirname(databasePath))
-        .filter((name) => name.startsWith(`${path.basename(databasePath)}.pre-startup-migration-`));
+        .filter(
+          (name) =>
+            name.startsWith(`${path.basename(databasePath)}.pre-startup-migration-`) &&
+            name.endsWith(".bak"),
+        );
       expect(backups).toHaveLength(1);
       const before = new DatabaseSync(path.join(path.dirname(databasePath), backups[0]!), {
         readOnly: true,
@@ -152,10 +152,10 @@ describe("container image replacement Doctor repair and startup readiness", () =
       } finally {
         database.close();
       }
-      await cleanupSessionStateForTest();
+      await cleanupSessionStateForTest({ stateDir });
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const inspect = () => inspectSessionSqliteRecovery({ cfg: {}, env });
-      const protectedBackups = inspect();
+      const protectedBackups = await inspect();
       expect(protectedBackups.artifacts).toHaveLength(2);
       expect(
         protectedBackups.artifacts.every(
@@ -165,27 +165,33 @@ describe("container image replacement Doctor repair and startup readiness", () =
       ).toBe(true);
       const legacyBackup = `${databasePath}.pre-startup-migration-legacy.bak`;
       fs.writeFileSync(legacyBackup, "older unrecorded backup");
-      // Session archives and schema backups share a destination and the cleanup verifier.
       const store = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
       fs.mkdirSync(path.dirname(store), { recursive: true });
       fs.writeFileSync(store, "{}");
       await runDoctorSessionSqlite({ env, cfg: {}, agent: "main", store, mode: "import" });
-      await cleanupSessionStateForTest();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
-      try {
-        const later = createUpdateRun({ trigger: "cli" }, { env });
+      await cleanupSessionStateForTest({ stateDir });
+      const now = Date.now;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1000);
+      vi.spyOn(doctorHealth, "runDoctorHealthFlow").mockResolvedValue();
+      const backupRoot = path.join(path.dirname(stateDir), ".openclaw-update", "next", "native");
+      await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
+        await updateMigrateCommand(backupRoot);
+        await cleanupSessionStateForTest({ stateDir });
+        const pending = await inspect();
+        const originals = pending.artifacts.filter((item) => item.path !== legacyBackup);
+        expect(originals).toHaveLength(3);
         expect(
-          inspect().artifacts.filter(
+          pending.artifacts.filter(
             (item) => item.path.endsWith(".bak") && item.outcome === "candidate",
           ),
         ).toHaveLength(0);
-        finishUpdateRun(later.runId, { status: "succeeded" }, { env });
-      } finally {
-        clock.mockRestore();
-      }
-      await cleanupSessionStateForTest();
-      const preview = inspect();
-      expect(preview.artifacts.filter((item) => item.outcome === "candidate")).toHaveLength(3);
+        await updateFinishCommand(backupRoot);
+        expect(originals.filter((item) => fs.existsSync(item.path))).toEqual([]);
+      });
+      clock.mockRestore();
+      await cleanupSessionStateForTest({ stateDir });
+      const preview = await inspect();
+      expect(preview.artifacts).toHaveLength(1);
       expect(preview.artifacts).toContainEqual(
         expect.objectContaining({
           path: legacyBackup,
@@ -193,20 +199,12 @@ describe("container image replacement Doctor repair and startup readiness", () =
           reason: "unmanifested-recovery-original",
         }),
       );
-      const retired = await retireSessionSqliteRecovery({
-        env,
-        preview,
-        readConfig: async () => ({}),
-        confirm: async () => true,
-      });
-      expect(retired.status).toBe("complete");
-      expect(retired.totals.removedFiles).toBe(3);
       expect(fs.existsSync(legacyBackup)).toBe(true);
       expect(fs.existsSync(databasePath)).toBe(true);
     });
   });
 
-  it("leaves legacy workspace and audit state untouched until Doctor repairs them", async () => {
+  it("imports legacy workspace and audit state at startup and preserves recovery originals", async () => {
     await withContainerState(async (stateDir, workspace) => {
       closeOpenClawStateDatabaseForTest();
       const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
@@ -218,27 +216,28 @@ describe("container image replacement Doctor repair and startup readiness", () =
       const legacyPath = path.join(workspace, "openclaw-workspace-state.json");
       const setup = { version: 1, setupCompletedAt: "2026-07-02T00:00:00.000Z" };
       fs.writeFileSync(legacyPath, JSON.stringify(setup));
-      const original = fs.readFileSync(databasePath);
-      await expect(runStartupConfigPreflight({ gateway: true })).rejects.toMatchObject({
-        code: 78,
-      });
-      expect(fs.readFileSync(databasePath)).toEqual(original);
       expect(fs.readFileSync(legacyPath, "utf8")).toBe(JSON.stringify(setup));
-
-      await repairContainerState();
       await runStartupConfigPreflight({ gateway: true });
       expect((await readWorkspaceStateSnapshot(workspace)).setup).toEqual(setup);
       expect(fs.existsSync(legacyPath)).toBe(false);
-      expect(
-        fs
-          .readdirSync(workspace)
-          .some((name) => name.startsWith("openclaw-workspace-state.json.migrated.")),
-      ).toBe(true);
+      const archives = fs
+        .readdirSync(workspace)
+        .filter((name) => name.startsWith("openclaw-workspace-state.json.migrated."));
+      expect(archives).toHaveLength(1);
+      expect(fs.readFileSync(path.join(workspace, archives[0]!), "utf8")).toBe(
+        JSON.stringify(setup),
+      );
       const backups = fs
         .readdirSync(path.dirname(databasePath))
-        .filter((name) => name.startsWith("openclaw.sqlite.pre-startup-migration-"));
-      expect(backups).toHaveLength(1);
-      const before = new DatabaseSync(path.join(path.dirname(databasePath), backups[0]!), {
+        .filter(
+          (name) =>
+            name.startsWith("openclaw.sqlite.pre-startup-migration-") && name.endsWith(".bak"),
+        );
+      const fullBackups = backups.filter((name) => !name.endsWith(".scoped.bak"));
+      const credentialBackups = backups.filter((name) => name.endsWith(".scoped.bak"));
+      expect(fullBackups).toHaveLength(1);
+      expect(credentialBackups).toEqual([]);
+      const before = new DatabaseSync(path.join(path.dirname(databasePath), fullBackups[0]!), {
         readOnly: true,
       });
       try {
@@ -263,7 +262,7 @@ describe("container image replacement Doctor repair and startup readiness", () =
     });
   });
 
-  it("isolates a divergent auxiliary database while migrating and admitting the default agent", async () => {
+  it("refuses a divergent required auxiliary database after Doctor repairs the default agent", async () => {
     await withContainerState(async (stateDir, workspace) => {
       await writeOpenClawConfig(path.dirname(stateDir), {
         gateway: { mode: "local" },
@@ -311,19 +310,22 @@ describe("container image replacement Doctor repair and startup readiness", () =
         main.db.prepare("SELECT session_key, current_session_id FROM session_nodes").all(),
       ).toEqual([{ session_key: "agent:main:upgrade", current_session_id: "upgrade" }]);
 
-      await withAgentDatabaseStartupAdmission(async () => {
-        await runStartupConfigPreflight({ gateway: true });
-        expect(listAgentDatabaseAdmissionRefusals()).toEqual([
-          expect.objectContaining({
-            agentId: "auxiliary",
-            paths: [auxiliaryPath],
-            embeddedOwnerId: "main",
-            code: "agent-database-ownership-mismatch",
-          }),
-        ]);
-      });
+      const retiredPath = path.join(stateDir, "settings", "voicewake.json");
+      const retiredBytes = '{"triggers":["leave-for-doctor"]}\n';
+      fs.mkdirSync(path.dirname(retiredPath), { recursive: true });
+      fs.writeFileSync(retiredPath, retiredBytes);
+      await withAgentDatabaseStartupAdmission(
+        async () => {
+          await expect(runStartupConfigPreflight({ gateway: true })).rejects.toMatchObject({
+            code: 78,
+            message: expect.stringContaining("belongs to agent main; requested agent auxiliary"),
+          });
+        },
+        { deferInspections: false },
+      );
 
       expect(fs.readFileSync(auxiliaryPath)).toEqual(preservedBytes);
+      expect(fs.readFileSync(retiredPath, "utf8")).toBe(retiredBytes);
       expect(() => openOpenClawAgentDatabase({ agentId: "auxiliary" })).toThrow(
         "belongs to agent main",
       );
@@ -348,8 +350,8 @@ describe("container image replacement Doctor repair and startup readiness", () =
             outcome: "refused",
             refusal: { code: "step-refused", message: expect.any(String) },
             warnings: expect.arrayContaining([
-              expect.stringContaining(
-                `${databasePath} metadata schema version 18 does not match 19`,
+              expect.stringMatching(
+                /metadata schema version 18 does not match 19\. Database: .*openclaw-agent\.sqlite$/u,
               ),
             ]),
           }),

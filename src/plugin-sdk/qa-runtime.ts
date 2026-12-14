@@ -1,12 +1,88 @@
 import { createServer } from "node:net";
 import path from "node:path";
-// QA runtime helpers register and execute plugin QA scenarios from local files.
+import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  createModelProviderRouteOverrideResolver,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
+import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { runExec } from "./process-runtime.js";
 import { loadQaRuntimeModule as loadQaRunnerRuntimeModule } from "./qa-runner-runtime.js";
 import { fetchWithSsrFGuard } from "./ssrf-runtime.js";
 import { normalizeStringEntries } from "./string-coerce-runtime.js";
 
+export function selectQaActiveSessionTranscriptEvents(events: readonly unknown[]) {
+  return selectSessionTranscriptActiveEntries({
+    entries: events.map((event, index) => ({ event, index })),
+    recordOf: (row) => row.event,
+    failClosedOnInvalidLeafControl: true,
+  });
+}
+
+export async function isQaOpenClawCodexRouteComparable(
+  config: OpenClawConfig,
+  provider: string,
+  modelId: string,
+) {
+  const { model, profile } = splitTrailingAuthProfile(modelId);
+  const overrides = createModelProviderRouteOverrideResolver({ provider, authoredConfig: config });
+  if (overrides(model) === "present") {
+    return false;
+  }
+  const { resolveProviderModelAuthRoutes } =
+    await import("../agents/provider-model-route-fence.js");
+  const { resolveProviderModelRouteAuthRequirement } =
+    await import("../agents/provider-model-route-auth.js");
+  const configuredMode = profile
+    ? config.auth?.profiles?.[profile]?.mode
+    : resolveMergedModelProviderConfig(config, provider)?.auth;
+  const { resolveModelRouteIntent } = await import("../agents/model-runtime-policy.js");
+  return (["openclaw", "codex"] as const).every((runtimeId) => {
+    const routeIntent = resolveModelRouteIntent({
+      config,
+      provider,
+      modelId,
+      runtimePolicy: { policy: { id: runtimeId }, source: "model" },
+    });
+    const pinnedAuthRequirement =
+      routeIntent?.authRequirement ?? resolveProviderModelRouteAuthRequirement(configuredMode);
+    const decision = resolveProviderModelAuthRoutes({
+      config,
+      provider,
+      modelId: model,
+      routeIntent,
+      pinnedAuthRequirement,
+      env: process.env,
+      requestTransportOverrides: "none",
+    });
+    if (decision?.kind === "incompatible") {
+      return false;
+    }
+    return (
+      decision?.kind !== "routes" ||
+      decision.routes.some(
+        (route) =>
+          (!pinnedAuthRequirement || route.authRequirement === pinnedAuthRequirement) &&
+          (!route.runtimePolicy || route.runtimePolicy.compatibleIds.includes(runtimeId)),
+      )
+    );
+  });
+}
+
+export { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";
+export { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
+export { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 export { writeGatewayRestartIntentSync } from "../infra/restart-intent.js";
+export { GATEWAY_RESTART_RESUME_TEXT } from "../gateway/session-restart-resume-prompt.js";
+export {
+  CHECKPOINT_INSTRUCTION_MARKER,
+  CHECKPOINT_SECTIONS,
+} from "../agents/sessions/compaction/checkpoint.js";
+export { SecretsConfigSchema } from "../config/zod-schema.core.js";
+export { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 export {
   createLazyCliRuntimeLoader,
   createLiveTransportQaCliRegistration,
@@ -20,7 +96,6 @@ export type {
   LiveTransportQaSuiteCommandOptions,
 } from "./qa-runner-runtime.js";
 
-/** Inspect hot transcript evidence without admitting a writer or restoring cold sessions. */
 export async function visitQaSqliteTranscriptEvents(
   databasePath: string,
   visit: (eventJson: string) => void,
@@ -40,7 +115,6 @@ export async function visitQaSqliteTranscriptEvents(
     const db = queries.getNodeSqliteKysely<{
       transcript_events: { session_id: string; seq: number; event_json: string };
     }>(database);
-    // QA release fixtures can belong to a published pre-compression schema.
     const eventJson = tableHasColumn(database, "transcript_events", "event_zstd")
       ? payload.transcriptEventJsonSql(database).as("event_json")
       : "event_json";
@@ -57,7 +131,6 @@ export async function visitQaSqliteTranscriptEvents(
   }
 }
 
-/** Release only this QA root's parent stores before its files are removed. */
 export async function closeQaRuntimeStores(tempRoot: string): Promise<void> {
   const [auth, { closeOpenClawAgentDatabasesAsync }, state, { openClawStateDatabaseCache }, paths] =
     await Promise.all([
@@ -67,18 +140,19 @@ export async function closeQaRuntimeStores(tempRoot: string): Promise<void> {
       import("../state/openclaw-state-db-cache.js"),
       import("../state/openclaw-state-db.paths.js"),
     ]);
-  // Agent close releases leases through shared state. Keep that owner alive
-  // until every scoped handle closes, or exit-time release can recreate the root.
   auth.closeAuthProfileReadPool({ kind: "root", rootPath: tempRoot });
   await closeOpenClawAgentDatabasesAsync(tempRoot);
   const statePath = paths.resolveOpenClawStateSqlitePath({
     OPENCLAW_STATE_DIR: path.join(tempRoot, "state"),
   });
-  // Packaged auth can hand this tree to a different UID before Gateway startup.
-  // Close only admitted parent state, never discover a child-private database.
   if (openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity(statePath)) {
     await state.closeOpenClawStateDatabaseByPathAsync(statePath);
   }
+}
+
+export async function snapshotQaStartupState(env: NodeJS.ProcessEnv) {
+  const { collectQaStartupState } = await import("./qa-startup-state.js");
+  return collectQaStartupState(env);
 }
 
 type QaRuntimeSurface = Pick<
@@ -110,14 +184,6 @@ type QaRuntimeSurface = Pick<
   };
 };
 
-function isMissingQaRuntimeError(error: unknown) {
-  return (
-    error instanceof Error &&
-    (error.message === "Unable to resolve bundled plugin public surface qa-lab/runtime-api.js" ||
-      error.message.startsWith("Unable to open bundled plugin public surface "))
-  );
-}
-
 const loadQaLabRuntimeModule = loadQaRunnerRuntimeModule as unknown as () => QaRuntimeSurface;
 export { loadQaLabRuntimeModule as loadQaRuntimeModule };
 
@@ -126,7 +192,11 @@ function isQaRuntimeAvailableStrict(): boolean {
     loadQaLabRuntimeModule();
     return true;
   } catch (error) {
-    if (isMissingQaRuntimeError(error)) {
+    if (
+      error instanceof Error &&
+      (error.message === "Unable to resolve bundled plugin public surface qa-lab/runtime-api.js" ||
+        error.message.startsWith("Unable to open bundled plugin public surface "))
+    ) {
       return false;
     }
     throw error;
@@ -135,14 +205,12 @@ function isQaRuntimeAvailableStrict(): boolean {
 
 export { isQaRuntimeAvailableStrict as isQaRuntimeAvailable };
 
-/** Docker command runner abstraction used by QA Docker helpers and tests. */
 export type QaDockerRunCommand = (
   command: string,
   args: string[],
   cwd: string,
 ) => Promise<{ stdout: string; stderr: string }>;
 
-/** Minimal fetch-like health probe used by QA Docker runtime helpers. */
 export type QaDockerFetchResponse = {
   ok: boolean;
   body?: { cancel?: () => unknown } | null;
@@ -197,7 +265,6 @@ async function findFreeQaDockerPort() {
   });
 }
 
-/** Return the preferred Docker host port unless it is unpinned and already occupied. */
 export async function resolveQaDockerHostPort(preferredPort: number, pinned: boolean) {
   if (pinned || (await isQaDockerPortFree(preferredPort))) {
     return preferredPort;
@@ -271,7 +338,6 @@ async function releaseQaDockerFetchResponse(response: QaDockerFetchResponse | un
   } catch {}
 }
 
-/** Create Docker command, health-check, and compose helpers for QA harnesses. */
 export function createQaDockerRuntime(params: {
   auditContext: string;
   commandTimeoutMs?: number | null;
@@ -322,19 +388,20 @@ export function createQaDockerRuntime(params: {
   ) => {
     const timeoutMs = deps.timeoutMs ?? 360_000;
     const pollMs = deps.pollMs ?? 1_000;
-    const startMs = Date.now();
+    const startMs = monotonicNow();
     const deadline = startMs + timeoutMs;
     let lastError: unknown = null;
 
-    while (Date.now() < deadline) {
-      const remainingMs = deadline - Date.now();
+    while (monotonicNow() < deadline) {
+      const remainingMs = deadline - monotonicNow();
       if (remainingMs <= 0) {
         break;
       }
       let response: QaDockerFetchResponse | undefined;
-      const requestTimeoutMs = Math.max(
-        1,
+      const isFinalProbe = remainingMs <= DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS;
+      const requestTimeoutMs = resolveTimerTimeoutMs(
         Math.min(DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS, remainingMs),
+        DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS,
       );
       const requestSignal = AbortSignal.timeout(requestTimeoutMs);
       try {
@@ -347,19 +414,19 @@ export function createQaDockerRuntime(params: {
         lastError = new Error(`Health check returned non-OK for ${url}`);
       } catch (error) {
         lastError = error;
-        if (requestSignal.aborted && requestTimeoutMs === remainingMs) {
+        if (requestSignal.aborted && isFinalProbe) {
           break;
         }
       } finally {
         await releaseQaDockerFetchResponse(response);
       }
-      const remainingSleepMs = deadline - Date.now();
+      const remainingSleepMs = deadline - monotonicNow();
       if (remainingSleepMs > 0) {
         await deps.sleepImpl(Math.min(pollMs, remainingSleepMs));
       }
     }
 
-    const elapsedSec = Math.round((Date.now() - startMs) / 1000);
+    const elapsedSec = Math.round((monotonicNow() - startMs) / 1000);
     const service = deps.label ?? url;
     const lines = [
       `${service} did not become healthy within ${elapsedSec}s (limit ${Math.round(timeoutMs / 1000)}s).`,
@@ -378,11 +445,11 @@ export function createQaDockerRuntime(params: {
     timeoutMs = 360_000,
     pollMs = 1_000,
   ) => {
-    const startMs = Date.now();
+    const startMs = monotonicNow();
     const deadline = startMs + timeoutMs;
     let lastStatus = "unknown";
 
-    while (Date.now() < deadline) {
+    while (monotonicNow() < deadline) {
       try {
         const { stdout } = await runCommand(
           "docker",
@@ -400,7 +467,7 @@ export function createQaDockerRuntime(params: {
       await sleepImpl(pollMs);
     }
 
-    const elapsedSec = Math.round((Date.now() - startMs) / 1000);
+    const elapsedSec = Math.round((monotonicNow() - startMs) / 1000);
     throw new Error(
       [
         `${service} did not become healthy within ${elapsedSec}s (limit ${Math.round(timeoutMs / 1000)}s).`,

@@ -15,7 +15,7 @@ import {
   type RedactionField,
 } from "./redact-json-tokens.js";
 import {
-  iterateRedactMatches,
+  visitRedactMatches,
   type RedactMatch,
   type ResolvedRedactPattern,
 } from "./redact-pattern-runtime.js";
@@ -30,31 +30,6 @@ type RedactionTarget = {
 export type RedactionCapture = RedactionTarget & {
   redact: (target: RedactionTarget) => RedactionEdit | undefined;
 };
-type RedactionCaptureSelector = (
-  match: RedactMatch,
-  pattern: ResolvedRedactPattern,
-) => RedactionCapture | undefined;
-
-export function getPatternRedactionEdits(
-  value: string,
-  pattern: ResolvedRedactPattern,
-  getCapture: RedactionCaptureSelector,
-): RedactionEdit[] {
-  const edits: RedactionEdit[] = [];
-  for (const match of iterateRedactMatches(value, pattern)) {
-    const capture = getCapture(match, pattern);
-    const edit = capture?.redact({
-      start: capture.start,
-      end: capture.end,
-      value: value.slice(capture.start, capture.end),
-    });
-    if (edit && edit.end >= edit.start) {
-      edits.push(edit);
-    }
-  }
-  return edits;
-}
-
 export type RedactionMessage = {
   text: string;
   contentLength: number;
@@ -64,7 +39,6 @@ export type RedactionMessage = {
     json: boolean;
     messageField: boolean;
     start: number;
-    primitiveLength?: number;
   }[];
 };
 
@@ -146,7 +120,7 @@ function projectMessageEdits(
         }
       } else {
         start = part.start + edit.start;
-        end = part.start + (part.primitiveLength ?? edit.end);
+        end = part.start + edit.end;
       }
       if (start < message.contentLength) {
         projected.push({
@@ -311,7 +285,7 @@ function updateCurrentRecord(
   input: string,
   current: string,
   tokens: ScalarToken[],
-  changed: ReadonlySet<ScalarToken>,
+  changed: Pick<ReadonlySet<ScalarToken>, "has">,
 ): string {
   const parts: string[] = [];
   let cursor = 0;
@@ -357,18 +331,21 @@ function projectedStringEnd(
     : token.currentValue.length;
 }
 
+type PreparedField = { value: string; edits: RedactionEdit[] };
+
 type RedactionPatternGroup = {
   patterns: ResolvedRedactPattern[];
   couldMatch?: (input: string) => boolean;
+  visitMatches?: typeof visitRedactMatches;
 };
 
 export function redactJsonRecord(
   input: string,
   origins: RedactionOrigins,
   patternPhases: readonly [readonly RedactionPatternGroup[], readonly RedactionPatternGroup[]],
-  getCapture: RedactionCaptureSelector,
+  getCapture: (match: RedactMatch, pattern: ResolvedRedactPattern) => RedactionCapture | undefined,
   legacyFieldEdits: (field: RedactionField, currentValue: string) => RedactionEdit[],
-  fieldEdits: (field: RedactionField) => RedactionEdit[],
+  fieldEdits: (field: RedactionField, prepared?: PreparedField) => RedactionEdit[],
   prepEdits: (field: RedactionField) => RedactionEdit[],
   skipDecodedPatterns: (field: RedactionField, currentValue: string) => boolean,
   message?: RedactionMessage,
@@ -382,10 +359,10 @@ export function redactJsonRecord(
   let projectedMessageEdits: RedactionEdit[] = [];
   let projectedMessageValue = messageToken?.value ?? "";
   let current = input;
-  const prepared = new Set<ScalarToken>();
+  const prepared = new Map<ScalarToken, PreparedField>();
   for (const token of tokens) {
     if (commitOriginalEdits(token, prepEdits(token))) {
-      prepared.add(token);
+      prepared.set(token, { value: token.currentValue, edits: token.edits });
     }
   }
   if (prepared.size > 0) {
@@ -432,7 +409,6 @@ export function redactJsonRecord(
         before !== edit.replacement &&
         before !== projectedMessageValue.slice(sourceEdit.start, sourceEdit.end)
       ) {
-        // A source update cannot restore text hidden by a message-only rule.
         edit.replacement = projection.scalar ? JSON.stringify("***") : "***";
       }
     }
@@ -452,25 +428,30 @@ export function redactJsonRecord(
       (token.pending ??= []).push(edit);
       pending.add(token);
     };
+    let decodedToken: ScalarToken;
+    const visitDecodedMatch = (match: RedactMatch, pattern: ResolvedRedactPattern) => {
+      const capture = getCapture(match, pattern);
+      const edit = capture?.redact(capture);
+      if (edit && edit.end >= edit.start) {
+        add(decodedToken, edit);
+      }
+    };
     for (const group of groups) {
-      // Earlier serialized rules can change the boundaries inspected by the next group.
+      const visitMatches = group.visitMatches ?? visitRedactMatches;
       if (group.couldMatch && !group.couldMatch(current)) {
         continue;
       }
       for (const pattern of group.patterns) {
         if (phase === 0) {
-          for (const token of decodedTokens) {
-            for (const edit of getPatternRedactionEdits(token.currentValue, pattern, getCapture)) {
-              add(token, edit);
-            }
+          for (decodedToken of decodedTokens) {
+            visitMatches(decodedToken.currentValue, pattern, visitDecodedMatch);
           }
         } else {
-          for (const match of iterateRedactMatches(current, pattern)) {
+          visitMatches(current, pattern, (match) => {
             const capture = getCapture(match, pattern);
             if (!capture || capture.end < capture.start) {
-              continue;
+              return;
             }
-            // Batch rules need token coordinates only after a serialized match exists.
             if (batch && tokens.length === 0) {
               tokens = readBatchTokens(input, origins, batch.preserveLines);
             }
@@ -542,13 +523,11 @@ export function redactJsonRecord(
               if (captureInsideToken) {
                 try {
                   replacement = unquoted ? edit.replacement : JSON.parse(`"${edit.replacement}"`);
-                } catch {
-                  // A legacy hint can cut an escape; its selected span still receives a full mask.
-                }
+                } catch {}
               }
               add(token, { ...edit, replacement });
             }
-          }
+          });
         }
         if (pending.size === 0) {
           continue;
@@ -560,7 +539,6 @@ export function redactJsonRecord(
             changed.add(token);
           }
         }
-        // Decoded rules read current field values; serialized rules need each rebuilt record.
         if (phase !== 0 && pending.size > 0) {
           current = updateCurrentRecord(input, current, tokens, pending);
         }
@@ -573,8 +551,7 @@ export function redactJsonRecord(
         if (commitPatternEdits(token)) {
           changed.add(token);
         }
-      } else if (commitOriginalEdits(token, fieldEdits(token))) {
-        // Final field protection must not change the hints consumed by configured rules.
+      } else if (commitOriginalEdits(token, fieldEdits(token, prepared.get(token)))) {
         changed.add(token);
       }
     }

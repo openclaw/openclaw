@@ -1,4 +1,3 @@
-// iOS release planning keeps App Store version and build selection deterministic.
 import {
   encodeIosAppStoreVersion,
   MAX_IOS_APP_STORE_REVISION,
@@ -7,8 +6,6 @@ import {
 } from "./ios-version.ts";
 
 const IOS_BUILD_UPLOAD_STATES = ["AWAITING_UPLOAD", "PROCESSING", "FAILED", "COMPLETE"] as const;
-// 2026.7.2 is the last exact-version iOS release in App Store Connect.
-// Later exact CalVer values must not be confused with appended revision versions.
 const LAST_LEGACY_IOS_APP_STORE_VERSION = "2026.7.2";
 
 const EDITABLE_APP_STORE_VERSION_STATES = new Set([
@@ -74,11 +71,6 @@ export type IosReleasePlan = {
   sourceSha: string | null;
 };
 
-type DecodedVersion = {
-  legacy: boolean;
-  revision: number;
-};
-
 function parseVersionComponents(version: string): [number, number, number] | null {
   const match = /^(\d{4})\.(\d{1,2})\.(\d+)$/u.exec(version.trim());
   if (!match) {
@@ -106,10 +98,7 @@ function compareAppStoreVersions(left: string, right: string): number {
   return 0;
 }
 
-export function decodeIosAppStoreVersion(
-  gatewayVersion: string,
-  appStoreVersion: string,
-): DecodedVersion | null {
+function decodeIosAppStoreVersion(gatewayVersion: string, appStoreVersion: string) {
   const canonicalGatewayVersion = normalizePinnedIosVersion(gatewayVersion);
   const gateway = parseVersionComponents(canonicalGatewayVersion);
   const candidate = parseVersionComponents(appStoreVersion);
@@ -173,7 +162,7 @@ function assertExplicitSelection(
     const explicitRevision = normalizeIosAppStoreRevision(input.explicitRevision);
     if (explicitRevision !== plan.appStoreRevision) {
       throw new Error(
-        `Explicit App Store revision ${explicitRevision} does not match the deterministic revision ${plan.appStoreRevision}.`,
+        `Explicit App Store revision ${explicitRevision} does not match the planned revision ${plan.appStoreRevision}.`,
       );
     }
   }
@@ -182,7 +171,7 @@ function assertExplicitSelection(
     const buildNumber = normalizeBuildNumber(explicitBuild);
     if (buildNumber !== plan.buildNumber) {
       throw new Error(
-        `Explicit App Store build ${buildNumber} does not match the deterministic next build ${plan.buildNumber}.`,
+        `Explicit App Store build ${buildNumber} does not match the planned next build ${plan.buildNumber}.`,
       );
     }
   }
@@ -198,8 +187,6 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
     decoded: decodeIosAppStoreVersion(gatewayVersion, version.versionString),
     version,
   }));
-  // Store releases own the mutable version. TestFlight shares its revision when
-  // it matches this gateway, but does not depend on another train's store draft.
   const activeVersions = decodedVersions
     .filter(
       ({ decoded, version }) =>
@@ -287,8 +274,6 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
       );
     }
 
-    // Build-upload history survives processing failures and a manually removed
-    // version record, so retry that public revision until it is distributed.
     if (highestUploaded > highestReleased) {
       revision = highestUploaded;
       decision = "retry-upload";
@@ -361,15 +346,7 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
   return plan;
 }
 
-type ChangelogSection = {
-  body: string;
-  end: number;
-  heading: string;
-  headingLine: string;
-  start: number;
-};
-
-function changelogSections(content: string): ChangelogSection[] {
+function changelogSections(content: string) {
   const lines = content.split(/\r?\n/u);
   const starts = lines.flatMap((line, index) => (line.startsWith("## ") ? [index] : []));
   return starts.map((start, index) => {
@@ -403,8 +380,6 @@ export function cutIosReleaseChangelog(content: string, appStoreVersion: string)
   }
 
   const targetBody = [unreleased.body, target?.body].filter(Boolean).join("\n\n");
-  // Retry fixes join the same public release notes. Clearing Unreleased makes
-  // the cut idempotent and keeps the committed heading as upload provenance.
   const beforeUnreleased = lines.slice(0, unreleased.start);
   const afterUnreleased = lines.slice(unreleased.end);
   let nextLines = [...beforeUnreleased, "## Unreleased", ""];

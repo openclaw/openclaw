@@ -7,27 +7,25 @@ import {
   buildRealtimeVoiceSessionInstructions,
   canonicalizeRealtimeVoiceProviderId,
   projectInternalRealtimeVoicePublicConfig,
-  resolveConfiguredRealtimeVoiceProvider,
+  resolveConfiguredRealtimeVoiceProviderAsync,
   resolveRealtimeVoiceBargeIn,
   resolveRealtimeVoiceInterruptResponseOnInputAudio,
   resolveRealtimeVoiceMinBargeInAudioEndMs,
   resolveRealtimeVoiceSessionPolicy,
   type RealtimeVoiceTranscriptEntry,
+  type ResolvedRealtimeVoiceProvider,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { discordRealtimeVoiceSecretOwnerId } from "../secret-config-contract.js";
 
-/** Resolve the same provider, voice catalog, and policies for initial and replacement connections. */
-export function resolveDiscordRealtimeSpeakerConfig(params: {
+export async function prepareDiscordRealtimeProvider(params: {
   accountId: string;
   agentId: string;
   cfg: OpenClawConfig;
   realtimeConfig: NonNullable<DiscordAccountConfig["voice"]>["realtime"];
   isAgentProxy: boolean;
-  bootstrapContextInstructions?: string;
   voiceOverride?: string;
-  conversationHistory?: readonly RealtimeVoiceTranscriptEntry[];
-}) {
+}): Promise<ResolvedRealtimeVoiceProvider> {
   const { realtimeConfig, isAgentProxy } = params;
   const configuredProviderId = realtimeConfig?.provider?.trim();
   if (configuredProviderId) {
@@ -39,8 +37,6 @@ export function resolveDiscordRealtimeSpeakerConfig(params: {
     if (canonicalProviderId) {
       ownerProviderIds.add(canonicalProviderId);
     }
-    // Secret collection keys owners by configured provider blocks, while selection also accepts
-    // aliases. Gate both identities before provider config normalization can read an unresolved ref.
     for (const providerId of ownerProviderIds) {
       assertSecretOwnerAvailable(
         "capability",
@@ -49,7 +45,7 @@ export function resolveDiscordRealtimeSpeakerConfig(params: {
     }
   }
   const configuredVoice = realtimeConfig?.speakerVoice || realtimeConfig?.speakerVoiceId;
-  const resolved = resolveConfiguredRealtimeVoiceProvider({
+  const resolved = await resolveConfiguredRealtimeVoiceProviderAsync({
     configuredProviderId: realtimeConfig?.provider,
     providerConfigs: { ...realtimeConfig?.providers },
     providerConfigOverrides: {
@@ -80,6 +76,20 @@ export function resolveDiscordRealtimeSpeakerConfig(params: {
       ),
     noRegisteredProviderMessage: "No configured realtime voice provider registered",
   });
+  return resolved;
+}
+
+export function resolveDiscordRealtimeSpeakerConfig(params: {
+  accountId: string;
+  agentId: string;
+  cfg: OpenClawConfig;
+  realtimeConfig: NonNullable<DiscordAccountConfig["voice"]>["realtime"];
+  isAgentProxy: boolean;
+  preparedProvider: ResolvedRealtimeVoiceProvider;
+  bootstrapContextInstructions?: string;
+  conversationHistory?: readonly RealtimeVoiceTranscriptEntry[];
+}) {
+  const { realtimeConfig, isAgentProxy, preparedProvider: resolved } = params;
   assertSecretOwnerAvailable(
     "capability",
     discordRealtimeVoiceSecretOwnerId(params.accountId, resolved.provider.id),

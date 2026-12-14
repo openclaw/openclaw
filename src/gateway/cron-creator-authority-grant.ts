@@ -1,19 +1,32 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../cron/runtime-authority.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   type CronScheduledToolCallerOrigin,
 } from "../cron/scheduled-tool-policy.js";
+import type { CronStreamExecPolicy } from "../cron/stream-exec-authority.js";
 import { normalizeCronAuthenticatedChannelRequester } from "../cron/tools-allow-provenance.js";
 import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
   CronAuthenticatedChannelRequester,
   CronCreatorAuthorityGrant,
+  CronCreatorAuthorityRunScope,
+  CronManagementEntitlement,
 } from "./cron-creator-authority-grant.types.js";
+
+export function isCronModelManagementAllowed(
+  config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
+): boolean {
+  return config?.tools?.gatewayPolicy?.automations?.scope !== "caller";
+}
 
 export const CRON_MANAGEMENT_METHODS = [
   "cron.list",
@@ -21,6 +34,7 @@ export const CRON_MANAGEMENT_METHODS = [
   "cron.update",
   "cron.run",
   "cron.remove",
+  "cron.bind",
 ] as const;
 type CronManagementBinding = { method: string; authority: AgentRunDelegatedAuthority };
 type CronManagementCaller = {
@@ -32,46 +46,31 @@ const activeManagement = new AsyncLocalStorage<{
   assertActive: () => void;
   callerOrigin?: CronScheduledToolCallerOrigin;
   channelRequester?: CronAuthenticatedChannelRequester;
+  execPolicy?: CronStreamExecPolicy;
 }>();
-
-/** Admission fact, independent of a run lifetime so an authorized yield can transfer it. */
-export type CronManagementEntitlement =
-  | Readonly<{ source: "control-ui-admin" }>
-  | Readonly<{ source: "channel-owner"; isCurrent: () => boolean }>;
-
-export type CronCreatorAuthorityRunScope = {
-  readonly runId: string;
-  readonly callerOrigin: CronScheduledToolCallerOrigin;
-  readonly signal: AbortSignal;
-  readonly grantTokens: Set<string>;
-  readonly managementEntitlement?: CronManagementEntitlement;
-  /** Separately admitted channel-owner identity, not implied by automation management rights. */
-  readonly requesterOwner?: Readonly<{
-    isCurrent: () => boolean;
-    senderId?: string;
-    channel?: string;
-    accountId?: string;
-  }>;
-  /** Fresh admission only; never transferred with a management continuation. */
-  readonly callerScopedCreation?: true;
-  /** @deprecated Read managementEntitlement. Harness source compatibility lasts through 2026-10-12. */
-  readonly controlUiAdmin?: true;
-  readonly isCurrent?: () => boolean;
-  active: boolean;
-  abort: () => void;
-};
 
 type CronCreatorAuthorityGrantEntry = {
   scope: CronCreatorAuthorityRunScope;
   runtimeAuthority?: CronRuntimeAuthority;
   capturesRuntimeAuthority: boolean;
+  creatorProfileId?: string;
   isCurrent?: () => boolean;
   operationSignal?: AbortSignal;
   onOperationAbort?: () => void;
   management?: CronManagementBinding & { expiresAtMs: number };
+  execPolicy?: CronStreamExecPolicy;
 };
 
 const grantsByToken = new Map<string, CronCreatorAuthorityGrantEntry>();
+const dashboardReadCreators = new WeakSet<CronCreatorAuthorityRunScope>();
+export function recordCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope): void {
+  dashboardReadCreators.add(scope);
+}
+function storedCallerOrigin(scope: CronCreatorAuthorityRunScope): CronScheduledToolCallerOrigin {
+  return scope.callerOrigin.kind === "unknown" && dashboardReadCreators.has(scope)
+    ? { kind: "control-ui" }
+    : scope.callerOrigin;
+}
 const channelRequestersByScope = new WeakMap<
   CronCreatorAuthorityRunScope,
   CronAuthenticatedChannelRequester
@@ -80,7 +79,7 @@ const channelRequestersByScope = new WeakMap<
 function expiredAuthorityError(): Error & { status: number } {
   return Object.assign(
     new TypeError(
-      "Configured MCP cron authority is no longer active for this run. Retry the automation mutation from a fresh authenticated creator turn.",
+      "This run's MCP cron access has ended. Retry the automation mutation from a fresh authenticated creator turn.",
     ),
     { name: "CronCreatorAuthorityExpiredError", status: 403 },
   );
@@ -92,25 +91,28 @@ export function createCronCreatorAuthorityRunScope(
   managementEntitlement?: CronManagementEntitlement,
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
-  requesterOwner?: CronCreatorAuthorityRunScope["requesterOwner"],
   callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
+  const origin = normalizeCronScheduledToolCallerOrigin(callerOrigin);
   const scope: CronCreatorAuthorityRunScope = {
     runId,
-    callerOrigin: normalizeCronScheduledToolCallerOrigin(callerOrigin),
+    callerOrigin: origin.kind === "control-ui" ? { kind: "unknown" } : origin,
     signal: abortController.signal,
     grantTokens: new Set(),
     ...(managementEntitlement ? { managementEntitlement } : {}),
-    ...(requesterOwner ? { requesterOwner } : {}),
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
-    get controlUiAdmin(): true | undefined {
-      return managementEntitlement?.source === "control-ui-admin" ? true : undefined;
-    },
+    ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
+    ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
-    abort: () => abortController.abort(expiredAuthorityError()),
+    abort: () => {
+      const reason = expiredAuthorityError();
+      materializeErrorStack(reason);
+      abortController.abort(reason);
+    },
   };
   if (requester) {
     channelRequestersByScope.set(scope, Object.freeze(requester));
@@ -118,16 +120,18 @@ export function createCronCreatorAuthorityRunScope(
   return scope;
 }
 
-/** Keeps native identity out of the capability transported through harness contracts. */
-export function hasCronChannelRequester(scope: CronCreatorAuthorityRunScope): boolean {
+function hasCronChannelRequester(scope: CronCreatorAuthorityRunScope): boolean {
   return channelRequestersByScope.has(scope);
 }
 
-function hasCronAuthenticatedRequester(scope: CronCreatorAuthorityRunScope): boolean {
+export function hasCronAuthenticatedRequester(scope: CronCreatorAuthorityRunScope): boolean {
   return (
     scope.callerOrigin.kind === "local" ||
+    (scope.callerOrigin.kind === "external" &&
+      scope.managementEntitlement?.source === "channel-owner") ||
     hasCronChannelRequester(scope) ||
-    scope.callerScopedCreation === true
+    scope.callerScopedCreation === true ||
+    Boolean(scope.personalProfileId)
   );
 }
 
@@ -138,32 +142,33 @@ export function mintCronCreatorAuthorityGrant(
   management?: CronManagementBinding,
   capture: "runtime" | "requester" = "runtime",
   isCurrent?: () => boolean,
+  creatorProfileId?: string,
 ): CronCreatorAuthorityGrant {
   if (
     !scope.active ||
     scope.signal.aborted ||
     operationSignal?.aborted ||
     scope.isCurrent?.() === false ||
-    isCurrent?.() === false ||
-    (scope.managementEntitlement?.source === "channel-owner" &&
-      !scope.managementEntitlement.isCurrent())
+    isCurrent?.() === false
   ) {
     throw management ? expiredManagementError() : expiredAuthorityError();
   }
-  // Remote admission can prove the requester, never materialize fresh runtime authority.
   if (
     !management &&
-    scope.managementEntitlement &&
+    (scope.managementEntitlement || (scope.personalProfileId && !scope.callerScopedCreation)) &&
     scope.callerOrigin.kind === "unknown" &&
-    !(capture === "requester" && scope.callerScopedCreation)
+    !(capture === "requester" && (scope.callerScopedCreation || scope.personalProfileId))
   ) {
     throw new TypeError(
       "Automation creation is not granted to this turn. Use the Automations page to create an automation.",
     );
   }
   if (
-    capture === "requester" &&
-    (!hasCronAuthenticatedRequester(scope) || runtimeAuthority || management)
+    (capture === "requester" || scope.personalEditsOnly) &&
+    (capture !== "requester" ||
+      !hasCronAuthenticatedRequester(scope) ||
+      runtimeAuthority ||
+      management)
   ) {
     throw new TypeError("requester-only cron authority requires authenticated creator facts");
   }
@@ -186,6 +191,7 @@ export function mintCronCreatorAuthorityGrant(
   const entry: CronCreatorAuthorityGrantEntry = {
     scope,
     capturesRuntimeAuthority: capture === "runtime",
+    creatorProfileId: scope.personalProfileId ?? creatorProfileId,
     ...(isCurrent ? { isCurrent } : {}),
     operationSignal,
     ...(normalizedRuntimeAuthority ? { runtimeAuthority: normalizedRuntimeAuthority } : {}),
@@ -202,13 +208,16 @@ export function mintCronCreatorAuthorityGrant(
   return Object.freeze({ runId: scope.runId, token });
 }
 
-/** Reads private capture facts only for the same live, authenticated run. */
 export function resolveCronCreatorAuthorityGrantProvenance(
   grant: CronCreatorAuthorityGrant,
   runId: string,
 ):
   | {
       capturesRuntimeAuthority: boolean;
+      callerScopedCreation?: true;
+      personalProfileId?: string;
+      personalEditsOnly?: true;
+      creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
       channelRequester?: CronAuthenticatedChannelRequester;
     }
@@ -224,8 +233,6 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     entry.operationSignal?.aborted ||
     entry.isCurrent?.() === false ||
     scope.isCurrent?.() === false ||
-    (scope.managementEntitlement?.source === "channel-owner" &&
-      !scope.managementEntitlement.isCurrent()) ||
     scope.runId !== grant.runId ||
     scope.runId !== runId
   ) {
@@ -234,12 +241,20 @@ export function resolveCronCreatorAuthorityGrantProvenance(
   const channelRequester = channelRequestersByScope.get(scope);
   return {
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
-    ...(scope.callerOrigin.kind === "local" ? { callerOrigin: { kind: "local" as const } } : {}),
+    ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
+    ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
+    ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
+    ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
+    ...(dashboardReadCreators.has(scope) ||
+    scope.callerOrigin.kind === "local" ||
+    (scope.callerOrigin.kind === "external" &&
+      scope.managementEntitlement?.source === "channel-owner")
+      ? { callerOrigin: { ...storedCallerOrigin(scope) } }
+      : {}),
     ...(channelRequester ? { channelRequester: { ...channelRequester } } : {}),
   };
 }
 
-/** A requester grant proves identity without claiming a complete executable surface. */
 export function hasCronCreatorGrantProvenance(
   input: {
     cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
@@ -257,10 +272,15 @@ export function hasCronCreatorGrantProvenance(
     input.cronCreatorAuthorityGrant,
     runId,
   );
-  return Boolean(provenance?.callerOrigin || provenance?.channelRequester);
+  return Boolean(
+    provenance?.callerOrigin ||
+    provenance?.channelRequester ||
+    provenance?.callerScopedCreation ||
+    provenance?.personalProfileId,
+  );
 }
 
-function revokeCronCreatorAuthorityGrant(token: string): void {
+export function revokeCronCreatorAuthorityGrant(token: string): void {
   const entry = grantsByToken.get(token);
   if (!entry) {
     return;
@@ -284,37 +304,87 @@ export function revokeCronCreatorAuthorityRunScope(scope: CronCreatorAuthorityRu
   }
 }
 
-function assertCronCreatorAuthorityGrantCurrent(
-  entry: CronCreatorAuthorityGrantEntry,
-  runId: string,
-  token: string,
-): void {
-  const scope = entry.scope;
-  const issuerIsCurrent = entry.isCurrent?.() !== false;
+function assertCronGrantCurrent(entry: CronCreatorAuthorityGrantEntry, runId: string): void {
+  const { scope, management } = entry;
   if (
-    entry.management ||
     !scope.active ||
     scope.signal.aborted ||
     entry.operationSignal?.aborted ||
-    !issuerIsCurrent ||
+    entry.isCurrent?.() === false ||
     scope.isCurrent?.() === false ||
-    (scope.managementEntitlement?.source === "channel-owner" &&
-      !scope.managementEntitlement.isCurrent()) ||
-    scope.runId !== runId
+    scope.runId !== runId ||
+    (management &&
+      (Date.now() >= management.expiresAtMs ||
+        !validateAgentRunDelegatedAuthority(management.authority)))
   ) {
-    if (
-      !scope.active ||
-      scope.signal.aborted ||
-      entry.operationSignal?.aborted ||
-      !issuerIsCurrent
-    ) {
-      revokeCronCreatorAuthorityGrant(token);
-    }
-    throw expiredAuthorityError();
+    throw management ? expiredManagementError() : expiredAuthorityError();
   }
 }
 
-/** Consume once; repeated commit checks retain the original issuer and operation lifetime. */
+export function attachCronStreamExecPolicy(
+  grant: CronCreatorAuthorityGrant,
+  execPolicy: CronStreamExecPolicy,
+): void {
+  const entry = grantsByToken.get(grant.token);
+  if (!entry) {
+    throw expiredAuthorityError();
+  }
+  assertCronGrantCurrent(entry, grant.runId);
+  if (entry.management?.method === "cron.update" && !entry.execPolicy) {
+    entry.management.expiresAtMs = Date.now() + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
+  }
+  entry.execPolicy = execPolicy;
+}
+
+export function resolveCronCreatorStreamExecPolicy(
+  grant: CronCreatorAuthorityGrant,
+): CronStreamExecPolicy | undefined {
+  const entry = grantsByToken.get(grant.token);
+  if (!entry || entry.management) {
+    throw expiredAuthorityError();
+  }
+  assertCronGrantCurrent(entry, grant.runId);
+  return bindCronStreamExecPolicyCurrentness(entry.execPolicy, () =>
+    assertCronGrantCurrent(entry, grant.runId),
+  );
+}
+
+function bindCronStreamExecPolicyCurrentness(
+  policy: CronStreamExecPolicy | undefined,
+  assertCurrent: () => void,
+): CronStreamExecPolicy | undefined {
+  if (!policy) {
+    return undefined;
+  }
+  return policy.kind === "resolved"
+    ? {
+        kind: "resolved",
+        sandboxContext: policy.sandboxContext,
+        onApprovalCommitted: policy.onApprovalCommitted,
+        assertCurrentSource: () => {
+          assertCurrent();
+          policy.assertCurrentSource?.();
+        },
+        assertCurrent: (approvedPolicyKey) => {
+          assertCurrent();
+          policy.assertCurrent(approvedPolicyKey);
+        },
+      }
+    : {
+        kind: "needs-approvals",
+        sandboxContext: policy.sandboxContext,
+        onApprovalCommitted: policy.onApprovalCommitted,
+        assertCurrentSource: () => {
+          assertCurrent();
+          policy.assertCurrentSource?.();
+        },
+        assertCurrent: (file, approvedPolicyKey) => {
+          assertCurrent();
+          policy.assertCurrent(file, approvedPolicyKey);
+        },
+      };
+}
+
 export function consumeCronCreatorAuthorityGrant(grant: CronCreatorAuthorityGrant): {
   authority: CronRuntimeAuthority | undefined;
   assertCurrent: () => void;
@@ -322,10 +392,10 @@ export function consumeCronCreatorAuthorityGrant(grant: CronCreatorAuthorityGran
   const runId = grant.runId.trim();
   const token = grant.token.trim();
   const entry = token ? grantsByToken.get(token) : undefined;
-  if (!entry) {
+  if (!entry || entry.management) {
     throw expiredAuthorityError();
   }
-  const assertCurrent = () => assertCronCreatorAuthorityGrantCurrent(entry, runId, token);
+  const assertCurrent = () => assertCronGrantCurrent(entry, runId);
   assertCurrent();
   revokeCronCreatorAuthorityGrant(token);
   return {
@@ -366,10 +436,6 @@ function findCronManagementGrant(
   return { entry, management };
 }
 
-/**
- * Lets the method-scope fence admit a caller holding an unredeemed grant bound to this
- * method. The cron handler still redeems it once and checks it is active.
- */
 export function holdsCronManagementGrant(
   grant: CronCreatorAuthorityGrant,
   identity: CronManagementCaller,
@@ -378,7 +444,6 @@ export function holdsCronManagementGrant(
   return findCronManagementGrant(grant, identity, method) !== undefined;
 }
 
-/** Redeem once, retaining the exact operational owner through every await and commit. */
 export async function withCronManagementGrant<T>(
   grant: CronCreatorAuthorityGrant,
   identity: CronManagementCaller,
@@ -392,30 +457,18 @@ export async function withCronManagementGrant<T>(
   const { entry, management } = found;
   revokeCronCreatorAuthorityGrant(grant.token);
   const assertActive = () => {
-    if (
-      !entry.scope.active ||
-      entry.scope.signal.aborted ||
-      entry.operationSignal?.aborted ||
-      entry.scope.isCurrent?.() === false ||
-      (entry.scope.managementEntitlement?.source === "channel-owner" &&
-        !entry.scope.managementEntitlement.isCurrent()) ||
-      Date.now() >= management.expiresAtMs ||
-      !validateAgentRunDelegatedAuthority(management.authority)
-    ) {
-      throw expiredManagementError();
-    }
+    assertCronGrantCurrent(entry, management.authority.operationalRunInstance.runId);
   };
   assertActive();
-  // Queue acknowledgement precedes reservation. Its retained guard still
-  // belongs to this exact live run, signal, and expiry after the RPC returns.
   return await activeManagement.run(
     {
       identity,
       assertActive,
-      ...(entry.scope.callerOrigin.kind === "local"
-        ? { callerOrigin: { kind: "local" as const } }
+      ...(dashboardReadCreators.has(entry.scope) || entry.scope.callerOrigin.kind !== "unknown"
+        ? { callerOrigin: { ...storedCallerOrigin(entry.scope) } }
         : {}),
       channelRequester: channelRequestersByScope.get(entry.scope),
+      execPolicy: entry.execPolicy,
     },
     run,
   );
@@ -426,6 +479,15 @@ export function getCronManagementAuthority(
 ): (() => void) | undefined {
   const management = activeManagement.getStore();
   return management?.identity === identity ? management.assertActive : undefined;
+}
+
+export function getCronManagementStreamExecPolicy(
+  identity: CronManagementCaller,
+): CronStreamExecPolicy | undefined {
+  const management = activeManagement.getStore();
+  return management?.identity === identity
+    ? bindCronStreamExecPolicyCurrentness(management.execPolicy, management.assertActive)
+    : undefined;
 }
 
 export function getCronManagementChannelRequester(

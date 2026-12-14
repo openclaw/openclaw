@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnOptions } from "node:child_process";
 import fs from "node:fs/promises";
-import { isDeepStrictEqual } from "node:util";
 import { hasErrnoCode } from "../infra/errno.js";
-import { findVerifiedGatewayListenerPidsOnPortSync } from "../infra/gateway-processes.js";
+import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
+import { findVerifiedGatewayListenerPidsOnPort } from "../infra/gateway-processes.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import {
@@ -11,13 +12,24 @@ import {
 } from "../infra/windows-install-roots.js";
 import { readWindowsPortUsageSync } from "../infra/windows-port-pids.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { spawnWithFallback } from "../process/spawn-utils.js";
+import {
+  hasCommandProcessCleanupError,
+  ignoreNonCleanupCommandError,
+} from "../process/exec-result.js";
+import { spawnAndWait } from "../process/spawn-utils.js";
+import { spawnOutsideRetainedProcessJob } from "../process/supervisor/service-child-windows-job-native.js";
+import {
+  buildWindowsCmdExeCommandLine,
+  isWindowsBatchCommand,
+} from "../process/windows-command.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { sleep } from "../utils.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
 import { formatLine } from "./output.js";
 import { execSchtasks } from "./schtasks-exec.js";
+import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
 import {
   readScheduledTaskCommand,
   readStartupEntryCommand,
@@ -28,12 +40,14 @@ import {
 import {
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
+  hasInstalledGatewayLauncher,
   isNodeHostArgv,
-  probeProcessState,
   readWindowsProcessSnapshot,
+} from "./schtasks-process-snapshot.js";
+import {
+  probeProcessState,
   resolveGatewayListenerPids,
   readBoundedScheduledTaskProcess,
-  resolveListenerBackedScheduledTaskRuntime,
   resolveScheduledTaskCommandPort,
   shouldManageGatewayListenerPort,
   terminateGatewayProcessTree,
@@ -44,6 +58,7 @@ import {
   ScheduledTaskInspectionError,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import {
   createServiceRuntimeInspectionFailure,
@@ -67,7 +82,6 @@ import { WINDOWS_TASK_SUPERVISOR_FLAG } from "./windows-task-supervisor-contract
 export const SCHEDULED_TASK_FALLBACK_POLL_MS = 250;
 export const SCHEDULED_TASK_FALLBACK_TIMEOUT_MS = 15_000;
 
-/** Read policy independently of runtime state; unavailable policy is not disabled. */
 export async function isScheduledTaskEnabled(args: GatewayServiceEnvArgs): Promise<boolean> {
   const observed = probeScheduledTaskState(
     resolveTaskName(args.env ?? process.env),
@@ -146,7 +160,6 @@ export async function removeStartupEntries(
 
 function createStartupEntryRemovalError(error: unknown): Error {
   const code = (error as NodeJS.ErrnoException).code;
-  // Native filesystem errors include the private Startup-folder path in their messages.
   return new Error(
     `Windows login item removal failed${code ? ` (${code})` : ""}. Check permissions and retry.`,
     { cause: code ? { code } : undefined },
@@ -156,17 +169,16 @@ function createStartupEntryRemovalError(error: unknown): Error {
 export async function waitForScheduledTaskRunningEvidence(
   env: GatewayServiceEnv,
 ): Promise<boolean> {
-  const deadline = Date.now() + SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+  const deadline = performance.now() + SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
   while (true) {
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) {
       return false;
     }
     const probe = probeScheduledTaskState(resolveTaskName(env), remaining);
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       return false;
     }
-    // Only Scheduler supervision, not an old Startup process, proves takeover.
     if (probe.status === "found" && probe.state === 4) {
       return true;
     }
@@ -174,7 +186,6 @@ export async function waitForScheduledTaskRunningEvidence(
   }
 }
 
-// Ordinary install/control routing retains its best-effort Startup fallback.
 export async function isRegisteredScheduledTask(env: GatewayServiceEnv): Promise<boolean> {
   try {
     const res = await execSchtasks(["/Query", "/TN", resolveTaskName(env)]);
@@ -185,6 +196,12 @@ export async function isRegisteredScheduledTask(env: GatewayServiceEnv): Promise
     }
     return false;
   }
+}
+
+function launcherParentEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^OPENCLAW_(?:UPDATE_|NO_RESPAWN$)/iu.test(key)),
+  );
 }
 
 export async function launchFallbackTaskScript(
@@ -200,134 +217,130 @@ export async function launchFallbackTaskScript(
   const scriptPath = resolveTaskScriptPath(env);
   const command =
     installedCommand === undefined ? await readScheduledTaskCommand(env) : installedCommand;
+  let argv: string[];
+  let options: SpawnOptions;
   if (command?.programArguments.length) {
-    // Task inspection intentionally hides the wrapper flag so it can match the
-    // inner Gateway. Direct fallback must restore that wrapper or it loses the
-    // Job Object owner that terminates the whole Gateway process tree.
-    const programArguments =
+    argv =
       command.environment?.OPENCLAW_SERVICE_KIND === "gateway"
         ? [...command.programArguments, WINDOWS_TASK_SUPERVISOR_FLAG]
         : command.programArguments;
-    const { child } = await spawnWithFallback({
-      assertCurrent,
-      argv: programArguments,
-      options: {
-        cwd: command.workingDirectory || undefined,
-        detached: true,
-        env: mergeProcessEnv([process.env, command.environment]),
+    options = {
+      cwd: command.workingDirectory || undefined,
+      env: mergeProcessEnv([launcherParentEnv(), command.environment]),
+    };
+    const executable = argv[0];
+    if (executable && isWindowsBatchCommand(executable)) {
+      argv = [
+        getWindowsCmdExePath(),
+        "/d",
+        "/s",
+        "/c",
+        buildWindowsCmdExeCommandLine(executable, argv.slice(1)),
+      ];
+      options = { ...options, shell: false, windowsVerbatimArguments: true };
+    }
+  } else {
+    await (await fs.open(scriptPath, "r")).close();
+    const scriptProbe = spawnSync(
+      getWindowsPowerShellExePath(),
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(
+          "$ErrorActionPreference='Stop'; [System.IO.File]::OpenRead($env:OPENCLAW_TASK_SCRIPT).Dispose()",
+          "utf16le",
+        ).toString("base64"),
+      ],
+      {
+        env: { ...resolveServiceManagerEnv(), OPENCLAW_TASK_SCRIPT: scriptPath },
         stdio: "ignore",
         windowsHide: true,
       },
-    });
-    child.unref();
-    return;
-  }
-  // Preserve native missing-script errors before testing the actual cmd.exe access contract.
-  await (await fs.open(scriptPath, "r")).close();
-  // libuv uses backup semantics, so privileged Node opens can bypass the DACL that cmd enforces.
-  const scriptProbe = spawnSync(
-    getWindowsPowerShellExePath(),
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(
-        "$ErrorActionPreference='Stop'; [System.IO.File]::OpenRead($env:OPENCLAW_TASK_SCRIPT).Dispose()",
-        "utf16le",
-      ).toString("base64"),
-    ],
-    {
-      env: { ...resolveServiceManagerEnv(), OPENCLAW_TASK_SCRIPT: scriptPath },
-      stdio: "ignore",
-      windowsHide: true,
-    },
-  );
-  if (scriptProbe.error) {
-    throw scriptProbe.error;
-  }
-  if (scriptProbe.status !== 0) {
-    throw Object.assign(new Error("Windows login item script is not readable"), { code: "EACCES" });
-  }
-  const { child } = await spawnWithFallback({
-    assertCurrent,
-    // Node's verbatim /s shell contract preserves inner quotes; percent expansion is nonrecursive.
-    argv: [getWindowsCmdExePath(), "/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""'],
-    options: {
-      detached: true,
-      env: { ...process.env, OPENCLAW_TASK_SCRIPT: scriptPath },
-      stdio: "ignore",
-      windowsHide: true,
+    );
+    if (scriptProbe.error) {
+      throw scriptProbe.error;
+    }
+    if (scriptProbe.status !== 0) {
+      throw Object.assign(new Error("Windows login item script is not readable"), {
+        code: "EACCES",
+      });
+    }
+    argv = [getWindowsCmdExePath(), "/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""'];
+    options = {
+      env: { ...launcherParentEnv(), OPENCLAW_TASK_SCRIPT: scriptPath },
       windowsVerbatimArguments: true,
-    },
+    };
+  }
+  const child = await spawnAndWait({
+    assertCurrent,
+    argv,
+    options: { detached: true, stdio: "ignore", windowsHide: true, ...options },
+    spawnImpl: spawnOutsideRetainedProcessJob,
   });
   child.unref();
 }
 
-/** Inspect an exact login item without borrowing a same-name Scheduled Task's state. */
 export async function readStartupEntryState(
   startupEntryPath: string,
   args: ReadGatewayServiceStateArgs,
 ): Promise<GatewayServiceState> {
   const deadline = args.timeoutMs === undefined ? undefined : performance.now() + args.timeoutMs;
-  const capture = async () => {
-    const contents: string[] = [];
-    const command = await readStartupEntryCommand(startupEntryPath, {
-      deadline,
-      onLauncherContent: (content) => contents.push(content),
-    });
-    return { command, contents };
-  };
   let command: GatewayServiceCommandConfig | null = null;
+  let effectiveExecutable: string | undefined;
   let env = args.env ?? process.env;
+  let runtime: GatewayServiceRuntime;
+  let loadState: GatewayServiceState["loadState"] = { status: "loaded" };
   try {
-    const captured = await capture();
-    command = captured.command;
+    command = await readStartupEntryCommand(startupEntryPath, {
+      deadline,
+      onEffectiveExecutable: (executable) => {
+        effectiveExecutable = executable;
+      },
+    });
     env = mergeGatewayServiceEnv(env, command);
     args.validateEnvBeforeStatusRead?.(env);
-    let runtime = await resolveFallbackRuntime(env, command, "control", deadline).catch(
+    runtime = await resolveFallbackRuntime(env, command, "control", deadline).catch(
       (error: unknown) => createServiceRuntimeInspectionFailure(error, args.timeoutMs),
     );
-    if (!isDeepStrictEqual(await capture(), captured)) {
-      throw new Error("Startup launcher changed during runtime inspection.");
-    }
     if (deadline !== undefined && performance.now() >= deadline) {
       runtime = createServiceRuntimeInspectionFailure(
         "Startup runtime inspection timed out.",
         args.timeoutMs,
       );
     }
-    return {
-      installed: true,
-      loadState: { status: "loaded" },
-      running: runtime.status === "running",
-      env,
-      command,
-      runtime,
-      ...(runtime.inspectionReason ? { inspectionReason: runtime.inspectionReason } : {}),
-    };
   } catch (error) {
     if (!(error instanceof ScheduledTaskInspectionError) || error.timeoutMs === undefined) {
       throw error;
     }
-    const runtime = createServiceRuntimeInspectionFailure(error, args.timeoutMs);
-    return {
-      installed: command !== null,
-      loadState: { status: "unknown", detail: runtime.inspectionFailure.detail },
-      running: false,
-      env,
-      command,
-      runtime,
-      ...(runtime.inspectionReason ? { inspectionReason: runtime.inspectionReason } : {}),
-    };
+    const failed = createServiceRuntimeInspectionFailure(error, args.timeoutMs);
+    runtime = failed;
+    loadState = { status: "unknown", detail: failed.inspectionFailure.detail };
   }
+  return {
+    installed: command !== null,
+    loadState,
+    running: runtime.status === "running",
+    env,
+    command,
+    runtime,
+    ...(command && runtime.status !== "unknown" && effectiveExecutable
+      ? { effectiveExecutable }
+      : {}),
+    ...(runtime.inspectionReason ? { inspectionReason: runtime.inspectionReason } : {}),
+  };
 }
 
 export async function resolveFallbackRuntime(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
-  mode: "observe" | "control" = "observe",
+  mode: "observe" | "control" | "terminate" = "observe",
   deadlineMs?: number,
 ): Promise<GatewayServiceRuntime> {
+  const unknownRuntime = (detail: string): GatewayServiceRuntime => ({
+    status: "unknown",
+    detail: `Startup-folder login item installed; ${detail}`,
+  });
   if (deadlineMs !== undefined) {
     const observed = await readBoundedScheduledTaskProcess(env, deadlineMs, installedCommand);
     if (observed && performance.now() < deadlineMs) {
@@ -338,7 +351,6 @@ export async function resolveFallbackRuntime(
           detail: `Matching installed process detected for gateway port ${observed.port}.`,
         };
       }
-      // Node hosts connect to the Gateway; its listening port is not their liveness.
       if (!shouldManageGatewayListenerPort(env)) {
         return {
           status: "stopped",
@@ -353,60 +365,59 @@ export async function resolveFallbackRuntime(
         };
       }
     }
-    return {
-      status: "unknown",
-      detail:
-        "Startup-folder login item installed; process ownership or port availability could not be verified within the inspection budget.",
-    };
+    return unknownRuntime(
+      "process ownership or port availability could not be verified within the inspection budget.",
+    );
   }
   const command =
     installedCommand === undefined
-      ? await readScheduledTaskCommand(env).catch((error: unknown) => {
-          if (hasCommandProcessCleanupError(error)) {
-            throw error;
-          }
-          return null;
-        })
+      ? await readScheduledTaskCommand(env).catch(ignoreNonCleanupCommandError)
       : installedCommand;
   const port = resolveScheduledTaskCommandPort(env, command);
   if (!port) {
-    return {
-      status: "unknown",
-      detail: shouldManageGatewayListenerPort(env)
-        ? "Startup-folder login item installed; gateway port unknown."
-        : "Startup-folder login item installed; node gateway port unknown.",
-    };
+    return unknownRuntime(
+      shouldManageGatewayListenerPort(env) ? "gateway port unknown." : "node gateway port unknown.",
+    );
   }
   const installedArguments = command?.programArguments;
   if (!shouldManageGatewayListenerPort(env)) {
     const snapshot = readWindowsProcessSnapshot();
     if (!snapshot) {
-      return {
-        status: "unknown",
-        detail: `Startup-folder login item installed; could not inspect node host process for gateway port ${port}.`,
-      };
+      return unknownRuntime(`could not inspect node host process for gateway port ${port}.`);
     }
     const pid = installedArguments?.length
       ? findInstalledProcessPid(snapshot, port, installedArguments, isNodeHostArgv)
       : null;
-    return pid
-      ? {
-          status: "running",
-          pid,
-          detail: `Startup-folder login item installed; node host process detected for gateway port ${port}.`,
-        }
-      : {
-          status: "stopped",
-          detail: `Startup-folder login item installed; no node host process detected for gateway port ${port}.`,
-        };
+    return {
+      status: pid ? "running" : "stopped",
+      ...(pid ? { pid } : {}),
+      detail: `Startup-folder login item installed; ${pid ? "" : "no "}node host process detected for gateway port ${port}.`,
+    };
   }
 
   const shouldInspectProcess = process.platform === "win32" && Boolean(installedArguments?.length);
   const snapshot = shouldInspectProcess ? readWindowsProcessSnapshot() : null;
-  const processPid =
-    snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+  const supervisorPid =
+    mode === "terminate" && snapshot && installedArguments
+      ? findInstalledProcessPid(
+          snapshot,
+          port,
+          [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG],
+          () => true,
+        )
       : null;
+  const processPid =
+    supervisorPid ??
+    (snapshot && command
+      ? findInstalledGatewayChildPid(
+          snapshot,
+          port,
+          command.programArguments,
+          mode === "terminate"
+            ? command.programArguments
+            : resolveServiceRuntimeArguments(command.programArguments),
+        )
+      : null);
   if (processPid) {
     return {
       status: "running",
@@ -414,34 +425,24 @@ export async function resolveFallbackRuntime(
       detail: `Startup-folder login item installed; matching gateway process detected for port ${port}.`,
     };
   }
-  // Control must match persisted argv; a same-port gateway may belong to another checkout.
-  const requireCommandOwnership = mode === "control" && process.platform === "win32";
+  if (snapshot && installedArguments && hasInstalledGatewayLauncher(snapshot, installedArguments)) {
+    return unknownRuntime("OpenClaw may still be starting. Wait a moment and try again.");
+  }
+  const requireCommandOwnership = mode !== "observe" && process.platform === "win32";
   if (requireCommandOwnership) {
     if (!installedArguments?.length) {
-      return {
-        status: "unknown",
-        detail: `Startup-folder login item installed; persisted command unavailable for gateway port ${port}.`,
-      };
+      return unknownRuntime(`persisted command unavailable for gateway port ${port}.`);
     }
     if (!snapshot) {
-      return {
-        status: "unknown",
-        detail: `Startup-folder login item installed; could not verify the installed process for gateway port ${port}.`,
-      };
+      return unknownRuntime(`could not verify the installed process for gateway port ${port}.`);
     }
   }
   const probeHosts = await resolveGatewayServiceProbeHosts({ env, command });
-  const diagnostics = await inspectPortUsage(port, { probeHosts }).catch((error: unknown) => {
-    if (hasCommandProcessCleanupError(error)) {
-      throw error;
-    }
-    return null;
-  });
+  const diagnostics = await inspectPortUsage(port, { probeHosts }).catch(
+    ignoreNonCleanupCommandError,
+  );
   if (!diagnostics) {
-    return {
-      status: "unknown",
-      detail: `Startup-folder login item installed; could not inspect port ${port}.`,
-    };
+    return unknownRuntime(`could not inspect port ${port}.`);
   }
   if (diagnostics.status !== "busy") {
     const status =
@@ -456,26 +457,24 @@ export async function resolveFallbackRuntime(
   }
   const matchedGatewayPids = resolveGatewayListenerPids(diagnostics.listeners);
   const scopedListenerPids = new Set(diagnostics.listeners.map((listener) => listener.pid));
-  const verifiedGatewayPids = findVerifiedGatewayListenerPidsOnPortSync(port, {
-    env: mergeGatewayServiceEnv(env, command),
-  }).filter((pid) => scopedListenerPids.has(pid));
+  const verifiedGatewayPids = (
+    await findVerifiedGatewayListenerPidsOnPort(port, {
+      env: mergeGatewayServiceEnv(env, command),
+    })
+  ).filter((pid) => scopedListenerPids.has(pid));
   const ownedGatewayPids = matchedGatewayPids.length > 0 ? matchedGatewayPids : verifiedGatewayPids;
   if (ownedGatewayPids.length > 0) {
     return requireCommandOwnership
-      ? {
-          status: "unknown",
-          detail: `Startup-folder login item installed; gateway listener on port ${port} does not match the persisted command.`,
-        }
+      ? unknownRuntime(`gateway listener on port ${port} does not match the persisted command.`)
       : {
           status: "running",
           pid: ownedGatewayPids[0],
           detail: `Startup-folder login item installed; verified gateway listener detected on port ${port}.`,
         };
   }
-  return {
-    status: "unknown",
-    detail: `Startup-folder login item installed; port ${port} is busy, but the listener is not a verified gateway process.`,
-  };
+  return unknownRuntime(
+    `port ${port} is busy, but the listener is not a verified gateway process.`,
+  );
 }
 
 export function isScheduledTaskDefinitelyNotRunning(taskName: string): boolean {
@@ -483,7 +482,6 @@ export function isScheduledTaskDefinitelyNotRunning(taskName: string): boolean {
   if (probe.status !== "found") {
     return false;
   }
-  // TASK_STATE_DISABLED and TASK_STATE_READY both prove no instance is queued or running.
   return probe.state === 1 || probe.state === 3;
 }
 
@@ -510,8 +508,8 @@ export async function waitForFallbackTakeoverRuntime(
   previousRuntime: GatewayServiceRuntime,
 ): Promise<GatewayServiceRuntime> {
   let runtime = initialRuntime;
-  const deadline = Date.now() + FALLBACK_TAKEOVER_REPROBE_TIMEOUT_MS;
-  while (runtime.status !== "running" && Date.now() < deadline) {
+  const deadline = performance.now() + FALLBACK_TAKEOVER_REPROBE_TIMEOUT_MS;
+  while (runtime.status !== "running" && performance.now() < deadline) {
     await sleep(FALLBACK_TAKEOVER_REPROBE_INTERVAL_MS);
     runtime = await resolveFallbackRuntime(env, installedCommand, "control").catch(
       (err: unknown) => {
@@ -537,10 +535,11 @@ export async function waitForFallbackTakeoverRuntime(
   return runtime;
 }
 
-async function resolveControllableFallbackRuntime(
+export async function resolveControllableFallbackRuntime(
   env: GatewayServiceEnv,
+  installedCommand?: GatewayServiceCommandConfig | null,
 ): Promise<GatewayServiceRuntime> {
-  const runtime = await resolveFallbackRuntime(env, undefined, "control");
+  const runtime = await resolveFallbackRuntime(env, installedCommand, "terminate");
   if (runtime.status === "unknown") {
     throw new Error(runtime.detail ?? "Could not verify Windows login item ownership.");
   }
@@ -555,7 +554,7 @@ export async function stopStartupEntry(
 ): Promise<void> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateGatewayProcessTree(runtime.pid, 300, assertCurrent);
+    await terminateGatewayProcessTree(runtime.pid, assertCurrent);
   }
   onMutation?.();
   stdout.write(`${formatLine("Stopped Windows login item", resolveTaskName(env))}\n`);
@@ -564,13 +563,17 @@ export async function stopStartupEntry(
 export async function terminateInstalledStartupRuntime(
   env: GatewayServiceEnv,
   assertCurrent?: () => void,
+  beforeMutation?: () => void | Promise<void>,
 ): Promise<void> {
   if (!(await isStartupEntryInstalled(env))) {
     return;
   }
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateGatewayProcessTree(runtime.pid, 300, assertCurrent);
+    if (beforeMutation) {
+      await beforeMutation();
+    }
+    await terminateGatewayProcessTree(runtime.pid, assertCurrent);
   }
 }
 
@@ -582,7 +585,7 @@ export async function restartStartupEntry(
 ): Promise<GatewayServiceRestartResult> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateGatewayProcessTree(runtime.pid, 300, assertCurrent);
+    await terminateGatewayProcessTree(runtime.pid, assertCurrent);
     onMutation?.("stop");
   }
   await launchFallbackTaskScript(env, undefined, assertCurrent);
@@ -610,29 +613,91 @@ export async function isScheduledTaskInstalled(args: GatewayServiceEnvArgs): Pro
   if (probe.status === "unknown") {
     throw new ScheduledTaskInspectionError(probe);
   }
-  if (performance.now() >= deadlineMs) {
-    throw new ScheduledTaskInspectionError({
-      status: "unknown",
-      detail: "Scheduled Task inspection deadline expired.",
-      timeoutMs: 0,
-      diagnostic: { kind: "timeout", timeoutMs: 0 },
-    });
-  }
+  assertTaskInspectionDeadline(deadlineMs);
   return (
     probe.status === "found" ||
     (await isStartupEntryInstalled(effectiveEnv, deadlineMs, args.requireEffective))
   );
 }
 
+async function resolveListenerBackedScheduledTaskRuntime(
+  env: GatewayServiceEnv,
+  deadlineMs?: number,
+  installedCommand?: GatewayServiceCommandConfig | null,
+): Promise<Pick<GatewayServiceRuntime, "status" | "pid" | "detail"> | null> {
+  const inspectionDeadlineMs =
+    deadlineMs ?? performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
+  const observed = await readBoundedScheduledTaskProcess(
+    env,
+    inspectionDeadlineMs,
+    installedCommand,
+  );
+  if (!observed) {
+    return {
+      status: "unknown",
+      detail: "Scheduled Task process inspection could not verify its current command.",
+    };
+  }
+  if (observed.pid) {
+    return {
+      status: "running",
+      pid: observed.pid,
+      detail: `Matching installed process detected for gateway port ${observed.port}.`,
+    };
+  }
+  const timeoutMs = Math.max(1, Math.ceil(inspectionDeadlineMs - performance.now()));
+  const serviceEnv = mergeGatewayServiceEnv(env, observed.command);
+  const owner = await readActiveGatewayLockIdentity({
+    env: serviceEnv,
+    includeEmbedded: true,
+    requireInspection: true,
+    timeoutMs,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (performance.now() >= inspectionDeadlineMs) {
+    throw new Error("Scheduled Task inspection deadline expired.");
+  }
+  if (
+    owner?.pid === process.pid &&
+    owner.port === undefined &&
+    owner.ownerId &&
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance
+  ) {
+    const held = captureGatewayStateOwner(resolveOpenClawStateSqlitePath(serviceEnv));
+    if (held?.role === "sqlite-maintenance" && held.ownerId === owner.ownerId) {
+      return null;
+    }
+  }
+  return owner && (owner.port === undefined || owner.port === observed.port)
+    ? {
+        status: "unknown",
+        detail: "The previous Gateway owner has not been verified stopped.",
+      }
+    : null;
+}
+
 export async function readScheduledTaskRuntime(
   env: GatewayServiceEnv = process.env as GatewayServiceEnv,
   opts?: GatewayServiceReadOptions,
 ): Promise<GatewayServiceRuntime> {
+  if (opts?.commandInspection?.kind === "unavailable") {
+    throw opts.commandInspection.error;
+  }
   const deadlineMs = opts?.timeoutMs === undefined ? undefined : performance.now() + opts.timeoutMs;
   const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
   if (probe.status === "missing") {
     return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
-      ? resolveFallbackRuntime(env, undefined, "observe", deadlineMs)
+      ? {
+          ...(await resolveFallbackRuntime(
+            env,
+            opts?.commandInspection?.kind === "present"
+              ? opts.commandInspection.command
+              : undefined,
+            opts?.requireEffective ? "control" : "observe",
+            deadlineMs,
+          )),
+          windowsStartupEntry: true,
+        }
       : { status: "stopped", missingUnit: true };
   }
   if (probe.status === "unknown") {
@@ -641,17 +706,21 @@ export async function readScheduledTaskRuntime(
       missingUnit: false,
     };
   }
-  // State owns current activity; LastTaskResult is history and can describe an older run.
   const status =
     probe.state === 4 ? "running" : probe.state === 1 || probe.state === 3 ? "stopped" : "unknown";
-  // A detached/lingering process may outlive its task. Retain exact persisted-argv ownership
-  // evidence (including PID) without treating it as proof of Scheduler supervision.
-  const installedCommand = opts?.requireLoaded
-    ? await readScheduledTaskCommand(env, {
-        ...opts,
-        timeoutMs: deadlineMs === undefined ? undefined : deadlineMs - performance.now(),
-      })
-    : undefined;
+  const readCommand = () =>
+    readScheduledTaskCommand(env, {
+      ...opts,
+      requireEffective: true,
+      requireLoaded: true,
+      timeoutMs: deadlineMs === undefined ? undefined : deadlineMs - performance.now(),
+    });
+  const installedCommand =
+    opts?.commandInspection?.kind === "absent"
+      ? null
+      : opts?.commandInspection?.kind === "present"
+        ? (opts.commandInspection.command ?? (await readCommand()))
+        : await readCommand();
   const observedRuntime = await resolveListenerBackedScheduledTaskRuntime(
     env,
     deadlineMs,
@@ -659,7 +728,16 @@ export async function readScheduledTaskRuntime(
   );
   return {
     ...observedRuntime,
-    status: status === "unknown" ? status : (observedRuntime?.status ?? status),
+    status:
+      status === "unknown"
+        ? status
+        : (observedRuntime?.status ?? (status === "running" ? "unknown" : status)),
+    ...(!observedRuntime && status === "running"
+      ? {
+          detail:
+            "Scheduled Task is running, but no process matching its current command could be verified.",
+        }
+      : {}),
     state: ["Unknown", "Disabled", "Queued", "Ready", "Running"][probe.state ?? 0],
     lastRunTime: probe.lastRunTime,
     lastRunResult: probe.lastRunResult,

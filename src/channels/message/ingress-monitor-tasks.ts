@@ -1,6 +1,36 @@
-import { toErrorObject } from "../../infra/errors.js";
+import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { sleep } from "../../utils/sleep.js";
 
-/** Join the monitor-owned task collection, including work added while awaiting it. */
+export async function appendIngressWithRetry<T>(
+  append: () => Promise<T>,
+  delaysMs: readonly number[] = [0, 100, 300],
+): Promise<T> {
+  let lastError: unknown;
+  for (const delayMs of delaysMs) {
+    if (delayMs > 0) {
+      await sleep(delayMs);
+    }
+    try {
+      return await append();
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      lastError = error;
+    }
+  }
+  if (lastError instanceof Error) {
+    throw lastError;
+  }
+  throw new Error(
+    lastError === undefined
+      ? "Channel ingress append failed without an error."
+      : formatErrorMessage(lastError),
+    { cause: lastError },
+  );
+}
+
 export async function waitForPending(
   read: () => Iterable<Promise<unknown>>,
   reject = false,
@@ -14,7 +44,6 @@ export async function waitForPending(
   }
 }
 
-/** Serialize admission and claim work without deferring the first task. */
 export function createAdmissionClaimLock() {
   let admissionClaimLocked = false;
   const admissionClaimWaiters: Array<() => void> = [];

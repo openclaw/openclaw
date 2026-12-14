@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { spawnOomScoreAdjusted as spawn } from "openclaw/plugin-sdk/process-runtime";
+import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
   ensurePortAvailable,
   extractErrorCode,
@@ -10,30 +10,33 @@ import {
 } from "openclaw/plugin-sdk/security-runtime";
 import { waitForTransportReady } from "openclaw/plugin-sdk/transport-ready-runtime";
 import { signalCheck } from "./client-adapter.js";
+import {
+  buildSignalDaemonEnv,
+  formatSignalDaemonDroppedEnvNotice,
+  listSignalDaemonDroppedEnvHints,
+} from "./daemon-env.js";
 import { prepareSignalSocketPath } from "./socket-path.js";
 
-type SignalDaemonOpts = {
-  cliPath: string;
-  configPath?: string;
-  account?: string;
-  httpHost: string;
-  httpPort: number;
-  socketPath?: string;
-  receiveMode?: "on-start" | "manual";
-  ignoreAttachments?: boolean;
-  ignoreStories?: boolean;
-  sendReadReceipts?: boolean;
-  runtime?: RuntimeEnv;
-};
-
 export type SignalDaemonHandle = {
-  pid?: number;
   stop: () => Promise<void>;
   exited: Promise<SignalDaemonExitEvent>;
-  isExited: () => boolean;
 };
 
 const SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS = 1_500;
+
+let droppedEnvNoticeEmitted = false;
+
+function warnSignalDaemonDroppedEnvOnce(): void {
+  if (droppedEnvNoticeEmitted) {
+    return;
+  }
+  const names = listSignalDaemonDroppedEnvHints();
+  if (names.length === 0) {
+    return;
+  }
+  droppedEnvNoticeEmitted = true;
+  createSubsystemLogger("signal/daemon").warn(formatSignalDaemonDroppedEnvNotice(names));
+}
 
 type SignalDaemonExitEvent = {
   source: "process" | "spawn-error";
@@ -71,8 +74,6 @@ export async function assertSignalDaemonEndpointAvailable(params: {
       extractErrorCode(error) === "EADDRINUSE" ||
       (error instanceof Error && error.name === "PortInUseError");
     if (!isPortCollision) {
-      // The operator-selected signal-cli may have stronger bind permissions than OpenClaw.
-      // Only a confirmed collision is authoritative from this parent-process probe.
       return;
     }
     const endpoint = formatSignalDaemonEndpoint(params.httpHost, params.httpPort);
@@ -89,8 +90,6 @@ export async function waitForSignalDaemonReady(params: {
   baseUrl: string;
   abortSignal?: AbortSignal;
   startupDeadlineMs: number;
-  logAfterMs: number;
-  logIntervalMs?: number;
   runtime: RuntimeEnv;
   waitForTransportReadyFn?: typeof waitForTransportReady;
 }): Promise<void> {
@@ -99,8 +98,8 @@ export async function waitForSignalDaemonReady(params: {
   await waitForTransportReadyFn({
     label: "signal daemon",
     timeoutMs,
-    logAfterMs: params.logAfterMs,
-    logIntervalMs: params.logIntervalMs,
+    logAfterMs: 10_000,
+    logIntervalMs: 10_000,
     pollIntervalMs: 150,
     abortSignal: params.abortSignal,
     runtime: params.runtime,
@@ -124,24 +123,17 @@ export async function waitForSignalDaemonReady(params: {
   });
 }
 
-function isRecoverableSignalCliReceiveException(line: string): boolean {
-  return /\breceive exception:\s+.*\binvalid PreKey message:\s+decryption failed\b/i.test(line);
-}
-
 function classifySignalCliLogLine(line: string): "log" | "error" | null {
   const trimmed = line.trim();
   if (!trimmed) {
     return null;
   }
-  // signal-cli commonly writes routine logs and warnings to stderr; only error-like lines should
-  // update channel failure state. Recoverable receive decrypt failures are noisy but non-fatal.
   if (/\bERROR\b/.test(trimmed)) {
     return "error";
   }
-  if (isRecoverableSignalCliReceiveException(trimmed)) {
+  if (/\breceive exception:\s+.*\binvalid PreKey message:\s+decryption failed\b/i.test(trimmed)) {
     return "log";
   }
-  // Some signal-cli failures are not tagged with ERROR but should still be surfaced loudly.
   if (/\b(FAILED|SEVERE|EXCEPTION)\b/i.test(trimmed)) {
     return "error";
   }
@@ -156,8 +148,6 @@ function bindSignalCliOutput(params: {
   if (!params.stream) {
     return;
   }
-  // Process pipe chunks can split both log lines and UTF-8 code points. Readline owns that
-  // framing so classification sees complete text, including the final unterminated line.
   const lines = createInterface({ input: params.stream });
   lines.on("line", (line) => {
     const kind = classifySignalCliLogLine(line);
@@ -180,7 +170,19 @@ function resolveSignalCliConfigPath(raw: string): string {
   return value;
 }
 
-function buildDaemonArgs(opts: SignalDaemonOpts): string[] {
+export function spawnSignalDaemon(opts: {
+  cliPath: string;
+  configPath?: string;
+  account?: string;
+  httpHost: string;
+  httpPort: number;
+  socketPath?: string;
+  receiveMode?: "on-start" | "manual";
+  ignoreAttachments?: boolean;
+  ignoreStories?: boolean;
+  sendReadReceipts?: boolean;
+  runtime?: RuntimeEnv;
+}): SignalDaemonHandle {
   const args: string[] = [];
   if (opts.configPath?.trim()) {
     args.push("--config", resolveSignalCliConfigPath(opts.configPath));
@@ -197,7 +199,6 @@ function buildDaemonArgs(opts: SignalDaemonOpts): string[] {
   args.push("--no-receive-stdout");
 
   if (opts.socketPath) {
-    // The socket client explicitly subscribes; automatic subscriptions would duplicate events.
     args.push("--receive-mode", "manual");
   } else if (opts.receiveMode) {
     args.push("--receive-mode", opts.receiveMode);
@@ -212,14 +213,9 @@ function buildDaemonArgs(opts: SignalDaemonOpts): string[] {
     args.push("--send-read-receipts");
   }
 
-  return args;
-}
-
-export function spawnSignalDaemon(opts: SignalDaemonOpts): SignalDaemonHandle {
-  const args = buildDaemonArgs(opts);
-  // The executable is operator-selected or setup-discovered signal-cli.
-  // Runtime message content only flows through the daemon HTTP API, not argv.
+  warnSignalDaemonDroppedEnvOnce();
   const child = spawn(opts.cliPath, args, {
+    env: buildSignalDaemonEnv(),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const log = opts.runtime?.log ?? (() => {});
@@ -258,8 +254,6 @@ export function spawnSignalDaemon(opts: SignalDaemonOpts): SignalDaemonHandle {
     });
   });
   child.on("error", (err) => {
-    // ChildProcess also emits "error" when signaling an already-spawned process fails.
-    // Only a missing pid proves there was no daemon whose exit still needs to be observed.
     if (child.pid === undefined) {
       error(`signal-cli spawn error: ${String(err)}`);
       settleExit({ source: "spawn-error", code: null, signal: null });
@@ -269,9 +263,7 @@ export function spawnSignalDaemon(opts: SignalDaemonOpts): SignalDaemonHandle {
   });
 
   return {
-    pid: child.pid ?? undefined,
     exited: exitedPromise,
-    isExited: () => exited,
     stop: () => {
       if (exited) {
         return Promise.resolve();
@@ -286,23 +278,18 @@ export function spawnSignalDaemon(opts: SignalDaemonOpts): SignalDaemonHandle {
           error(`signal-cli stop error: ${String(err)}`);
         }
       }
-      stopPromise = new Promise<void>((resolve) => {
-        const timeout = setTimeout(() => {
-          if (!exited) {
-            try {
-              child.kill("SIGKILL");
-            } catch (err) {
-              error(`signal-cli force-stop error: ${String(err)}`);
-            }
+      const timeout = setTimeout(() => {
+        if (!exited) {
+          try {
+            child.kill("SIGKILL");
+          } catch (err) {
+            error(`signal-cli force-stop error: ${String(err)}`);
           }
-        }, SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS);
-        timeout.unref?.();
-        // Do not resolve merely because SIGKILL was sent: monitor lifetime prevents the gateway
-        // from starting a replacement before the old daemon releases its port and config lock.
-        void exitedPromise.then(() => {
-          clearTimeout(timeout);
-          resolve();
-        });
+        }
+      }, SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS);
+      timeout.unref?.();
+      stopPromise = exitedPromise.then(() => {
+        clearTimeout(timeout);
       });
       return stopPromise;
     },

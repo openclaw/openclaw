@@ -2,17 +2,22 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { describe, expect, it, vi } from "vitest";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import {
-  closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
-import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
+import {
+  observeMainThreadReads,
+  observeMainThreadSql,
+} from "../test-utils/main-thread-sql-spies.test-support.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
+import { assertSqliteSchemaContains } from "./sqlite-schema-contract.test-support.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
+import { prepareUpdateRunAdmissionRead } from "./update-run-admission.read.js";
 import {
   createUpdateRun,
   findActiveUpdateRun,
@@ -23,10 +28,11 @@ import {
   listUpdateRuns,
   listUpdateRunsAsync,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
 
-const tempDirs = createTempDirTracker();
+const tempDirs = useStateDatabaseTempDirs();
 
 function isolatedOptions() {
   return { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-ledger-") } };
@@ -63,14 +69,20 @@ function snapshotDatabaseFiles(filename: string) {
   };
 }
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-  tempDirs.cleanup();
-});
-
 describe("update run history reads", () => {
+  it("loads a stored completion notice step", async () => {
+    const options = isolatedOptions();
+    const run = createUpdateRun({ trigger: "chat" }, options);
+    recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
+    finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    const stored = getUpdateRun(run.runId, options)!;
+    expect(stored.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+    );
+    expect(await getUpdateRunAsync(run.runId, options)).toEqual(stored);
+    expect(await listUpdateRunsAsync({}, options)).toEqual([stored]);
+  });
+
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {
     const options = isolatedOptions();
     const runId = randomUUID();
@@ -83,6 +95,16 @@ describe("update run history reads", () => {
     expect(await getUpdateRunStatusAsync(options)).toEqual({});
     expect(fs.existsSync(filename)).toBe(false);
     expect(fs.readdirSync(options.env.OPENCLAW_STATE_DIR)).toEqual([]);
+
+    openOpenClawStateDatabase(options);
+    closeOpenClawStateDatabaseForTest();
+    const before = snapshotDatabaseFiles(filename);
+    expect(getUpdateRun(runId, options)).toBeUndefined();
+    expect(listUpdateRuns({}, options)).toEqual([]);
+    expect(findActiveUpdateRun(options)).toBeUndefined();
+    expect(await getUpdateRunAsync(runId, options)).toBeUndefined();
+    expect(await listUpdateRunsAsync({}, options)).toEqual([]);
+    expect(snapshotDatabaseFiles(filename)).toEqual(before);
 
     const initial = openOpenClawStateDatabase(options);
     const hasLedger = () =>
@@ -106,6 +128,16 @@ describe("update run history reads", () => {
 
     const created = createUpdateRun({ runId, trigger: "cli" }, options);
     expect(created).toMatchObject({ runId, phase: "requested", status: "running" });
+    const transactions = vi.spyOn(initial.db, "exec");
+    const readCandidates = await prepareUpdateRunAdmissionRead({
+      type: "updateRuns.reconciliationCandidates",
+      input: { excludeRunId: runId },
+    });
+    expect(readCandidates(initial.db)).toEqual({
+      type: "updateRuns.reconciliationCandidates",
+      candidates: [],
+    });
+    expect(transactions).not.toHaveBeenCalled();
     closeOpenClawStateDatabaseForTest();
     const olderReader = new DatabaseSync(filename);
     try {
@@ -121,11 +153,68 @@ describe("update run history reads", () => {
     expect(listUpdateRuns({}, options)).toEqual([created]);
   });
 
-  it.each(
-    (["get", "list", "active", "get-async", "list-async", "status"] as const).flatMap((reader) =>
-      [false, true].map((retainedWal) => ({ reader, retainedWal })),
-    ),
-  )(
+  it("probes one status outside the snapshot and reads current records inside it", async () => {
+    const options = isolatedOptions();
+    const { runId } = createUpdateRun({ trigger: "cli" }, options);
+    const other = createUpdateRun({ trigger: "api" }, options);
+    const { db } = openOpenClawStateDatabase(options);
+    const selected = await prepareUpdateRunAdmissionRead({
+      type: "updateRuns.reconciliationCandidates",
+      input: { runIds: [other.runId, runId], excludeRunId: other.runId },
+    });
+    const all = await prepareUpdateRunAdmissionRead({
+      type: "updateRuns.reconciliationCandidates",
+      input: {},
+    });
+    const reads: [pinned: boolean, sql: string, bindings: readonly unknown[]][] = [];
+    const observer = observeMainThreadReads((sql, bindings) => {
+      if (sql.includes('from "update_runs"')) {
+        reads.push([db.isTransaction, sql, bindings]);
+      }
+    });
+    const exec = db.exec.bind(db);
+    const begin = vi.spyOn(db, "exec").mockImplementationOnce((sql) => {
+      expect(sql).toBe("BEGIN");
+      db.prepare("UPDATE update_runs SET phase = 'staging' WHERE run_id = ?").run(runId);
+      exec(sql);
+    });
+    try {
+      expect(selected(db)).toMatchObject({ candidates: [{ record: { runId, phase: "staging" } }] });
+      const running = 'from "update_runs" where "status" = ?';
+      const targeted = `${running} and "run_id" in (?, ?) and "run_id" != ?`;
+      const ids = ["running", other.runId, runId, other.runId];
+      const fullRead = `select * ${running} order by "run_id"`;
+      expect(reads.splice(0)).toEqual([
+        [false, `select "status" ${targeted} order by "run_id" limit ?`, [...ids, 1]],
+        [true, `select * ${targeted} order by "run_id"`, ids],
+      ]);
+      all(db);
+      expect(reads.splice(0)).toEqual([
+        [false, `select "status" ${running} limit ?`, ["running", 1]],
+        [true, fullRead, ["running"]],
+      ]);
+      runSqliteReadSnapshotSync(db, () => all(db));
+      expect(reads).toEqual([[true, fullRead, ["running"]]]);
+      begin.mockImplementationOnce((sql) => {
+        expect(sql).toBe("BEGIN");
+        exec("DROP TABLE update_runs");
+        exec(sql);
+      });
+      expect(all(db)).toMatchObject({ candidates: [] });
+    } finally {
+      begin.mockRestore();
+      observer.restore();
+    }
+  });
+
+  it.each([
+    ...(["get", "list", "active", "get-async", "list-async", "status"] as const).map((reader) => ({
+      reader,
+      retainedWal: true,
+    })),
+    { reader: "get", retainedWal: false },
+    { reader: "get-async", retainedWal: false },
+  ])(
     "keeps cold $reader reads artifact-preserving with retained WAL=$retainedWal",
     async ({ reader, retainedWal }) => {
       const sourceOptions = isolatedOptions();
@@ -140,8 +229,6 @@ describe("update run history reads", () => {
         options = isolatedOptions();
         const filename = resolveOpenClawStateSqlitePath(options.env);
         fs.mkdirSync(path.dirname(filename), { recursive: true });
-        // Capture committed WAL bytes while the only producer is idle, then close
-        // it before observing the copy. Omitting WAL must not return stale history.
         fs.copyFileSync(sourcePath, filename);
         fs.copyFileSync(`${sourcePath}-wal`, `${filename}-wal`);
         const mainOnly = path.join(tempDirs.make("openclaw-update-main-only-"), "main.sqlite");
@@ -172,7 +259,7 @@ describe("update run history reads", () => {
               : reader === "list-async"
                 ? await listUpdateRunsAsync({}, options)
                 : reader === "status"
-                  ? await getUpdateRunStatusAsync(options)
+                  ? await withArtifactPreservingStateReads(() => getUpdateRunStatusAsync(options))
                   : findActiveUpdateRun(options);
       expect(result).toEqual(
         reader === "status"
@@ -191,30 +278,11 @@ describe("update run history reads", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);
     recordUpdateRunVerification(run.runId, { serviceRunning: true }, options);
-    // Rows written before verification stopped recording inference keep the key;
-    // the non-strict record schema drops it instead of rejecting the run.
     openOpenClawStateDatabase(options)
       .db.prepare("UPDATE update_runs SET verification_json = ? WHERE run_id = ?")
       .run(JSON.stringify({ serviceRunning: true, inferenceProbe: "passed" }), run.runId);
 
     expect(getUpdateRun(run.runId, options)?.verification).toEqual({ serviceRunning: true });
-  });
-
-  it("leaves a cold store without the history table unchanged", async () => {
-    const options = isolatedOptions();
-    const { db } = openOpenClawStateDatabase(options);
-    expect(
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'update_runs'").get(),
-    ).toBeUndefined();
-    closeOpenClawStateDatabaseForTest();
-    const filename = resolveOpenClawStateSqlitePath(options.env);
-    const before = snapshotDatabaseFiles(filename);
-    expect(getUpdateRun(randomUUID(), options)).toBeUndefined();
-    expect(listUpdateRuns({}, options)).toEqual([]);
-    expect(findActiveUpdateRun(options)).toBeUndefined();
-    expect(await getUpdateRunAsync(randomUUID(), options)).toBeUndefined();
-    expect(await listUpdateRunsAsync({}, options)).toEqual([]);
-    expect(snapshotDatabaseFiles(filename)).toEqual(before);
   });
 
   it("keeps the idle cached writer usable after history reads", () => {
@@ -256,10 +324,14 @@ describe("update run history reads", () => {
       expect(getUpdateRun(created.runId, options)).toEqual(created);
       expect(listUpdateRuns({}, options)).toEqual([created]);
       expect(findActiveUpdateRun(options)).toEqual(created);
+      expect(await getUpdateRunStatusAsync(options)).toEqual({
+        activeRun: created,
+        lastRun: created,
+      });
       for (const read of [
         () => getUpdateRunAsync(created.runId, options),
         () => listUpdateRunsAsync({}, options),
-        () => getUpdateRunStatusAsync(options),
+        () => withArtifactPreservingStateReads(() => getUpdateRunStatusAsync(options)),
       ]) {
         await expect(read()).rejects.toThrow(
           "Asynchronous shared-state reads cannot run inside a native transaction",
@@ -299,6 +371,9 @@ describe("update run history reads", () => {
     expect((await listUpdateRunsAsync({ limit: 2 }, options)).map((run) => run.runId)).toEqual(
       tied.map((run) => run.runId),
     );
+    const selection = { active: true, limit: 1, excludeRunIds: tied.map((run) => run.runId) };
+    expect(listUpdateRuns(selection, options)).toEqual([oldest]);
+    expect(await listUpdateRunsAsync(selection, options)).toEqual([oldest]);
     expect(findActiveUpdateRun(options)).toEqual(tied[0]);
     for (const run of tied) {
       finishUpdateRun(run.runId, { status: "skipped", reason: "dry-run" }, options);

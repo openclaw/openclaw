@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Syncs source docs into the generated publish tree.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,8 +22,6 @@ const DEFAULT_CLAWHUB_REPO_CANDIDATES = [
   path.resolve(ROOT, "..", "clawhub-docs-clawhub"),
   path.resolve(ROOT, "..", "clawhub"),
 ];
-// File URLs declare the copied runtime closure without executing modules:
-// source sync runs before parser dependencies are installed.
 const SYNC_SUPPORT_FILES = [
   ...[
     "lib/docs-markdown.mjs",
@@ -32,8 +29,10 @@ const SYNC_SUPPORT_FILES = [
     "check-docs-mdx.mjs",
     "check-docs-mdx.mts",
     "lib/arg-utils.runtime.mjs",
+    "lib/numeric-options.mjs",
     "lib/tsx-cli-shim.mjs",
     "lib/local-check-runtime.mts",
+    "lib/managed-cleanup-handoff.mts",
     "tsx.mjs",
   ].map((file) => ({
     source: new URL(`./${file}`, import.meta.url),
@@ -65,6 +64,7 @@ const GENERATED_LOCALES = [
   ["pl"],
   ["th"],
   ["ru"],
+  ["sv"],
 ].map(([language, dir = language]) => ({
   language,
   dir,
@@ -169,9 +169,6 @@ function getGitHeadSha(repoPath) {
   }
 }
 
-/**
- * Resolves the local ClawHub repository path used for docs mirroring.
- */
 export function resolveClawHubRepoPath(value = "", options = {}) {
   const required = options.required !== false;
   const candidates = [
@@ -271,14 +268,17 @@ function collectNavPages(entry, pages = new Set()) {
   return pages;
 }
 
-function findBestNavMatchIndex(candidates, overlayEntry, excludedIndexes = new Set()) {
+function findBestNavMatchIndex(
+  candidates,
+  overlayEntry,
+  excludedIndexes = new Set(),
+  requireUniqueMatch = false,
+) {
   const overlayPages = collectNavPages(overlayEntry);
   let bestIndex = -1;
   let bestScore = 0;
+  let matches = 0;
   for (const [index, candidate] of candidates.entries()) {
-    if (excludedIndexes.has(index)) {
-      continue;
-    }
     const candidatePages = collectNavPages(candidate);
     let score = 0;
     for (const page of overlayPages) {
@@ -286,22 +286,20 @@ function findBestNavMatchIndex(candidates, overlayEntry, excludedIndexes = new S
         score += 1;
       }
     }
-    if (score > bestScore) {
+    if (score > 0) {
+      matches += 1;
+    }
+    if (!excludedIndexes.has(index) && score > bestScore) {
       bestIndex = index;
       bestScore = score;
     }
   }
-  return bestIndex;
+  return requireUniqueMatch && matches > 1 ? -1 : bestIndex;
 }
 
 export function applyLocaleNavLabelOverlay(fullNav, labelOverlay) {
-  const tabs = Array.isArray(fullNav.tabs)
-    ? fullNav.tabs.map((tab) => ({
-        ...tab,
-        groups: Array.isArray(tab.groups) ? tab.groups.map((group) => ({ ...group })) : tab.groups,
-      }))
-    : fullNav.tabs;
-  const composed = { ...fullNav, tabs };
+  const composed = structuredClone(fullNav);
+  const { tabs } = composed;
   if (!Array.isArray(tabs) || !Array.isArray(labelOverlay?.tabs)) {
     return composed;
   }
@@ -318,16 +316,51 @@ export function applyLocaleNavLabelOverlay(fullNav, labelOverlay) {
     if (!Array.isArray(tab.groups) || !Array.isArray(overlayTab.groups)) {
       continue;
     }
-    const matchedGroupIndexes = new Set();
-    for (const overlayGroup of overlayTab.groups) {
-      const groupIndex = findBestNavMatchIndex(tab.groups, overlayGroup, matchedGroupIndexes);
-      if (groupIndex >= 0 && typeof overlayGroup.group === "string") {
-        tab.groups[groupIndex].group = overlayGroup.group;
-        matchedGroupIndexes.add(groupIndex);
-      }
-    }
+    applyNavGroupLabelOverlay(tab.groups, overlayTab.groups);
   }
   return composed;
+}
+
+function isNavGroup(entry) {
+  return (
+    Boolean(entry) &&
+    typeof entry === "object" &&
+    !Array.isArray(entry) &&
+    typeof entry.group === "string"
+  );
+}
+
+function applyNavGroupLabelOverlay(candidateGroups, overlayGroups, requireUniqueMatch = false) {
+  if (!Array.isArray(candidateGroups) || !Array.isArray(overlayGroups)) {
+    return;
+  }
+
+  const matchedGroupIndexes = new Set();
+  for (const overlayGroup of overlayGroups) {
+    const groupIndex = findBestNavMatchIndex(
+      candidateGroups,
+      overlayGroup,
+      matchedGroupIndexes,
+      requireUniqueMatch,
+    );
+    if (groupIndex < 0) {
+      continue;
+    }
+
+    const candidateGroup = candidateGroups[groupIndex];
+    if (typeof overlayGroup.group === "string") {
+      candidateGroup.group = overlayGroup.group;
+    }
+    matchedGroupIndexes.add(groupIndex);
+
+    const candidateNestedGroups = Array.isArray(candidateGroup.pages)
+      ? candidateGroup.pages.filter(isNavGroup)
+      : [];
+    const overlayNestedGroups = Array.isArray(overlayGroup.pages)
+      ? overlayGroup.pages.filter(isNavGroup)
+      : [];
+    applyNavGroupLabelOverlay(candidateNestedGroups, overlayNestedGroups, true);
+  }
 }
 
 function composeLocaleNav(locale, englishNav) {
@@ -382,8 +415,6 @@ export function reportOrphanLocaleDocs(targetDocsDir) {
     }
     for (const filePath of walkFiles(localeDir).filter((file) => /\.mdx?$/i.test(file))) {
       const relativePath = path.relative(localeDir, filePath);
-      // Check the assembled publish tree so externally mirrored docs, such as
-      // ClawHub pages, count as valid English sources too.
       const englishBase = path.join(targetDocsDir, relativePath);
       const englishMd = englishBase.replace(/\.mdx?$/i, ".md");
       const englishMdx = englishBase.replace(/\.mdx?$/i, ".mdx");
@@ -395,8 +426,6 @@ export function reportOrphanLocaleDocs(targetDocsDir) {
   }
 
   if (orphaned > 0) {
-    // Translation artifacts update inbound links and delete their old target
-    // together. Docs sync must not publish the deletion ahead of that step.
     console.log(`Deferred ${orphaned} orphan localized doc(s) to translation finalization.`);
   }
   return orphaned;
@@ -419,8 +448,6 @@ function pruneInternalDocs(targetDocsDir) {
 }
 
 function pruneAuthoringInstructions(targetDocsDir) {
-  // Root repository instructions are not public pages. Locale orphans remain
-  // translation-finalizer owned so their inbound links are repaired together.
   for (const file of AUTHORING_INSTRUCTION_FILES) {
     fs.rmSync(path.join(targetDocsDir, file), { force: true });
   }
@@ -530,9 +557,6 @@ function rewriteClawHubMarkdownLinks(raw, relativeSourcePath, source) {
   });
 }
 
-/**
- * Mirrors ClawHub docs into the target docs tree.
- */
 export function syncClawHubDocsTree(targetDocsDir, options = {}) {
   const repoPath = resolveClawHubRepoPath(options.repoPath || "", {
     required: options.required !== false,
@@ -642,7 +666,6 @@ function syncDocsTree(targetRoot, options = {}) {
   return { clawhub: clawhubSource };
 }
 
-/** Writes the public heading map into the publish tree without committing an expanded mirror. */
 export function writePublishedDocsMap(targetDocsDir) {
   const outputPath = path.join(targetDocsDir, "docs_map.md");
   fs.writeFileSync(outputPath, renderDocsHeadingMap(SOURCE_DOCS_DIR), "utf8");
@@ -693,20 +716,54 @@ function matchesSlugifyVersion({ packageJson, packageLock }, version) {
   );
 }
 
-/** Checks sync output here and against fresh publisher main after the workflow rebases. */
+function slugifyDependencyPaths(packages) {
+  const paths = new Set();
+  function visit(packagePath) {
+    if (paths.has(packagePath) || !packages[packagePath]) {
+      return;
+    }
+    paths.add(packagePath);
+    const entry = packages[packagePath];
+    for (const name of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+      let parent = packagePath;
+      while (true) {
+        const candidate = `${parent ? `${parent}/` : ""}node_modules/${name}`;
+        if (packages[candidate]) {
+          visit(candidate);
+          break;
+        }
+        if (!parent) {
+          break;
+        }
+        const ancestor = parent.lastIndexOf("/node_modules/");
+        parent = ancestor < 0 ? "" : parent.slice(0, ancestor);
+      }
+    }
+  }
+  visit(`node_modules/${SLUGIFY_PACKAGE}`);
+  return paths;
+}
+
 export function validateDocsSyncDependencies(targetRoot, baseline) {
   const current = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
   if (!matchesSlugifyVersion(current, version)) {
     throw new Error(`docs sync publisher manifest and lock must both pin slugify ${version}`);
   }
-  // Only this dependency's declaration and resolved row belong to source sync.
-  // Compare objects, not JSON formatting; never absorb unrelated npm or rebase churn.
   const expected = structuredClone(baseline);
   expected.packageJson.devDependencies[SLUGIFY_PACKAGE] = version;
   expected.packageLock.packages[""].devDependencies[SLUGIFY_PACKAGE] = version;
-  const slugifyPath = `node_modules/${SLUGIFY_PACKAGE}`;
-  expected.packageLock.packages[slugifyPath] = current.packageLock.packages[slugifyPath];
+  const dependencyPaths = new Set([
+    ...slugifyDependencyPaths(baseline.packageLock.packages),
+    ...slugifyDependencyPaths(current.packageLock.packages),
+  ]);
+  for (const packagePath of dependencyPaths) {
+    if (current.packageLock.packages[packagePath]) {
+      expected.packageLock.packages[packagePath] = current.packageLock.packages[packagePath];
+    } else {
+      delete expected.packageLock.packages[packagePath];
+    }
+  }
   if (!isDeepStrictEqual(current, expected)) {
     throw new Error(
       "docs sync changed unrelated publisher dependencies; reconcile the lock before retrying",
@@ -724,8 +781,6 @@ function syncSupportFiles(targetRoot) {
   const baseline = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
   if (!matchesSlugifyVersion(baseline, version)) {
-    // Generate the lock from the publisher's existing graph, without installing
-    // packages. Parser, manifest and lock are committed together by the workflow.
     run(
       "npm",
       [

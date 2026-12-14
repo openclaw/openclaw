@@ -49,6 +49,7 @@ struct HealthSnapshot: Codable {
     }
 
     let ok: Bool?
+    let coreReady: Bool?
     let ts: Double
     let durationMs: Double
     let channels: [String: ChannelSummary]
@@ -95,23 +96,21 @@ final class HealthStore {
         let revision: UInt64?
         var lease: GatewayConnection.ServerLease?
         var snapshot: HealthSnapshot?
+        var snapshotLease: GatewayConnection.ServerLease?
         var lastError: String?
     }
 
-    private final class Refresh {
-        let revision: UInt64?
-        var lease: GatewayConnection.ServerLease?
-        var task: Task<Void, Never>?
-
-        init(revision: UInt64?) {
-            self.revision = revision
-        }
-    }
-
     private var output: Output
-    private var activeRefresh: Refresh?
+    private var activeRefresh: GatewayStoreRefresh?
     var snapshot: HealthSnapshot? {
         self.sourceIsCurrent ? self.output.snapshot : nil
+    }
+
+    var coreReady: Bool? {
+        // Channel details can survive a reconnect. Readiness belongs to the server that answered.
+        guard self.output.lastError == nil, let lease = self.output.snapshotLease,
+              self.gateway.serverLeaseMatchesCurrentState(lease) else { return nil }
+        return self.output.snapshot?.coreReady
     }
 
     var lastError: String? {
@@ -167,19 +166,29 @@ final class HealthStore {
         }
     }
 
+    enum RefreshReason {
+        case background
+        case onDemand
+        case retryNow
+    }
+
     func refresh(onDemand: Bool = false) async {
-        guard !Task.isCancelled, let task = self.beginRefresh(onDemand: onDemand) else { return }
+        await self.refresh(onDemand ? .onDemand : .background)
+    }
+
+    func refresh(_ reason: RefreshReason) async {
+        guard !Task.isCancelled, let task = self.beginRefresh(reason) else { return }
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    private func beginRefresh(onDemand: Bool = false) -> Task<Void, Never>? {
+    private func beginRefresh(_ reason: RefreshReason = .background) -> Task<Void, Never>? {
         self.clearReplacedSource()
         if let refresh = self.activeRefresh, self.refreshIsCurrent(refresh) { return nil }
         self.cancelRefresh()
-        let refresh = Refresh(revision: self.gateway.selectedEndpointRevision)
+        let refresh = GatewayStoreRefresh(revision: self.gateway.selectedEndpointRevision)
         self.activeRefresh = refresh
         let task = Task<Void, Never> { [weak self] in
-            await self?.performRefresh(onDemand: onDemand, refresh: refresh)
+            await self?.performRefresh(reason: reason, refresh: refresh)
         }
         refresh.task = task
         return task
@@ -190,12 +199,11 @@ final class HealthStore {
         self.activeRefresh = nil
     }
 
-    private func refreshIsCurrent(_ refresh: Refresh) -> Bool {
-        self.ownsRefresh(refresh) &&
-            refresh.lease.map(self.gateway.serverLeaseMatchesCurrentState) != false
+    private func refreshIsCurrent(_ refresh: GatewayStoreRefresh) -> Bool {
+        self.activeRefresh === refresh && refresh.isCurrent(on: self.gateway)
     }
 
-    private func ownsRefresh(_ refresh: Refresh) -> Bool {
+    private func ownsRefresh(_ refresh: GatewayStoreRefresh) -> Bool {
         self.activeRefresh === refresh && refresh.task?.isCancelled != true &&
             refresh.revision == self.gateway.selectedEndpointRevision
     }
@@ -236,7 +244,7 @@ final class HealthStore {
         }
     }
 
-    private func performRefresh(onDemand: Bool, refresh: Refresh) async {
+    private func performRefresh(reason: RefreshReason, refresh: GatewayStoreRefresh) async {
         defer {
             if self.activeRefresh === refresh { self.activeRefresh = nil }
         }
@@ -244,7 +252,7 @@ final class HealthStore {
         let previousError = self.lastError
 
         do {
-            let lease = try await self.control.acquireServerLease()
+            let lease = try await self.control.acquireServerLease(retryRejectedConnection: reason == .retryNow)
             guard self.refreshIsCurrent(refresh), self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             refresh.lease = lease
             self.output.lease = lease
@@ -252,20 +260,21 @@ final class HealthStore {
             guard self.refreshIsCurrent(refresh) else { return }
             if let decoded = decodeHealthSnapshot(from: data) {
                 self.output.snapshot = decoded
+                self.output.snapshotLease = lease
                 self.output.lastError = nil
                 if previousError != nil {
                     Self.logger.info("health refresh recovered")
                 }
             } else {
                 self.output.lastError = "health output not JSON"
-                if onDemand { self.output.snapshot = nil }
+                if reason != .background { self.output.snapshot = nil }
                 if previousError != self.lastError {
                     Self.logger.warning("health refresh failed: output not JSON")
                 }
             }
         } catch {
             guard self.ownsRefresh(refresh) else { return }
-            if onDemand { self.output.snapshot = nil }
+            if reason != .background { self.output.snapshot = nil }
             guard !(error is CancellationError), self.refreshIsCurrent(refresh) else { return }
             let desc = error.localizedDescription
             self.output.lastError = desc
@@ -291,7 +300,7 @@ final class HealthStore {
             return "Health check timed out"
         }
         let code = probe.status.map { "status \($0)" } ?? "status unknown"
-        let reason = probe.error?.isEmpty == false ? probe.error! : "health probe failed"
+        let reason = probe.error?.isEmpty == false ? probe.error! : "health check failed"
         if let elapsed { return "\(reason) (\(code), \(elapsed))" }
         return "\(reason) (\(code))"
     }
@@ -358,7 +367,7 @@ final class HealthStore {
         let auth = link.summary.authAgeMs.map { msToAge($0) } ?? "unknown"
         if let probe = link.summary.probe, probe.ok == false {
             let status = probe.status.map(String.init) ?? "?"
-            let suffix = probe.status == nil ? "probe degraded" : "probe degraded · status \(status)"
+            let suffix = probe.status == nil ? "check degraded" : "check degraded · status \(status)"
             return (state, "linked · auth \(auth) · \(suffix)")
         }
         return (state, "linked · auth \(auth)" + (failure.map { " · \($0)" } ?? ""))
@@ -398,7 +407,7 @@ final class HealthStore {
         if let fallback, !fallback.isEmpty {
             return fallback
         }
-        return "health probe failed"
+        return "health check failed"
     }
 
     var degradedSummary: String? {
@@ -422,16 +431,6 @@ func msToAge(_ ms: Double) -> String {
     return "\(days)d"
 }
 
-/// Decode a health snapshot, tolerating stray log lines before/after the JSON blob.
 func decodeHealthSnapshot(from data: Data) -> HealthSnapshot? {
-    let decoder = JSONDecoder()
-    if let snap = try? decoder.decode(HealthSnapshot.self, from: data) {
-        return snap
-    }
-    guard let text = String(data: data, encoding: .utf8),
-          let extracted = JSONObjectExtractionSupport.extract(from: text)
-    else {
-        return nil
-    }
-    return try? decoder.decode(HealthSnapshot.self, from: Data(extracted.text.utf8))
+    try? JSONDecoder().decode(HealthSnapshot.self, from: data)
 }

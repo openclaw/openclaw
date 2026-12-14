@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
@@ -10,14 +10,28 @@ import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
 
 const CLAUDE_CLI_CREDENTIALS_FILE = ".credentials.json";
 const CLAUDE_CLI_USER_SETTINGS_FILE = "settings.json";
+const CLAUDE_MANAGED_SETTINGS_FILE = "managed-settings.json";
+const CLAUDE_MANAGED_SETTINGS_DROP_IN_DIR = "managed-settings.d";
 const CLAUDE_CLI_KEYCHAIN_SERVICE = "Claude Code-credentials";
 const CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS = 2_000;
 const CLAUDE_CLI_KEYCHAIN_ACCOUNT_FALLBACK = "claude-code-user";
 const MACOS_SECURITY_PATH = "/usr/bin/security";
-// Pinned Claude SDK YK() accepts this exact ASCII set and otherwise uses the fallback.
+const CLAUDE_NON_NATIVE_AUTH_ENV_KEYS = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_API_TOKEN",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "ANTHROPIC_UNIX_SOCKET",
+] as const;
 const SAFE_KEYCHAIN_ACCOUNT_PATTERN = /^[a-zA-Z0-9._-]+$/u;
 
-/** Retired Claude CLI credential shape kept only for source compatibility. */
 type ClaudeCliCredential =
   | {
       type: "oauth";
@@ -63,33 +77,38 @@ type ClaudeCliCache = {
 
 let claudeCliCache: ClaudeCliCache | null = null;
 
-function resolveClaudeCliConfigDir(homeDir?: string): string {
+function resolveClaudeCliConfigDir(homeDir?: string, env: NodeJS.ProcessEnv = process.env): string {
   if (homeDir !== undefined) {
-    return path.join(resolveOsHomeRelativePath(homeDir), ".claude");
+    return path.join(resolveOsHomeRelativePath(homeDir, { env }), ".claude");
   }
-  const configuredDir = process.env.CLAUDE_CONFIG_DIR;
+  const configuredDir = env.CLAUDE_CONFIG_DIR;
   return configuredDir
     ? path.resolve(configuredDir)
-    : path.join(resolveOsHomeRelativePath("~"), ".claude");
+    : path.join(resolveOsHomeRelativePath("~", { env }), ".claude");
 }
 
-function resolveClaudeCliPath(homeDir: string | undefined, fileName: string): string {
-  return path.join(resolveClaudeCliConfigDir(homeDir), fileName);
+function resolveClaudeCliPath(
+  homeDir: string | undefined,
+  fileName: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return path.join(resolveClaudeCliConfigDir(homeDir, env), fileName);
 }
 
-function resolveClaudeCliCredentialsPath(homeDir?: string): string {
+function resolveClaudeCliCredentialsPath(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   if (homeDir !== undefined) {
-    return path.join(resolveClaudeCliConfigDir(homeDir), CLAUDE_CLI_CREDENTIALS_FILE);
+    return path.join(resolveClaudeCliConfigDir(homeDir, env), CLAUDE_CLI_CREDENTIALS_FILE);
   }
-  const secureStorageDir = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  const secureStorageDir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   if (secureStorageDir === undefined) {
-    return resolveClaudeCliPath(undefined, CLAUDE_CLI_CREDENTIALS_FILE);
+    return resolveClaudeCliPath(undefined, CLAUDE_CLI_CREDENTIALS_FILE, env);
   }
-  // Claude treats an explicit empty override as the default credential store,
-  // even when CLAUDE_CONFIG_DIR points at a separate settings directory.
   const credentialDir = secureStorageDir
     ? path.resolve(secureStorageDir)
-    : path.join(resolveOsHomeRelativePath("~"), ".claude");
+    : path.join(resolveOsHomeRelativePath("~", { env }), ".claude");
   return path.join(credentialDir, CLAUDE_CLI_CREDENTIALS_FILE);
 }
 
@@ -103,18 +122,19 @@ function resolveClaudeCliAccountPath(homeDir?: string): string {
     : path.join(resolveOsHomeRelativePath("~"), ".claude.json");
 }
 
-function resolveClaudeCliKeychainService(homeDir?: string): string {
+function resolveClaudeCliKeychainService(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   if (homeDir !== undefined) {
     return CLAUDE_CLI_KEYCHAIN_SERVICE;
   }
-  const secureStorageDir = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
-  const configDir = process.env.CLAUDE_CONFIG_DIR;
+  const secureStorageDir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  const configDir = env.CLAUDE_CONFIG_DIR;
   const selectedDir = secureStorageDir !== undefined ? secureStorageDir : configDir;
   if (!selectedDir) {
     return CLAUDE_CLI_KEYCHAIN_SERVICE;
   }
-  // Claude Code normalizes this selector before hashing its Keychain service suffix.
-  // Keep byte-for-byte parity or decomposed Unicode config paths query a different item.
   const suffix = createHash("sha256")
     .update(selectedDir.normalize("NFC"))
     .digest("hex")
@@ -141,8 +161,6 @@ function parseClaudeCliOauthCredential(value: unknown): ClaudeCliCredential | nu
   if (
     typeof accessToken !== "string" ||
     !accessToken ||
-    // The shipped token variant is access-only (no refresh token), not expiry-free.
-    // Both public credential variants require a finite expiry for safe reuse.
     typeof expiresAt !== "number" ||
     !Number.isFinite(expiresAt) ||
     expiresAt <= 0
@@ -180,6 +198,114 @@ function readClaudeAccountEmail(homeDir?: string): string | undefined {
   return normalizeOptionalString(email);
 }
 
+type ClaudeNativeLoginOptions = {
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+  execSync?: typeof execSync;
+  env?: NodeJS.ProcessEnv;
+};
+
+const CLAUDE_OAUTH_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+const CLAUDE_OAUTH_PROFILE_TIMEOUT_MS = 3_000;
+const CLAUDE_NATIVE_LOGIN_ATTESTATION_LIMIT = 64;
+const claudeNativeLoginAttestationKey = randomBytes(32);
+const claudeNativeLoginAttestations = new Map<string, string>();
+
+function fingerprintClaudeNativeLoginToken(token: string): string {
+  return createHmac("sha256", claudeNativeLoginAttestationKey).update(token).digest("hex");
+}
+
+export async function attestClaudeNativeLoginOwner(
+  options: ClaudeNativeLoginOptions & {
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<{ owner?: string }> {
+  const token = readClaudeNativeLoginCredential(options);
+  if (!token) {
+    return {};
+  }
+  const fingerprint = fingerprintClaudeNativeLoginToken(token.value);
+  const attested = claudeNativeLoginAttestations.get(fingerprint);
+  if (attested || token.expires <= Date.now()) {
+    return attested ? { owner: attested } : {};
+  }
+  let owner: string | undefined;
+  try {
+    const response = await (options.fetchFn ?? globalThis.fetch)(CLAUDE_OAUTH_PROFILE_URL, {
+      headers: {
+        Authorization: `Bearer ${token.value}`,
+        Accept: "application/json",
+        "User-Agent": "openclaw",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(CLAUDE_OAUTH_PROFILE_TIMEOUT_MS),
+    });
+    if (response.ok) {
+      const account = asNonArrayRecord(asNonArrayRecord(await response.json()).account);
+      const uuid = normalizeOptionalString(account.uuid);
+      owner = uuid ? `uuid:${uuid}` : undefined;
+    }
+  } catch {
+    owner = undefined;
+  }
+  if (owner) {
+    claudeNativeLoginAttestations.set(fingerprint, owner);
+    if (claudeNativeLoginAttestations.size > CLAUDE_NATIVE_LOGIN_ATTESTATION_LIMIT) {
+      const oldest = claudeNativeLoginAttestations.keys().next().value;
+      if (oldest !== undefined) {
+        claudeNativeLoginAttestations.delete(oldest);
+      }
+    }
+  }
+  return owner ? { owner } : {};
+}
+
+function readClaudeNativeLoginCredential(
+  options: ClaudeNativeLoginOptions,
+): { value: string; expires: number } | undefined {
+  const { homeDir } = options;
+  const env = options.env ?? process.env;
+  if (
+    CLAUDE_NON_NATIVE_AUTH_ENV_KEYS.some((key) => Boolean(env[key]?.trim())) ||
+    [env.CLAUDE_CONFIG_DIR, env.CLAUDE_SECURESTORAGE_CONFIG_DIR].some(
+      (dir) => dir && !path.isAbsolute(dir),
+    ) ||
+    path.dirname(resolveClaudeCliCredentialsPath(homeDir, env)) !==
+      resolveClaudeCliConfigDir(homeDir, env) ||
+    readClaudeApiKeyHelper(homeDir, env) ||
+    userSettingsSelectNonNativeAuth(homeDir, env) ||
+    managedSettingsSelectNonNativeAuth(options.platform ?? process.platform)
+  ) {
+    return undefined;
+  }
+  const execSyncImpl = options.execSync ?? execSync;
+  const service = resolveClaudeCliKeychainService(homeDir, env);
+  let stored: ClaudeCliCredential | null = null;
+  if ((options.platform ?? process.platform) === "darwin") {
+    const password = readClaudeKeychain(execSyncImpl, CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS, service, env);
+    if (password.state === "ok") {
+      stored = parseClaudeCliOauthCredential(password.value.claudeAiOauth);
+      if (!stored) {
+        return undefined;
+      }
+    } else if (
+      (password.state === "absent"
+        ? "absent"
+        : probeClaudeKeychainItem(execSyncImpl, service, env)) !== "absent"
+    ) {
+      return undefined;
+    }
+  }
+  stored ??= parseClaudeCliOauthCredential(
+    asNonArrayRecord(loadJsonFileThroughSymlink(resolveClaudeCliCredentialsPath(homeDir, env)))
+      .claudeAiOauth,
+  );
+  if (!stored || stored.type === "api_key_helper") {
+    return undefined;
+  }
+  return { value: stored.type === "oauth" ? stored.access : stored.token, expires: stored.expires };
+}
+
 function withClaudeAccountEmail(
   credential: ClaudeCliCredential | null,
   homeDir?: string,
@@ -190,17 +316,67 @@ function withClaudeAccountEmail(
   if (
     path.dirname(resolveClaudeCliCredentialsPath(homeDir)) !== resolveClaudeCliConfigDir(homeDir)
   ) {
-    // oauthAccount is config-scoped, so it cannot identify a credential selected
-    // from an independent secure-storage root.
     return credential;
   }
   const email = readClaudeAccountEmail(homeDir);
   return email ? { ...credential, email } : credential;
 }
 
-function readClaudeApiKeyHelper(homeDir?: string): ClaudeCliCredential | null {
+function userSettingsSelectNonNativeAuth(homeDir?: string, env: NodeJS.ProcessEnv = process.env) {
+  return settingsEnvSelectsNonNativeAuth(
+    loadJsonFileThroughSymlink(resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env)),
+  );
+}
+
+function settingsEnvSelectsNonNativeAuth(settings: unknown): boolean {
+  const settingsEnv = asNonArrayRecord(asNonArrayRecord(settings).env);
+  return CLAUDE_NON_NATIVE_AUTH_ENV_KEYS.some((key) => {
+    const value = settingsEnv[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+}
+
+function resolveClaudeManagedSettingsDir(platform: NodeJS.Platform): string {
+  return platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode"
+    : platform === "win32"
+      ? "C:\\Program Files\\ClaudeCode"
+      : "/etc/claude-code";
+}
+
+function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean {
+  const dir = resolveClaudeManagedSettingsDir(platform);
+  const dropInDir = path.join(dir, CLAUDE_MANAGED_SETTINGS_DROP_IN_DIR);
+  let dropIns: string[] = [];
+  try {
+    dropIns = fs
+      .readdirSync(dropInDir)
+      .filter((name) => name.endsWith(".json") && !name.startsWith("."));
+  } catch {}
+  return [
+    path.join(dir, CLAUDE_MANAGED_SETTINGS_FILE),
+    ...dropIns.map((name) => path.join(dropInDir, name)),
+  ].some((file) => {
+    let settings: Record<string, unknown>;
+    try {
+      settings = asNonArrayRecord(loadJsonFileThroughSymlink(file));
+    } catch {
+      return false;
+    }
+    const helper = settings.apiKeyHelper;
+    return (
+      (typeof helper === "string" && helper.trim() !== "") ||
+      settingsEnvSelectsNonNativeAuth(settings)
+    );
+  });
+}
+
+function readClaudeApiKeyHelper(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ClaudeCliCredential | null {
   const raw = loadJsonFileThroughSymlink(
-    resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE),
+    resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env),
   );
   const helper = asNonArrayRecord(raw).apiKeyHelper;
   return typeof helper === "string" && helper.trim()
@@ -212,14 +388,32 @@ function readClaudeApiKeyHelper(homeDir?: string): ClaudeCliCredential | null {
     : null;
 }
 
+const SECURITY_ITEM_NOT_FOUND_STATUS = 44;
+
+function isKeychainItemNotFound(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    error.status === SECURITY_ITEM_NOT_FOUND_STATUS
+  );
+}
+
+type KeychainPasswordProbe =
+  | { state: "ok"; value: Record<string, unknown> }
+  | { state: "absent" }
+  | { state: "unknown" };
+
 function readClaudeKeychain(
   execSyncImpl: typeof execSync,
   timeout: number | undefined,
   service: string,
-): Record<string, unknown> | null {
+  env: NodeJS.ProcessEnv = process.env,
+): KeychainPasswordProbe {
+  let result: string;
   try {
-    const account = resolveClaudeCliKeychainAccount();
-    const result = execSyncImpl(
+    const account = resolveClaudeCliKeychainAccount(env);
+    result = execSyncImpl(
       `${MACOS_SECURITY_PATH} find-generic-password -a "${account}" -w -s "${service}"`,
       {
         encoding: "utf8",
@@ -227,31 +421,41 @@ function readClaudeKeychain(
         ...(timeout === undefined ? {} : { timeout }),
       },
     );
-    const parsed: unknown = JSON.parse(result.trim());
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return isKeychainItemNotFound(error) ? { state: "absent" } : { state: "unknown" };
   }
-}
-
-function hasClaudeKeychainItem(execSyncImpl: typeof execSync, service: string): boolean {
   try {
-    const account = resolveClaudeCliKeychainAccount();
-    execSyncImpl(`${MACOS_SECURITY_PATH} find-generic-password -a "${account}" -s "${service}"`, {
-      encoding: "utf8",
-      timeout: CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    return true;
+    const parsed: unknown = JSON.parse(result.trim());
+    return isRecord(parsed) ? { state: "ok", value: parsed } : { state: "unknown" };
   } catch {
-    return false;
+    return { state: "unknown" };
   }
 }
 
-function resolveClaudeCliKeychainAccount(): string {
+function probeClaudeKeychainItem(
+  execSyncImpl: typeof execSync,
+  service: string,
+  env: NodeJS.ProcessEnv = process.env,
+): "present" | "absent" | "unknown" {
+  try {
+    execSyncImpl(
+      `${MACOS_SECURITY_PATH} find-generic-password -a "${resolveClaudeCliKeychainAccount(env)}" -s "${service}"`,
+      {
+        encoding: "utf8",
+        timeout: CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS,
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    return "present";
+  } catch (error) {
+    return isKeychainItemNotFound(error) ? "absent" : "unknown";
+  }
+}
+
+function resolveClaudeCliKeychainAccount(env: NodeJS.ProcessEnv = process.env): string {
   let account: string | undefined;
   try {
-    account = process.env.USER || userInfo().username;
+    account = env.USER || userInfo().username;
   } catch {
     account = undefined;
   }
@@ -273,12 +477,14 @@ function readClaudeCliCredentials(
   const keychainService = resolveClaudeCliKeychainService(options.homeDir);
   const tryKeychain = platform === "darwin" && options.allowKeychainPrompt !== false;
   if (tryKeychain) {
-    const payload = readClaudeKeychain(
+    const keychain = readClaudeKeychain(
       execSyncImpl,
       options.tryKeychainWithoutPrompt ? CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS : undefined,
       keychainService,
     );
-    const credential = parseClaudeCliOauthCredential(payload?.claudeAiOauth);
+    const credential = parseClaudeCliOauthCredential(
+      keychain.state === "ok" ? keychain.value.claudeAiOauth : undefined,
+    );
     if (credential) {
       return withClaudeAccountEmail(credential, options.homeDir);
     }
@@ -297,7 +503,8 @@ function readClaudeCliCredentials(
     options.onStoredCredentialUnreadable &&
     options.tryKeychainWithoutPrompt &&
     (fs.existsSync(credentialsPath) ||
-      (platform === "darwin" && hasClaudeKeychainItem(execSyncImpl, keychainService)))
+      (platform === "darwin" &&
+        probeClaudeKeychainItem(execSyncImpl, keychainService) === "present"))
   ) {
     options.onStoredCredentialUnreadable();
   }
@@ -342,10 +549,6 @@ export function readClaudeCliCredentialsCached(
   }
 
   const value = readClaudeCliCredentials({ ...options, platform });
-  const nextFingerprint = `${readFileMtimeMs(credentialsPath) ?? "missing"}:${readFileMtimeMs(settingsPath) ?? "missing"}:${readFileMtimeMs(accountPath) ?? "missing"}`;
-  claudeCliCache =
-    ttlMs > 0 && nextFingerprint === sourceFingerprint
-      ? { value, readAt: now, cacheKey, sourceFingerprint: nextFingerprint }
-      : null;
+  claudeCliCache = ttlMs > 0 ? { value, readAt: now, cacheKey, sourceFingerprint } : null;
   return value;
 }

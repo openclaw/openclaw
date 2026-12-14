@@ -11,12 +11,6 @@ export type PluginSourceRoots = {
   workspace?: string;
 };
 
-type PluginCacheInputs = {
-  roots: PluginSourceRoots;
-  loadPaths: string[];
-  devSourceRoot: string | null;
-};
-
 export function resolvePluginSourceRoots(params: {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -29,18 +23,20 @@ export function resolvePluginSourceRoots(params: {
   return { stock, global, workspace };
 }
 
-// Shared env-aware key inputs for plugin loader registry reuse.
 export function resolvePluginCacheInputs(params: {
   workspaceDir?: string;
   loadPaths?: readonly string[];
   env?: NodeJS.ProcessEnv;
-}): PluginCacheInputs {
+}): {
+  roots: PluginSourceRoots;
+  loadPaths: string[];
+  devSourceRoot: string | null;
+} {
   const env = params.env ?? process.env;
   const roots = resolvePluginSourceRoots({
     workspaceDir: params.workspaceDir,
     env,
   });
-  // Preserve caller order because load-path precedence follows input order.
   const loadPaths = normalizeStringEntries(
     (params.loadPaths ?? []).filter((entry): entry is string => typeof entry === "string"),
   ).map((entry) => resolveUserPath(entry, env));

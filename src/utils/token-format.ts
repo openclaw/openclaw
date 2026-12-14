@@ -1,7 +1,6 @@
 import { formatCompactTokenCount } from "@openclaw/normalization-core";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 
-/** Formats a token count for compact human-facing status text. */
 export function formatTokenCount(value?: number): string {
   if (value === undefined || !Number.isFinite(value)) {
     return "0";
@@ -16,10 +15,14 @@ export function resolvePromptCacheStats(usage: {
   cacheRead?: number | null;
   cacheWrite?: number | null;
 }) {
-  const cacheRead = asNonNegativeFiniteNumber(usage.cacheRead) ?? 0;
-  const cacheWrite = asNonNegativeFiniteNumber(usage.cacheWrite) ?? 0;
+  const reportedRead = asNonNegativeFiniteNumber(usage.cacheRead);
+  const reportedWrite = asNonNegativeFiniteNumber(usage.cacheWrite);
+  if (reportedRead === undefined && reportedWrite === undefined) {
+    return null;
+  }
+  const cacheRead = reportedRead ?? 0;
+  const cacheWrite = reportedWrite ?? 0;
   const inputTokens = asNonNegativeFiniteNumber(usage.inputTokens);
-  // Explicit prompt parts take precedence over legacy totals that may undershoot cached usage.
   const total =
     inputTokens === undefined
       ? Math.max(asNonNegativeFiniteNumber(usage.totalTokens) ?? 0, cacheRead + cacheWrite)

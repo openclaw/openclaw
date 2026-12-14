@@ -1,4 +1,3 @@
-// Prompt rendering modes shared across system-prompt builders and config.
 export type PromptMode = "full" | "minimal" | "none";
 export type SilentReplyPromptMode = "generic" | "none";
 
@@ -19,7 +18,9 @@ export type SystemPromptRuntimeInfo = {
   channel?: string;
   chatType?: string;
   capabilities?: string[];
+  customInlineButtonHint?: boolean;
   repoRoot?: string;
   activeNode?: string;
   activeNodeIdentity?: "requester" | "unknown";
+  blind?: boolean;
 };

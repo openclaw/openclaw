@@ -10,18 +10,11 @@ import {
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export type FaceTimeConfig = {
-  enabled: boolean;
-  ownerHandles: string[];
-  realtime: {
-    provider?: string;
-    model?: string;
-    voice?: string;
-    sessionKey: string;
-    toolPolicy: RealtimeVoiceAgentConsultToolPolicy;
-    instructions?: string;
-    providers: Record<string, Record<string, unknown>>;
-  };
+type ProducedFaceTimeConfig = ReturnType<typeof resolveFaceTimeConfig>;
+type OptionalRealtimeFields = "provider" | "model" | "voice" | "instructions";
+export type FaceTimeConfig = Omit<ProducedFaceTimeConfig, "realtime"> & {
+  realtime: Omit<ProducedFaceTimeConfig["realtime"], OptionalRealtimeFields> &
+    Partial<Pick<ProducedFaceTimeConfig["realtime"], OptionalRealtimeFields>>;
 };
 
 const DEFAULT_INSTRUCTIONS = [
@@ -56,7 +49,7 @@ function resolveProviders(value: unknown): Record<string, Record<string, unknown
   return providers;
 }
 
-export function resolveFaceTimeConfig(input: unknown): FaceTimeConfig {
+export function resolveFaceTimeConfig(input: unknown) {
   const raw = asRecord(input);
   const realtime = asRecord(raw.realtime);
   if (typeof realtime.instructions === "string" && realtime.instructions.length > 4000) {
@@ -64,7 +57,7 @@ export function resolveFaceTimeConfig(input: unknown): FaceTimeConfig {
   }
   return {
     enabled: asBoolean(raw.enabled) ?? true,
-    ownerHandles: normalizeTrimmedStringList(raw.ownerHandles),
+    allowedCallers: normalizeTrimmedStringList(raw.allowedCallers),
     realtime: {
       provider: normalizeOptionalString(realtime.provider),
       model: normalizeOptionalString(realtime.model),
@@ -82,8 +75,8 @@ export function validateFaceTimeConfig(config: FaceTimeConfig): {
   errors: string[];
 } {
   const errors: string[] = [];
-  if (!config.ownerHandles.length) {
-    errors.push("ownerHandles must contain at least one authorized FaceTime handle");
+  if (!config.allowedCallers.length) {
+    errors.push("allowedCallers must contain at least one FaceTime handle");
   }
   if (process.platform !== "darwin") {
     errors.push("facetime requires macOS");

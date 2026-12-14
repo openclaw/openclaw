@@ -2,16 +2,117 @@ import { describe, expect, it } from "vitest";
 import { AgentsSchema } from "./zod-schema.agents.js";
 import { OpenClawSchema } from "./zod-schema.js";
 
+describe("model profile selection", () => {
+  it.each(["auto", "openclaw/base", "vendor.example/profile-2.0"])(
+    "preserves %s at both config scopes",
+    (modelProfile) => {
+      const agents = { defaults: { modelProfile }, entries: { main: { modelProfile } } };
+      expect(AgentsSchema.parse(agents)).toEqual(agents);
+      expect(AgentsSchema.parse({ entries: { main: {} } })?.defaults).toBeUndefined();
+    },
+  );
+
+  it.each(["", "Auto", " base ", "openclaw", "/base", "openclaw/base/extra", "../base", false])(
+    "rejects noncanonical profile selection %j at either scope",
+    (modelProfile) => {
+      for (const agents of [
+        { defaults: { modelProfile }, entries: { main: {} } },
+        { entries: { main: { modelProfile } } },
+      ]) {
+        const result = AgentsSchema.safeParse(agents);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues.map(({ path }) => path.at(-1))).toContain("modelProfile");
+        }
+      }
+    },
+  );
+});
+
+describe("agent recommended prompts", () => {
+  it("shares plugin whitespace and Unicode limits", () => {
+    const recommendedPrompts = ["  Brief\n me  ", "🦞".repeat(128)];
+    expect(AgentsSchema.parse({ entries: { briefing: { recommendedPrompts } } })).toMatchObject({
+      entries: { briefing: { recommendedPrompts: ["Brief me", "🦞".repeat(128)] } },
+    });
+  });
+  it.each([undefined, [], ["Brief me", "Set up a repository"]])(
+    "accepts optional starters %j",
+    (recommendedPrompts) => {
+      const result = AgentsSchema.safeParse({
+        entries: { briefing: { description: "Follows repositories.", recommendedPrompts } },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data).toMatchObject({ entries: { briefing: { recommendedPrompts } } });
+      }
+    },
+  );
+  it.each(["Brief me", [""], ["   "], [12], ["a", "b", "c", "d"], ["x".repeat(129)]])(
+    "rejects invalid starters %j",
+    (recommendedPrompts) => {
+      expect(
+        AgentsSchema.safeParse({ entries: { briefing: { recommendedPrompts } } }).success,
+      ).toBe(false);
+    },
+  );
+});
+
+describe("workspace file modes", () => {
+  it.each(["0600", "0620", "0640", "0660"])("accepts %s at either scope", (mode) => {
+    expect(
+      AgentsSchema.safeParse({
+        defaults: { workspaceFileMode: mode },
+        entries: { main: { workspaceFileMode: mode } },
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each(["600", "0400", "0644", "0700", "1660", "0666", 0o660])(
+    "rejects unsafe or non-octal-string mode %j with a useful error",
+    (mode) => {
+      for (const config of [
+        { defaults: { workspaceFileMode: mode }, entries: { main: {} } },
+        { entries: { main: { workspaceFileMode: mode } } },
+      ]) {
+        const result = AgentsSchema.safeParse(config);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues[0]?.message).toContain("0600, 0620, 0640, or 0660");
+        }
+      }
+    },
+  );
+});
+
+describe("delegated persistent change approval", () => {
+  it.each([true, false, undefined])(
+    "preserves %s at global and agent scope",
+    (autoApproveChanges) => {
+      const openclaw = autoApproveChanges === undefined ? {} : { autoApproveChanges };
+      const config = {
+        tools: { openclaw },
+        agents: { entries: { main: { tools: { openclaw } } } },
+      };
+      const result = OpenClawSchema.safeParse(config);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.tools?.openclaw).toEqual(openclaw);
+        expect(result.data.agents?.entries?.main?.tools?.openclaw).toEqual(openclaw);
+      }
+    },
+  );
+
+  it.each(["true", 1, null])("rejects non-boolean authorization %j", (autoApproveChanges) => {
+    const tools = { openclaw: { autoApproveChanges } };
+    expect(OpenClawSchema.safeParse({ tools }).success).toBe(false);
+    expect(AgentsSchema.safeParse({ entries: { main: { tools } } }).success).toBe(false);
+  });
+});
+
 describe("agent roster ownership", () => {
   it("rejects an empty roster after load-time migration", () => {
     expect(AgentsSchema.safeParse({ entries: {} }).success).toBe(false);
-  });
-
-  it("accepts sole and explicitly owned multi-agent rosters without a stored default", () => {
-    expect(AgentsSchema.safeParse({ entries: { Ops: {} } }).success).toBe(true);
-    expect(
-      AgentsSchema.safeParse({ ownership: "explicit", entries: { alpha: {}, beta: {} } }).success,
-    ).toBe(true);
   });
 
   it("rejects a markerless multi-agent roster without explicit ownership", () => {
@@ -24,12 +125,6 @@ describe("agent roster ownership", () => {
     }
   });
 
-  it("accepts one legacy default marker", () => {
-    expect(
-      AgentsSchema.safeParse({ entries: { alpha: { default: true }, beta: {} } }).success,
-    ).toBe(true);
-  });
-
   it("rejects multiple legacy default markers", () => {
     expect(
       AgentsSchema.safeParse({
@@ -38,21 +133,35 @@ describe("agent roster ownership", () => {
     ).toBe(false);
   });
 
-  it("rejects entry keys that resolve to the same agent id", () => {
-    const result = AgentsSchema.safeParse({
-      ownership: "explicit",
-      entries: { Ops: {}, ops: {} },
-    });
+  const spellings = ["o", "O"].flatMap((o) =>
+    ["p", "P"].flatMap((p) => ["s", "S"].map((s) => o + p + s)),
+  );
+  it.each(spellings.flatMap((first) => spellings.map((second) => ({ first, second }))))(
+    "requires one canonical agent identity for $first and $second",
+    ({ first, second }) => {
+      const entries =
+        first === second ? { [first]: {} } : { [first]: {}, archive: {}, [second]: {} };
+      const result = AgentsSchema.safeParse({ ownership: "explicit", entries });
 
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0]).toMatchObject({
-        path: ["entries", "ops"],
-        message:
-          'agents.entries keys "Ops" and "ops" resolve to the same agent id "ops"; rename one key so each agent has a unique id',
-      });
-    }
-  });
+      if (first === second) {
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data?.entries).toEqual(entries);
+        }
+      } else {
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues).toEqual([
+            {
+              code: "custom",
+              path: ["entries", second],
+              message: `agents.entries keys "${first}" and "${second}" resolve to the same agent id "ops"; rename one key so each agent has a unique id`,
+            },
+          ]);
+        }
+      }
+    },
+  );
 
   it("rejects a legacy marker with explicit ownership", () => {
     expect(
@@ -67,7 +176,7 @@ describe("agent roster ownership", () => {
 describe("explicit ambient agent targets", () => {
   it("rejects an unknown explicit target", () => {
     const result = OpenClawSchema.safeParse({
-      agents: { defaults: { heartbeat: { agentId: "missing" } }, entries: { main: {} } },
+      agents: { defaults: { systemAgent: { agentId: "missing" } }, entries: { main: {} } },
     });
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -75,12 +184,11 @@ describe("explicit ambient agent targets", () => {
     }
   });
 
-  it("accepts configured heartbeat, system-agent, compatibility, and Talk targets", () => {
+  it("accepts configured system-agent, compatibility, and Talk targets", () => {
     expect(
       OpenClawSchema.safeParse({
         agents: {
           defaults: {
-            heartbeat: { agentId: "ops" },
             systemAgent: { agentId: "ops" },
             authInheritance: { agentId: "ops" },
             sessionStore: { agentId: "ops" },
@@ -91,24 +199,43 @@ describe("explicit ambient agent targets", () => {
       }).success,
     ).toBe(true);
   });
+});
 
-  it("validates targets against the implicit main roster", () => {
-    expect(OpenClawSchema.safeParse({ talk: { agentId: "main" } }).success).toBe(true);
-    expect(OpenClawSchema.safeParse({ talk: { agentId: "missing" } }).success).toBe(false);
+describe("agent GitHub sandbox identity", () => {
+  const profileId = "ghp_0123456789abcdef0123456789abcdef";
+
+  it("accepts an explicit sandbox identity opt-in for one agent", () => {
+    const github = { profileId, allowInSandbox: true };
+    const result = AgentsSchema.safeParse({ entries: { release: { tools: { github } } } });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data?.entries?.release?.tools?.github).toEqual(github);
+    }
   });
 
-  it("allows upgrade compatibility owners to outlive their roster entries", () => {
-    expect(
-      OpenClawSchema.safeParse({
-        agents: {
-          ownership: "explicit",
-          defaults: {
-            authInheritance: { agentId: "retired-ops" },
-            sessionStore: { agentId: "retired-ops" },
-          },
-          entries: { research: {}, writer: {} },
-        },
-      }).success,
-    ).toBe(true);
+  it("rejects a non-boolean sandbox identity opt-in", () => {
+    const result = AgentsSchema.safeParse({
+      entries: { release: { tools: { github: { profileId, allowInSandbox: "true" } } } },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toEqual([
+        expect.objectContaining({
+          path: ["entries", "release", "tools", "github", "allowInSandbox"],
+        }),
+      ]);
+    }
+  });
+
+  it("rejects a global sandbox identity opt-in", () => {
+    const result = OpenClawSchema.safeParse({
+      tools: { github: { profileId, allowInSandbox: true } },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toEqual([
+        expect.objectContaining({ path: ["tools", "github"], code: "unrecognized_keys" }),
+      ]);
+    }
   });
 });

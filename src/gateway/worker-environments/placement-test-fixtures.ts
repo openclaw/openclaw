@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -19,15 +19,22 @@ import { workerEnvironmentProjections } from "./store-projection.js";
 import { queryWorkerEnvironmentStore, readWorkerEnvironmentFacts } from "./store-row-codec.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 
-// Synchronous fault injection must remain in the transaction or callback under test.
-export function createPlacementTurnClaimFixtureOps(database: OpenClawStateDatabase) {
-  return createPlacementTurnClaimOps({
+export function createPlacementTurnClaimFixtureOps(
+  database: OpenClawStateDatabase,
+  instanceId: string = randomUUID(),
+) {
+  const operations = createPlacementTurnClaimOps({
     path: database.path,
-    instanceId: randomUUID(),
+    instanceId,
     now: Date.now,
     read: () => database.db,
     write: (operation) => runOpenClawStateWriteTransaction(({ db }) => operation(db), { database }),
   });
+  return {
+    ...operations,
+    claimTurn: (input: Parameters<typeof operations.claimTurn>[0]) =>
+      operations.claimTurn(input).claim,
+  };
 }
 
 export async function advancePlacementFixtureToActive(
@@ -55,21 +62,21 @@ export async function advancePlacementFixtureToActive(
     seedAttachedPlacementEnvironment(database, environment);
   }
   let placement = await store.startDispatch(identity);
-  placement = store.transition({
+  placement = await store.transition({
     sessionId: identity.sessionId,
     from: "requested",
     to: "provisioning",
     expectedGeneration: placement.generation,
     patch: { environmentId },
   });
-  placement = store.transition({
+  placement = await store.transition({
     sessionId: identity.sessionId,
     from: "provisioning",
     to: "syncing",
     expectedGeneration: placement.generation,
     patch: { workerBundleHash },
   });
-  placement = store.transition({
+  placement = await store.transition({
     sessionId: identity.sessionId,
     from: "syncing",
     to: "starting",
@@ -79,7 +86,7 @@ export async function advancePlacementFixtureToActive(
   if (seedEnvironment === "before-activation") {
     seedAttachedPlacementEnvironment(database, environment);
   }
-  const active = store.transition({
+  const active = await store.transition({
     sessionId: identity.sessionId,
     from: "starting",
     to: "active",
@@ -98,7 +105,7 @@ type PlacementEnvironmentFixture = Pick<
 > &
   Partial<WorkerEnvironmentRecord>;
 
-export function publishWorkerEnvironmentFixture(db: DatabaseSync, environmentId: string): void {
+export function publishWorkerEnvironmentFixture(db: EngineConnection, environmentId: string): void {
   const owner = workerEnvironmentProjections.get(requireOpenClawStateDatabaseIdentity({ db }));
   if (!owner?.active) {
     return;
@@ -121,11 +128,10 @@ export function publishWorkerEnvironmentFixture(db: DatabaseSync, environmentId:
   sessionChanges.emit({ all: true, scope: "worker-environments" }, db);
 }
 
-// Mock providers still publish the durable ownership read by placement activation.
-// Updating a fixture must preserve activation history recorded by the real store.
 export function writePlacementEnvironmentFixture(
   database: OpenClawStateDatabase,
   environment: PlacementEnvironmentFixture,
+  options: { replaceBootstrapReceipt?: true } = {},
 ): void {
   const values = {
     environment_id: environment.environmentId,
@@ -138,6 +144,10 @@ export function writePlacementEnvironmentFixture(
       environment.leaseId === undefined
         ? `lease:${environment.environmentId}`
         : environment.leaseId,
+    resource_receipt_json: environment.resourceReceipt
+      ? JSON.stringify(environment.resourceReceipt)
+      : null,
+    retention_json: environment.retention ? JSON.stringify(environment.retention) : null,
     node_setup_id: environment.nodeSetupId ?? null,
     node_device_id: environment.nodeDeviceId ?? null,
     shared_host: environment.sharedHost == null ? null : Number(environment.sharedHost),
@@ -185,6 +195,7 @@ export function writePlacementEnvironmentFixture(
               state: environment.state,
               owner_epoch: environment.ownerEpoch,
               attached_session_ids_json: JSON.stringify(environment.attachedSessionIds),
+              destroy_requested_at_ms: values.destroy_requested_at_ms,
               ...(environment.providerId !== undefined
                 ? { provider_id: environment.providerId }
                 : {}),
@@ -193,6 +204,20 @@ export function writePlacementEnvironmentFixture(
                 ? { node_device_id: environment.nodeDeviceId }
                 : {}),
               ...(environment.leaseId !== undefined ? { lease_id: values.lease_id } : {}),
+              ...(environment.resourceReceipt !== undefined
+                ? { resource_receipt_json: values.resource_receipt_json }
+                : {}),
+              ...(environment.retention !== undefined
+                ? { retention_json: values.retention_json }
+                : {}),
+              ...(options.replaceBootstrapReceipt && environment.bootstrapReceipt !== undefined
+                ? {
+                    bootstrap_bundle_hash: values.bootstrap_bundle_hash,
+                    bootstrap_openclaw_version: values.bootstrap_openclaw_version,
+                    bootstrap_protocol_features_json: values.bootstrap_protocol_features_json,
+                    bootstrap_install_kind: values.bootstrap_install_kind,
+                  }
+                : {}),
               ...(environment.sharedHost !== undefined ? { shared_host: values.shared_host } : {}),
               ...(environment.sshEndpoint !== undefined
                 ? {

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import type { ArtifactSummary } from "../../packages/gateway-protocol/src/schema/artifacts.js";
+import { type ArtifactRecord, toArtifactSummary } from "./artifacts-content.js";
 import { resolveByteResponse } from "./http-byte-range.js";
-import { type ArtifactRecord, toArtifactSummary } from "./server-methods/artifacts-content.js";
 
 export type PreparedArtifactDownload = {
   artifact: ArtifactSummary;
@@ -19,6 +19,7 @@ export type ArtifactDownloadResponse = {
   artifact: ArtifactSummary;
   response: ReturnType<typeof resolveByteResponse>;
   body?: Uint8Array<ArrayBuffer>;
+  stream?: (signal: AbortSignal) => AsyncIterable<Uint8Array>;
 };
 
 function artifactContentDigest(artifact: ArtifactRecord): string {
@@ -29,7 +30,6 @@ function artifactContentDigest(artifact: ArtifactRecord): string {
     .digest("hex");
 }
 
-/** Artifact extraction owns base64 validation and normalization before preparation. */
 export function prepareArtifactDownload(
   artifact: ArtifactRecord,
 ): PreparedArtifactDownload | undefined {
@@ -68,14 +68,12 @@ export function prepareArtifactDownloadResponse(
   }
   const body = new Uint8Array(response.contentLength);
   if (response.kind === "partial") {
-    // Decode complete base64 quanta, then copy only the requested bytes for transfer.
     const encodedStart = Math.floor(response.range.start / 3) * 4;
     const encodedEnd = Math.ceil((response.range.end + 1) / 3) * 4;
     const window = Buffer.from(artifact.data.slice(encodedStart, encodedEnd), "base64");
     const offset = response.range.start % 3;
     body.set(window.subarray(offset, offset + body.length));
   } else {
-    // Decode into the exact owned allocation instead of returning a pooled Buffer view.
     Buffer.from(body.buffer).write(artifact.data, "base64");
   }
   return { ...result, body };

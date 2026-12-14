@@ -5,51 +5,21 @@ import type {
   BrokerResourceResponse,
 } from "../process/spawn-broker/resource-protocol.js";
 import type { captureSqliteWorkerEnvironmentData } from "./bun-sqlite-library.js";
-import type { RetainedOperation } from "./retained-operation.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 
-export type NativeWorkerEvents = {
-  started: [];
-  message: [unknown];
-  messageerror: [Error];
-  error: [Error];
-  exit: [number | undefined];
-  "execution-exit": [number | undefined];
-};
+export const NATIVE_WORKER_LIFETIMES_KEY = Symbol.for("openclaw.nativeWorkerLifetimes");
 
-/** The native lifetime owner, rather than a submitting task, owns these events. */
-export interface WorkerLifecycle {
-  readonly threadId: number;
-  postMessage(value: unknown, transferList?: readonly Transferable[]): void;
-  ref(): unknown;
-  unref(): unknown;
-  terminate(): Promise<unknown>;
-  on(event: "message", listener: (message: unknown) => void): unknown;
-  on(event: "error" | "messageerror", listener: (error: Error) => void): unknown;
-  once(event: "exit", listener: (code: number | undefined) => void): unknown;
-  removeListener(event: "exit", listener: () => void): unknown;
-  removeAllListeners(): unknown;
-  cpuUsage: Worker["cpuUsage"];
-  getHeapStatistics: Worker["getHeapStatistics"];
-}
+export type { NativeWorkerEvents, RetainedNativeWorker } from "@openclaw/worker-runtime/lifecycle";
 
-export type RetainedNativeWorker = WorkerLifecycle & {
-  readonly started: boolean;
-  readonly executionStopped: boolean;
-  on(event: "started", listener: () => void): unknown;
-  on(event: "execution-exit", listener: (code: number | undefined) => void): unknown;
-  service(): void;
-  stop(): RetainedOperation<void>;
-};
+export type NativeWorkerTaskPorts = { host: MessagePort; worker: MessagePort };
 
-/** Handle operations consume this owner contract without importing its controller. */
 export type NativeWorkerRuntime = {
   handles: { delete(id: number): boolean };
   failure?: Error;
   service(): void;
-  post(message: NativeWorkerRequest, transfers?: readonly Transferable[]): void;
+  post(message: NativeWorkerRequest, transfers?: Transferable[]): void;
   refreshReference(): void;
-  resourceBroker(): SpawnBrokerHost;
+  resourceBroker(): Pick<SpawnBrokerHost, "captureNativeResource" | "sealNativeResources">;
 };
 
 type NativeWorkerOptions = Omit<WorkerOptions, "env" | "transferList"> & {
@@ -57,7 +27,6 @@ type NativeWorkerOptions = Omit<WorkerOptions, "env" | "transferList"> & {
   shareEnvironment: boolean;
 };
 
-/** Captured with the execution source before its admission queue can yield. */
 export type NativeWorkerResourceDescriptor = Readonly<{
   moduleUrl: string;
   workerDataKey: string;
@@ -65,7 +34,6 @@ export type NativeWorkerResourceDescriptor = Readonly<{
   connect?: () => NativeWorkerResourceConnection;
 }>;
 
-/** The existing domain owner retains its counterpart and authoritative reader fences. */
 export type NativeWorkerResourceConnection = {
   port: MessagePort;
   service(): void;
@@ -78,13 +46,11 @@ type NativeWorkerResourceRequest = {
   attachment: BrokerResourceAttachment;
 };
 
-/** The original resource owner joins its native children before physical retirement. */
 export type NativeWorkerResourceOwner = {
   close(): Promise<void>;
   encodeCloseError?: (error: unknown) => unknown;
 };
 
-/** The resource owner exchanges plain messages; the host retains its real polling port. */
 export interface NativeWorkerResourcePort {
   on(event: "message", listener: (value: unknown) => void): unknown;
   on(event: "close", listener: () => void): unknown;
@@ -111,11 +77,11 @@ export type NativeWorkerRequest =
       options: NativeWorkerOptions;
       transferList: Transferable[];
       resource?: NativeWorkerResourceRequest;
+      taskPort?: MessagePort;
     }
   | { type: "post"; id: number; value: unknown; transferList: Transferable[] }
   | { type: "resource-owner"; id: number; sequence: number; value: unknown }
   | { type: "stop" | "release"; id: number }
-  | { type: "ref"; id: number; referenced: boolean }
   | { type: "cpu"; id: number; requestId: number; previous?: NodeJS.CpuUsage }
   | { type: "heap"; id: number; requestId: number };
 

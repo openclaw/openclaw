@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spawnPlacedAgentShell } from "../process/spawn-utils.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 
-vi.mock("node:fs", () => ({ statSync: vi.fn(() => ({ mtimeMs: 0, size: 0 })) }));
 vi.mock("node:fs/promises", () => ({
   default: {
     mkdir: vi.fn().mockResolvedValue(undefined),
@@ -12,8 +12,9 @@ vi.mock("node:fs/promises", () => ({
     access: vi.fn().mockResolvedValue(undefined),
   },
 }));
-vi.mock("../process/spawn-utils.js", () => ({
-  spawnProcess: vi.fn(() => {
+vi.mock("../process/spawn-utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/spawn-utils.js")>()),
+  spawnPlacedAgentShell: vi.fn(() => {
     const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
     queueMicrotask(() => child.emit("close", 0));
     return child;
@@ -52,7 +53,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot cache", () => {
       expect(fs.mkdir).toHaveBeenCalledTimes(loads);
     }
 
-    // Read newest first so probing a miss cannot evict an uncounted retained key.
     let retained = 1;
     for (let i = distinctKeys - 1; i >= 0; i--) {
       const loads = vi.mocked(fs.mkdir).mock.calls.length;
@@ -62,5 +62,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot cache", () => {
       }
     }
     expect(retained).toBe(128);
+    expect(vi.mocked(spawnPlacedAgentShell).mock.calls.length).toBe(0);
   });
 });

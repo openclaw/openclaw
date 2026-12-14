@@ -4,7 +4,6 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { VoiceCallConfig } from "./config.js";
 import type { CallRecord } from "./types.js";
 
-/** Setup and startup must resolve the same owner before provisioning telephony. */
 export function resolveVoiceCallAgentId(
   config: Pick<VoiceCallConfig, "agentId">,
   coreConfig: OpenClawConfig,
@@ -17,10 +16,11 @@ export function resolveVoiceCallAgentId(
       });
 }
 
-/** Keep one agent owner for the full call, including legacy stored records. */
-export function resolveCallAgentId(
-  call: Pick<CallRecord, "agentId">,
-  config: Pick<VoiceCallConfig, "agentId">,
-): string {
-  return normalizeAgentId(call.agentId ?? config.agentId);
+export function resolveCallAgentId(call: Pick<CallRecord, "agentId">): string {
+  if (!call.agentId?.trim()) {
+    throw new Error(
+      "Voice Call has no recorded agent owner. Start a new call and hang up any remaining call with your provider; saved history is unchanged.",
+    );
+  }
+  return normalizeAgentId(call.agentId);
 }

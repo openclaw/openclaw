@@ -7,14 +7,13 @@ import {
   buildCredentialSafetyPrompt,
   buildDelegationGuidanceSection,
   buildHarnessVisibleReplyGuidance,
-  buildSkillWorkshopPromptSection,
   buildTemporalContextText,
   buildUiPresentationPrompt,
-  buildWatchedSessionsHarnessContext,
   embeddedAgentLog,
+  listToolPromptGuidance,
   prepareAgentWorkspaceContext,
+  prepareWatchedSessionsHarnessContext,
   resolveMainSessionDelegationMode,
-  SKILL_WORKSHOP_TOOL_NAME,
   type AgentHarnessAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentsApiEnvironment } from "./config.js";
@@ -47,21 +46,18 @@ const INLINE_IMAGE_INPUT_CAPABILITY_NOTICE =
 const OMITTED_IMAGE_REPLY_GUIDANCE =
   "Continue the task without claiming to have viewed the omitted images.";
 
-// The attachment owner prepared originals, so the model can inspect their execution paths.
 const IMAGE_RECOVERY_WITH_PREPARED_ATTACHMENTS = [
   INLINE_IMAGE_INPUT_CAPABILITY_NOTICE,
   "Original attachments are available at the prepared execution paths above. Use any supplied text or inspect those files with available tools to try another approach.",
   OMITTED_IMAGE_REPLY_GUIDANCE,
 ].join(" ");
 
-// No execution paths are confirmed for the current originals, even if an upload began.
 const IMAGE_RECOVERY_WITHOUT_PREPARED_ATTACHMENTS = [
   INLINE_IMAGE_INPUT_CAPABILITY_NOTICE,
   "No confirmed execution paths are available for this message's original attachments. Use supplied text or available tools that can access the originals, or ask for a text description if the image is necessary and remains inaccessible.",
   OMITTED_IMAGE_REPLY_GUIDANCE,
 ].join(" ");
 
-/** The native session owns this snapshot until OpenClaw resets its binding. */
 export async function buildAgentsApiInstructions(
   params: AgentHarnessAttemptParamsV2,
   tools: readonly AgentToolParam.AgentToolConfigParamFunction[],
@@ -75,8 +71,6 @@ export async function buildAgentsApiInstructions(
     workspaceDir,
     toolNames,
   });
-  // Use the same loader, privacy rules, personal-user selection and budgets as Codex.
-  // Preparation failure must remain retryable before a native session is bound.
   const workspace = await prepareAgentWorkspaceContext({
     scope: "full",
     workspaceDir,
@@ -125,9 +119,7 @@ export async function buildAgentsApiInstructions(
           ...workspace.memoryReferenceFiles.map((file) => `- ${file.path}`),
         ].join("\n\n")
       : undefined,
-    toolNames.has(SKILL_WORKSHOP_TOOL_NAME)
-      ? buildSkillWorkshopPromptSection().join("\n")
-      : undefined,
+    listToolPromptGuidance(toolNames).join("\n\n"),
     delegationAvailable
       ? buildDelegationGuidanceSection({
           mode: resolveMainSessionDelegationMode(params),
@@ -148,8 +140,6 @@ export async function buildAgentsApiInstructions(
           messageTool,
         })
       : undefined,
-    // Without Gateway control tools, omit the shared builder's CLI setup hint:
-    // the hosted VM cannot configure the Gateway with a local OpenClaw CLI.
     buildCredentialSafetyPrompt(
       toolNames.has("openclaw") || toolNames.has("gateway")
         ? { controlToolsAvailable: true }
@@ -160,71 +150,66 @@ export async function buildAgentsApiInstructions(
   ]);
 }
 
-export function buildAgentsApiTurnInput(
+export async function buildAgentsApiTurnInput(
   params: AgentHarnessAttemptParamsV2,
   tools: readonly AgentToolParam.AgentToolConfigParamFunction[],
   prompt: string,
   mappingText: string,
   environmentType: AgentsApiEnvironment["type"],
+  assertCurrent: () => void,
   attachmentFeedback?: string,
-): string {
-  // Deduplicate only after prompt hooks; a replacement prompt still needs
-  // the workspace owner's freshly prepared executor paths.
+): Promise<string> {
   const attachmentNote =
     environmentType === "self_hosted" && prompt.endsWith(`\n\n${mappingText}`) ? "" : mappingText;
+  async function buildAgentsApiTurnContext(): Promise<string | undefined> {
+    if (!shouldIncludeAgentHarnessRuntimeContext(params)) {
+      return undefined;
+    }
+    const toolNames = new Set(tools.map((tool) => tool.name));
+    return joinSections([
+      "OpenClaw runtime context for this turn (replaces earlier runtime facts):",
+      buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
+        configuredTimezone: params.config?.agents?.defaults?.userTimezone,
+        sessionStatusAvailable: toolNames.has("session_status"),
+      }),
+      params.hostCapabilities.activeComputerContext?.() ??
+        "Current active computer: active_node=unknown (host presence unavailable)",
+      buildHarnessVisibleReplyGuidance({
+        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+        messageToolAvailable: toolNames.has("message"),
+        currentConversation: {
+          agentSessionKey: params.sessionKey,
+          currentChannelProvider: params.messageChannel ?? params.messageProvider,
+          currentChannelId: params.currentChannelId,
+          currentMessagingTarget: params.currentMessagingTarget,
+        },
+        requireExplicitMessageTarget: params.requireExplicitMessageTarget,
+        messageToolFinalByDefault: params.messageToolFinalByDefault,
+      }),
+      params.permissionChange?.notice,
+      await prepareWatchedSessionsHarnessContext({
+        config: params.config,
+        sessionKey: params.sessionKey,
+        toolNames,
+        assertCurrent,
+      }),
+      "Current user request:",
+    ]);
+  }
   return [
-    buildAgentsApiTurnContext(params, tools),
+    await buildAgentsApiTurnContext(),
     prompt,
     attachmentNote,
     attachmentFeedback,
-    buildAgentsApiImageInputNotice(params.images, mappingText),
+    params.images?.length
+      ? mappingText
+        ? IMAGE_RECOVERY_WITH_PREPARED_ATTACHMENTS
+        : IMAGE_RECOVERY_WITHOUT_PREPARED_ATTACHMENTS
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");
-}
-
-function buildAgentsApiImageInputNotice(
-  images: AgentHarnessAttemptParamsV2["images"],
-  mappingText: string,
-): string | undefined {
-  if (!images?.length) {
-    return undefined;
-  }
-  return mappingText
-    ? IMAGE_RECOVERY_WITH_PREPARED_ATTACHMENTS
-    : IMAGE_RECOVERY_WITHOUT_PREPARED_ATTACHMENTS;
-}
-
-/** Current facts use the existing input carrier, not immutable session instructions. */
-function buildAgentsApiTurnContext(
-  params: AgentHarnessAttemptParamsV2,
-  tools: readonly AgentToolParam.AgentToolConfigParamFunction[],
-): string | undefined {
-  if (!shouldIncludeAgentHarnessRuntimeContext(params)) {
-    return undefined;
-  }
-  const toolNames = new Set(tools.map((tool) => tool.name));
-  return joinSections([
-    "OpenClaw runtime context for this turn (replaces earlier runtime facts):",
-    buildTemporalContextText({
-      configuredTimezone: params.config?.agents?.defaults?.userTimezone,
-      sessionStatusAvailable: toolNames.has("session_status"),
-    }),
-    params.hostCapabilities.activeComputerContext?.() ??
-      "Current active computer: active_node=unknown (host presence unavailable)",
-    buildHarnessVisibleReplyGuidance({
-      sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-      messageToolAvailable: toolNames.has("message"),
-      requireExplicitMessageTarget: params.requireExplicitMessageTarget,
-    }),
-    params.permissionChange?.notice,
-    buildWatchedSessionsHarnessContext({
-      config: params.config,
-      sessionKey: params.sessionKey,
-      toolNames,
-    }),
-    "Current user request:",
-  ]);
 }
 
 function joinSections(sections: readonly (string | undefined)[]): string {

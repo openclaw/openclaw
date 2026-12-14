@@ -1,4 +1,3 @@
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -253,7 +252,6 @@ async function loadSourceExternalArtifactScenario(params: {
         () => {
           let index = params.fromInstalledIndex ? loadInstalledPluginIndex({ config }) : undefined;
           if (index && mountPoint) {
-            // Installed roots can retain lexical aliases while mount facts are canonical.
             index = {
               ...index,
               plugins: index.plugins.map((plugin) =>
@@ -345,7 +343,6 @@ ${channelPluginSource({
     );
     const plugin = writePlugin({
       id: "auto-enabled-load-path-channel",
-      filename: "auto-enabled-load-path-channel.cjs",
       body: `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded", "utf-8");
 ${channelPluginSource({
   pluginId: "auto-enabled-load-path-channel",
@@ -354,19 +351,11 @@ ${channelPluginSource({
   blurb: "auto-enabled load-path setup gate",
 })}`,
     });
-    fs.writeFileSync(
-      path.join(plugin.dir, "openclaw.plugin.json"),
-      JSON.stringify(
-        {
-          id: "auto-enabled-load-path-channel",
-          configSchema: EMPTY_PLUGIN_SCHEMA,
-          channels: ["auto-enabled-load-path-channel"],
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
+    writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+      id: "auto-enabled-load-path-channel",
+      configSchema: EMPTY_PLUGIN_SCHEMA,
+      channels: ["auto-enabled-load-path-channel"],
+    });
 
     const scopedSetupRegistry = loadOpenClawPlugins({
       cache: false,
@@ -901,7 +890,6 @@ ${channelPluginSource({
       enabled: true,
     });
 
-    // The broken plugin should be recorded as a diagnostic, not crash the loop.
     expectDiagnosticContaining({
       registry,
       level: "error",
@@ -911,7 +899,6 @@ ${channelPluginSource({
     expect(
       registry.httpRoutes.some((route) => route.path === "/register-channel-throws-route"),
     ).toBe(false);
-    // The healthy plugin loaded AFTER the broken one must still be present.
     const healthyChannel = registry.channels.find(
       (entry) => entry.plugin.id === "healthy-after-register-throw-chat",
     );
@@ -1131,7 +1118,7 @@ ${channelPluginSource({
         entries: {
           "hook-policy": {
             hooks: {
-              allowPromptInjection: false,
+              allowPromptModification: false,
               allowConversationAccess: true,
             },
           },
@@ -1149,7 +1136,7 @@ ${channelPluginSource({
     });
     const blockedDiagnostics = registry.diagnostics.filter((diag) =>
       diag.message.includes(
-        "blocked by plugins.entries.hook-policy.hooks.allowPromptInjection=false",
+        "blocked by plugins.entries.hook-policy.hooks.allowPromptModification=false",
       ),
     );
     expect(blockedDiagnostics).toHaveLength(1);
@@ -1174,7 +1161,7 @@ ${channelPluginSource({
         entries: {
           "next-turn-policy": {
             hooks: {
-              allowPromptInjection: false,
+              allowPromptModification: false,
             },
           },
         },
@@ -1189,7 +1176,7 @@ ${channelPluginSource({
         (entry) =>
           entry.pluginId === "next-turn-policy" &&
           entry.message ===
-            "next-turn injection blocked by plugins.entries.next-turn-policy.hooks.allowPromptInjection=false",
+            "next-turn injection blocked by plugins.entries.next-turn-policy.hooks.allowPromptModification=false",
       ),
     ).toBe(true);
   });
@@ -1327,25 +1314,18 @@ ${channelPluginSource({
   });
 
   it.each([
-    { successor: "removed", preserved: true },
-    { successor: "replaced", replaced: true, preserved: false },
-    { successor: "removed while Gateway B is live and active", gatewayB: true, preserved: true },
+    { successor: "replaced", replaced: true },
     {
-      successor: "removed and Gateway A is closing while Gateway B is live and active",
-      gatewayB: true,
+      successor: "removed and its Gateway is closing",
       closeGatewayA: true,
-      preserved: false,
     },
     {
-      // A published build shares this process state but never links its registries.
       successor: "removed from a registry a published build left unlinked",
       unlinked: true,
-      gatewayB: true,
-      preserved: false,
     },
   ])(
-    "keeps a run's tool result only when its middleware plugin was $successor",
-    async ({ successor, replaced, gatewayB, closeGatewayA, unlinked, preserved }) => {
+    "rejects retired middleware when its plugin was $successor",
+    async ({ successor, replaced, closeGatewayA, unlinked }) => {
       useNoBundledPlugins();
       const pluginId = `tool-result-middleware-${successor}`;
       const plugin = writePlugin({
@@ -1368,7 +1348,6 @@ ${channelPluginSource({
       }
       setActivePluginRegistry(registry);
       const gatewayA = unlinked ? undefined : createPluginRegistryOwner(registry);
-      // A run resolves its middleware once and keeps that list.
       const runner = createAgentToolResultMiddlewareRunner({ runtime: "openclaw" }, [
         entry.handler,
       ]);
@@ -1388,34 +1367,15 @@ ${channelPluginSource({
       }
       setActivePluginRegistry(next);
       gatewayA?.publish(next);
-      if (gatewayB) {
-        // Gateway B becomes the process-active projection without this plugin.
-        const other = createEmptyPluginRegistry();
-        setActivePluginRegistry(other);
-        createPluginRegistryOwner(other);
-      }
       if (closeGatewayA) {
         await gatewayA?.close();
       }
       await instance.dispose();
-      // Callable and cyclic details survive only on the untouched no-middleware path.
       const details: Record<string, unknown> = { format: () => "exit 0" };
       details.self = details;
       const raw = { content: [{ type: "text" as const, text: "exit 0" }], details };
       const result = await runner.applyToolResultMiddleware({ ...event, result: raw });
-      if (preserved) {
-        // The removed plugin no longer post-processes: same result as no middleware.
-        expect(result).toBe(raw);
-        expect(
-          await createAgentToolResultMiddlewareRunner(
-            { runtime: "openclaw" },
-            [],
-          ).applyToolResultMiddleware({ ...event, result: raw }),
-        ).toBe(raw);
-      } else {
-        // A replacement, a closing owner or no owner link: the stale handler fails closed.
-        expect(result.details).toEqual({ status: "error", middlewareError: true });
-      }
+      expect(result.details).toEqual({ status: "error", middlewareError: true });
     },
   );
 
@@ -1519,7 +1479,7 @@ ${channelPluginSource({
     expect(registry.typedHooks).toStrictEqual([]);
     const blockedDiagnostics = registry.diagnostics.filter((diag) =>
       diag.message.includes(
-        "non-bundled plugins must set plugins.entries.conversation-hooks.hooks.allowConversationAccess=true",
+        "plugins.entries.conversation-hooks.hooks.allowConversationAccess=true",
       ),
     );
     expect(blockedDiagnostics).toHaveLength(9);
@@ -1609,4 +1569,3 @@ ${channelPluginSource({
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

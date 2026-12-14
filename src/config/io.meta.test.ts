@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { VERSION } from "../version.js";
 import { stampConfigWriteMetadata } from "./io.meta.js";
 import { computeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
@@ -21,7 +22,7 @@ const restricted = withModels(models, { allow: Object.keys(models) });
 const perAgent: OpenClawConfig = {
   agents: {
     defaults: legacy.agents?.defaults,
-    list: [{ id: "worker", models: { "anthropic/claude-sonnet-4-6": {} } }],
+    entries: { worker: { models: { "anthropic/claude-sonnet-4-6": {} } } },
   },
 };
 
@@ -49,18 +50,51 @@ describe("config write metadata stamping", () => {
   ];
   it.each(cases)("%s", (_name, previous, next, policy) => {
     const original = structuredClone({ previous, next });
-    const stamped = stampConfigWriteMetadata(
-      next,
-      "2026-07-18T00:00:00.000Z",
-      "2026.7.2",
-      previous,
-    );
+    const stamped = stampConfigWriteMetadata(next, "2026.7.2", previous);
     expect(stamped.agents?.defaults?.modelPolicy).toEqual(policy);
-    expect(stamped.agents?.list).toEqual(next.agents?.list);
+    expect(stamped.agents?.entries).toEqual(next.agents?.entries);
     expect(stamped.meta?.migrations?.modelPolicyAllowlist).toBe(true);
     expect(stamped.meta?.lastTouchedVersion).toBe("2026.7.2");
     expect({ previous, next }).toEqual(original);
   });
+
+  it("keeps the implicit-model era version until a primary is configured", () => {
+    const previous: OpenClawConfig = { meta: { lastTouchedVersion: "2026.11.6" } };
+    const unrelated = { ...previous, gateway: { port: 18_880 } };
+    expect(stampConfigWriteMetadata(unrelated, undefined, previous).meta?.lastTouchedVersion).toBe(
+      "2026.11.6",
+    );
+    const chosen = { ...previous, agents: { defaults: { model: "openai/gpt-6-astra" } } };
+    expect(stampConfigWriteMetadata(chosen, undefined, previous).meta?.lastTouchedVersion).toBe(
+      VERSION,
+    );
+  });
+
+  it("keeps an unversioned existing config unstamped until a primary is configured", () => {
+    const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };
+    const first = stampConfigWriteMetadata(unrelated, undefined, {});
+    expect(first.meta?.lastTouchedVersion).toBeUndefined();
+    expect(
+      stampConfigWriteMetadata(first, undefined, first).meta?.lastTouchedVersion,
+    ).toBeUndefined();
+    const chosen = { ...first, agents: { defaults: { model: "local-fixture/chat" } } };
+    expect(stampConfigWriteMetadata(chosen, undefined, first).meta?.lastTouchedVersion).toBe(
+      VERSION,
+    );
+    expect(stampConfigWriteMetadata(unrelated, undefined, null).meta?.lastTouchedVersion).toBe(
+      VERSION,
+    );
+  });
+
+  it.each([undefined, {}, { meta: { lastTouchedVersion: "2026.11.6" } }])(
+    "honors an explicit version stamp without choosing a primary (previous: %j)",
+    (previous) => {
+      const stamped = stampConfigWriteMetadata({}, "9999.1.1", previous);
+      expect(stamped.meta?.lastTouchedVersion).toBe("9999.1.1");
+      expect(stamped.agents?.defaults?.model).toBeUndefined();
+      expect(stamped.meta?.migrations?.utilityModelSeparation).toBeUndefined();
+    },
+  );
 
   it("preserves a restriction containing wildcard, alias and selector refs", () => {
     const modelMap = {
@@ -72,7 +106,7 @@ describe("config write metadata stamping", () => {
       "openrouter:free": {},
     };
     const previous = withModels(modelMap);
-    const stamped = stampConfigWriteMetadata(previous, undefined, undefined, previous);
+    const stamped = stampConfigWriteMetadata(previous, undefined, previous);
     expect(stamped.agents?.defaults?.modelPolicy?.allow).toEqual(Object.keys(modelMap));
     expect(stamped.meta?.migrations?.modelPolicyAllowlist).toBe(true);
     expect(validateConfigObjectRaw(stamped)).toEqual({ ok: true, config: expect.anything() });
@@ -83,7 +117,7 @@ describe("config write metadata stamping", () => {
     (candidateMarker) => {
       const previous = withModels({ bare: {} });
       const next = { ...previous, ...(candidateMarker ? { meta: marker } : {}) };
-      const stamped = stampConfigWriteMetadata(next, undefined, undefined, previous);
+      const stamped = stampConfigWriteMetadata(next, undefined, previous);
       expect(stamped.agents).toEqual(next.agents);
       expect(stamped.meta?.migrations?.modelPolicyAllowlist).toBeUndefined();
       expect(validateConfigObjectRaw(stamped)).toEqual({ ok: true, config: expect.anything() });
@@ -92,4 +126,25 @@ describe("config write metadata stamping", () => {
       ).toEqual(["bare"]);
     },
   );
+
+  it("extends only pre-split skill_workshop policy once, then records the split", () => {
+    const previous: OpenClawConfig = {
+      tools: { allow: ["skill_workshop"], deny: ["exec"] },
+      agents: { entries: { main: { tools: { allow: ["read"] } } } },
+    };
+    const next: OpenClawConfig = {
+      tools: previous.tools,
+      agents: { entries: { main: { tools: { deny: ["skill_workshop"] } } } },
+    };
+    const stamped = stampConfigWriteMetadata(next, undefined, previous);
+    expect(stamped.tools?.allow).toEqual(["skill_workshop", "skill_library"]);
+    expect(stamped.agents?.entries?.main?.tools?.deny).toEqual(["skill_workshop"]);
+    expect(stamped.meta?.migrations?.skillLibraryToolSplit).toBe(true);
+    const fresh = stampConfigWriteMetadata(previous, undefined, null);
+    expect(fresh.tools?.allow).toEqual(["skill_workshop"]);
+    expect(fresh.meta?.migrations?.skillLibraryToolSplit).toBe(true);
+    const restamped = stampConfigWriteMetadata({ tools: previous.tools }, undefined, stamped);
+    expect(restamped.tools?.allow).toEqual(["skill_workshop"]);
+    expect(restamped.meta?.migrations?.skillLibraryToolSplit).toBe(true);
+  });
 });

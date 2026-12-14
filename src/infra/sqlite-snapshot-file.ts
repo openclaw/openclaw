@@ -1,35 +1,63 @@
 import fsSync, { type BigIntStats, type Stats } from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { hashFileDescriptorSync, sameFileMutationFingerprint } from "./file-descriptor.js";
+import fs, { type FileHandle } from "node:fs/promises";
+import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
+import { sha256File } from "./directory-durability.js";
+import {
+  hashFileDescriptorSync,
+  sameFileMutationFingerprint,
+  type FileMutationFingerprint,
+} from "./file-descriptor.js";
 
 export type SqliteFileContent = {
   sha256: string;
   sizeBytes: number;
 };
 
-export function assertPublishedFileIdentitySync(filePath: string, expectedIdentity: Stats): void {
-  const currentIdentity = fsSync.lstatSync(filePath);
-  if (
-    !currentIdentity.isFile() ||
-    !sameFileIdentity(expectedIdentity, currentIdentity) ||
-    expectedIdentity.size !== currentIdentity.size ||
-    expectedIdentity.mtimeMs !== currentIdentity.mtimeMs ||
-    expectedIdentity.ctimeMs !== currentIdentity.ctimeMs ||
-    expectedIdentity.birthtimeMs !== currentIdentity.birthtimeMs
-  ) {
+export function assertExpectedContent(
+  actual: SqliteFileContent,
+  expected: SqliteFileContent,
+  filePath: string,
+): void {
+  if (actual.sizeBytes !== expected.sizeBytes) {
+    throw new Error(
+      `SQLite snapshot size mismatch for ${filePath}: expected ${expected.sizeBytes}, got ${actual.sizeBytes}`,
+    );
+  }
+  if (actual.sha256 !== expected.sha256) {
+    throw new Error(
+      `SQLite snapshot hash mismatch for ${filePath}: expected ${expected.sha256}, got ${actual.sha256}`,
+    );
+  }
+}
+
+export function assertPublishedFileIdentitySync(
+  filePath: string,
+  expectedIdentity: BigIntStats,
+  expectedContent: SqliteFileContent,
+): void {
+  const currentIdentity = fsSync.lstatSync(filePath, { bigint: true });
+  if (!currentIdentity.isFile() || !sameFileStatFingerprint(expectedIdentity, currentIdentity)) {
     throw new Error(`SQLite snapshot file changed: ${filePath}`);
+  }
+  if (
+    expectedIdentity.mtimeMs !== currentIdentity.mtimeMs ||
+    expectedIdentity.ctimeMs !== currentIdentity.ctimeMs
+  ) {
+    assertExpectedContent(
+      hashPublishedFileSync(filePath, expectedIdentity),
+      expectedContent,
+      filePath,
+    );
   }
 }
 
 export function assertOpenFileIdentitySync(
   fileDescriptor: number,
   filePath: string,
-  expectedIdentity: Stats,
+  expectedIdentity: FileIdentityStat,
 ): void {
-  const openedIdentity = fsSync.fstatSync(fileDescriptor);
-  const currentIdentity = fsSync.lstatSync(filePath);
+  const openedIdentity = fsSync.fstatSync(fileDescriptor, { bigint: true });
+  const currentIdentity = fsSync.lstatSync(filePath, { bigint: true });
   if (
     !openedIdentity.isFile() ||
     !currentIdentity.isFile() ||
@@ -42,16 +70,20 @@ export function assertOpenFileIdentitySync(
 
 export function hashPublishedFileSync(
   filePath: string,
-  expectedIdentity: Stats,
+  expectedIdentity: FileIdentityStat,
+  hashDescriptor: (fileDescriptor: number) => SqliteFileContent = hashFileDescriptorSync,
 ): SqliteFileContent {
   const fileDescriptor = fsSync.openSync(filePath, "r");
   try {
     assertOpenFileIdentitySync(fileDescriptor, filePath, expectedIdentity);
     const initialStat = fsSync.fstatSync(fileDescriptor, { bigint: true });
-    const content = hashFileDescriptorSync(fileDescriptor);
+    const content = hashDescriptor(fileDescriptor);
     const finalStat = fsSync.fstatSync(fileDescriptor, { bigint: true });
     if (!sameFileMutationFingerprint(initialStat, finalStat)) {
-      throw new Error(`SQLite snapshot file changed while reading: ${filePath}`);
+      if (!sameFileStatFingerprint(initialStat, finalStat)) {
+        throw new Error(`SQLite snapshot file changed while reading: ${filePath}`);
+      }
+      assertExpectedContent(hashDescriptor(fileDescriptor), content, filePath);
     }
     assertOpenFileIdentitySync(fileDescriptor, filePath, expectedIdentity);
     return content;
@@ -62,24 +94,26 @@ export function hashPublishedFileSync(
 
 export function removePublishedTargetIfOwned(
   filePath: string,
-  expectedIdentity: Stats | BigIntStats,
-  requireFingerprint = false,
+  expectedIdentity: FileIdentityStat,
+  expectedFingerprint?: Stats | BigIntStats,
 ): boolean {
-  let currentIdentity: Stats | BigIntStats;
+  let currentIdentity: BigIntStats;
+  let currentFingerprint: Stats | BigIntStats;
   try {
-    currentIdentity = fsSync.lstatSync(filePath, {
-      bigint: typeof expectedIdentity.ino === "bigint",
-    });
+    currentIdentity = fsSync.lstatSync(filePath, { bigint: true });
+    currentFingerprint =
+      expectedFingerprint && typeof expectedFingerprint.size === "number"
+        ? fsSync.lstatSync(filePath)
+        : currentIdentity;
   } catch {
     return false;
   }
   const fingerprintMatches =
-    !requireFingerprint ||
-    (expectedIdentity.size === currentIdentity.size &&
-      expectedIdentity.mtimeMs === currentIdentity.mtimeMs &&
-      expectedIdentity.ctimeMs === currentIdentity.ctimeMs &&
-      expectedIdentity.birthtimeMs === currentIdentity.birthtimeMs);
-  // Unknown Windows identity can admit a read, but cannot authorize deletion.
+    !expectedFingerprint ||
+    (expectedFingerprint.size === currentFingerprint.size &&
+      expectedFingerprint.mtimeMs === currentFingerprint.mtimeMs &&
+      expectedFingerprint.ctimeMs === currentFingerprint.ctimeMs &&
+      expectedFingerprint.birthtimeMs === currentFingerprint.birthtimeMs);
   const unknownIdentity =
     process.platform === "win32" &&
     [expectedIdentity.dev, expectedIdentity.ino, currentIdentity.dev, currentIdentity.ino].some(
@@ -93,8 +127,6 @@ export function removePublishedTargetIfOwned(
   ) {
     return false;
   }
-  // Node has no cross-platform unlink-by-inode primitive. Keep the ownership
-  // check and unlink synchronous so no in-process task can replace the path.
   try {
     fsSync.unlinkSync(filePath);
     return true;
@@ -104,40 +136,76 @@ export function removePublishedTargetIfOwned(
 }
 
 export function sameFileStatFingerprint(
-  left: Stats | BigIntStats,
-  right: Stats | BigIntStats,
+  left: Pick<Stats | BigIntStats, "dev" | "ino" | "size">,
+  right: Pick<Stats | BigIntStats, "dev" | "ino" | "size">,
 ): boolean {
-  // Creating the publication hard link changes source ctime, so compare the
-  // mutation fields that remain stable for the same bytes and pathname owner.
-  return (
-    sameFileIdentity(left, right) &&
-    left.size === right.size &&
-    left.mtimeMs === right.mtimeMs &&
-    left.birthtimeMs === right.birthtimeMs
-  );
+  return sameFileIdentity(left, right) && left.size === right.size;
 }
 
-export async function removePublicationStagingDirectory(
-  stagingDir: string,
-  expectedIdentity: Stats,
+export async function assertMutationFingerprintUnchanged(
+  handle: FileHandle,
+  expected: FileMutationFingerprint,
+  filePath: string,
+  expectedContent: SqliteFileContent,
 ): Promise<void> {
-  const currentIdentity = await fs.lstat(stagingDir).catch(() => undefined);
-  if (!currentIdentity) {
-    return;
+  const current = await handle.stat({ bigint: true });
+  if (!sameFileMutationFingerprint(current, expected)) {
+    if (!sameFileStatFingerprint(current, expected)) {
+      throw new Error(`SQLite snapshot file changed while reading: ${filePath}`);
+    }
+    const { digest, bytes } = await sha256File(handle);
+    assertExpectedContent({ sha256: digest, sizeBytes: bytes }, expectedContent, filePath);
   }
-  if (!currentIdentity.isDirectory() || !sameFileIdentity(expectedIdentity, currentIdentity)) {
-    throw new Error(`SQLite publication staging directory changed: ${stagingDir}`);
-  }
-  const entries = await fs.readdir(stagingDir, { withFileTypes: true });
+}
+
+export async function assertOpenFileIdentity(
+  handle: FileHandle,
+  filePath: string,
+  expectedIdentity: FileIdentityStat,
+): Promise<void> {
+  const openedIdentity = await handle.stat({ bigint: true });
+  const currentIdentity = await fs.lstat(filePath, { bigint: true });
   if (
-    entries.length > 1 ||
-    entries.some((entry) => entry.name !== "database.sqlite" || !entry.isFile())
+    !openedIdentity.isFile() ||
+    !currentIdentity.isFile() ||
+    !sameFileIdentity(expectedIdentity, openedIdentity) ||
+    !sameFileIdentity(expectedIdentity, currentIdentity)
   ) {
-    throw new Error(`SQLite publication staging directory has unexpected contents: ${stagingDir}`);
+    throw new Error(`SQLite snapshot file changed: ${filePath}`);
   }
-  const stagedEntry = entries[0];
-  if (stagedEntry) {
-    await fs.unlink(path.join(stagingDir, stagedEntry.name));
+}
+
+export async function hashPublishedFile(
+  filePath: string,
+  expectedIdentity: FileIdentityStat,
+): Promise<SqliteFileContent> {
+  const handle = await fs.open(filePath, "r");
+  try {
+    return await hashOpenPublishedFile(handle, filePath, expectedIdentity);
+  } finally {
+    await handle.close();
   }
-  await fs.rmdir(stagingDir);
+}
+
+export async function hashOpenPublishedFile(
+  handle: FileHandle,
+  filePath: string,
+  expectedIdentity: FileIdentityStat,
+): Promise<SqliteFileContent> {
+  await assertOpenFileIdentity(handle, filePath, expectedIdentity);
+  const fingerprint = await handle.stat({ bigint: true });
+  const { digest, bytes } = await sha256File(handle);
+  const content = { sha256: digest, sizeBytes: bytes };
+  await assertMutationFingerprintUnchanged(handle, fingerprint, filePath, content);
+  await assertOpenFileIdentity(handle, filePath, expectedIdentity);
+  return content;
+}
+
+export type DeferredSqliteContentCheck = { identity: BigIntStats; content: SqliteFileContent };
+
+export async function assertDeferredSqliteContent(
+  filePath: string,
+  check: DeferredSqliteContentCheck,
+): Promise<void> {
+  assertExpectedContent(await hashPublishedFile(filePath, check.identity), check.content, filePath);
 }

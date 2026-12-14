@@ -1,14 +1,12 @@
 import path from "node:path";
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   resolveAgentWorkspaceDir,
-  resolveStateDir,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
-  buildSessionEntry,
   listSessionTranscriptCorpusEntriesForAgent,
-  resolveMemorySessionTargets,
+  resolveMemorySessionTargetsAsync,
+  streamSessionEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   isFileMissingError,
@@ -17,9 +15,8 @@ import {
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-paths";
 import {
-  borrowOpenClawAgentDatabase,
-  resolveOpenClawAgentSqlitePath,
-  withOpenClawAgentDatabaseWrite,
+  captureOpenClawAgentDatabaseExecution,
+  type OpenClawAgentDatabaseExecution,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { readMemoryPreimages } from "./dreaming-consolidation-artifacts.js";
 import { DREAMS_FILENAMES } from "./dreaming-dreams-file.js";
@@ -33,6 +30,7 @@ import {
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
 } from "./dreaming-state.js";
+import { captureMemoryAgentDatabaseOptions } from "./memory-agent-database.js";
 import {
   selectedMemoryLineageIdentity,
   type MemoryForgetLineageResult,
@@ -47,6 +45,7 @@ import { collectTranscriptWrites } from "./memory-forget-curated-writes.js";
 import { planMemoryIndex } from "./memory-forget-index-sources.js";
 import { summarizeParticipantMatches, type MemoryForgetReport } from "./memory-forget-report.js";
 import { withMemoryForgetWorker } from "./memory-forget-worker.js";
+import { commitMemoryRewrite } from "./memory-rewrite.js";
 import {
   listWorkspaceDirectory,
   listWorkspaceMemoryFiles,
@@ -55,17 +54,10 @@ import {
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
 import { SESSION_CORPUS_RELATIVE_DIR } from "./session-ingestion.js";
-import { commitMemoryContent, hashMemoryContent } from "./short-term-promotion-memory-write.js";
+import { hashMemoryContent } from "./short-term-promotion-memory-write.js";
 import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 
-type MemoryRewrite = {
-  absolutePath: string;
-  relativePath: string;
-  content: string;
-  remove: boolean;
-  expectedContent: string;
-};
 type MemoryForgetParams = {
   cfg: OpenClawConfig;
   agentId: string;
@@ -77,9 +69,9 @@ type MemoryForgetParams = {
 };
 
 type MemoryForgetContext = {
-  targets: ReturnType<typeof resolveMemorySessionTargets>;
-  databaseOptions: Parameters<typeof withOpenClawAgentDatabaseWrite>[0];
-  database?: ReturnType<typeof borrowOpenClawAgentDatabase>;
+  targets: Awaited<ReturnType<typeof resolveMemorySessionTargetsAsync>>;
+  databaseOptions: ReturnType<typeof captureMemoryAgentDatabaseOptions>;
+  database?: OpenClawAgentDatabaseExecution;
   origins?: MemoryEntryOrigin[];
   selectedEntryKeys: Set<string>;
   tombstoned: boolean;
@@ -93,14 +85,9 @@ export async function forgetMemoryEntries(params: MemoryForgetParams): Promise<M
   }
   const workspaceDir = resolveAgentWorkspaceDir(params.cfg, params.agentId);
   const run = async (): Promise<MemoryForgetReport> => {
-    const env = { ...process.env, OPENCLAW_STATE_DIR: resolveStateDir(process.env) };
-    const databaseOptions = {
-      agentId: params.agentId,
-      env,
-      path: resolveOpenClawAgentSqlitePath({ agentId: params.agentId, env }),
-    };
+    const databaseOptions = captureMemoryAgentDatabaseOptions(params.agentId);
     const context: MemoryForgetContext = {
-      targets: resolveMemorySessionTargets({
+      targets: await resolveMemorySessionTargetsAsync({
         agentId: params.agentId,
         storePath: resolveStorePath(params.cfg.session?.store, { agentId: params.agentId }),
         sessionIds: params.sessionIds,
@@ -120,10 +107,9 @@ export async function forgetMemoryEntries(params: MemoryForgetParams): Promise<M
         }
       }
     } finally {
-      context.database?.release();
+      await context.database?.release();
     }
   };
-  // Replanning retains this workspace owner and, once acquired, its exact database borrow.
   return params.dryRun ? run() : withMemoryWorkspaceLock(workspaceDir, run);
 }
 
@@ -161,6 +147,17 @@ async function forgetWorkspaceMemory(
       throw error;
     },
   );
+  const prepareRewrite = (
+    absolutePath: string,
+    expectedContent: string,
+    content: string | null,
+  ) => ({
+    absolutePath,
+    relativePath: path.relative(workspaceDir, absolutePath).replaceAll("\\", "/"),
+    content,
+    expectedContent,
+  });
+  type MemoryRewrite = ReturnType<typeof prepareRewrite>;
   const corpusRewrites: MemoryRewrite[] = [];
   const corpusSnippets = new Set<string>();
   let removedCorpusLines = 0;
@@ -176,8 +173,6 @@ async function forgetWorkspaceMemory(
         return true;
       }
       const snippet = /^\[[^\]]+#L\d+\]\s*(.+)$/u.exec(line.trimEnd())?.[1]?.trim();
-      // Ingestion only admits snippets of at least 12 characters; shorter
-      // malformed corpus rows must never trigger broad substring deletion.
       if (snippet && snippet.length >= 12) {
         corpusSnippets.add(snippet);
       }
@@ -186,13 +181,9 @@ async function forgetWorkspaceMemory(
     if (retained.length !== lines.length) {
       removedCorpusLines += lines.length - retained.length;
       const rewritten = retained.join("\n");
-      corpusRewrites.push({
-        absolutePath,
-        relativePath: path.relative(workspaceDir, absolutePath).replaceAll("\\", "/"),
-        content: rewritten,
-        remove: rewritten.trim().length === 0,
-        expectedContent: content,
-      });
+      corpusRewrites.push(
+        prepareRewrite(absolutePath, content, rewritten.trim().length === 0 ? null : rewritten),
+      );
     }
   }
 
@@ -204,9 +195,11 @@ async function forgetWorkspaceMemory(
   const memoryFiles = await listWorkspaceMemoryFiles(
     workspaceDir,
     DREAMS_FILENAMES.map((name) => path.join(workspaceDir, name)),
+    undefined,
+    undefined,
+    false,
   );
   for (const absolutePath of memoryFiles) {
-    // Corpus evidence must survive until every dependent artifact is clean.
     if (path.dirname(absolutePath) === corpusDir) {
       continue;
     }
@@ -224,13 +217,7 @@ async function forgetWorkspaceMemory(
       );
     }
     if (scrubbed.content !== content) {
-      memoryRewrites.push({
-        absolutePath,
-        relativePath: path.relative(workspaceDir, absolutePath).replaceAll("\\", "/"),
-        content: scrubbed.content,
-        remove: false,
-        expectedContent: content,
-      });
+      memoryRewrites.push(prepareRewrite(absolutePath, content, scrubbed.content));
       removedMemoryEntries += scrubbed.removedEntries;
       removedMemoryLines += scrubbed.removedLines;
     }
@@ -254,6 +241,7 @@ async function forgetWorkspaceMemory(
     readMemoryPreimages(workspaceDir),
     listMemoryArtifactProvenance({ workspaceDir }),
     listSessionTranscriptCorpusEntriesForAgent(params.agentId, {
+      config: params.cfg,
       readOnly: true,
       includeContentRevision: false,
     }),
@@ -327,7 +315,9 @@ async function forgetWorkspaceMemory(
       (entry.artifactKind === "archive-artifact" &&
         (!entry.sessionKind || entry.sessionKind === "unknown"))
     ) {
-      const parsed = await buildSessionEntry(entry.sessionFile, {
+      const parsed = await streamSessionEntry(entry.sessionFile, {
+        generatedByDreamingNarrative: entry.generatedByDreamingNarrative === true,
+        generatedByCronRun: entry.generatedByCronRun === true,
         ...(entry.transcriptSource === "sqlite"
           ? { agentId: entry.agentId, sessionId: entry.sessionId, storePath: entry.storePath }
           : {}),
@@ -356,10 +346,11 @@ async function forgetWorkspaceMemory(
   );
   const indexPlan = await planMemoryIndex(
     {
-      agentId: params.agentId,
       changedPaths,
       removedPaths: new Set(
-        corpusRewrites.filter((rewrite) => rewrite.remove).map((rewrite) => rewrite.relativePath),
+        corpusRewrites
+          .filter((rewrite) => rewrite.content === null)
+          .map((rewrite) => rewrite.relativePath),
       ),
       sessionIds,
       excludedSessionIds,
@@ -408,28 +399,16 @@ async function forgetWorkspaceMemory(
     return { kind: "complete", report };
   }
 
-  context.database ??= await withOpenClawAgentDatabaseWrite(context.databaseOptions, () =>
-    borrowOpenClawAgentDatabase(context.databaseOptions),
-  );
-  const { db } = context.database;
+  context.database ??= captureOpenClawAgentDatabaseExecution(context.databaseOptions);
+  const execution = context.database;
   const acceptLineage = (lineage: MemoryForgetLineageResult): boolean => {
     if (lineage.current) {
       return true;
     }
-    // Keep observed selected keys even if another workspace later removes their rows.
     context.origins = lineage.origins;
-    for (const origin of lineage.origins) {
-      if (sessionIds.has(origin.sessionId)) {
-        context.selectedEntryKeys.add(origin.entryKey);
-      }
-    }
     return false;
   };
   const chunkIds = indexPlan.chunks.map((chunk) => chunk.id);
-  const extensionPath =
-    chunkIds.length > 0 && indexPlan.hasVectorTable
-      ? expectDefined(indexPlan.extensionPath, "memory forget vector preparation")
-      : undefined;
   const lineage = {
     agentId: params.agentId,
     sessionIds: [...sessionIds],
@@ -438,8 +417,12 @@ async function forgetWorkspaceMemory(
   };
   const purged = await withMemoryForgetWorker(
     context.databaseOptions,
-    db,
-    { kind: "forget", prepareTombstones: !context.tombstoned, extensionPath },
+    execution,
+    {
+      kind: "forget",
+      prepareTombstones: !context.tombstoned,
+      extensionPath: indexPlan.extensionPath,
+    },
     async (scope) => {
       if (!context.tombstoned) {
         const marked = await scope.execute({ type: "forget.mark", input: lineage });
@@ -448,7 +431,6 @@ async function forgetWorkspaceMemory(
         }
         context.tombstoned = true;
       }
-      // The marker has committed. A purge failure must leave it durable for retry.
       return acceptLineage(
         await scope.execute({
           type: "forget.purge",
@@ -470,8 +452,6 @@ async function forgetWorkspaceMemory(
       delete phaseSignals.entries[key];
     }
     phaseSignals.updatedAt = nowIso;
-    // Phase signals are derived from recall rows. Remove them first so a
-    // later failure leaves the authoritative recall evidence for a retry.
     await writePhaseSignalStore(workspaceDir, phaseSignals);
   }
   if (retainedShortTerm.length !== shortTermEntries.length) {
@@ -499,20 +479,21 @@ async function forgetWorkspaceMemory(
     });
   }
   for (const rewrite of [...memoryRewrites, ...corpusRewrites]) {
-    await commitMemoryContent({
+    await commitMemoryRewrite({
       workspaceDir,
       filePath: rewrite.absolutePath,
+      relativePath: rewrite.relativePath,
       tempPrefix: `${path.basename(rewrite.absolutePath)}.forget`,
       expectedHash: hashMemoryContent(rewrite.expectedContent),
       expectedContent: rewrite.expectedContent,
       allowInPlaceFallback: true,
       conflictMessage: `${path.basename(rewrite.absolutePath)} changed before the memory forget rewrite could commit`,
-      content: rewrite.remove ? null : rewrite.content,
+      content: rewrite.content,
     });
   }
   await withMemoryForgetWorker(
     context.databaseOptions,
-    db,
+    execution,
     { kind: "forget", prepareTombstones: false },
     (scope) =>
       scope.execute({

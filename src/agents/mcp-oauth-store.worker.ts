@@ -1,7 +1,10 @@
-import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
-import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+import {
+  deferSqliteWorkerCommitReceipt,
+  requestSqliteWorkerOperationAdmission,
+} from "../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { ensureMcpOAuthPendingSchema } from "../state/openclaw-state-db-schema-additive.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -12,6 +15,10 @@ import type {
   WorkerOperationHandlers,
   WorkerOperations,
 } from "../state/worker-operation-registry.js";
+import {
+  projectMcpOAuthAuthorization,
+  type McpOAuthAuthorizationReceipt,
+} from "./mcp-oauth-authorization-facts.js";
 import {
   readMcpOAuthStoreInDatabase,
   replaceMcpOAuthStoreInDatabase,
@@ -24,7 +31,7 @@ import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
 type McpOAuthOwnedStore = { storeKey: string; identity: OpenClawStateLeaseIdentity };
 
 function assertStoreLease(
-  database: DatabaseSync,
+  database: EngineConnection,
   input: McpOAuthOwnedStore,
   stage: "transaction" | "commit" = "transaction",
 ): void {
@@ -34,19 +41,18 @@ function assertStoreLease(
   assertOpenClawStateLeaseWorkerOwnedInTransaction(database, input.identity, "write", stage);
 }
 
-const pendingSchemaDatabases = new WeakSet<DatabaseSync>();
+const pendingSchemaDatabases = new WeakSet<EngineConnection>();
 
-function ensurePendingSchema(database: DatabaseSync): void {
+function ensurePendingSchema(database: EngineConnection): void {
   if (pendingSchemaDatabases.has(database)) {
     return;
   }
   ensureMcpOAuthPendingSchema(database);
-  // First-use DDL and its cache entry share the outer transaction's outcome.
   deferSqlitePostCommitPublication(database, () => pendingSchemaDatabases.add(database));
 }
 
 function ownedWrite<Input extends McpOAuthOwnedStore, Result>(
-  operation: (database: DatabaseSync, input: Input, assertOwned: () => void) => Result,
+  operation: (database: EngineConnection, input: Input, assertOwned: () => void) => Result,
   pending = false,
 ) {
   return (input: Input, { open }: WorkerOperationContext): Result => {
@@ -59,7 +65,6 @@ function ownedWrite<Input extends McpOAuthOwnedStore, Result>(
           ensurePendingSchema(db);
         }
         const result = operation(db, input, assertOwned);
-        // The final grant can refuse a mutation and roll back the whole transaction.
         assertStoreLease(db, input, "commit");
         return result;
       },
@@ -68,7 +73,11 @@ function ownedWrite<Input extends McpOAuthOwnedStore, Result>(
   };
 }
 
-function deletePending(database: DatabaseSync, storeKey: string, assertOwned: () => void): void {
+function deletePending(
+  database: EngineConnection,
+  storeKey: string,
+  assertOwned: () => void,
+): void {
   assertOwned();
   executeSqliteQuerySync(
     database,
@@ -87,6 +96,11 @@ export const mcpOAuthOperations = {
         input.mutation,
       );
       replaceMcpOAuthStoreInDatabase(database, input.storeKey, result.store, assertOwned);
+      deferSqliteWorkerCommitReceipt(database, {
+        kind: "mcp-oauth-authorization",
+        storeKey: input.storeKey,
+        authorization: projectMcpOAuthAuthorization(result.store),
+      } satisfies McpOAuthAuthorizationReceipt);
       return result;
     },
   ),
@@ -134,7 +148,6 @@ export const mcpOAuthOperations = {
     true,
   ),
   "mcpOAuth.clear": ownedWrite((database, input: McpOAuthOwnedStore, assertOwned): void => {
-    // Doctor imports retired credentials only into an explicitly uninitialized row.
     replaceMcpOAuthStoreInDatabase(
       database,
       input.storeKey,
@@ -142,12 +155,16 @@ export const mcpOAuthOperations = {
       assertOwned,
     );
     deletePending(database, input.storeKey, assertOwned);
+    deferSqliteWorkerCommitReceipt(database, {
+      kind: "mcp-oauth-authorization",
+      storeKey: input.storeKey,
+      authorization: { authorizationId: null },
+    } satisfies McpOAuthAuthorizationReceipt);
   }, true),
   "mcpOAuth.clearPendingPrefix": (input: string, { open }): void => {
     const database = open();
     runOpenClawStateWriteTransaction(
       ({ db }) => {
-        // Requester key grammar excludes SQL wildcards; cleanup includes orphaned callbacks.
         requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
         ensurePendingSchema(db);
         executeSqliteQuerySync(

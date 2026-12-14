@@ -1,11 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
 
-/**
- * Resolves pnpm's global-dir from its active global package root.
- * pnpm 10 used `<globalDir>/<version>/node_modules`; pnpm 11 uses
- * `<globalDir>/v<version>` with isolated package projects below it.
- */
 export function resolvePnpmGlobalDirFromGlobalRoot(globalRoot?: string | null): string | null {
   const trimmed = globalRoot?.trim();
   if (!trimmed) {
@@ -22,7 +18,24 @@ export function resolvePnpmGlobalDirFromGlobalRoot(globalRoot?: string | null): 
   return /^\d+$/u.test(path.basename(layoutDir)) ? path.dirname(layoutDir) : null;
 }
 
-/** Native activation replaces the complete manager project, not only its package directory. */
+export function resolvePnpmHome(globalRoot?: string | null): string | null {
+  const globalDir = resolvePnpmGlobalDirFromGlobalRoot(globalRoot);
+  return globalDir && path.basename(globalDir) === "global" ? path.dirname(globalDir) : null;
+}
+
+export function resolvePnpmCommand(globalRoot?: string | null): string | undefined {
+  const home = resolvePnpmHome(globalRoot);
+  if (!home) {
+    return undefined;
+  }
+  const dirs =
+    path.basename(globalRoot ?? "") === "node_modules"
+      ? [home, path.join(home, "bin")]
+      : [path.join(home, "bin"), home];
+  const name = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+  return dirs.map((dir) => path.join(dir, name)).find(fs.existsSync);
+}
+
 export function resolveNativePackageProjectRoot(
   target: {
     manager: "npm" | "pnpm" | "bun";
@@ -41,8 +54,6 @@ export function resolveNativePackageProjectRoot(
   if (owner) {
     return owner.globalProjectRoot;
   }
-  // The selected Bun root can come from bunfig.toml rather than caller env.
-  // Its node_modules belongs to the complete enclosing project.
   const modules = target.globalRoot?.trim();
   if (!modules) {
     return null;

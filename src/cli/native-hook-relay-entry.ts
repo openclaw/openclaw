@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Dedicated cold-process entrypoint for native provider hook relays.
 import process from "node:process";
-import { drainProcessOutput } from "../process/output-drain.js";
 import { runNativeHookRelayCliFromArgv } from "./native-hook-relay-cli.js";
 
 process.title = "openclaw-hooks";
@@ -13,6 +11,4 @@ try {
     `native hook relay failed: ${error instanceof Error ? error.message : String(error)}\n`,
   );
 }
-// Preserve the outcome if the event loop drains before the unref'd flush backstop.
 process.exitCode = exitCode;
-drainProcessOutput(() => process.exit(exitCode));

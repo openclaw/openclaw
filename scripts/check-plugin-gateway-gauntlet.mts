@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Runs plugin lifecycle and gateway QA gauntlet probes with timing metrics.
 import type { StdioOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +13,7 @@ import {
 import { normalizeCsvOrLooseStringList } from "../packages/normalization-core/src/string-normalization.ts";
 import { chunkItems } from "../src/utils/chunk-items.ts";
 import { stripLeadingPackageManagerSeparator } from "./lib/arg-utils.mts";
+import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import {
   parseNonNegativeInt,
@@ -32,8 +32,6 @@ import {
   readQaSuiteSummary,
   selectPluginEntries,
 } from "./lib/plugin-gateway-gauntlet.mts";
-// Termination tests import this entrypoint in a child before publishing readiness.
-// Keep its record guard on the dependency-light script seam to avoid startup skew.
 import { isRecord } from "./lib/record-shared.mjs";
 
 const DEFAULT_QA_SCENARIOS = [
@@ -309,8 +307,6 @@ function readOptionalNonNegativeIntEnv(name: string) {
 }
 
 function shouldPromoteObservationGuardFailure(observation: GauntletObservation) {
-  // Setup and the first cold work command are still reported, but they are not
-  // stable enough to fail the gauntlet's steady-state regression guard.
   return observation?.phase !== "prebuild" && observation?.coldStart !== true;
 }
 
@@ -342,10 +338,6 @@ function openclawCommand(repoRoot: string, args: string[]) {
   };
 }
 
-function builtEntryPath(repoRoot: string) {
-  return path.join(repoRoot, "dist", "entry.js");
-}
-
 function selectSlashHelpAliases(plugin: PluginEntry, includePluginOwnedCliAliases: boolean) {
   return includePluginOwnedCliAliases
     ? plugin.cliCommandAliases
@@ -362,14 +354,7 @@ function requiresBuiltEntry(options: ReturnType<typeof parseArgs>, selectedPlugi
   if (options.skipSlashHelp) {
     return false;
   }
-  return selectedPlugins.some((plugin) => selectSlashHelpAliases(plugin, true).length > 0);
-}
-
-function sourceOpenclawCommand(repoRoot: string, args: string[]) {
-  return {
-    command: process.execPath,
-    args: [path.join(repoRoot, "scripts", "run-node.mjs"), ...args],
-  };
+  return selectedPlugins.some((plugin) => plugin.cliCommandAliases.length > 0);
 }
 
 export function toRepoRelativePath(repoRoot: string, absolutePath: string) {
@@ -378,12 +363,6 @@ export function toRepoRelativePath(repoRoot: string, absolutePath: string) {
     throw new Error(`Output path must stay inside repo root: ${absolutePath}`);
   }
   return relativePath;
-}
-
-function validateOutputDir(options: ReturnType<typeof parseArgs>, repoRoot: string) {
-  if (!options.skipQa) {
-    toRepoRelativePath(repoRoot, path.join(options.outputDir, "qa-suite"));
-  }
 }
 
 function createIsolatedEnv(repoRoot: string, runRoot: string) {
@@ -398,11 +377,7 @@ function createIsolatedEnv(repoRoot: string, runRoot: string) {
     { encoding: "utf8", mode: 0o600, flag: "wx" },
   );
   return {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: path.join(home, ".config"),
-    XDG_CACHE_HOME: path.join(home, ".cache"),
-    XDG_DATA_HOME: path.join(home, ".local", "share"),
+    ...createBuildSmokeEnv(home, process.env),
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH: configPath,
     OPENCLAW_QA_SUITE_PROGRESS: process.env.OPENCLAW_QA_SUITE_PROGRESS ?? "1",
@@ -582,7 +557,6 @@ export async function runMeasuredCommand(
       timeoutMs: timeoutMs ?? undefined,
       timeoutKillGraceMs,
       signalKillGraceMs: timeoutKillGraceMs,
-      // Windows retains the managed owner's ordinary completion contract.
       requireProcessTreeExit: process.platform !== "win32",
       onSignal(signal) {
         parentTerminationSignal ??= signal;
@@ -609,7 +583,6 @@ export async function runMeasuredCommand(
     timedOut = code === "ETIMEDOUT";
   }
   if (parentTerminationSignal && !hasUnjoinedWork(commandError)) {
-    // Preserve signal termination after cleanup, without admitting another probe.
     const terminationSignal = parentTerminationSignal;
     return await new Promise<never>(() => {
       process.kill(process.pid, terminationSignal);
@@ -812,7 +785,9 @@ async function runQaChunks(params: GauntletContext) {
       cwd: params.repoRoot,
       env: params.env,
       logDir: path.join(params.outputDir, "logs", "qa-suite"),
-      ...sourceOpenclawCommand(params.repoRoot, [
+      command: process.execPath,
+      args: [
+        path.join(params.repoRoot, "scripts", "run-node.mjs"),
         "qa",
         "suite",
         "--provider-mode",
@@ -823,7 +798,7 @@ async function runQaChunks(params: GauntletContext) {
         outputArg,
         ...params.qaScenarios.flatMap((scenario) => ["--scenario", scenario]),
         ...enabledPluginIds.flatMap((pluginId) => ["--enable-plugin", pluginId]),
-      ]),
+      ],
       label: `qa-${chunk.label}`,
       phase: "qa:rpc",
       timeoutMs: params.qaTimeoutMs,
@@ -852,7 +827,9 @@ async function runQaChunks(params: GauntletContext) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const repoRoot = path.resolve(options.repoRoot);
-  validateOutputDir(options, repoRoot);
+  if (!options.skipQa) {
+    toRepoRelativePath(repoRoot, path.join(options.outputDir, "qa-suite"));
+  }
   fs.mkdirSync(options.outputDir, { recursive: true });
   const runRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-plugin-gauntlet-"));
   let preserveRunRoot = options.keepRunRoot;
@@ -906,7 +883,7 @@ async function main() {
     const prebuildFailed = rows.some(
       (row) => row.phase === "prebuild" && (row.status !== 0 || row.timedOut),
     );
-    const entryPath = builtEntryPath(repoRoot);
+    const entryPath = path.join(repoRoot, "dist", "entry.js");
     const missingSkippedPrebuildEntry =
       selectedPlugins.length > 0 &&
       options.skipPrebuild &&

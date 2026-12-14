@@ -15,13 +15,9 @@ import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 
-// Harness runtime discovery feeds plugin preloading/setup. Only plugin runtimes
-// are selectable here; built-in OpenClaw/default runtime ids are excluded.
 function isSelectablePluginRuntime(runtime: string | undefined): runtime is string {
   return (
-    Boolean(runtime) &&
-    !isDefaultAgentRuntimeId(runtime) &&
-    normalizeOptionalAgentRuntimeId(runtime) !== OPENCLAW_AGENT_RUNTIME_ID
+    Boolean(runtime) && !isDefaultAgentRuntimeId(runtime) && runtime !== OPENCLAW_AGENT_RUNTIME_ID
   );
 }
 
@@ -48,7 +44,6 @@ export function resolveConfiguredModelHarnessRuntime(params: {
     modelId: parsed.modelId,
     agentId: params.agentId,
   };
-  // Match preferences on the model while retaining the profile for implicit routing.
   const configured = resolveModelRuntimePolicy({
     ...policyParams,
     modelId: policyModel.modelId,
@@ -61,53 +56,23 @@ export function resolveConfiguredModelHarnessRuntime(params: {
   return isSelectablePluginRuntime(runtime) ? runtime : undefined;
 }
 
-function pushConfiguredModelRuntimeIds(config: OpenClawConfig, runtimes: Set<string>): void {
-  for (const providerConfig of Object.values(config.models?.providers ?? {})) {
-    const providerRuntime = normalizeOptionalAgentRuntimeId(providerConfig?.agentRuntime?.id);
-    if (isSelectablePluginRuntime(providerRuntime)) {
-      runtimes.add(providerRuntime);
-    }
-    for (const modelConfig of providerConfig?.models ?? []) {
-      const modelRuntime = normalizeOptionalAgentRuntimeId(modelConfig?.agentRuntime?.id);
-      if (isSelectablePluginRuntime(modelRuntime)) {
-        runtimes.add(modelRuntime);
-      }
-    }
-  }
-  const pushModelMapRuntimeIds = (models: unknown) => {
-    if (!isRecord(models)) {
-      return;
-    }
-    for (const entry of Object.values(models)) {
-      if (!isRecord(entry)) {
-        continue;
-      }
-      const runtime = normalizeOptionalAgentRuntimeId(
-        isRecord(entry.agentRuntime) ? entry.agentRuntime.id : undefined,
-      );
-      if (isSelectablePluginRuntime(runtime)) {
-        runtimes.add(runtime);
-      }
-      for (const value of Array.isArray(entry.pickerRuntimes) ? entry.pickerRuntimes : []) {
-        const pickerRuntime = normalizeOptionalAgentRuntimeId(value);
-        if (isSelectablePluginRuntime(pickerRuntime)) {
-          runtimes.add(pickerRuntime);
-        }
-      }
-    }
-  };
-  pushModelMapRuntimeIds(config.agents?.defaults?.models);
-  const agents = listAgentEntries(config);
-  for (const agent of agents) {
-    pushModelMapRuntimeIds(isRecord(agent) ? agent.models : undefined);
-  }
-}
-
-function pushConfiguredAgentModelRuntimeIds(
+function pushConfiguredModelRuntimeIds(
   config: OpenClawConfig,
   runtimes: Set<string>,
   includeImplicitRuntimePreferences: boolean,
 ): void {
+  const addRuntime = (value: unknown) => {
+    const runtime = normalizeOptionalAgentRuntimeId(value);
+    if (isSelectablePluginRuntime(runtime)) {
+      runtimes.add(runtime);
+    }
+  };
+  for (const providerConfig of Object.values(config.models?.providers ?? {})) {
+    addRuntime(providerConfig?.agentRuntime?.id);
+    for (const modelConfig of providerConfig?.models ?? []) {
+      addRuntime(modelConfig?.agentRuntime?.id);
+    }
+  }
   const pushModelRefs = (
     modelRefs: string[],
     modelRefKind: ConfiguredModelRef["kind"],
@@ -126,16 +91,25 @@ function pushConfiguredAgentModelRuntimeIds(
       }
     }
   };
-  const pushModelMapRefs = (models: unknown, agentId?: string) => {
+  const pushModelMap = (models: unknown, agentId?: string) => {
     if (!isRecord(models)) {
       return;
     }
     pushModelRefs(Object.keys(models), "literal", agentId);
+    for (const entry of Object.values(models)) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      addRuntime(isRecord(entry.agentRuntime) ? entry.agentRuntime.id : undefined);
+      for (const value of Array.isArray(entry.pickerRuntimes) ? entry.pickerRuntimes : []) {
+        addRuntime(value);
+      }
+    }
   };
 
   const defaultsModel = config.agents?.defaults?.model;
   pushModelRefs(listModelRefsFromConfigValue(defaultsModel), "selector");
-  pushModelMapRefs(config.agents?.defaults?.models);
+  pushModelMap(config.agents?.defaults?.models);
 
   for (const agent of listAgentEntries(config)) {
     if (!isRecord(agent)) {
@@ -143,31 +117,25 @@ function pushConfiguredAgentModelRuntimeIds(
     }
     const agentId = typeof agent.id === "string" ? agent.id : undefined;
     pushModelRefs(listModelRefsFromConfigValue(agent.model ?? defaultsModel), "selector", agentId);
-    pushModelMapRefs(agent.models, agentId);
+    pushModelMap(agent.models, agentId);
   }
 }
 
-/** Options for collecting configured agent harness runtimes. */
 export type ConfiguredAgentHarnessRuntimeOptions = {
   includeImplicitRuntimePreferences?: boolean;
 };
 
-/** Lists configured plugin harness runtime ids referenced by agent/model config. */
 export function collectConfiguredAgentHarnessRuntimes(
   config: OpenClawConfig,
   options: ConfiguredAgentHarnessRuntimeOptions = {},
 ): string[] {
-  // Roster facts are memoized for the whole batch: per-reference policy
-  // resolution otherwise re-projects the roster O(agents × models) times,
-  // which blocks the event loop on large fleets (#135743). The batch is a
-  // pure read of config.
   return withAgentRosterFactsBatch(config, () => {
     const runtimes = new Set<string>();
     const includeImplicitRuntimePreferences = options.includeImplicitRuntimePreferences ?? true;
 
-    pushConfiguredModelRuntimeIds(config, runtimes);
-    pushConfiguredAgentModelRuntimeIds(config, runtimes, includeImplicitRuntimePreferences);
+    pushConfiguredModelRuntimeIds(config, runtimes, includeImplicitRuntimePreferences);
 
-    return [...runtimes].toSorted((left, right) => left.localeCompare(right));
+    // oxlint-disable-next-line unicorn/no-array-sort -- The Set spread is private to this runtime listing.
+    return [...runtimes].sort((left, right) => left.localeCompare(right));
   });
 }

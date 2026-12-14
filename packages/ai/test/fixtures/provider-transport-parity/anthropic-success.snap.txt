@@ -134,10 +134,16 @@
           "cacheWrite": 0,
           "total": 0
         },
+        "cacheTelemetry": {
+          "state": "unavailable"
+        },
         "contextUsage": {
           "state": "available",
           "promptTokens": 7,
           "totalTokens": 12
+        },
+        "usageReport": {
+          "state": "available"
         }
       },
       "stopReason": "stop"
@@ -274,10 +280,16 @@
           "cacheWrite": 0,
           "total": 0
         },
+        "cacheTelemetry": {
+          "state": "unavailable"
+        },
         "contextUsage": {
           "state": "available",
           "promptTokens": 7,
           "totalTokens": 12
+        },
+        "usageReport": {
+          "state": "available"
         }
       },
       "stopReason": "stop"

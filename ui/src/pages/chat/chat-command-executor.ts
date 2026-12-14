@@ -2,8 +2,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import {
   isSessionDefaultDirectiveValue,
+  normalizeUsageDisplay,
   normalizeVerboseLevel,
 } from "../../../../src/auto-reply/thinking.shared.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -15,6 +17,8 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
   getSlashCommandCategoryLabel,
   getSlashCommandDescription,
@@ -31,7 +35,7 @@ import {
   resolveThinkingLevelInput,
 } from "../../lib/chat/thinking.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { formatCompactTokenCount } from "../../lib/format.ts";
+import { formatCompactTokenCount, formatCost, formatCountdown } from "../../lib/format.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionContextLimit } from "../../lib/sessions/context-budget.ts";
@@ -39,36 +43,32 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   DEFAULT_AGENT_ID,
   DEFAULT_MAIN_KEY,
+  areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAckStatus } from "./chat-send-ack.ts";
 import { patchChatCommandSessionSettings, selectedGlobalScope } from "./chat-settings-patches.ts";
 
+registerChatCommandResultsEnglish();
+
 type SlashCommandResult = {
-  /** Markdown-formatted result to display in chat. */
   content?: string;
-  /** Side-effect action the caller should perform after displaying the result. */
   action?: "refresh";
-  /** Model-dependent tools need refreshing after a confirmed selection. */
-  modelChanged?: boolean;
-  /** When set, the caller should track this as the active run (enables Abort, blocks concurrent sends). */
   trackRunId?: string;
-  /** When set, the caller should surface a visible pending item tied to the current run. */
-  pendingCurrentRun?: boolean;
-  /** The command did not complete and a durable queued invocation may be retried. */
   failed?: boolean;
 };
 
 type SlashCommandContext = {
+  attachments?: readonly ChatAttachment[];
   sessions: SessionCapability;
   sessionAccessSnapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase">;
   readSessionAccessSnapshot?: () => Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase">;
   isCurrent?: () => boolean;
+  runRequest?: { runId: string; signal: AbortSignal };
   chatModelCatalog?: ModelCatalogEntry[];
-  modelCatalog?: ModelCatalogEntry[];
-  sessionsResult?: SessionsListResult | null;
-  sessionsResultAgentId?: string | null;
   defaultAgentId?: string;
   agentId?: string;
   ownsModelOverride?: () => boolean;
@@ -80,7 +80,7 @@ function commandFailure(key: string, error: unknown): SlashCommandResult {
 
 function assertCurrentSlashCommand(context: SlashCommandContext): void {
   if (context.isCurrent?.() === false) {
-    throw new Error("The Gateway connection changed. Retry the command.");
+    throw new Error(t("chat.commandResults.connectionChanged"));
   }
 }
 
@@ -102,7 +102,7 @@ async function patchSession(
   context: SlashCommandContext,
   sessionKey: string,
   patch: Parameters<typeof patchChatCommandSessionSettings>[2],
-  success: () => Pick<SlashCommandResult, "content" | "modelChanged">,
+  success: () => Pick<SlashCommandResult, "content">,
   failureKey: string,
   options?: Parameters<typeof patchChatCommandSessionSettings>[3],
 ): Promise<SlashCommandResult> {
@@ -129,22 +129,22 @@ export async function executeSlashCommand(
     case "help":
       return executeHelp();
     case "compact":
-      return await executeCompact(sessionKey, context);
+      return executeCompact(sessionKey, context);
     case "model":
-      return await executeModel(client, sessionKey, args, context);
+      return executeModel(client, sessionKey, args, context);
     case "think":
-      return await executeThink(client, sessionKey, args, context);
+      return executeThink(client, sessionKey, args, context);
     case "fast":
-      return await executeFast(sessionKey, args, context);
+      return executeFast(sessionKey, args, context);
     case "verbose":
-      return await executeVerbose(sessionKey, args, context);
+      return executeVerbose(sessionKey, args, context);
     case "usage":
-      return await executeUsage(sessionKey, context);
+      return executeUsage(client, sessionKey, args, context);
     case "agents":
-      return await executeAgents(client);
+      return executeAgents(client);
     case "steer":
     case "redirect":
-      return await executeRunCommand(client, sessionKey, args, context, commandName);
+      return executeRunCommand(client, sessionKey, args, context, commandName);
     default:
       return {
         content: t("chat.commandResults.unknownCommand", { command: `/${commandName}` }),
@@ -197,10 +197,11 @@ async function executeCompact(
       };
     }
     if (typeof result?.reason === "string" && result.reason.trim()) {
+      const reason = formatUiExternalText(result.reason);
       return {
-        content: t("chat.commandResults.compaction.skippedWithReason", {
-          reason: formatUiExternalText(result.reason),
-        }),
+        content: result.result?.details?.pending
+          ? t("chat.commandResults.compaction.sentWithReason", { reason })
+          : t("chat.commandResults.compaction.skippedWithReason", { reason }),
         action: "refresh",
       };
     }
@@ -258,7 +259,6 @@ async function executeModel(
     { model: requestedModel },
     () => ({
       content: t("chat.commandResults.model.set", { model: `\`${requestedModel}\`` }),
-      modelChanged: true,
     }),
     "chat.commandResults.model.setFailed",
     { ownsModelOverride: context.ownsModelOverride },
@@ -305,19 +305,14 @@ async function executeThink(
 
   try {
     const { session, defaults } = await loadCurrentSessionState(context, sessionKey);
-    const modelCatalog = context.chatModelCatalog ?? context.modelCatalog ?? [];
+    const modelCatalog = context.chatModelCatalog ?? [];
     const level = resolveThinkingLevelInput(rawLevel, session, defaults, modelCatalog);
-    if (!level) {
+    if (
+      !level ||
+      isThinkingLevelOptionForSession(session, defaults, level, modelCatalog) === false
+    ) {
       return {
-        content: t("chat.commandResults.thinking.unrecognized", {
-          level: rawLevel,
-          options: formatThinkingCommandOptionsForSession(session, defaults, modelCatalog),
-        }),
-      };
-    }
-    if (isThinkingLevelOptionForSession(session, defaults, level, modelCatalog) === false) {
-      return {
-        content: t("chat.commandResults.thinking.unsupported", {
+        content: t(`chat.commandResults.thinking.${level ? "unsupported" : "unrecognized"}`, {
           level: rawLevel,
           options: formatThinkingCommandOptionsForSession(session, defaults, modelCatalog),
         }),
@@ -397,17 +392,9 @@ async function executeFast(
     }
   }
 
-  if (isSessionDefaultDirectiveValue(rawMode)) {
-    return patchSession(
-      context,
-      sessionKey,
-      { fastMode: null },
-      () => ({ content: t("chat.commandResults.fast.reset") }),
-      "chat.commandResults.fast.resetFailed",
-    );
-  }
-
-  const nextMode = normalizeChatFastModeInput(rawMode);
+  const nextMode = isSessionDefaultDirectiveValue(rawMode)
+    ? null
+    : normalizeChatFastModeInput(rawMode);
   if (nextMode === undefined) {
     return {
       content: t("chat.commandResults.fast.unrecognized", { mode: args.trim() }),
@@ -420,26 +407,67 @@ async function executeFast(
     { fastMode: nextMode },
     () => ({
       content:
-        nextMode === "auto"
-          ? t("chat.commandResults.fast.setAuto")
-          : t(nextMode ? "chat.commandResults.fast.enabled" : "chat.commandResults.fast.disabled"),
+        nextMode === null
+          ? t("chat.commandResults.fast.reset")
+          : nextMode === "auto"
+            ? t("chat.commandResults.fast.setAuto")
+            : t(
+                nextMode ? "chat.commandResults.fast.enabled" : "chat.commandResults.fast.disabled",
+              ),
     }),
-    "chat.commandResults.fast.setFailed",
+    nextMode === null
+      ? "chat.commandResults.fast.resetFailed"
+      : "chat.commandResults.fast.setFailed",
   );
 }
 
 async function executeUsage(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  args: string,
+  context: SlashCommandContext,
+): Promise<SlashCommandResult> {
+  const rawMode = normalizeOptionalLowercaseString(args)?.trim() ?? "";
+  if (rawMode.startsWith("cost")) {
+    return executeUsageCost(client, sessionKey, context);
+  }
+  if (rawMode) {
+    if (isSessionDefaultDirectiveValue(rawMode)) {
+      return patchSession(
+        context,
+        sessionKey,
+        { responseUsage: null },
+        () => ({ content: t("chat.commandResults.usage.footerReset") }),
+        "chat.commandResults.usage.footerFailed",
+      );
+    }
+    const requested = normalizeUsageDisplay(rawMode);
+    if (!requested) {
+      return { content: t("chat.commandResults.usage.hint") };
+    }
+    return patchSession(
+      context,
+      sessionKey,
+      { responseUsage: requested },
+      () => ({ content: t("chat.commandResults.usage.footerSet", { mode: requested }) }),
+      "chat.commandResults.usage.footerFailed",
+    );
+  }
+  return executeUsageCard(sessionKey, context);
+}
+
+async function executeUsageCard(
   sessionKey: string,
   context: SlashCommandContext,
 ): Promise<SlashCommandResult> {
   try {
-    const sessions = await listSessions(context);
-    const session = resolveCurrentSession(sessions, sessionKey);
+    const { session } = await loadCurrentSessionState(context, sessionKey);
     if (!session) {
       return { content: t("chat.commandResults.usage.noActiveThread") };
     }
-    const hasInputTokens = Number.isFinite(session.inputTokens);
-    const hasOutputTokens = Number.isFinite(session.outputTokens);
+    const usageAvailable = session.usageReport?.state !== "unavailable";
+    const hasInputTokens = usageAvailable && Number.isFinite(session.inputTokens);
+    const hasOutputTokens = usageAvailable && Number.isFinite(session.outputTokens);
     const input = hasInputTokens ? (session.inputTokens ?? 0) : 0;
     const output = hasOutputTokens ? (session.outputTokens ?? 0) : 0;
     const cumulativeTotal = hasInputTokens || hasOutputTokens ? input + output : null;
@@ -461,10 +489,10 @@ async function executeUsage(
     const lines = [
       `**${t("chat.commandResults.usage.title")}**`,
       t("chat.commandResults.usage.inputTokens", {
-        count: `**${formatCompactTokenCount(input)}**`,
+        count: `**${hasInputTokens ? formatCompactTokenCount(input) : t("chat.commandResults.usage.notAvailable")}**`,
       }),
       t("chat.commandResults.usage.outputTokens", {
-        count: `**${formatCompactTokenCount(output)}**`,
+        count: `**${hasOutputTokens ? formatCompactTokenCount(output) : t("chat.commandResults.usage.notAvailable")}**`,
       }),
       t("chat.commandResults.usage.totalTokens", { count: `**${totalDisplay}**` }),
     ];
@@ -483,6 +511,112 @@ async function executeUsage(
     }
     if (session.model) {
       lines.push(t("chat.commandResults.usage.model", { model: `\`${session.model}\`` }));
+    }
+    if (session.promptCacheExpiresAt !== undefined) {
+      const now = Date.now();
+      lines.push(
+        session.promptCacheExpiresAt > now
+          ? t("chat.commandResults.usage.promptCacheWarm", {
+              time: `**${formatCountdown(session.promptCacheExpiresAt, now)}**`,
+            })
+          : t("chat.commandResults.usage.promptCacheExpired"),
+      );
+    }
+    return { content: lines.join("\n") };
+  } catch (err) {
+    return commandFailure("chat.commandResults.usage.failed", err);
+  }
+}
+
+function usageCostSuffix(partial: boolean): string {
+  return partial ? t("chat.commandResults.usage.costPartial") : "";
+}
+
+function formatUsageCostAmount(totalCost: number | undefined, missingCostEntries?: number): string {
+  if (totalCost === undefined || !Number.isFinite(totalCost)) {
+    return `**${t("chat.commandResults.usage.notAvailable")}**`;
+  }
+  if (totalCost === 0 && (missingCostEntries ?? 0) > 0) {
+    return `**${t("chat.commandResults.usage.costUnpriced")}**`;
+  }
+  return `**${formatCost(totalCost)}**`;
+}
+
+async function executeUsageCost(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  context: SlashCommandContext,
+): Promise<SlashCommandResult> {
+  try {
+    const { session } = await loadCurrentSessionState(context, sessionKey);
+    if (!session) {
+      return { content: t("chat.commandResults.usage.noActiveThread") };
+    }
+    assertCurrentSlashCommand(context);
+    const agentId = resolveSelectedAgentId(sessionKey, context);
+    const agentQuery = agentId ? { agentId } : {};
+    const [lifetime, window] = await Promise.all([
+      requestSessionUsage(
+        client,
+        { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
+        { key: sessionKey },
+      ),
+      requestSessionUsage(
+        client,
+        {
+          range: "30d",
+          scope: "instance",
+          timeZone: "local",
+          ...agentQuery,
+        },
+        { projection: "overview" },
+      ),
+    ]);
+    assertCurrentSlashCommand(context);
+    const row = lifetime.sessions.find((item) => areUiSessionKeysEquivalent(item.key, sessionKey));
+    const usage = row?.usage ?? null;
+    const lines = [`**${t("chat.commandResults.usage.costTitle")}**`];
+    if (usage) {
+      const sessionStale = usage.staleSince !== undefined;
+      const sessionPartial =
+        !sessionStale &&
+        Boolean(lifetime.partial || row?.computing || usage.missingCostEntries > 0);
+      const tokens = usage.totalTokens
+        ? t("chat.commandResults.usage.costSessionTokens", {
+            count: formatCompactTokenCount(usage.totalTokens),
+          })
+        : "";
+      lines.push(
+        t("chat.commandResults.usage.costSession", {
+          cost: `${formatUsageCostAmount(usage.totalCost, usage.missingCostEntries)}${
+            sessionStale
+              ? t("chat.commandResults.usage.costStale")
+              : usageCostSuffix(sessionPartial)
+          }${tokens}`,
+        }),
+      );
+    } else {
+      lines.push(
+        t("chat.commandResults.usage.costSession", {
+          cost: formatUsageCostAmount(undefined),
+        }),
+      );
+    }
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    const todayEntry = window.aggregates?.costDaily?.find((entry) => entry.date === todayKey);
+    lines.push(
+      t("chat.commandResults.usage.costToday", {
+        cost: `${formatUsageCostAmount(todayEntry?.totalCost, todayEntry?.missingCostEntries)}${usageCostSuffix(Boolean(todayEntry && todayEntry.missingCostEntries > 0))}`,
+      }),
+    );
+    lines.push(
+      t("chat.commandResults.usage.costLast30", {
+        cost: `${formatUsageCostAmount(window.totals?.totalCost, window.totals?.missingCostEntries)}${usageCostSuffix(window.totals.missingCostEntries > 0)}`,
+      }),
+    );
+    const cacheStatus = window.cacheStatus;
+    if (cacheStatus && cacheStatus.status !== "fresh") {
+      lines.push(t("chat.commandResults.usage.costCacheNote", { status: cacheStatus.status }));
     }
     return { content: lines.join("\n") };
   } catch (err) {
@@ -513,15 +647,6 @@ async function executeAgents(client: GatewayBrowserClient): Promise<SlashCommand
   }
 }
 
-function selectedAgentListScope(
-  sessionKey: string,
-  context: SlashCommandContext,
-): { agentId?: string } {
-  const parsedAgentId = parseAgentSessionKey(sessionKey)?.agentId;
-  const agentId = parsedAgentId ?? normalizeOptionalLowercaseString(context.agentId);
-  return agentId ? { agentId } : {};
-}
-
 function resolveSelectedAgentId(
   sessionKey: string,
   context: SlashCommandContext,
@@ -536,42 +661,8 @@ function resolveSelectedAgentId(
   );
 }
 
-function resolveEquivalentSessionKeys(
-  currentSessionKey: string,
-  currentAgentId: string | undefined,
-): Set<string> {
-  const keys = new Set<string>([currentSessionKey]);
-  if (currentAgentId && currentAgentId !== DEFAULT_AGENT_ID) {
-    const agentMainKey = `agent:${currentAgentId}:${DEFAULT_MAIN_KEY}`;
-    const agentGlobalKey = `agent:${currentAgentId}:global`;
-    if (currentSessionKey === agentMainKey || currentSessionKey === agentGlobalKey) {
-      keys.add("global");
-    }
-  }
-  if (currentAgentId === DEFAULT_AGENT_ID) {
-    const canonicalDefaultMain = `agent:${DEFAULT_AGENT_ID}:main`;
-    if (currentSessionKey === DEFAULT_MAIN_KEY) {
-      keys.add(canonicalDefaultMain);
-    } else if (currentSessionKey === canonicalDefaultMain) {
-      keys.add(DEFAULT_MAIN_KEY);
-    }
-  }
-  return keys;
-}
-
 function formatDirectiveOptions(text: string, options: string): string {
   return `${text}\n${t("chat.commandResults.options", { options })}`;
-}
-
-async function listSessions(
-  context: SlashCommandContext,
-  options?: Parameters<SessionCapability["list"]>[0],
-): Promise<SessionsListResult> {
-  const result = await context.sessions.list(options);
-  if (!result) {
-    throw new Error(t("chat.commandResults.sessionUnavailable"));
-  }
-  return result;
 }
 
 async function loadCurrentSessionState(
@@ -581,49 +672,23 @@ async function loadCurrentSessionState(
   session: GatewaySessionRow | undefined;
   defaults: SessionsListResult["defaults"] | undefined;
 }> {
-  const sessions = await listSessions(context, selectedAgentListScope(sessionKey, context));
-  return resolveCommandSessionState(context, sessionKey, sessions);
-}
-
-function resolveCommandSessionState(
-  context: SlashCommandContext,
-  sessionKey: string,
-  sessions: SessionsListResult,
-): {
-  session: GatewaySessionRow | undefined;
-  defaults: SessionsListResult["defaults"] | undefined;
-} {
   const selectedAgentId = resolveSelectedAgentId(sessionKey, context);
+  const { session } = await context.sessions.describe({
+    key: sessionKey,
+    agentId: selectedAgentId,
+  });
+  assertCurrentSlashCommand(context);
   const defaultAgentId =
     normalizeOptionalLowercaseString(context.defaultAgentId) ?? DEFAULT_AGENT_ID;
-  const cachedAgentId = normalizeOptionalLowercaseString(context.sessionsResultAgentId);
-  const cachedSession =
-    context.sessionsResult && selectedAgentId && cachedAgentId === selectedAgentId
-      ? resolveCurrentSession(context.sessionsResult, sessionKey)
-      : undefined;
-  return {
-    session: resolveCurrentSession(sessions, sessionKey) ?? cachedSession,
-    // sessions.list scopes rows by agent, but its defaults remain global.
-    defaults:
-      !selectedAgentId || selectedAgentId === defaultAgentId ? sessions.defaults : undefined,
-  };
-}
-
-function resolveCurrentSession(
-  sessions: SessionsListResult | undefined,
-  sessionKey: string,
-): GatewaySessionRow | undefined {
-  const normalizedSessionKey = normalizeOptionalLowercaseString(sessionKey);
-  const currentAgentId =
-    parseAgentSessionKey(normalizedSessionKey ?? "")?.agentId ??
-    (normalizedSessionKey === DEFAULT_MAIN_KEY ? DEFAULT_AGENT_ID : undefined);
-  const aliases = normalizedSessionKey
-    ? resolveEquivalentSessionKeys(normalizedSessionKey, currentAgentId)
-    : new Set<string>();
-  return sessions?.sessions?.find((session) => {
-    const key = normalizeOptionalLowercaseString(session.key);
-    return key ? aliases.has(key) : false;
-  });
+  if (session || (selectedAgentId && selectedAgentId !== defaultAgentId)) {
+    return { session: session ?? undefined, defaults: undefined };
+  }
+  const listed = await context.sessions.list({ agentId: selectedAgentId, limit: 1 });
+  assertCurrentSlashCommand(context);
+  if (!listed) {
+    throw new Error(t("chat.commandResults.sessionUnavailable"));
+  }
+  return { session: undefined, defaults: listed.defaults };
 }
 
 async function loadModelCommandState(
@@ -631,21 +696,20 @@ async function loadModelCommandState(
   context: SlashCommandContext,
   sessionKey: string,
 ) {
-  const modelCatalog = context.chatModelCatalog ?? context.modelCatalog;
+  const modelCatalog = context.chatModelCatalog;
   const agentId = resolveSelectedAgentId(sessionKey, context);
-  const [sessions, models] = await Promise.all([
-    listSessions(context, selectedAgentListScope(sessionKey, context)),
+  const [state, models] = await Promise.all([
+    loadCurrentSessionState(context, sessionKey),
     modelCatalog
       ? Promise.resolve(modelCatalog)
       : loadModelCatalog(client, { agentId, sessionKey }).then((result) => result.models),
   ]);
   return {
-    ...resolveCommandSessionState(context, sessionKey, sessions),
+    ...state,
     models,
   };
 }
 
-/** Steer keeps the current run; redirect interrupts it and tracks the replacement. */
 async function executeRunCommand(
   client: GatewayBrowserClient,
   sessionKey: string,
@@ -656,18 +720,30 @@ async function executeRunCommand(
   try {
     const message = args.trim();
     if (!message) {
-      return { content: t(`chat.commandResults.${command}.usage`) };
+      return {
+        content: t(`chat.commandResults.${command}.usage`),
+        ...(context.attachments?.length ? { failed: true } : {}),
+      };
     }
     assertCurrentSlashCommand(context);
-    const response = await client.request<{ runId?: unknown; status?: unknown }>("chat.send", {
-      sessionKey,
-      ...selectedGlobalScope(sessionKey, context),
-      message,
-      ...(command === "steer"
-        ? { deliver: false, queueMode: "steer" }
-        : { queueMode: "interrupt" }),
-      idempotencyKey: generateUUID(),
-    });
+    const response = await client.request<{ runId?: unknown; status?: unknown }>(
+      "chat.send",
+      {
+        sessionKey,
+        ...selectedGlobalScope(sessionKey, context),
+        message,
+        attachments: buildChatApiAttachments(context.attachments),
+        ...(command === "steer"
+          ? { deliver: false, queueMode: "steer" }
+          : { queueMode: "interrupt" }),
+        idempotencyKey: context.runRequest?.runId ?? generateUUID(),
+      },
+      {
+        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        signal: context.runRequest?.signal,
+        retainSentResultOnAbort: true,
+      },
+    );
     const ackStatus = normalizeChatSendAckStatus(response?.status);
     if (ackStatus === "timeout" || ackStatus === "error") {
       return {
@@ -677,13 +753,13 @@ async function executeRunCommand(
         failed: true,
       };
     }
-    const result: SlashCommandResult = { content: t(`chat.commandResults.${command}.succeeded`) };
-    if (ackStatus === "started" || ackStatus === "in_flight") {
-      if (command === "steer") {
-        result.pendingCurrentRun = true;
-      } else {
-        result.trackRunId = typeof response?.runId === "string" ? response.runId : undefined;
-      }
+    const result: SlashCommandResult = {
+      content: t(
+        `chat.commandResults.${command}.${ackStatus === "ok" ? "succeeded" : "requested"}`,
+      ),
+    };
+    if (command === "redirect" && (ackStatus === "started" || ackStatus === "in_flight")) {
+      result.trackRunId = typeof response?.runId === "string" ? response.runId : undefined;
     }
     return result;
   } catch (err) {

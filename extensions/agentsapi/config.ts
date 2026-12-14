@@ -1,14 +1,22 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import type { AgentToolParam, EnvironmentParam } from "openai/resources/beta/agents/agents";
+import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { z } from "zod";
 
-export const DEFAULT_NATIVE_TOOLS = [
+const DEFAULT_NATIVE_TOOLS = [
   { type: "web_search", mode: "live" },
   { type: "programmatic_tool_calling", enabled: true },
 ] satisfies AgentToolParam[];
 
 export const agentsApiConfigSchema = z.strictObject({
   nativeTools: z.array(z.looseObject({ type: z.string().min(1) })).default(DEFAULT_NATIVE_TOOLS),
+  forwarding: z
+    .strictObject({
+      gatewayTools: z.boolean().default(true),
+      mcpServers: z.boolean().default(true),
+    })
+    .default({ gatewayTools: true, mcpServers: true }),
   plugins: z
     .strictObject({
       enabled: z.boolean().optional(),
@@ -29,6 +37,12 @@ export const agentsApiConfigSchema = z.strictObject({
     })
     .optional(),
   environment: z.enum(["openai_hosted", "self_hosted"]).default("openai_hosted"),
+  executorController: z
+    .never({
+      error:
+        "Agents API executorController is no longer supported. Retire controlled sessions with the previous OpenClaw version and original controller plugin, then remove executorController and configure an external executor lifecycle owner before upgrading.",
+    })
+    .optional(),
   openai_host: z
     .strictObject({
       network: z
@@ -85,4 +99,50 @@ export function resolveAgentsApiEnvironment(
           ? { network: parsed.openai_host.network }
           : {}),
       };
+}
+
+export function requireAgentsApiSessionFingerprint({
+  existingFingerprint,
+  model,
+  environment,
+  mcpTools,
+  webSearchEnabled,
+  forwarding,
+}: {
+  existingFingerprint?: string;
+  model: string;
+  environment: AgentsApiEnvironment;
+  mcpTools: AgentToolParam.AgentToolConfigParamMcp[];
+  webSearchEnabled: boolean;
+  forwarding: AgentsApiConfig["forwarding"];
+}): string {
+  const identity = [
+    model,
+    ...(environment.type === "self_hosted" || environment.network != null ? [environment] : []),
+    ...(mcpTools.length ? [mcpTools] : []),
+    ...(!webSearchEnabled ? [{ webSearch: false }] : []),
+    ...(!forwarding.gatewayTools || !forwarding.mcpServers ? [{ forwarding }] : []),
+  ];
+  const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  if (existingFingerprint && existingFingerprint !== fingerprint) {
+    throw new Error(
+      "Agents API model, environment, MCP, web-search, or forwarding policy changed; reset the OpenClaw session before continuing",
+    );
+  }
+  return fingerprint;
+}
+
+export function resolveAgentsApiNativeToolPolicy(
+  params: Pick<AgentHarnessAttemptParamsV2, "config" | "toolOverrides">,
+  pluginConfig: AgentsApiConfig,
+) {
+  const webSearchEnabled =
+    params.config?.tools?.web?.search?.enabled !== false &&
+    params.toolOverrides?.webSearch !== false;
+  return {
+    webSearchEnabled,
+    nativeTools: webSearchEnabled
+      ? pluginConfig.nativeTools
+      : pluginConfig.nativeTools.filter((tool) => tool.type !== "web_search"),
+  };
 }

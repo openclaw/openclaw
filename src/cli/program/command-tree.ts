@@ -1,4 +1,3 @@
-// Commander tree traversal and mutation shared by parsing and lazy command replacement.
 import type { Command } from "commander";
 
 export function getCommandHierarchy(command: Command): Command[] {
@@ -17,7 +16,6 @@ export function getRootCommand(command: Command): Command {
   return root;
 }
 
-/** Remove a command by primary name or alias. */
 export function removeCommandByName(program: Command, name: string): boolean {
   const commands = program.commands as Command[];
   const index = commands.findIndex(

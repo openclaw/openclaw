@@ -1,17 +1,13 @@
-/**
- * Auth profile health summarization.
- * Classifies stored and runtime credentials into profile/provider rollups for
- * status commands and doctor output without prompting keychain access.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeSecretInputString } from "../config/types.secrets.js";
+import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   type AuthCredentialReasonCode,
   evaluateStoredCredentialEligibility,
+  hasRefreshableOAuthGrant,
   resolveTokenExpiryState,
 } from "./auth-profiles/credential-state.js";
 import { resolveAuthProfileDisplayLabel } from "./auth-profiles/display.js";
@@ -45,10 +41,6 @@ export type AuthProviderHealth = {
   status: AuthProviderHealthStatus;
   expiresAt?: number;
   remainingMs?: number;
-  /**
-   * Full credential inventory stays in `profiles`; provider rollups use this
-   * effective subset after auth order, aliases, and explicit exclusions apply.
-   */
   effectiveProfiles?: AuthProfileHealth[];
   profiles: AuthProfileHealth[];
 };
@@ -62,7 +54,6 @@ export type AuthHealthSummary = {
 
 export const DEFAULT_OAUTH_WARN_MS = 24 * 60 * 60 * 1000;
 
-/** Format a remaining-duration value for compact auth status displays. */
 export function formatRemainingShort(
   remainingMs?: number,
   opts?: {
@@ -90,6 +81,12 @@ export function formatRemainingShort(
   return `${days}d`;
 }
 
+export function formatOAuthSignInDeadline(profile: AuthProfileHealth): string | undefined {
+  return profile.type === "oauth" && profile.expiresAt !== undefined
+    ? `Sign in again by ${new Date(profile.expiresAt).toISOString()}.`
+    : undefined;
+}
+
 function resolveOAuthStatus(
   expiresAt: number | undefined,
   now: number,
@@ -113,136 +110,38 @@ function resolveOAuthStatus(
   };
 }
 
-function buildProfileHealth(params: {
-  profileId: string;
-  credential: AuthProfileCredential;
-  runtimeCredential?: AuthProfileCredential;
-  store: AuthProfileStore;
-  cfg?: OpenClawConfig;
-  now: number;
-  warnAfterMs?: number;
-  allowKeychainPrompt?: boolean;
-}): AuthProfileHealth {
-  const {
-    profileId,
-    credential,
-    runtimeCredential,
-    store,
-    cfg,
-    now,
-    warnAfterMs,
-    allowKeychainPrompt,
-  } = params;
-  const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
-  const healthCredential = runtimeCredential ?? credential;
-  const profile = {
-    profileId,
-    provider: normalizeProviderId(healthCredential.provider),
-    type: healthCredential.type,
-    source: "store" as const,
-    label,
-  };
-
-  if (credential.setup?.replacement) {
-    return {
-      ...profile,
-      type: credential.type,
-      status: "missing",
-      reasonCode: "setup_inactive",
-      label: `${label} (saved, inactive)`,
-    };
-  }
-
-  const storedEligibility = evaluateStoredCredentialEligibility({
-    credential: healthCredential,
-    now,
-  });
-  if (
-    !storedEligibility.eligible &&
-    (healthCredential.type !== "oauth" || storedEligibility.reasonCode === "unresolved_ref")
-  ) {
-    return {
-      ...profile,
-      status: storedEligibility.reasonCode === "expired" ? "expired" : "missing",
-      reasonCode: storedEligibility.reasonCode,
-    };
-  }
-
-  if (healthCredential.type === "api_key") {
-    return {
-      ...profile,
-      status: "static",
-    };
-  }
-
-  if (healthCredential.type === "token") {
-    const expiryState = resolveTokenExpiryState(healthCredential.expires, now);
-    const expiresAt = expiryState === "valid" ? healthCredential.expires : undefined;
-    if (!expiresAt) {
-      return {
-        ...profile,
-        status: "static",
-      };
-    }
-    const {
-      status,
-      expiresAt: normalizedExpiresAt,
-      remainingMs,
-    } = resolveOAuthStatus(expiresAt, now, warnAfterMs ?? DEFAULT_OAUTH_WARN_MS);
-    return {
-      ...profile,
-      status,
-      reasonCode: status === "expired" ? "expired" : undefined,
-      expiresAt: normalizedExpiresAt,
-      remainingMs,
-    };
-  }
-
-  const effectiveCredential = resolveEffectiveOAuthCredential({
-    store,
-    profileId,
-    credential: healthCredential,
-    allowKeychainPrompt,
-  });
-  const eligibility = evaluateStoredCredentialEligibility({
-    credential: effectiveCredential,
-    now,
-  });
-  if (!eligibility.eligible) {
-    return {
-      ...profile,
-      status: eligibility.reasonCode === "expired" ? "expired" : "missing",
-      reasonCode: eligibility.reasonCode,
-    };
-  }
-
-  const oauthWarnAfterMs = Math.max(
-    warnAfterMs ??
-      (normalizeSecretInputString(effectiveCredential.refresh) ? 0 : DEFAULT_OAUTH_WARN_MS),
-    DEFAULT_OAUTH_REFRESH_MARGIN_MS,
-  );
-  const { status, expiresAt, remainingMs } = resolveOAuthStatus(
-    effectiveCredential.expires,
-    now,
-    oauthWarnAfterMs,
-  );
-  return {
-    ...profile,
-    status,
-    expiresAt,
-    remainingMs,
-  };
+function isExpiredReason(reasonCode: AuthCredentialReasonCode): boolean {
+  return reasonCode === "expired" || reasonCode === "refresh_failed";
 }
 
-/** Build profile and provider auth health rollups from an auth profile store. */
+export function captureOAuthRefreshConfigured(
+  profiles: Iterable<readonly [string, AuthProfileCredential]>,
+  cfg: OpenClawConfig | undefined,
+  resolveCheck: (provider: string) => ProviderPlugin["isOAuthRefreshConfigured"],
+): ReadonlyMap<string, boolean> {
+  const configured = new Map<string, boolean>();
+  for (const [profileId, credential] of profiles) {
+    if (credential.type !== "oauth") {
+      continue;
+    }
+    const check = resolveCheck(credential.provider);
+    if (check) {
+      configured.set(
+        profileId,
+        check(resolveEffectiveOAuthCredential({ profileId, credential }), cfg),
+      );
+    }
+  }
+  return configured;
+}
+
 export function buildAuthHealthSummary(params: {
   store: AuthProfileStore;
   cfg?: OpenClawConfig;
   warnAfterMs?: number;
   providers?: string[];
   runtimeCredentialsByProvider?: ReadonlyMap<string, AuthProfileCredential>;
-  allowKeychainPrompt?: boolean;
-  /** Exact prepared metadata for request paths that must not rediscover plugin aliases. */
+  oauthRefreshConfigured?: ReadonlyMap<string, boolean>;
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): AuthHealthSummary {
   const now = Date.now();
@@ -255,20 +154,110 @@ export function buildAuthHealthSummary(params: {
     .filter(([, cred]) =>
       providerFilter ? providerFilter.has(normalizeProviderId(cred.provider)) : true,
     )
-    .map(([profileId, credential]) =>
-      buildProfileHealth({
+    .map(([profileId, credential]): AuthProfileHealth => {
+      const runtimeCredential = params.runtimeCredentialsByProvider?.get(
+        normalizeProviderId(credential.provider),
+      );
+      const store = params.store;
+      const cfg = params.cfg;
+      const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
+      const healthCredential = runtimeCredential ?? credential;
+      const profile = {
         profileId,
-        credential,
-        runtimeCredential: params.runtimeCredentialsByProvider?.get(
-          normalizeProviderId(credential.provider),
-        ),
-        store: params.store,
-        cfg: params.cfg,
+        provider: normalizeProviderId(healthCredential.provider),
+        type: healthCredential.type,
+        source: "store" as const,
+        label,
+      };
+      const expiringProfileHealth = (
+        expires: number | undefined,
+        expiringWithinMs: number,
+        includeExpiredReason = false,
+      ): AuthProfileHealth => {
+        const { status, expiresAt, remainingMs } = resolveOAuthStatus(
+          expires,
+          now,
+          expiringWithinMs,
+        );
+        return {
+          ...profile,
+          status,
+          ...(includeExpiredReason
+            ? { reasonCode: status === "expired" ? "expired" : undefined }
+            : {}),
+          expiresAt,
+          remainingMs,
+        };
+      };
+
+      if (credential.setup?.replacement) {
+        return Object.assign({}, profile, {
+          type: credential.type,
+          status: "missing",
+          reasonCode: "setup_inactive",
+          label: `${label} (saved, inactive)`,
+        } satisfies Partial<AuthProfileHealth>);
+      }
+
+      const storedEligibility = evaluateStoredCredentialEligibility({
+        credential: healthCredential,
         now,
-        warnAfterMs: params.warnAfterMs,
-        allowKeychainPrompt: params.allowKeychainPrompt,
-      }),
-    )
+      });
+      if (
+        !storedEligibility.eligible &&
+        (healthCredential.type !== "oauth" || storedEligibility.reasonCode === "unresolved_ref")
+      ) {
+        return Object.assign({}, profile, {
+          status: isExpiredReason(storedEligibility.reasonCode) ? "expired" : "missing",
+          reasonCode: storedEligibility.reasonCode,
+        } satisfies Partial<AuthProfileHealth>);
+      }
+
+      if (healthCredential.type === "api_key") {
+        return Object.assign({}, profile, {
+          status: "static",
+        } satisfies Partial<AuthProfileHealth>);
+      }
+
+      if (healthCredential.type === "token") {
+        const expiryState = resolveTokenExpiryState(healthCredential.expires, now);
+        const expiresAt = expiryState === "valid" ? healthCredential.expires : undefined;
+        if (!expiresAt) {
+          return Object.assign({}, profile, {
+            status: "static",
+          } satisfies Partial<AuthProfileHealth>);
+        }
+        return expiringProfileHealth(expiresAt, warnAfterMs, true);
+      }
+
+      const effectiveCredential = resolveEffectiveOAuthCredential({
+        profileId,
+        credential: healthCredential,
+      });
+      const eligibility = evaluateStoredCredentialEligibility({
+        credential: effectiveCredential,
+        now,
+      });
+      if (!eligibility.eligible) {
+        return Object.assign({}, profile, {
+          status: isExpiredReason(eligibility.reasonCode) ? "expired" : "missing",
+          reasonCode: eligibility.reasonCode,
+        } satisfies Partial<AuthProfileHealth>);
+      }
+
+      if (
+        params.oauthRefreshConfigured?.get(profileId) !== false &&
+        hasRefreshableOAuthGrant(effectiveCredential, now)
+      ) {
+        return effectiveCredential.refreshExpiresAt === undefined
+          ? Object.assign({}, profile, { status: "ok" } satisfies Partial<AuthProfileHealth>)
+          : expiringProfileHealth(effectiveCredential.refreshExpiresAt, warnAfterMs);
+      }
+      return expiringProfileHealth(
+        effectiveCredential.expires,
+        Math.max(warnAfterMs, DEFAULT_OAUTH_REFRESH_MARGIN_MS),
+      );
+    })
     .toSorted((a, b) => {
       if (a.provider !== b.provider) {
         return a.provider.localeCompare(b.provider);
@@ -277,41 +266,36 @@ export function buildAuthHealthSummary(params: {
     });
 
   const providersMap = new Map<string, AuthProviderHealth>();
+  const providerHealth = (provider: string) => {
+    const health: AuthProviderHealth = providersMap.get(provider) ?? {
+      provider,
+      status: "missing",
+      profiles: [],
+    };
+    providersMap.set(provider, health);
+    return health;
+  };
   for (const profile of profiles) {
-    const existing = providersMap.get(profile.provider);
-    if (!existing) {
-      providersMap.set(profile.provider, {
-        provider: profile.provider,
-        status: "missing",
-        profiles: [profile],
-      });
-    } else {
-      existing.profiles.push(profile);
-    }
+    providerHealth(profile.provider).profiles.push(profile);
+  }
+  for (const provider of providerFilter ?? []) {
+    providerHealth(provider);
   }
 
-  if (providerFilter) {
-    for (const provider of providerFilter) {
-      if (!providersMap.has(provider)) {
-        providersMap.set(provider, {
-          provider,
-          status: "missing",
-          profiles: [],
-        });
-      }
-    }
-  }
-
+  const profilesById = new Map(profiles.map((profile) => [profile.profileId, profile]));
   const resolveProviderStatusProfiles = (provider: AuthProviderHealth): AuthProfileHealth[] => {
+    const storedAuthKey = (providerId: string) =>
+      resolveProviderIdForAuth(providerId, {
+        config: params.cfg,
+        ...params.authAliasLookupParams,
+        storedCredential: true,
+      });
+    const providerAuthKey = storedAuthKey(provider.provider);
     const { order: explicitOrder } = resolveExplicitAuthOrderSelection({
       storeOrder: params.store.order,
       configuredOrder: params.cfg?.auth?.order,
       providerKey: provider.provider,
-      providerAuthKey: resolveProviderIdForAuth(provider.provider, {
-        config: params.cfg,
-        ...params.authAliasLookupParams,
-        storedCredential: true,
-      }),
+      providerAuthKey,
     });
     if (explicitOrder && explicitOrder.length === 0) {
       return [];
@@ -323,21 +307,22 @@ export function buildAuthHealthSummary(params: {
       provider: provider.provider,
       authAliasLookupParams: params.authAliasLookupParams,
     });
-    const orderedProfiles = ordered
-      .map((profileId) => provider.profiles.find((profile) => profile.profileId === profileId))
-      .filter((profile): profile is AuthProfileHealth => Boolean(profile));
+    const profilesForOrder = (profileIds: readonly string[]) =>
+      profileIds.flatMap((profileId) => {
+        const profile = profilesById.get(profileId);
+        return profile &&
+          (profile.provider === provider.provider ||
+            storedAuthKey(profile.provider) === providerAuthKey)
+          ? [profile]
+          : [];
+      });
+    const orderedProfiles = profilesForOrder(ordered);
 
     if (orderedProfiles.length > 0) {
       return orderedProfiles;
     }
 
-    if (explicitOrder) {
-      return explicitOrder
-        .map((profileId) => provider.profiles.find((profile) => profile.profileId === profileId))
-        .filter((profile): profile is AuthProfileHealth => Boolean(profile));
-    }
-
-    return provider.profiles;
+    return explicitOrder ? profilesForOrder(explicitOrder) : provider.profiles;
   };
 
   for (const provider of providersMap.values()) {
@@ -350,58 +335,25 @@ export function buildAuthHealthSummary(params: {
       continue;
     }
 
-    let hasApiKeyProfile = false;
-    let hasExpirableProfile = false;
-    let hasExpired = false;
-    let hasMissing = false;
-    let hasExpiring = false;
+    const expirableProfiles = effectiveProfiles.filter((profile) => profile.type !== "api_key");
+    const statuses = new Set(effectiveProfiles.map((profile) => profile.status));
+    provider.status =
+      (["expired", "missing", "expiring"] as const).find((status) => statuses.has(status)) ??
+      (expirableProfiles.length > 0 ? "ok" : "static");
+
     let earliestExpiry: number | undefined;
-    for (const profile of effectiveProfiles) {
-      if (profile.type === "api_key") {
-        if (profile.status === "static") {
-          hasApiKeyProfile = true;
-        } else if (profile.status === "missing") {
-          hasMissing = true;
-        }
-        continue;
-      }
-      if (profile.type !== "oauth" && profile.type !== "token") {
-        continue;
-      }
-      hasExpirableProfile = true;
-      if (typeof profile.expiresAt === "number" && Number.isFinite(profile.expiresAt)) {
+    for (const profile of expirableProfiles) {
+      if (profile.expiresAt !== undefined) {
         earliestExpiry =
           earliestExpiry === undefined
             ? profile.expiresAt
             : Math.min(earliestExpiry, profile.expiresAt);
       }
-      if (profile.status === "expired") {
-        hasExpired = true;
-      } else if (profile.status === "missing") {
-        hasMissing = true;
-      } else if (profile.status === "expiring") {
-        hasExpiring = true;
-      }
-    }
-
-    if (!hasExpirableProfile) {
-      provider.status = hasMissing ? "missing" : hasApiKeyProfile ? "static" : "missing";
-      continue;
     }
 
     if (earliestExpiry !== undefined) {
       provider.expiresAt = earliestExpiry;
       provider.remainingMs = provider.expiresAt - now;
-    }
-
-    if (hasExpired) {
-      provider.status = "expired";
-    } else if (hasMissing) {
-      provider.status = "missing";
-    } else if (hasExpiring) {
-      provider.status = "expiring";
-    } else {
-      provider.status = "ok";
     }
   }
 

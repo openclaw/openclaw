@@ -13,7 +13,6 @@ describe("session observer run bookkeeping", () => {
         sessionId: `session-${index}`,
         runId: `run-${index}`,
         agentId: index === 0 ? "work" : "main",
-        utilityModelRef: "openai/gpt-test",
         startedAt: index,
         lastPersistedAt: undefined,
         revision: index + 1,
@@ -47,7 +46,7 @@ describe("session observer run bookkeeping", () => {
       session: { scope: "global" as const },
       agents: {
         defaults: { utilityModel: "openai/gpt-test" },
-        list: [{ id: "main", default: true }, { id: "work" }],
+        entries: { main: {}, work: {} },
       },
     } satisfies OpenClawConfig;
     const digest = persistedLiveDigest({ agentId: "work", sessionKey: "global" });

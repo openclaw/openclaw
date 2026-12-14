@@ -78,7 +78,6 @@ function resolveWrappedDefinition(
 
   const reachablePaths = new Set([importedPath]);
   const wrappedPaths = new Set<string>();
-  // Set iteration visits newly discovered modules once, including cyclic barrels.
   for (const modulePath of reachablePaths) {
     const moduleExports = modulesByPath.get(modulePath);
     if (!moduleExports) {
@@ -95,8 +94,6 @@ function resolveWrappedDefinition(
     const namedExports = moduleExports.namedReExports.filter(
       (reExport) => reExport.exportedName === exportName,
     );
-    // An explicit binding shadows stars, even when its renamed target is outside
-    // this same-name guard. Falling through would attribute a different function.
     const specifiers =
       namedExports.length > 0
         ? namedExports
@@ -115,12 +112,10 @@ function resolveWrappedDefinition(
   return wrapped ? { wrapped, ...(wrapped !== importedPath ? { via: importedPath } : {}) } : null;
 }
 
-/** Finds exported wrappers that shadow the same imported source symbol. */
 export function findWrapperShadowingViolations(modules: SourceModule[]) {
   using parser = createNativeTypeScriptParser();
   const modulesByPath = new Map<string, ModuleExports>();
   const sortedModules = modules.toSorted((left, right) => left.path.localeCompare(right.path));
-  // Reload native roots once per bounded batch, retaining only the export graph.
   const batchSize = 32;
   for (let offset = 0; offset < sortedModules.length; offset += batchSize) {
     const batch = sortedModules.slice(offset, offset + batchSize);
@@ -133,10 +128,7 @@ export function findWrapperShadowingViolations(modules: SourceModule[]) {
     for (const [index, sourceFile] of sourceFiles.entries()) {
       const sourceModule = batch[index]!;
       const modulePath = normalizeRelativePath(sourceModule.path);
-      modulesByPath.set(
-        modulePath,
-        collectModuleExportNames(sourceModule.content, modulePath, sourceFile),
-      );
+      modulesByPath.set(modulePath, collectModuleExportNames(modulePath, sourceFile));
     }
   }
 

@@ -1,36 +1,86 @@
+import type { SessionActorOperations } from "../config/sessions/session-actor-contract.js";
 import type {
   SqliteWalPeriodicRequest,
   SqliteWalPeriodicResult,
 } from "../infra/sqlite-wal-write-admission.js";
+import type { SqliteWorkerStore } from "../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
-import type {
-  SqliteWorkerAdmissionFactory,
-  SqliteWorkerAdmissionRequest,
-} from "../infra/sqlite-worker-operation-admission.js";
 import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
-import type { AgentDatabaseRegistryChange } from "./openclaw-agent-db-registry-listing.js";
+import type { AgentCreationClaimWitness } from "./agent-creation-claim.js";
+import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
+import type {
+  AgentDatabaseGenerationClaim,
+  AgentDatabaseRequestExecutionSource,
+  OpenClawAgentDatabaseAdmissionExecution,
+} from "./openclaw-agent-execution-admission-contract.js";
 import type { AgentDatabaseDomainOperations } from "./openclaw-agent-execution-domain.js";
+import type { AgentDatabaseExecutionFileIdentity } from "./openclaw-agent-execution-identity.types.js";
 import type { RegisteredAgentWorkerOperations } from "./openclaw-agent-execution-operations.js";
 
-/** Recorded by the native owner; a descriptor never grants access to that owner. */
-export type AgentDatabaseFileExecutionIdentity = {
-  kind: "file";
-  physicalIdentity: string;
-  birthtime?: string;
-  incarnation: string;
-  nativeLocation: string;
+export type {
+  AgentDatabaseFileExecutionIdentity,
+  AgentDatabaseExecutionFileIdentity,
+} from "./openclaw-agent-execution-identity.types.js";
+
+export type AgentDatabaseNativeStore = SqliteWorkerStore<AgentDatabaseOperations>;
+export type AgentDatabaseExecutionScope = Pick<AgentDatabaseNativeStore, "execute">;
+
+export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecution & {
+  onTerminal(listener: (reason: Error) => void): () => void;
+  readonly fileIdentity: AgentDatabaseExecutionFileIdentity | undefined;
+  adoptNativeDatabase(database: OpenClawAgentDatabase): Promise<void>;
+  capturePreparedGenerationClaim(): AgentDatabaseGenerationClaim | undefined;
+  runExisting<T>(
+    source: AgentDatabaseRequestExecutionSource,
+    operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
+    options?:
+      | { retireNativeOnFailure: true; withAdmission?: never }
+      | {
+          retireNativeOnFailure?: never;
+          withAdmission: <Result>(
+            run: () => Promise<Result>,
+            signal: AbortSignal,
+          ) => Promise<Result>;
+        },
+  ): Promise<T | undefined>;
+  release(): Promise<void>;
 };
 
-export type AgentDatabaseExecutionFileIdentity = Pick<
-  AgentDatabaseFileExecutionIdentity,
-  "kind" | "physicalIdentity" | "birthtime" | "nativeLocation"
->;
+export type AgentDatabaseFileExecutionOwner = {
+  readonly kind: "file";
+  readonly agentId: string;
+  readonly sharedDatabaseKey: string;
+  readonly creationIdentity?: DatabasePathIdentity;
+  readonly fileIdentity?: AgentDatabaseExecutionFileIdentity;
+  getPendingPreparation(): Promise<void> | undefined;
+  retain(): () => Promise<void>;
+  getOpeningIdentity(): Readonly<DatabasePathIdentity> | undefined;
+  borrow(
+    pathname: string,
+    expectedIdentity?: AgentDatabaseExecutionFileIdentity,
+    expectedCreationIdentity?: DatabasePathIdentity,
+    requestedPath?: string,
+    observedIdentity?: DatabasePathIdentity,
+  ): OpenClawAgentDatabaseExecution;
+  closeIdle(): Promise<void>;
+  retireForCleanup(): Promise<void>;
+  close(): Promise<void>;
+};
 
-/** A borrowed native generation, never a file locator that can adopt a later open. */
-export type AgentDatabaseGenerationClaim = {
-  readonly identity: string;
-  readonly incarnation: string;
-  assertCurrent(): void;
+export type AgentDatabaseNativeGeneration = {
+  failure(): "open-refused" | "native" | "lost" | undefined;
+  isPrepared(): boolean;
+  getPendingNativeOpen(): Promise<void> | undefined;
+  getPendingPreparation(): Promise<void> | undefined;
+  captureClaim(assertBorrowed: () => void): AgentDatabaseGenerationClaim;
+  run<T>(
+    source: AgentDatabaseRequestExecutionSource,
+    operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
+    assertCallerCurrent?: (identity?: AgentDatabaseExecutionFileIdentity) => void,
+    createIfMissing?: boolean,
+    signal?: AbortSignal,
+  ): Promise<T | undefined>;
+  close(onClose?: (incomplete?: AgentDatabaseExecutionFileIdentity) => void): Promise<void>;
 };
 
 export type AgentDatabaseFileExecutionOpen = {
@@ -41,67 +91,22 @@ export type AgentDatabaseFileExecutionOpen = {
   stateDatabasePath: string;
   environment: SqliteWorkerStateContext["environment"];
   expectedIdentity?: AgentDatabaseExecutionFileIdentity;
-  /** Captured before a creating request yields; absence is an identity too. */
+  shutdownCheckpoint?: true;
   creatingIdentity?: DatabasePathIdentity;
+  creationClaim?: AgentCreationClaimWitness;
 };
 
-/** Process-private locators; neither a handle nor its incarnation grants authority. */
-export type AgentDatabaseIncognitoIdentity = Readonly<{
-  kind: "ephemeral";
-  handle: string;
-  incarnation: string;
-}>;
-
-export type AgentDatabaseIncognitoOpen = {
-  kind: "ephemeral";
-  identity: AgentDatabaseIncognitoIdentity;
-  agentId: string;
-  databasePath: string;
-  environment: SqliteWorkerStateContext["environment"];
-};
-
-export type AgentDatabaseExecutionOpen =
-  | AgentDatabaseFileExecutionOpen
-  | AgentDatabaseIncognitoOpen;
-
-type AgentDatabaseIncognitoMemory = {
-  agentId: string;
-  /** SQLite page allocation only, excluding allocator, decoded results, and transport memory. */
-  databaseBytes: number;
-  pageCount: number;
-  pageSize: number;
-};
-
-/** P1 deliberately admits no session-domain operation before its complete caller cutover. */
-export type AgentDatabaseIncognitoOperations = {
-  "database.incognito.memory": { input: undefined; output: AgentDatabaseIncognitoMemory };
-};
-
-export type AgentDatabaseIncognitoAuthority = { assertCurrent(): void };
-
-export class IncognitoSessionEndedError extends Error {
-  readonly code = "INCOGNITO_SESSION_ENDED";
-
-  constructor(options?: ErrorOptions) {
-    super("Incognito session ended. Create a new incognito session to continue.", options);
-    this.name = "IncognitoSessionEndedError";
-  }
-}
+export type AgentDatabaseExecutionOpen = AgentDatabaseFileExecutionOpen;
 
 export type AgentDatabaseOperations = AgentDatabaseDomainOperations &
+  SessionActorOperations &
   RegisteredAgentWorkerOperations & {
     "database.walMaintenance": { input: SqliteWalPeriodicRequest; output: SqliteWalPeriodicResult };
     "database.prepareWrite": { input: undefined; output: void };
+    "database.integrityVerified": { input: { verifiedAt: number }; output: void };
   };
 
-/** A request owner composes its retained admission with the native owner's validation. */
-export type AgentDatabaseRequestExecutionSource = {
-  assertCurrent(): void;
-  onRegistryChange?: (change: AgentDatabaseRegistryChange) => void;
-  createAdmission(params: {
-    attachment: { kind: "agent-execution"; startupJournal: boolean };
-    nativeLocations: readonly string[];
-    authorize(request: SqliteWorkerAdmissionRequest): void;
-    assertCurrent(): void;
-  }): SqliteWorkerAdmissionFactory;
+export type AgentDatabaseExecutionState = {
+  owners: Map<string, AgentDatabaseFileExecutionOwner>;
+  idle: Set<AgentDatabaseFileExecutionOwner>;
 };

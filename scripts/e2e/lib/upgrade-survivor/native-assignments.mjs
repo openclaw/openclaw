@@ -1,15 +1,15 @@
-// The published Gateway owns every assignment write; this helper only reads the resulting SQLite state.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { inspectNpmPackageTarball } from "../../../prepublish-plugin-registry-artifact.mjs";
 import { readTcpPortEnv } from "../env-limits.mjs";
+import { readJson } from "../fixtures/common.mjs";
 import { readPluginInstallRecords } from "../plugin-index-sqlite.mjs";
+import { readDatabase } from "./observations.mjs";
 
 const SESSION_KEY = "agent:native-proof:upgrade-native-proof";
 const MODEL = "openai/gpt-5.6-luna";
@@ -26,10 +26,6 @@ function required(name) {
 
 function artifact(name) {
   return path.join(required("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT"), name);
-}
-
-function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
 function writeJson(name, data) {
@@ -92,12 +88,10 @@ function rpc(method, params, label = method) {
   if (!gatewayAddressArgs) {
     const help = cli(["gateway", "call", "--help"], "gateway-call-help");
     const url = `ws://127.0.0.1:${readTcpPortEnv("OPENCLAW_GATEWAY_PORT", 18789)}`;
-    // Select the published 9.4 versus current address contract before sending any mutation.
     gatewayAddressArgs = help.includes("--expect-url")
       ? ["--expect-url", url]
       : ["--url", url, "--token", required("GATEWAY_AUTH_TOKEN_REF")];
   }
-  // Let the server's declared wait finish before the CLI transport deadline.
   const timeoutArgs =
     method === "agent.wait" ? ["--timeout", String(params.timeoutMs + 10_000)] : [];
   const output = cli(
@@ -152,8 +146,7 @@ function runParent(phase, wait = true) {
 
 function snapshot() {
   const databasePath = path.join(required("OPENCLAW_STATE_DIR"), "state", "openclaw.sqlite");
-  const db = new DatabaseSync(databasePath, { readOnly: true });
-  try {
+  return readDatabase(databasePath, (db) => {
     const tasks = db
       .prepare(
         "SELECT * FROM task_runs WHERE runtime = 'subagent' AND task_kind = 'codex-native' AND requester_session_key = ? ORDER BY run_id",
@@ -175,9 +168,7 @@ function snapshot() {
       );
     assert.equal(bindings.length, 1, "native parent binding was missing or ambiguous");
     return { databasePath, tasks, binding: bindings[0] };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 function captureInventory(stage) {
@@ -185,13 +176,7 @@ function captureInventory(stage) {
   const fingerprint = (value) => createHash("sha256").update(value).digest("hex");
   try {
     const baseline = readJson(artifact("native-assignment-baseline.json"));
-    const db = new DatabaseSync(
-      path.join(required("OPENCLAW_STATE_DIR"), "state", "openclaw.sqlite"),
-      {
-        readOnly: true,
-      },
-    );
-    try {
+    readDatabase(path.join(required("OPENCLAW_STATE_DIR"), "state", "openclaw.sqlite"), (db) => {
       const row = db
         .prepare(
           "SELECT value_json FROM plugin_state_entries WHERE plugin_id = 'codex' AND namespace = 'app-server-thread-bindings' AND entry_key = ?",
@@ -240,10 +225,8 @@ function captureInventory(stage) {
             })),
           }
         : null;
-    } finally {
-      db.close();
-    }
-    const sessions = new DatabaseSync(
+    });
+    readDatabase(
       path.join(
         required("OPENCLAW_STATE_DIR"),
         "agents",
@@ -251,26 +234,22 @@ function captureInventory(stage) {
         "agent",
         "openclaw-agent.sqlite",
       ),
-      { readOnly: true },
+      (sessions) => {
+        const row = sessions
+          .prepare("SELECT current_session_id, entry_json FROM session_nodes WHERE session_key = ?")
+          .get(SESSION_KEY);
+        const entry = row ? JSON.parse(row.entry_json) : undefined;
+        observation.session = row
+          ? {
+              currentSessionId: row.current_session_id,
+              sessionId: entry.sessionId,
+              lifecycleRevision: entry.lifecycleRevision,
+              agentHarnessId: entry.agentHarnessId,
+            }
+          : null;
+      },
     );
-    try {
-      const row = sessions
-        .prepare("SELECT current_session_id, entry_json FROM session_nodes WHERE session_key = ?")
-        .get(SESSION_KEY);
-      const entry = row ? JSON.parse(row.entry_json) : undefined;
-      observation.session = row
-        ? {
-            currentSessionId: row.current_session_id,
-            sessionId: entry.sessionId,
-            lifecycleRevision: entry.lifecycleRevision,
-            agentHarnessId: entry.agentHarnessId,
-          }
-        : null;
-    } finally {
-      sessions.close();
-    }
   } catch (error) {
-    // Read failures remain explicit evidence without copying raw state or error text.
     observation.unavailable = { name: error.name, code: error.code };
   }
   writeJson(`native-assignment-inventory-${stage}.json`, observation);
@@ -376,8 +355,6 @@ async function handoff() {
     for (const threadId of ["native-upgrade-running", "native-upgrade-complete"]) {
       children[threadId] = await request("thread/read", { threadId, includeTurns: true });
     }
-    // Codex acknowledges interruption before publishing turn/completed. Arm the
-    // exact terminal witness before the request and join both protocol events.
     const interrupted = new Promise((resolve, reject) => {
       deadline.throwIfAborted();
       if (failure) {
@@ -409,7 +386,6 @@ async function handoff() {
       readJson(artifact("native-assignment-baseline.json")).tasks,
       "native handoff changed published source rows",
     );
-    // The first candidate Gateway may recover retained work before the explicit live probe.
     setPhase("recover");
   } finally {
     deadline.removeEventListener("abort", abort);
@@ -570,6 +546,7 @@ function configure() {
     ],
     "configure-native-agent",
   );
+  set("agents.entries.native-proof.tools.exec.mode", "full");
   const configured = readJson(required("OPENCLAW_CONFIG_PATH"));
   if (
     config.agents?.defaults?.systemAgent === undefined &&
@@ -687,8 +664,6 @@ async function live(candidateVersion) {
   assert.equal(firstHop.candidateVersion, candidateVersion);
   runParent("recover");
   captureInventory("after-recovery");
-  // The foreground run can settle before its detached completion continuation. Join the
-  // observable delivery and native terminal event before switching the backend's phase.
   await waitForWitness(() => {
     const messages = nativeMessages();
     const delivered = completionRequests(messages);

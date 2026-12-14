@@ -102,7 +102,6 @@ function authorizeWrite(mode, options) {
         }),
   });
   if (mode === "publish") {
-    // Native builds are admitted by their successful request, not a core publisher.
     const request = JSON.parse(
       command("gh", ["api", `repos/${REPOSITORY}/actions/runs/${options["request-run-id"]}`]),
     );
@@ -140,13 +139,15 @@ function authorizeWrite(mode, options) {
     repository: REPOSITORY,
     workflowRef: options["workflow-ref"],
     workflowFullRef: options["workflow-full-ref"],
-    workflowSha: options["tooling-sha"],
+    workflowSha: mode === "publish" ? options["builder-sha"] : options["tooling-sha"],
     runId: process.env.GITHUB_RUN_ID,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     workflowPath:
       mode === "finalize-core"
         ? ".github/workflows/openclaw-release-publish.yml"
-        : ".github/workflows/linux-app-release.yml",
+        : mode === "publish"
+          ? ".github/workflows/linux-app-release.yml"
+          : ".github/workflows/linux-app-mirror.yml",
     workflowEvent: mode === "publish" ? "workflow_run" : "workflow_dispatch",
     runStatePolicy: "active",
     ...(runGh ? { runGh } : {}),
@@ -179,6 +180,7 @@ function bundleNames(version) {
   return {
     appimage: `OpenClaw-${version}-amd64.AppImage`,
     deb: `OpenClaw-${version}-amd64.deb`,
+    windows: `OpenClaw-${version}-windows-x86_64.exe`,
     desktop: [
       `OpenClaw-${version}-darwin-aarch64.dmg`,
       `OpenClaw-${version}-darwin-aarch64.app.tar.gz`,
@@ -298,7 +300,6 @@ class GitHub {
         "--disable",
         "--fail",
         "--location",
-        // Revalidate cached redirects and bytes after replacing mutable manifests.
         "--header",
         "Cache-Control: no-cache",
         "--silent",
@@ -324,7 +325,12 @@ class GitHub {
     return path;
   }
 
-  publicAsset(release, entry, limit = METADATA_LIMIT) {
+  publicAsset(
+    release,
+    entry,
+    limit = METADATA_LIMIT,
+    { expectedHash, url = entry.browser_download_url } = {},
+  ) {
     assert(
       Number.isSafeInteger(entry.id) &&
         entry.id > 0 &&
@@ -334,14 +340,46 @@ class GitHub {
         entry.state === "uploaded",
       `Invalid asset identity: ${entry.name}`,
     );
-    const url = assetUrl(release.tag_name, entry.name);
-    assert.equal(entry.browser_download_url, url, "Unexpected public asset URL");
-    const path = this.download(url, limit);
-    assert.equal(lstatSync(path).size, entry.size, "Public asset size mismatch");
-    if (entry.digest != null) {
-      assert.equal(entry.digest, `sha256:${fileDigest(path)}`, "Public asset digest mismatch");
+    assert.equal(
+      entry.browser_download_url,
+      assetUrl(release.tag_name, entry.name),
+      "Unexpected public asset URL",
+    );
+    if (expectedHash && entry.digest != null) {
+      assert.equal(
+        entry.digest,
+        `sha256:${expectedHash}`,
+        `Uploaded asset digest mismatch: asset=${entry.id} expected=${expectedHash} observed=${entry.digest}`,
+      );
     }
-    return path;
+    assert(
+      entry.digest == null || /^sha256:[0-9a-f]{64}$/u.test(entry.digest),
+      "Invalid asset digest",
+    );
+    const expected = expectedHash ?? entry.digest?.slice(7);
+    const converging = entry.digest != null && limit === METADATA_LIMIT;
+    const delays = converging ? [0, 2, 5, 10, 15, 20, 30, 38] : [0];
+    let observed;
+    for (const delay of delays) {
+      if (delay) {
+        command("sleep", [String(delay)]);
+      }
+      const path = this.download(url, limit);
+      observed = fileDigest(path);
+      if (converging) {
+        assert.deepEqual(
+          assetIdentity(this.api(`releases/assets/${entry.id}`)),
+          assetIdentity(entry),
+          "Asset changed during public readback",
+        );
+      }
+      if (lstatSync(path).size === entry.size && (!expected || observed === expected)) {
+        return path;
+      }
+    }
+    throw new Error(
+      `Public asset digest mismatch: ${url} asset=${entry.id} expected=${expected} observed=${observed}. Retry readback, not upload or rebuild.`,
+    );
   }
 
   metadata(release, name) {
@@ -360,9 +398,9 @@ class GitHub {
     const bytesHash = fileDigest(path);
     const previous = asset(release, name);
     if (previous) {
-      const old = this.publicAsset(release, previous, BUNDLE_LIMIT);
+      const old = this.publicAsset(release, previous, mutable ? METADATA_LIMIT : BUNDLE_LIMIT);
       if (fileDigest(old) === bytesHash) {
-        return;
+        return previous;
       }
       assert(mutable, `Immutable asset conflict: ${name}`);
     }
@@ -387,7 +425,6 @@ class GitHub {
       beforeWrite();
       this.authorize();
     }
-    // No clobber/retry: uncertain replacement must be reconciled from a fresh inventory.
     command(
       "gh",
       ["release", "upload", release.tag_name, "--repo", REPOSITORY, uploadPath],
@@ -396,11 +433,11 @@ class GitHub {
     const published = this.unchanged(release, source);
     const uploaded = asset(published, name);
     assert(uploaded, `Upload missing from release: ${name}`);
-    assert.equal(
-      fileDigest(this.publicAsset(published, uploaded, BUNDLE_LIMIT)),
-      bytesHash,
-      `Public upload readback failed: ${name}`,
-    );
+    assert.equal(uploaded.size, lstatSync(path).size, `Uploaded asset size mismatch: ${name}`);
+    this.publicAsset(published, uploaded, mutable ? METADATA_LIMIT : BUNDLE_LIMIT, {
+      expectedHash: bytesHash,
+    });
+    return uploaded;
   }
 }
 
@@ -442,14 +479,18 @@ function parseManifest(bytes, publicKey) {
     "Linux publication trust root changed",
   );
   assert(
-    Array.isArray(proof.assets) && [3, 6].includes(proof.assets.length),
+    Array.isArray(proof.assets) && [3, 4, 6].includes(proof.assets.length),
     "Incomplete publication asset identity",
   );
   const expected = [
     names.appimage,
     names.deb,
     names.checksums,
-    ...(proof.assets.length === 6 ? names.desktop : []),
+    ...(proof.assets.length === 6
+      ? names.desktop
+      : proof.assets.length === 4
+        ? [names.windows]
+        : []),
   ].toSorted();
   assert.deepEqual(
     proof.assets.map((entry) => entry.name).toSorted(),
@@ -524,10 +565,13 @@ function publishedManifest(github, bytes, publicKey) {
     bytes,
     "Canonical bytes differ from the immutable Linux publication",
   );
-  // Core consumes the publisher's verified immutable asset IDs, not a claimed signature field.
-  // GitHub replacement creates a new ID. Check its digest too when the API supplies one.
+  const names = bundleNames(manifest.version);
+  const linuxAssets = new Set([names.appimage, names.deb, names.checksums]);
   for (const entry of proof.assets) {
     const current = asset(release, entry.name);
+    if (!current && !linuxAssets.has(entry.name)) {
+      continue;
+    }
     assert(
       current &&
         current.id === entry.id &&
@@ -597,7 +641,6 @@ function mirror(github, publicKey, target) {
   assert(!latest.draft && !latest.prerelease, "Core latest is not a public regular release");
   const source = github.source(latest.tag_name);
   if (target && (target.tag !== latest.tag_name || target.source !== source)) {
-    // A resume of an older release must never promote or modify it.
     const expected = github.release(target.tag);
     assert.equal(github.source(target.tag), target.source, "Selected core tag moved");
     assert(!expected.draft && !expected.prerelease, "Selected core release is not public");
@@ -676,7 +719,7 @@ function mirror(github, publicKey, target) {
   beforeWrite();
   const path = github.temp("latest.json");
   writeFileSync(path, selected.bytes, { flag: "wx" });
-  github.upload(latest, source, "latest.json", path, true, beforeWrite);
+  const mirrored = github.upload(latest, source, "latest.json", path, true, beforeWrite);
   assert.deepEqual(identity(github.latest()), identity(latest), "Core latest changed after mirror");
   assert.deepEqual(
     canonical(github, publicKey).bytes,
@@ -689,11 +732,10 @@ function mirror(github, publicKey, target) {
     selected.manifest.linuxPublication.channelSha,
     selected.manifest.version,
   );
-  const publicPath = github.download(
-    `https://github.com/${REPOSITORY}/releases/latest/download/latest.json`,
-    METADATA_LIMIT,
-  );
-  assert.deepEqual(readFileSync(publicPath), selected.bytes, "Legacy endpoint readback failed");
+  github.publicAsset(latest, mirrored, METADATA_LIMIT, {
+    expectedHash: digest(selected.bytes),
+    url: `https://github.com/${REPOSITORY}/releases/latest/download/latest.json`,
+  });
   assert.deepEqual(
     identity(github.latest()),
     identity(latest),
@@ -733,7 +775,6 @@ function finalizeCore(github, options) {
   const prerelease = parsed.channel !== "stable";
   assert(!prerelease || options.latest === "false", "Prereleases cannot become core latest");
   github.authorize();
-  // gh release view also discovers drafts by their pending tag; REST's tag route does not.
   const discovered = JSON.parse(
     command("gh", [
       "release",
@@ -794,7 +835,6 @@ function finalizeCore(github, options) {
   assert.equal(github.source(options.tag), options["source-sha"], "Selected core tag moved");
   verifyLatest();
   github.authorize();
-  // Address the admitted release ID, never a re-resolved replacement with the same tag.
   command("gh", [
     "api",
     "--method",
@@ -837,9 +877,9 @@ function finalizeCore(github, options) {
   };
 }
 
-function publishDesktopChannel(github, options, directory) {
-  const tag = "desktop-test";
-  const name = "latest-desktop-test.json";
+function publishDesktopChannel(github, options, directory, windows = false) {
+  const tag = windows ? "windows-stable" : "desktop-test";
+  const name = windows ? "latest-windows.json" : "latest-desktop-test.json";
   const version = releaseVersion(options.tag);
   let channel = github.release(tag, true);
   const creating = channel === null;
@@ -861,14 +901,15 @@ function publishDesktopChannel(github, options, directory) {
       "--prerelease",
       "--latest=false",
       "--title",
-      "OpenClaw desktop test update channel",
+      windows ? "OpenClaw Windows update channel" : "OpenClaw desktop test update channel",
       "--notes",
-      "Opt-in updater manifest for unsigned macOS and Windows Tauri test builds.",
+      windows
+        ? "Updater manifest for the OpenClaw Windows desktop app."
+        : "Opt-in updater manifest for unsigned macOS Tauri test builds.",
     ]);
     channel = github.release(tag);
   }
   assert(!channel.draft && channel.prerelease, "Desktop channel must be public and prerelease");
-  // Existing channels keep their historical tag; an update never retags it.
   const source = github.source(tag);
   if (creating) {
     assert.equal(source, options["source-sha"], "Created desktop channel source mismatch");
@@ -886,7 +927,7 @@ function publishDesktopChannel(github, options, directory) {
   return { state: "published", version };
 }
 
-function publicInputs(github, release, publicKey, desktop) {
+function publicInputs(github, release, publicKey, desktop, windows) {
   const version = releaseVersion(release.tag_name);
   const names = bundleNames(version);
   const immutable = github.metadata(release, manifestName(version));
@@ -901,7 +942,12 @@ function publicInputs(github, release, publicKey, desktop) {
   const checksumPath = github.publicAsset(release, checksumAsset);
   const rows = readFileSync(checksumPath, "utf8").trimEnd().split("\n");
   const hasDesktop = rows.length === 5;
-  const expected = [names.appimage, names.deb, ...(hasDesktop ? names.desktop : [])].toSorted();
+  const hasWindows = hasDesktop || rows.length === 3;
+  const expected = [
+    names.appimage,
+    names.deb,
+    ...(hasDesktop ? names.desktop : hasWindows ? [names.windows] : []),
+  ].toSorted();
   assert.deepEqual(
     rows
       .map((row) => {
@@ -914,6 +960,10 @@ function publicInputs(github, release, publicKey, desktop) {
     "Public Linux checksum inventory mismatch",
   );
   assert(!desktop || hasDesktop, "Opt-in desktop publication requires its complete public bundles");
+  assert(
+    !windows || hasWindows,
+    "This tag has a historical Linux-only publication; use a new release tag for Windows bundles.",
+  );
   const directory = mkdtempSync(join(github.directory, "public-inputs-"));
   copyFileSync(checksumPath, join(directory, names.checksums));
   for (const name of expected) {
@@ -926,7 +976,20 @@ function publicInputs(github, release, publicKey, desktop) {
     assert(metadata, "Public desktop test manifest is missing");
     writeFileSync(join(directory, "latest-desktop-test.json"), metadata, { flag: "wx" });
   }
-  return { directory, signature: manifest.platforms["linux-x86_64"].signature, hasDesktop };
+  if (windows) {
+    const metadata = github.metadata(release, "latest-windows.json");
+    assert(
+      metadata,
+      "Public Windows updater manifest is missing; reconcile publication before retrying",
+    );
+    writeFileSync(join(directory, "latest-windows.json"), metadata, { flag: "wx" });
+  }
+  return {
+    directory,
+    signature: manifest.platforms["linux-x86_64"].signature,
+    hasDesktop,
+    hasWindows,
+  };
 }
 
 function publish(github, options, publicKey) {
@@ -939,21 +1002,28 @@ function publish(github, options, publicKey) {
   );
   assert.equal(github.source(options.tag), options["source-sha"], "Linux release source mismatch");
   const desktop = options["desktop-test"] === "true";
-  // Idempotent native requests can finish channel publication from the exact
-  // public bundles. They do not require or rebuild discarded runner artifacts.
-  const retainedInputs = options.assets ? null : publicInputs(github, release, publicKey, desktop);
+  const windows = options.windows === "true";
+  const retainedInputs = options.assets
+    ? null
+    : publicInputs(github, release, publicKey, desktop, windows);
   const directory = retainedInputs?.directory ?? resolve(options.assets);
   const expected = [
     names.appimage,
     names.deb,
     names.checksums,
-    ...(retainedInputs?.hasDesktop || desktop ? names.desktop : []),
+    ...(retainedInputs?.hasDesktop || desktop
+      ? names.desktop
+      : retainedInputs?.hasWindows || windows
+        ? [names.windows]
+        : []),
   ].toSorted();
   assert.deepEqual(
     readdirSync(directory).toSorted(),
-    [...expected, ...(desktop ? ["latest-desktop-test.json"] : [])].toSorted((a, b) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    ),
+    [
+      ...expected,
+      ...(desktop ? ["latest-desktop-test.json"] : []),
+      ...(windows ? ["latest-windows.json"] : []),
+    ].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     "Release directory does not match the admitted bundle inventory",
   );
   const inputs = expected.map((name) => {
@@ -985,16 +1055,63 @@ function publish(github, options, publicKey) {
   const publicKeyPath = github.temp("updater.pub");
   writeFileSync(signaturePath, Buffer.from(signature, "base64"), { flag: "wx" });
   writeFileSync(publicKeyPath, Buffer.from(publicKey, "base64"), { flag: "wx" });
-  command("minisign", [
-    "-Vm",
-    join(directory, names.appimage),
-    "-x",
-    signaturePath,
-    "-p",
-    publicKeyPath,
-  ]);
+  const verifySignature = (name) =>
+    command("minisign", ["-Vm", join(directory, name), "-x", signaturePath, "-p", publicKeyPath]);
+  verifySignature(names.appimage);
 
-  // Detect every immutable conflict before uploading any missing file.
+  const desktopMetadata = [];
+  for (const [enabled, metadataName, platforms] of [
+    [windows, "latest-windows.json", [["windows-x86_64", names.windows]]],
+    [
+      desktop,
+      "latest-desktop-test.json",
+      [
+        ["darwin-aarch64", names.desktop[1]],
+        ["windows-x86_64", names.windows],
+      ],
+    ],
+  ]) {
+    if (!enabled) {
+      continue;
+    }
+    const metadataPath = join(directory, metadataName);
+    const candidate = JSON.parse(readFileSync(metadataPath, "utf8"));
+    assert.equal(candidate.version, version, "Desktop manifest version mismatch");
+    assert.deepEqual(
+      Object.keys(candidate.platforms).toSorted(),
+      platforms.map(([platform]) => platform).toSorted(),
+      "Unexpected desktop platforms",
+    );
+    const previous = github.metadata(
+      github.unchanged(release, options["source-sha"]),
+      metadataName,
+    );
+    const retained = previous ? JSON.parse(previous) : candidate;
+    assert.equal(retained.version, version, "Desktop manifest version changed");
+    assert.deepEqual(
+      Object.keys(retained.platforms).toSorted(),
+      Object.keys(candidate.platforms).toSorted(),
+      "Desktop platforms changed",
+    );
+    for (const [platform, name] of platforms) {
+      const target = retained.platforms[platform];
+      assert.equal(target.url, assetUrl(options.tag, name), "Desktop bundle URL mismatch");
+      assert.equal(candidate.platforms[platform].url, target.url, "Desktop bundle URL changed");
+      assert(
+        typeof target.signature === "string" &&
+          target.signature.length > 0 &&
+          target.signature.length <= 16_384,
+        "Invalid desktop signature",
+      );
+      writeFileSync(signaturePath, Buffer.from(target.signature, "base64"));
+      verifySignature(name);
+    }
+    if (previous) {
+      writeFileSync(metadataPath, previous);
+    }
+    desktopMetadata.push([metadataName, metadataPath]);
+  }
+
   for (const entry of inputs) {
     const previous = asset(release, entry.name);
     if (previous) {
@@ -1074,20 +1191,11 @@ function publish(github, options, publicKey) {
       "Channel identity changed on replay",
     );
     assert.deepEqual(retained.linuxPublication.assets, assets, "Bundle identity changed on replay");
-    // Re-signing identical bytes can change the trusted timestamp comment. Verify
-    // and retain the original signature instead of regenerating immutable metadata.
     writeFileSync(
       signaturePath,
       Buffer.from(retained.platforms["linux-x86_64"].signature, "base64"),
     );
-    command("minisign", [
-      "-Vm",
-      join(directory, names.appimage),
-      "-x",
-      signaturePath,
-      "-p",
-      publicKeyPath,
-    ]);
+    verifySignature(names.appimage);
   } else {
     assert(
       typeof published.published_at === "string" &&
@@ -1107,14 +1215,7 @@ function publish(github, options, publicKey) {
             signaturePath,
             Buffer.from(legacy.platforms["linux-x86_64"].signature, "base64"),
           );
-          command("minisign", [
-            "-Vm",
-            join(directory, names.appimage),
-            "-x",
-            signaturePath,
-            "-p",
-            publicKeyPath,
-          ]);
+          verifySignature(names.appimage);
         }
       }
     }
@@ -1172,69 +1273,26 @@ function publish(github, options, publicKey) {
     updateChannelBody(github, channel, channelSha, version);
     assert.deepEqual(canonical(github, publicKey).bytes, bytes, "Linux channel readback failed");
   }
-  if (desktop) {
-    const desktopName = "latest-desktop-test.json";
-    const desktopPath = join(directory, desktopName);
-    const candidate = JSON.parse(readFileSync(desktopPath, "utf8"));
-    assert.equal(candidate.version, version, "Desktop test manifest version mismatch");
-    assert.deepEqual(
-      Object.keys(candidate.platforms).toSorted(),
-      ["darwin-aarch64", "windows-x86_64"],
-      "Unexpected desktop test platforms",
-    );
-    const previous = github.metadata(github.unchanged(release, options["source-sha"]), desktopName);
-    if (previous) {
-      const retained = JSON.parse(previous);
-      assert.equal(retained.version, candidate.version, "Desktop test manifest version changed");
-      assert.deepEqual(
-        Object.keys(retained.platforms).toSorted(),
-        Object.keys(candidate.platforms).toSorted(),
-        "Desktop test platforms changed",
-      );
-      for (const [platform, name] of [
-        ["darwin-aarch64", names.desktop[1]],
-        ["windows-x86_64", names.desktop[2]],
-      ]) {
-        assert.equal(
-          retained.platforms[platform].url,
-          candidate.platforms[platform].url,
-          "Desktop test bundle URL changed",
-        );
-        const previousSignature = retained.platforms[platform].signature;
-        assert(
-          typeof previousSignature === "string" &&
-            previousSignature.length > 0 &&
-            previousSignature.length <= 16_384,
-          "Invalid retained desktop signature",
-        );
-        writeFileSync(signaturePath, Buffer.from(previousSignature, "base64"));
-        command("minisign", [
-          "-Vm",
-          join(directory, name),
-          "-x",
-          signaturePath,
-          "-p",
-          publicKeyPath,
-        ]);
-      }
-      // Keep the previously published date/notes on an identical bundle replay.
-      writeFileSync(desktopPath, previous);
-    }
+  for (const [metadataName, metadataPath] of desktopMetadata) {
     github.upload(
       github.unchanged(release, options["source-sha"]),
       options["source-sha"],
-      desktopName,
-      desktopPath,
+      metadataName,
+      metadataPath,
     );
   }
   const legacy = mirror(github, publicKey);
   const desktopChannel = desktop ? publishDesktopChannel(github, options, directory) : undefined;
+  const windowsChannel = windows
+    ? publishDesktopChannel(github, options, directory, true)
+    : undefined;
   return {
     state: comparison < 0 ? "kept-newer-channel" : "published",
     version,
     manifestSha256: digest(bytes),
     legacy,
     ...(desktop ? { desktop: desktopChannel } : {}),
+    ...(windows ? { windows: windowsChannel } : {}),
   };
 }
 
@@ -1247,6 +1305,7 @@ function main(args = process.argv.slice(2)) {
         "tag",
         "source-sha",
         "tooling-sha",
+        "builder-sha",
         "workflow-ref",
         "workflow-full-ref",
         "release-publish-run-id",
@@ -1259,6 +1318,7 @@ function main(args = process.argv.slice(2)) {
         "signature",
         "public-key-config",
         "desktop-test",
+        "windows",
         "latest",
       ].map((name) => [name, { type: "string" }]),
     ),
@@ -1301,8 +1361,10 @@ function main(args = process.argv.slice(2)) {
   if (mode === "publish") {
     assert(
       SHA.test(values["tooling-sha"]) &&
+        SHA.test(values["builder-sha"]) &&
         Boolean(values.assets) === Boolean(values.signature) &&
-        ["true", "false"].includes(values["desktop-test"]),
+        ["true", "false"].includes(values["desktop-test"]) &&
+        (values.windows === undefined || ["true", "false"].includes(values.windows)),
       "Missing Linux publication inputs",
     );
   }
@@ -1337,9 +1399,6 @@ function main(args = process.argv.slice(2)) {
 }
 
 export function runLinuxAppChannel(args, options = {}) {
-  // The workflow uses the default process boundaries. Tests inject synchronous
-  // command/report adapters so fault-heavy cases do not launch hundreds of
-  // short-lived Node processes.
   const previousCommandOverride = commandOverride;
   const previousReportOverride = reportOverride;
   commandOverride = options.runCommand;

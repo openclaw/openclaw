@@ -1,11 +1,9 @@
-// Test-project planning helpers used by scripts/run-vitest.mts,
-// scripts/test-projects.mts, and focused tests. Exports are intentionally
-// granular so project selection stays testable without spawning Vitest.
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import adaptiveMarkdownQualification from "../config/ci-adaptive-markdown.json" with { type: "json" };
 import {
   agentVitestProjectOwners,
   embeddedAgentVitestProjectOwners,
@@ -45,9 +43,11 @@ import { telegramExtensionTestRoots } from "../test/vitest/vitest.extension-tele
 import {
   gatewayDatabaseWorkerTestFiles,
   gatewayPluginTestFiles,
+  gatewayServerIsolatedTestFiles,
   isGatewayServerTestFile,
 } from "../test/vitest/vitest.gateway-server-paths.mjs";
 import { intersectIncludePatterns } from "../test/vitest/vitest.include-patterns.ts";
+import { markdownTestFiles } from "../test/vitest/vitest.markdown-paths.mjs";
 import { packageContractTestFiles } from "../test/vitest/vitest.package-contract-paths.mjs";
 import { isSharedVitestExcludedPath } from "../test/vitest/vitest.pattern-file.ts";
 import {
@@ -65,9 +65,11 @@ import {
   uiIsolatedTestFiles,
 } from "../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
+  getRepositoryFileInventory,
   isControlUiSourcePath,
   isPluginControlUiPath,
   isUiBrowserTestFile,
+  isUiTestTarget,
   uiE2eRealGatewayTestFiles,
   uiTimingTestFiles,
 } from "../test/vitest/vitest.ui-paths.mjs";
@@ -75,6 +77,7 @@ import {
   getUnitFastIsolatedTestFiles,
   getUnitFastTestFiles,
   getUnitFastTimerTestFiles,
+  prepareUnitFastTestFileInventory,
   resolveUnitFastIsolatedTestIncludePattern,
   resolveUnitFastTestIncludePattern,
   resolveUnitFastTimerTestIncludePattern,
@@ -86,44 +89,55 @@ import {
   filterUnitConfigTestFiles,
 } from "../test/vitest/vitest.unit-paths.mjs";
 import {
+  classifyPackageJsonScriptChange,
   detectChangedLanes,
   listChangedPathsFromGit as listChangedPathsFromGitSource,
 } from "./changed-lanes.mts";
+import { isGitWorktreeRoot } from "./check-file-utils.ts";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
   isTestFileTarget,
+  isTestOnlyPath,
   isTestSupportFileTarget,
 } from "./lib/changed-path-facts.mjs";
+import { createAdaptiveMarkdownFilter } from "./lib/ci-adaptive-markdown.mjs";
 import {
   createExtensionTestProcessTargetChunks,
   listTrackedTestPlanFiles,
   resolveExtensionTestConfig,
+  shouldSplitExtensionTestProcesses,
+  splitExtensionTestJobTargets,
   splitExtensionTestProcessTargets,
 } from "./lib/extension-test-plan.mts";
-import {
-  createGatewayServerTestTargetChunks,
-  splitTestTargetChunks as splitTargetChunks,
-} from "./lib/gateway-server-test-plan.mts";
+import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
 import { GIT_LS_FILES_MAX_BUFFER_BYTES } from "./lib/list-test-files.mts";
-import { readTestSelectorSourceFacts } from "./lib/test-selector-source-facts.mts";
-// CI imports planning before dependency installation; execution owners stay outside this closure.
+import {
+  readRuntimeWorkerDescriptorReads,
+  readTestSelectorExportNames,
+  readTestSelectorImportNames,
+  readTestSelectorSourceFacts,
+  runtimeWorkerSpecifier,
+} from "./lib/test-selector-source-facts.mts";
+import { splitTestTargetChunks as splitTargetChunks } from "./lib/test-target-chunks.mts";
 import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import {
   collectVitestFileFilters,
+  replaceVitestFileFilters,
   resolveBooleanModeFlag,
   vitestOptionConsumesNextArg,
 } from "./lib/vitest-cli-mode.mts";
 import {
   isCiLikeEnv,
+  parseOptionalPositiveInt,
   resolveLocalFullSuiteProfile,
   type VitestHostInfo,
 } from "./lib/vitest-local-scheduling.mts";
+import { resolveVitestNodeArgs } from "./lib/vitest-node-args.mts";
 import {
   DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS,
   resolveDefaultVitestNoOutputTimeoutMs,
-  resolveVitestNodeArgs,
 } from "./lib/vitest-process-env.mts";
 import {
   estimateVitestTestFileSeconds,
@@ -131,6 +145,7 @@ import {
   resolveShardTimingKey,
   type VitestShardTimingSpec,
 } from "./lib/vitest-shard-metadata.mts";
+import { readWindowsTargets } from "./lib/windows-test-targets.mts";
 
 export { isTestFileTarget } from "./lib/changed-path-facts.mjs";
 
@@ -156,12 +171,19 @@ export type FailedVitestShard = {
 };
 
 type ChangedTestTargetOptions = {
+  baseRef?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   broad?: boolean;
   combineSiblingWithImportGraph?: boolean;
   boundedOwners?: boolean;
-  aggressive?: { maxDirectImporters: number; maxDirectoryTests: number };
+  aggressive?: {
+    maxDirectImporters: number;
+    maxDirectoryTests: number;
+    preferNamedTestFamilies?: boolean;
+    transitiveOwners?: RegExp;
+  };
+  adaptiveMarkdown?: { isIndependentCompanion: (file: string) => boolean };
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
   forceFullImportGraph?: boolean;
   resolveAliases?: boolean;
@@ -200,11 +222,14 @@ type WatchableVitestSpecShape = VitestSpecShape & Pick<VitestRunSpec, "watchMode
 type ImportGraph = {
   files: readonly string[];
   reverseImports: Map<string, string[]>;
+  reverseMocks: Map<string, string[]>;
   testFiles: Set<string>;
 };
 type ImportGraphEdges = {
   file: string;
   specifiers: string[];
+  workerExports: [string, string][];
+  mocks: string[];
   typeOnlySpecifiers: Set<string>;
   imports: Set<string>;
   references: Set<string>;
@@ -314,6 +339,7 @@ const LOGGING_VITEST_CONFIG = "test/vitest/vitest.logging.config.ts";
 const PLUGIN_SDK_LIGHT_VITEST_CONFIG = "test/vitest/vitest.plugin-sdk-light.config.ts";
 const PLUGIN_SDK_VITEST_CONFIG = "test/vitest/vitest.plugin-sdk.config.ts";
 const PLUGINS_VITEST_CONFIG = "test/vitest/vitest.plugins.config.ts";
+const MARKDOWN_VITEST_CONFIG = "test/vitest/vitest.markdown.config.ts";
 const UNIT_FAST_VITEST_CONFIG = "test/vitest/vitest.unit-fast.config.ts";
 const UNIT_FAST_ISOLATED_VITEST_CONFIG = "test/vitest/vitest.unit-fast-isolated.config.ts";
 const UNIT_FAST_FAKE_TIMERS_VITEST_CONFIG = "test/vitest/vitest.unit-fast-fake-timers.config.ts";
@@ -414,8 +440,6 @@ function resolveSpecSortWeight(
   if (observed !== undefined) {
     return observed;
   }
-  // Exact selections use their file costs; a whole-config sample would price a
-  // single worker proof like all tooling. Globs keep the whole-config fallback.
   const includes = spec.timingTargets ?? spec.includePatterns;
   const estimateFileSeconds =
     spec.config === TOOLING_VITEST_CONFIG
@@ -457,9 +481,6 @@ function isPathAtOrUnder(relative: string, root: string) {
   return relative === root || relative.startsWith(`${root}/`);
 }
 
-/**
- * Orders full-suite specs so expensive shards start first in parallel runs.
- */
 export function orderFullSuiteSpecsForParallelRun<T extends VitestShardTimingSpec>(
   specs: T[],
   shardTimings = new Map<string, number>(),
@@ -490,7 +511,9 @@ const BROAD_TOOLING_SCRIPT_TEST_PATTERNS = new Set([
 const BROAD_TOOLING_SCRIPT_TEST_TARGET_CHUNK_SIZE = 60;
 const FULL_SUITE_AGENTS_CORE_TEST_TARGET_CHUNK_COUNT = 6;
 const FULL_SUITE_INFRA_TEST_TARGET_CHUNK_SIZE = 64;
-const FULL_SUITE_TOOLING_TEST_TARGET_CHUNK_SIZE = 2;
+const FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE = 50;
+const FULL_SUITE_TOOLING_TEST_TARGET_CHUNK_SIZE = 8;
+const FULL_SUITE_UI_TEST_TARGET_CHUNK_SIZE = 8;
 const FULL_SUITE_UNIT_FAST_TEST_TARGET_CHUNK_SIZE = 70;
 const FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE = 150;
 const TUI_VITEST_CONFIG = "test/vitest/vitest.tui.config.ts";
@@ -506,6 +529,7 @@ const FS_MODULE_CACHE_PATH_ENV_KEY = "OPENCLAW_VITEST_FS_MODULE_CACHE_PATH";
 const FAILED_SHARD_DIGEST_LIMIT = 12;
 const CHANGED_ARGS_PATTERN = /^--changed(?:=(.+))?$/u;
 const VITEST_CONFIG_BY_KIND: Record<string, string> = {
+  markdown: MARKDOWN_VITEST_CONFIG,
   unitFast: UNIT_FAST_VITEST_CONFIG,
   unitFastIsolated: UNIT_FAST_ISOLATED_VITEST_CONFIG,
   unitFastFakeTimers: UNIT_FAST_FAKE_TIMERS_VITEST_CONFIG,
@@ -621,7 +645,7 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     ["src/agents/bash-tools.process.liveness.test.ts"],
   ],
   [
-    "patches/vitest@5.0.1.patch",
+    "patches/vitest@5.0.5.patch",
     [
       "test/scripts/run-vitest-profile.test.ts",
       "test/scripts/run-vitest-state-cleanup.test.ts",
@@ -639,10 +663,7 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     "src/agents/embedded-agent-runner/run/run-attempt-dispatch.ts",
   ].map<[string, string[]]>((sourcePath) => [
     sourcePath,
-    [
-      "src/agents/embedded-agent-runner/run.overflow-compaction.loop.test.ts",
-      "src/commands/onboard-guided.inference.e2e.test.ts",
-    ],
+    ["src/agents/embedded-agent-runner/run.overflow-compaction.loop.test.ts"],
   ]),
   [
     "src/plugins/contracts/tts-contract-suites.ts",
@@ -650,6 +671,10 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
       "src/plugins/contracts/core-extension-facade-boundary.test.ts",
       "src/plugins/contracts/tts.contract.test.ts",
     ],
+  ],
+  [
+    "extensions/line/src/gateway.ts",
+    ["extensions/line/src/gateway.test.ts", "test/line-question-gateway.test.ts"],
   ],
   [
     "extensions/slack/src/monitor/enterprise-install.ts",
@@ -742,15 +767,24 @@ const TEST_HELPER_NORMALIZE_TEXT_TARGETS = [
 ];
 const HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS = ["test/scripts/prompt-snapshots.test.ts"];
 const APPCAST_TEST_TARGETS = ["test/appcast.test.ts", "test/scripts/make-appcast.test.ts"];
-const CODEX_VERSION_CONTRACT_TEST_TARGETS = [
-  "extensions/codex/src/manifest.test.ts",
-  "extensions/openai/openai-provider.test.ts",
-  "test/scripts/codex-client-version-contract.test.ts",
-];
-// The iframe script and native document load as assets outside the import graph.
+const CODEX_VERSION_CONTRACT_TEST_TARGETS = ["extensions/codex/src/manifest.test.ts"];
 const MERMAID_RENDERER_TEST_TARGETS = [
   "ui/src/components/markdown-mermaid.runtime.browser.test.ts",
   "ui/src/components/markdown-mermaid-native.browser.test.ts",
+];
+const MARKDOWN_RENDER_CHUNKING_TEST_TARGETS = [
+  "packages/markdown-core/src/ir.test.ts",
+  "packages/markdown-core/src/render-aware-chunking.test.ts",
+  "src/plugin-sdk/format-capabilities.test.ts",
+  "src/plugin-sdk/text-chunking.test.ts",
+  "extensions/googlechat/src/format.test.ts",
+  "extensions/signal/src/format.test.ts",
+  "extensions/slack/src/format.test.ts",
+  "extensions/sms/src/send.test.ts",
+  "extensions/telegram/src/format.test.ts",
+  "extensions/whatsapp/src/send.delivery-recovery.test.ts",
+  "extensions/whatsapp/src/send.test.ts",
+  "extensions/whatsapp/src/text-runtime.test.ts",
 ];
 const SOURCE_TEST_TARGETS = new Map([
   ...PRECISE_SOURCE_TEST_TARGETS,
@@ -762,6 +796,10 @@ const SOURCE_TEST_TARGETS = new Map([
       "src/agents/live-target-matcher.test.ts",
       "src/agents/model-compat.test.ts",
     ],
+  ],
+  [
+    "src/plugin-sdk/lazy-value.ts",
+    ["src/plugin-sdk/core.test.ts", "src/plugin-sdk/channel-entry-contract.test.ts"],
   ],
   ["src/plugin-sdk/memory-host-events.ts", ["src/plugin-sdk/memory-host-events.test.ts"]],
   ["src/plugin-sdk/persistent-dedupe.ts", ["src/plugin-sdk/memory-host-events.test.ts"]],
@@ -791,6 +829,18 @@ const SOURCE_TEST_TARGETS = new Map([
     "packages/normalization-core/package.json",
     ["packages/normalization-core/src/package-exports.test.ts", ...MERMAID_RENDERER_TEST_TARGETS],
   ],
+  ...[
+    "ir",
+    "ir-annotations",
+    "ir-slice",
+    "ir-spans",
+    "render",
+    "render-attributed",
+    "render-aware-chunking",
+  ].map<[string, string[]]>((module) => [
+    `packages/markdown-core/src/${module}.ts`,
+    MARKDOWN_RENDER_CHUNKING_TEST_TARGETS,
+  ]),
   ["extensions/codex/package.json", CODEX_VERSION_CONTRACT_TEST_TARGETS],
   ["extensions/codex/src/app-server/version.ts", CODEX_VERSION_CONTRACT_TEST_TARGETS],
   ...["index", "harness"].map<[string, string[]]>((entry) => [
@@ -813,7 +863,6 @@ const SOURCE_TEST_TARGETS = new Map([
     "src/channels/plugins/contracts/test-helpers/manifest.ts",
     [
       ...CHANNEL_CONTRACT_REGISTRY_BACKED_TARGETS,
-      "src/channels/plugins/contracts/registry.contract.test.ts",
       "src/channels/plugins/contracts/session-binding.registry-backed.contract.test.ts",
     ],
   ],
@@ -840,10 +889,10 @@ const SOURCE_TEST_TARGETS = new Map([
   ],
   ["src/plugins/runtime-sidecar-paths-baseline.ts", RUNTIME_SIDECAR_BASELINE_OWNER_TEST_TARGETS],
   ["src/plugins/runtime-sidecar-paths.ts", RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS],
-  ["ui/config/control-ui-chunking.ts", ["ui/src/app/control-ui-chunking.test.ts"]],
+  ["ui/config/control-ui-chunking.ts", ["ui/src/app/vite-build.node.test.ts"]],
   [
     "ui/config/control-ui-boot-modules.json",
-    ["ui/src/app/control-ui-chunking.test.ts", "ui/src/app/vite-config.node.test.ts"],
+    ["ui/src/app/vite-build.node.test.ts", "ui/src/app/vite-config.node.test.ts"],
   ],
   ["ui/config/control-ui-locales.ts", ["ui/src/app/vite-config.node.test.ts"]],
   [
@@ -869,10 +918,6 @@ const SOURCE_TEST_TARGETS = new Map([
     ],
   ],
   [
-    "extensions/google-meet/src/cli-artifact-commands.ts",
-    ["extensions/google-meet/src/cli-artifacts.test.ts"],
-  ],
-  [
     "extensions/google-meet/src/cli-export.ts",
     ["extensions/google-meet/src/cli-artifacts.test.ts"],
   ],
@@ -880,11 +925,6 @@ const SOURCE_TEST_TARGETS = new Map([
     "extensions/google-meet/src/cli-space-commands.ts",
     ["extensions/google-meet/src/cli-artifacts.test.ts"],
   ],
-  [
-    "extensions/google-meet/src/cli-runtime-commands.ts",
-    ["extensions/google-meet/src/cli-runtime.test.ts"],
-  ],
-  ["extensions/google-meet/src/cli-doctor.ts", ["extensions/google-meet/src/cli.test.ts"]],
   [
     "extensions/google-meet/src/cli-command-context.ts",
     [
@@ -928,10 +968,6 @@ const SOURCE_TEST_TARGETS = new Map([
   [
     "src/secrets/provider-env-vars.ts",
     ["src/secrets/provider-env-vars.dynamic.test.ts", "src/secrets/provider-env-vars.test.ts"],
-  ],
-  [
-    "packages/memory-host-sdk/src/host/embedding-defaults.ts",
-    ["extensions/memory-core/src/memory/embeddings.test.ts"],
   ],
   ["src/auto-reply/reply/dispatch-from-config.ts", GROUP_VISIBLE_REPLY_TEST_TARGETS],
   ["src/auto-reply/reply/source-reply-delivery-mode.ts", GROUP_VISIBLE_REPLY_TEST_TARGETS],
@@ -990,9 +1026,7 @@ const TOOLING_IMPORT_GRAPH_GREP_PATHS = importGraphPathspecs(
 const BROAD_CHANGED_ENV_KEY = "OPENCLAW_TEST_CHANGED_BROAD";
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
 const VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS";
-/** Default no-output timeout applied to test-projects Vitest children. */
 const DEFAULT_TEST_PROJECTS_VITEST_NO_OUTPUT_TIMEOUT_MS = String(900_000);
-/** Default heartbeat interval applied to test-projects Vitest children. */
 const DEFAULT_TEST_PROJECTS_VITEST_NO_OUTPUT_HEARTBEAT_MS = String(
   DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS,
 );
@@ -1060,8 +1094,6 @@ let cachedBroadScriptTestTargetsCwd: string | null = null;
 function listBroadScriptTestTargets(pattern: string, cwd: string) {
   const root = path.join(cwd, "test/scripts");
   if (cachedBroadScriptTestTargetsCwd !== cwd) {
-    // Broad-target expansion can ask for the same process-stable checkout twice.
-    // Keep one inventory so planning does not repeat the directory walk.
     cachedBroadScriptTestTargets = fs.existsSync(root)
       ? listRepoFilesRecursive(root, cwd)
           .filter((file) => file.endsWith(".test.ts"))
@@ -1073,9 +1105,9 @@ function listBroadScriptTestTargets(pattern: string, cwd: string) {
 }
 
 function listBroadToolingScriptTestTargets(pattern: string, cwd: string) {
-  return listBroadScriptTestTargets(pattern, cwd).filter(
-    (file) => classifyTarget(file, cwd) === "tooling",
-  );
+  const targets = listBroadScriptTestTargets(pattern, cwd);
+  prepareUnitFastTestFileInventory(targets);
+  return targets.filter((file) => classifyTarget(file, cwd) === "tooling");
 }
 
 let cachedToolingFullSuiteTestTargets: string[] | null = null;
@@ -1085,14 +1117,13 @@ function listToolingFullSuiteTestTargets(cwd: string) {
   if (cachedToolingFullSuiteTestTargets && cachedToolingFullSuiteTestTargetsCwd === cwd) {
     return cachedToolingFullSuiteTestTargets;
   }
-  // The CLI plans against one process-stable checkout. Reuse its inventory when
-  // callers compare full-suite modes instead of walking the tree for every mode.
-  cachedToolingFullSuiteTestTargets = uniqueOrdered(
+  const targets = uniqueOrdered(
     [path.join(cwd, "test"), path.join(cwd, "src", "scripts")].flatMap((root) =>
       fs.existsSync(root) ? listRepoFilesRecursive(root, cwd) : [],
     ),
-  )
-    // Match Vitest's fixture/live exclusions before forming explicit leaf chunks.
+  );
+  prepareUnitFastTestFileInventory(targets);
+  cachedToolingFullSuiteTestTargets = targets
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1138,6 +1169,24 @@ function listUnitSrcFullSuiteTestTargets(cwd: string) {
   return cachedUnitSrcFullSuiteTestTargets;
 }
 
+function listUiFullSuiteTestTargets(cwd: string) {
+  const files =
+    getRepositoryFileInventory(cwd) ??
+    [path.join(cwd, "ui", "src"), path.join(cwd, "extensions")].flatMap((root) =>
+      fs.existsSync(root) ? listRepoFilesRecursive(root, cwd) : [],
+    );
+  return [...files]
+    .filter(
+      (file) =>
+        isUiTestTarget(file) &&
+        !isSharedVitestExcludedPath(file) &&
+        !isUiIsolatedTestFile(file) &&
+        !isUiBrowserTestFile(file) &&
+        !uiTimingTestFiles.includes(file),
+    )
+    .toSorted((left, right) => left.localeCompare(right));
+}
+
 function listAgentsCoreFullSuiteTestTargets(cwd: string) {
   const isolatedTests = new Set([
     ...cliProcessTestFiles,
@@ -1158,10 +1207,12 @@ function listAgentsCoreFullSuiteTestTargets(cwd: string) {
 
 function listInfraFullSuiteTestTargets(cwd: string) {
   const infraDir = path.join(cwd, "src/infra");
-  return uniqueOrdered([
+  const targets = uniqueOrdered([
     ...(fs.existsSync(infraDir) ? listRepoFilesRecursive(infraDir, cwd) : []),
     ...databaseWorkerCoreTestFiles.filter((file) => fs.existsSync(path.join(cwd, file))),
-  ])
+  ]);
+  prepareUnitFastTestFileInventory(targets);
+  return targets
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1240,8 +1291,6 @@ function createBoundedExtensionPlans(
   if (watchMode || !roots) {
     return [plan];
   }
-  // Broad CI selections keep their inherited scope and process limits.
-  // Explicit owned selections do not depend on borrowed include metadata.
   const includeFilePath = ownsIncludeSelection(plan.includePatterns, ownedTargets)
     ? undefined
     : env?.[INCLUDE_FILE_ENV_KEY]?.trim();
@@ -1283,13 +1332,12 @@ function createBoundedExtensionPlans(
   const chunks = createExtensionTestProcessTargetChunks(
     config,
     config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG && plan.includePatterns
-      ? plan.includePatterns
+      ? expandVitestIncludePatterns(plan.includePatterns, cwd)
       : roots,
     forwardedArgs,
     cwd,
   );
   if (chunks.length === 0) {
-    // Preserve exact requests for Vitest's existing empty-test diagnostic, never a broad fallback.
     return ownsIncludeSelection(plan.includePatterns, ownedTargets) ? [plan] : [];
   }
   if (chunks.length <= 1) {
@@ -1396,6 +1444,9 @@ let cachedExplicitTestTargetFiles: string[] | null = null;
 let cachedExplicitTestTargetFilesCwd: string | null = null;
 
 function listExplicitTestTargetFilesFromGit(cwd: string) {
+  if (!isGitWorktreeRoot(cwd)) {
+    return null;
+  }
   const result = spawnSync(
     "git",
     [
@@ -1442,7 +1493,6 @@ function resolveExplicitTestPrefixTargets(targetArg: string, cwd: string) {
   }
   const directory = path.posix.dirname(relative);
   const prefix = `${relative}.`;
-  // Bound filesystem probes to matching tests, even with a cached repo-wide inventory.
   const targets = listExplicitTestTargetFilesForCwd(cwd).filter(
     (file) =>
       path.posix.dirname(file) === directory &&
@@ -1462,9 +1512,27 @@ function includePatternMatchesAnyFile(pattern: string, files: string[]) {
   return files.some(
     (file) =>
       file === pattern ||
-      // Keep Node's separator, dot-segment, and platform handling for other paths.
       ((!literalPattern || !isNormalizedLiteralPath(file)) && path.matchesGlob(file, pattern)),
   );
+}
+
+function createIncludePatternMatcher(patterns: string[]) {
+  const literals = new Set<string>();
+  const globs: string[] = [];
+  for (const pattern of patterns) {
+    if (isNormalizedLiteralPath(pattern)) {
+      literals.add(pattern);
+    } else {
+      globs.push(pattern);
+    }
+  }
+  return (file: string) => {
+    if (literals.has(file)) {
+      return true;
+    }
+    const candidates = isNormalizedLiteralPath(file) ? globs : patterns;
+    return candidates.some((pattern) => file === pattern || path.matchesGlob(file, pattern));
+  };
 }
 
 function resolveExplicitSourceTestTargets(
@@ -1529,6 +1597,7 @@ function isOrdinaryAgentGlobTarget(relative: string): boolean {
 }
 
 function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watchMode: boolean) {
+  prepareUnitFastTestFileInventory(targetArgs.map((target) => toRepoRelativeTarget(target, cwd)));
   const sourceTargetCount = targetArgs.filter((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     return isExistingFileTarget(targetArg, cwd) && !isTestFileTarget(relative);
@@ -1537,7 +1606,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
   return targetArgs.flatMap((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     if (classifyTarget(targetArg, cwd) === "extensionFull") {
-      // The full aggregate already includes the dedicated database-worker project.
       return [targetArg];
     }
     const glob = isGlobTarget(relative);
@@ -1555,8 +1623,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       return targets.length > 0 ? targets : [targetArg];
     }
     if (!watchMode && isOrdinaryAgentGlobTarget(relative)) {
-      // Assign every leaf before choosing configs: agent shards exclude light,
-      // isolated, and database-worker tests owned by other projects.
       const targets = expandVitestIncludePatterns([relative], cwd).filter(
         (file) =>
           file.endsWith(".test.ts") &&
@@ -1565,7 +1631,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       );
       return targets.length > 0 ? targets : [targetArg];
     }
-    // Target shape is invariant across the worker inventory; literal files need no expansion.
     const databaseWorkerTargets =
       glob || directory
         ? databaseWorkerExtensionTestFiles.filter((file) =>
@@ -1576,7 +1641,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       return [...databaseWorkerTargets, targetArg];
     }
     if ((isPathAtOrUnder(relative, "ui") || isPluginControlUiPath(relative)) && glob) {
-      // Expand mixed browser globs before assigning files to their disjoint runners.
       const targets = listExplicitTestTargetFilesForCwd(cwd).filter(
         (file) => isTestFileTarget(file) && path.matchesGlob(file, relative),
       );
@@ -1589,9 +1653,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
     if (relative === "src/commands" && directory) {
       return [COMMANDS_LIGHT_VITEST_CONFIG, COMMANDS_VITEST_CONFIG];
     }
-    // Contract directory targets must fan out to the owning contract lanes; the
-    // generic channels/plugins projects exclude contracts/**, so routing a
-    // contracts directory there silently runs zero tests (passWithNoTests).
     if (directory) {
       if (isPathAtOrUnder(relative, "src/channels/plugins/contracts")) {
         return [
@@ -1656,7 +1717,10 @@ function resolveExactSourceDirectoryTestTargets(targetArg: string, cwd: string) 
   if (!isExactSourceDirectoryTarget(relative)) {
     return null;
   }
-  if (isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) {
+  if (
+    isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd) ||
+    isPathAtOrUnder(relative, "src/gateway")
+  ) {
     return [targetArg];
   }
   const prefix = `${relative}/`;
@@ -1682,9 +1746,6 @@ function isCanonicalAgentOwnerDirectoryTarget(targetArg: string, cwd: string) {
   );
 }
 
-/**
- * Finds explicit test path targets that do not match any known project plan.
- */
 export function findUnmatchedExplicitTestTargets(args: string[], cwd = process.cwd()) {
   const { targetArgs, watchMode } = parseTestProjectsArgs(args, cwd);
   if (targetArgs.length === 0) {
@@ -1700,7 +1761,6 @@ export function findUnmatchedExplicitTestTargets(args: string[], cwd = process.c
   for (const targetArg of targetArgs) {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     const absolute = path.resolve(cwd, targetArg);
-    // Existing exact tests need no inventory scan; lane assignment belongs to the run planner.
     if (!isGlobTarget(relative) && isTestFileTarget(relative) && fs.existsSync(absolute)) {
       continue;
     }
@@ -1794,7 +1854,7 @@ function listImportGraphFiles(
   return files;
 }
 
-function resolveImportSpecifiers(
+export function resolveImportSpecifiers(
   importer: string,
   specifier: string,
   fileSet: ReadonlySet<string>,
@@ -1855,50 +1915,62 @@ function resolveImportSpecifiers(
     );
   }
 
-  // A .js runtime sibling must not hide the TypeScript source selected by
-  // extension substitution. Combined graphs retain both kinds of consumers.
-  const resolved = [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
-  return runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)
-    ? resolved.slice(0, 1)
-    : resolved;
+  if (runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+    const first = candidates.find((candidate) => fileSet.has(candidate));
+    return first === undefined ? [] : [first];
+  }
+  return [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
 }
 
+const SOURCE_FACTS_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const cachedImportGraphs = new Map<string, { graph: ImportGraph; additionalPaths: string }>();
 const cachedImportGraphFiles = new Map<string, string[]>();
 const cachedImportGraphGrepMatches = new Map<string, ImportGraphEdges[] | null>();
 const cachedImportGraphEdges = new Map<string, ImportGraphEdges>();
 const cachedImportGraphAliases = new Map<string, ImportGraphAlias[]>();
 
-function readImportGraphManifest(cwd: string, file: string): Record<string, unknown> {
-  if (!fs.existsSync(path.join(cwd, file))) {
+function readImportGraphManifest(
+  cwd: string,
+  file: string,
+  sources?: ReadonlyMap<string, string>,
+): Record<string, unknown> {
+  if (sources ? !sources.has(file) : !fs.existsSync(path.join(cwd, file))) {
     return {};
   }
-  const value: unknown = JSON.parse(fs.readFileSync(path.join(cwd, file), "utf8"));
+  const value: unknown = JSON.parse(
+    sources ? sources.get(file)! : fs.readFileSync(path.join(cwd, file), "utf8"),
+  );
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`Invalid test selector manifest: ${file}`);
   }
   return Object.fromEntries(Object.entries(value));
 }
 
-/** Read the maintained source mappings without loading a Vitest config or installed package. */
-function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
-  const cached = cachedImportGraphAliases.get(cwd);
+export function getImportGraphAliases(
+  cwd: string,
+  sources?: ReadonlyMap<string, string>,
+): ImportGraphAlias[] {
+  const cached = sources ? undefined : cachedImportGraphAliases.get(cwd);
   if (cached) {
     return cached;
   }
   const aliases: ImportGraphAlias[] = [];
-  const files = listTrackedTestPlanFiles(cwd, [
-    "package.json",
-    ":(glob)packages/*/package.json",
-    ":(glob)extensions/*/package.json",
-  ]) ?? [
-    "package.json",
-    ...["packages", "extensions"].flatMap((root) =>
-      fs.existsSync(path.join(cwd, root))
-        ? fs.readdirSync(path.join(cwd, root)).map((entry) => `${root}/${entry}/package.json`)
-        : [],
-    ),
-  ];
+  const files = sources
+    ? [...sources.keys()].filter((file) =>
+        /^(?:(?:packages|extensions)\/[^/]+\/)?package\.json$/u.test(file),
+      )
+    : (listTrackedTestPlanFiles(cwd, [
+        "package.json",
+        ":(glob)packages/*/package.json",
+        ":(glob)extensions/*/package.json",
+      ]) ?? [
+        "package.json",
+        ...["packages", "extensions"].flatMap((root) =>
+          fs.existsSync(path.join(cwd, root))
+            ? fs.readdirSync(path.join(cwd, root)).map((entry) => `${root}/${entry}/package.json`)
+            : [],
+        ),
+      ]);
   const exportTargets = (value: unknown): string[] => {
     if (typeof value === "string") {
       return [value];
@@ -1906,7 +1978,7 @@ function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
     return value && typeof value === "object" ? Object.values(value).flatMap(exportTargets) : [];
   };
   for (const file of files) {
-    const manifest = readImportGraphManifest(cwd, file);
+    const manifest = readImportGraphManifest(cwd, file, sources);
     if (typeof manifest.name !== "string" || !manifest.exports) {
       continue;
     }
@@ -1935,7 +2007,7 @@ function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
       }
     }
   }
-  const config = readImportGraphManifest(cwd, "tsconfig.json");
+  const config = readImportGraphManifest(cwd, "tsconfig.json", sources);
   const compiler = config.compilerOptions;
   if (compiler && typeof compiler === "object" && "paths" in compiler) {
     const paths = compiler.paths;
@@ -1947,7 +2019,6 @@ function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
       }
     }
   }
-  // Keep deterministic source mappings; conditional source exports retain every branch.
   aliases.sort((left, right) => {
     const leftStar = left.pattern.indexOf("*");
     const rightStar = right.pattern.indexOf("*");
@@ -1956,7 +2027,9 @@ function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
       (leftStar >= 0 && rightStar >= 0 ? rightStar - leftStar : 0)
     );
   });
-  cachedImportGraphAliases.set(cwd, aliases);
+  if (!sources) {
+    cachedImportGraphAliases.set(cwd, aliases);
+  }
   return aliases;
 }
 
@@ -1977,7 +2050,6 @@ function listImportGraphFilesForCwd(cwd: string, options: ImportGraphOptions = {
     tooling ? TOOLING_IMPORT_GRAPH_GREP_PATHS : IMPORT_GRAPH_GREP_PATHS,
   ) ?? [
     ...roots.flatMap((root) => listImportGraphFiles(cwd, root, [], extensions)),
-    // Root configs are inputs; UI caches and generated sibling trees are not.
     ...listImportGraphFiles(cwd, "ui", [], extensions, false),
   ];
   cachedImportGraphFiles.set(cacheKey, files);
@@ -2084,7 +2156,6 @@ function readImportGraphEdges(
         resolveImportSpecifiers(file, specifier, fileSet, extensions),
       ),
     );
-  // Source facts survive a scope change; relative edges still use this inventory.
   for (const file of files) {
     if (cachedImportGraphEdges.has(cacheKey(file))) {
       continue;
@@ -2101,12 +2172,14 @@ function readImportGraphEdges(
   const requests = files
     .map((file) => ({ file, parseImports: !cachedImportGraphEdges.has(cacheKey(file)) }))
     .filter(({ parseImports }) => parseImports || terms.length > 0);
-  return readTestSelectorSourceFacts(cwd, requests, terms, GIT_LS_FILES_MAX_BUFFER_BYTES, {
+  return readTestSelectorSourceFacts(cwd, requests, terms, SOURCE_FACTS_MAX_BUFFER_BYTES, {
     matchingOnly: terms.length > 0,
-  }).map(({ file, imports, typeOnlyImports, matches, references }) => {
+  }).map(({ file, imports, typeOnlyImports, mocks, matches, references, workerExports }) => {
     const edges = cachedImportGraphEdges.get(cacheKey(file)) ?? {
       file,
       specifiers: imports,
+      workerExports,
+      mocks,
       typeOnlySpecifiers: new Set(typeOnlyImports),
       imports: resolve(file, imports),
       references: new Set<string>(),
@@ -2126,7 +2199,6 @@ function listImportGraphGrepMatches(
 ) {
   const tooling = options.tooling === true;
   const testFilesOnly = options.testFilesOnly === true;
-  // Narrow reference matches must not satisfy a later full import-frontier query.
   const cacheKey = (term: string) => `${cwd}\0${tooling}\0${testFilesOnly}\0${term}`;
   const matches = new Map(
     terms.map((term) => [term, cachedImportGraphGrepMatches.get(cacheKey(term)) ?? null]),
@@ -2139,7 +2211,6 @@ function listImportGraphGrepMatches(
   }
   const roots = tooling ? TOOLING_IMPORT_GRAPH_ROOTS : SOURCE_ROOTS_FOR_IMPORT_GRAPH;
   const extensions = tooling ? TOOLING_IMPORTABLE_FILE_EXTENSIONS : IMPORTABLE_FILE_EXTENSIONS;
-  // Literal-reference routing only consumes tests; keep import frontiers on the full scope.
   const suffixes = testFilesOnly
     ? extensions.flatMap((ext) => [`.test${ext}`, `.spec${ext}`])
     : extensions;
@@ -2147,15 +2218,12 @@ function listImportGraphGrepMatches(
   const spawnOptions: SpawnSyncOptionsWithStringEncoding = {
     cwd,
     encoding: "utf8",
-    // A frontier can exceed the platform argv limit; Git accepts stdin patterns.
     input: missing.join("\n"),
     maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
     stdio: ["pipe", "pipe", "pipe"],
   };
-  // Git's fixed-string prefilter rescans for each term. Large frontiers use the
-  // source reader's single-pass multi-term matcher over the same inventory.
   const result =
-    missing.length <= 64
+    missing.length <= 64 && isGitWorktreeRoot(cwd)
       ? spawnSync(
           "git",
           ["grep", "-l", "-z", "--fixed-strings", "-f", "-", "--", ...grepPaths],
@@ -2167,15 +2235,11 @@ function listImportGraphGrepMatches(
   }
   if (result?.status !== 1) {
     const trackedFiles = new Set(listImportGraphFilesForCwd(cwd, { tooling }));
-    // Source archives use the same filesystem inventory and native reader as the full graph.
     const candidates = (
       result?.status === 0
         ? result.stdout.split("\0").filter((file) => trackedFiles.has(file))
         : [...trackedFiles].filter((file) => !testFilesOnly || isTestFileTarget(file))
     ).toSorted((left, right) => left.localeCompare(right));
-    // Per-term membership preserves the helper first-success rule. One native pass
-    // matches every candidate, parses only uncached matches, and leaves nonmatches
-    // uncached so later full-graph queries still read them.
     for (const { edges, matches: fileTerms } of readImportGraphEdges(
       cwd,
       candidates,
@@ -2192,6 +2256,73 @@ function listImportGraphGrepMatches(
     cachedImportGraphGrepMatches.set(cacheKey(term), matches.get(term) ?? null);
   }
   return matches;
+}
+
+const cachedRuntimeWorkerReads = new Map<string, Map<string, string[]>>();
+
+function resolveRuntimeWorkerFixtures(
+  cwd: string,
+  consumer: string,
+  dependency: ImportGraphEdges,
+  fileSet: ReadonlySet<string>,
+  extensions: readonly string[],
+  aliases: readonly ImportGraphAlias[],
+  aliasResolutions: Map<string, string[]>,
+  runtimeOnly = false,
+) {
+  if (dependency.workerExports.length === 0 || !isTestOnlyPath(consumer)) {
+    return [];
+  }
+  const cacheKey = `${cwd}\0${consumer}`;
+  let reads = cachedRuntimeWorkerReads.get(cacheKey);
+  if (!reads) {
+    try {
+      reads = readRuntimeWorkerDescriptorReads(fs.readFileSync(path.join(cwd, consumer), "utf8"));
+    } catch {
+      reads = new Map();
+    }
+    cachedRuntimeWorkerReads.set(cacheKey, reads);
+  }
+  const paths = new Set<string>();
+  for (const [specifier, consumed] of reads) {
+    if (
+      resolveImportSpecifiers(
+        consumer,
+        specifier,
+        fileSet,
+        extensions,
+        aliases,
+        aliasResolutions,
+        runtimeOnly,
+      ).includes(dependency.file)
+    ) {
+      for (const workerPath of consumed) {
+        paths.add(workerPath);
+      }
+    }
+  }
+  const exportedPaths = new Set(dependency.workerExports.map(([workerPath]) => workerPath));
+  return dependency.workerExports.flatMap(([workerPath, sourceWorkerName]) =>
+    [...paths].some(
+      (read) =>
+        read === "*" ||
+        workerPath === read ||
+        workerPath.startsWith(`${read}.`) ||
+        (!exportedPaths.has(read) &&
+          !workerPath.includes(".") &&
+          read.startsWith(`${workerPath}.`)),
+    )
+      ? resolveImportSpecifiers(
+          dependency.file,
+          runtimeWorkerSpecifier(sourceWorkerName),
+          fileSet,
+          extensions,
+          aliases,
+          aliasResolutions,
+          runtimeOnly,
+        )
+      : [],
+  );
 }
 
 function findDirectImporters(
@@ -2219,6 +2350,21 @@ function findDirectImporters(
     }
     for (const edges of candidates) {
       const { file, imports } = edges;
+      if (
+        edges.workerExports.some(([, sourceWorkerName]) =>
+          resolveImportSpecifiers(
+            file,
+            runtimeWorkerSpecifier(sourceWorkerName),
+            resolution?.files ?? new Set([importedFile]),
+            extensions,
+            resolution?.aliases,
+            undefined,
+            resolution?.runtimeOnly,
+          ).includes(importedFile),
+        )
+      ) {
+        return null;
+      }
       const importsChanged = resolution
         ? edges.specifiers.some(
             (specifier) =>
@@ -2245,9 +2391,8 @@ function findDirectImporters(
   return importers;
 }
 
-/** Prove an entry is unshared using the canonical targeted reverse-import scan. */
 export function hasImportGraphConsumers(
-  changedPaths: string[],
+  changedPaths: readonly string[],
   cwd = process.cwd(),
   options: ImportGraphOptions = {},
 ) {
@@ -2255,7 +2400,6 @@ export function hasImportGraphConsumers(
     cwd,
     options.tooling ? TOOLING_IMPORT_GRAPH_GREP_PATHS : IMPORT_GRAPH_GREP_PATHS,
   );
-  // An incomplete archive/filesystem inventory cannot prove that an entry is unshared.
   if (tracked === null) {
     return true;
   }
@@ -2284,6 +2428,9 @@ export function hasImportGraphConsumers(
     return changedPaths.some((file) =>
       cached.graph.reverseImports.get(file)?.some((importer) => importer !== file),
     );
+  }
+  if (changedPaths.some((file) => file.startsWith("test/helpers/"))) {
+    return true;
   }
   const terms = [...termsByFile.values()].flat();
   const matches = listImportGraphGrepMatches(cwd, terms, options);
@@ -2359,13 +2506,18 @@ function getImportGraph(
   const missingKey = missingPaths.toSorted().join("\0");
   const cacheKey = importGraphCacheKey(cwd, options);
   const cached = cachedImportGraphs.get(cacheKey);
-  if (cached?.additionalPaths === missingKey) {
+  if (
+    cached?.additionalPaths === missingKey &&
+    cached.graph.files.length === files.length &&
+    cached.graph.files.every((file, index) => file === files[index])
+  ) {
     return cached.graph;
   }
   for (const file of missingPaths) {
     fileSet.add(file);
   }
   const reverseImports = new Map<string, string[]>();
+  const reverseMocks = new Map<string, string[]>();
   const testFiles = new Set(
     files.filter((file) => isTestFileTarget(file) && !file.endsWith(".live.test.ts")),
   );
@@ -2376,12 +2528,34 @@ function getImportGraph(
   const extensions = options.tooling
     ? TOOLING_IMPORTABLE_FILE_EXTENSIONS
     : IMPORTABLE_FILE_EXTENSIONS;
+  const workerModules = new Map<string, ImportGraphEdges>();
+  for (const file of files) {
+    const edges = cachedImportGraphEdges.get(`${cwd}\0${options.tooling === true}\0${file}`);
+    if (edges?.workerExports.length) {
+      workerModules.set(file, edges);
+    }
+  }
   for (const file of files) {
     const edges = cachedImportGraphEdges.get(`${cwd}\0${options.tooling === true}\0${file}`);
     if (!edges) {
       continue;
     }
-    // Re-resolve cached source facts against deleted paths and this query's alias policy.
+    for (const specifier of edges.mocks) {
+      for (const mocked of resolveImportSpecifiers(
+        file,
+        specifier,
+        fileSet,
+        extensions,
+        aliases,
+        aliasResolutions,
+        options.runtimeOnly,
+      )) {
+        const consumers = reverseMocks.get(mocked) ?? [];
+        consumers.push(file);
+        reverseMocks.set(mocked, consumers);
+      }
+    }
+    const fixtures = new Set<string>();
     for (const specifier of edges.specifiers) {
       if (options.runtimeOnly && edges.typeOnlySpecifiers.has(specifier)) {
         continue;
@@ -2398,16 +2572,35 @@ function getImportGraph(
         const importers = reverseImports.get(imported) ?? [];
         importers.push(file);
         reverseImports.set(imported, importers);
+        const descriptors = workerModules.get(imported);
+        if (descriptors) {
+          for (const fixture of resolveRuntimeWorkerFixtures(
+            cwd,
+            file,
+            descriptors,
+            fileSet,
+            extensions,
+            aliases,
+            aliasResolutions,
+            options.runtimeOnly,
+          )) {
+            fixtures.add(fixture);
+          }
+        }
       }
+    }
+    for (const fixture of fixtures) {
+      const importers = reverseImports.get(fixture) ?? [];
+      importers.push(file);
+      reverseImports.set(fixture, importers);
     }
   }
 
-  const graph = { files, reverseImports, testFiles };
+  const graph = { files, reverseImports, reverseMocks, testFiles };
   cachedImportGraphs.set(cacheKey, { graph, additionalPaths: missingKey });
   return graph;
 }
 
-/** Query imports/re-exports from targets without scanning unrelated source bodies. */
 export function hasImportGraphImpactOnTargets(
   changedPaths: string[],
   targetPaths: string[] | ((file: string) => boolean),
@@ -2423,7 +2616,23 @@ export function hasImportGraphImpactOnTargets(
   if (targets.some((file) => changed.has(file))) {
     return true;
   }
-  // Staged deletions have left the index, but surviving importers still own their edges.
+  const cached = options.direct
+    ? cachedImportGraphs.get(importGraphCacheKey(cwd, options))
+    : undefined;
+  if (
+    cached?.graph.files === files &&
+    targets.every((file) => files.includes(file)) &&
+    cached.additionalPaths ===
+      changedPaths
+        .filter((file) => !files.includes(file))
+        .toSorted()
+        .join("\0")
+  ) {
+    const targetSet = new Set(targets);
+    return changedPaths.some((file) =>
+      cached.graph.reverseImports.get(file)?.some((importer) => targetSet.has(importer)),
+    );
+  }
   const fileSet = new Set([...files, ...changed]);
   const extensions = options.tooling
     ? TOOLING_IMPORTABLE_FILE_EXTENSIONS
@@ -2434,10 +2643,10 @@ export function hasImportGraphImpactOnTargets(
   let frontier = targets;
   while (frontier.length > 0) {
     readImportGraphEdges(cwd, frontier, fileSet, options.tooling);
-    const next: string[] = [];
+    const dependencies = new Map<string, Set<string>>();
     for (const file of frontier) {
       const edges = cachedImportGraphEdges.get(`${cwd}\0${options.tooling === true}\0${file}`);
-      // Resolve raw cached facts against this query's deleted-path identities too.
+      const resolved = new Set<string>();
       for (const specifier of edges?.specifiers ?? []) {
         if (options.runtimeOnly && edges?.typeOnlySpecifiers.has(specifier)) {
           continue;
@@ -2451,13 +2660,50 @@ export function hasImportGraphImpactOnTargets(
           aliasResolutions,
           options.runtimeOnly,
         )) {
-          if (changed.has(dependency)) {
-            return true;
+          resolved.add(dependency);
+        }
+      }
+      dependencies.set(file, resolved);
+    }
+    const dependencyFiles = new Set<string>();
+    for (const resolved of dependencies.values()) {
+      for (const dependency of resolved) {
+        dependencyFiles.add(dependency);
+      }
+    }
+    readImportGraphEdges(cwd, [...dependencyFiles], fileSet, options.tooling);
+    const next: string[] = [];
+    for (const [file, resolved] of dependencies) {
+      const fixtures = new Set<string>();
+      for (const imported of resolved) {
+        const dependency = cachedImportGraphEdges.get(
+          `${cwd}\0${options.tooling === true}\0${imported}`,
+        );
+        if (dependency) {
+          for (const fixture of resolveRuntimeWorkerFixtures(
+            cwd,
+            file,
+            dependency,
+            fileSet,
+            extensions,
+            aliases,
+            aliasResolutions,
+            options.runtimeOnly,
+          )) {
+            fixtures.add(fixture);
           }
-          if (!options.direct && !seen.has(dependency)) {
-            seen.add(dependency);
-            next.push(dependency);
-          }
+        }
+      }
+      for (const fixture of fixtures) {
+        resolved.add(fixture);
+      }
+      for (const dependency of resolved) {
+        if (changed.has(dependency)) {
+          return true;
+        }
+        if (!options.direct && !seen.has(dependency)) {
+          seen.add(dependency);
+          next.push(dependency);
         }
       }
     }
@@ -2537,7 +2783,6 @@ export function resolveAffectedTestsFromImportGraph(
   ]).toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Complete transitive consumers, including erased type imports unless runtimeOnly is requested. */
 export function resolveImportGraphDependents(
   changedPaths: readonly string[],
   cwd = process.cwd(),
@@ -2546,7 +2791,6 @@ export function resolveImportGraphDependents(
   const roots = new Set(changedPaths);
   const { reverseImports } = getImportGraph(cwd, options, [...roots]);
   const seen = new Set(roots);
-  // Set iteration visits newly admitted consumers once, including across cycles.
   for (const current of seen) {
     for (const importer of reverseImports.get(current) ?? []) {
       seen.add(importer);
@@ -2557,7 +2801,55 @@ export function resolveImportGraphDependents(
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Changed resolved dependencies enter the same graph at their literal import consumers. */
+export function createTestInputFingerprint(cwd = process.cwd(), additionalPaths: string[] = []) {
+  let dependencies: Map<string, string[]> | undefined;
+  const hashes = new Map<string, string | null>();
+  return (roots: string[]): string | null => {
+    try {
+      if (!dependencies) {
+        dependencies = new Map();
+        const graph = getImportGraph(
+          cwd,
+          { tooling: true, resolveAliases: true, runtimeOnly: true },
+          additionalPaths,
+        );
+        for (const [dependency, importers] of graph.reverseImports) {
+          for (const importer of importers) {
+            const inputs = dependencies.get(importer) ?? [];
+            inputs.push(dependency);
+            dependencies.set(importer, inputs);
+          }
+        }
+      }
+      const inputs = new Set(roots);
+      for (const file of inputs) {
+        for (const dependency of dependencies.get(file) ?? []) {
+          inputs.add(dependency);
+        }
+      }
+      const rows = [...inputs].toSorted().map((file) => {
+        if (!hashes.has(file)) {
+          const absolute = path.join(cwd, file);
+          hashes.set(
+            file,
+            fs.lstatSync(absolute).isFile()
+              ? createHash("sha256").update(fs.readFileSync(absolute)).digest("hex")
+              : null,
+          );
+        }
+        const hash = hashes.get(file);
+        if (!hash) {
+          throw new Error("Unqualified test input");
+        }
+        return [file, hash];
+      });
+      return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    } catch {
+      return null;
+    }
+  };
+}
+
 export function resolveDependencyTestConsumers(
   importers: Array<{ root: string; dependencies: string[] }>,
   cwd = process.cwd(),
@@ -2565,7 +2857,9 @@ export function resolveDependencyTestConsumers(
     runtimeOnly = false,
     importerBindings,
     direct = false,
+    changedPaths,
   }: Pick<ImportGraphOptions, "runtimeOnly" | "direct"> & {
+    changedPaths?: string[];
     importerBindings?: Array<{ root: string; dependencies: string[] }>;
   } = {},
 ) {
@@ -2575,6 +2869,12 @@ export function resolveDependencyTestConsumers(
   const options = { tooling: true, resolveAliases: true, runtimeOnly };
   getImportGraph(cwd, options);
   const files = listImportGraphFilesForCwd(cwd, options);
+  const affected = changedPaths
+    ? new Set([...changedPaths, ...resolveImportGraphDependents(changedPaths, cwd, options)])
+    : undefined;
+  const fileSet = affected ? new Set([...files, ...(changedPaths ?? [])]) : undefined;
+  const aliases = affected ? getImportGraphAliases(cwd) : [];
+  const aliasResolutions = new Map<string, string[]>();
   const unresolved = new Map<string, { root: string; dependency: string }>();
   for (const { root, dependencies } of importers) {
     for (const dependency of dependencies) {
@@ -2582,8 +2882,6 @@ export function resolveDependencyTestConsumers(
     }
   }
   const dependencyRoots = new Map<string, string[]>();
-  // Changed roots retain removed bindings; the lock owner supplies unchanged
-  // workspace bindings so a root update cannot claim their dependency consumers.
   for (const { root, dependencies } of [...(importerBindings ?? []), ...importers]) {
     for (const dependency of dependencies) {
       const roots = dependencyRoots.get(dependency) ?? [];
@@ -2617,12 +2915,25 @@ export function resolveDependencyTestConsumers(
           (specifier) => specifier === dependency || specifier.startsWith(`${dependency}/`),
         );
         if (specifiers.length > 0) {
-          // Erased imports prove type ownership; absent usage may be a CLI or
-          // generated child script and must remain unresolved for the planner.
           unresolved.delete(`${root}\0${dependency}`);
-          runtimeConsumer ||= specifiers.some(
-            (specifier) => !runtimeOnly || !edges.typeOnlySpecifiers.has(specifier),
-          );
+          runtimeConsumer ||= specifiers.some((specifier) => {
+            if (runtimeOnly && edges.typeOnlySpecifiers.has(specifier)) {
+              return false;
+            }
+            if (!affected || !fileSet) {
+              return true;
+            }
+            const modules = resolveImportSpecifiers(
+              file,
+              specifier,
+              fileSet,
+              TOOLING_IMPORTABLE_FILE_EXTENSIONS,
+              aliases,
+              aliasResolutions,
+              runtimeOnly,
+            );
+            return modules.length === 0 || modules.some((module) => affected.has(module));
+          });
         }
       }
     }
@@ -2638,7 +2949,6 @@ export function resolveDependencyTestConsumers(
   };
 }
 
-/** Whole-area UI fallback also owns host tests importing UI and changed-source readers. */
 export function resolveControlUiTestConsumers(changedPaths: string[], cwd = process.cwd()) {
   const uiFiles = listImportGraphFilesForCwd(cwd, { tooling: true }).filter(isControlUiSourcePath);
   return uniqueOrdered([
@@ -2661,7 +2971,6 @@ function isVitestConfigFileTarget(relative: string) {
   return RUNNABLE_VITEST_CONFIG_TARGETS.has(relative);
 }
 
-/** Config identities do not require test discovery or CI shard construction. */
 export function listRunnableVitestConfigTargets(): string[] {
   return [...RUNNABLE_VITEST_CONFIG_TARGETS];
 }
@@ -2907,10 +3216,7 @@ const pluginSdkEntryOwners = [
   "test/vitest/vitest.tooling.config.ts",
 ];
 
-// Keep only genuinely ambiguous paths explicit; conventional discovery owns
-// unambiguous scripts and direct imports without a second inventory.
 const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
-  // The native gate/check handoff crosses processes outside the import graph.
   ["scripts/check.mts", ["check", "pr-gate-base"]],
   [
     "scripts/pr-lib/gates.sh",
@@ -2922,6 +3228,7 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
       "pr-metadata",
       "pr-prepare-gates",
       "pr-prepare-preflight",
+      "pr-prepare-testbox",
       "pr-wrappers",
       "pr-gate-base",
     ],
@@ -2966,20 +3273,19 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   ["scripts/e2e/cron-cli-docker.sh", [dockerBuild, "docker-e2e-observability"]],
   ["scripts/ios-release-upload.sh", ["ios-release-wrapper-args", "ios-release-fastlane-gates"]],
   ["scripts/release-verify-beta.ts", ["release-wrapper-scripts"]],
+  ["scripts/container-registry-readback.mjs", ["container-registry-readback"]],
   ["scripts/lib/bundled-plugin-build-entries.mjs", ["bundled-plugin-build-entries", releaseCheck]],
   ["scripts/lib/docker-e2e-package.sh", [dockerBuild]],
   ["scripts/relay-build-limit-warnings.mts", [dockerBuild]],
   [
     "scripts/lib/release-version.mjs",
     [
-      "test/release-version.test.ts",
       "test/npm-publish-plan.test.ts",
       "test/openclaw-npm-release-check.test.ts",
       npmPostpublish,
       "test/plugin-npm-release.test.ts",
       "test/plugin-clawhub-release.test.ts",
       "android-version",
-      "android-pin-version",
       "docker-release-policy",
       "docker-release-artifacts",
       "full-release-validation-at-sha",
@@ -2998,6 +3304,10 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   [
     "scripts/lib/release-context.mjs",
     ["full-release-validation-at-sha", "release-candidate-checklist", packageAcceptance],
+  ],
+  [
+    "scripts/lib/release-candidate-changelog.mts",
+    ["full-release-validation-at-sha", "release-candidate-checklist"],
   ],
   [
     "scripts/lib/clawhub-bootstrap-artifact.mjs",
@@ -3098,7 +3408,7 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   ],
   [
     "scripts/e2e/bundled-plugin-install-uninstall-docker.sh",
-    [dockerBuild, dockerE2e, pluginPrerelease, "bundled-plugin-install-uninstall-probe"],
+    [dockerBuild, dockerE2e, pluginPrerelease],
   ],
   ["scripts/e2e/lib/plugin-update/corrupt-update-scenario.sh", ["plugin-update-unchanged-docker"]],
   ["scripts/e2e/lib/plugin-update/probe.mjs", ["plugin-update-unchanged-docker"]],
@@ -3127,7 +3437,6 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     ["test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts"],
   ],
   ["scripts/e2e/qr-import-docker.sh", [dockerBuild]],
-  ["scripts/bundle-a2ui.mts", ["bundled-plugin-assets"]],
 ]);
 
 const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
@@ -3169,6 +3478,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "src/plugins/contracts/deprecated-internal-config-api.test.ts",
     ],
   ],
+  [/^scripts\/ci-check-plan\.mts$/u, ["ci-check-plan", workflowPlanning]],
   [
     /^\.github\/workflows\/ci\.yml$/u,
     [
@@ -3252,7 +3562,12 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [/^\.github\/workflows\/package-acceptance\.yml$/u, [packageAcceptance]],
   [
     /^\.github\/workflows\/vercel-container-registry-publish\.yml$/u,
-    ["docker-channel-promote", "release-plan-producer", "vercel-container-registry-publish"],
+    [
+      "container-registry-readback",
+      "docker-channel-promote",
+      "release-plan-producer",
+      "vercel-container-registry-publish",
+    ],
   ],
   [
     /^\.github\/workflows\/plugin-clawhub-new\.yml$/u,
@@ -3310,16 +3625,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^scripts\/(?:lib\/tsx-cli-shim|tsx)\.mjs$/u,
     ["direct-run-entrypoints", "lint-status", "local-check-runtime"],
   ],
-  [
-    new RegExp(
-      [
-        "^scripts\\/(?:generate-prompt-snapshots|prompt-snapshot-files|",
-        "sync-codex-model-prompt-fixture)\\.ts$",
-      ].join(""),
-      "u",
-    ),
-    ["prompt-snapshots"],
-  ],
+  [/^scripts\/(?:generate-prompt-snapshots|prompt-snapshot-files)\.ts$/u, ["prompt-snapshots"]],
   [/^scripts\/e2e\/npm-telegram-live-docker\.sh$/u, ["npm-telegram-live"]],
   [
     /^scripts\/package-openclaw-for-docker\.m[jt]s$/u,
@@ -3375,7 +3681,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ),
     ["auth-monitor"],
   ],
-  [/^scripts\/native-app-i18n\.ts$/u, ["native-app-i18n", workflowGuards]],
+  [/^scripts\/native-(?:app-i18n|i18n-inventory)\.ts$/u, ["native-app-i18n", workflowGuards]],
   [
     /^scripts\/github\/(?:dependency-guard|guard-shared)\.mjs$/u,
     ["dependency-guard-script", "security-review-workflow"],
@@ -3388,17 +3694,16 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^\.github\/workflows\/security-review\.yml$/u,
     ["security-review-workflow", "security-review-event", "security-review-script", workflowGuards],
   ],
+  [/^scripts\/github\/security-review\.mjs$/u, ["security-review-script"]],
   [
-    /^scripts\/github\/(?:security-review|security-review-rollout)\.mjs$/u,
-    ["security-review-script", "security-review-rollout"],
-  ],
-  [
-    /^scripts\/github\/(?:guard-review|security-review-policy)\.mjs$/u,
+    /^scripts\/(?:github\/(?:dependency-manifests|guard-review|security-review-policy)|lib\/release-version)\.mjs$/u,
     [
       "dependency-guard-script",
       "security-sensitive-guard-script",
       "security-review-script",
-      "security-review-rollout",
+      "security-review-admission",
+      "security-review-workflow",
+      "pr-merge-prior-ci",
     ],
   ],
   [/^scripts\/github\/guard-shared\.mjs$/u, ["security-review-script", "security-review-event"]],
@@ -3410,7 +3715,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [
     /^scripts\/lib\/guard-inventory-utils\.mjs$/u,
     [
-      "test/extension-import-boundaries.test.ts",
       "test/plugin-extension-import-boundary.test.ts",
       "test/architecture-smells.test.ts",
       "test/test-helper-extension-import-boundary.test.ts",
@@ -3424,7 +3728,10 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ["check-composite-action-input-interpolation", "check-no-conflict-markers", workflowGuards],
   ],
   [/^apps\/android\/fastlane\/Fastfile$/u, ["android-release-fastlane-gates"]],
-  [/^apps\/ios\/fastlane\/Fastfile$/u, ["ios-release-fastlane-gates"]],
+  [
+    /^apps\/ios\/fastlane\/Fastfile$/u,
+    ["ios-release-fastlane-gates", "ios-release-screenshot-upload"],
+  ],
   [/^scripts\/ios-release-cut\.(?:sh|ts)$/u, ["ios-release-plan"]],
   [/^scripts\/ios-release-prepare\.sh$/u, ["ios-release-prepare", "ios-release-wrapper-args"]],
   [
@@ -3436,7 +3743,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       npmPostpublish,
     ],
   ],
-  [/^scripts\/lib\/android-version\.ts$/u, ["android-version", "android-pin-version"]],
+  [/^scripts\/lib\/android-version\.ts$/u, ["android-version"]],
   [
     /^scripts\/lib\/docker-e2e-plan\.(?:mjs|mts)$/u,
     [dockerE2e, "docker-all-scheduler", pluginPrerelease],
@@ -3581,13 +3888,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [
     /^scripts\/e2e\/(?:mcp-code-mode-gateway-(?:live-)?docker|lib\/mcp-code-mode\/scenario)\.sh$/u,
-    [
-      dockerBuild,
-      dockerE2e,
-      pluginPrerelease,
-      "mcp-code-mode-gateway-client",
-      "session-log-mentions",
-    ],
+    [dockerBuild, dockerE2e, pluginPrerelease, "mcp-code-mode-gateway-client"],
   ],
   [
     /^scripts\/e2e\/agent-bundle-mcp-tools-docker\.sh$/u,
@@ -3714,7 +4015,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [/^scripts\/e2e\/Dockerfile\.qr-import$/u, [dockerCache, dockerDigests, dockerBuild]],
   [
     /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
     [dockerDigests, dockerBuild, dockerE2e],
@@ -3787,7 +4087,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       ].join(""),
       "u",
     ),
-    ["mcp-code-mode-gateway-client", "session-log-mentions"],
+    ["mcp-code-mode-gateway-client"],
   ],
   [
     /^scripts\/e2e\/(?:mcp-channels|cron-cli|cron-mcp-cleanup)-docker\.sh$/u,
@@ -3954,7 +4254,6 @@ function hasToolingSourceOwner(changedPath: string, implementationPath: string):
   );
 }
 
-/** Inputs that retain the full maintainer-tooling family in automatic CI. */
 export function isToolingTestOwnerPath(changedPath: string): boolean {
   const implementationPath = changedPath.endsWith(".d.mts")
     ? changedPath.replace(/\.d\.mts$/u, ".mjs")
@@ -4008,8 +4307,6 @@ function resolveToolingTestTargets(
   ) {
     return null;
   }
-  // Test-runner declarations still share their implementation owner. Script
-  // declaration sidecars are gone, so this no longer aliases scripts/*.d.mts.
   const implementationPath =
     !changedPath.startsWith("scripts/") && changedPath.endsWith(".d.mts")
       ? changedPath.replace(/\.d\.mts$/u, ".mjs")
@@ -4071,7 +4368,7 @@ function resolveToolingTestTargets(
   );
   const importGraphResult =
     !options.boundedOwners &&
-    !hasDirectOwner &&
+    (!hasDirectOwner || conventionalTargets?.length) &&
     (options.forceFullImportGraph ||
       TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => implementationPath.endsWith(ext)))
       ? options.forceFullImportGraph
@@ -4087,7 +4384,6 @@ function resolveToolingTestTargets(
           })
       : [];
   if (toolingTestSource && importGraphResult === null) {
-    // Keep caller fallbacks; a partial literal reference cannot prove an opaque frontier.
     return null;
   }
   const importGraphTargets = importGraphResult ?? [];
@@ -4106,7 +4402,6 @@ function resolveToolingTestTargets(
     ...importGraphTargets,
     ...referenceTargets,
     ...(githubYamlGuardTargets ?? []),
-    // Root aliases also control native bundling; keep the existing tooling owners.
     ...(changedPath === "tsconfig.json" ? MERMAID_RENDERER_TEST_TARGETS : []),
   ];
   if (targets.length > 0 || isWorkflowLintConfigPath(implementationPath)) {
@@ -4184,7 +4479,6 @@ function resolveAppcastTargets(changedPath: string) {
 }
 
 function resolveKovaSchemaTestTargets(changedPath: string) {
-  // The workflow fixture reads schema bytes, so imports cannot express this dependency.
   return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
     changedPath === "src/config/zod-schema.agent-defaults-base.ts"
     ? ["test/scripts/openclaw-performance-workflow.test.ts"]
@@ -4257,14 +4551,15 @@ function isDeletedChangedTestTarget(changedPath: string, cwd: string) {
 function resolveConventionalChangedOwnerTargets(
   changedPath: string,
   cwd: string,
-  maxDirectoryTests?: number,
+  aggressive?: ChangedTestTargetOptions["aggressive"],
 ) {
   if (!isRoutableChangedTarget(changedPath) || changedPath.endsWith(".live.test.ts")) {
     return [];
   }
   const stem = changedPath.replace(/\.[cm]?[jt]sx?$/u, "");
   const files = listImportGraphFilesForCwd(cwd, { tooling: true });
-  if (maxDirectoryTests !== undefined) {
+  if (aggressive) {
+    const { maxDirectoryTests, preferNamedTestFamilies } = aggressive;
     const directory = path.posix.dirname(changedPath);
     const adjacent = files.filter(
       (file) =>
@@ -4272,9 +4567,22 @@ function resolveConventionalChangedOwnerTargets(
         isTestFileTarget(file) &&
         !file.endsWith(".live.test.ts"),
     );
-    return adjacent.length <= maxDirectoryTests
-      ? adjacent
-      : adjacent.filter((file) => file.startsWith(stem));
+    if (adjacent.length > maxDirectoryTests) {
+      return adjacent.filter((file) => file.startsWith(stem));
+    }
+    if (
+      preferNamedTestFamilies &&
+      TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => changedPath.endsWith(ext)) &&
+      !isTestOnlyPath(changedPath)
+    ) {
+      const family = adjacent.filter(
+        (file) => file.startsWith(`${stem}.`) || file.startsWith(`${stem}-`),
+      );
+      if (family.length > 0) {
+        return family;
+      }
+    }
+    return adjacent;
   }
   const siblings = files.filter(
     (file) =>
@@ -4287,8 +4595,6 @@ function resolveConventionalChangedOwnerTargets(
     return [];
   }
   const directory = path.posix.dirname(changedPath);
-  // Root leaves have no narrower conventional owner; their importers and smoke
-  // coverage must not turn into a whole-repository directory selection.
   return [".", "src", "test", "extensions", "packages", "ui"].includes(directory)
     ? []
     : [directory];
@@ -4328,6 +4634,102 @@ function resolveChangedTestOwnerAreas(targets: string[], cwd: string): string[] 
   );
 }
 
+function changedModuleExports(changedPath: string, cwd: string, baseRef: string | undefined) {
+  if (!baseRef || /\.c[jt]s$/u.test(changedPath) || !fs.existsSync(path.join(cwd, changedPath))) {
+    return true;
+  }
+  const before = spawnSync("git", ["show", `${baseRef}:${changedPath}`], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (before.error || before.status !== 0) {
+    return true;
+  }
+  const previous = readTestSelectorExportNames(before.stdout);
+  const current = readTestSelectorExportNames(fs.readFileSync(path.join(cwd, changedPath), "utf8"));
+  return (
+    previous === null || current === null || JSON.stringify(previous) !== JSON.stringify(current)
+  );
+}
+
+function newlyConsumedMockModules(
+  changedPath: string,
+  cwd: string,
+  baseRef: string | undefined,
+  graph: ImportGraph,
+) {
+  if (
+    !TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((extension) => changedPath.endsWith(extension)) ||
+    isTestFileTarget(changedPath) ||
+    !fs.existsSync(path.join(cwd, changedPath))
+  ) {
+    return [];
+  }
+  const current = readTestSelectorImportNames(fs.readFileSync(path.join(cwd, changedPath), "utf8"));
+  const files = new Set(graph.files);
+  const aliases = getImportGraphAliases(cwd);
+  const typeOnly = cachedImportGraphEdges.get(`${cwd}\0true\0${changedPath}`)?.typeOnlySpecifiers;
+  const candidates = [...current].flatMap(([specifier, names]) => {
+    if (typeOnly?.has(specifier)) {
+      return [];
+    }
+    const modules = resolveImportSpecifiers(
+      changedPath,
+      specifier,
+      files,
+      TOOLING_IMPORTABLE_FILE_EXTENSIONS,
+      aliases,
+      undefined,
+      true,
+    ).filter((file) => graph.reverseMocks.has(file));
+    return modules.length > 0 ? [{ specifier, names, modules }] : [];
+  });
+  if (candidates.length === 0) {
+    return [];
+  }
+  const before = baseRef
+    ? spawnSync("git", ["show", `${baseRef}:${changedPath}`], {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    : undefined;
+  const previous = before?.status === 0 ? readTestSelectorImportNames(before.stdout) : undefined;
+  return uniqueOrdered(
+    candidates.flatMap(({ specifier, names, modules }) =>
+      !previous || names.some((name) => !previous.get(specifier)?.includes(name)) ? modules : [],
+    ),
+  );
+}
+
+function changedWindowsTestInventory(cwd: string, baseRef: string | undefined): string[] | null {
+  if (!baseRef) {
+    return null;
+  }
+  const before = spawnSync("git", ["show", `${baseRef}:package.json`], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (before.error || before.status !== 0) {
+    return null;
+  }
+  try {
+    const after = fs.readFileSync(path.join(cwd, "package.json"), "utf8");
+    if (classifyPackageJsonScriptChange(before.stdout, after) !== "windowsTestTooling") {
+      return null;
+    }
+    const previous = new Set(readWindowsTargets(JSON.parse(before.stdout).scripts));
+    return readWindowsTargets(JSON.parse(after).scripts).filter((file) => !previous.has(file));
+  } catch {
+    return null;
+  }
+}
+
 function resolveBoundedChangedTestTargetPlan(
   changedPaths: string[],
   options: ChangedTestTargetOptions,
@@ -4336,6 +4738,16 @@ function resolveBoundedChangedTestTargetPlan(
   const targets: string[] = [];
   const ownerTargets: string[] = [];
   const ownerAreas: string[] = [];
+  const adaptiveMarkdown =
+    options.aggressive && options.adaptiveMarkdown
+      ? createAdaptiveMarkdownFilter(
+          changedPaths,
+          createTestInputFingerprint(cwd, changedPaths),
+          adaptiveMarkdownQualification,
+          options.adaptiveMarkdown.isIndependentCompanion,
+          cwd,
+        )
+      : (owners: string[]) => owners;
   const graphOptions = {
     tooling: true,
     resolveAliases: options.resolveAliases,
@@ -4355,24 +4767,27 @@ function resolveBoundedChangedTestTargetPlan(
       !RUNNABLE_VITEST_CONFIG_TARGETS.has(target) &&
       !isExistingDirectoryTarget(target, cwd) &&
       isLikelyFileTarget(target)
-        ? resolveConventionalChangedOwnerTargets(target, cwd, options.aggressive?.maxDirectoryTests)
+        ? resolveConventionalChangedOwnerTargets(target, cwd, options.aggressive)
         : [target],
     );
     const pluginPackageOwner =
       getChangedPathFacts(changedPath).surface === "extension" &&
       path.posix.basename(changedPath) === "package.json"
-        ? resolveConventionalChangedOwnerTargets(
-            changedPath,
-            cwd,
-            options.aggressive?.maxDirectoryTests,
-          )
+        ? resolveConventionalChangedOwnerTargets(changedPath, cwd, options.aggressive)
         : [];
     const explicitOwners = uniqueOrdered([...(mappedOwners ?? []), ...pluginPackageOwner]);
-    const conventionalOwners = resolveConventionalChangedOwnerTargets(
+    const conventionalCandidates = resolveConventionalChangedOwnerTargets(
       changedPath,
       cwd,
-      options.aggressive?.maxDirectoryTests,
+      options.aggressive,
     );
+    const conventionalOwners = adaptiveMarkdown(conventionalCandidates);
+    const retainedConventional = new Set(conventionalOwners);
+    options.onSelection?.({
+      rule: "adaptive-qualified-unchanged",
+      input: changedPath,
+      targets: conventionalCandidates.filter((file) => !retainedConventional.has(file)),
+    });
     const owners = options.aggressive
       ? uniqueOrdered([
           ...explicitOwners,
@@ -4399,18 +4814,51 @@ function resolveBoundedChangedTestTargetPlan(
     let directImporters = new Set<string>();
     let affectedTests: string[] = [];
     if (!onlyTestPaths || testsHaveConsumers) {
-      // Deleted and non-source inputs share one resolution universe for the whole plan.
       graph ??= getImportGraph(cwd, graphOptions, changedPaths);
       directImporters = new Set(walkAffectedTestsFromImportGraph([changedPath], graph, 1));
       const directCount = new Set(graph.reverseImports.get(changedPath)).size;
-      const depth = options.aggressive
-        ? directCount < options.aggressive.maxDirectImporters
+      const depth = !options.aggressive
+        ? undefined
+        : directCount < options.aggressive.maxDirectImporters
           ? 2
-          : 1
-        : undefined;
+          : 1;
       affectedTests = walkAffectedTestsFromImportGraph([changedPath], graph, depth);
+      if (options.aggressive?.transitiveOwners?.test(changedPath)) {
+        const directory = path.posix.dirname(changedPath);
+        const packageRoot = /^(?:src|packages|extensions)\/[^/]+(?:\/src)?$/u.test(directory);
+        if (!packageRoot) {
+          affectedTests = uniqueOrdered([
+            ...affectedTests,
+            ...walkAffectedTestsFromImportGraph([changedPath], graph).filter((file) =>
+              file.startsWith(`${directory}/`),
+            ),
+          ]);
+        }
+      }
     }
-    // Direct readers keep their coverage without broadening the owner's transitive area.
+    if (graph) {
+      const changedExports =
+        graph.reverseMocks.has(changedPath) &&
+        changedModuleExports(changedPath, cwd, options.baseRef);
+      const mockedModules = uniqueOrdered([
+        ...(changedExports ? [changedPath] : []),
+        ...newlyConsumedMockModules(changedPath, cwd, options.baseRef, graph),
+      ]);
+      const callerTests = new Set(
+        mockedModules.some((mocked) => !changedExports || mocked !== changedPath)
+          ? walkAffectedTestsFromImportGraph([changedPath], graph)
+          : [],
+      );
+      for (const mocked of mockedModules) {
+        const mockConsumers = graph.reverseMocks.get(mocked) ?? [];
+        const mockTests = uniqueOrdered([
+          ...mockConsumers.filter(isTestFileTarget),
+          ...walkAffectedTestsFromImportGraph(mockConsumers, graph),
+        ]).filter((file) => (changedExports && mocked === changedPath) || callerTests.has(file));
+        targets.push(...mockTests);
+        options.onSelection?.({ rule: "mock-export-consumer", input: mocked, targets: mockTests });
+      }
+    }
     const importers = affectedTests.filter(
       (file) =>
         options.aggressive ||
@@ -4457,14 +4905,40 @@ function resolveBoundedChangedTestTargetPlan(
         }),
     );
     for (const manifest of manifests) {
+      const windowsTargets =
+        manifest === "package.json" ? changedWindowsTestInventory(cwd, options.baseRef) : null;
+      if (windowsTargets !== null) {
+        targets.push(...windowsTargets);
+        options.onSelection?.({
+          rule: "windows-test-inventory",
+          input: manifest,
+          targets: windowsTargets,
+        });
+        continue;
+      }
       const name = readImportGraphManifest(cwd, manifest).name;
       if (typeof name !== "string") {
         continue;
       }
+      const packagePaths = changedPaths.filter((file) =>
+        file.startsWith(`${path.posix.dirname(manifest)}/`),
+      );
       const consumers = resolveDependencyTestConsumers([{ root: ".", dependencies: [name] }], cwd, {
         runtimeOnly: true,
-        // Resolved aliases share the module graph's hub cutoff. Traversing again
-        // from package readers would bypass it for mixed import styles.
+        changedPaths:
+          packagePaths.length > 0 &&
+          packagePaths.every(
+            (file) =>
+              file.startsWith(`${path.posix.dirname(manifest)}/src/`) &&
+              TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => file.endsWith(ext)) &&
+              (!isTestOnlyPath(file) || isTestFileTarget(file)) &&
+              !/(?:^|\/)(?:__fixtures__|fixtures|scripts|test-fixtures|test-utils|test-helpers|test-support|testing)\//u.test(
+                file,
+              ) &&
+              !/\.(?:config|setup|d)\.[cm]?[jt]sx?$/u.test(file),
+          )
+            ? packagePaths
+            : undefined,
         direct: true,
       }).tests;
       targets.push(...consumers);
@@ -4482,9 +4956,6 @@ function resolveBoundedChangedTestTargetPlan(
   };
 }
 
-/**
- * Maps changed repo paths to the smallest useful Vitest target plan.
- */
 export function resolveChangedTestTargetPlan(
   changedPaths: string[],
   options: ChangedTestTargetOptions = {},
@@ -4611,7 +5082,7 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
     gatewayPluginTestFiles.includes(relative) &&
     (beforeDatabaseWorkerOwnership || !gatewayDatabaseWorkerTestFiles.includes(relative))
   ) {
-    return "gatewayMethods";
+    return gatewayServerIsolatedTestFiles.includes(relative) ? "gateway" : "gatewayMethods";
   }
   if (beforeDatabaseWorkerOwnership) {
     const formerFastKind = databaseWorkerCoreFormerFastKinds.get(relative);
@@ -4654,10 +5125,7 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (relative.endsWith(".e2e.test.ts")) {
     return "e2e";
   }
-  if (
-    relative === "src/gateway/gateway.test.ts" ||
-    relative === "src/gateway/server.startup-matrix-migration.integration.test.ts"
-  ) {
+  if (relative === "src/gateway/gateway.test.ts") {
     return "e2e";
   }
   const channelContractKind = resolveChannelContractTargetKind(relative);
@@ -4667,18 +5135,20 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (relative.startsWith("src/plugins/contracts/")) {
     return "contractsPlugin";
   }
-  // These tests share stateful runner mocks and must keep the dedicated serial
-  // owner even when their contents also qualify for a unit-fast lane.
   if (agentVitestProjectOwners.embeddedIncompleteTurn.include.includes(relative)) {
     return agentVitestProjectOwners.embeddedIncompleteTurn.kind;
   }
-  // Explicit isolation ownership wins over inferred unit-fast eligibility.
-  // Otherwise a thin wrapper can move a stateful tooling test into a shared worker.
   if (isToolingIsolatedTestFile(relative)) {
     return "toolingIsolated";
   }
   if (isCliProcessTestFile(relative)) {
     return "cliProcess";
+  }
+  if (
+    markdownTestFiles.includes(relative) ||
+    markdownTestFiles.includes(relative.replace(/\.ts$/u, ".test.ts"))
+  ) {
+    return "markdown";
   }
   if (resolveUnitFastTimerTestIncludePattern(relative)) {
     return "unitFastFakeTimers";
@@ -4786,7 +5256,6 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
     return "autoReply";
   }
   if (isPathAtOrUnder(relative, agentVitestProjectOwners.all.root)) {
-    // Focused runs must preserve the full suite's isolated harness and hook-timeout contracts.
     if (
       relative === agentVitestProjectOwners.all.root ||
       relative === AGENTS_EMBEDDED_AGENT_TEST_ROOT
@@ -4833,6 +5302,12 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
 
 function resolveLightLaneIncludePatterns(kind: string, targetArg: string, cwd: string) {
   const relative = toRepoRelativeTarget(targetArg, cwd);
+  if (kind === "markdown") {
+    const test = markdownTestFiles.includes(relative)
+      ? relative
+      : relative.replace(/\.ts$/u, ".test.ts");
+    return markdownTestFiles.includes(test) ? [test] : null;
+  }
   if (kind === "unitFast") {
     const includePattern = resolveUnitFastTestIncludePattern(relative);
     return includePattern ? [includePattern] : null;
@@ -4868,7 +5343,6 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
     return false;
   }
   const relative = toRepoRelativeTarget(targetArg, cwd);
-  // Source files need whole-project coverage; existing directories already define a test scope.
   if (isTestFileTarget(relative) || isExistingDirectoryTarget(targetArg, cwd)) {
     return false;
   }
@@ -4878,7 +5352,7 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
   return isControlUiSourcePath(relative);
 }
 
-function createVitestArgs(
+export function createVitestArgs(
   params: Pick<VitestRunPlan, "config" | "forwardedArgs" | "watchMode"> & {
     env?: NodeJS.ProcessEnv;
   },
@@ -4913,7 +5387,6 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === "--") {
-      // The project wrapper consumes separators; direct native and batch calls retain theirs.
       passthrough = targetArgs.length > 0;
       continue;
     }
@@ -4921,7 +5394,6 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     if (watch) {
       watchMode = watch.value;
     }
-    // Preserve bare wrapper --watch's existing omission of the named run command.
     const next = args[index + 1];
     if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
       continue;
@@ -4929,7 +5401,6 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     forwardedArgs.push(arg);
     if (vitestOptionConsumesNextArg(arg, next)) {
       forwardedArgs.push(next!);
-      // Preserve operand occurrences even when their value also names a target.
       nonTargetArgs.push(arg, next!);
       index++;
     } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
@@ -4946,7 +5417,7 @@ export function buildVitestRunPlans(
   args: string[],
   cwd = process.cwd(),
   listChangedPaths: (baseRef: string, cwd: string) => string[] = listChangedPathsFromGit,
-  options: ChangedTestTargetOptions = {},
+  options: ChangedTestTargetOptions & { changedTargetArgs?: string[] | null } = {},
 ) {
   const {
     forwardedArgs,
@@ -4955,7 +5426,11 @@ export function buildVitestRunPlans(
     watchMode,
   } = parseTestProjectsArgs(args, cwd);
   const changedTargetArgs =
-    targetArgs.length === 0 ? resolveChangedTargetArgs(args, cwd, listChangedPaths, options) : null;
+    targetArgs.length === 0
+      ? options.changedTargetArgs !== undefined
+        ? options.changedTargetArgs
+        : resolveChangedTargetArgs(args, cwd, listChangedPaths, options)
+      : null;
   const requestedTargetArgs = changedTargetArgs ?? targetArgs;
   const ownedTargets = explicitIncludeTargets(targetArgs, cwd);
   if (
@@ -4994,6 +5469,9 @@ export function buildVitestRunPlans(
   }
 
   const nonTargetArgs = changedTargetArgs !== null ? activeForwardedArgs : remainingArgs;
+  prepareUnitFastTestFileInventory(
+    activeTargetArgs.map((target) => toRepoRelativeTarget(target, cwd)),
+  );
   const classifiedTargets = activeTargetArgs.map((targetArg) => ({
     targetArg,
     relative: toRepoRelativeTarget(targetArg, cwd),
@@ -5021,7 +5499,6 @@ export function buildVitestRunPlans(
           (isPathAtOrUnder(relative, "packages") ||
             isPathAtOrUnder(relative, agentVitestProjectOwners.all.root))))
     ) {
-      // Expanded selections already contribute their existing leaves through activeTargetArgs.
       return [];
     }
     return isTestFileTarget(relative) ||
@@ -5030,15 +5507,13 @@ export function buildVitestRunPlans(
       ? [toScopedIncludePattern(targetArg, cwd)]
       : [];
   });
-  const impliedDatabaseWorkerTargets = databaseWorkerCoreTestFiles.filter((file) =>
-    databaseWorkerPatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
+  const impliedDatabaseWorkerTargets = databaseWorkerCoreTestFiles.filter(
+    createIncludePatternMatcher(databaseWorkerPatterns),
   );
   const hasPackageFileTarget = classifiedTargets.some(
     ({ kind, relative }) =>
       kind === "packageContract" && relative !== PACKAGE_CONTRACT_VITEST_CONFIG,
   );
-  // The wrapper removes its separator; remaining positional filters can widen
-  // a package file run beyond the package inventory. Option operands cannot.
   const hasE2eTarget =
     classifiedTargets.some(({ kind }) => kind === "e2e") ||
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
@@ -5075,7 +5550,6 @@ export function buildVitestRunPlans(
   const groupedTargets = new Map<string, string[]>();
   for (const { targetArg, relative, kind: targetKind } of classifiedTargets) {
     if (!watchMode && relative === AGENTS_EMBEDDED_AGENT_TEST_ROOT) {
-      // The recursive parent spans four harness owners; keep every isolated project intact.
       for (const { kind, include: targets } of embeddedAgentVitestProjectOwners) {
         const current = groupedTargets.get(kind) ?? [];
         for (const target of targets) {
@@ -5088,10 +5562,9 @@ export function buildVitestRunPlans(
       continue;
     }
 
-    // A requested Gateway aggregate already owns its child tests. Watch also
-    // keeps that aggregate; mixed E2E selections retain their serial build owner.
     const kind =
-      (targetKind === "gatewayDatabaseWorkers" ||
+      ((targetKind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")) ||
+        targetKind === "gatewayDatabaseWorkers" ||
         (targetKind === "gatewayServer" && !isVitestConfigFileTarget(relative))) &&
       (watchMode || hasGatewayAggregateTarget)
         ? "gateway"
@@ -5135,10 +5608,9 @@ export function buildVitestRunPlans(
   const activeIncludePatterns = activeTargetArgs.map((target) =>
     toScopedIncludePattern(target, cwd),
   );
+  const matchesActiveIncludePattern = createIncludePatternMatcher(activeIncludePatterns);
   const impliedToolingIsolatedTargets = !watchMode
-    ? toolingIsolatedTestFiles.filter((file) =>
-        activeIncludePatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
-      )
+    ? toolingIsolatedTestFiles.filter(matchesActiveIncludePattern)
     : [];
   if (impliedToolingIsolatedTargets.length > 0) {
     const current = groupedTargets.get("toolingIsolated") ?? [];
@@ -5151,9 +5623,8 @@ export function buildVitestRunPlans(
   }
   const uiTargets = groupedTargets.get("ui") ?? [];
   const uiIncludePatterns = uiTargets.map((target) => toScopedIncludePattern(target, cwd));
-  const impliedUiTimingTargets = uiTimingTestFiles.filter((file) =>
-    uiIncludePatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
-  );
+  const matchesUiIncludePattern = createIncludePatternMatcher(uiIncludePatterns);
+  const impliedUiTimingTargets = uiTimingTestFiles.filter(matchesUiIncludePattern);
   if (impliedUiTimingTargets.length > 0) {
     groupedTargets.set("uiTiming", [
       ...new Set([...(groupedTargets.get("uiTiming") ?? []), ...impliedUiTimingTargets]),
@@ -5178,9 +5649,7 @@ export function buildVitestRunPlans(
       ]);
     }
   }
-  const impliedUiIsolatedTargets = uiIsolatedTestFiles.filter((file) =>
-    uiIncludePatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
-  );
+  const impliedUiIsolatedTargets = uiIsolatedTestFiles.filter(matchesUiIncludePattern);
   if (impliedUiIsolatedTargets.length > 0) {
     const current = groupedTargets.get("uiIsolated") ?? [];
     for (const target of impliedUiIsolatedTargets) {
@@ -5190,11 +5659,7 @@ export function buildVitestRunPlans(
     }
     groupedTargets.set("uiIsolated", current);
   }
-  // Source-child ownership can cross shared suites (for example state tests).
-  // Match every active target so broad selections cannot silently omit excluded children.
-  const impliedCliProcessTargets = cliProcessTestFiles.filter((file) =>
-    activeIncludePatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
-  );
+  const impliedCliProcessTargets = cliProcessTestFiles.filter(matchesActiveIncludePattern);
   if (impliedCliProcessTargets.length > 0) {
     const current = groupedTargets.get("cliProcess") ?? [];
     for (const target of impliedCliProcessTargets) {
@@ -5213,7 +5678,14 @@ export function buildVitestRunPlans(
     ...impliedExtensionWorkerTargets,
   ];
   const previousWatchKinds = watchMode
-    ? new Set(classifiedTargets.map(({ targetArg }) => classifyTarget(targetArg, cwd, true)))
+    ? new Set(
+        classifiedTargets.map(({ targetArg, relative }) => {
+          const kind = classifyTarget(targetArg, cwd, true);
+          return kind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")
+            ? "gateway"
+            : kind;
+        }),
+      )
     : new Set<string>();
   if (watchMode && (groupedTargets.size > 1 || previousWatchKinds.size > 1)) {
     if (impliedWatchWorkerTargets.length > 0 && previousWatchKinds.size === 1) {
@@ -5221,14 +5693,16 @@ export function buildVitestRunPlans(
       const wholeOwner = classifiedTargets.some(({ targetArg }) =>
         shouldUseWholeConfigTarget(previousKind, targetArg, cwd),
       );
+      const workerTests = [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles];
+      if (wholeOwner) {
+        prepareUnitFastTestFileInventory(workerTests);
+      }
       return [
         {
           config: "test/vitest/vitest.database-worker-watch.config.ts",
           databaseWorkerWatchOwner: VITEST_CONFIG_BY_KIND[previousKind] ?? DEFAULT_VITEST_CONFIG,
           databaseWorkerWatchTests: wholeOwner
-            ? [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles].filter(
-                (file) => classifyTarget(file, cwd, true) === previousKind,
-              )
+            ? workerTests.filter((file) => classifyTarget(file, cwd, true) === previousKind)
             : impliedWatchWorkerTargets,
           forwardedArgs: nonTargetArgs,
           includePatterns: wholeOwner
@@ -5287,8 +5761,6 @@ export function buildVitestRunPlans(
       grouped.every((targetArg) => !path.isAbsolute(targetArg))
         ? uniqueOrdered(grouped.map((targetArg) => toRepoRelativeTarget(targetArg, cwd)))
         : null;
-    // CI needs explicit selection metadata. Keep the CLI filters too: the unit
-    // config and runner use them for exclude and empty-selection policy.
     const scopedUnitIncludes =
       unitCliIncludes?.length &&
       unitCliIncludes.every(
@@ -5372,14 +5844,14 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
       },
     ];
   }
-  const parallelShardCount = parsePositiveInt(
+  const parallelShardCount = parseOptionalPositiveInt(
     process.env.OPENCLAW_TEST_PROJECTS_PARALLEL,
     "OPENCLAW_TEST_PROJECTS_PARALLEL",
   );
   const expandToProjectConfigs =
     process.env.OPENCLAW_TEST_PROJECTS_LEAF_SHARDS === "1" ||
     (parallelShardCount !== null && parallelShardCount > 1) ||
-    shouldExpandLocalFullSuiteShardsByDefault(process.env);
+    !isCiLikeEnv(process.env);
   return fullSuiteVitestShards.flatMap((shard) => {
     if (
       process.env.OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD === "1" &&
@@ -5387,8 +5859,6 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
     ) {
       return [];
     }
-    // The remote Testbox full gate runs every agentic and extension project in one process tree.
-    // Bound project and worker lifetimes before either aggregate reaches V8's heap limit.
     const expandShard =
       expandToProjectConfigs ||
       (process.env.OPENCLAW_TESTBOX_REMOTE_RUN === "1" &&
@@ -5399,8 +5869,6 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
       if (expandShard && targetArgs.length === 0) {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
-          // A single non-isolated agents-core process grows until its worker can
-          // exit under the full-suite memory load. Bound each process lifetime.
           chunks = splitTargetChunks(
             listAgentsCoreFullSuiteTestTargets(cwd),
             FULL_SUITE_AGENTS_CORE_TEST_TARGET_CHUNK_COUNT,
@@ -5412,25 +5880,33 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           );
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === UNIT_SRC_VITEST_CONFIG) {
-          // The 600+ file process can run for 20 minutes and has produced late,
-          // non-reproducible mock-transform failures under Bun. Bound the worker
-          // lifetime while preserving the complete file inventory.
           const targets = listUnitSrcFullSuiteTestTargets(cwd);
           const chunkCount = Math.ceil(targets.length / FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE);
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === INFRA_VITEST_CONFIG) {
-          // Isolated infra files can share the scheduler without sharing fork state.
           const targets = listInfraFullSuiteTestTargets(cwd);
           chunks = splitTargetChunks(
             targets,
             Math.ceil(targets.length / FULL_SUITE_INFRA_TEST_TARGET_CHUNK_SIZE),
           );
         } else if (config === TOOLING_VITEST_CONFIG) {
-          // Tooling tests spawn package managers and native helpers. Keep native
-          // process lifetime short enough that unrelated files cannot crash together.
           const targets = listToolingFullSuiteTestTargets(cwd);
           const chunkCount = Math.ceil(targets.length / FULL_SUITE_TOOLING_TEST_TARGET_CHUNK_SIZE);
           chunks = splitTargetChunks(targets, chunkCount);
+        } else if (config === UI_VITEST_CONFIG) {
+          const targets = listUiFullSuiteTestTargets(cwd);
+          chunks = splitTargetChunks(
+            targets,
+            Math.ceil(targets.length / FULL_SUITE_UI_TEST_TARGET_CHUNK_SIZE),
+          );
+        } else if (config === GATEWAY_DATABASE_WORKERS_VITEST_CONFIG) {
+          chunks = splitTargetChunks(
+            gatewayDatabaseWorkerTestFiles,
+            Math.ceil(
+              gatewayDatabaseWorkerTestFiles.length /
+                FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE,
+            ),
+          );
         } else if (config === GATEWAY_SERVER_VITEST_CONFIG) {
           chunks = createGatewayServerTestTargetChunks(cwd);
         } else {
@@ -5440,6 +5916,13 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           }
         }
         if (chunks !== null) {
+          if (
+            config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG &&
+            !isCiLikeEnv(process.env) &&
+            shouldSplitExtensionTestProcesses(config, forwardedArgs)
+          ) {
+            chunks = chunks.flatMap((targets) => splitExtensionTestJobTargets(config, targets));
+          }
           return chunks.map((targets) => ({
             config,
             forwardedArgs: [...forwardedArgs, ...targets],
@@ -5461,34 +5944,8 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
   });
 }
 
-function shouldUseLocalFullSuiteParallelByDefault(env = process.env) {
-  if (hasConservativeVitestWorkerBudget(env)) {
-    return false;
-  }
-  return env.OPENCLAW_TEST_PROJECTS_SERIAL !== "1" && !isCiLikeEnv(env);
-}
-
-function shouldExpandLocalFullSuiteShardsByDefault(env = process.env) {
-  return !isCiLikeEnv(env);
-}
-
-function parsePositiveInt(value: string | undefined, label: string) {
-  const text = value?.trim();
-  if (!text) {
-    return null;
-  }
-  if (!/^\d+$/u.test(text)) {
-    throw new Error(`${label} must be a positive integer; got: ${value}`);
-  }
-  const parsed = Number(text);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new Error(`${label} must be a positive integer; got: ${value}`);
-  }
-  return parsed;
-}
-
 function hasConservativeVitestWorkerBudget(env: NodeJS.ProcessEnv) {
-  const workerBudget = parsePositiveInt(
+  const workerBudget = parseOptionalPositiveInt(
     env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS,
     env.OPENCLAW_VITEST_MAX_WORKERS === undefined
       ? "OPENCLAW_TEST_WORKERS"
@@ -5546,25 +6003,17 @@ export function resolveParallelFullSuiteConcurrency(
 ) {
   let env = envInput;
   env ??= process.env;
-  const override = parsePositiveInt(
+  const override = parseOptionalPositiveInt(
     env.OPENCLAW_TEST_PROJECTS_PARALLEL,
     "OPENCLAW_TEST_PROJECTS_PARALLEL",
   );
   if (override !== null) {
     return Math.min(override, specCount);
   }
-  if (env.OPENCLAW_TEST_PROJECTS_SERIAL === "1") {
-    return 1;
-  }
-  if (isCiLikeEnv(env)) {
-    return 1;
-  }
-  if (hasConservativeVitestWorkerBudget(env)) {
-    return 1;
-  }
   if (
-    env.OPENCLAW_TEST_PROJECTS_LEAF_SHARDS !== "1" &&
-    !shouldUseLocalFullSuiteParallelByDefault(env)
+    env.OPENCLAW_TEST_PROJECTS_SERIAL === "1" ||
+    isCiLikeEnv(env) ||
+    hasConservativeVitestWorkerBudget(env)
   ) {
     return 1;
   }
@@ -5578,8 +6027,6 @@ export function applyParallelVitestCachePaths<T extends VitestSpecShape>(
   const baseEnv = params.env ?? process.env;
   const cwd = params.cwd ?? process.cwd();
   const sharedRoot = baseEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT?.trim();
-  // Project callers historically supplied a root through PATH. ROOT makes CI's
-  // ownership explicit while a simultaneous PATH remains a caller-owned leaf.
   const legacyRoot = sharedRoot ? undefined : baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim();
   const cacheRoot = legacyRoot || resolveVitestCacheRoot(baseEnv, cwd);
   const configSlots = new Map<string, number>();
@@ -5619,7 +6066,6 @@ export function applyDefaultVitestCachePaths<T extends WatchableVitestSpecShape>
   }
   const baseEnv = params.env ?? process.env;
   const oneConfig = specs.length <= 1 || specs.every((spec) => spec.config === specs[0]?.config);
-  // Before ROOT existed these serial callers owned PATH as an exact leaf.
   if (
     !baseEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT?.trim() &&
     baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim() &&
@@ -5674,13 +6120,16 @@ export function applyDefaultVitestNoOutputTimeout<T extends WatchableVitestSpecS
 
 export function createVitestRunSpecs(
   args: string[],
-  params: { baseEnv?: NodeJS.ProcessEnv; cwd?: string } = {},
+  params: { baseEnv?: NodeJS.ProcessEnv; cwd?: string; changedTargetArgs?: string[] | null } = {},
 ) {
   const cwd = params.cwd ?? process.cwd();
   const baseEnv = params.baseEnv ?? process.env;
   const ownedTargets = explicitIncludeTargets(parseTestProjectsArgs(args, cwd).targetArgs, cwd);
   const plans = filterPlansForContractIncludeFile(
-    buildVitestRunPlans(args, cwd, listChangedPathsFromGit, { env: baseEnv }),
+    buildVitestRunPlans(args, cwd, listChangedPathsFromGit, {
+      env: baseEnv,
+      changedTargetArgs: params.changedTargetArgs,
+    }),
     baseEnv,
     ownedTargets,
   );
@@ -5690,7 +6139,7 @@ export function createVitestRunSpecs(
   )
     ? loadIncludePatternsForSpecFilter(baseEnv)
     : null;
-  return plans.flatMap((originalPlan, index) => {
+  const scopedPlans = plans.flatMap((originalPlan) => {
     const plan =
       originalPlan.includePatterns && inheritedIncludes
         ? {
@@ -5702,9 +6151,28 @@ export function createVitestRunSpecs(
             ),
           }
         : originalPlan;
-    if (inheritedIncludes && plan.includePatterns?.length === 0) {
-      return [];
+    return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
+  });
+  const boundedPlans = scopedPlans.flatMap((plan) => {
+    if (plan.watchMode || plan.config !== GATEWAY_SERVER_VITEST_CONFIG) {
+      return [plan];
     }
+    const chunks = createGatewayServerTestTargetChunks(
+      cwd,
+      plan.forwardedArgs,
+      baseEnv,
+      plan.includePatterns ?? undefined,
+    );
+    return chunks.length > 1
+      ? chunks.map((targets) =>
+          Object.assign({}, plan, {
+            forwardedArgs: replaceVitestFileFilters(plan.forwardedArgs, targets),
+            timingTargets: targets,
+          }),
+        )
+      : [plan];
+  });
+  return boundedPlans.map((plan, index) => {
     const includeFilePath = plan.includePatterns
       ? path.join(os.tmpdir(), `openclaw-vitest-include-${randomUUID()}-${index}.json`)
       : null;
@@ -5728,7 +6196,7 @@ export function createVitestRunSpecs(
           : baseEnv,
       includeFilePath,
       includePatterns: plan.includePatterns,
-      pnpmArgs: createVitestArgs(plan),
+      pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
       preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
       watchMode: plan.watchMode,
     };
@@ -5804,8 +6272,6 @@ export function writeVitestIncludeFile(
   includePatterns: string[],
   options: { cwd?: string; expandGlobs?: boolean } = {},
 ) {
-  // Shared Vitest projects intersect this file with their ownership globs.
-  // One-shot runs emit concrete paths; watch runs retain globs for new files.
   const expandedPatterns =
     options.expandGlobs === false
       ? includePatterns

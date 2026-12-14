@@ -23,7 +23,6 @@ type CliExecutableFileIdentity = Readonly<{
   contentSha256: string;
 }>;
 
-/** Immutable executable projection bound to one successful CLI process. */
 export type CliExecutableIdentity = Readonly<{
   command: string;
   resolvedPath: string;
@@ -75,23 +74,13 @@ function sameOpenedFile(left: StableBigIntFileStat, right: StableBigIntFileStat)
   );
 }
 
-function compareArtifactEntryNames(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 async function readExecutableFileIdentity(
   filePath: string,
   includePrefix = false,
 ): Promise<ReadIdentityResult | null> {
-  let canonicalPath: string;
-  try {
-    canonicalPath = await fs.realpath(filePath);
-  } catch {
-    return null;
-  }
-
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
+    const canonicalPath = await fs.realpath(filePath);
     handle = await fs.open(canonicalPath, "r");
     const before = await handle.stat({ bigint: true });
     if (!before.isFile()) {
@@ -148,13 +137,9 @@ function resolveCommandPath(params: {
   env: NodeJS.ProcessEnv;
 }): string | undefined {
   if (!hasPathSeparator(params.command) && !pathEntriesAreAbsolute(params.env)) {
-    // A relative PATH entry resolves against the child cwd. That cwd is not a
-    // durable route fact, so it cannot safely back a persistent owner proof.
     return undefined;
   }
   if (hasPathSeparator(params.command) && !isDurableRootedCommand(params.command)) {
-    // The setup probe and later OpenClaw turns intentionally use different
-    // workspaces. A cwd-relative executable cannot name one durable owner.
     return undefined;
   }
   const command =
@@ -162,7 +147,6 @@ function resolveCommandPath(params: {
       ? resolveWindowsExecutablePath(params.command, params.env)
       : params.command;
   if (process.platform === "win32" && !isDurableRootedCommand(command)) {
-    // The Windows resolver returns the raw command when PATH lookup misses.
     return undefined;
   }
   const options = {
@@ -202,29 +186,6 @@ function parseShebangInterpreter(
   return { executable, viaEnv, args: envArgs.slice(commandStart + 1) };
 }
 
-async function findOwnedPackageRoot(params: {
-  entrypointPath: string;
-  policy: CliBackendRuntimeArtifactPolicy;
-}): Promise<string | undefined> {
-  let directory = path.dirname(params.entrypointPath);
-  for (;;) {
-    const packageJsonPath = path.join(directory, "package.json");
-    try {
-      const parsed = JSON.parse(await fs.readFile(packageJsonPath, "utf8")) as { name?: unknown };
-      if (parsed.name === params.policy.packageName) {
-        return await fs.realpath(directory);
-      }
-    } catch {
-      // Continue through parent package scopes.
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) {
-      return undefined;
-    }
-    directory = parent;
-  }
-}
-
 async function resolvePackageTreeArtifact(params: {
   entrypointPath: string;
   policy: CliBackendRuntimeArtifactPolicy | undefined;
@@ -233,12 +194,22 @@ async function resolvePackageTreeArtifact(params: {
     return undefined;
   }
   const policy = params.policy;
-  const rootPath = await findOwnedPackageRoot({
-    entrypointPath: params.entrypointPath,
-    policy,
-  });
-  if (!rootPath) {
-    return undefined;
+  let directory = path.dirname(params.entrypointPath);
+  let rootPath: string;
+  for (;;) {
+    const packageJsonPath = path.join(directory, "package.json");
+    try {
+      const parsed = JSON.parse(await fs.readFile(packageJsonPath, "utf8")) as { name?: unknown };
+      if (parsed.name === policy.packageName) {
+        rootPath = await fs.realpath(directory);
+        break;
+      }
+    } catch {}
+    const parent = path.dirname(directory);
+    if (parent === directory) {
+      return undefined;
+    }
+    directory = parent;
   }
   try {
     const packageJson = JSON.parse(
@@ -258,8 +229,6 @@ async function resolvePackageTreeArtifact(params: {
             Object.keys(dependencies).length > 0),
       )
     ) {
-      // The package-tree contract is intentionally self-contained. Required
-      // dependencies or peers may be hoisted outside this root and escape hashing.
       return undefined;
     }
   } catch {
@@ -270,23 +239,21 @@ async function resolvePackageTreeArtifact(params: {
   let fileCount = 0;
   let totalBytes = 0n;
   let packageVersion: string | undefined;
-  const visit = async (directory: string): Promise<boolean> => {
+  const visit = async (visitDirectory: string): Promise<boolean> => {
     let entries: Dirent[];
     try {
-      entries = await fs.readdir(directory, { withFileTypes: true, encoding: "utf8" });
+      entries = await fs.readdir(visitDirectory, { withFileTypes: true, encoding: "utf8" });
     } catch {
       return false;
     }
-    // Locale collation can differ across hosts. Artifact bytes must have one
-    // process- and locale-independent traversal order.
     for (const entry of entries.toSorted((left, right) =>
-      compareArtifactEntryNames(left.name, right.name),
+      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
     )) {
       entryCount += 1;
       if (entryCount > MAX_PACKAGE_ARTIFACT_ENTRIES) {
         return false;
       }
-      const entryPath = path.join(directory, entry.name);
+      const entryPath = path.join(visitDirectory, entry.name);
       if (entry.isDirectory()) {
         if (!(await visit(entryPath))) {
           return false;
@@ -294,7 +261,6 @@ async function resolvePackageTreeArtifact(params: {
         continue;
       }
       if (!entry.isFile()) {
-        // Symlinks and special files can redirect outside the declared package.
         return false;
       }
       let size: bigint;
@@ -371,13 +337,15 @@ async function resolvePackageTreeArtifact(params: {
   };
 }
 
-function allowsSelfContainedExecutable(
+function resolveSelfContainedArtifact(
   filePath: string,
   resolvedCommandPath: string,
   policy: CliBackendRuntimeArtifactPolicy | undefined,
-): boolean {
+):
+  | Extract<CliExecutableIdentity["runtimeArtifact"], { kind: "self-contained-executable" }>
+  | undefined {
   if (!policy) {
-    return false;
+    return undefined;
   }
   const basenames = new Set(
     [filePath, resolvedCommandPath].map((candidate) => {
@@ -385,108 +353,11 @@ function allowsSelfContainedExecutable(
       return process.platform === "win32" ? basename.toLowerCase() : basename;
     }),
   );
-  return (
-    policy.nativeExecutableNames?.some((name) =>
-      basenames.has(process.platform === "win32" ? name.toLowerCase() : name),
-    ) === true
-  );
-}
-
-async function resolvePosixIdentity(params: {
-  command: string;
-  resolvedPath: string;
-  cwd?: string;
-  env: NodeJS.ProcessEnv;
-  runtimeArtifact?: CliBackendRuntimeArtifactPolicy;
-}): Promise<CliExecutableIdentity | undefined> {
-  const commandFile = await readExecutableFileIdentity(params.resolvedPath, true);
-  if (!commandFile) {
-    return undefined;
-  }
-  const files = [commandFile.identity];
-  const commandHasShebang = hasShebang(commandFile.prefix);
-  const shebang = parseShebangInterpreter(commandFile.prefix);
-  if (commandHasShebang && !shebang) {
-    return undefined;
-  }
-  if (shebang && shebang.args.length > 0) {
-    // Interpreter flags can load code outside the declared package tree.
-    return undefined;
-  }
-  const packageEntrypoint = shebang ? commandFile.identity : undefined;
-  const runtimeArtifact = packageEntrypoint
-    ? await resolvePackageTreeArtifact({
-        entrypointPath: packageEntrypoint.path,
-        policy: params.runtimeArtifact,
-      })
-    : allowsSelfContainedExecutable(
-          commandFile.identity.path,
-          params.resolvedPath,
-          params.runtimeArtifact,
-        )
-      ? ({ kind: "self-contained-executable" } as const)
-      : undefined;
-  if (!runtimeArtifact) {
-    return undefined;
-  }
-  if (shebang) {
-    const interpreterPath = resolveCommandPath({
-      command: shebang.executable,
-      cwd: params.cwd,
-      env: params.env,
-    });
-    if (!interpreterPath) {
-      return undefined;
-    }
-    const interpreter = await readExecutableFileIdentity(interpreterPath, true);
-    if (!interpreter || hasShebang(interpreter.prefix)) {
-      return undefined;
-    }
-    files.push(interpreter.identity);
-    let invocationInterpreter = interpreter.identity.path;
-    if (shebang.viaEnv) {
-      const targetPath = resolveCommandPath({
-        command: shebang.viaEnv,
-        cwd: params.cwd,
-        env: params.env,
-      });
-      if (!targetPath) {
-        return undefined;
-      }
-      const target = await readExecutableFileIdentity(targetPath, true);
-      if (!target || hasShebang(target.prefix)) {
-        return undefined;
-      }
-      files.push(target.identity);
-      invocationInterpreter = target.identity.path;
-    }
-    return {
-      command: params.command,
-      resolvedPath: commandFile.identity.path,
-      invocation: {
-        command: invocationInterpreter,
-        leadingArgv: [...shebang.args, commandFile.identity.path],
-        resolution: "direct",
-      },
-      files: dedupeFileIdentities(files),
-      runtimeArtifact,
-    };
-  }
-  const resolvedPath = commandFile.identity.path;
-  return {
-    command: params.command,
-    resolvedPath,
-    invocation: {
-      // Execute the exact file opened and hashed, while preserving a symlink's
-      // invocation name for runtimes that dispatch from argv0.
-      command: resolvedPath,
-      ...(params.resolvedPath !== resolvedPath ? { argv0: params.resolvedPath } : {}),
-      leadingArgv: [],
-      resolution: "direct",
-    },
-    files: dedupeFileIdentities(files),
-    runtimeArtifact,
-  };
+  return policy.nativeExecutableNames?.some((name) =>
+    basenames.has(process.platform === "win32" ? name.toLowerCase() : name),
+  ) === true
+    ? { kind: "self-contained-executable" }
+    : undefined;
 }
 
 function dedupeFileIdentities(
@@ -497,94 +368,6 @@ function dedupeFileIdentities(
   );
 }
 
-async function resolveWindowsIdentity(params: {
-  command: string;
-  resolvedPath: string;
-  env: NodeJS.ProcessEnv;
-  runtimeArtifact?: CliBackendRuntimeArtifactPolicy;
-}): Promise<CliExecutableIdentity | undefined> {
-  const nodePath = resolveWindowsExecutablePath("node", params.env);
-  const candidate = resolveWindowsSpawnProgramCandidate({
-    command: params.resolvedPath,
-    env: params.env,
-    execPath: nodePath,
-  });
-  if (candidate.resolution === "unresolved-wrapper") {
-    return undefined;
-  }
-  // The Windows adapter binds supported scripts to Node; PATHEXT only governs
-  // commands that still need native executable admission.
-  if (
-    candidate.resolution !== "node-entrypoint" &&
-    !resolveExecutablePath(params.resolvedPath, { env: params.env })
-  ) {
-    return undefined;
-  }
-  if (
-    candidate.resolution === "node-entrypoint" &&
-    path.extname(candidate.command).toLowerCase() !== ".exe"
-  ) {
-    return undefined;
-  }
-  const configuredFile = await readExecutableFileIdentity(params.resolvedPath);
-  const invocationFile = await readExecutableFileIdentity(
-    candidate.command,
-    candidate.resolution === "direct",
-  );
-  if (!configuredFile || !invocationFile) {
-    return undefined;
-  }
-  const files = [configuredFile.identity, invocationFile.identity];
-  const leadingArgv: string[] = [];
-  for (const entry of candidate.leadingArgv) {
-    const entryFile = await readExecutableFileIdentity(entry);
-    if (!entryFile) {
-      return undefined;
-    }
-    files.push(entryFile.identity);
-    leadingArgv.push(entryFile.identity.path);
-  }
-  const commandEntrypoint =
-    candidate.resolution === "node-entrypoint"
-      ? files.find((file) => file.path === leadingArgv[0])
-      : undefined;
-  if (candidate.resolution === "direct" && hasShebang(invocationFile.prefix)) {
-    return undefined;
-  }
-  const runtimeArtifact = commandEntrypoint
-    ? await resolvePackageTreeArtifact({
-        entrypointPath: commandEntrypoint.path,
-        policy: params.runtimeArtifact,
-      })
-    : allowsSelfContainedExecutable(
-          invocationFile.identity.path,
-          params.resolvedPath,
-          params.runtimeArtifact,
-        )
-      ? ({ kind: "self-contained-executable" } as const)
-      : undefined;
-  if (!runtimeArtifact) {
-    return undefined;
-  }
-  return {
-    command: params.command,
-    resolvedPath: configuredFile.identity.path,
-    invocation: {
-      command: invocationFile.identity.path,
-      leadingArgv,
-      resolution: candidate.resolution,
-    },
-    files: dedupeFileIdentities(files),
-    runtimeArtifact,
-  };
-}
-
-/**
- * Resolve and fingerprint the exact program a CLI child will execute.
- *
- * Call only while minting or revalidating verified setup authority: content
- * hashing is deliberate and must not enter the normal CLI request hot path.
- */
 export async function resolveCliExecutableIdentity(params: {
   command: string;
   cwd?: string;
@@ -604,18 +387,143 @@ export async function resolveCliExecutableIdentity(params: {
   if (!resolvedPath) {
     return undefined;
   }
-  return process.platform === "win32"
-    ? await resolveWindowsIdentity({
-        command,
-        resolvedPath,
-        env,
-        ...(params.runtimeArtifact ? { runtimeArtifact: params.runtimeArtifact } : {}),
+  const windows = process.platform === "win32";
+  const cwd = !windows && params.cwd ? params.cwd : undefined;
+  const runtimeArtifactPolicy = params.runtimeArtifact ? params.runtimeArtifact : undefined;
+  if (windows) {
+    const nodePath = resolveWindowsExecutablePath("node", env);
+    const candidate = resolveWindowsSpawnProgramCandidate({
+      command: resolvedPath,
+      env,
+      execPath: nodePath,
+    });
+    if (candidate.resolution === "unresolved-wrapper") {
+      return undefined;
+    }
+    if (
+      candidate.resolution !== "node-entrypoint" &&
+      !resolveExecutablePath(resolvedPath, { env })
+    ) {
+      return undefined;
+    }
+    if (
+      candidate.resolution === "node-entrypoint" &&
+      path.extname(candidate.command).toLowerCase() !== ".exe"
+    ) {
+      return undefined;
+    }
+    const configuredFile = await readExecutableFileIdentity(resolvedPath);
+    const invocationFile = await readExecutableFileIdentity(
+      candidate.command,
+      candidate.resolution === "direct",
+    );
+    if (!configuredFile || !invocationFile) {
+      return undefined;
+    }
+    const files = [configuredFile.identity, invocationFile.identity];
+    const leadingArgv: string[] = [];
+    for (const entry of candidate.leadingArgv) {
+      const entryFile = await readExecutableFileIdentity(entry);
+      if (!entryFile) {
+        return undefined;
+      }
+      files.push(entryFile.identity);
+      leadingArgv.push(entryFile.identity.path);
+    }
+    const commandEntrypoint =
+      candidate.resolution === "node-entrypoint"
+        ? files.find((file) => file.path === leadingArgv[0])
+        : undefined;
+    if (candidate.resolution === "direct" && hasShebang(invocationFile.prefix)) {
+      return undefined;
+    }
+    const runtimeArtifact = commandEntrypoint
+      ? await resolvePackageTreeArtifact({
+          entrypointPath: commandEntrypoint.path,
+          policy: runtimeArtifactPolicy,
+        })
+      : resolveSelfContainedArtifact(
+          invocationFile.identity.path,
+          resolvedPath,
+          runtimeArtifactPolicy,
+        );
+    if (!runtimeArtifact) {
+      return undefined;
+    }
+    return {
+      command,
+      resolvedPath: configuredFile.identity.path,
+      invocation: {
+        command: invocationFile.identity.path,
+        leadingArgv,
+        resolution: candidate.resolution,
+      },
+      files: dedupeFileIdentities(files),
+      runtimeArtifact,
+    };
+  }
+  const commandFile = await readExecutableFileIdentity(resolvedPath, true);
+  if (!commandFile) {
+    return undefined;
+  }
+  const files = [commandFile.identity];
+  const commandHasShebang = hasShebang(commandFile.prefix);
+  const shebang = parseShebangInterpreter(commandFile.prefix);
+  if (commandHasShebang && !shebang) {
+    return undefined;
+  }
+  if (shebang && shebang.args.length > 0) {
+    return undefined;
+  }
+  const packageEntrypoint = shebang ? commandFile.identity : undefined;
+  const runtimeArtifact = packageEntrypoint
+    ? await resolvePackageTreeArtifact({
+        entrypointPath: packageEntrypoint.path,
+        policy: runtimeArtifactPolicy,
       })
-    : await resolvePosixIdentity({
-        command,
-        resolvedPath,
-        ...(params.cwd ? { cwd: params.cwd } : {}),
+    : resolveSelfContainedArtifact(commandFile.identity.path, resolvedPath, runtimeArtifactPolicy);
+  if (!runtimeArtifact) {
+    return undefined;
+  }
+  const canonicalPath = commandFile.identity.path;
+  let invocation: CliExecutableIdentity["invocation"];
+  if (shebang) {
+    for (const interpreterCommand of [
+      shebang.executable,
+      ...(shebang.viaEnv ? [shebang.viaEnv] : []),
+    ]) {
+      const interpreterPath = resolveCommandPath({
+        command: interpreterCommand,
+        cwd,
         env,
-        ...(params.runtimeArtifact ? { runtimeArtifact: params.runtimeArtifact } : {}),
       });
+      if (!interpreterPath) {
+        return undefined;
+      }
+      const interpreter = await readExecutableFileIdentity(interpreterPath, true);
+      if (!interpreter || hasShebang(interpreter.prefix)) {
+        return undefined;
+      }
+      files.push(interpreter.identity);
+    }
+    invocation = {
+      command: files.at(-1)!.path,
+      leadingArgv: [...shebang.args, canonicalPath],
+      resolution: "direct",
+    };
+  } else {
+    invocation = {
+      command: canonicalPath,
+      ...(resolvedPath !== canonicalPath ? { argv0: resolvedPath } : {}),
+      leadingArgv: [],
+      resolution: "direct",
+    };
+  }
+  return {
+    command,
+    resolvedPath: canonicalPath,
+    invocation,
+    files: dedupeFileIdentities(files),
+    runtimeArtifact,
+  };
 }

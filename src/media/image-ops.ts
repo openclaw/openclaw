@@ -7,8 +7,16 @@ import {
   type ImageProbe,
   type ImageMetadata,
 } from "rastermill";
+import {
+  readImageMetadataFromHeader,
+  resolveDisplayImageMetadata,
+} from "./image-header-metadata.js";
 import { MAX_IMAGE_INPUT_PIXELS } from "./image-processor-config.js";
-import { convertBmpToPngWithWorker, createImageProcessor } from "./image-processor.js";
+import {
+  convertBmpToPngWithWorker,
+  createImageProcessor,
+  createImageProcessorWithPixelLimits,
+} from "./image-processor.js";
 
 export { MAX_IMAGE_INPUT_PIXELS } from "./image-processor-config.js";
 export { createImageProcessor } from "./image-processor.js";
@@ -16,19 +24,14 @@ export { readImageProbeFromHeader };
 
 export type { ImageMetadata, ImageProbe };
 
-/** OpenClaw-facing image backend availability error, preserving the failed operation and causes. */
 class ImageProcessorUnavailableError extends Error {
   readonly code = "IMAGE_PROCESSOR_UNAVAILABLE";
-  readonly operation: string;
-  readonly causes: unknown[];
 
-  constructor(operation: string, message?: string, causes: unknown[] = []) {
-    super(message ?? `Image processor unavailable for ${operation}`, {
+  constructor(message: string, causes: unknown[]) {
+    super(message, {
       cause: causes.find((cause): cause is Error => cause instanceof Error),
     });
     this.name = "ImageProcessorUnavailableError";
-    this.operation = operation;
-    this.causes = causes;
   }
 }
 
@@ -37,6 +40,7 @@ type ResizeToJpegParams = {
   maxSide: number;
   quality: number;
   withoutEnlargement?: boolean;
+  maxInputPixels?: number;
 };
 
 export const IMAGE_REDUCE_QUALITY_STEPS = [85, 75, 65, 55, 45, 35] as const;
@@ -45,7 +49,6 @@ export function isImageProcessorUnavailableError(err: unknown): boolean {
   return err instanceof ImageProcessorUnavailableError || isRastermillUnavailableError(err);
 }
 
-/** Builds a descending, de-duplicated max-side search grid for iterative image resizing. */
 export function buildImageResizeSideGrid(maxSide: number, sideStart: number): number[] {
   return [sideStart, 1800, 1600, 1400, 1200, 1000, 800]
     .map((value) => Math.min(maxSide, value))
@@ -53,25 +56,7 @@ export function buildImageResizeSideGrid(maxSide: number, sideStart: number): nu
     .toSorted((a, b) => b - a);
 }
 
-function resolveDisplayImageMetadata(probe: ImageProbe | null): ImageMetadata | null {
-  if (!probe) {
-    return null;
-  }
-  // Rastermill reports encoded axes; orientations 5-8 swap the displayed axes.
-  if (probe.orientation && probe.orientation >= 5 && probe.orientation <= 8) {
-    return { width: probe.height, height: probe.width };
-  }
-  return { width: probe.width, height: probe.height };
-}
-
-/** Reads display dimensions from image header bytes without invoking a full image decode. */
-export function readImageMetadataFromHeader(buffer: Buffer): ImageMetadata | null {
-  return resolveDisplayImageMetadata(readImageProbeFromHeader(buffer));
-}
-
-/** Detects animated WebP before a single-frame image transform can discard its frames. */
 export function isAnimatedWebpBuffer(buffer: Buffer): boolean {
-  // Rastermill's probe has no animation flag. RFC 9649 §2.7 defines this VP8X bit.
   return (
     buffer.length >= 30 &&
     buffer.toString("ascii", 0, 4) === "RIFF" &&
@@ -83,7 +68,6 @@ export function isAnimatedWebpBuffer(buffer: Buffer): boolean {
   );
 }
 
-/** Confirm PNG is still without treating a truncated or capped scan as proof. */
 export function isStillPngBuffer(buffer: Buffer): boolean {
   if (readImageProbeFromHeader(buffer)?.format !== "png") {
     return false;
@@ -106,12 +90,10 @@ export function isStillPngBuffer(buffer: Buffer): boolean {
   return false;
 }
 
-/** Fully probes display dimensions through Rastermill when header-only metadata is insufficient. */
 export async function getImageMetadata(buffer: Buffer): Promise<ImageMetadata | null> {
   return resolveDisplayImageMetadata(await createImageProcessor().probe(buffer));
 }
 
-/** Resizes or encodes image bytes as JPEG through the shared image processor. */
 export async function resizeToJpeg(params: ResizeToJpegParams): Promise<Buffer> {
   return (
     await encodeImage(
@@ -124,7 +106,10 @@ export async function resizeToJpeg(params: ResizeToJpegParams): Promise<Buffer> 
         },
         quality: params.quality,
       },
-      "resizeToJpeg",
+      createImageProcessorWithPixelLimits({
+        inputPixels: params.maxInputPixels ?? MAX_IMAGE_INPUT_PIXELS,
+        outputPixels: MAX_IMAGE_INPUT_PIXELS,
+      }),
     )
   ).data;
 }
@@ -132,27 +117,48 @@ export async function resizeToJpeg(params: ResizeToJpegParams): Promise<Buffer> 
 async function encodeImage(
   buffer: Buffer,
   options: EncodeOptions,
-  operation: string,
+  processor = createImageProcessor(),
 ): Promise<EncodedImage> {
   try {
-    return await createImageProcessor().encode(buffer, options);
+    return await processor.encode(buffer, options);
   } catch (error) {
     if (error instanceof RastermillUnavailableError) {
-      throw new ImageProcessorUnavailableError(operation, error.message, error.causes);
+      throw new ImageProcessorUnavailableError(error.message, error.causes);
     }
     throw error;
   }
 }
 
+const WITHIN_BYTES_QUALITY_STEPS = [92, 85, 78, 70, 62, 52, 42] as const;
+const WITHIN_BYTES_SIDE_SCALES = [1, 0.85, 0.7, 0.5, 0.35, 0.25] as const;
+
+export async function encodeImageWithinBytes(
+  buffer: Buffer,
+  maxBytes: number,
+): Promise<EncodedImage> {
+  const meta = readImageMetadataFromHeader(buffer);
+  const longSide = meta ? Math.max(meta.width, meta.height) : 0;
+  const sides = [
+    ...new Set(WITHIN_BYTES_SIDE_SCALES.map((scale) => Math.round(longSide * scale))),
+  ].filter((side) => side > 0);
+  return await encodeImage(buffer, {
+    format: "auto",
+    maxBytes,
+    opaque: { format: "jpeg" },
+    transparent: { format: "png" },
+    transparency: "preserve",
+    search: { ...(sides.length ? { maxSide: sides } : {}), quality: WITHIN_BYTES_QUALITY_STEPS },
+  });
+}
+
 export async function convertImageToJpeg(buffer: Buffer): Promise<Buffer> {
-  return (await encodeImage(buffer, { format: "jpeg" }, "convertImageToJpeg")).data;
+  return (await encodeImage(buffer, { format: "jpeg" })).data;
 }
 
 export async function convertHeicToJpeg(buffer: Buffer): Promise<Buffer> {
-  return (await encodeImage(buffer, { format: "jpeg" }, "convertHeicToJpeg")).data;
+  return (await encodeImage(buffer, { format: "jpeg" })).data;
 }
 
-/** Converts image bytes to PNG, including BMP fallback unsupported by Rastermill's Photon gate. */
 export async function convertImageToPng(buffer: Buffer): Promise<Buffer> {
   try {
     return (await createImageProcessor().encode(buffer, { format: "png" })).data;
@@ -176,7 +182,6 @@ export async function convertImageToPng(buffer: Buffer): Promise<Buffer> {
   }
 }
 
-/** Optimizes PNG bytes under a target size and returns the chosen search parameters. */
 export async function optimizeImageToPng(
   buffer: Buffer,
   maxBytes: number,
@@ -187,15 +192,11 @@ export async function optimizeImageToPng(
   resizeSide: number;
   compressionLevel: number;
 }> {
-  const out = await encodeImage(
-    buffer,
-    {
-      format: "png",
-      maxBytes,
-      search: options?.sides === undefined ? {} : { maxSide: options.sides },
-    },
-    "optimizeImageToPng",
-  );
+  const out = await encodeImage(buffer, {
+    format: "png",
+    maxBytes,
+    search: options?.sides === undefined ? {} : { maxSide: options.sides },
+  });
   return {
     buffer: out.data,
     optimizedSize: out.bytes,

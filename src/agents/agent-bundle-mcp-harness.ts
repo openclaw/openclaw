@@ -1,8 +1,11 @@
-/** Harness-facing materialization of configured MCP tools. */
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getAdvertisedScopedMcpCatalog,
   acquireRequesterScopedMcpRuntime,
@@ -14,11 +17,19 @@ import {
   buildBundleMcpToolsFromCatalog,
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
-import { mergeMcpConnectCatalog } from "./agent-bundle-mcp-requester-connect.js";
-import type { McpToolCatalog } from "./agent-bundle-mcp-types.js";
+import {
+  buildConfiguredRequesterConnectCatalog,
+  mergeMcpConnectCatalog,
+} from "./agent-bundle-mcp-requester-connect.js";
+import { createMcpRunView } from "./agent-bundle-mcp-run-view.js";
+import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
+import {
+  profileMcpRequesterScope,
+  readWebchatMcpRequester,
+} from "./agent-bundle-mcp-webchat-requester.js";
 import type { CodexMcpServersConfig } from "./codex-mcp-config.types.js";
 import {
-  resolveConversationCapabilityProfile,
+  prepareConversationCapabilityProfile,
   type ConversationCapabilityProfileParams,
   type ResolvedConversationCapabilityProfile,
 } from "./conversation-capability-profile.js";
@@ -29,44 +40,21 @@ import {
   requiresMcpCodexToolApproval,
   resolveProjectedMcpCodexToolApprovalMode,
 } from "./mcp-codex-tool-approval.js";
+import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 type RequesterScopedHarnessMcpTools = {
-  /** Executable tools for this turn (live binding or not-connected stubs). */
   tools: AnyAgentTool[];
-  /**
-   * Session-stable advertised tool surface for dynamic-tool fingerprints.
-   * Identical for every sender once the session has observed a scoped catalog.
-   */
   advertisedTools: AnyAgentTool[];
   dispose: () => Promise<void>;
 };
 
 type StaticHarnessMcpTools = {
-  /** Final executable static MCP tools for this turn. */
   tools: AnyAgentTool[];
-  /** Bounded model/operator warning when configured servers or final policy were incomplete. */
   diagnosticNotice?: string;
   dispose: () => Promise<void>;
 };
-
-function formatConfiguredMcpDiagnosticNotice(
-  messages: readonly string[],
-  runLabel: "this scheduled run" | "this run",
-): string | undefined {
-  const bounded = [...new Set(messages)]
-    .map((message) => message.replaceAll(/\s+/g, " ").trim().slice(0, 180))
-    .filter(Boolean)
-    .slice(0, 4);
-  if (bounded.length === 0) {
-    return undefined;
-  }
-  return (
-    `Configured MCP is incomplete for ${runLabel}: ${bounded.join("; ")}. ` +
-    "Do not claim MCP-backed work succeeded; report this blocker to the operator."
-  );
-}
 
 type InteractiveConfiguredMcpApprovalRequest = {
   signal?: AbortSignal;
@@ -89,9 +77,6 @@ function applyConfiguredMcpApproval(
 ): AnyAgentTool[] {
   return tools.flatMap((tool) => {
     const mcp = getPluginToolMeta(tool)?.mcp;
-    // Only the trusted requester OAuth sign-in bootstrap is exempt — identified by
-    // provenance, never by tool name, so a real server capability named "connect"
-    // stays behind the per-call approval gate.
     if (mcp?.operation !== "tool" || mcp.oauthConnectBootstrap === true) {
       return [tool];
     }
@@ -129,8 +114,6 @@ function applyConfiguredMcpApproval(
         signal?: AbortSignal,
         onUpdate?: Parameters<AnyAgentTool["execute"]>[3],
       ) => {
-        // Dynamic tools bypass Codex's native MCP gate. Keep the exact call live
-        // while host approval is pending, then run its original executor once.
         let active = true;
         try {
           await requestApproval({
@@ -154,6 +137,7 @@ function applyConfiguredMcpApproval(
 }
 
 type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
+  storeAdmission?: object;
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
@@ -161,27 +145,28 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   agentDir?: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  metadata?: PluginMetadataSnapshot;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   requesterSenderId?: string | null;
   agentAccountId?: string | null;
   messageChannel?: string | null;
   reservedToolNames?: Iterable<string>;
   toolsAllow?: string[];
-  /** When set, applies the same final effective tool policy as the embedded runner. */
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
-  /** Builds a capability profile when conversationCapabilityProfile is omitted. */
   policyContext?: Omit<ConversationCapabilityProfileParams, "runtimeToolAllowlist">;
-  /** Exact established Codex yolo predicate; no other profile bypasses approval metadata. */
   autoApproveCodexAppServerApprovals?: boolean;
-  /** Interactive turns request approval before the original MCP executor runs. */
   requestInteractiveCodexApproval?: (
     params: InteractiveConfiguredMcpApprovalRequest,
   ) => Promise<void>;
   warn?: (message: string) => void;
 };
 
-function notConnectedToolResult(serverName: string, toolName: string) {
-  const message = `Requester has not connected MCP server "${serverName}" (tool "${toolName}") for this turn.`;
+function notConnectedToolResult(serverName: string, toolName: string, hasRequester: boolean) {
+  const message = hasRequester
+    ? `Requester has not connected MCP server "${serverName}" (tool "${toolName}") for this turn.`
+    : `MCP server "${serverName}" (tool "${toolName}") connects with each user's own account, ` +
+      "and this turn has no verified user (for example a scheduled run, a subagent or a completion). " +
+      "No other account is used. Ask the user to request this in their own message.";
   return {
     content: [{ type: "text" as const, text: message }],
     details: {
@@ -193,13 +178,30 @@ function notConnectedToolResult(serverName: string, toolName: string) {
   };
 }
 
-function resolveHarnessCapabilityProfile(
+function buildSenderlessConnectCatalog(
+  params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
+): McpToolCatalog | undefined {
+  const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
+    workspaceDir: params.workspaceDir,
+    cfg: params.cfg,
+    manifestRegistry: params.manifestRegistry,
+    toolOverrides: params.toolOverrides,
+    logDiagnostics: false,
+  });
+  return buildConfiguredRequesterConnectCatalog({
+    serverNames: partitionMcpServersByConnectionScope(loaded.mcpServers).oauthRequesterServerNames,
+    mcpServers: loaded.mcpServers,
+    safeServerNamesByServer,
+  });
+}
+
+async function resolveHarnessCapabilityProfile(
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
 ) {
   return (
     params.conversationCapabilityProfile ??
     (params.policyContext
-      ? resolveConversationCapabilityProfile({
+      ? prepareConversationCapabilityProfile({
           ...params.policyContext,
           runtimeToolAllowlist: params.toolsAllow,
         })
@@ -232,25 +234,21 @@ function applyHarnessToolPolicy(
   });
 }
 
-/**
- * Materialize static configured MCP for a Codex harness turn.
- * No requester identity is accepted here, so requester resolvers stay unreachable.
- */
 export async function materializeStaticMcpToolsForHarnessRunCore(
   params: Omit<
     MaterializeRequesterScopedMcpToolsForHarnessRunParams,
     "requesterSenderId" | "agentAccountId" | "messageChannel"
   > & {
-    /** Prepared native projection carries exact persisted per-tool approval grants. */
     projectedMcpServers?: CodexMcpServersConfig;
-    /** Mutation-only probes retire their isolated runtime after the snapshot. */
     retireSessionRuntimeAfterDispose?: boolean;
   },
 ): Promise<StaticHarnessMcpTools> {
-  const conversationCapabilityProfile = resolveHarnessCapabilityProfile(params);
+  const conversationCapabilityProfile = await resolveHarnessCapabilityProfile(params);
   const acquisition = await acquireSessionMcpRuntime({
+    storeAdmission: params.storeAdmission,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
+    agentId: params.agentId ?? conversationCapabilityProfile?.agentId,
     workspaceDir: params.workspaceDir,
     agentDir: params.agentDir,
     cfg: params.cfg,
@@ -266,27 +264,31 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         });
       }
     : undefined;
-  let liveRuntime: Awaited<ReturnType<typeof materializeBundleMcpToolsForRun>>;
+  const liveRuntime = await materializeBundleMcpToolsForRun({
+    ...acquisition,
+    agentId: params.agentId,
+    operatorConnect: params.cfg
+      ? {
+          cfg: params.cfg,
+          metadata: params.metadata,
+          senderIsOwner:
+            params.policyContext?.senderIsOwner ?? conversationCapabilityProfile?.sender.isOwner,
+          chatType: params.policyContext?.chatType,
+          toolOverrides: params.toolOverrides,
+          toolDenylist: conversationCapabilityProfile?.policy.explicitToolDenylist,
+        }
+      : undefined,
+    reservedToolNames: params.reservedToolNames,
+    ...(retireSnapshotRuntime ? { disposeRuntime: retireSnapshotRuntime } : {}),
+  });
   try {
-    liveRuntime = await materializeBundleMcpToolsForRun({
-      ...acquisition,
-      agentId: params.agentId,
-      reservedToolNames: params.reservedToolNames,
-      ...(retireSnapshotRuntime ? { disposeRuntime: retireSnapshotRuntime } : {}),
-    });
-  } catch (error) {
-    await retireSnapshotRuntime?.();
-    throw error;
-  }
-  try {
-    // Policy warnings describe inputs; only actual omissions make configured MCP incomplete.
     const omissions: string[] = [];
     const policyParams = {
       ...params,
       conversationCapabilityProfile,
       onFilter: (event: ToolPolicyFilterEvent) => {
         const omittedCount = event.before.length - event.after.length;
-        if (omittedCount > 0) {
+        if (omittedCount > 0 && event.step.source?.kind !== "config") {
           omissions.push(
             `${event.step.label}: ${omittedCount} configured MCP tool(s) omitted by policy`,
           );
@@ -306,8 +308,6 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         : {}),
       onOmitted: (message) => omissions.push(message),
     });
-    // App views outlive this attempt, so bind their callable surface to the
-    // same complete catalog and final policy before any model tool can mint one.
     liveRuntime.restrictAppTools?.(
       applyConfiguredMcpApproval(
         applyHarnessToolPolicy(liveRuntime.appTools ?? liveRuntime.tools, policyParams),
@@ -320,26 +320,26 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         },
       ),
     );
-    const diagnosticNotice = formatConfiguredMcpDiagnosticNotice(
-      [
-        ...(liveRuntime.diagnostics ?? []).map(
-          (diagnostic) => `${diagnostic.serverName}: ${diagnostic.message}`,
-        ),
-        ...omissions,
-      ],
-      params.requestInteractiveCodexApproval ? "this run" : "this scheduled run",
-    );
-    let disposed = false;
+    const messages = [
+      ...(liveRuntime.diagnostics ?? []).map(
+        (diagnostic) => `${diagnostic.serverName}: ${diagnostic.message}`,
+      ),
+      ...omissions,
+    ];
+    const runLabel = params.requestInteractiveCodexApproval ? "this run" : "this scheduled run";
+    const bounded = [...new Set(messages)]
+      .map((message) => truncateUtf16Safe(message.replaceAll(/\s+/g, " ").trim(), 180))
+      .filter(Boolean)
+      .slice(0, 4);
+    const diagnosticNotice =
+      bounded.length > 0
+        ? `Configured MCP is incomplete for ${runLabel}: ${bounded.join("; ")}. ` +
+          "Do not claim MCP-backed work succeeded; report this blocker to the operator."
+        : undefined;
     return {
       tools: allowed,
       ...(diagnosticNotice ? { diagnosticNotice } : {}),
-      dispose: async () => {
-        if (disposed) {
-          return;
-        }
-        disposed = true;
-        await liveRuntime.dispose();
-      },
+      dispose: liveRuntime.dispose,
     };
   } catch (error) {
     await liveRuntime.dispose();
@@ -347,21 +347,28 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
   }
 }
 
-/**
- * Materialize requester-scoped MCP tools for a harness run (e.g. Codex dynamic tools).
- * Updates the session advertised-catalog cache when a requester resolves a catalog.
- * Before any requester resolves in the session, returns undefined (nothing to advertise).
- */
 export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
 ): Promise<RequesterScopedHarnessMcpTools | undefined> {
+  const webchatRequester = readWebchatMcpRequester(params);
+  let closed = false;
+  const assertRequesterCurrent =
+    webchatRequester &&
+    (() => {
+      if (closed) {
+        throw new Error("Requester MCP harness view has been released.");
+      }
+      webchatRequester.assertCurrent();
+    });
   const policyParams = {
     ...params,
-    conversationCapabilityProfile: resolveHarnessCapabilityProfile(params),
+    conversationCapabilityProfile: await resolveHarnessCapabilityProfile(params),
   };
   const scopedRuntimeHandle = await acquireRequesterScopedMcpRuntime({
+    storeAdmission: params.storeAdmission,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
+    agentId: params.agentId ?? policyParams.conversationCapabilityProfile?.agentId,
     workspaceDir: params.workspaceDir,
     agentDir: params.agentDir,
     cfg: params.cfg,
@@ -370,6 +377,8 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     requesterSenderId: params.requesterSenderId,
     agentAccountId: params.agentAccountId,
     messageChannel: params.messageChannel,
+    ...(webchatRequester && profileMcpRequesterScope(webchatRequester)),
+    assertRequesterCurrent,
     toolDenylist: policyParams.conversationCapabilityProfile?.policy.explicitToolDenylist,
   });
   const scopedRuntime = scopedRuntimeHandle?.runtime;
@@ -381,21 +390,30 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
       liveRuntime = await materializeBundleMcpToolsForRun({
         runtime: scopedRuntime,
         releaseLease: scopedRuntimeHandle?.releaseLease,
+        assertRequesterCurrent,
         agentId: params.agentId,
         reservedToolNames: params.reservedToolNames,
       });
-      liveCatalog = scopedRuntime.peekCatalog() ?? (await scopedRuntime.getCatalog());
+      const view = createMcpRunView(scopedRuntime, assertRequesterCurrent);
+      liveCatalog = view.peekCatalog() ?? (await view.getCatalog());
+      assertRequesterCurrent?.();
       if (liveCatalog.tools.length > 0 && scopedRuntimeHandle) {
         rememberAdvertisedScopedMcpCatalog(scopedRuntimeHandle, liveCatalog);
       }
     }
 
-    const advertisedCatalog =
-      getAdvertisedScopedMcpCatalog(params.sessionId) ??
-      (liveCatalog
-        ? mergeMcpConnectCatalog(liveCatalog, scopedRuntime?.requesterConnect)
-        : undefined);
+    const hasRequester =
+      webchatRequester !== undefined ||
+      normalizeOptionalString(params.requesterSenderId) !== undefined;
+    const baseAdvertisedCatalog =
+      getAdvertisedScopedMcpCatalog(webchatRequester?.sessionId ?? params.sessionId) ?? liveCatalog;
+    const advertisedCatalog = baseAdvertisedCatalog
+      ? mergeMcpConnectCatalog(baseAdvertisedCatalog, scopedRuntime?.requesterConnect)
+      : hasRequester
+        ? undefined
+        : buildSenderlessConnectCatalog(params);
     if (!advertisedCatalog || advertisedCatalog.tools.length === 0) {
+      closed = true;
       await liveRuntime?.dispose();
       return undefined;
     }
@@ -403,27 +421,20 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     const reservedToolNames = params.reservedToolNames
       ? Array.from(params.reservedToolNames)
       : undefined;
-    const requesterConnect = scopedRuntime?.requesterConnect;
+    const requesterConnect =
+      scopedRuntime && createMcpRunView(scopedRuntime, assertRequesterCurrent).requesterConnect;
     const advertisedTools = buildBundleMcpToolsFromCatalog({
       catalog: advertisedCatalog,
       reservedToolNames,
       createExecute: (tool) =>
         requesterConnect?.createExecute(tool.serverName) ??
-        (async () => notConnectedToolResult(tool.serverName, tool.toolName)),
+        (async () => notConnectedToolResult(tool.serverName, tool.toolName, hasRequester)),
     });
     const liveByName = new Map((liveRuntime?.tools ?? []).map((tool) => [tool.name, tool]));
-    // Live tools supply execution; advertised catalog supplies the stable name/schema surface.
     const tools = advertisedTools.map((tool) => liveByName.get(tool.name) ?? tool);
 
     const filteredTools = applyHarnessToolPolicy(tools, policyParams);
     const filteredAdvertised = applyHarnessToolPolicy(advertisedTools, policyParams);
-    // Requester-scoped tools run as dynamic tools, so every prompt-required MCP
-    // call passes the same per-call approval gate as the configured path before
-    // the bridge dispatches it — whenever the caller provides an approval
-    // channel. OpenClaw's own requester turns always provide one. Callers that
-    // pass no approval callback keep their pre-gate behavior: tools stay
-    // registered on both surfaces and dispatch ungated, so a caller's tool
-    // surface never silently loses availability across upgrades.
     const executableTools = params.requestInteractiveCodexApproval
       ? applyConfiguredMcpApproval(filteredTools, {
           fullPermission: params.autoApproveCodexAppServerApprovals === true,
@@ -431,19 +442,16 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
         })
       : filteredTools;
 
-    let disposed = false;
     return {
       tools: executableTools,
       advertisedTools: filteredAdvertised,
       dispose: async () => {
-        if (disposed) {
-          return;
-        }
-        disposed = true;
+        closed = true;
         await liveRuntime?.dispose();
       },
     };
   } catch (error) {
+    closed = true;
     await liveRuntime?.dispose();
     throw error;
   }

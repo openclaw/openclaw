@@ -12,6 +12,7 @@ import { DmConfigSchema } from "./zod-schema.messages.js";
 import { ModelCompatSchema } from "./zod-schema.model-compat.js";
 import { SecretInputSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
+import { TtsAutoSchema } from "./zod-schema.tts-auto.js";
 
 export {
   DmConfigSchema,
@@ -20,13 +21,12 @@ export {
   ProviderCommandsSchema,
 } from "./zod-schema.messages.js";
 export { SecretInputSchema, SecretRefSchema } from "./zod-schema.secret-input.js";
+export { TtsAutoSchema } from "./zod-schema.tts-auto.js";
 
 const WINDOWS_ABS_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
 const WINDOWS_UNC_PATH_PATTERN = /^\\\\[^\\]+\\[^\\]+/;
 
 function isAbsolutePath(value: string): boolean {
-  // `path.isAbsolute` follows the host OS, but config files can be authored for Windows from
-  // macOS/Linux. Accept Windows forms explicitly so cross-platform config validation stays stable.
   return (
     path.isAbsolute(value) ||
     WINDOWS_ABS_PATH_PATTERN.test(value) ||
@@ -34,7 +34,6 @@ function isAbsolutePath(value: string): boolean {
   );
 }
 
-/** Canonical operator-configurable SSRF policy shared by network-capable surfaces. */
 export const SsrFPolicyConfigSchema = z.strictObject({
   dangerouslyAllowPrivateNetwork: z.boolean().optional(),
   allowRfc2544BenchmarkRange: z.boolean().optional(),
@@ -45,7 +44,6 @@ export const SsrFPolicyConfigSchema = z.strictObject({
 
 const SecretsEnvProviderSchema = z.strictObject({
   source: z.literal("env"),
-  /** Optional env var allowlist (exact names). */
   allowlist: z.array(z.string().regex(ENV_SECRET_REF_ID_RE)).max(256).optional(),
 });
 
@@ -102,9 +100,6 @@ const SecretsExecProviderSchema = z.union([
 
 const SecretsStoreProviderSchema = z.strictObject({ source: z.literal("store") });
 
-// Same exact-host contract as per-secret destination bindings: rejecting schemes,
-// ports, wildcards, and malformed hostnames here keeps invalid entries out of the
-// egress-proxy startup path, which would otherwise throw while starting the Gateway.
 const EgressProxyExactHostSchema = z
   .string()
   .trim()
@@ -120,7 +115,6 @@ const EgressProxyExactHostSchema = z
     }
   });
 
-/** Schema for one configured env/file/exec/store secret provider entry. */
 export const SecretProviderSchema = z.union([
   SecretsEnvProviderSchema,
   SecretsFileProviderSchema,
@@ -128,7 +122,6 @@ export const SecretProviderSchema = z.union([
   SecretsStoreProviderSchema,
 ]);
 
-/** Schema for the top-level `secrets` config block. */
 export const SecretsConfigSchema = z
   .strictObject({
     egressProxy: z
@@ -232,8 +225,6 @@ const ModelMediaInputSchema = z.strictObject({
   image: ModelImageInputSchema.optional(),
 });
 
-// Mirrors the runtime ThinkingLevelMap contract (model-registry TypeBox schema). Persisted model
-// entries carry thinkingLevelMap, so the strict config schema must accept it or updateConfig rolls back.
 const ThinkingLevelMapValueSchema = z.string().nullable();
 const ThinkingLevelMapSchema = z.strictObject({
   off: ThinkingLevelMapValueSchema.optional(),
@@ -246,13 +237,9 @@ const ThinkingLevelMapSchema = z.strictObject({
 });
 
 const ModelDefinitionSchema = z.strictObject({
-  /** Provider-facing model id. */
   id: z.string().min(1),
-  /** Human-readable display name. */
   name: z.string().min(1),
-  /** Optional API adapter override for this model. */
   api: ModelApiSchema.optional(),
-  /** Optional base URL override for this model. */
   baseUrl: z.string().min(1).optional(),
   reasoning: z.boolean().optional(),
   input: z
@@ -277,80 +264,78 @@ const ModelDefinitionSchema = z.strictObject({
         .optional(),
     })
     .optional(),
-  /** Provider/native maximum context window in tokens. */
   contextWindow: z.number().positive().optional(),
-  /**
-   * Optional effective runtime cap used for compaction/session budgeting.
-   * Keeps provider/native contextWindow metadata intact while letting configs
-   * prefer a smaller practical window.
-   */
   contextTokens: z.number().int().positive().optional(),
   maxTokens: z.number().positive().optional(),
-  /** Maps OpenClaw thinking levels to provider/model-specific values. */
   thinkingLevelMap: ThinkingLevelMapSchema.optional(),
-  /** Provider-specific request/runtime parameters passed through to provider plugins. */
   params: z.record(z.string(), z.unknown()).optional(),
-  /** Optional agent execution runtime override for this provider/model pair. */
   agentRuntime: AgentRuntimePolicySchema,
-  /** Static headers merged into requests for this model. */
   headers: z.record(z.string(), z.string()).optional(),
-  /** Provider compatibility flags for payload shaping and feature gating. */
   compat: ModelCompatSchema,
-  /** Media input limits used by routing and preflight compression. */
   mediaInput: ModelMediaInputSchema.optional(),
-  /** Metadata source marker for models added by CLI/catalog tooling. */
+  responseModelEquivalent: z.boolean().optional(),
   metadataSource: z.literal("models-add").optional(),
 });
 
 const ModelProviderLocalServiceSchema = z
   .strictObject({
-    /** Executable started before model requests are sent. */
     command: z.string().min(1),
-    /** Arguments passed without shell expansion. */
     args: z.array(z.string()).optional(),
-    /** Working directory for the local service process. */
     cwd: z.string().min(1).optional(),
-    /** Environment variables added to the service process. */
     env: z.record(z.string(), z.string().register(sensitive)).optional(),
-    /** Optional health endpoint polled before the provider is considered ready. */
     healthUrl: z.string().min(1).optional(),
-    /** Startup readiness timeout in milliseconds. */
     readyTimeoutMs: z.number().int().positive().optional(),
-    /** Idle timeout in milliseconds before stopping the local service. */
     idleStopMs: z.number().int().nonnegative().optional(),
   })
   .optional();
 
+const ModelProviderIconSchema = z.discriminatedUnion("source", [
+  z.strictObject({ source: z.literal("file"), path: z.string().trim().min(1).max(4096) }),
+  z.strictObject({
+    source: z.literal("url"),
+    url: z
+      .string()
+      .url()
+      .max(4096)
+      .refine((value) => {
+        try {
+          const url = new URL(value);
+          return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+        } catch {
+          return false;
+        }
+      }, "Provider icon URL must use HTTPS without credentials or a fragment"),
+  }),
+  z.strictObject({ source: z.literal("builtin"), name: z.string().trim().min(1).max(100) }),
+]);
+
 const ModelProviderSchema = z.strictObject({
-  // Bundled provider overlays are materialized with an empty-string sentinel.
-  // ModelProvidersSchema below still rejects empty baseUrl values for custom providers.
+  name: z.string().trim().min(1).max(100).optional(),
+  icon: ModelProviderIconSchema.optional(),
   baseUrl: z.string().optional(),
-  /** API key or secret reference for this provider. */
   apiKey: SecretInputSchema.optional().register(sensitive),
-  /** Authentication mode used when resolving credentials for this provider. */
   auth: z
-    .union([z.literal("api-key"), z.literal("aws-sdk"), z.literal("oauth"), z.literal("token")])
+    .union([
+      z.literal("api-key"),
+      z.literal("aws-sdk"),
+      z.literal("oauth"),
+      z.literal("token"),
+      z.literal("none"),
+      z.literal("native-command"),
+    ])
     .optional(),
-  /** Default API adapter for models under this provider. */
   api: ModelApiSchema.optional(),
-  /** Provider-level default max output tokens. */
   maxTokens: z.number().positive().optional(),
-  /** Provider request timeout in seconds. */
   timeoutSeconds: z.number().int().positive().optional(),
-  /** Optional provider deployment/API region used by provider plugins that expose regional endpoints. */
   region: z.string().min(1).optional(),
   injectNumCtxForOpenAICompat: z.boolean().optional(),
-  /** Provider-specific runtime parameters interpreted by provider plugins. */
   params: z.record(z.string(), z.unknown()).optional(),
-  /** Optional default agent execution runtime for models under this provider. */
   agentRuntime: AgentRuntimePolicySchema,
-  /** Optional local service to start before calling this provider. */
+  nativeCodexRouting: z.boolean().optional(),
   localService: ModelProviderLocalServiceSchema,
-  /** Secret-bearing headers merged into provider requests. */
+  remote: z.boolean().optional(),
   headers: z.record(z.string(), SecretInputSchema.register(sensitive)).optional(),
-  /** Whether default Authorization header injection is enabled. */
   authHeader: z.boolean().optional(),
-  /** Provider request transport/retry overrides. */
   request: ConfiguredModelProviderRequestSchema,
   models: z.array(ModelDefinitionSchema).optional(),
 });
@@ -383,9 +368,7 @@ const ModelProvidersSchema = z
 
 const ModelCatalogRefreshConfigSchema = z
   .strictObject({
-    /** Fetch model catalog updates from the hosted OpenClaw catalog. Default: true. */
     enabled: z.boolean().optional(),
-    /** Override the hosted catalog URL (HTTPS mirrors, or localhost HTTP for testing). */
     url: z
       .string()
       .refine(
@@ -406,15 +389,15 @@ const ModelCatalogRefreshConfigSchema = z
   })
   .optional();
 
-export const ModelsConfigSchema = z
-  .strictObject({
-    /** Merge provider config with bundled catalogs or replace bundled catalogs entirely. */
-    mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
-    providers: ModelProvidersSchema.optional(),
-    /** Hosted model catalog refresh settings. */
-    catalogRefresh: ModelCatalogRefreshConfigSchema,
-  })
-  .optional();
+const ModelsConfigObjectSchema = z.strictObject({
+  mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
+  providers: ModelProvidersSchema.optional(),
+  catalogRefresh: ModelCatalogRefreshConfigSchema,
+  usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
+});
+
+export type OptionalModelsConfigSchema = z.ZodOptional<typeof ModelsConfigObjectSchema>;
+export const ModelsConfigSchema: OptionalModelsConfigSchema = ModelsConfigObjectSchema.optional();
 
 export const IdentitySchema = z
   .strictObject({
@@ -456,7 +439,6 @@ export const ChannelStreamingBlockSchema = z.strictObject({
   coalesce: BlockStreamingCoalesceSchema.optional(),
 });
 
-/** Delivery-only nested streaming config for channels without preview modes. */
 export const ChannelDeliveryStreamingConfigSchema = z.strictObject({
   chunkMode: TextChunkModeSchema.optional(),
   block: ChannelStreamingBlockSchema.optional(),
@@ -481,17 +463,14 @@ export const BlockStreamingChunkSchema = z.strictObject({
     .optional(),
 });
 
-const MarkdownTableModeSchema = z.enum(["off", "bullets", "code", "block"]);
-
 export const MarkdownConfigSchema = z
   .strictObject({
-    tables: MarkdownTableModeSchema.optional(),
+    tables: z.enum(["off", "bullets", "code", "block"]).optional(),
   })
   .optional();
 
 export const TtsProviderSchema = z.string().min(1);
 export const TtsModeSchema = z.enum(["final", "all"]);
-export const TtsAutoSchema = z.enum(["off", "always", "inbound", "tagged"]);
 const TtsProviderConfigSchema = z
   .object({
     apiKey: SecretInputSchema.optional().register(sensitive),
@@ -548,17 +527,8 @@ export const HumanDelaySchema = z.strictObject({
   maxMs: z.number().int().nonnegative().optional(),
 });
 
-/**
- * Closed set of sender-policy/allowFrom dependency violations. Both cases drop
- * every inbound DM at runtime, so callers surface them as config problems.
- */
 export type DmPolicyAllowFromViolation = "open_requires_wildcard" | "allowlist_requires_entries";
 
-/**
- * Canonical cross-field check for dmPolicy vs allowFrom. This is the single
- * source of truth shared by the Zod schema refinements and the CLI config
- * validator so the rule cannot drift between the two surfaces.
- */
 export const evaluateDmPolicyAllowFromDependency = (params: {
   policy?: string;
   allowFrom?: Array<string | number>;
@@ -593,11 +563,6 @@ function createDmPolicyAllowFromValidator(violation: DmPolicyAllowFromViolation)
 
 export const requireOpenAllowFrom = createDmPolicyAllowFromValidator("open_requires_wildcard");
 
-/**
- * Validate that dmPolicy="allowlist" has a non-empty allowFrom array.
- * Without this, all DMs are silently dropped because the allowlist is empty
- * and no senders can match.
- */
 export const requireAllowlistAllowFrom = createDmPolicyAllowFromValidator(
   "allowlist_requires_entries",
 );
@@ -614,98 +579,64 @@ const MediaUnderstandingScopeSchema = createAllowDenyChannelRulesSchema();
 
 const MediaUnderstandingAttachmentsSchema = z
   .strictObject({
-    /** Select the first matching attachment or process multiple. */
     mode: z.union([z.literal("first"), z.literal("all")]).optional(),
-    /** Max number of attachments to process (default: 1). */
     maxAttachments: z.number().int().positive().optional(),
-    /** Attachment ordering preference. */
     prefer: z
       .union([z.literal("first"), z.literal("last"), z.literal("path"), z.literal("url")])
       .optional(),
   })
   .optional();
 
-const MediaUnderstandingCapabilitiesSchema = z
-  .array(z.union([z.literal("image"), z.literal("audio"), z.literal("video")]))
-  .optional();
-
-const ProviderOptionValueSchema = z.union([z.string(), z.number(), z.boolean()]);
 const ProviderOptionsSchema = z
-  .record(z.string(), z.record(z.string(), ProviderOptionValueSchema))
+  .record(
+    z.string(),
+    z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
+  )
   .optional();
 
 const MediaUnderstandingRuntimeFields = {
-  /** Default prompt; model entries can override it. */
   prompt: z.string().optional(),
-  /** Default timeout (seconds); model entries can override it. */
   timeoutSeconds: z.number().int().positive().optional(),
-  /** Default language hint for audio transcription; model entries can override it. */
   language: z.string().optional(),
-  /** Optional provider-specific query params (merged into requests). */
   providerOptions: ProviderOptionsSchema,
-  /** Optional base URL override for provider requests. */
   baseUrl: z.string().optional(),
-  /** Optional headers merged into provider requests. */
   headers: z.record(z.string(), z.string()).optional(),
-  /** Optional request transport overrides for provider HTTP calls. */
   request: ConfiguredProviderRequestSchema,
 };
 
 const MediaUnderstandingModelSchema = z
   .strictObject({
-    /** provider API id (e.g. openai, google). */
     provider: z.string().optional(),
-    /** Model id for provider-based understanding. */
     model: z.string().optional(),
-    /** Optional capability tags for shared model lists. */
-    capabilities: MediaUnderstandingCapabilitiesSchema,
-    /** Use a CLI command instead of provider API. */
+    capabilities: z
+      .array(z.union([z.literal("image"), z.literal("audio"), z.literal("video")]))
+      .optional(),
     type: z.union([z.literal("provider"), z.literal("cli")]).optional(),
-    /** CLI binary (required when type=cli). */
     command: z.string().optional(),
-    /** CLI args (template-enabled). */
     args: z.array(z.string()).optional(),
-    /** Optional max output characters for this model entry. */
     maxChars: z.number().int().positive().optional(),
-    /** Optional max bytes for this model entry. */
     maxBytes: z.number().int().positive().optional(),
     ...MediaUnderstandingRuntimeFields,
-    /** Auth profile id to use for this provider. */
     profile: z.string().optional(),
-    /** Preferred profile id if multiple are available. */
     preferredProfile: z.string().optional(),
   })
   .optional();
 
 const ToolsMediaCapabilitySchema = z
   .strictObject({
-    /** Enable media understanding when models are configured. */
     enabled: z.boolean().optional(),
-    /** Prefer a matching shared model entry. */
     preferredModel: z.string().trim().min(1).optional(),
-    /** Optional scope gating for understanding. */
     scope: MediaUnderstandingScopeSchema,
-    /** Default max bytes to send. */
     maxBytes: z.number().int().positive().optional(),
-    /** Default max output characters. */
     maxChars: z.number().int().positive().optional(),
     ...MediaUnderstandingRuntimeFields,
-    /** Attachment selection policy. */
     attachments: MediaUnderstandingAttachmentsSchema,
   })
   .optional();
 
 const ToolsMediaAudioSchema = ToolsMediaCapabilitySchema.unwrap()
   .extend({
-    /**
-     * Echo the audio transcript back to the originating chat before agent processing.
-     * Lets users verify what was heard. Default: false.
-     */
     echoTranscript: z.boolean().optional(),
-    /**
-     * Format string for the echoed transcript. Use `{transcript}` as placeholder.
-     * Default: '📝 "{transcript}"'
-     */
     echoFormat: z.string().optional(),
   })
   .optional();
@@ -720,7 +651,6 @@ export const ToolsMediaSchema = z
   })
   .optional();
 const LinkModelSchema = z.strictObject({
-  /** Use a CLI command for link processing. */
   type: z.literal("cli").optional(),
   command: z.string().min(1),
   args: z.array(z.string()).optional(),
@@ -729,13 +659,10 @@ const LinkModelSchema = z.strictObject({
 
 export const ToolsLinksSchema = z
   .strictObject({
-    /** Enable link understanding when models are configured. */
     enabled: z.boolean().optional(),
     scope: MediaUnderstandingScopeSchema,
-    /** Max number of links to process per message. */
     maxLinks: z.number().int().positive().optional(),
     timeoutSeconds: z.number().int().positive().optional(),
-    /** Ordered model list (fallbacks in order). */
     models: z.array(LinkModelSchema).optional(),
   })
   .optional();

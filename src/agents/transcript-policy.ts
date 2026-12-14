@@ -1,46 +1,16 @@
-/**
- * Transcript replay policy resolution.
- * Combines provider plugin replay hooks with core transport fallbacks so chat
- * history sanitization, tool IDs, thinking blocks, and turn validation align.
- */
-import { bindsClaudeThinkingPrefix } from "@openclaw/llm-core";
+import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolvePluginControlPlaneFingerprint } from "../plugins/plugin-control-plane-context.js";
 import type { ProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { resolveProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
-import { shouldDropClaudeThinkingBlocks } from "../plugins/provider-replay-helpers.js";
+import { buildAnthropicReplayPolicyForModel } from "../plugins/provider-replay-helpers.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { ProviderReplayPolicy } from "../plugins/types.js";
 import { isAnthropicApi } from "./embedded-agent-helpers/anthropic-api.js";
 import { isGoogleModelApi } from "./embedded-agent-helpers/google.js";
-import type { ToolCallIdMode } from "./tool-call-id.js";
-
-/** Scope of transcript content sanitization before provider replay. */
-type TranscriptSanitizeMode = "full" | "images-only";
-
-/** Effective replay policy applied before sending transcript history to a provider. */
-export type TranscriptPolicy = {
-  sanitizeMode: TranscriptSanitizeMode;
-  sanitizeToolCallIds: boolean;
-  toolCallIdMode?: ToolCallIdMode;
-  duplicateToolCallIdStyle?: "openai";
-  preserveNativeAnthropicToolUseIds: boolean;
-  repairToolUseResultPairing: boolean;
-  preserveSignatures: boolean;
-  appendOnlyRuntimeContext?: boolean;
-  sanitizeThoughtSignatures?: {
-    allowBase64Only?: boolean;
-    includeCamelCase?: boolean;
-  };
-  dropThinkingBlocks: boolean;
-  dropReasoningFromHistory?: boolean;
-  applyGoogleTurnOrdering: boolean;
-  validateGeminiTurns: boolean;
-  validateAnthropicTurns: boolean;
-  allowSyntheticToolResults: boolean;
-};
+import type { TranscriptPolicy } from "./transcript-policy.types.js";
 
 const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   sanitizeMode: "images-only",
@@ -50,7 +20,7 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
-  appendOnlyRuntimeContext: false,
+  preserveSignedThinkingBeforeCompaction: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
   dropReasoningFromHistory: false,
@@ -60,213 +30,57 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   allowSyntheticToolResults: false,
 };
 
-function isOpenAiResponsesCompatibleApi(modelApi?: string | null): boolean {
-  return (
-    modelApi === "openai-responses" ||
-    modelApi === "openai-chatgpt-responses" ||
-    modelApi === "azure-openai-responses"
-  );
-}
-
-function isClaudeFamilyModelId(modelId?: string | null): boolean {
-  const id = normalizeLowercaseStringOrEmpty(modelId);
-  return /(?:^|[./:_-])claude(?:$|[./:_-])/.test(id);
-}
-
 function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
   const compat = model?.compat as { supportsReasoningEffort?: boolean } | undefined;
   return compat?.supportsReasoningEffort === false;
 }
 
-function shouldPreserveReasoningContentReplay(params: {
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-}): boolean {
-  return params.model?.reasoning === true || requiresReasoningContentReplay(params.modelId);
-}
-
-/**
- * Provides a narrow replay-policy fallback for providers that do not have an
- * owning runtime plugin.
- *
- * This exists to preserve generic custom-provider behavior. Bundled providers
- * should express replay ownership through `buildReplayPolicy` instead.
- */
-function buildUnownedProviderTransportReplayFallback(params: {
-  modelApi?: string | null;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-}): ProviderReplayPolicy | undefined {
+function buildUnownedProviderTransportReplayFallback(
+  params: {
+    modelApi?: string | null;
+    modelId?: string | null;
+    model?: ProviderRuntimeModel;
+  },
+  isStrictOpenAiCompatible: boolean,
+): ProviderReplayPolicy | undefined {
   const isGoogle = isGoogleModelApi(params.modelApi);
-  const isAnthropic = isAnthropicApi(params.modelApi);
-  const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
-  const isOpenAiResponses = isOpenAiResponsesCompatibleApi(params.modelApi);
+  if (isAnthropicApi(params.modelApi)) {
+    return {
+      ...buildAnthropicReplayPolicyForModel(params.modelId ?? undefined, params.model),
+      ...(modelDisablesReasoningEffort(params.model) ? { dropThinkingBlocks: true } : {}),
+    };
+  }
+  const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
-  if (!isGoogle && !isAnthropic && !requiresOpenAiCompatibleToolIdSanitization) {
+  if (!isGoogle && !requiresOpenAiCompatibleToolIdSanitization) {
     return undefined;
   }
 
   const modelId = normalizeLowercaseStringOrEmpty(params.modelId);
-  const isClaudeOpenAiResponses = isOpenAiResponses && isClaudeFamilyModelId(modelId);
+  const isClaudeOpenAiResponses =
+    isOpenAiResponses && /(?:^|[./:_-])claude(?:$|[./:_-])/.test(modelId);
   return {
-    ...(isGoogle || isAnthropic ? { sanitizeMode: "full" as const } : {}),
-    ...(isGoogle || isAnthropic || requiresOpenAiCompatibleToolIdSanitization
+    sanitizeMode: isGoogle ? "full" : undefined,
+    preserveSignedThinkingBeforeCompaction: isGoogle ? true : undefined,
+    sanitizeToolCallIds: true,
+    toolCallIdMode: "strict",
+    sanitizeThoughtSignatures: isGoogle
       ? {
-          sanitizeToolCallIds: true,
-          toolCallIdMode: "strict" as const,
+          allowBase64Only: true,
+          includeCamelCase: true,
         }
-      : {}),
-    ...(isAnthropic
-      ? {
-          preserveSignatures: true,
-          appendOnlyRuntimeContext: bindsClaudeThinkingPrefix({
-            id: modelId,
-            params: params.model?.params,
-          }),
-        }
-      : {}),
-    ...(isGoogle
-      ? {
-          sanitizeThoughtSignatures: {
-            allowBase64Only: true,
-            includeCamelCase: true,
-          },
-        }
-      : {}),
-    ...(isAnthropic &&
-    (shouldDropClaudeThinkingBlocks(modelId, params.model) ||
-      modelDisablesReasoningEffort(params.model))
-      ? { dropThinkingBlocks: true }
-      : {}),
-    ...(isStrictOpenAiCompatible
-      ? { dropReasoningFromHistory: !shouldPreserveReasoningContentReplay(params) }
-      : {}),
-    ...(isGoogle || isStrictOpenAiCompatible
-      ? { applyAssistantFirstOrderingFix: true, validateGeminiTurns: true }
-      : {}),
-    ...(isAnthropic || isStrictOpenAiCompatible || isClaudeOpenAiResponses
-      ? { validateAnthropicTurns: true }
-      : {}),
-    ...(isGoogle || isAnthropic || isOpenAiResponses ? { allowSyntheticToolResults: true } : {}),
+      : undefined,
+    dropReasoningFromHistory: isStrictOpenAiCompatible
+      ? params.model?.reasoning !== true && !requiresReasoningContentReplay(params.modelId)
+      : undefined,
+    applyAssistantFirstOrderingFix: isGoogle || isStrictOpenAiCompatible ? true : undefined,
+    validateGeminiTurns: isGoogle || isStrictOpenAiCompatible ? true : undefined,
+    validateAnthropicTurns: isStrictOpenAiCompatible || isClaudeOpenAiResponses ? true : undefined,
+    allowSyntheticToolResults: isGoogle || isOpenAiResponses ? true : undefined,
   };
 }
 
-const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
-  "kimi-for-coding",
-  "kimi-k2.5",
-  "kimi-k2.6",
-  "kimi-k2.7-code",
-  "kimi-k2.7-code-highspeed",
-  "kimi-k3",
-  "kimi-k2-thinking",
-  "kimi-k2-thinking-turbo",
-  "mimo-v2-pro",
-  "mimo-v2-omni",
-  "mimo-v2.5",
-  "mimo-v2.5-pro",
-  "mimo-v2.6-flash",
-  "mimo-v2.6-pro",
-  "mimo-v2.6-pro-ultraspeed",
-]);
-
-function requiresReasoningContentReplay(modelId: string | null | undefined): boolean {
-  const normalized = normalizeLowercaseStringOrEmpty(modelId);
-  if (!normalized) {
-    return false;
-  }
-  const parts = normalized.split("/").filter(Boolean);
-  const finalPart = parts[parts.length - 1] ?? normalized;
-  const candidates = [finalPart];
-  const colonParts = finalPart.split(":").filter(Boolean);
-  if (colonParts.length > 1) {
-    candidates.push(colonParts[0] ?? "", colonParts[colonParts.length - 1] ?? "");
-  }
-  return candidates.some((candidate) => REASONING_CONTENT_REPLAY_MODEL_IDS.has(candidate));
-}
-
-function mergeTranscriptPolicy(
-  policy: ProviderReplayPolicy | undefined,
-  basePolicy: TranscriptPolicy = DEFAULT_TRANSCRIPT_POLICY,
-): TranscriptPolicy {
-  if (!policy) {
-    return basePolicy;
-  }
-
-  const merged = {
-    ...basePolicy,
-    ...(policy.sanitizeMode != null ? { sanitizeMode: policy.sanitizeMode } : {}),
-    ...(policy.toolCallIdMode ? { toolCallIdMode: policy.toolCallIdMode } : {}),
-    ...(policy.duplicateToolCallIdStyle
-      ? { duplicateToolCallIdStyle: policy.duplicateToolCallIdStyle }
-      : {}),
-    ...(policy.sanitizeThoughtSignatures
-      ? { sanitizeThoughtSignatures: policy.sanitizeThoughtSignatures }
-      : {}),
-    ...(typeof policy.applyAssistantFirstOrderingFix === "boolean"
-      ? { applyGoogleTurnOrdering: policy.applyAssistantFirstOrderingFix }
-      : {}),
-  };
-  for (const key of [
-    "sanitizeToolCallIds",
-    "preserveNativeAnthropicToolUseIds",
-    "repairToolUseResultPairing",
-    "preserveSignatures",
-    "appendOnlyRuntimeContext",
-    "dropThinkingBlocks",
-    "dropReasoningFromHistory",
-    "validateGeminiTurns",
-    "validateAnthropicTurns",
-    "allowSyntheticToolResults",
-  ] as const) {
-    if (typeof policy[key] === "boolean") {
-      merged[key] = policy[key];
-    }
-  }
-  return merged;
-}
-
-const transcriptPolicyCache = new WeakMap<OpenClawConfig, Map<string, TranscriptPolicy>>();
-
-function canCacheTranscriptPolicy(params: {
-  config?: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
-}): params is { config: OpenClawConfig; env?: NodeJS.ProcessEnv } {
-  if (!params.config) {
-    return false;
-  }
-  return !params.env || params.env === process.env;
-}
-
-function resolveTranscriptPolicyCacheKey(params: {
-  modelApi?: string | null;
-  provider: string;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-  config: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-}): string {
-  return JSON.stringify({
-    provider: params.provider,
-    modelApi: params.modelApi ?? "",
-    modelId: params.modelId ?? "",
-    canonicalModelId:
-      typeof params.model?.params?.canonicalModelId === "string"
-        ? params.model.params.canonicalModelId
-        : "",
-    dropsThinkingForReasoningCompat: modelDisablesReasoningEffort(params.model),
-    preservesReasoningContentReplay: params.model?.reasoning === true,
-    workspaceDir: params.workspaceDir ?? "",
-    pluginControlPlane: resolvePluginControlPlaneFingerprint({
-      config: params.config,
-      workspaceDir: params.workspaceDir,
-      env: params.env,
-    }),
-  });
-}
-
-/** Resolve and cache the effective replay policy for a provider/model/config tuple. */
 export function resolveTranscriptPolicy(params: {
   modelApi?: string | null;
   provider?: string | null;
@@ -278,16 +92,6 @@ export function resolveTranscriptPolicy(params: {
   runtimeHandle?: ProviderRuntimePluginHandle;
 }): TranscriptPolicy {
   const provider = normalizeProviderId(params.provider ?? "");
-  const cacheConfig = canCacheTranscriptPolicy(params) ? params.config : undefined;
-  const cacheKey = cacheConfig
-    ? resolveTranscriptPolicyCacheKey({ ...params, provider, config: cacheConfig })
-    : undefined;
-  if (cacheConfig && cacheKey) {
-    const cached = transcriptPolicyCache.get(cacheConfig)?.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
   const runtimePlugin =
     params.runtimeHandle?.plugin ??
     (provider
@@ -309,25 +113,19 @@ export function resolveTranscriptPolicy(params: {
     model: params.model,
   };
 
-  // Once a provider adopts the replay-policy hook, replay policy should come
-  // from the plugin, not from transport-family defaults in core.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
-  const policy = buildReplayPolicy
-    ? mergeTranscriptPolicy(buildReplayPolicy(context) ?? undefined)
-    : mergeTranscriptPolicy(
-        buildUnownedProviderTransportReplayFallback({
-          modelApi: params.modelApi,
-          modelId: params.modelId,
-          model: params.model,
-        }),
-      );
-  if (cacheConfig && cacheKey) {
-    let configCache = transcriptPolicyCache.get(cacheConfig);
-    if (!configCache) {
-      configCache = new Map();
-      transcriptPolicyCache.set(cacheConfig, configCache);
+  const isChatCompletions = params.modelApi === "openai-completions";
+  const replayPolicy = buildReplayPolicy
+    ? (buildReplayPolicy(context) ?? undefined)
+    : buildUnownedProviderTransportReplayFallback(context, isChatCompletions);
+  const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
+  for (const [key, value] of Object.entries(replayPolicy ?? {})) {
+    if (value != null && key !== "appendOnlyRuntimeContext" && key !== "inHistorySystemUpdates") {
+      Object.assign(policy, {
+        [key === "applyAssistantFirstOrderingFix" ? "applyGoogleTurnOrdering" : key]: value,
+      });
     }
-    configCache.set(cacheKey, policy);
   }
+  policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }

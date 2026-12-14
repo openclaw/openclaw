@@ -1,11 +1,16 @@
-/**
- * ACPX plugin configuration schema and public config types. Runtime setup uses
- * this file as the single source of truth for validation and defaulting.
- */
 import { z } from "zod";
 import type { AcpxAgentCommand } from "./command-line.js";
 
-export const ACPX_NATIVE_AGENT_IDS = ["opencode", "qwen", "pi", "kilocode", "copilot"] as const;
+export const ACPX_NATIVE_AGENT_IDS = [
+  "opencode",
+  "qwen",
+  "pi",
+  "kilocode",
+  "copilot",
+  "grok-build",
+  "qoder",
+  "antigravity",
+] as const;
 export type AcpxNativeAgentId = (typeof ACPX_NATIVE_AGENT_IDS)[number];
 export const AcpxNativeAgentsSchema = z
   .strictObject({
@@ -14,32 +19,22 @@ export const AcpxNativeAgentsSchema = z
     pi: z.boolean().optional(),
     kilocode: z.boolean().optional(),
     copilot: z.boolean().optional(),
+    "grok-build": z.boolean().optional(),
+    qoder: z.boolean().optional(),
+    antigravity: z.boolean().optional(),
   })
   .optional();
 
 const ACPX_PERMISSION_MODES = ["approve-all", "approve-reads", "deny-all"] as const;
-/** Permission policy applied to interactive ACPX tool requests. */
 export type AcpxPermissionMode = (typeof ACPX_PERMISSION_MODES)[number];
 
 const ACPX_NON_INTERACTIVE_POLICIES = ["deny", "fail"] as const;
-/** Permission policy applied when ACPX cannot ask a human for approval. */
 export type AcpxNonInteractivePermissionPolicy = (typeof ACPX_NON_INTERACTIVE_POLICIES)[number];
 
-/** Default timeout for ACPX startup and control operations. */
 export const DEFAULT_ACPX_TIMEOUT_SECONDS = 120;
 
-/** Raw MCP server command config accepted from plugin configuration. */
 export type McpServerConfig = z.output<typeof McpServerConfigSchema>;
 
-/** Normalized MCP server config emitted to the ACPX runtime process. */
-export type AcpxMcpServer = {
-  name: string;
-  command: string;
-  args: string[];
-  env: Array<{ name: string; value: string }>;
-};
-
-/** Fully resolved ACPX config consumed by the runtime service. */
 export type ResolvedAcpxPluginConfig = {
   cwd: string;
   stateDir: string;
@@ -49,12 +44,23 @@ export type ResolvedAcpxPluginConfig = {
   pluginToolsMcpBridge: boolean;
   openClawToolsMcpBridge: boolean;
   timeoutSeconds?: number;
+  agentProcessEnvAllow?: string[];
+  agentProcessEnvBlock?: string[];
   mcpServers: Record<string, McpServerConfig>;
   agents: Record<string, AcpxAgentCommand>;
 };
 
 const nonEmptyTrimmedString = (message: string) =>
   z.string({ error: message }).trim().min(1, { error: message });
+
+const envNameListSchema = (option: string) => {
+  const message = `${option} must be an array of environment variable names`;
+  const name = z
+    .string({ error: message })
+    .regex(/^[^=\s]+$/, { error: message })
+    .refine((value) => !value.includes("\0"), { error: message });
+  return z.array(name, { error: message }).optional();
+};
 
 const McpServerConfigSchema = z.object({
   command: nonEmptyTrimmedString("command must be a non-empty string").describe(
@@ -74,7 +80,6 @@ const McpServerConfigSchema = z.object({
     .describe("Environment variables for the MCP server"),
 });
 
-/** Zod schema for validating raw ACPX plugin config from OpenClaw config. */
 export const AcpxPluginConfigSchema = z.strictObject({
   nativeAgents: AcpxNativeAgentsSchema,
   cwd: nonEmptyTrimmedString("cwd must be a non-empty string").optional(),
@@ -98,6 +103,8 @@ export const AcpxPluginConfigSchema = z.strictObject({
     .number({ error: "timeoutSeconds must be a number >= 0.001" })
     .min(0.001, { error: "timeoutSeconds must be a number >= 0.001" })
     .default(DEFAULT_ACPX_TIMEOUT_SECONDS),
+  agentProcessEnvAllow: envNameListSchema("agentProcessEnvAllow"),
+  agentProcessEnvBlock: envNameListSchema("agentProcessEnvBlock"),
   piSessionCatalog: z
     .strictObject({
       enabled: z.boolean({ error: "piSessionCatalog.enabled must be a boolean" }).default(true),

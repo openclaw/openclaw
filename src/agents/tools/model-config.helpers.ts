@@ -5,11 +5,9 @@ import {
 } from "../../config/model-input.js";
 import type { AgentToolModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveProviderAuthScope } from "../../plugins/provider-auth-scope.js";
 import {
-  externalCliDiscoveryForProviderAuth,
-  ensureAuthProfileStore,
-  ensureAuthProfileStoreWithoutExternalProfiles,
-  hasAnyAuthProfileStoreSource,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
   listProfilesForProvider,
   resolveAuthProfileOrder,
 } from "../auth-profiles.js";
@@ -17,7 +15,7 @@ import { evaluateStoredCredentialEligibility } from "../auth-profiles/credential
 import { resolveExternalCliAuthProfiles } from "../auth-profiles/external-cli-sync.js";
 import { overlayRuntimeExternalOAuthProfiles } from "../auth-profiles/oauth-shared.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../auth-profiles/types.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../defaults.js";
+import { DEFAULT_PROVIDER } from "../defaults.js";
 import { isAuthModeAllowedForModel } from "../model-auth-policy.js";
 import { profileTypeToAuthMode } from "../model-auth-provider-config.js";
 import {
@@ -26,9 +24,10 @@ import {
   resolveEnvApiKey,
   type RuntimeProviderAuthLookup,
 } from "../model-auth.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import { resolveConfiguredModelRef } from "../model-selection.js";
 
-export type ToolModelConfig = { primary?: string; fallbacks?: string[]; timeoutMs?: number };
+export type ToolModelConfig = Exclude<AgentToolModelConfig, string>;
 
 const OPENAI_PROVIDER_ID = "openai";
 const CODEX_MEDIA_PROVIDER_ID = "codex";
@@ -67,31 +66,21 @@ export function hasToolModelConfig(model: ToolModelConfig | undefined): boolean 
   );
 }
 
-export function resolveDefaultModelRef(cfg?: OpenClawConfig): { provider: string; model: string } {
-  if (cfg) {
-    const resolved = resolveConfiguredModelRef({
-      cfg,
-      defaultProvider: DEFAULT_PROVIDER,
-      defaultModel: DEFAULT_MODEL,
-    });
-    return { provider: resolved.provider, model: resolved.model };
-  }
-  return { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL };
+export function resolveDefaultModelRef(cfg?: OpenClawConfig): ModelRef | undefined {
+  return cfg ? resolveConfiguredModelRef({ cfg, defaultProvider: DEFAULT_PROVIDER }) : undefined;
 }
 
 export function hasAuthForProvider(params: {
   provider: string;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
-  agentDir?: string;
   authStore?: AuthProfileStore;
   runtimeLookup?: RuntimeProviderAuthLookup;
   capability?: string;
 }): boolean {
-  // Env-key resolution is config/workspace aware: plugin-provider env candidates
-  // come from the metadata snapshot resolved for this config. Non-bundled or
-  // config-scoped provider plugins are invisible without it, so a config-blind
-  // lookup would wrongly report "no auth" for env-key providers.
+  if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
+    return false;
+  }
   if (
     !params.runtimeLookup &&
     resolveEnvApiKey(params.provider, undefined, {
@@ -109,39 +98,20 @@ export function hasAuthForProvider(params: {
   }
   return hasAuthProfileForProvider({
     provider: params.provider,
-    agentDir: params.agentDir,
     authStore: params.authStore,
-    includeExternalCli: true,
     capability: params.capability,
   });
 }
 
 export function hasAuthProfileForProvider(params: {
   provider: string;
-  agentDir?: string;
   authStore?: AuthProfileStore;
-  includeExternalCli?: boolean;
   type?: AuthProfileCredential["type"];
   capability?: string;
 }): boolean {
-  let store = params.authStore;
+  const store = params.authStore;
   if (!store) {
-    const agentDir = params.agentDir?.trim();
-    if (!agentDir) {
-      return false;
-    }
-    if (!hasAnyAuthProfileStoreSource(agentDir)) {
-      return false;
-    }
-    // Only include external CLI profiles when callers explicitly want live
-    // provider availability, not when checking stored profile shape.
-    store = params.includeExternalCli
-      ? ensureAuthProfileStore(agentDir, {
-          externalCli: externalCliDiscoveryForProviderAuth({ provider: params.provider }),
-        })
-      : ensureAuthProfileStoreWithoutExternalProfiles(agentDir, {
-          allowKeychainPrompt: false,
-        });
+    return false;
   }
   const profileIds = listProfilesForProvider(store, params.provider);
   return profileIds.some((profileId) => {
@@ -160,12 +130,27 @@ export function hasAuthProfileForProvider(params: {
   });
 }
 
+export async function prepareToolAuthProfileStore(options?: {
+  agentDir?: string;
+  authProfileStore?: AuthProfileStore;
+}): Promise<AuthProfileStore | undefined> {
+  return (
+    options?.authProfileStore ??
+    (options?.agentDir
+      ? await ensureAuthProfileStoreWithoutExternalProfilesAsync(options.agentDir, {
+          allowKeychainPrompt: false,
+        })
+      : undefined)
+  );
+}
+
 export function hasProviderAuthForTool(params: Parameters<typeof hasAuthForProvider>[0]): boolean {
-  const store = loadAuthStoreForProvider(params);
+  if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
+    return false;
+  }
+  const store = params.authStore;
   if (params.capability && store) {
     const binding = resolveProviderEntryApiKeyProfileReference({ ...params, store });
-    // An explicitly selected credential owns the operation; discovery must not
-    // advertise another account when execution would reject this binding.
     if (binding.kind === "profile-incompatible") {
       return false;
     }
@@ -189,40 +174,12 @@ export function hasProviderAuthForTool(params: Parameters<typeof hasAuthForProvi
       allowPluginSyntheticAuth: false,
       runtimeLookup: params.runtimeLookup,
       capability: params.capability,
-      // Without the store, inline provider keys in billing cooldown would
-      // still be advertised as available to model-backed tools.
       store,
     })
   ) {
     return true;
   }
   return hasAuthForProvider(params);
-}
-
-function loadAuthStoreForProvider(params: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  agentDir?: string;
-  authStore?: AuthProfileStore;
-  includeExternalCli?: boolean;
-}): AuthProfileStore | undefined {
-  if (params.authStore) {
-    return params.authStore;
-  }
-  const agentDir = params.agentDir?.trim();
-  if (!agentDir) {
-    return undefined;
-  }
-  return params.includeExternalCli
-    ? ensureAuthProfileStore(agentDir, {
-        externalCli: externalCliDiscoveryForProviderAuth({
-          provider: params.provider,
-          cfg: params.cfg,
-        }),
-      })
-    : ensureAuthProfileStoreWithoutExternalProfiles(agentDir, {
-        allowKeychainPrompt: false,
-      });
 }
 
 function overlayExternalCliAuthStoreForProvider(params: {
@@ -256,18 +213,14 @@ function hasAuthProfileTypeInStore(params: {
 function hasAuthProfileTypeForProvider(params: {
   provider: string;
   cfg?: OpenClawConfig;
-  agentDir?: string;
   authStore?: AuthProfileStore;
   includeExternalCli?: boolean;
   type: AuthProfileCredential["type"] | readonly AuthProfileCredential["type"][];
 }): boolean {
-  const store = loadAuthStoreForProvider(params);
+  const store = params.authStore;
   if (store && hasAuthProfileTypeInStore({ ...params, store })) {
     return true;
   }
-  // Codex-harness tool construction can pass a scoped store with external CLI
-  // profiles stripped. Keep that store authoritative, but still honor explicit
-  // includeExternalCli lookups so Codex OAuth-only image routing remains visible.
   if (params.includeExternalCli && params.authStore) {
     const externalStore = overlayExternalCliAuthStoreForProvider({
       provider: params.provider,
@@ -278,12 +231,10 @@ function hasAuthProfileTypeForProvider(params: {
   return false;
 }
 
-/** Returns whether a provider has direct API-key-capable auth for model-backed tools. */
 function hasDirectProviderApiKeyAuthForTool(params: {
   provider: string;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
-  agentDir?: string;
   authStore?: AuthProfileStore;
   modelApi?: string;
 }): boolean {
@@ -298,9 +249,7 @@ function hasDirectProviderApiKeyAuthForTool(params: {
       workspaceDir: params.workspaceDir,
       modelApi: params.modelApi,
       allowPluginSyntheticAuth: false,
-      // Without the store, inline provider keys in billing cooldown would
-      // still be advertised as direct API-key auth for tools.
-      store: loadAuthStoreForProvider(params),
+      store: params.authStore,
     })
   ) {
     return true;
@@ -308,7 +257,6 @@ function hasDirectProviderApiKeyAuthForTool(params: {
   return hasAuthProfileTypeForProvider({
     provider: params.provider,
     cfg: params.cfg,
-    agentDir: params.agentDir,
     authStore: params.authStore,
     type: "api_key",
   });
@@ -317,7 +265,6 @@ function hasDirectProviderApiKeyAuthForTool(params: {
 function resolveDirectProviderEntryAuthFromProfileReference(params: {
   provider: string;
   cfg?: OpenClawConfig;
-  agentDir?: string;
   authStore?: AuthProfileStore;
 }): boolean | undefined {
   const resolveFromStore = (store: AuthProfileStore): boolean | undefined => {
@@ -338,10 +285,7 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
     return undefined;
   };
 
-  const store = loadAuthStoreForProvider({
-    ...params,
-    includeExternalCli: true,
-  });
+  const store = params.authStore;
   const storeResult = store ? resolveFromStore(store) : undefined;
   if (storeResult !== undefined) {
     return storeResult;
@@ -356,15 +300,22 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
   return undefined;
 }
 
-/** Resolves the implicit OpenAI image slot without letting OAuth-only auth pick direct OpenAI. */
 export function resolveOpenAiImageMediaCandidate(params: {
   cfg?: OpenClawConfig;
   workspaceDir?: string;
-  agentDir: string;
   authStore?: AuthProfileStore;
   openAiModel: string;
   resolveCodexMediaRoute?: () => { model: string } | undefined;
 }): OpenAiImageMediaCandidateDecision {
+  if (
+    resolveProviderAuthScope({
+      provider: OPENAI_PROVIDER_ID,
+      config: params.cfg,
+      workspaceDir: params.workspaceDir,
+    }) === "plugin"
+  ) {
+    return { kind: "drop" };
+  }
   const openAiModel = params.openAiModel.trim();
   if (!openAiModel) {
     return { kind: "drop" };
@@ -374,7 +325,6 @@ export function resolveOpenAiImageMediaCandidate(params: {
       provider: OPENAI_PROVIDER_ID,
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
-      agentDir: params.agentDir,
       authStore: params.authStore,
       modelApi: OPENAI_RESPONSES_MODEL_API,
     })
@@ -385,13 +335,10 @@ export function resolveOpenAiImageMediaCandidate(params: {
     };
   }
 
-  // Check canonical subscription auth before resolving plugin capability so a
-  // fresh install cannot route there from bundled-plugin presence alone.
   if (
     !hasAuthProfileTypeForProvider({
       provider: OPENAI_PROVIDER_ID,
       cfg: params.cfg,
-      agentDir: params.agentDir,
       authStore: params.authStore,
       includeExternalCli: true,
       type: ["oauth", "token"],
@@ -426,7 +373,6 @@ export function buildToolModelConfigFromCandidates(params: {
   explicit: ToolModelConfig;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
-  agentDir?: string;
   authStore?: AuthProfileStore;
   candidates: Array<string | null | undefined>;
   isProviderConfigured?: (provider: string) => boolean | undefined;
@@ -442,15 +388,12 @@ export function buildToolModelConfigFromCandidates(params: {
       continue;
     }
     const provider = trimmed.slice(0, trimmed.indexOf("/")).trim();
-    // Candidate defaults are only surfaced when the provider is configured or
-    // has auth, so tools do not advertise unusable model refs.
     const providerConfigured =
       params.isProviderConfigured?.(provider) ??
       hasProviderAuthForTool({
         provider,
         cfg: params.cfg,
         workspaceDir: params.workspaceDir,
-        agentDir: params.agentDir,
         authStore: params.authStore,
       });
     if (!provider || !providerConfigured) {

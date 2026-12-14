@@ -1,33 +1,21 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
-import { isWildcardBindHost } from "./callback-host.js";
+import type { MattermostAccountConfig } from "../types.js";
+import { normalizeCallbackPath, resolveCallbackHost } from "./callback-host.js";
 import type { MattermostClient } from "./client.js";
 
-// Mattermost rejects command descriptions above 128 UTF-8 bytes. Keep portable
-// descriptions intact until this API boundary so other channels retain their text.
 export const MATTERMOST_SLASH_POST_METHOD = "P";
 const MATTERMOST_COMMAND_DESCRIPTION_MAX_BYTES = 128;
 
-export type MattermostSlashCommandConfig = {
-  /** Enable native slash commands. "auto" resolves to false for now (opt-in). */
-  native: boolean | "auto";
-  /** Also register skill-based commands. */
-  nativeSkills: boolean | "auto";
-  /** Path for the callback endpoint on the gateway HTTP server. */
-  callbackPath: string;
-  /**
-   * Explicit callback URL override (e.g. behind a reverse proxy).
-   * If not set, auto-derived from baseUrl + gateway port + callbackPath.
-   */
-  callbackUrl?: string;
-};
+export type MattermostSlashCommandConfig = Required<
+  Omit<NonNullable<MattermostAccountConfig["commands"]>, "callbackUrl">
+> & { callbackUrl?: string };
 
 export type MattermostCommandSpec = {
   trigger: string;
   description: string;
   autoComplete: boolean;
   autoCompleteHint?: string;
-  /** Original command name (for skill commands that start with oc_) */
   originalName?: string;
 };
 
@@ -37,14 +25,9 @@ export type MattermostRegisteredCommand = {
   teamId: string;
   token: string;
   url: string;
-  /** True when this process created the command and should delete it on shutdown. */
   managed: boolean;
 };
 
-/**
- * Payload sent by Mattermost when a slash command is invoked.
- * Can arrive as application/x-www-form-urlencoded or application/json.
- */
 export type MattermostSlashCommandPayload = {
   token: string;
   team_id: string;
@@ -53,19 +36,11 @@ export type MattermostSlashCommandPayload = {
   channel_name?: string;
   user_id: string;
   user_name?: string;
-  command: string; // e.g. "/status"
-  text: string; // args after the trigger word
+  command: string;
+  text: string;
   trigger_id?: string;
   response_url?: string;
-};
-
-export type MattermostSlashCommandResponse = {
-  response_type?: "ephemeral" | "in_channel";
-  text: string;
-  username?: string;
-  icon_url?: string;
-  goto_location?: string;
-  attachments?: unknown[];
+  root_id?: string;
 };
 
 type MattermostCommandCreate = {
@@ -97,10 +72,6 @@ export type MattermostCommandResponse = {
   delete_at?: number;
 };
 
-/**
- * Built-in OpenClaw commands to register as native slash commands.
- * These mirror the text-based commands already handled by the gateway.
- */
 export const DEFAULT_COMMAND_SPECS: MattermostCommandSpec[] = [
   {
     originalName: "status",
@@ -170,14 +141,12 @@ export async function getMattermostCommand(
 }
 
 async function deleteMattermostCommand(client: MattermostClient, commandId: string): Promise<void> {
-  // Mattermost answers with 200 {"status":"OK"}; registration recreates the command after this.
   await client.request<void>(`/commands/${encodeURIComponent(commandId)}`, {
     method: "DELETE",
     discardResponse: true,
   });
 }
 
-/** Reconcile owned commands without modifying another integration's trigger. */
 export async function registerSlashCommands(params: {
   client: MattermostClient;
   teamId: string;
@@ -197,9 +166,6 @@ export async function registerSlashCommands(params: {
     existing = await listMattermostCommands(client, teamId);
   } catch (err) {
     log?.(`mattermost: failed to list existing commands: ${String(err)}`);
-    // Fail closed: if we can't list existing commands, we should not attempt to
-    // create/update anything because we may create duplicates and end up with an
-    // empty/partial token set (causing callbacks to be rejected until restart).
     throw err;
   }
 
@@ -263,8 +229,6 @@ export async function registerSlashCommands(params: {
       continue;
     }
 
-    // Exists but has drifted critical callback fields: attempt to reconcile by
-    // updating (useful during callback URL migrations or method drift).
     if (existingCmd) {
       log?.(
         `mattermost: command /${spec.trigger} exists with different callback settings; updating (id=${existingCmd.id})`,
@@ -283,7 +247,6 @@ export async function registerSlashCommands(params: {
         log?.(
           `mattermost: failed to update command /${spec.trigger} (id=${existingCmd.id}): ${String(err)}`,
         );
-        // Fallback: try delete+recreate for commands owned by this bot user.
         try {
           await deleteMattermostCommand(client, existingCmd.id);
           log?.(`mattermost: deleted stale command /${spec.trigger} (id=${existingCmd.id})`);
@@ -368,16 +331,13 @@ export function parseSlashCommandPayload(
       text: read("text") ?? "",
       trigger_id: read("trigger_id"),
       response_url: read("response_url"),
+      root_id: read("root_id"),
     };
   } catch {
     return null;
   }
 }
 
-/**
- * Map the trigger word back to the original OpenClaw command name.
- * e.g. "oc_status" -> "/status", "oc_model" -> "/model"
- */
 export function resolveCommandText(
   trigger: string,
   text: string,
@@ -393,33 +353,18 @@ export function normalizeSlashCommandTrigger(command: string): string {
   return command.replace(/^\//, "").trim();
 }
 
-const DEFAULT_CALLBACK_PATH = "/api/channels/mattermost/command";
-
-/**
- * Ensure the callback path starts with a leading `/` to prevent
- * malformed URLs like `http://host:portapi/...`.
- */
-function normalizeCallbackPath(path: string): string {
-  const trimmed = path.trim();
-  if (!trimmed) {
-    return DEFAULT_CALLBACK_PATH;
-  }
-  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-}
-
 export function resolveSlashCommandConfig(
   raw?: Partial<MattermostSlashCommandConfig>,
 ): MattermostSlashCommandConfig {
   return {
     native: raw?.native ?? "auto",
     nativeSkills: raw?.nativeSkills ?? "auto",
-    callbackPath: normalizeCallbackPath(raw?.callbackPath ?? DEFAULT_CALLBACK_PATH),
+    callbackPath: normalizeCallbackPath(raw?.callbackPath),
     callbackUrl: normalizeOptionalString(raw?.callbackUrl),
   };
 }
 
 export function isSlashCommandsEnabled(config: MattermostSlashCommandConfig): boolean {
-  // "auto" defaults to false for mattermost (opt-in)
   return config.native === true;
 }
 
@@ -432,16 +377,8 @@ export function resolveCallbackUrl(params: {
     return params.config.callbackUrl;
   }
 
-  let host =
-    params.gatewayHost && !isWildcardBindHost(params.gatewayHost)
-      ? params.gatewayHost
-      : "localhost";
+  const host = resolveCallbackHost(params.gatewayHost);
   const path = normalizeCallbackPath(params.config.callbackPath);
-
-  // Bracket IPv6 literals so the URL is valid: http://[::1]:3015/...
-  if (host.includes(":") && !(host.startsWith("[") && host.endsWith("]"))) {
-    host = `[${host}]`;
-  }
 
   return `http://${host}:${params.gatewayPort}${path}`;
 }

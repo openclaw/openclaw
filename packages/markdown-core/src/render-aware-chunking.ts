@@ -1,29 +1,23 @@
-import { findGraphemeChunkEnd } from "@openclaw/normalization-core/grapheme";
+import {
+  createGraphemeChunkEndFinder,
+  findGraphemeChunkEnd,
+} from "@openclaw/normalization-core/grapheme";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { annotateAssistantTranscriptRoleMessageBoundary } from "./ir-annotations.js";
 import { sliceMarkdownIRRanges } from "./ir-slice.js";
 import { mergeAnnotationSpans, mergeStyleSpans } from "./ir-spans.js";
 import { appendMarkdownIR, sliceMarkdownIR, type MarkdownIR } from "./ir.js";
 
-/** A rendered chunk paired with the Markdown IR slice that produced it. */
 export type RenderedMarkdownChunk<TRendered> = {
-  /** Rendered payload for this chunk after caller-specific escaping/link rewriting. */
   rendered: TRendered;
-  /** Source IR slice used to produce the rendered payload. */
   source: MarkdownIR;
 };
 
-/** Inputs for chunking Markdown IR against the final rendered payload size. */
 export type RenderMarkdownIRChunksWithinLimitOptions<TRendered> = {
-  /** Parsed Markdown IR to split. */
   ir: MarkdownIR;
-  /** Maximum measured size for each rendered chunk. */
   limit: number;
-  /** Returns the size unit enforced by the target transport. */
   measureRendered: (rendered: TRendered) => number;
-  /** Renders a candidate IR slice for measuring and final output. */
   renderChunk: (ir: MarkdownIR) => TRendered;
-  /** Re-annotate transcript-role headers promoted by a new message boundary. */
   assistantTranscriptRoleMessageBoundaries?: boolean;
 };
 
@@ -43,7 +37,6 @@ function renderCandidate<TRendered>(
   return { rawSource, output: { source, rendered: options.renderChunk(source) } };
 }
 
-/** Chunks Markdown IR by rendered size while preserving styles, links, and whitespace. */
 export function renderMarkdownIRChunksWithinLimit<TRendered>(
   options: RenderMarkdownIRChunksWithinLimitOptions<TRendered>,
 ): RenderedMarkdownChunk<TRendered>[] {
@@ -51,40 +44,45 @@ export function renderMarkdownIRChunksWithinLimit<TRendered>(
     return [];
   }
 
-  // Callers pass Infinity to mean "no size cap" (e.g. a media caption that must not be
-  // split). resolveIntegerOption rejects non-finite values and would fall back to 1,
-  // shattering the text into one chunk per character; emit the whole IR as one chunk.
   if (options.limit === Number.POSITIVE_INFINITY) {
     return [renderCandidate(options, options.ir).output];
   }
 
   const normalizedLimit = resolveIntegerOption(options.limit, 1, { min: 1 });
-  // Treat the pending worklist as a stack so each dequeue/enqueue stays O(1).
-  // The initial reverse keeps the final order stable while avoiding shift/unshift
-  // moving every remaining chunk for long messages.
   const pending = splitMarkdownIRPreserveWhitespace(options.ir, normalizedLimit).toReversed();
   const finalized: RenderedCandidate<TRendered>[] = [];
+  let sourceOffset = 0;
 
-  while (pending.length > 0) {
-    const chunk = pending.pop();
-    if (!chunk) {
-      continue;
-    }
-
+  for (let chunk = pending.pop(); chunk; chunk = pending.pop()) {
     const candidate = renderCandidate(options, chunk);
     if (
       options.measureRendered(candidate.output.rendered) <= normalizedLimit ||
       chunk.text.length <= 1
     ) {
       finalized.push(candidate);
+      sourceOffset += chunk.text.length;
       continue;
     }
 
     const split = splitMarkdownIRByRenderedLimit(chunk, normalizedLimit, options);
     if (split.length <= 1) {
-      // Worst-case safety: avoid retry loops and keep the original chunk.
       finalized.push(candidate);
+      sourceOffset += chunk.text.length;
       continue;
+    }
+    const remainder = split.at(-1);
+    if (remainder && pending.length > 0) {
+      const start = sourceOffset + chunk.text.length - remainder.text.length;
+      let end = sourceOffset + chunk.text.length;
+      while (pending.length > 0 && end - start < normalizedLimit) {
+        const next = pending.pop();
+        if (next) {
+          end += next.text.length;
+        }
+      }
+      const carried = sliceMarkdownIR(options.ir, start, end);
+      split.pop();
+      pending.push(...splitMarkdownIRPreserveWhitespace(carried, normalizedLimit).toReversed());
     }
     for (const next of split.toReversed()) {
       pending.push(next);
@@ -102,46 +100,70 @@ function splitMarkdownIRByRenderedLimit<TRendered>(
   options: RenderMarkdownIRChunksWithinLimitOptions<TRendered>,
 ): MarkdownIR[] {
   const currentTextLength = chunk.text.length;
-
-  const splitLimit = findLargestChunkTextLengthWithinRenderedLimit(chunk, renderedLimit, options);
-  if (splitLimit <= 0) {
+  const fits = (source: MarkdownIR) =>
+    options.measureRendered(renderCandidate(options, source).output.rendered) <= renderedLimit;
+  const safeCandidateLength = findFittingPrefixLength(chunk, fits);
+  if (safeCandidateLength === 0) {
     return [chunk];
   }
-
-  const split = splitMarkdownIRPreserveWhitespace(chunk, splitLimit);
+  const split = splitMarkdownIRPreserveWhitespace(chunk, safeCandidateLength);
   const firstChunk = split[0];
-  if (
-    firstChunk &&
-    options.measureRendered(renderCandidate(options, firstChunk).output.rendered) <= renderedLimit
-  ) {
+  if (firstChunk && fits(firstChunk)) {
     return split;
   }
-
   return [
-    sliceMarkdownIR(chunk, 0, splitLimit),
-    sliceMarkdownIR(chunk, splitLimit, currentTextLength),
+    sliceMarkdownIR(chunk, 0, safeCandidateLength),
+    sliceMarkdownIR(chunk, safeCandidateLength, currentTextLength),
   ];
 }
 
-function findLargestChunkTextLengthWithinRenderedLimit<TRendered>(
-  chunk: MarkdownIR,
-  renderedLimit: number,
-  options: RenderMarkdownIRChunksWithinLimitOptions<TRendered>,
-): number {
-  const currentTextLength = chunk.text.length;
+function findFittingPrefixLength(chunk: MarkdownIR, fits: (source: MarkdownIR) => boolean): number {
+  const { text } = chunk;
+  const fitsAt = (length: number) => fits(sliceMarkdownIR(chunk, 0, length));
+  const starts = findTokenStarts(text);
+  let fitting = -1;
+  let overflowing = starts.length;
+  let fittingLength = 0;
+  while (overflowing - fitting > 1) {
+    const index = fitting + Math.floor((overflowing - fitting) / 2);
+    const length = findGraphemeChunkEnd(text, 0, starts[index] ?? text.length);
+    if (fitsAt(length)) {
+      fitting = index;
+      fittingLength = length;
+    } else {
+      overflowing = index;
+    }
+  }
 
-  // Rendered length is not guaranteed to be monotonic after escaping/link or
-  // file-reference rewriting, so test exact candidates from longest to shortest.
-  for (let candidateLength = currentTextLength - 1; candidateLength >= 1; candidateLength -= 1) {
-    const safeCandidateLength = findGraphemeChunkEnd(chunk.text, 0, candidateLength);
-    const candidate = sliceMarkdownIR(chunk, 0, safeCandidateLength);
-    const rendered = renderCandidate(options, candidate).output.rendered;
-    if (options.measureRendered(rendered) <= renderedLimit) {
+  const upperLength = starts[overflowing] ?? text.length;
+  for (let candidateLength = upperLength - 1; candidateLength >= 1; candidateLength -= 1) {
+    const safeCandidateLength = findGraphemeChunkEnd(text, 0, candidateLength);
+    if (safeCandidateLength <= fittingLength) {
+      break;
+    }
+    if (fitsAt(safeCandidateLength)) {
       return safeCandidateLength;
     }
     candidateLength = Math.min(candidateLength, safeCandidateLength);
   }
-  return 0;
+  return fittingLength;
+}
+
+function findTokenStarts(text: string): number[] {
+  const angleTokens = Array.from(text.matchAll(/<[^\s>][^>\n]*>/g), ({ index, 0: token }) => ({
+    start: index,
+    end: index + token.length,
+  }));
+  const starts: number[] = [];
+  for (let index = 1; index < text.length; index += 1) {
+    if (
+      /\s/.test(text[index - 1] ?? "") &&
+      !angleTokens.some((token) => token.start < index && index < token.end)
+    ) {
+      starts.push(index);
+    }
+  }
+  return starts;
 }
 
 function findMarkdownIRPreservedSplitIndex(text: string, start: number, limit: number): number {
@@ -161,8 +183,6 @@ function findMarkdownIRPreservedSplitIndex(text: string, start: number, limit: n
 
   for (let index = start; index < maxEnd; index += 1) {
     const char = text.charAt(index);
-    // Parenthesized text often carries rewritten file/link references; prefer
-    // keeping it intact unless no outside break exists in the current window.
     if (char === "(") {
       sawNonWhitespace = true;
       parenDepth += 1;
@@ -181,7 +201,6 @@ function findMarkdownIRPreservedSplitIndex(text: string, start: number, limit: n
       continue;
     }
     if (char === "\n") {
-      // Newlines preserve markdown block structure better than other spaces.
       lastAnyNewlineBreak = index + 1;
       if (parenDepth === 0) {
         lastOutsideParenNewlineBreak = index + 1;
@@ -199,9 +218,6 @@ function findMarkdownIRPreservedSplitIndex(text: string, start: number, limit: n
   }
 
   const resolveWhitespaceBreak = (breakIndex: number, runStart: number): number => {
-    if (breakIndex <= start) {
-      return breakIndex;
-    }
     if (runStart <= start) {
       return breakIndex;
     }
@@ -230,12 +246,11 @@ function splitMarkdownIRPreserveWhitespace(ir: MarkdownIR, limit: number): Markd
   if (!ir.text) {
     return [];
   }
-
-  const normalizedLimit = resolveIntegerOption(limit, 1, { min: 1 });
-  if (ir.text.length <= normalizedLimit) {
+  if (ir.text.length <= limit) {
     return [ir];
   }
 
+  const findEnd = createGraphemeChunkEndFinder(ir.text);
   const codeSpans = ir.styles
     .filter((span) => span.style === "code" || span.style === "code_block")
     .toSorted((left, right) => left.start - right.start);
@@ -243,14 +258,13 @@ function splitMarkdownIRPreserveWhitespace(ir: MarkdownIR, limit: number): Markd
   const ranges: SourceRange[] = [];
   let cursor = 0;
   while (cursor < ir.text.length) {
-    const maxEnd = Math.min(ir.text.length, cursor + normalizedLimit);
-    let preferredEnd = findMarkdownIRPreservedSplitIndex(ir.text, cursor, normalizedLimit);
+    const maxEnd = Math.min(ir.text.length, cursor + limit);
+    let preferredEnd = findMarkdownIRPreservedSplitIndex(ir.text, cursor, limit);
     let code = codeSpans[codeIndex];
     while (code && code.end <= preferredEnd) {
       code = codeSpans[++codeIndex];
     }
     if (code && code.start < preferredEnd && preferredEnd < code.end) {
-      // Transport trimming must not turn an internal code separator into message padding.
       let codeEnd = maxEnd;
       while (
         codeEnd > cursor &&
@@ -258,21 +272,17 @@ function splitMarkdownIRPreserveWhitespace(ir: MarkdownIR, limit: number): Markd
       ) {
         codeEnd -= 1;
       }
-      codeEnd = findGraphemeChunkEnd(ir.text, cursor, codeEnd, codeEnd, false);
+      codeEnd = findEnd(cursor, codeEnd, codeEnd, false);
       let nextContent = maxEnd;
-      const nextMaxEnd = Math.min(ir.text.length, codeEnd + normalizedLimit);
+      const nextMaxEnd = Math.min(ir.text.length, codeEnd + limit);
       while (nextContent < nextMaxEnd && /\s/u.test(ir.text[nextContent] ?? "")) {
         nextContent += 1;
       }
-      // Keep the existing progress rule when whitespace and its context cannot fit.
-      if (
-        codeEnd > cursor &&
-        findGraphemeChunkEnd(ir.text, codeEnd, nextMaxEnd, undefined, false) > nextContent
-      ) {
+      if (codeEnd > cursor && findEnd(codeEnd, nextMaxEnd, undefined, false) > nextContent) {
         preferredEnd = codeEnd;
       }
     }
-    const end = findGraphemeChunkEnd(ir.text, cursor, maxEnd, preferredEnd);
+    const end = findEnd(cursor, maxEnd, preferredEnd);
     ranges.push({ start: cursor, end });
     cursor = end;
   }
@@ -286,7 +296,6 @@ function coalesceWhitespaceOnlyMarkdownIRChunks<TRendered>(
   renderedLimit: number,
   options: RenderMarkdownIRChunksWithinLimitOptions<TRendered>,
 ): RenderedCandidate<TRendered>[] {
-  // Finalized slices partition the source; only coalescing can discard separators.
   let offset = 0;
   const pending = chunks.map((chunk) => {
     const start = offset;
@@ -317,8 +326,6 @@ function coalesceWhitespaceOnlyMarkdownIRChunks<TRendered>(
           retained.push({ ...range });
         }
       }
-      // Slice contiguous source once, but never restore a discarded separator gap.
-      // Raw source also excludes annotations introduced only by a message boundary.
       const source: MarkdownIR = { text: "", styles: [], links: [] };
       for (const range of retained) {
         appendMarkdownIR(source, sliceMarkdownIR(options.ir, range.start, range.end));
@@ -350,7 +357,6 @@ function coalesceWhitespaceOnlyMarkdownIRChunks<TRendered>(
     }
 
     if (prev && next) {
-      // Redistribute only complete graphemes; a CRLF separator is indivisible.
       for (let prefixLength = chunkLength - 1; prefixLength > 0; prefixLength -= 1) {
         prefixLength = findGraphemeChunkEnd(
           chunk.rawSource.text,
@@ -373,7 +379,6 @@ function coalesceWhitespaceOnlyMarkdownIRChunks<TRendered>(
       }
     }
 
-    // Preserve zero chunks when a renderer trims semantic whitespace away.
     if (
       options.measureRendered(chunk.output.rendered) > 0 &&
       (chunk.rawSource.styles.length > 0 ||

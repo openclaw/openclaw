@@ -1,16 +1,9 @@
-/**
- * Carries fence state so streamed tool-call candidates avoid quadratic Markdown reparsing.
- * Answers only proven fence ownership; callers must fully parse every undefined verdict.
- */
-
 export type ProtectionScanState = {
   fenceChar: "`" | "~" | undefined;
   fenceLength: number;
-  /** Unmodeled paragraph syntax; cleared by a blank line. */
   paragraphAmbiguous: boolean;
-  /** An unclassified delimiter makes fence parity permanently unknown. */
+  blockAmbiguous: boolean;
   structuralUnknown: boolean;
-  /** Trailing partial line; block structure is only decidable on whole lines. */
   partialLine: string;
 };
 
@@ -19,28 +12,23 @@ export function createProtectionScanState(): ProtectionScanState {
     fenceChar: undefined,
     fenceLength: 0,
     paragraphAmbiguous: false,
+    blockAmbiguous: false,
     structuralUnknown: false,
     partialLine: "",
   };
 }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-/** Blank means spaces and tabs only; Unicode spaces do not end a Markdown block. */
 const BLANK_LINE = /^[ \t]*$/;
-// This LF-only tracker must defer bare CR and split CRLF to the full CommonMark parser.
-const BARE_CARRIAGE_RETURN = /\r(?!\n)/;
-/** A fence-length delimiter run outside a fence that did not open one at column 0. */
+const CARRIAGE_RETURN_WITHOUT_LF = /\r(?!\n)/;
 const UNCLASSIFIED_FENCE_DELIMITER = /`{3,}|~{3,}/;
-// CommonMark expands tabs to four columns. Blank lines are handled before this test.
 const UNMODELED_BLOCK_START = /^(?: {0,3}(?:>|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$))| {4,}| *\t)/;
 
-/** Applies one whole line (newline excluded) to the carried state. */
 function applyLine(state: ProtectionScanState, line: string): void {
   if (state.structuralUnknown) {
     return;
   }
   if (state.fenceChar) {
-    // Unicode whitespace cannot close a fence; accepting it would scrub literal content.
     const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
     const run = close?.[1];
     if (run && run[0] === state.fenceChar && run.length >= state.fenceLength) {
@@ -51,12 +39,12 @@ function applyLine(state: ProtectionScanState, line: string): void {
   }
   if (BLANK_LINE.test(line)) {
     state.paragraphAmbiguous = false;
+    state.blockAmbiguous = false;
     return;
   }
   const open = FENCE_OPEN.exec(line);
   const marker = open?.[1];
   if (marker) {
-    // Container-owned fences and backticks in backtick info strings require the full parser.
     const infoString = line.slice(open[0].length);
     if (
       state.paragraphAmbiguous ||
@@ -74,21 +62,23 @@ function applyLine(state: ProtectionScanState, line: string): void {
     state.structuralUnknown = true;
     return;
   }
-  if (line.includes("`") || UNMODELED_BLOCK_START.test(line)) {
+  if (UNMODELED_BLOCK_START.test(line)) {
+    state.paragraphAmbiguous = true;
+    state.blockAmbiguous ||= / {4}|\t/.test(line);
+  }
+  if (line.includes("`") || state.blockAmbiguous) {
     state.paragraphAmbiguous = true;
   }
 }
 
-/** Feeds appended visible text into the carried state. */
 export function advanceProtectionScanState(state: ProtectionScanState, text: string): void {
   if (!text) {
     return;
   }
-  if (BARE_CARRIAGE_RETURN.test(text)) {
+  if (CARRIAGE_RETURN_WITHOUT_LF.test(text)) {
     state.structuralUnknown = true;
     return;
   }
-  // Search new bytes before joining the newline-free partial, keeping long lines linear.
   let newline = text.indexOf("\n");
   if (newline === -1) {
     state.partialLine += text;
@@ -107,15 +97,15 @@ export function advanceProtectionScanState(state: ProtectionScanState, text: str
   state.partialLine = text.slice(cursor);
 }
 
-/** Resolves candidate protection relative to incoming without mutating carried state. */
 export function resolveProtectionFastPath(
   carried: ProtectionScanState,
   incoming: string,
+  from = 0,
 ): ((offset: number) => boolean) | undefined {
-  if (carried.paragraphAmbiguous || carried.structuralUnknown) {
+  if (carried.structuralUnknown) {
     return undefined;
   }
-  if (BARE_CARRIAGE_RETURN.test(incoming)) {
+  if (CARRIAGE_RETURN_WITHOUT_LF.test(incoming)) {
     return undefined;
   }
   const state = { ...carried };
@@ -123,7 +113,6 @@ export function resolveProtectionFastPath(
   let index = 0;
   for (;;) {
     if (index >= incoming.length && !state.partialLine) {
-      // A final newline has no queryable tail and does not require a full parse.
       break;
     }
     const newline = incoming.indexOf("\n", index);
@@ -133,45 +122,27 @@ export function resolveProtectionFastPath(
         /\r$/,
         "",
       );
-    // Offsets are reported relative to `incoming`; a carried partial line began before it.
     const lineStartAbsolute = index - state.partialLine.length;
     if (state.fenceChar) {
-      // Fences own their delimiter lines even before the line completes.
       lineStarts.push([lineStartAbsolute, true]);
-    } else if (!complete) {
-      // An unfinished line can still acquire code ownership.
-      return undefined;
     } else {
       const probe = { ...state };
       applyLine(probe, line);
-      if (probe.paragraphAmbiguous || probe.structuralUnknown) {
+      if ((probe.paragraphAmbiguous || probe.structuralUnknown) && (!complete || newline >= from)) {
         return undefined;
       }
-      const opened = probe.fenceChar ? FENCE_OPEN.exec(line) : null;
-      if (opened?.[1]) {
-        // The region starts at the delimiter run, so an indented fence leaves its own
-        // leading whitespace outside the region.
-        lineStarts.push([lineStartAbsolute, false]);
-        lineStarts.push([lineStartAbsolute + (opened[0].length - opened[1].length), true]);
-      } else {
-        lineStarts.push([lineStartAbsolute, false]);
-      }
+      lineStarts.push([lineStartAbsolute, Boolean(probe.fenceChar)]);
     }
     if (!complete) {
       break;
     }
     applyLine(state, line);
-    if (state.paragraphAmbiguous || state.structuralUnknown) {
-      return undefined;
-    }
     state.partialLine = "";
     index = newline + 1;
   }
-  // findPotentialCallStart queries non-decreasing offsets; retain a cursor to keep lookup linear.
   let cursor = -1;
   let isProtected = false;
   return (offset: number) => {
-    // Candidate offsets sit at a line start; the nearest preceding start owns the verdict.
     while (cursor + 1 < lineStarts.length) {
       const next = lineStarts[cursor + 1];
       if (next === undefined || next[0] > offset) {

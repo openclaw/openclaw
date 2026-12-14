@@ -1,8 +1,5 @@
-/**
- * Durable tab cleanup owns claims, fingerprint verification, close, and retirement.
- * A concurrent touch or competing sweep cannot delete another generation's row.
- */
 import { randomUUID } from "node:crypto";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import type { SessionEntryCurrentPreparation } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -41,75 +38,32 @@ type CloseTab = (tab: {
 }) => Promise<void>;
 export type CloseParams = SessionEntryCurrentPreparation & {
   authority?: BrowserSessionTabAuthority;
-  /** Gates new cleanup claims, without revoking an already admitted close. */
   isCurrent?: () => boolean;
   closeTab?: CloseTab;
-  closeDurableTab?: (
-    tab: DurableTab,
-    options: { closeIfCurrent: CloseIfCurrent },
-  ) => Promise<CloseTrackedCdpTargetResult>;
   getResolvedBrowserConfig?: () =>
     | ResolvedBrowserConfig
     | null
     | Promise<ResolvedBrowserConfig | null>;
   onWarn?: (message: string) => void;
-  onDebug?: (message: string) => void;
-};
-
-/**
- * The deferral a tracked tab row already reported. A stopped managed browser can
- * defer cleanup for the whole 24h retire window while the sweep ticks every few
- * minutes, so the same unreachable state must warn once per row rather than once
- * per sweep. Row identity is part of the key so a retracked or re-owned tab can
- * report again. Owned by `globalThis` because the Browser plugin can run from
- * more than one bundle instance inside the same Gateway process.
- */
-type DeferredTabDiagnostic = {
-  reason: string;
-  trackedAt: number;
-  profileFingerprint: string;
-  browserInstanceFingerprint: string;
 };
 
 const deferredTabDiagnosticsSymbol = Symbol.for(
   "openclaw.browser.session-tabs.deferred-diagnostics",
 );
 
-/** Defensive bound: live deferrals are already forgotten as their rows settle. */
 const MAX_DEFERRED_TAB_DIAGNOSTICS = 512;
 
-function deferredTabDiagnostics(): Map<string, DeferredTabDiagnostic> {
-  // SAFETY: symbol-keyed extension only adds our own process-local map; the Browser plugin can run from multiple bundle instances sharing globalThis.
-  const state = globalThis as typeof globalThis & {
-    [deferredTabDiagnosticsSymbol]?: Map<string, DeferredTabDiagnostic>;
-  };
-  state[deferredTabDiagnosticsSymbol] ??= new Map();
-  return state[deferredTabDiagnosticsSymbol];
+function deferredTabDiagnostics(): Map<string, string> {
+  return resolveGlobalMap(deferredTabDiagnosticsSymbol);
 }
 
-function sameDeferredTabRow(previous: DeferredTabDiagnostic, tab: DurableTab): boolean {
-  return (
-    previous.trackedAt === tab.trackedAt &&
-    previous.profileFingerprint === tab.profileFingerprint &&
-    previous.browserInstanceFingerprint === tab.browserInstanceFingerprint
-  );
-}
-
-/** Records a deferral, returning true when the row has not reported it yet. */
 function recordDeferredTabDiagnostic(tab: DurableTab, reason: string): boolean {
   const diagnostics = deferredTabDiagnostics();
-  const previous = diagnostics.get(tab.storageKey);
-  if (previous?.reason === reason && sameDeferredTabRow(previous, tab)) {
+  if (diagnostics.get(tab.storageKey) === reason) {
     return false;
   }
-  // Re-insert so the least recently reported deferral is evicted first.
   diagnostics.delete(tab.storageKey);
-  diagnostics.set(tab.storageKey, {
-    reason,
-    trackedAt: tab.trackedAt,
-    profileFingerprint: tab.profileFingerprint,
-    browserInstanceFingerprint: tab.browserInstanceFingerprint,
-  });
+  diagnostics.set(tab.storageKey, reason);
   if (diagnostics.size > MAX_DEFERRED_TAB_DIAGNOSTICS) {
     const oldest = diagnostics.keys().next();
     if (!oldest.done) {
@@ -119,28 +73,15 @@ function recordDeferredTabDiagnostic(tab: DurableTab, reason: string): boolean {
   return true;
 }
 
-/** Lets a settled row report the next outage instead of staying muted forever. */
 function forgetDeferredTabDiagnostic(tab: DurableTab): void {
   const diagnostics = deferredTabDiagnostics();
-  const previous = diagnostics.get(tab.storageKey);
-  if (previous && sameDeferredTabRow(previous, tab)) {
-    diagnostics.delete(tab.storageKey);
-  }
+  diagnostics.delete(tab.storageKey);
 }
 
-/**
- * Reports a tab whose cleanup could not complete yet. The first deferral of a row
- * warns; later identical deferrals stay observable at debug level so a stopped
- * browser cannot flood the warning stream for the full retire window.
- */
 function reportDeferredTab(params: CloseParams, tab: DurableTab, reason: string): void {
   const message = `deferred tracked browser tab ${tab.nativeTargetId}: ${reason}`;
   if (recordDeferredTabDiagnostic(tab, reason)) {
     params.onWarn?.(message);
-    return;
-  }
-  if (params.onDebug) {
-    params.onDebug(message);
     return;
   }
   log.debug(message);
@@ -168,8 +109,6 @@ async function claimCleanup(
   authority: BrowserSessionTabAuthority,
 ): Promise<DurableTab | undefined> {
   const cleanupAttemptToken = randomUUID();
-  // Lifecycle intent survives periodic retries; a touch may revoke only an
-  // idle/cap sweep claim, never cleanup for a session that already ended.
   const cleanupKind = kind === "lifecycle" ? "lifecycle" : (tab.cleanupKind ?? kind);
   const claimed = await updateBrowserSessionTab(
     tab.storageKey,
@@ -197,10 +136,7 @@ function matchesCleanupAttempt(
   tab: DurableTab,
 ): current is BrowserSessionTabRecord {
   return Boolean(
-    current &&
-    // Lifecycle activity may advance lastUsedAt without revoking mandatory
-    // cleanup. Every other field, especially the generation, must still match.
-    sameBrowserSessionTabRecord({ ...current, lastUsedAt: tab.lastUsedAt }, tab),
+    current && sameBrowserSessionTabRecord({ ...current, lastUsedAt: tab.lastUsedAt }, tab),
   );
 }
 
@@ -230,10 +166,7 @@ async function deleteClaimedTab(
     }
     await deleteBrowserSessionTabIf(
       tab.storageKey,
-      (current) => {
-        const record = parseBrowserSessionTabRecord(current);
-        return matchesCleanupAttempt(record, tab);
-      },
+      (current) => matchesCleanupAttempt(parseBrowserSessionTabRecord(current), tab),
       authority,
     );
   } catch (error) {
@@ -246,14 +179,17 @@ async function closeCurrentDurableTab(
   closeIfCurrent: CloseIfCurrent,
   getResolvedBrowserConfig?: CloseParams["getResolvedBrowserConfig"],
 ): Promise<DurableCleanupResult> {
-  // Empty session cleanup must not initialize Browser control or its CDP graph.
-  const [{ getRuntimeConfig }, { resolveCdpControlPolicy }, { closeTrackedCdpTarget }, config] =
-    await Promise.all([
-      import("openclaw/plugin-sdk/runtime-config-snapshot"),
-      import("./cdp-reachability-policy.js"),
-      import("./cdp.helpers.js"),
-      import("./config.js"),
-    ]);
+  const [
+    { readRuntimeConfig: getRuntimeConfig },
+    { resolveCdpControlPolicy },
+    { closeTrackedCdpTarget },
+    config,
+  ] = await Promise.all([
+    import("openclaw/plugin-sdk/runtime-config-snapshot"),
+    import("./cdp-reachability-policy.js"),
+    import("./cdp.helpers.js"),
+    import("./config.js"),
+  ]);
   let resolved = await getResolvedBrowserConfig?.();
   if (!resolved) {
     const cfg = getRuntimeConfig();
@@ -324,9 +260,7 @@ export async function closeDurableTab(
     )) ?? { status: "cancelled" };
   let outcome: DurableCleanupResult;
   try {
-    if (params.closeDurableTab) {
-      outcome = await params.closeDurableTab(tab, { closeIfCurrent });
-    } else if (params.closeTab) {
+    if (params.closeTab) {
       const closeTab = params.closeTab;
       outcome = await closeIfCurrent(async () => {
         await closeTab({
@@ -355,8 +289,6 @@ export async function closeDurableTab(
       reportDeferredTab(params, tab, "extension relay runtime unavailable");
       return 0;
     }
-    // Expire unreachable ordinary tabs before they fill the bounded tracking store.
-    // Retained dashboards require proof of release, regardless of their idle age.
     if (!tab.dashboard && now - tab.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
       params.onWarn?.(
         `retired unreachable tracked browser tab ${tab.nativeTargetId}: ${outcome.reason}`,
@@ -369,8 +301,6 @@ export async function closeDurableTab(
   }
   if (outcome.status === "ownership-mismatch") {
     params.onWarn?.(`retired tracked browser tab ${tab.nativeTargetId}: ownership mismatch`);
-    await deleteClaimedTab(tab, authority, params.onWarn);
-    return 0;
   }
   await deleteClaimedTab(tab, authority, params.onWarn);
   return outcome.status === "closed" ? 1 : 0;

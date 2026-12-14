@@ -93,22 +93,23 @@ function isUnsupportedOptionalTimeoutConfigRejection(key: string, error: unknown
   );
 }
 
-function isRejectedThinkingConfigOption(key: string, error: unknown): boolean {
-  if (!isThinkingConfigKey(key)) {
-    return false;
-  }
-  if (isUnsupportedControlRejection(error)) {
-    return true;
-  }
+export function isRejectedConfigOptionValue(error: unknown, key?: string): boolean {
   const description = describeConfigOptionRejection(error);
   const describesConfigOption =
     description.includes("session/set_config_option") ||
     (description.includes("config option") &&
-      description.includes(normalizeLowercaseStringOrEmpty(key)));
+      (!key || description.includes(normalizeLowercaseStringOrEmpty(key))));
   return (
     describesConfigOption &&
     ACP_CONFIG_REJECTION_CODE_RE.test(description) &&
     CONFIG_OPTION_REJECTION_RE.test(description)
+  );
+}
+
+function isRejectedThinkingConfigOption(key: string, error: unknown): boolean {
+  return (
+    isThinkingConfigKey(key) &&
+    (isUnsupportedControlRejection(error) || isRejectedConfigOptionValue(error, key))
   );
 }
 
@@ -154,9 +155,6 @@ export async function resolveManagerRuntimeCapabilities(params: {
       if (isAcpOwnerRepairRequired(error)) {
         throw error;
       }
-      // Status-derived option keys are an optional refinement. Keep the
-      // capability result usable for runtimes that expose controls but cannot
-      // answer status before a turn.
     }
   }
   return {
@@ -165,7 +163,6 @@ export async function resolveManagerRuntimeCapabilities(params: {
   };
 }
 
-/** Applies persisted runtime options to a live handle once per unique option signature. */
 export async function applyManagerRuntimeControls(params: {
   sessionKey: string;
   runtime: AcpRuntime;
@@ -191,9 +188,8 @@ export async function applyManagerRuntimeControls(params: {
     handle: params.handle,
     includeStatusConfigOptionKeys: needsConfigOptionKeys,
   });
-  assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
   const backend = params.handle.backend || params.meta.backend;
-  const runtimeMode = normalizeText(options.runtimeMode);
+  const runtimeMode = options.runtimeMode;
   const configOptions = buildRuntimeConfigOptionPairs(options, capabilities.configOptionKeys);
   const thinkingConfigKey = options.thinking
     ? resolveRuntimeConfigOptionKey("thinking", capabilities.configOptionKeys)
@@ -208,7 +204,7 @@ export async function applyManagerRuntimeControls(params: {
     run: async () => {
       assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
       if (runtimeMode) {
-        if (!capabilities.controls.includes("session/set_mode") || !params.runtime.setMode) {
+        if (!params.runtime.setMode) {
           throw createUnsupportedControlError({
             backend,
             control: "session/set_mode",
@@ -221,10 +217,7 @@ export async function applyManagerRuntimeControls(params: {
       }
 
       if (configOptions.length > 0) {
-        if (
-          !capabilities.controls.includes("session/set_config_option") ||
-          !params.runtime.setConfigOption
-        ) {
+        if (!params.runtime.setConfigOption) {
           throw createUnsupportedControlError({
             backend,
             control: "session/set_config_option",
@@ -232,7 +225,6 @@ export async function applyManagerRuntimeControls(params: {
         }
         for (const [key, requestedValue] of configOptions) {
           assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-          // Model changes can clamp or remove unsupported thinking before its turn in the replay.
           const value = key === thinkingConfigKey ? options.thinking : requestedValue;
           if (value === undefined) {
             continue;
@@ -269,7 +261,6 @@ export async function applyManagerRuntimeControls(params: {
               normalizeLowercaseStringOrEmpty(key) === "model" ? options.thinking : undefined,
             );
             if (!runtimeOptionsEqual(options, accepted)) {
-              // Persist each accepted change even if a later control fails.
               await params.onOptionsChanged(accepted);
               assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
               options = accepted;

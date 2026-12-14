@@ -16,7 +16,7 @@ import {
   shouldProfilePluginLoader,
 } from "../plugins/plugin-load-profile.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
-import { buildPluginLoaderAliasMap, resolveLoaderPackageRoot } from "../plugins/sdk-alias.js";
+import { preparePluginLoaderAliases, resolveLoaderPackageRoot } from "../plugins/sdk-alias.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import type {
   BundledChannelLegacySessionSurface,
@@ -40,7 +40,7 @@ export type {
 type BundledChannelRuntime = unknown;
 
 type ChannelEntryConfigSchema<TPlugin> =
-  TPlugin extends ChannelPlugin<unknown>
+  TPlugin extends ChannelPlugin<unknown, unknown, unknown, 1 | 2>
     ? NonNullable<TPlugin["configSchema"]>
     : ChannelConfigSchema;
 
@@ -81,7 +81,6 @@ type DefineBundledChannelSetupEntryOptions = {
   features?: BundledChannelSetupEntryFeatures;
 };
 
-/** Feature flags exposed by bundled setup entries for optional migration/session surfaces. */
 export type BundledChannelSetupEntryFeatures = {
   /**
    * @deprecated Declare doctorContract.stateMigrations in openclaw.plugin.json instead.
@@ -91,12 +90,10 @@ export type BundledChannelSetupEntryFeatures = {
   legacySessionSurfaces?: boolean;
 };
 
-/** Feature flags exposed by full bundled channel entries. */
 export type BundledChannelEntryFeatures = {
   accountInspect?: boolean;
 };
 
-/** Runtime contract returned by a bundled channel's main entrypoint definition. */
 export type BundledChannelEntryContract<TPlugin = ChannelPlugin> = {
   kind: "bundled-channel-entry";
   id: string;
@@ -118,7 +115,6 @@ export type BundledChannelEntryContract<TPlugin = ChannelPlugin> = {
   setChannelRuntime?: (runtime: BundledChannelRuntime) => void;
 };
 
-/** Runtime contract returned by a bundled channel's setup-only entrypoint definition. */
 export type BundledChannelSetupEntryContract<TPlugin = ChannelPlugin> = {
   kind: "bundled-channel-setup-entry";
   loadSetupPlugin: (options?: BundledEntryModuleLoadOptions) => TPlugin;
@@ -139,8 +135,6 @@ export type BundledChannelSetupEntryContract<TPlugin = ChannelPlugin> = {
 const disableBundledEntrySourceFallbackEnv = "OPENCLAW_DISABLE_BUNDLED_ENTRY_SOURCE_FALLBACK";
 
 function isBundledEntrySourceFallbackDisabled(value: string | undefined): boolean {
-  // Presence-based disable is a shipped operator contract; canonical opt-in
-  // truthiness intentionally does not apply to this packaging flag.
   return value !== undefined && !/^(?:0|false)$/iu.test(value.trim());
 }
 
@@ -256,8 +250,6 @@ function resolveBundledEntryModuleCandidates(
     return candidates;
   }
 
-  // Published bundles resolve from dist first, then fall back to source so local dev checkouts
-  // can exercise bundled entries without requiring a fresh package build.
   addBundledEntryCandidates(
     candidates,
     path.resolve(sourcePluginRoot, specifier),
@@ -364,16 +356,6 @@ function resolveBundledEntryModulePath(importMetaUrl: string, specifier: string)
   throw error;
 }
 
-function getSourceModuleLoader(modulePath: string, options: BundledEntryModuleLoadOptions) {
-  return getCachedPluginModuleLoader({
-    modulePath,
-    importerUrl: import.meta.url,
-    loaderFilename: import.meta.url,
-    ...(options.createLoaderForTest ? { createLoader: options.createLoaderForTest } : {}),
-    tryNative: false,
-  });
-}
-
 function canTryNodeRequireBuiltModule(modulePath: string): boolean {
   const isBuiltBundledArtifact =
     modulePath.includes(`${path.sep}dist${path.sep}`) ||
@@ -411,28 +393,36 @@ function loadBundledEntryModuleSync(
   let sourceLoaderReadyMs = 0;
   const native = canTryNodeRequireBuiltModule(modulePath)
     ? tryNativeRequireJavaScriptModule(modulePath, {
-        aliasMap: buildPluginLoaderAliasMap(modulePath, process.argv[1], import.meta.url),
+        aliasMap: preparePluginLoaderAliases({
+          modulePath,
+          argv1: process.argv[1],
+          moduleUrl: import.meta.url,
+        }).resolveAlias,
         fallbackOnMissingDependency: true,
       })
     : undefined;
   if (native?.ok) {
     loaded = native.moduleExport;
   } else {
-    const moduleLoader = getSourceModuleLoader(modulePath, options);
+    const moduleLoader = getCachedPluginModuleLoader({
+      modulePath,
+      importerUrl: import.meta.url,
+      loaderFilename: import.meta.url,
+      ...(options.createLoaderForTest ? { createLoader: options.createLoaderForTest } : {}),
+      tryNative: false,
+    });
     sourceLoaderReadyMs = profile ? performance.now() : 0;
     loaded = moduleLoader(toSafeImportPath(modulePath));
   }
 
   if (profile) {
     const endMs = performance.now();
-    // Split source-loader creation from graph loading while preserving canonical elapsedMs.
     console.error(
       formatPluginLoadProfileLine({
         phase: "bundled-entry-module-load",
         pluginId: "(bundled-entry)",
         source: modulePath,
         elapsedMs: endMs - loadStartMs,
-        // Native loads leave the source timestamp at zero, so elapsedMs owns the full load.
         extras: [
           ["sourceLoaderCreateMs", sourceLoaderReadyMs ? sourceLoaderReadyMs - loadStartMs : 0],
           ["sourceLoaderCallMs", sourceLoaderReadyMs ? endMs - sourceLoaderReadyMs : 0],
@@ -444,7 +434,6 @@ function loadBundledEntryModuleSync(
   return loaded;
 }
 
-/** Loads one export from a bundled channel sidecar module through the guarded entry boundary. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic entry export loaders use caller-supplied export types.
 export function loadBundledEntryExportSync<T>(
   importMetaUrl: string,
@@ -491,7 +480,6 @@ function createBundledEntryRuntimeSetter(
     : undefined;
 }
 
-/** Defines the full bundled channel entry contract used by core plugin registration. */
 export function defineBundledChannelEntry<TPlugin = ChannelPlugin>({
   id,
   name,
@@ -573,7 +561,6 @@ export function defineBundledChannelEntry<TPlugin = ChannelPlugin>({
   };
 }
 
-/** Defines the setup-only bundled channel entry contract for onboarding and migration surfaces. */
 export function defineBundledChannelSetupEntry<TPlugin = ChannelPlugin>({
   importMetaUrl,
   plugin,
@@ -584,8 +571,6 @@ export function defineBundledChannelSetupEntry<TPlugin = ChannelPlugin>({
   registerSetupRuntime,
   features,
 }: DefineBundledChannelSetupEntryOptions): BundledChannelSetupEntryContract<TPlugin> {
-  // Setup loads stay light; expose only the setter needed to inject the active runtime
-  // without importing the full channel entry.
   const setChannelRuntime = createBundledEntryRuntimeSetter(importMetaUrl, runtime);
   const loadSetupSecrets = createOptionalBundledEntryLoader(
     importMetaUrl,

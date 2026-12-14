@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -8,7 +7,6 @@ import * as managedChild from "../../scripts/lib/managed-child-process.mts";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import type { VitestWorkerManifest } from "../../scripts/lib/vitest-worker-artifacts.mts";
 import { createVitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
-import { createVitestProcessCompletion } from "../../scripts/vitest-process-group.mts";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -23,7 +21,6 @@ import { createPreparedVitestCliFixture } from "./run-vitest-bounded-fixture.tes
 import {
   createControlledWorkerCompiler,
   createWorkerArtifactTest,
-  preparationClient,
   writeFixture,
 } from "./vitest-worker-artifacts.test-support.js";
 
@@ -73,7 +70,7 @@ const shutdownCases = [
   { route: "ci-shared", phase: "compilation" },
   { route: "ci", phase: "admission" },
   { route: "ci", phase: "disposal" },
-  { route: "ci-disconnect", phase: "disposal" },
+  { route: "ci-disconnect", phase: "admission" },
   { route: "ci", phase: "deletion" },
   { route: "direct", phase: "deletion" },
   { route: "serial", phase: "deletion" },
@@ -92,11 +89,7 @@ it
   ({ route, phase, shutdownSignal }, { workerArtifacts, signal, onTestFinished }) =>
     workerArtifacts.fixtureLifetime.run(async () => {
       const expectedExitCode =
-        route.startsWith("ci") && phase !== "deletion"
-          ? 1
-          : shutdownSignal === "SIGINT"
-            ? 130
-            : 143;
+        route === "ci" && phase === "compilation" ? 1 : shutdownSignal === "SIGINT" ? 130 : 143;
       const root = workerArtifacts.fixtureDirectory();
       const input = writeFixture(root, "input", "owned verification input");
       const released = path.join(root, "release");
@@ -209,15 +202,15 @@ cp.spawn=(bin,args,options)=>{
   // CI's intermediate project parent must remain real; replace only the Vitest leaf.
   if(path.basename(args[bootstrap+2])!=='vitest.mjs') {
     generation=args[bootstrap+1];
-    if(phase==='deletion') publish('ci-owner.json',{pid:process.pid});
+    if(phase==='deletion' || phase==='disposal') publish('ci-owner.json',{pid:process.pid});
     const child=spawn(bin,args,options);
-    child.once('close',()=>publish('owner-'+child.pid+'.closed',{pid:child.pid}));
+    child.once('close',()=>{borrowerClosed=true;publish('owner-'+child.pid+'.closed',{pid:child.pid});});
     return child;
   }
   const child=spawn(bin,[${JSON.stringify(borrower)}],options);
   child.once('close',(code,signal)=>{borrowerClosed=true;publish('borrower-closed',{pid:child.pid,code,signal});});
   generation=args[bootstrap+1];
-  const owner=${route === "ci" && phase === "deletion"} ? JSON.parse(fs.readFileSync(path.join(root,'ci-owner.json'),'utf8')).pid : process.pid;
+  const owner=${route === "ci" && (phase === "deletion" || phase === "disposal")} ? JSON.parse(fs.readFileSync(path.join(root,'ci-owner.json'),'utf8')).pid : process.pid;
   publish(process.env.OPENCLAW_VITEST_SHARD_NAME==='ci-held'?'held-owner.json':'owner.json',{owner,borrower:child.pid,generation});
   return child;
 };
@@ -233,7 +226,7 @@ const waitForRelease=()=>new Promise(resolve=>{
       return;
     }
     if(borrowerClosed && !idle) {idle=true;publish('owner-idle',{owner:process.pid});}
-    if(!responsive && fs.existsSync(${JSON.stringify(loopRequest)})) {
+    if(!responsive && fs.existsSync(${JSON.stringify(loopRequest)}) && !(${route === "ci-disconnect"} && process.connected)) {
       responsive=true;publish('loop-responsive',{owner:process.pid});
     }
     if(fs.existsSync(${JSON.stringify(released)})) {
@@ -288,13 +281,12 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
                 "scripts/test-projects-serial.mts",
                 "test/scripts/vitest-worker-shutdown.test.ts",
               ];
-      // Keep the wrappers, IPC and process owners real; only expensive child
-      // executables and one verification read or deletion are controlled by the fixture.
       const command = workerArtifacts.fixtureLifetime.track(
         runNodeScript(
           args,
           preparedScriptWrapperEnv(preparedModules, {
             PATH: process.env.PATH,
+            OPENCLAW_VITEST_RUNTIME: "node",
             HOME: root,
             USERPROFILE: root,
             TMPDIR: root,
@@ -321,7 +313,6 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
                   OPENCLAW_NODE_TEST_PLAN_CONCURRENCY: route === "ci-shared" ? "2" : "1",
                 }
               : {}),
-            // runNodeScript owns every wrapper route, so its fixture preload is always a Node import.
             ...fixturePreloadEnv(preload, "node"),
           }),
           20_000,
@@ -343,8 +334,6 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
           Promise.race([
             receipts.waitFor(filename, "ready"),
             command.then(() => {
-              // Publication precedes the receipt and command completion, but their
-              // separate transports can deliver command completion first.
               if (!fs.existsSync(filename) || fs.statSync(filename).size === 0) {
                 throw new Error(`Missing shutdown receipt: ${filename}`);
               }
@@ -355,8 +344,6 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
       let owner: OwnerReceipt | undefined;
       let heldOwner: OwnerReceipt | undefined;
       try {
-        // Child readiness can beat the parent's PID receipts. Join every required
-        // publication before reading them.
         const ready = phase === "compilation" ? compiling : admitted;
         await Promise.all(
           [ready, ownerFile, compilerFile, ...(route === "ci-shared" ? [heldOwnerFile] : [])].map(
@@ -377,8 +364,6 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
         if (phase === "compilation") {
           expect(isProcessAlive(compilerPid)).toBe(true);
           expect(fs.existsSync(path.join(owner.generation, "manifest.json"))).toBe(false);
-          // Only the borrower dies. Its completion must let the invocation cancel
-          // the compiler, rather than waiting for that compiler before disposal.
           process.kill(owner.borrower, shutdownSignal);
           if (heldOwner) {
             await waitForReceipt(path.join(root, `owner-${owner.owner}.closed`));
@@ -396,8 +381,6 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
         } else {
           expect(JSON.parse(fs.readFileSync(admitted, "utf8"))).toEqual({ owner: owner.owner });
           if (phase === "admission") {
-            // An ordinary borrower failure cannot supply the owner's signal status.
-            // Observe a loop turn after close before interrupting the retained owner.
             fs.writeFileSync(borrowerExit, "exit");
             await waitForReceipt(borrowerClosed);
             expect(JSON.parse(fs.readFileSync(borrowerClosed, "utf8"))).toMatchObject({
@@ -434,7 +417,7 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
             expect(result.stdout).toContain("owner disconnected before group completion");
           }
           expect(result.stdout).toContain(
-            phase === "deletion"
+            phase === "deletion" || phase === "disposal"
               ? "[shard:ci-shutdown] end (exit 0)"
               : `[shard:ci-shutdown] [test] FAILED (exit ${shutdownSignal === "SIGINT" ? 130 : 143})`,
           );
@@ -471,8 +454,6 @@ syncFixtureBuiltinExports(["node:child_process", "node:fs", "node:fs/promises"])
             if (pid === undefined) {
               continue;
             }
-            // The command joins its process tree; nested wrappers join their
-            // borrowers and compiler before their own close can settle it.
             expect(isProcessAlive(pid)).toBe(false);
             expect(
               managedChild.inspectManagedProcessGroup(
@@ -492,7 +473,7 @@ it("rejects a live borrower when its owner closes during verification", ({
   signal,
 }) =>
   workerArtifacts.fixtureLifetime.run(async () => {
-    const { observeChild } = workerArtifacts.createFixtureCommands();
+    const { startPreparation } = workerArtifacts.createFixtureCommands();
     const controlled = createControlledWorkerCompiler(
       workerArtifacts.fixtureDirectory(),
       process.env,
@@ -500,18 +481,7 @@ it("rejects a live borrower when its owner closes during verification", ({
     );
     const owner = createVitestWorkerRun(controlled.env);
     const directory = owner.descriptor.directory;
-    const runManaged = managedChild.runManagedCommand;
-    const compilerLaunch = vi
-      .spyOn(managedChild, "runManagedCommand")
-      .mockImplementation((options) => {
-        if (
-          options.args?.[0] === path.join(repoRoot, "scripts/lib/vitest-worker-compiler.mts") &&
-          options.args[1] === directory
-        ) {
-          return runManaged({ ...options, args: controlled.args(directory) });
-        }
-        return runManaged(options);
-      });
+    const compilerLaunch = controlled.intercept(directory);
     const manifestFile = path.join(directory, "manifest.json");
     const started = createDeferred();
     const release = createDeferred();
@@ -537,39 +507,18 @@ it("rejects a live borrower when its owner closes during verification", ({
     });
     const stop = () => {
       release.resolve();
-      // Disposal must also start when a broken fixture times out before admission.
       void owner.dispose().catch(() => {});
     };
     signal.addEventListener("abort", stop, { once: true });
     try {
-      const child = spawn(process.execPath, ["--input-type=module", "--eval", preparationClient], {
-        detached: process.platform !== "win32",
-        stdio: ["ignore", "ignore", "pipe", "ipc"],
-      });
-      let stderr = "";
-      child.stderr!.on("data", (chunk) => {
-        stderr += String(chunk);
-      });
-      const completion = observeChild(
-        child,
-        owner.borrow(
-          child,
-          createVitestProcessCompletion({
-            child,
-            detached: process.platform !== "win32",
-          }),
-        ),
-      );
-      void workerArtifacts.fixtureLifetime.verifyCleanup(async () => {
-        await completion;
-      });
+      const { child, completion, stderr } = startPreparation(owner, process.env);
       await Promise.race([
         started.promise,
         completion.then(() => {
           throw new Error("Borrower exited before verification was held");
         }),
       ]);
-      expect(controlled.read()).toMatchObject([{ directory, inputs: 2, outputs: 2 }]);
+      expect(controlled.read()).toMatchObject([{ directory, inputs: 3, outputs: 3 }]);
       let disposed = false;
       const disposal = workerArtifacts.fixtureLifetime.track(
         owner.dispose().then(() => {
@@ -582,8 +531,8 @@ it("rejects a live borrower when its owner closes during verification", ({
       expect(child.signalCode).toBeNull();
       expect(fs.existsSync(directory)).toBe(true);
       release.resolve();
-      expect(await completion, stderr).toEqual({ code: 1, signal: null });
-      expect(stderr).toContain("owner is closing");
+      expect(await completion, stderr()).toEqual({ code: 1, signal: null });
+      expect(stderr()).toContain("owner is closing");
       await disposal;
       expect(fs.existsSync(directory)).toBe(false);
     } finally {

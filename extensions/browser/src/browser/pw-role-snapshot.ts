@@ -1,23 +1,16 @@
-/**
- * Playwright role snapshot helpers.
- *
- * Preserves native AI refs and finalizes browser snapshot budgets and deltas.
- */
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { REDACTED_FIELD_VALUE, VALUE_FIELD_ROLES } from "./sensitive-field-values.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
 
 type RoleRef = {
   role: string;
   name?: string;
-  /** Index used only when role+name duplicates exist. */
   nth?: number;
 };
 
-/** Mapping from generated role refs to role/name metadata. */
 export type RoleRefMap = Record<string, RoleRef>;
 
-/** Identity strategy used to compare consecutive ref-bearing snapshots. */
 export type RoleSnapshotIdentityMode = "role" | "aria";
 
 type RoleSnapshotStats = {
@@ -37,17 +30,12 @@ export type RoleSnapshotResult<T extends RoleRef = RoleRef> = {
 
 const ROLE_SNAPSHOT_TRUNCATION_MARKER = "[...TRUNCATED - page too large]";
 
-/** Options for filtering and compacting role snapshots. */
 export type RoleSnapshotOptions = {
-  /** Only include interactive elements (buttons, links, inputs, etc.). */
   interactive?: boolean;
-  /** Maximum depth to include (0 = root only). */
   maxDepth?: number;
-  /** Remove unnamed structural elements and empty branches. */
   compact?: boolean;
 };
 
-/** Read formatter-owned refs without interpreting names or scalar page content. */
 export function findRoleSnapshotLineRef(line: string): string | undefined {
   return parseSnapshotLine(line)?.ref;
 }
@@ -60,45 +48,13 @@ function getRoleSnapshotIdentityKey(
   return mode === "aria" ? ref : `${value.role}\0${value.name ?? ""}\0${value.nth ?? 0}`;
 }
 
-/** Build the stable identity set used for per-tab snapshot deltas. */
 export function getRoleSnapshotIdentityKeys<T extends RoleRef>(
   refs: Record<string, T>,
   mode: RoleSnapshotIdentityMode,
 ): Set<string> {
-  // Duplicate role+name elements are identified positionally by nth, so insertion can mark a
-  // sibling duplicate. This is acceptable: they are actor-indistinguishable without DOM backing.
   return new Set(
     Object.entries(refs).map(([ref, value]) => getRoleSnapshotIdentityKey(ref, value, mode)),
   );
-}
-
-/** Mark ref-bearing lines that were absent from the previous compatible snapshot. */
-function annotateRoleSnapshotDelta<T extends RoleRef>(params: {
-  lines: string[];
-  lineRefs: readonly (string | undefined)[];
-  refs: Record<string, T>;
-  mode: RoleSnapshotIdentityMode;
-  previousKeys: ReadonlySet<string>;
-}): boolean {
-  const markedKeys = new Set<string>();
-  for (const [index, line] of params.lines.entries()) {
-    const ref = params.lineRefs[index];
-    const value = ref && Object.hasOwn(params.refs, ref) ? params.refs[ref] : undefined;
-    if (!ref || !value) {
-      continue;
-    }
-    const key = getRoleSnapshotIdentityKey(ref, value, params.mode);
-    if (params.previousKeys.has(key)) {
-      continue;
-    }
-    params.lines[index] = `${line} [new]`;
-    markedKeys.add(key);
-  }
-  if (markedKeys.size === 0) {
-    return false;
-  }
-  params.lines.push(`${markedKeys.size} new element(s) since last snapshot`);
-  return true;
 }
 
 function truncateRoleSnapshot(lines: readonly string[], maxChars: number) {
@@ -117,7 +73,6 @@ function truncateRoleSnapshot(lines: readonly string[], maxChars: number) {
   return { snapshot: prefix ? `${prefix}\n\n${marker}` : marker, lineCount };
 }
 
-/** Apply the final output budget, then keep only refs present on complete output lines. */
 export function finalizeRoleSnapshot<T extends RoleRef>(params: {
   snapshot: string;
   refs: Record<string, T>;
@@ -139,13 +94,24 @@ export function finalizeRoleSnapshot<T extends RoleRef>(params: {
   let annotated = false;
   if (delta && previousKeys !== undefined) {
     lineRefs = sourceLines.map(findRoleSnapshotLineRef);
-    annotated = annotateRoleSnapshotDelta({
-      lines: sourceLines,
-      lineRefs,
-      refs: params.refs,
-      mode: delta.mode,
-      previousKeys,
-    });
+    const markedKeys = new Set<string>();
+    for (const [index, line] of sourceLines.entries()) {
+      const ref = lineRefs[index];
+      const value = ref && Object.hasOwn(params.refs, ref) ? params.refs[ref] : undefined;
+      if (!ref || !value) {
+        continue;
+      }
+      const key = getRoleSnapshotIdentityKey(ref, value, delta.mode);
+      if (previousKeys.has(key)) {
+        continue;
+      }
+      sourceLines[index] = `${line} [new]`;
+      markedKeys.add(key);
+    }
+    annotated = markedKeys.size > 0;
+    if (annotated) {
+      sourceLines.push(`${markedKeys.size} new element(s) since last snapshot`);
+    }
   }
   const sourceSnapshot = annotated ? sourceLines.join("\n") : params.snapshot;
   const truncated = maxChars !== undefined && sourceSnapshot.length > maxChars;
@@ -153,7 +119,6 @@ export function finalizeRoleSnapshot<T extends RoleRef>(params: {
   const snapshot = bounded?.snapshot ?? sourceSnapshot;
   const outputLines = truncated ? snapshot.split("\n") : sourceLines;
   const visibleRefs = new Set<string>();
-  // Delta suffixes and the truncation marker cannot introduce formatter-owned refs.
   const visibleLineCount = bounded?.lineCount ?? sourceLines.length;
   for (let index = 0; index < visibleLineCount; index += 1) {
     const ref = lineRefs ? lineRefs[index] : findRoleSnapshotLineRef(sourceLines[index]!);
@@ -207,8 +172,6 @@ function parseSnapshotLine(line: string) {
   }
   const prefix = entry[1]!;
   const content = entry[2]!;
-  // Playwright JSON-encodes names, then single-quotes YAML keys when required.
-  // Keep the token lexical here: the shared finalizer also consumes MCP text.
   const quoted = content.match(/^'((?:[^']|'')*)'(.*)$/s);
   const key = quoted ? quoted[1]!.replaceAll("''", "'") : content;
   const match = key.match(/^(\w+)(?:\s+("(?:\\.|[^"\\])*"))?(.*)$/s);
@@ -218,8 +181,6 @@ function parseSnapshotLine(line: string) {
   const roleRaw = match[1]!;
   let nameToken = match[2];
   let suffix = match[3]!;
-  // Slash-delimited names are emitted literally outside codegen mode. An
-  // unquoted YAML value cannot be part of that name (even if it contains '/').
   if (nameToken === undefined && suffix.startsWith(" /")) {
     const header = quoted ? suffix : suffix.split(/:(?=\s|$)/, 1)[0]!;
     const literal = header.match(/^ (\/(?:.*\/)?)/s);
@@ -228,8 +189,6 @@ function parseSnapshotLine(line: string) {
       suffix = suffix.slice(literal[0].length);
     }
   }
-  // Only consecutive bracket attributes inside the key belong to the formatter.
-  // Values, descriptions, nested brackets, and the quoted key's tail are page text.
   const attributes = suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0];
   const ref = attributes?.match(/\[ref=([^\][]+)\]/)?.[1];
   return {
@@ -292,7 +251,6 @@ function compactTree(lines: readonly string[]) {
   return compacted || "(empty)";
 }
 
-/** Normalize a role snapshot ref accepted by browser actions. */
 export function parseRoleRef(raw: string): string | null {
   const trimmed = raw.trim();
   const normalized = trimmed.startsWith("@")
@@ -304,14 +262,55 @@ export function parseRoleRef(raw: string): string | null {
 }
 
 function parseAiSnapshotRef(ref: string | undefined): string | null {
-  // Playwright's page-wide AI snapshots qualify element refs with a frame seq.
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
 }
 
-/**
- * Build a role snapshot from Playwright's AI snapshot output while preserving Playwright's own
- * aria-ref ids (e.g. ref=e13). This makes the refs self-resolving across calls.
- */
+export async function redactAiSnapshotFieldValues(
+  aiSnapshot: string,
+  isSensitiveRef: (ref: string) => Promise<boolean>,
+): Promise<string> {
+  const lines = aiSnapshot.split("\n");
+  const fields: Array<{ ref: string | null; values: Array<{ index: number; head: string }> }> = [];
+  for (const [index, line] of lines.entries()) {
+    const parsed = parseSnapshotLine(line);
+    if (!parsed || !VALUE_FIELD_ROLES.has(parsed.role)) {
+      continue;
+    }
+    const attributes = parsed.suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0] ?? "";
+    const tail = parsed.suffix.slice(attributes.length);
+    const values: Array<{ index: number; head: string }> = [];
+    if (/^: \S/.test(tail) && line.endsWith(tail)) {
+      values.push({ index, head: line.slice(0, line.length - tail.length + 2) });
+    } else if (tail === ":") {
+      const childIndent = getIndentLevel(line) + 1;
+      for (let child = index + 1; child < lines.length; child += 1) {
+        const childIndentLevel = getIndentLevel(lines[child]!);
+        if (childIndentLevel < childIndent) {
+          break;
+        }
+        const text = lines[child]!.match(/^\s*- text: /);
+        if (text && childIndentLevel === childIndent) {
+          values.push({ index: child, head: text[0] });
+        }
+      }
+    }
+    if (values.length) {
+      fields.push({ ref: parseAiSnapshotRef(parsed.ref), values });
+    }
+  }
+  await Promise.all(
+    fields.map(async ({ ref, values }) => {
+      if (ref && !(await isSensitiveRef(ref))) {
+        return;
+      }
+      for (const { index, head } of values) {
+        lines[index] = `${head}${REDACTED_FIELD_VALUE}`;
+      }
+    }),
+  );
+  return lines.join("\n");
+}
+
 export function buildRoleSnapshotFromAiSnapshot(
   aiSnapshot: string,
   suppliedOptions?: RoleSnapshotOptions,
@@ -321,13 +320,24 @@ export function buildRoleSnapshotFromAiSnapshot(
   const refs: RoleRefMap = {};
 
   const out: string[] | undefined = suppliedOptions === undefined ? undefined : [];
+  const ancestors: Array<{ indent: number; childDepth: number }> = [];
   for (const line of lines) {
-    const depth = getIndentLevel(line);
+    const indent = getIndentLevel(line);
+    let parent = ancestors.at(-1);
+    while (parent && parent.indent >= indent) {
+      ancestors.pop();
+      parent = ancestors.at(-1);
+    }
+    const depth = parent?.childDepth ?? 0;
+    const parsed = parseSnapshotLine(line);
+    if (parsed) {
+      const wrapper = parsed.role === "generic" && !parsed.nameToken;
+      ancestors.push({ indent, childDepth: depth + (wrapper ? 0 : 1) });
+    }
     if (options.maxDepth !== undefined && depth > options.maxDepth) {
       continue;
     }
 
-    const parsed = parseSnapshotLine(line);
     if (!parsed) {
       if (!options.interactive) {
         out?.push(line);

@@ -1,12 +1,3 @@
-/**
- * Minimal public surface we depend on from the Microsoft SDK types.
- *
- * Note: we intentionally avoid coupling to SDK classes with private members
- * (like TurnContext) in our own public signatures. The SDK's TS surface is also
- * stricter than what the runtime accepts (e.g. it allows plain activity-like
- * objects), so we model the minimal structural shape we rely on.
- */
-
 type MSTeamsActivity = {
   type: string;
   id?: string;
@@ -50,9 +41,7 @@ type MSTeamsActivity = {
   [key: string]: unknown;
 };
 
-/** Structural alias for ActivityParams — avoids tsgo resolution bugs with the bundled @microsoft/teams.api package. */
 type MSTeamsActivityParams = { type?: string; [key: string]: unknown };
-/** Structural alias for ActivityLike. */
 export type MSTeamsActivityLike = MSTeamsActivityParams | string;
 
 type MSTeamsStreamer = {
@@ -66,10 +55,7 @@ type MSTeamsStreamer = {
 export type MSTeamsTurnContext = {
   activity: MSTeamsActivity;
   sendActivity: (activity: MSTeamsActivityLike) => Promise<unknown>;
-  sendActivities: (activities: Array<MSTeamsActivityParams>) => Promise<unknown>;
   updateActivity: (activity: MSTeamsActivityParams) => Promise<{ id?: string } | void>;
-  deleteActivity: (activityId: string) => Promise<void>;
-  /** Resolve Bot Framework team metadata through this activity's regional service URL. */
   getTeamDetails?: (teamId: string) => Promise<{ aadGroupId?: string }>;
   stream?: MSTeamsStreamer;
 };

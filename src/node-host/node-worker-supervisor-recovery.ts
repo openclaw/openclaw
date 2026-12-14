@@ -1,10 +1,14 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
 import type { NodeWorkerLaunchReceipt, NodeWorkerLaunchStore } from "./node-worker-launch-store.js";
-import { inspectNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
+import {
+  getNodeWorkerBootIdentity,
+  inspectNodeWorkerProcessIdentity,
+} from "./node-worker-process-identity.js";
 import {
   NODE_WORKER_STOP_GRACE_MS,
   NODE_WORKER_FORCE_STOP_WAIT_MS,
@@ -28,7 +32,6 @@ export type NodeWorkerRecovery = {
   done: Promise<NodeWorkerLaunchReceipt>;
 };
 
-/** Bound caller waits without abandoning the supervisor's exact cleanup observation. */
 export function createNodeWorkerLaunchRecovery(
   options: Omit<
     Parameters<typeof recoverNodeWorkerLaunch>[0],
@@ -46,7 +49,9 @@ export function createNodeWorkerLaunchRecovery(
     if (
       !context.isRecoveryActive() ||
       receipt.state !== "running" ||
-      !["owned-anchor", "linux-subreaper"].includes(receipt.workerCleanupMode ?? "") ||
+      !["owned-anchor", "linux-subreaper", "windows-job"].includes(
+        receipt.workerCleanupMode ?? "",
+      ) ||
       !receipt.worker ||
       receipt.container
     ) {
@@ -69,9 +74,7 @@ export function createNodeWorkerLaunchRecovery(
     let recovery = recoveries.get(key);
     if (!recovery) {
       const done = recoverNodeWorkerLaunch(params).finally(() => {
-        if (recoveries.get(key)?.done === done) {
-          recoveries.delete(key);
-        }
+        recoveries.delete(key);
       });
       recovery = { params, done };
       recoveries.set(key, recovery);
@@ -87,27 +90,17 @@ export function createNodeWorkerLaunchRecovery(
     if (awaitCleanup) {
       return await recovery.done;
     }
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const observed = await Promise.race([
-        recovery.done,
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), NODE_WORKER_STOP_GRACE_MS);
-          timer.unref?.();
-        }),
-      ]);
-      if (observed !== null) {
-        return observed;
-      }
-      recovery.params.notifyCapacity = true;
-      return (await context.store.get(receipt.launchId)) ?? receipt;
-    } finally {
-      clearTimeout(timer);
+    const observed = await raceWithTimeout(recovery.done, NODE_WORKER_STOP_GRACE_MS, () => null, {
+      ref: false,
+    });
+    if (observed !== null) {
+      return observed;
     }
+    recovery.params.notifyCapacity = true;
+    return (await context.store.get(receipt.launchId)) ?? receipt;
   };
 }
 
-/** Reconcile stale launch ownership against its actual process or container authority. */
 async function recoverNodeWorkerLaunch(params: {
   receipt: NodeWorkerLaunchReceipt;
   store: NodeWorkerLaunchStore;
@@ -120,7 +113,6 @@ async function recoverNodeWorkerLaunch(params: {
   const { receipt } = params;
   const latest = async () => (await params.store.get(receipt.launchId)) ?? receipt;
   const stillOwned = async () => {
-    // Shutdown abandons this observation while the old worker keeps its durable slot.
     if (!params.isRecoveryActive()) {
       return false;
     }
@@ -136,13 +128,15 @@ async function recoverNodeWorkerLaunch(params: {
   if ((receipt.state !== "pending" && receipt.state !== "running") || !(await stillOwned())) {
     return latest();
   }
-  const previousSupervisor = inspectNodeWorkerProcessIdentity(receipt.supervisor);
+  const bootId = getNodeWorkerBootIdentity();
+  const rebooted = Boolean(receipt.bootId && bootId && receipt.bootId !== bootId);
+  const previousSupervisor = rebooted
+    ? "dead"
+    : inspectNodeWorkerProcessIdentity(receipt.supervisor);
   if (previousSupervisor !== "dead" && previousSupervisor !== "reused") {
     return latest();
   }
   if (!receipt.worker && params.containerLifecycle) {
-    // A pending container can exist before its identity reaches the journal.
-    // Sweep it before releasing the reservation, then revalidate any pending adoption.
     await params.containerLifecycle.initialize();
     if (!(await stillOwned())) {
       return latest();
@@ -156,25 +150,22 @@ async function recoverNodeWorkerLaunch(params: {
     if (!(await stillOwned())) {
       return latest();
     }
-    if (containerState === "unknown") {
+    if (containerState === "unknown" || containerState === "reused") {
       if (params.state === "cancelled") {
         return latest();
       }
       throw new Error(
-        `node worker container ${receipt.container.containerId} could not be inspected; restore its ${receipt.container.engine} engine before enabling worker hosting`,
+        containerState === "unknown"
+          ? `node worker container ${receipt.container.containerId} could not be inspected; restore its ${receipt.container.engine} engine before enabling worker hosting`
+          : `node worker launch ${receipt.launchId} lost its container ownership`,
       );
     }
-    if (containerState === "reused") {
-      if (params.state === "cancelled") {
-        return latest();
-      }
-      throw new Error(`node worker launch ${receipt.launchId} lost its container ownership`);
-    }
     await params.containerLifecycle.remove(receipt.container, receipt);
-  } else if (receipt.worker && receipt.workerCleanupMode === "linux-subreaper") {
-    // The surviving owner observes its original IPC parent loss and drains its
-    // scope. A replacement has neither child wait ownership nor a retained pidfd:
-    // never turn a procfs identity check into permission to signal a numeric PID.
+  } else if (
+    !rebooted &&
+    receipt.worker &&
+    (receipt.workerCleanupMode === "linux-subreaper" || receipt.workerCleanupMode === "windows-job")
+  ) {
     let owner = inspectNodeWorkerProcessIdentity(receipt.worker);
     while (owner === "live" && (await stillOwned())) {
       await delay(25);
@@ -183,13 +174,15 @@ async function recoverNodeWorkerLaunch(params: {
     if (owner !== "dead" && owner !== "reused") {
       return latest();
     }
-    if ((await params.store.getMatching(receipt))?.workerDescendantsReaped !== true) {
+    if (receipt.workerCleanupMode === "windows-job") {
+      await delay(NODE_WORKER_STOP_GRACE_MS);
+    } else if ((await params.store.getMatching(receipt))?.workerDescendantsReaped !== true) {
       log.warn(
         `Worker ${receipt.launchId} lost its native process owner without recorded descendant extinction; capacity remains reserved.`,
       );
       return latest();
     }
-  } else if (receipt.worker) {
+  } else if (!rebooted && receipt.worker) {
     const worker = receipt.worker;
     let workerState = inspectOwnedNodeWorkerTree(worker);
     if (workerState === "unknown") {
@@ -203,12 +196,8 @@ async function recoverNodeWorkerLaunch(params: {
       if (ownedAnchor) {
         await signalOwnedNodeWorkerAnchor(receipt.worker, stillOwned);
       } else {
-        // Missing mode retains the released v2026.9.4 direct-worker group contract.
         await signalOwnedNodeWorkerTree(receipt.worker, "SIGTERM");
       }
-      // The supervisor bounds caller waits while retaining this cleanup observation.
-      // Never kill the anchor that retains nested lineage evidence. If it disappears,
-      // recovery needs its durable completion fact as well as group extinction.
       workerState = await waitForOwnedNodeWorkerTreeDeath(
         receipt.worker,
         ownedAnchor ? undefined : NODE_WORKER_STOP_GRACE_MS,
@@ -221,7 +210,6 @@ async function recoverNodeWorkerLaunch(params: {
         workerState === "live" &&
         (await params.store.getMatching(receipt))?.workerLineageSettled === true
       ) {
-        // Anchor exit can precede the kernel's final removal of its killed group.
         workerState = await waitForOwnedNodeWorkerTreeDeath(worker, undefined, stillOwned);
       }
       if (workerState === "live" && !ownedAnchor) {
@@ -249,56 +237,30 @@ async function recoverNodeWorkerLaunch(params: {
       return latest();
     }
   }
-  const recoveryClosed = new Error("node worker launch recovery is closed");
-  const recoveryCancelled = new Error("node worker launch recovery was cancelled before admission");
-  while (true) {
-    if (!(await stillOwned())) {
-      return latest();
-    }
-    const state = params.state ?? "interrupted";
-    try {
-      return await params.capacity.finish(
-        {
-          launchId: receipt.launchId,
-          planHash: receipt.planHash,
-          supervisor: receipt.supervisor,
-          worker: receipt.worker,
-          state,
-          errorText:
-            state === "cancelled"
-              ? "node worker launch cancelled"
-              : receipt.worker
-                ? "node host stopped before the worker launch completed"
-                : "node host stopped before the worker launch started",
-        },
-        params.notifyCapacity,
-        {
-          assertCurrent: () => {
-            // Journal admission can yield after the last durable ownership read.
-            if (!params.isRecoveryActive()) {
-              throw recoveryClosed;
-            }
-            if (state === "interrupted" && params.state === "cancelled") {
-              throw recoveryCancelled;
-            }
-          },
-        },
-      );
-    } catch (error) {
-      if (error === recoveryClosed) {
-        return latest();
-      }
-      // The journal only invokes this guard before its transaction grant. An exact
-      // refusal permits the one-way cancellation upgrade; delivery failures do not.
-      if (error === recoveryCancelled) {
-        continue;
-      }
-      throw error;
-    }
+  if (!(await stillOwned())) {
+    return latest();
   }
+  const state = params.state ?? "interrupted";
+  return params.capacity.finish(
+    {
+      launchId: receipt.launchId,
+      planHash: receipt.planHash,
+      supervisor: receipt.supervisor,
+      worker: receipt.worker,
+      state,
+      errorText:
+        state === "cancelled"
+          ? "node worker launch cancelled"
+          : rebooted
+            ? "node host rebooted before the worker launch completed"
+            : receipt.worker
+              ? "node host stopped before the worker launch completed"
+              : "node host stopped before the worker launch started",
+    },
+    params.notifyCapacity,
+  );
 }
 
-/** Persist an observed physical exit before releasing its active owner and turn waiters. */
 export function createNodeWorkerTerminalReconciliation(options: {
   active: Map<string, NodeWorkerActiveOwnership>;
   turns: NodeWorkerTurnStore;
@@ -312,8 +274,6 @@ export function createNodeWorkerTerminalReconciliation(options: {
     }
     const operation = (async () => {
       if (active.cancelledTurn) {
-        // Gateway authority may close before worker finishing. The physical failure
-        // remains separate, and neither journal can settle before process cleanup.
         const turn = await options.turns.finish({
           expected: active.cancelledTurn,
           ownerLaunchId: active.launchId,
@@ -344,9 +304,7 @@ export function createNodeWorkerTerminalReconciliation(options: {
       return receipt;
     })();
     const pending = operation.finally(() => {
-      if (active.reconciliation === pending) {
-        active.reconciliation = undefined;
-      }
+      active.reconciliation = undefined;
     });
     active.reconciliation = pending;
     return pending;

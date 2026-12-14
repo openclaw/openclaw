@@ -1,7 +1,7 @@
-// Archive artifact bytes and publication; no session lifecycle or database orchestration.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { parentPort, workerData } from "node:worker_threads";
 import { syncDirectoryBestEffortSync } from "../../infra/directory-durability.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import {
@@ -14,12 +14,20 @@ import {
   isSessionArchiveArtifactName,
   type SessionArchiveReason,
 } from "./artifacts.js";
+import { SQLITE_COLD_PREPARATION_CHILD } from "./session-accessor.sqlite-archive-types.js";
 
 export const MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES = 256 * 1024 * 1024;
 
-// Leave room under the 255-byte component limit for timestamps, generations,
-// compression suffixes, and staging UUIDs. Raising this can break publication.
 const MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES = 96;
+
+export function trackSqliteArchiveTemporaryFile(filePath: string, retained: boolean): void {
+  const message = { type: "archive-temporary-file", filePath, retained };
+  if (workerData?.type === "sqlite-transcript-archive-v2") {
+    parentPort?.postMessage(message, []);
+  } else if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD) {
+    process.send?.(message);
+  }
+}
 
 function resolveRegisteredArchiveSessionIdComponent(sessionId: string): string {
   if (Buffer.byteLength(sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES) {
@@ -71,19 +79,17 @@ export function resolveRegisteredSqliteTranscriptArchiveName(params: {
   );
 }
 
-function findMatchingSqliteTranscriptArchive(params: {
-  archiveDirectory: string;
-  content: string;
-  reason: SessionArchiveReason;
-  sessionId: string;
-}): string | null {
+function findMatchingSqliteTranscriptArchive(
+  params: Parameters<typeof writeTranscriptArchive>[0],
+  expectedBytes: number,
+): string | null {
   let entries: string[];
   try {
     entries = fs.readdirSync(params.archiveDirectory);
   } catch {
     return null;
   }
-  const prefix = `${params.sessionId}.jsonl.${params.reason}.`;
+  const prefix = `${params.sessionId}.jsonl.deleted.`;
   for (const entry of entries) {
     if (!entry.startsWith(prefix) || !isSessionArchiveArtifactName(entry)) {
       continue;
@@ -95,10 +101,10 @@ function findMatchingSqliteTranscriptArchive(params: {
       if (!stat.isFile()) {
         continue;
       }
-      if (!compressed && stat.size !== Buffer.byteLength(params.content, "utf8")) {
+      if (!compressed && stat.size !== expectedBytes) {
         continue;
       }
-      if (readSessionArchiveContentSync(archivePath) === params.content) {
+      if (readSessionArchiveContentSync(archivePath, expectedBytes) === params.content) {
         return archivePath;
       }
     } catch {
@@ -108,26 +114,23 @@ function findMatchingSqliteTranscriptArchive(params: {
   return null;
 }
 
-/** Writes or reuses a transcript archive and returns its durable path. */
 export function writeTranscriptArchive(params: {
   archiveDirectory: string;
   content: string;
-  reason: SessionArchiveReason;
   sessionId: string;
 }): string {
   fs.mkdirSync(params.archiveDirectory, { recursive: true });
-  const existing = findMatchingSqliteTranscriptArchive(params);
+  const expectedBytes = Buffer.byteLength(params.content, "utf8");
+  const existing = findMatchingSqliteTranscriptArchive(params, expectedBytes);
   if (existing) {
     return existing;
   }
-  // Archives are the long-lived cold tier; compress when the runtime can so
-  // keep-forever retention stays cheap. Plain JSONL is the Bun/older fallback.
   const encoded = encodeSessionArchiveContent(params.content);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const archivePath = `${resolveSqliteTranscriptArchivePath({
       archiveDirectory: params.archiveDirectory,
       identityOwner: "filename",
-      reason: params.reason,
+      reason: "deleted",
       sessionId: params.sessionId,
       nowMs: Date.now() + attempt,
     })}${encoded.suffix}`;
@@ -139,10 +142,7 @@ export function writeTranscriptArchive(params: {
       writeDurableFileExclusive(tempPath, encoded.bytes);
       fs.renameSync(tempPath, archivePath);
       syncDirectoryBestEffortSync(params.archiveDirectory);
-      // Full readback is bounded by the same single-generation content held by
-      // this Worker (Node string limits cap both); a partial
-      // or corrupt archive must fail here, before any rows are reclaimed.
-      if (readSessionArchiveContentSync(archivePath) !== params.content) {
+      if (readSessionArchiveContentSync(archivePath, expectedBytes) !== params.content) {
         fs.rmSync(archivePath, { force: true });
         throw new Error(`SQLite transcript archive verification failed for ${params.sessionId}`);
       }
@@ -158,15 +158,18 @@ export function writeTranscriptArchive(params: {
   throw new Error(`Could not create SQLite transcript archive for ${params.sessionId}`);
 }
 
-// Windows rejects fsync on read-only handles, so keep the exclusive writable
-// descriptor open through both the write and durability boundary.
 function writeDurableFileExclusive(filePath: string, content: Buffer): void {
   const fd = fs.openSync(filePath, "wx", 0o600);
   try {
-    fs.writeFileSync(fd, content);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+    try {
+      fs.writeFileSync(fd, content);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    fs.rmSync(filePath, { force: true });
+    throw error;
   }
 }
 
@@ -174,7 +177,6 @@ export function hashSessionArchiveBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Publishes one exact canonical archive without directory scans or replacement. */
 export function publishEncodedSessionTranscriptArchive(params: {
   archiveDirectory: string;
   archiveName: string;
@@ -198,6 +200,7 @@ export function publishEncodedSessionTranscriptArchive(params: {
   }
 
   const tempPath = `${archivePath}.${randomUUID()}.tmp`;
+  trackSqliteArchiveTemporaryFile(tempPath, true);
   writeDurableFileExclusive(tempPath, Buffer.from(params.bytes));
   try {
     fs.linkSync(tempPath, archivePath);
@@ -207,6 +210,7 @@ export function publishEncodedSessionTranscriptArchive(params: {
     }
   } finally {
     fs.rmSync(tempPath, { force: true });
+    trackSqliteArchiveTemporaryFile(tempPath, false);
   }
   syncDirectoryBestEffortSync(archiveDirectory);
   if (hashSessionArchiveBytes(fs.readFileSync(archivePath)) !== params.sha256) {

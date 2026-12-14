@@ -11,7 +11,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { readAgentDeletionJournal } from "../state/agent-deletion-journal.js";
+import { readAgentDeletionJournalForCreation } from "../state/agent-deletion-journal.read.js";
 import { resolveUserPath } from "../utils.js";
 import { createAgent, validateAgentIdInput, type CreateAgentSuccess } from "./agent-create.js";
 import { loadAgentTeamPreset, loadAgentRole, validateAgentTeamMemberIds } from "./agent-roles.js";
@@ -29,7 +29,6 @@ type TeamResult =
     }
   | { status: "error"; message: string; retainedAgents?: CreateAgentSuccess[] };
 
-/** Create a directed fleet through the same lifecycle owner as individual agents. */
 export async function createAgentTeam(
   params: {
     preset?: string;
@@ -56,7 +55,6 @@ export async function createAgentTeam(
   if (memberIdsError) {
     return { status: "error", message: memberIdsError };
   }
-  // Validate every role before any agent becomes visible.
   await Promise.all(members.map(({ role }) => loadAgentRole(role)));
   const coordinatorId = ids[0]!;
 
@@ -85,7 +83,6 @@ export async function createAgentTeam(
       (params.bootstrapFirstAgent === true ||
         !snapshot.exists ||
         isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? lockedConfig));
-    // An established implicit main is still an agent; only first-agent setup replaces it.
     const existingIds = new Set(
       bootstrapFirstAgent
         ? []
@@ -98,8 +95,9 @@ export async function createAgentTeam(
         message: `Agents already exist: ${collisions.join(", ")}. Choose another coordinator or --prefix.`,
       };
     }
-    const pending = ids.filter((id) => {
-      const deletion = readAgentDeletionJournal(id, {}, "runtime");
+    const deletions = await Promise.all(ids.map((id) => readAgentDeletionJournalForCreation(id)));
+    const pending = ids.filter((_id, index) => {
+      const deletion = deletions[index];
       return deletion && !deletion.cleanupCompleted;
     });
     if (pending.length) {

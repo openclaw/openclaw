@@ -1,14 +1,9 @@
-/**
- * Shared table formatting helpers for session commands.
- *
- * Cleanup and listing share display labels; terminal-core owns column layout.
- */
 import { splitGraphemes } from "../../packages/terminal-core/src/ansi.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
-import type { SessionActor } from "../config/sessions/session-entry-provenance.js";
+import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 
 export function toSessionDisplayRow(key: string, entry: SessionEntry) {
@@ -32,7 +27,7 @@ export function toSessionDisplayRow(key: string, entry: SessionEntry) {
     color: entry?.color,
     status: entry?.status,
     visibility: entry?.visibility ?? "shared",
-    createdActor: entry?.createdActor,
+    createdActor: resolveSessionCreatorActor(entry?.createdActor),
     owner: entry?.owner,
     participants: entry?.participants,
     participantCount: entry?.participantCount,
@@ -46,6 +41,7 @@ export function toSessionDisplayRow(key: string, entry: SessionEntry) {
     responseUsage: entry?.responseUsage,
     groupActivation: entry?.groupActivation,
     inputTokens: entry?.inputTokens,
+    usageReport: entry?.usageReport,
     outputTokens: entry?.outputTokens,
     totalTokens: entry?.totalTokens,
     totalTokensFresh: entry?.totalTokensFresh,
@@ -66,18 +62,12 @@ export function toSessionDisplayRows(store: Record<string, SessionEntry>) {
     .toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
-function truncateSessionKey(key: string): string {
-  const graphemes = splitGraphemes(key);
-  if (graphemes.length <= 26) {
-    return key;
-  }
-  // Keep both the stable prefix and suffix; the tail often contains direct
-  // recipient or runtime identifiers that distinguish otherwise similar keys.
-  return `${graphemes.slice(0, 16).join("")}...${graphemes.slice(-6).join("")}`;
-}
-
 export function formatSessionKeyCell(key: string, rich: boolean): string {
-  const label = truncateSessionKey(sanitizeTerminalText(key));
+  let label = sanitizeTerminalText(key);
+  const graphemes = splitGraphemes(label);
+  if (graphemes.length > 26) {
+    label = `${graphemes.slice(0, 16).join("")}...${graphemes.slice(-6).join("")}`;
+  }
   return rich ? theme.accent(label) : label;
 }
 
@@ -89,10 +79,6 @@ export function formatSessionAgeCell(updatedAt: number | null | undefined, rich:
 export function formatSessionModelCell(model: string | null | undefined, rich: boolean): string {
   const label = sanitizeTerminalText(model ?? "unknown");
   return rich ? theme.info(label) : label;
-}
-
-function formatSessionActor(actor: SessionActor): string {
-  return actor.label?.trim() || actor.id?.trim() || actor.type;
 }
 
 export function formatSessionFlagsCell(
@@ -117,7 +103,6 @@ export function formatSessionFlagsCell(
   rich: boolean,
 ): string {
   const owner = row.owner?.actor ?? row.createdActor;
-  // Match the canonical session-row participant preview bound.
   const participants = (row.participants ?? [])
     .slice(0, 4)
     .map(({ identity, label }) => label?.trim() || `${identity.type}:${identity.id}`);
@@ -140,7 +125,7 @@ export function formatSessionFlagsCell(
     row.systemSent ? "system" : null,
     row.abortedLastRun ? "aborted" : null,
     row.visibility ? `visibility:${row.visibility}` : null,
-    owner ? `owner:${formatSessionActor(owner)}` : null,
+    owner ? `owner:${owner.label?.trim() || owner.id?.trim() || owner.type}` : null,
     participantSummary ? `participants:${participantSummary}` : null,
     row.runtimePolicySessionKey ? `policy:${row.runtimePolicySessionKey}` : null,
     row.sessionId ? `id:${row.sessionId}` : null,

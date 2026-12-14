@@ -19,6 +19,12 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import { pruneMapToMaxSize } from "./map-size.js";
+import {
+  INSTALLATION_COUNT_HEADER,
+  INSTALLATION_COUNT_USER_AGENT,
+  parseInstallationCountCapability,
+} from "./telemetry-installation-count.js";
+import type { TelemetryWorkerOperations } from "./telemetry-store.worker.js";
 import type { SuccessfulTelemetryState, TelemetryState } from "./telemetry-worker-contract.js";
 
 const DEFAULT_TELEMETRY_ENDPOINT = "https://telemetry.openclaw.ai/api/latest-version";
@@ -59,23 +65,19 @@ type TelemetryStatusReason =
   | "never-asked"
   | "update-disabled";
 
-type TelemetryUpdateOptions = {
-  surface: TelemetrySurface;
-  fetchImpl?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-  nowMs?: number;
-};
-
 const TelemetryResponseSchema = z.object({
   version: z.string().trim().min(1),
   note: z.string().optional(),
 });
 
 let lastFailedAttempt: { at: number; endpoint: string; stateDirectory?: string } | undefined;
-type TelemetryCheckOutcome = {
-  update: TelemetryUpdate | null;
-  networkAttempted: boolean;
-};
-let inFlightUpdate: Promise<TelemetryCheckOutcome> | undefined;
+const inFlightUpdates = new Map<string, Promise<TelemetryUpdate | null>>();
+const scopedInFlightUpdates = new WeakMap<AbortSignal, typeof inFlightUpdates>();
+
+function telemetryRequestSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 const pendingSuccesses = new Map<string, SuccessfulTelemetryState>();
 
 type TelemetryStorage = { databasePath: string; worker?: OpenClawStateWorkerContext };
@@ -85,31 +87,79 @@ function captureTelemetryStorage(): TelemetryStorage {
   try {
     return { databasePath, worker: captureOpenClawStateWorkerContext({ path: databasePath }) };
   } catch {
-    // Storage admission failures retain the same best-effort read and success-cache behavior.
     return { databasePath };
   }
 }
 
-/**
- * CI jobs are not installs. Left unchecked they outnumber operators by orders of
- * magnitude and make version and platform counts meaningless, and someone else's
- * pipeline should not report to us on every job either. A configured endpoint
- * means the caller is deliberately exercising this path, so it still reports.
- */
-function isAutomatedEnvironment(): boolean {
-  if (process.env.OPENCLAW_TELEMETRY_ENDPOINT?.trim()) {
+function isAutomatedEnvironment(endpoint = resolveTelemetryEndpoint()): boolean {
+  if (!isTruthyEnvValue(process.env.CI)) {
     return false;
   }
-  return isTruthyEnvValue(process.env.CI);
+  try {
+    return (
+      new URL(endpoint).hostname.replace(/\.$/, "") === new URL(DEFAULT_TELEMETRY_ENDPOINT).hostname
+    );
+  } catch {
+    return true;
+  }
 }
 
-function isUpdateCheckDisabled(config: OpenClawConfig): boolean {
+function isUpdateCheckDisabled(
+  config: OpenClawConfig,
+  endpoint = resolveTelemetryEndpoint(),
+): boolean {
   return (
     config.update?.checkOnStart === false ||
     isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE) ||
-    isAutomatedEnvironment() ||
+    isAutomatedEnvironment(endpoint) ||
     resolveIsNixMode()
   );
+}
+
+function isInstallationCountEnabled(config: OpenClawConfig): boolean {
+  return (
+    !isDoNotTrackEnabled() &&
+    (config.telemetry?.enabled === true ||
+      (config.telemetry?.enabled !== false && !config.telemetry?.consentedAt))
+  );
+}
+
+async function reportInstallationCount(
+  context: TelemetryStorage,
+  endpoint: string,
+  day: number,
+  getConfig: () => OpenClawConfig,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    const config = getConfig();
+    if (
+      signal?.aborted ||
+      !context.worker ||
+      isUpdateCheckDisabled(config, endpoint) ||
+      !isInstallationCountEnabled(config)
+    ) {
+      return;
+    }
+    const count = await runOpenClawStateWorkerOperation(context.worker, (scope) =>
+      scope.execute({ type: "telemetry.claimInstallationCount", input: { endpoint, day } }),
+    );
+    const currentConfig = getConfig();
+    if (
+      count === null ||
+      isUpdateCheckDisabled(currentConfig, endpoint) ||
+      !isInstallationCountEnabled(currentConfig)
+    ) {
+      return;
+    }
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "User-Agent": INSTALLATION_COUNT_USER_AGENT, [INSTALLATION_COUNT_HEADER]: count },
+      redirect: "error",
+      signal: telemetryRequestSignal(signal),
+    });
+    await response.body?.cancel();
+  } catch {}
 }
 
 function isDoNotTrackEnabled(): boolean {
@@ -117,24 +167,25 @@ function isDoNotTrackEnabled(): boolean {
   return value === "1" || value === "true";
 }
 
-async function countRecentSessions(context: TelemetryStorage, nowMs: number): Promise<number> {
+async function readTelemetry<Type extends "telemetry.readState" | "telemetry.countRecentSessions">(
+  context: TelemetryStorage,
+  type: Type,
+  input: TelemetryWorkerOperations[Type]["input"],
+  fallback: TelemetryWorkerOperations[Type]["output"],
+): Promise<TelemetryWorkerOperations[Type]["output"]> {
   if (!context.worker) {
-    return 0;
+    return fallback;
   }
   try {
     return (
       (await runOpenClawStateWorkerOperation(
         context.worker,
-        (scope) =>
-          scope.execute({
-            type: "telemetry.countRecentSessions",
-            input: { sinceMs: nowMs - TELEMETRY_CHECK_INTERVAL_MS },
-          }),
+        (scope) => scope.execute({ type, input }),
         { existingOnly: true },
-      )) ?? 0
+      )) ?? fallback
     );
   } catch {
-    return 0;
+    return fallback;
   }
 }
 
@@ -142,25 +193,12 @@ function resolveTelemetryEndpoint(): string {
   return process.env.OPENCLAW_TELEMETRY_ENDPOINT?.trim() || DEFAULT_TELEMETRY_ENDPOINT;
 }
 
-export function buildTelemetryUserAgent(surface: TelemetrySurface): string {
-  return `openclaw/${VERSION} (${process.platform}; node/${process.versions.node}; ${process.arch}; ${surface})`;
+export function buildTelemetryUserAgent(): string {
+  return `openclaw/${VERSION} (${process.platform}; node/${process.versions.node}; ${process.arch}; gateway)`;
 }
 
-async function readTelemetryState(context: TelemetryStorage): Promise<TelemetryState> {
-  if (!context.worker) {
-    return {};
-  }
-  try {
-    return (
-      (await runOpenClawStateWorkerOperation(
-        context.worker,
-        (scope) => scope.execute({ type: "telemetry.readState", input: undefined }),
-        { existingOnly: true },
-      )) ?? {}
-    );
-  } catch {
-    return {};
-  }
+function readTelemetryState(context: TelemetryStorage): Promise<TelemetryState> {
+  return readTelemetry(context, "telemetry.readState", undefined, {});
 }
 
 async function persistTelemetrySuccess(
@@ -179,11 +217,8 @@ async function persistTelemetrySuccess(
         pendingSuccesses.delete(key);
         return persisted;
       });
-    } catch {
-      // Retain the accepted response below when its local write fails.
-    }
+    } catch {}
   }
-  // A failed local write must not discard an accepted response or trigger another daily report.
   pendingSuccesses.delete(key);
   pendingSuccesses.set(key, state);
   pruneMapToMaxSize(pendingSuccesses, TELEMETRY_PENDING_SUCCESS_LIMIT);
@@ -195,6 +230,7 @@ export async function resolveTelemetryStatus(config: OpenClawConfig): Promise<{
   reason: TelemetryStatusReason;
   endpoint: string;
   lastPingAt?: number;
+  installationCountEnabled: boolean;
 }> {
   let reason: TelemetryStatusReason;
   if (isAutomatedEnvironment()) {
@@ -218,6 +254,8 @@ export async function resolveTelemetryStatus(config: OpenClawConfig): Promise<{
     reason,
     endpoint,
     ...(lastPingAt === undefined ? {} : { lastPingAt }),
+    installationCountEnabled:
+      !isUpdateCheckDisabled(config, endpoint) && isInstallationCountEnabled(config),
   };
 }
 
@@ -281,29 +319,43 @@ async function prepareTelemetryPayload(
       providerFamilies,
       plugins,
       pluginsEnabled: enabledPlugins.length,
-      sessionsLast24h: await countRecentSessions(context, Date.now()),
+      sessionsLast24h: await readTelemetry(
+        context,
+        "telemetry.countRecentSessions",
+        { sinceMs: Date.now() - TELEMETRY_CHECK_INTERVAL_MS },
+        0,
+      ),
     },
   };
 }
 
 export async function checkTelemetryUpdate(
   getConfig: () => OpenClawConfig,
-  options: TelemetryUpdateOptions,
+  signal?: AbortSignal,
 ): Promise<TelemetryUpdate | null> {
   const config = getConfig();
-  if (isUpdateCheckDisabled(config)) {
+  if (signal?.aborted || isUpdateCheckDisabled(config)) {
     return null;
   }
 
-  const precedingCheck = inFlightUpdate;
   const endpoint = resolveTelemetryEndpoint();
   const context = captureTelemetryStorage();
-  const pendingKey = JSON.stringify([endpoint, context.databasePath]);
-  const nowMs = options.nowMs ?? Date.now();
+  const pendingKey = JSON.stringify([
+    endpoint,
+    context.worker?.admission.coordinationKey ?? context.databasePath,
+  ]);
+  let flights = signal ? scopedInFlightUpdates.get(signal) : inFlightUpdates;
+  if (!flights && signal) {
+    flights = new Map();
+    scopedInFlightUpdates.set(signal, flights);
+  }
+  const inFlight = flights?.get(pendingKey);
+  if (inFlight) {
+    return inFlight;
+  }
+  const nowMs = Date.now();
   const stateDirectory = process.env.OPENCLAW_STATE_DIR;
-  const check = async (
-    preceding: Promise<TelemetryCheckOutcome> | undefined,
-  ): Promise<TelemetryCheckOutcome> => {
+  const check = async (): Promise<TelemetryUpdate | null> => {
     let state = await readTelemetryState(context);
     const pending = pendingSuccesses.get(pendingKey);
     if (pending) {
@@ -317,43 +369,28 @@ export async function checkTelemetryUpdate(
       ? { version: state.latestVersion, ...(state.note ? { note: state.note } : {}) }
       : null;
     if (
-      state.lastPingAt !== undefined &&
-      nowMs >= state.lastPingAt &&
-      nowMs - state.lastPingAt < TELEMETRY_CHECK_INTERVAL_MS
+      (state.lastPingAt !== undefined &&
+        nowMs >= state.lastPingAt &&
+        nowMs - state.lastPingAt < TELEMETRY_CHECK_INTERVAL_MS) ||
+      process.env.VITEST !== undefined ||
+      process.env.NODE_ENV === "test" ||
+      (lastFailedAttempt?.endpoint === endpoint &&
+        lastFailedAttempt.stateDirectory === stateDirectory &&
+        nowMs >= lastFailedAttempt.at &&
+        nowMs - lastFailedAttempt.at < TELEMETRY_FAILURE_BACKOFF_MS)
     ) {
-      return { update: cached, networkAttempted: false };
+      return cached;
     }
-    if (
-      !options.fetchImpl &&
-      (process.env.VITEST !== undefined || process.env.NODE_ENV === "test")
-    ) {
-      return { update: cached, networkAttempted: false };
-    }
-    if (
-      lastFailedAttempt?.endpoint === endpoint &&
-      lastFailedAttempt.stateDirectory === stateDirectory &&
-      nowMs >= lastFailedAttempt.at &&
-      nowMs - lastFailedAttempt.at < TELEMETRY_FAILURE_BACKOFF_MS
-    ) {
-      return { update: cached, networkAttempted: false };
-    }
-    if (preceding) {
-      const outcome = await preceding;
-      if (outcome.networkAttempted) {
-        return outcome;
-      }
-      const current = inFlightUpdate;
-      if (!current) {
-        inFlightUpdate = pendingCheck;
-      }
-      return await check(current);
-    }
-    let networkAttempted = false;
 
     try {
-      const featureStatsEnabled = config.telemetry?.enabled === true && !isDoNotTrackEnabled();
+      const dispatchConfig = getConfig();
+      if (isUpdateCheckDisabled(dispatchConfig, endpoint)) {
+        return cached;
+      }
+      const featureStatsEnabled =
+        dispatchConfig.telemetry?.enabled === true && !isDoNotTrackEnabled();
       const headers: Record<string, string> = {
-        "User-Agent": buildTelemetryUserAgent(options.surface),
+        "User-Agent": buildTelemetryUserAgent(),
       };
       const init: RequestInit = {
         method: featureStatsEnabled ? "POST" : "GET",
@@ -362,12 +399,12 @@ export async function checkTelemetryUpdate(
       if (featureStatsEnabled) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(
-          await prepareTelemetryPayload(config, { surface: options.surface }, context),
+          await prepareTelemetryPayload(dispatchConfig, { surface: "gateway" }, context),
         );
       }
       const currentConfig = getConfig();
-      if (isUpdateCheckDisabled(currentConfig)) {
-        return { update: cached, networkAttempted };
+      if (isUpdateCheckDisabled(currentConfig, endpoint)) {
+        return cached;
       }
       if (
         featureStatsEnabled &&
@@ -377,48 +414,45 @@ export async function checkTelemetryUpdate(
         delete headers["Content-Type"];
         delete init.body;
       }
-      init.signal = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
-      networkAttempted = true;
-      const response = await (options.fetchImpl ?? fetch)(endpoint, init);
-      if (response.status !== 200) {
-        lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
-        return { update: cached, networkAttempted };
-      }
-      const parsed = TelemetryResponseSchema.parse(
-        await readProviderJsonResponse(response, "Telemetry update response"),
-      );
-      const note = parsed.note?.trim().slice(0, TELEMETRY_NOTE_MAX_LENGTH);
-      const persisted = await persistTelemetrySuccess(
-        pendingKey,
-        {
-          lastPingAt: nowMs,
-          latestVersion: parsed.version,
-          ...(note ? { note } : {}),
-        },
-        context,
-      );
-      lastFailedAttempt = undefined;
-      return {
-        update: {
+      init.signal = telemetryRequestSignal(signal);
+      init.redirect = isTruthyEnvValue(process.env.CI) ? "error" : "follow";
+      const response = await fetch(endpoint, init);
+      if (response.status === 200) {
+        const countDay = parseInstallationCountCapability(
+          response.headers.get(INSTALLATION_COUNT_HEADER),
+        );
+        const parsed = TelemetryResponseSchema.parse(
+          await readProviderJsonResponse(response, "Telemetry update response"),
+        );
+        const note = parsed.note?.trim().slice(0, TELEMETRY_NOTE_MAX_LENGTH);
+        const persisted = await persistTelemetrySuccess(
+          pendingKey,
+          {
+            lastPingAt: nowMs,
+            latestVersion: parsed.version,
+            ...(note ? { note } : {}),
+          },
+          context,
+        );
+        lastFailedAttempt = undefined;
+        if (countDay !== null && !response.redirected) {
+          await reportInstallationCount(context, endpoint, countDay, getConfig, signal);
+        }
+        return {
           version: persisted.latestVersion,
           ...(persisted.note ? { note: persisted.note } : {}),
-        },
-        networkAttempted,
-      };
-    } catch {
+        };
+      }
+    } catch {}
+    if (!signal?.aborted) {
       lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
-      return { update: cached, networkAttempted };
     }
+    return cached;
   };
 
-  // Publish completion only after the owning slot is released; a cached result is not a request.
-  const pendingCheck = check(precedingCheck).finally(() => {
-    if (inFlightUpdate === pendingCheck) {
-      inFlightUpdate = undefined;
-    }
+  const checking = check().finally(() => {
+    flights?.delete(pendingKey);
   });
-  if (!precedingCheck) {
-    inFlightUpdate = pendingCheck;
-  }
-  return (await pendingCheck).update;
+  flights?.set(pendingKey, checking);
+  return checking;
 }

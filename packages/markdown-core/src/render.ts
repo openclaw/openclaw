@@ -1,32 +1,29 @@
 import { applyConstructFallbacks } from "./construct-fallbacks.js";
 import type { FormatCapabilityProfile } from "./format-capabilities.js";
+import type { MarkdownIRWithMetadata } from "./ir-metadata.js";
 import {
   copyMarkdownLinkSpan,
   isAutoLinkedMarkdownLink,
+  MARKDOWN_STYLE_ORDER as STYLE_ORDER,
   type MarkdownAnnotationSpan,
 } from "./ir-spans.js";
 import type { MarkdownIR, MarkdownLinkSpan, MarkdownStyle, MarkdownStyleSpan } from "./ir.js";
 
-/** Marker pair used to wrap a styled Markdown span in the target renderer. */
 export type RenderStyleMarker = {
   open: string | ((span: MarkdownStyleSpan) => string);
   close: string;
 };
 
-/** Optional marker map; omitted styles are emitted as plain escaped text. */
 export type RenderStyleMap = Partial<Record<MarkdownStyle, RenderStyleMarker>>;
 
-/** Marker pair used to render a semantic Markdown annotation. */
 type RenderAnnotationMarker = {
   open: string | ((span: MarkdownAnnotationSpan) => string);
   close: string;
-  /** Drop links and ordinary styles that overlap this annotation. */
   suppressNestedFormatting?: boolean;
 };
 
 type RenderAnnotationMap = Partial<Record<MarkdownAnnotationSpan["type"], RenderAnnotationMarker>>;
 
-/** Link wrapper boundaries after a renderer has accepted or rewritten a link span. */
 export type RenderLink = {
   start: number;
   end: number;
@@ -36,10 +33,10 @@ export type RenderLink = {
 
 type MarkdownLinkOrigin = "authored" | "linkify";
 
-/** Renderer hooks for converting Markdown IR into a marker-based target format. */
 export type RenderOptions = {
   styleMarkers: RenderStyleMap;
   annotationMarkers?: RenderAnnotationMap;
+  blockquotePrefix?: string;
   escapeText: (text: string) => string;
   buildLink?: (
     link: MarkdownLinkSpan,
@@ -47,23 +44,6 @@ export type RenderOptions = {
     context: { origin: MarkdownLinkOrigin },
   ) => RenderLink | null;
 };
-
-const STYLE_ORDER: MarkdownStyle[] = [
-  "blockquote",
-  "code_block",
-  "code",
-  "heading_1",
-  "heading_2",
-  "heading_3",
-  "heading_4",
-  "heading_5",
-  "heading_6",
-  "bold",
-  "italic",
-  "underline",
-  "strikethrough",
-  "spoiler",
-];
 
 const STYLE_RANK = new Map<MarkdownStyle, number>(
   STYLE_ORDER.map((style, index) => [style, index]),
@@ -171,8 +151,6 @@ function splitAtBoundaries<T extends { start: number; end: number }>(
     return [span];
   }
 
-  // Marker targets require proper nesting. Split formatting that crosses a
-  // semantic boundary so it can close before the annotation and reopen after.
   const pieces: T[] = [];
   let cursor = span.start;
   for (let index = low; index < boundaries.length; index += 1) {
@@ -187,7 +165,35 @@ function splitAtBoundaries<T extends { start: number; end: number }>(
   return pieces;
 }
 
-/** Renders Markdown IR by nesting configured style markers and optional link markers. */
+export function collectBlockquoteLineStarts(ir: MarkdownIR): Map<number, number> {
+  const metadataIR: MarkdownIRWithMetadata = ir;
+  const quotes: { start: number; end: number; blockquoteDepth?: number }[] =
+    metadataIR.blocks?.filter((block) => block.kind === "blockquote") ??
+    ir.styles.filter((span) => span.style === "blockquote");
+  const lineStarts = new Map<number, number>();
+  if (quotes.length === 0) {
+    return lineStarts;
+  }
+  const { text } = ir;
+  const codeBlocks = ir.styles.filter((span) => span.style === "code_block");
+  for (const quote of quotes) {
+    for (let start = quote.start; start < quote.end;) {
+      if (
+        text[start] !== "\n" &&
+        !codeBlocks.some((code) => code.start < start && start < code.end)
+      ) {
+        lineStarts.set(start, Math.max(lineStarts.get(start) ?? 0, quote.blockquoteDepth ?? 1));
+      }
+      const newline = text.indexOf("\n", start);
+      if (newline === -1) {
+        break;
+      }
+      start = newline + 1;
+    }
+  }
+  return lineStarts;
+}
+
 export function renderMarkdownWithMarkers(
   ir: MarkdownIR,
   options: RenderOptions,
@@ -212,6 +218,11 @@ export function renderMarkdownWithMarkers(
     ...new Set(annotated.flatMap((span) => [span.start, span.end])),
   ].toSorted((a, b) => a - b);
   const boundaries = new Set([0, text.length]);
+  const blockquotePrefix = options.blockquotePrefix ?? "";
+  const quoteLineStarts = blockquotePrefix ? collectBlockquoteLineStarts(projected) : undefined;
+  for (const start of quoteLineStarts?.keys() ?? []) {
+    boundaries.add(start);
+  }
 
   const startsAt = new Map<number, MarkdownStyleSpan[]>();
   for (const span of projected.styles) {
@@ -280,23 +291,16 @@ export function renderMarkdownWithMarkers(
   }
 
   const points = [...boundaries].toSorted((a, b) => a - b);
-  // Links and styles share one stack so equal-end spans close in exact reverse open order.
   const stack: { open: string; close: string; end: number }[] = [];
-  type OpeningItem =
-    | { end: number; open: string; close: string; kind: "annotation" }
-    | { end: number; open: string; close: string; kind: "link" }
-    | {
-        end: number;
-        open: string;
-        close: string;
-        kind: "style";
-        style: MarkdownStyle;
-      };
+  type OpeningItem = {
+    end: number;
+    open: string;
+    close: string;
+    rank: number;
+  };
   let out = "";
 
   for (const [i, pos] of points.entries()) {
-    // Range spans may cross (for example, a spoiler can outlive bold text).
-    // Close the ending ancestor and reopen its live children to keep valid nesting.
     const firstClosingIndex = stack.findIndex((item) => item.end === pos);
     if (firstClosingIndex !== -1) {
       const closing = stack.splice(firstClosingIndex);
@@ -310,6 +314,10 @@ export function renderMarkdownWithMarkers(
         }
       }
     }
+    const quoteDepth = quoteLineStarts?.get(pos);
+    if (quoteDepth) {
+      out += blockquotePrefix.repeat(quoteDepth);
+    }
 
     const openingItems: OpeningItem[] = [];
 
@@ -322,13 +330,11 @@ export function renderMarkdownWithMarkers(
         end: span.end,
         open: typeof marker.open === "function" ? marker.open(span) : marker.open,
         close: marker.close,
-        kind: "annotation",
+        rank: STYLE_ORDER.length,
       });
     }
 
     for (const link of linkStarts.get(pos) ?? []) {
-      // A renderer can collapse a link to terminal text. Emit the insertion
-      // before new spans open; it must never enter the reopenable marker stack.
       if (link.start === link.end) {
         out += link.open + link.close;
         continue;
@@ -337,7 +343,7 @@ export function renderMarkdownWithMarkers(
         end: link.end,
         open: link.open,
         close: link.close,
-        kind: "link",
+        rank: STYLE_ORDER.length + 1,
       });
     }
 
@@ -350,32 +356,17 @@ export function renderMarkdownWithMarkers(
         end: span.end,
         open: typeof marker.open === "function" ? marker.open(span) : marker.open,
         close: marker.close,
-        kind: "style",
-        style: span.style,
+        rank:
+          span.style === "code"
+            ? STYLE_ORDER.length * 2 + 2
+            : (STRUCTURAL_STYLES.has(span.style) ? 0 : STYLE_ORDER.length + 2) +
+              (STYLE_RANK.get(span.style) ?? 0),
       });
     }
 
     if (openingItems.length > 0) {
-      openingItems.sort((a, b) => {
-        if (a.end !== b.end) {
-          return b.end - a.end;
-        }
-        const aStructural = a.kind === "style" && STRUCTURAL_STYLES.has(a.style);
-        const bStructural = b.kind === "style" && STRUCTURAL_STYLES.has(b.style);
-        if (aStructural !== bStructural || a.kind !== b.kind) {
-          const kindRank = { annotation: 0, link: 1, style: 2 } as const;
-          const aRank = aStructural ? -1 : kindRank[a.kind];
-          const bRank = bStructural ? -1 : kindRank[b.kind];
-          return aRank - bRank;
-        }
-        if (a.kind === "style" && b.kind === "style") {
-          return (STYLE_RANK.get(a.style) ?? 0) - (STYLE_RANK.get(b.style) ?? 0);
-        }
-        // Stable sorting preserves source order for equal annotations and links.
-        return 0;
-      });
+      openingItems.sort((a, b) => b.end - a.end || a.rank - b.rank);
 
-      // Open outer spans first (larger end) so LIFO closes stay valid for same-start overlaps.
       for (const item of openingItems) {
         out += item.open;
         stack.push({ open: item.open, close: item.close, end: item.end });

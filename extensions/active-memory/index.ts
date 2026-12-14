@@ -7,6 +7,7 @@ import {
   resolveLivePluginConfigObject,
 } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { rethrowIncognitoSessionError } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   applyCliRuntimeRecallTimeoutDefault,
   hasDeprecatedModelFallbackPolicy,
@@ -17,7 +18,6 @@ import { resolveRecallEscalationDecision } from "./escalation.js";
 import { buildPromptPrefix, buildRecallOutcomePrefix } from "./prompt.js";
 import { buildQuery, buildSearchQuery, extractRecentTurns, getModelRef } from "./query.js";
 import { forgetActiveRecallRun, toSingleLineErrorMessage } from "./recall-state.js";
-import { maybeResolveActiveRecall } from "./recall.js";
 import {
   ACTIVE_MEMORY_GLOBAL_MUTATION_ADMIN_REQUIRED_TEXT,
   formatActiveMemoryCommandHelp,
@@ -36,11 +36,16 @@ import {
 } from "./session-policy.js";
 import {
   persistPluginStatusLines,
-  resolveCanonicalSessionKeyFromSessionId,
+  prepareActiveMemorySession,
   resolveStatusUpdateAgentId,
+  type ActiveMemorySessionSnapshot,
 } from "./session.js";
 import { createActiveMemoryHookDeadline } from "./transcript.js";
-import { forgetTriggerRecallRun, resolveTriggerRecall } from "./trigger-recall.js";
+import {
+  forgetTriggerRecallRun,
+  resolveTriggerRecall,
+  type TriggerRecallSource,
+} from "./trigger-recall.js";
 import {
   ACTIVE_MEMORY_STATUS_PREFIX,
   HOOK_TIMEOUT_RECOVERY_GRACE_MS,
@@ -56,10 +61,22 @@ export default definePluginEntry({
   description: "Proactively surfaces relevant memory before eligible conversational replies.",
   register(api: OpenClawPluginApi) {
     const readCurrentConfig = () => readActiveMemoryConfig(api);
-    let config = normalizePluginConfig(api.pluginConfig, readCurrentConfig());
+    const resolveSelectedRecallToolNames = (cfg: OpenClawConfig) => {
+      const selectedPluginId = normalizePluginsConfig(cfg.plugins).slots.memory;
+      const registration = getMemoryCapabilityRegistration();
+      if (!registration || registration.pluginId !== selectedPluginId) {
+        return undefined;
+      }
+      return registration.capability.recallToolNames;
+    };
+    const initialConfig = readCurrentConfig();
+    let config = normalizePluginConfig(
+      api.pluginConfig,
+      initialConfig,
+      resolveSelectedRecallToolNames(initialConfig),
+    );
     const warnDeprecatedModelFallbackPolicy = (pluginConfig: unknown) => {
       if (hasDeprecatedModelFallbackPolicy(pluginConfig)) {
-        // modelFallback is a last model-selection candidate, never runtime failover.
         api.logger.warn?.(
           "active-memory: config.modelFallbackPolicy is deprecated and no longer changes runtime behavior. " +
             "config.modelFallback is a chain-resolution last-resort (consulted only when config.model, " +
@@ -69,11 +86,18 @@ export default definePluginEntry({
       }
     };
     warnDeprecatedModelFallbackPolicy(api.pluginConfig);
+    const warnedProductRecallSkips = new Set<string>();
+    const warnProductRecallSkipOnce = (key: string, message: string) => {
+      if (warnedProductRecallSkips.has(key)) {
+        api.logger.debug?.(message);
+        return;
+      }
+      warnedProductRecallSkips.add(key);
+      api.logger.warn?.(message);
+    };
     const refreshLiveConfigFromRuntime = () => {
       const livePluginConfig = resolveLivePluginConfigObject(
-        api.runtime.config?.current
-          ? () => api.runtime.config.current() as OpenClawConfig
-          : undefined,
+        () => api.runtime.config.current() as OpenClawConfig,
         "active-memory",
         api.pluginConfig as Record<string, unknown>,
       );
@@ -81,7 +105,11 @@ export default definePluginEntry({
       const effectivePluginConfig = !isActiveMemoryPluginEnabled(liveConfig)
         ? { enabled: false }
         : (livePluginConfig ?? {});
-      config = normalizePluginConfig(effectivePluginConfig, liveConfig);
+      config = normalizePluginConfig(
+        effectivePluginConfig,
+        liveConfig,
+        resolveSelectedRecallToolNames(liveConfig),
+      );
       if (livePluginConfig) {
         warnDeprecatedModelFallbackPolicy(livePluginConfig);
       }
@@ -138,7 +166,7 @@ export default definePluginEntry({
             return { text: `Active Memory: ${enabled ? "on" : "off"} globally.` };
           }
         }
-        const sessionKey = resolveCommandSessionKey({
+        const sessionKey = await resolveCommandSessionKey({
           api,
           config,
           sessionKey: ctx.sessionKey,
@@ -151,16 +179,20 @@ export default definePluginEntry({
         }
         const commandAgentId = resolveStatusUpdateAgentId({ sessionKey });
         const liveConfig = readCurrentConfig();
-        const commandRecallEnabled =
-          isEnabledForAgent(config, commandAgentId) ||
-          (config.enabled && resolveRememberAcrossConversations(liveConfig, commandAgentId));
-        if (!commandRecallEnabled) {
+        const triggerRecallConfigured = isEnabledForAgent(config, commandAgentId);
+        const rememberEnabled =
+          config.enabled && resolveRememberAcrossConversations(liveConfig, commandAgentId);
+        if (!triggerRecallConfigured && !rememberEnabled) {
           return { text: "Active Memory: off for this session." };
         }
         if (action === "status") {
           const disabled = await isSessionActiveMemoryDisabled({ api, sessionKey });
           return {
-            text: `Active Memory: ${disabled ? "off" : "on"} for this session.`,
+            text: [
+              `Active Memory: ${disabled ? "off" : "on"} for this session.`,
+              `Trigger recall configuration: ${triggerRecallConfigured ? "on" : "off"} for agent ${commandAgentId}.`,
+              `Remember across conversations setting: ${rememberEnabled ? "on" : "off"}.`,
+            ].join("\n"),
           };
         }
         if (enabled !== undefined) {
@@ -176,11 +208,8 @@ export default definePluginEntry({
       },
     });
 
-    // Preflight and recall own separate deadlines. Reserve enough hook time for
-    // both maxima so preflight latency cannot consume recall settlement time.
     const beforePromptBuildTimeoutMs =
       MAX_TIMEOUT_MS + MAX_SETUP_GRACE_TIMEOUT_MS + HOOK_TIMEOUT_RECOVERY_GRACE_MS * 2;
-    // Actionable skips stay visible even when optional recall logging is off.
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
@@ -189,8 +218,6 @@ export default definePluginEntry({
       async (event, ctx) => {
         const toolAuthority = ctx.toolAuthority;
         if (!toolAuthority) {
-          // Defensive only: the host filters authority-required registrations
-          // out of the unauthorized pass, so this never runs in production.
           api.logger.debug?.(
             "active-memory: recall skipped because this prompt has no turn tool authority",
           );
@@ -199,7 +226,6 @@ export default definePluginEntry({
         toolAuthority.assertActive();
         refreshLiveConfigFromRuntime();
         const liveConfig = readCurrentConfig();
-        // Resolve the runner's CLI budget before arming any recall deadlines.
         const timeoutAgentId = resolveStatusUpdateAgentId(ctx);
         const timeoutModelRef =
           (timeoutAgentId
@@ -208,18 +234,19 @@ export default definePluginEntry({
                 modelId: ctx.modelId,
               })
             : { provider: ctx.modelProviderId, model: ctx.modelId }) ?? {};
-        const cliDispatchEligibility = api.runtime.agent.resolveCliBackendDispatchEligibility({
-          provider: timeoutModelRef.provider,
-          model: timeoutModelRef.model,
-          config: liveConfig,
-          ...(timeoutAgentId
-            ? {
-                agentId: timeoutAgentId,
-                agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
-                workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
-              }
-            : {}),
-        });
+        const cliDispatchEligibility =
+          await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync({
+            provider: timeoutModelRef.provider,
+            model: timeoutModelRef.model,
+            config: liveConfig,
+            ...(timeoutAgentId
+              ? {
+                  agentId: timeoutAgentId,
+                  agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
+                  workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
+                }
+              : {}),
+          });
         const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
           config,
           cliDispatchEligibility !== undefined,
@@ -247,24 +274,35 @@ export default definePluginEntry({
         const handlerPromise = (async () => {
           try {
             const resolvedAgentId = resolveStatusUpdateAgentId(ctx);
-            const resolvedSessionKey =
-              ctx.sessionKey?.trim() ||
-              (resolvedAgentId
-                ? resolveCanonicalSessionKeyFromSessionId({
-                    api,
-                    agentId: resolvedAgentId,
-                    sessionId: ctx.sessionId,
-                  })
-                : undefined);
+            const storePath = api.runtime.agent.session.resolveStorePath(
+              liveConfig.session?.store,
+              {
+                agentId: resolvedAgentId || undefined,
+              },
+            );
+            let preparedSession: ActiveMemorySessionSnapshot | undefined;
+            let resolvedSessionKey = ctx.sessionKey?.trim() || undefined;
+            if (!resolvedSessionKey && resolvedAgentId) {
+              preparedSession = await prepareActiveMemorySession({
+                api,
+                agentId: resolvedAgentId,
+                sessionId: ctx.sessionId,
+                storePath,
+              });
+              resolvedSessionKey = preparedSession.sessionKey;
+            }
             const effectiveAgentId =
               resolvedAgentId || resolveStatusUpdateAgentId({ sessionKey: resolvedSessionKey });
-            const skipRecall = async (reason: string) => {
-              logRecallSkipped(reason);
-              await persistPluginStatusLines({
-                api,
-                agentId: effectiveAgentId,
-                sessionKey: resolvedSessionKey,
-              });
+            const publishPrependContext = (parts: Array<string | undefined>) => {
+              const prependContext = parts.filter(Boolean).join("\n");
+              if (!prependContext) {
+                return undefined;
+              }
+              deadlineController.signal.throwIfAborted();
+              toolAuthority.assertActive();
+              ctx.hookInvocation?.assertActive();
+              ctx.assertMemoryAudienceCurrent?.();
+              return { prependContext };
             };
             if (authorityAllowedRecallTools.length === 0) {
               await persistPluginStatusLines({
@@ -277,16 +315,24 @@ export default definePluginEntry({
               toolAuthority.assertActive();
               return undefined;
             }
-            if (
-              shouldSkipActiveMemoryForHarnessSession({
-                api,
-                agentId: effectiveAgentId,
-                sessionKey: resolvedSessionKey,
-              })
-            ) {
+            preparedSession ??= resolvedSessionKey
+              ? await prepareActiveMemorySession({
+                  api,
+                  agentId: effectiveAgentId,
+                  sessionKey: resolvedSessionKey,
+                  storePath,
+                })
+              : { entry: undefined, readFailed: false };
+            if (shouldSkipActiveMemoryForHarnessSession(preparedSession)) {
               logRecallSkipped("harness-session");
               return undefined;
             }
+            await persistPluginStatusLines({
+              api,
+              agentId: effectiveAgentId,
+              sessionKey: resolvedSessionKey,
+            });
+            toolAuthority.assertActive();
             const sessionDisabled = await isSessionActiveMemoryDisabled({
               api,
               sessionKey: resolvedSessionKey,
@@ -294,7 +340,7 @@ export default definePluginEntry({
             deadlineController.signal.throwIfAborted();
             toolAuthority.assertActive();
             if (sessionDisabled) {
-              await skipRecall("session-disabled");
+              logRecallSkipped("session-disabled");
               return undefined;
             }
             const sessionContext = {
@@ -302,21 +348,18 @@ export default definePluginEntry({
               sessionKey: resolvedSessionKey ?? ctx.sessionKey,
             };
             if (!isEligibleInteractiveSession(sessionContext)) {
-              await skipRecall("session-ineligible");
+              logRecallSkipped("session-ineligible");
               return undefined;
             }
             const destinationContext = {
               ...sessionContext,
               mainKey: liveConfig.session?.mainKey ?? api.config.session?.mainKey,
             };
-            // Use the producer's request, never infer it from user-controlled envelope markers.
             const currentUserMessage = event.currentUserMessage ?? event.prompt;
             if (event.currentUserMessage !== undefined && !currentUserMessage.trim()) {
               api.logger.debug?.("active-memory: recall skipped reason=no-current-text");
               return undefined;
             }
-            // Omission preserves legacy producers. Explicit text without an admission ID
-            // cannot identify a request, even when the correlation runId and text match.
             const requestKey =
               event.currentUserMessage === undefined
                 ? undefined
@@ -346,31 +389,70 @@ export default definePluginEntry({
               hasStrongHit: false,
               injectedCount: 0,
             };
+            const nativeRecallToolNames = memoryCapability?.providerRuntime
+              ? (memoryCapability.recallToolNames ?? [])
+              : undefined;
+            const laneOneSource: TriggerRecallSource | undefined = nativeRecallToolNames
+              ? resolvedSessionKey &&
+                nativeRecallToolNames.length > 0 &&
+                nativeRecallToolNames.every((toolName) => toolAuthority.allows(toolName))
+                ? {
+                    kind: "native",
+                    context: {
+                      authority: {
+                        kind: "session",
+                        sessionKey: resolvedSessionKey,
+                        sessionId: ctx.sessionId,
+                        sandboxed: ctx.sandboxed === true,
+                        audience: ctx.memoryAudience,
+                      },
+                      signal: deadlineController.signal,
+                      assertCurrent() {
+                        deadlineController.signal.throwIfAborted();
+                        toolAuthority.assertActive();
+                        ctx.hookInvocation?.assertActive();
+                        ctx.assertMemoryAudienceCurrent?.();
+                      },
+                    },
+                  }
+                : undefined
+              : deterministicRecallToolName &&
+                  authorityAllowedRecallTools.includes(deterministicRecallToolName)
+                ? { kind: "legacy" }
+                : undefined;
             if (
               activeMemoryConfigured &&
               effectiveAgentId &&
-              deterministicRecallToolName &&
-              authorityAllowedRecallTools.includes(deterministicRecallToolName) &&
+              laneOneSource &&
               privateDestination &&
               chatIdAllowed
             ) {
               toolAuthority.assertActive();
-              // Leave headroom to start model recall before the preflight watchdog;
-              // even a zero-delay trigger timeout can lose that race.
               const triggerLookupTimeoutMs =
                 hookDeadline.remainingMs() - TRIGGER_LOOKUP_SETTLE_RESERVE_MS;
               if (triggerLookupTimeoutMs > 0) {
+                const triggerDeadline = AbortSignal.timeout(triggerLookupTimeoutMs);
                 laneOne = await resolveTriggerRecall({
                   cfg: liveConfig,
                   agentId: effectiveAgentId,
+                  source: laneOneSource,
                   query: searchQuery,
                   message: currentUserMessage,
                   activeProjectKeys: ctx.activeProjectKeys,
-                  signal: AbortSignal.timeout(triggerLookupTimeoutMs),
+                  signal: triggerDeadline,
                   runId: ctx.runId,
                   requestKey,
                   authorityFingerprint: toolAuthority.fingerprint,
+                  debug: (message) => api.logger.debug?.(message),
                 }).catch((error: unknown) => {
+                  rethrowIncognitoSessionError(error);
+                  if (
+                    invocationConfig.logging &&
+                    triggerDeadline.aborted &&
+                    error === triggerDeadline.reason
+                  ) {
+                    api.logger.info?.("active-memory: trigger lookup timed out");
+                  }
                   api.logger.debug?.(
                     `active-memory: lane-1 trigger recall failed: ${toSingleLineErrorMessage(error)}`,
                   );
@@ -387,8 +469,30 @@ export default definePluginEntry({
                   "active-memory: lane-1 trigger recall skipped: preflight budget exhausted",
                 );
               }
+            } else if (invocationConfig.enabled) {
+              const reason = !effectiveAgentId
+                ? "missing-agent"
+                : !activeMemoryConfigured
+                  ? `agent-not-configured agent=${effectiveAgentId}`
+                  : !laneOneSource
+                    ? nativeRecallToolNames && !resolvedSessionKey
+                      ? "missing-session-key"
+                      : (
+                            nativeRecallToolNames
+                              ? nativeRecallToolNames.length === 0
+                              : !deterministicRecallToolName
+                          )
+                        ? "no-recall-tools"
+                        : "recall-tool-not-allowed"
+                    : !privateDestination
+                      ? "not-private-destination"
+                      : "chat-id-not-allowed";
+              const line = `active-memory: lane-1 skipped reason=${reason}`;
+              api.logger.debug?.(line);
+              if (invocationConfig.logging) {
+                api.logger.info?.(line);
+              }
             }
-            const laneOneContext = laneOne.context;
             const activeMemoryAllowed =
               activeMemoryConfigured &&
               chatType !== undefined &&
@@ -404,7 +508,8 @@ export default definePluginEntry({
             const productRecallEligible =
               productRecallRequested && memoryCapability?.supportsPrivateTranscriptRecall === true;
             if (productRecallRequested && !productRecallEligible) {
-              api.logger.warn?.(
+              warnProductRecallSkipOnce(
+                `unsupported:${memorySlot ?? ""}:${effectiveAgentId}`,
                 "active-memory: the current memory provider does not support protected private transcript recall; skipping Remember across conversations",
               );
             }
@@ -417,12 +522,12 @@ export default definePluginEntry({
             const productRecallAllowed = Boolean(productRecallToolName);
             if (productRecallEligible && !productRecallAllowed) {
               api.logger.warn?.(
-                `active-memory: ${deterministicRecallToolName ?? "the provider's deterministic recall tool"} is unavailable; skipping Remember across conversations private transcript recall`,
+                `active-memory: ${deterministicRecallToolName ?? "the provider's direct recall tool"} is unavailable; skipping Remember across conversations private transcript recall`,
               );
             }
             if (!activeMemoryAllowed && !productRecallAllowed) {
-              await skipRecall("destination-not-allowed");
-              return laneOneContext ? { prependContext: laneOneContext } : undefined;
+              logRecallSkipped("destination-not-allowed");
+              return publishPrependContext([laneOne.context]);
             }
             const escalationDecision = resolveRecallEscalationDecision({
               mode: invocationConfig.mode,
@@ -430,14 +535,12 @@ export default definePluginEntry({
               hasStrongLaneOneHit: laneOne.hasStrongHit,
             });
             if (escalationDecision !== "recall") {
-              // Ordinary turns intentionally skip recall in the default escalation mode.
               api.logger.debug?.(`active-memory: recall skipped reason=${escalationDecision}`);
               const outcomeContext =
                 escalationDecision === "no-recall-intent"
                   ? buildRecallOutcomePrefix("skipped-no-recall-intent")
                   : undefined;
-              const prependContext = [laneOneContext, outcomeContext].filter(Boolean).join("\n");
-              return prependContext ? { prependContext } : undefined;
+              return publishPrependContext([laneOne.context, outcomeContext]);
             }
             const conversationRecall: ConversationRecallContext | undefined =
               productRecallAllowed && resolvedSessionKey
@@ -456,9 +559,9 @@ export default definePluginEntry({
               recentTurns,
               config: recallConfig,
             });
-            // Start recall with its full configured budget. The preceding
-            // session/config checks must not consume abort-settlement time.
             armHookDeadline(liveRecallTimeoutMs, "recall");
+            const { maybeResolveActiveRecall } = await import("./recall.js");
+            deadlineController.signal.throwIfAborted();
             toolAuthority.assertActive();
             const result = await maybeResolveActiveRecall({
               api,
@@ -467,8 +570,11 @@ export default definePluginEntry({
               agentId: effectiveAgentId,
               sessionKey: resolvedSessionKey,
               sessionId: ctx.sessionId,
+              sessionEntry: preparedSession.entry,
+              storePath,
               messageProvider: ctx.messageProvider,
               channelId: ctx.channelId,
+              senderId: ctx.senderId,
               query,
               requestKey,
               searchQuery,
@@ -480,17 +586,17 @@ export default definePluginEntry({
               authorityFingerprint: toolAuthority.fingerprint,
               memorySlot: memorySlot ?? undefined,
               activeProjectKeys: ctx.activeProjectKeys,
+              memoryAudience: ctx.memoryAudience,
+              assertMemoryAudienceCurrent: ctx.assertMemoryAudienceCurrent,
             });
-            deadlineController.signal.throwIfAborted();
-            toolAuthority.assertActive();
             const recallContext = result.summary
               ? buildPromptPrefix(result.summary)
               : result.status === "unavailable"
                 ? buildRecallOutcomePrefix(result.status)
                 : undefined;
-            const prependContext = [laneOneContext, recallContext].filter(Boolean).join("\n");
-            return prependContext ? { prependContext } : undefined;
+            return publishPrependContext([laneOne.context, recallContext]);
           } catch (error) {
+            rethrowIncognitoSessionError(error);
             if (deadlineController.signal.aborted) {
               return undefined;
             }

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import * as agentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -26,7 +27,7 @@ describe("runCodexAppServerAttempt agent-end context", () => {
         agentId: "main",
         sessionId: "session-1",
         sessionKey: "agent:main:session-1",
-        storePath: path.join(tempDir, "agent-end-context.sqlite"),
+        storePath: path.join(realpathSync(tempDir), "agent-end-context.sqlite"),
       };
       const sessionFile = formatSqliteSessionFileMarker(source);
       await upsertSessionEntry({
@@ -37,9 +38,9 @@ describe("runCodexAppServerAttempt agent-end context", () => {
       const responsesProjected = createDeferred<void>();
       let responseCount = 0;
       const harness = createStartedThreadHarness();
-      const runAgentEndSideEffects = vi
-        .spyOn(agentHarnessRuntime, "runAgentEndSideEffects")
-        .mockImplementation(() => {});
+      const runAgentEndSideEffectsAsync = vi
+        .spyOn(agentHarnessRuntime, "runAgentEndSideEffectsAsync")
+        .mockResolvedValue(undefined);
       const params = createParams(sessionFile, workspaceDir);
       params.runtimePlan = createCodexRuntimePlanFixture();
       const abortController = new AbortController();
@@ -55,7 +56,6 @@ describe("runCodexAppServerAttempt agent-end context", () => {
       setCodexTestModelSupportsTools(params, true);
       setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("skill_workshop")]);
 
-      // Protocol events drive these cases; host load must not spend the execution budget.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params);
       try {
@@ -105,13 +105,14 @@ describe("runCodexAppServerAttempt agent-end context", () => {
           expect(result.terminal).toEqual({ kind: "ok" });
         }
 
-        const ctx = runAgentEndSideEffects.mock.calls.at(-1)?.[0]?.ctx;
+        const call = runAgentEndSideEffectsAsync.mock.calls.at(-1)?.[0];
+        const ctx = call?.ctx;
         expect(ctx?.foregroundPromptContext?.memberRoleIds).toEqual(["maintainer-role"]);
         expect(typeof ctx?.foregroundPromptContext?.agentDir).toBe("string");
-        expect(ctx?.modelIterations).toBe(10);
-        expect(ctx?.skillWorkshopAvailable).toBe(true);
+        expect(call?.event.modelIterations).toBe(10);
+        expect(ctx?.toolNames).toContain("skill_workshop");
         const reviewSource =
-          runAgentEndSideEffects.mock.calls.at(-1)?.[0]?.skillExperienceReviewSource;
+          runAgentEndSideEffectsAsync.mock.calls.at(-1)?.[0]?.completedTurnSource;
         if (outcome === "provider refusal") {
           expect(result.currentAttemptAssistant).toMatchObject({
             stopReason: "error",
@@ -130,4 +131,51 @@ describe("runCodexAppServerAttempt agent-end context", () => {
       }
     },
   );
+
+  it("leaves the model-call count unknown when Codex reports no responses", async () => {
+    const source = {
+      agentId: "main",
+      sessionId: "session-2",
+      sessionKey: "agent:main:session-2",
+      storePath: path.join(realpathSync(tempDir), "agent-end-unknown-iterations.sqlite"),
+    };
+    const sessionFile = formatSqliteSessionFileMarker(source);
+    await upsertSessionEntry({
+      ...source,
+      entry: { sessionFile, sessionId: source.sessionId, updatedAt: Date.now() },
+    });
+    const harness = createStartedThreadHarness();
+    const runAgentEndSideEffectsAsync = vi
+      .spyOn(agentHarnessRuntime, "runAgentEndSideEffectsAsync")
+      .mockResolvedValue(undefined);
+    const params = createParams(sessionFile, path.join(tempDir, "unknown-iterations-workspace"));
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    params.sessionTarget = source;
+    params.messageChannel = "discord";
+    const abortController = new AbortController();
+    params.abortSignal = abortController.signal;
+
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const run = runCodexAppServerAttempt(params);
+    try {
+      await run.waitForTurnAccepted();
+      await harness.notify({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          turn: { id: "turn-1", status: "completed", items: [] },
+        },
+      });
+      await run;
+
+      const event = runAgentEndSideEffectsAsync.mock.calls.at(-1)?.[0]?.event;
+      expect(event).toBeDefined();
+      expect(event?.modelIterations).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      abortController.abort("test_cleanup");
+      await run.catch(() => undefined);
+    }
+  });
 });

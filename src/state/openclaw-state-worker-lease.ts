@@ -1,5 +1,7 @@
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { SqliteWorkerError, isSqliteWorkerStoreAvailable } from "../infra/sqlite-worker-store.js";
+import { getPluginSharedStateResourceHost } from "../plugins/plugin-shared-state-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureOpenClawDatabaseMaintenanceResource } from "./openclaw-state-db-async-lifecycle.js";
 import { getOpenClawStateDatabaseTerminalFailureAsync } from "./openclaw-state-db-cache.js";
@@ -17,15 +19,17 @@ export type OpenClawStateWorkerLease = DomainScope & {
   release(): Promise<void>;
   retire(): Promise<void>;
 };
-/** Retain a logical actor resource while tracking only acquisition and individual commands. */
 export function retainOpenClawStateWorkerLease(
   context: OpenClawStateWorkerContext,
   owner: {
     open(context: OpenClawStateWorkerContext): Promise<Store | undefined>;
-    retainOperation(store: Store): () => void | Promise<void>;
+    retainOperation(store: Store, onNativeLost?: () => void): () => void | Promise<void>;
   },
   finalize?: (scope: DomainScope) => Promise<void>,
+  onNativeLost?: () => void,
 ): OpenClawStateWorkerLease {
+  const host = getPluginSharedStateResourceHost();
+  host?.assertSharedStateAdmission();
   const maintenance = context.maintenanceScope;
   context.admission.assertCurrent();
   maintenance?.assertAdmission();
@@ -96,7 +100,6 @@ export function retainOpenClawStateWorkerLease(
     for (const invocation of invocations) {
       invocation.phase = "closed";
     }
-    // Invalidation joins dispatched native commands, not external body readers.
     return retireNative();
   };
   const createOperationScope = (invocation: Invocation): DomainScope => ({
@@ -110,9 +113,8 @@ export function retainOpenClawStateWorkerLease(
         return rejected.promise;
       }
       const run = async () => {
-        // Prepared input transfers its credits at enqueue in this same turn.
         if (!acquisitionReady) {
-          await ready.promise;
+          await racePromiseWithAbortSignal(ready.promise, options?.signal);
         }
         assertInvocation(invocation);
         if (!scope) {
@@ -122,8 +124,6 @@ export function retainOpenClawStateWorkerLease(
       };
       const operation = resource ? resource.run(run) : run();
       const result = operation.catch(async (error: unknown) => {
-        // A finalizer may already be draining this command. It owns retirement
-        // then; awaiting its close here would make the command wait on itself.
         if (store && !sealed && !isSqliteWorkerStoreAvailable(store)) {
           try {
             await retire();
@@ -140,8 +140,6 @@ export function retainOpenClawStateWorkerLease(
       invocation.pending.add(result);
       const settled = () => invocation.pending.delete(result);
       void result.then(settled, settled);
-      // Only this explicit, still-active invocation can continue after lexical
-      // admission closes. Its finite commands remain in maintenance drainage.
       return maintenance ? maintenance.track(result) : result;
     },
   });
@@ -161,10 +159,8 @@ export function retainOpenClawStateWorkerLease(
     void completion.promise.catch(() => undefined);
     const run = async () => {
       try {
-        // Invoke immediately so the owner can capture admission before any await.
         return await operation(createOperationScope(invocation));
       } finally {
-        // Stop new submissions while accepted commands finish cold acquisition.
         if (invocation.phase === "accepting") {
           invocation.phase = "draining";
         }
@@ -185,6 +181,8 @@ export function retainOpenClawStateWorkerLease(
     );
     return completion.promise;
   };
+  const runWithAdmission = async <T>(operation: (scope: DomainScope) => Promise<T>): Promise<T> =>
+    host ? host.trackSharedStateWork(() => runOperation(operation)) : runOperation(operation);
   const release = () => {
     if (invalidated) {
       return retireNative();
@@ -227,8 +225,8 @@ export function retainOpenClawStateWorkerLease(
   const lease: OpenClawStateWorkerLease = {
     ready: ready.promise,
     execute: (command, options) =>
-      runOperation((operationScope) => operationScope.execute(command, options)),
-    runOperation,
+      runWithAdmission((operationScope) => operationScope.execute(command, options)),
+    runOperation: runWithAdmission,
     release,
     retire,
   };
@@ -248,9 +246,10 @@ export function retainOpenClawStateWorkerLease(
       if (!store) {
         throw new Error("Canonical shared-state worker did not open its database");
       }
-      releaseOperation = owner.retainOperation(store);
-      // The client scope retains native custody as a resource, never as pending
-      // maintenance work that must finish before the resource phase can begin.
+      releaseOperation = owner.retainOperation(store, () => {
+        void retire();
+        onNativeLost?.();
+      });
       retained = runWithOpenClawStateWorkerStore(
         store,
         context,
@@ -286,7 +285,8 @@ export function retainOpenClawStateWorkerLease(
       throw failure;
     }
   };
-  const acquisition = runWithCapturedWorkerContext(context, acquire);
+  const acquireInContext = () => runWithCapturedWorkerContext(context, acquire);
+  const acquisition = host ? host.trackSharedStateWork(acquireInContext) : acquireInContext();
   void acquisition.then(() => {
     acquisitionReady = true;
     ready.resolve();

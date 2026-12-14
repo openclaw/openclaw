@@ -1,4 +1,4 @@
-import { realpathSync, statSync, type BigIntStats } from "node:fs";
+import fs, { readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "./errno.js";
@@ -10,24 +10,23 @@ export type DatabaseFileIdentity = Readonly<{
 }>;
 export type DatabasePathIdentity = DatabaseFileIdentity & Readonly<{ canonicalPath: string }>;
 
-// The physical host policy stays fixed across every admission in this process.
-const useDatabaseBirthtime = process.platform !== "linux";
+const useDatabaseBirthtime = process.platform !== "linux" && process.platform !== "android";
 
 export function databaseFileIdentityKey(file: Pick<BigIntStats, "dev" | "ino">): string {
   return `${file.dev}:${file.ino}`;
 }
 
-export function readDatabaseIdentityBirthtime(file: BigIntStats): string {
-  // Node does not expose Linux STATX_BTIME availability and can substitute ctime.
-  // Keep the unknown creation-time value stable across ordinary database writes.
+export function readDatabaseIdentityBirthtime(file: Pick<BigIntStats, "birthtimeNs">): string {
   return useDatabaseBirthtime ? file.birthtimeNs.toString() : "0";
 }
 
-/** Native SQLite namespaces are filesystem locators, not distinct database owners. */
+export function readSqliteDatabaseAdmissionIdentity(file: BigIntStats): string {
+  return `${databaseFileIdentityKey(file)}:${readDatabaseIdentityBirthtime(file)}`;
+}
+
 export function normalizeDatabasePath(location: string): string {
   const normalized =
     process.platform === "win32" ? normalizeWindowsPathPreservingCase(location) : location;
-  // Preserve other path dialects and device namespaces that do not normalize to a drive or UNC.
   return process.platform === "win32" && !/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(normalized)
     ? location
     : normalized;
@@ -90,7 +89,30 @@ function existingIdentity(
   };
 }
 
-/** Inspect a native-owner path without replacing its diagnostic for a non-file target. */
+function missingAncestorParent(ancestor: string, missing: string[], error: unknown): string {
+  if (!hasErrnoCode(error, "ENOENT")) {
+    throw error;
+  }
+  missing.unshift(path.basename(ancestor));
+  const parent = path.dirname(ancestor);
+  if (parent === ancestor) {
+    throw error;
+  }
+  return parent;
+}
+
+export function resolveDatabasePathKey(databasePath: string): string {
+  let ancestor = path.resolve(databasePath);
+  const missing: string[] = [];
+  while (true) {
+    try {
+      return normalizeDatabasePath(path.join(realpathSync.native(ancestor), ...missing));
+    } catch (error) {
+      ancestor = missingAncestorParent(ancestor, missing, error);
+    }
+  }
+}
+
 export function inspectDatabasePathIdentitySync(
   databasePath: string,
 ): DatabasePathIdentity | undefined {
@@ -107,32 +129,13 @@ export function inspectDatabasePathIdentitySync(
     if (!file.isFile()) {
       return undefined;
     }
-    const canonicalPath = realpathSync.native(resolvedPath);
+    const canonicalPath = resolveDatabasePathKey(resolvedPath);
     return existingIdentity(file, statSync(canonicalPath, { bigint: true }), canonicalPath);
   }
-  const missing: string[] = [];
-  let ancestor = resolvedPath;
-  while (true) {
-    try {
-      const canonicalPath = normalizeDatabasePath(
-        path.join(realpathSync.native(ancestor), ...missing),
-      );
-      return { key: `path:${canonicalPath}`, canonicalPath };
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      missing.unshift(path.basename(ancestor));
-      const parent = path.dirname(ancestor);
-      if (parent === ancestor) {
-        throw error;
-      }
-      ancestor = parent;
-    }
-  }
+  const canonicalPath = resolveDatabasePathKey(resolvedPath);
+  return { key: `path:${canonicalPath}`, canonicalPath };
 }
 
-/** Capture identity before yielding; worker admission requires a regular file or absent path. */
 export function readDatabasePathIdentitySync(databasePath: string): DatabasePathIdentity {
   const identity = inspectDatabasePathIdentitySync(databasePath);
   if (!identity) {
@@ -141,7 +144,6 @@ export function readDatabasePathIdentitySync(databasePath: string): DatabasePath
   return identity;
 }
 
-/** Inspect retained aliases only while binding a newly observed database path. */
 export function findChangedDatabasePaths(
   paths: Iterable<string>,
   observed: DatabasePathIdentity,
@@ -154,6 +156,16 @@ export function findChangedDatabasePaths(
 export async function readDatabasePathIdentity(
   databasePath: string,
 ): Promise<DatabasePathIdentity> {
+  const identity = await inspectDatabasePathIdentity(databasePath);
+  if (!identity) {
+    throw new Error("SQLite worker database path must identify a regular file");
+  }
+  return identity;
+}
+
+export async function inspectDatabasePathIdentity(
+  databasePath: string,
+): Promise<DatabasePathIdentity | undefined> {
   const file = await stat(databasePath, { bigint: true }).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -161,6 +173,9 @@ export async function readDatabasePathIdentity(
     throw error;
   });
   if (file) {
+    if (!file.isFile()) {
+      return undefined;
+    }
     try {
       const canonicalPath = await realpath(databasePath);
       const canonicalFile = await stat(canonicalPath, { bigint: true });
@@ -172,24 +187,41 @@ export async function readDatabasePathIdentity(
       throw error;
     }
   }
-  // Resolve the existing ancestor before a first open so directory aliases share admission.
+  const canonicalPath = await resolveDatabasePathKeyAsync(databasePath);
+  return { key: `path:${canonicalPath}`, canonicalPath };
+}
+
+export async function resolveDatabasePathKeyAsync(databasePath: string): Promise<string> {
   const missing: string[] = [];
-  let ancestor = databasePath;
+  let ancestor = path.resolve(databasePath);
   while (true) {
     try {
-      const canonicalPath = normalizeDatabasePath(path.join(await realpath(ancestor), ...missing));
-      return { key: `path:${canonicalPath}`, canonicalPath };
+      return normalizeDatabasePath(path.join(await realpath(ancestor), ...missing));
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      missing.unshift(path.basename(ancestor));
-      const parent = path.dirname(ancestor);
-      if (parent === ancestor) {
-        throw error;
-      }
-      ancestor = parent;
+      ancestor = missingAncestorParent(ancestor, missing, error);
     }
+  }
+}
+
+export function assertDatabasePathIdentity(
+  databasePath: string,
+  expected: DatabasePathIdentity,
+): void {
+  if (expected.key.startsWith("file:")) {
+    assertExistingDatabaseIdentity(databasePath, expected.key, expected.birthtime);
+  } else if (readDatabasePathIdentitySync(databasePath).key !== expected.key) {
+    throw new Error(`SQLite database path identity changed: ${databasePath}`);
+  }
+}
+
+export async function assertDatabasePathIdentityAsync(
+  databasePath: string,
+  expected: DatabasePathIdentity,
+): Promise<void> {
+  if (expected.key.startsWith("file:")) {
+    assertDatabaseFileIdentity(await stat(databasePath, { bigint: true }), expected);
+  } else if ((await readDatabasePathIdentity(databasePath)).key !== expected.key) {
+    throw new Error(`SQLite database path identity changed: ${databasePath}`);
   }
 }
 
@@ -202,4 +234,93 @@ export function assertExistingDatabaseIdentity(
     key: expected,
     birthtime: expectedBirthtime,
   });
+}
+
+export const EMPTY_DESCRIPTOR = -1;
+const CLOSING_DESCRIPTOR = -2;
+export const CLOSED_DESCRIPTOR = -3;
+
+export type SqliteAdmissionDescriptors = {
+  descriptor: number;
+  racingDescriptor: Int32Array<SharedArrayBuffer>;
+};
+
+export function createSqliteAdmissionDescriptors(descriptor: number): SqliteAdmissionDescriptors {
+  const racingDescriptor = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  racingDescriptor[0] = EMPTY_DESCRIPTOR;
+  return { descriptor, racingDescriptor };
+}
+
+export function readRacingDescriptor(owner: SqliteAdmissionDescriptors): number {
+  const fd = Atomics.load(owner.racingDescriptor, 0);
+  if (fd === CLOSING_DESCRIPTOR) {
+    throw new Error("SQLite descriptor retirement is pending or uncertain");
+  }
+  return fd;
+}
+
+export function closeSqliteAdmissionDescriptors(
+  owner: SqliteAdmissionDescriptors,
+  identity: string,
+  options: { requireSoleDescriptor?: boolean },
+): boolean {
+  const { descriptor, racingDescriptor } = owner;
+  let racing: number;
+  do {
+    racing = readRacingDescriptor(owner);
+    if (racing === CLOSED_DESCRIPTOR) {
+      return true;
+    }
+  } while (Atomics.compareExchange(racingDescriptor, 0, racing, CLOSING_DESCRIPTOR) !== racing);
+
+  const descriptors = racing === EMPTY_DESCRIPTOR ? [descriptor] : [descriptor, racing];
+  const file = fs.fstatSync(descriptor, { bigint: true });
+  for (const fd of descriptors) {
+    const opened = fd === descriptor ? file : fs.fstatSync(fd, { bigint: true });
+    const observed = readSqliteDatabaseAdmissionIdentity(opened);
+    if (observed !== identity) {
+      throw new Error(`SQLite descriptor ${fd} belongs to file ${observed}, expected ${identity}`);
+    }
+  }
+  if (
+    file.nlink > 1n ||
+    (options.requireSoleDescriptor && !ownsAllDatabaseFileDescriptors(descriptors, file))
+  ) {
+    Atomics.store(racingDescriptor, 0, racing);
+    return false;
+  }
+  for (const fd of descriptors) {
+    fs.closeSync(fd);
+  }
+  Atomics.store(racingDescriptor, 0, CLOSED_DESCRIPTOR);
+  return true;
+}
+
+function ownsAllDatabaseFileDescriptors(
+  ownedDescriptors: readonly number[],
+  file: BigIntStats,
+): boolean {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  try {
+    for (const name of readdirSync("/proc/self/fd")) {
+      if (!/^\d+$/u.test(name) || ownedDescriptors.includes(Number(name))) {
+        continue;
+      }
+      try {
+        const other = fs.fstatSync(Number(name), { bigint: true });
+        if (other.dev === file.dev && other.ino === file.ino) {
+          return false;
+        }
+      } catch (error) {
+        if (!hasErrnoCode(error, "EBADF")) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }

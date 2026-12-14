@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   fitsTelegramCallbackData,
   hasTelegramApprovalCallbackPrefix,
@@ -15,6 +16,7 @@ import {
 } from "./approval-callback-data.js";
 import type { TelegramBotInfo } from "./bot-info.js";
 import {
+  recordTelegramUpdateReceivedAt,
   runWithTelegramSpooledReplayUpdate,
   type TelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
@@ -25,9 +27,14 @@ import {
   resolveTelegramMessageThreadSpec,
 } from "./bot/helpers.js";
 import {
+  adoptTelegramDmTopicUpdate,
+  createTelegramDmTopicAdoptState,
+  readTelegramAdoptedDmThreadId,
+  restoreTelegramAdoptedDmThreadId,
+} from "./dm-topic-adopt.js";
+import {
   getPreparedTelegramPollAnswer,
   isEligibleTelegramPollAnswerUpdate,
-  prepareTelegramPollAnswerContext,
   prepareTelegramPollAnswerContextAsync,
   recordPreparedTelegramPollAnswer,
   settleTelegramPollAnswerContext,
@@ -35,7 +42,11 @@ import {
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
 import { getTelegramSequentialKey } from "./sequential-key.js";
 import { normalizeTelegramStateAccountId } from "./state-account-id.js";
-import { resolveTelegramIngressNonRetryableFailure } from "./telegram-ingress-non-retryable.js";
+import { isTelegramIngressLegacyControlText } from "./telegram-ingress-legacy-control.js";
+import {
+  resolveTelegramIngressNonRetryableFailure,
+  TelegramCallbackProcessingError,
+} from "./telegram-ingress-non-retryable.js";
 import { resolveTelegramUpdateId, telegramQueueEventId } from "./telegram-ingress-spool.js";
 import {
   TelegramIngressPayloadError,
@@ -43,6 +54,11 @@ import {
   type TelegramSpooledUpdatePayload,
 } from "./telegram-ingress-spool.payload.js";
 import { createShouldSupersedeTelegramSpooledPending } from "./telegram-ingress-supersede.js";
+import {
+  getPreparedTelegramWidgetQuery,
+  prepareTelegramWidgetQueryContextAsync,
+  recordPreparedTelegramWidgetQuery,
+} from "./widgets/widget-query-context.js";
 
 const TELEGRAM_SPOOLED_HANDLER_TIMEOUT_ENV = "OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS";
 const TELEGRAM_SPOOLED_DRAIN_START_LIMIT = 100;
@@ -73,15 +89,32 @@ function telegramSpooledLaneKey(update: unknown, botInfo?: TelegramBotInfo): str
   });
 }
 
+function getTelegramLegacyLaneReadFilter(laneKey: string) {
+  const match = /^(telegram:-?\d+)(?::(?:topic:\d+|approval|control))?$/.exec(laneKey);
+  const baseLaneKey = match?.[1];
+  if (!baseLaneKey) {
+    return {};
+  }
+  return {
+    laneKeyAliases: [baseLaneKey, `${baseLaneKey}:control`],
+    laneKeyPrefixes: [`${baseLaneKey}:topic:`],
+  };
+}
+
+function requireTelegramSpooledUpdateId(update: unknown): number {
+  const updateId = resolveTelegramUpdateId(update);
+  if (updateId === null) {
+    throw new TelegramIngressPayloadError("Telegram spooled update is missing numeric update_id.");
+  }
+  return updateId;
+}
+
 function inspectTelegramSpooledUpdate(
   update: unknown,
   botInfo?: TelegramBotInfo,
   claimedLaneKey?: string,
 ) {
-  const updateId = resolveTelegramUpdateId(update);
-  if (updateId === null) {
-    throw new TelegramIngressPayloadError("Telegram spooled update is missing numeric update_id.");
-  }
+  const updateId = requireTelegramSpooledUpdateId(update);
   const derivedLaneKey = telegramSpooledLaneKey(update, botInfo);
   const preservePreIdentityControlLane =
     botInfo !== undefined &&
@@ -90,8 +123,6 @@ function inspectTelegramSpooledUpdate(
     claimedLaneKey === telegramSpooledLaneKey(update);
   return {
     eventId: telegramQueueEventId(updateId),
-    // Admission can precede getMe(). Preserve only the exact control lane that
-    // the same payload derived before identity became available.
     laneKey: preservePreIdentityControlLane ? claimedLaneKey : derivedLaneKey,
   };
 }
@@ -100,8 +131,8 @@ function isNonemptyTelegramCallbackValue(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function isBoundedTelegramCallbackData(value: unknown): value is string {
-  return isNonemptyTelegramCallbackValue(value) && fitsTelegramCallbackData(value);
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 function canReconcileTelegramLegacyLane(params: {
@@ -132,6 +163,8 @@ function canReconcileTelegramLegacyLane(params: {
     message_thread_id?: unknown;
     is_topic_message?: unknown;
     sender_chat?: unknown;
+    text?: unknown;
+    caption?: unknown;
   };
   type TelegramLaneCallback = {
     id?: unknown;
@@ -161,12 +194,11 @@ function canReconcileTelegramLegacyLane(params: {
       candidate.channel_post !== undefined ||
       candidate.edited_channel_post !== undefined ||
       !isNonemptyTelegramCallbackValue(callback.id) ||
-      !isBoundedTelegramCallbackData(callback.data) ||
+      !isNonemptyTelegramCallbackValue(callback.data) ||
+      !fitsTelegramCallbackData(callback.data) ||
       !isNonemptyTelegramCallbackValue(callback.chat_instance) ||
       callback.inline_message_id !== undefined ||
-      typeof senderId !== "number" ||
-      !Number.isSafeInteger(senderId) ||
-      senderId <= 0 ||
+      !isPositiveSafeInteger(senderId) ||
       callback.from?.is_bot !== false ||
       !params.botInfo ||
       callbackMessage?.from?.id !== params.botInfo.id ||
@@ -175,12 +207,8 @@ function canReconcileTelegramLegacyLane(params: {
       callbackMessage.guest_query_id !== undefined ||
       callbackMessage.sender_chat !== undefined ||
       callbackMessage.direct_messages_topic !== undefined ||
-      typeof callbackMessage.date !== "number" ||
-      !Number.isSafeInteger(callbackMessage.date) ||
-      callbackMessage.date <= 0 ||
-      typeof callbackMessage.message_id !== "number" ||
-      !Number.isSafeInteger(callbackMessage.message_id) ||
-      callbackMessage.message_id <= 0
+      !isPositiveSafeInteger(callbackMessage.date) ||
+      !isPositiveSafeInteger(callbackMessage.message_id)
     ) {
       return false;
     }
@@ -202,8 +230,7 @@ function canReconcileTelegramLegacyLane(params: {
   const isPrivateChat = chatType === "private" && typeof chatId === "number" && chatId > 0;
   const isGroupChat =
     (chatType === "group" || chatType === "supergroup") && typeof chatId === "number" && chatId < 0;
-  const hasValidThreadId =
-    typeof threadId === "number" && Number.isSafeInteger(threadId) && threadId > 0;
+  const hasValidThreadId = isPositiveSafeInteger(threadId);
   const chatTypeHint =
     chatType === "channel" ||
     chatType === "group" ||
@@ -223,9 +250,12 @@ function canReconcileTelegramLegacyLane(params: {
     return false;
   }
   const baseLaneKey = `telegram:${chatId}`;
+  const controlLaneKey = `${baseLaneKey}:control`;
   if (
     callback === undefined &&
-    params.derivedLaneKey === `${baseLaneKey}:control` &&
+    (params.derivedLaneKey === controlLaneKey ||
+      (params.storedLaneKey === controlLaneKey &&
+        isTelegramIngressLegacyControlText(message.text ?? message.caption))) &&
     telegramSpooledLaneKey(update, params.botInfo) === params.derivedLaneKey
   ) {
     if (
@@ -234,12 +264,12 @@ function canReconcileTelegramLegacyLane(params: {
     ) {
       return false;
     }
-    // Reuse the topic owner: channel Direct Messages use direct_messages_topic,
-    // not message_thread_id. Authorization still runs in the replayed handler.
     // SAFETY: The resolver reads the validated chat/thread fields and parses direct-message IDs itself.
     const thread = resolveTelegramMessageThreadSpec(message as Message, forumFlag);
     const topicLaneKey = thread.id === undefined ? undefined : `${baseLaneKey}:topic:${thread.id}`;
-    return params.storedLaneKey === baseLaneKey || params.storedLaneKey === topicLaneKey;
+    const ordinaryLaneKey =
+      params.derivedLaneKey === controlLaneKey ? params.storedLaneKey : params.derivedLaneKey;
+    return ordinaryLaneKey === baseLaneKey || ordinaryLaneKey === topicLaneKey;
   }
   if (
     (typedApproval ? !isPrivateChat && !isGroupChat : !isPrivateChat && !isForumGroup) ||
@@ -264,8 +294,6 @@ function canReconcileTelegramLegacyLane(params: {
       : baseLaneKey;
   const previousLaneKey = canonicalLaneKey === baseLaneKey ? topicLaneKey : baseLaneKey;
 
-  // Signed releases stored typed approvals in ordinary chat/forum lanes. Admit only a
-  // valid, authenticated owner callback into its dedicated privileged lane.
   return (
     (typedApproval
       ? params.storedLaneKey === baseLaneKey || params.storedLaneKey === topicLaneKey
@@ -292,7 +320,6 @@ type TelegramIngressDrainDispatch = (
 
 type CreateTelegramIngressMonitorParams = {
   queue: ChannelIngressQueue<TelegramSpooledUpdatePayload>;
-  /** Read committed policy for every supersession decision, including after reconnect. */
   getConfig: () => OpenClawConfig;
   accountId: string;
   botInfo?: TelegramBotInfo;
@@ -305,62 +332,51 @@ type CreateTelegramIngressMonitorParams = {
   abortSignal?: AbortSignal;
 };
 
-/**
- * Shared polling/webhook monitor over Telegram's channel-owned durable spool.
- *
- * The transports keep durable admission because offset advancement and webhook
- * acknowledgement depend on that exact boundary; requestDrain() bridges the
- * committed spool append into the shared pump.
- */
 export function createTelegramIngressMonitor(params: CreateTelegramIngressMonitorParams) {
+  const dmTopicAdoptState = createTelegramDmTopicAdoptState();
+  const inspect: Parameters<typeof createChannelIngressMonitor>[0]["inspect"] = (update, context) =>
+    inspectTelegramSpooledUpdate(
+      update,
+      params.botInfo,
+      context.phase === "claim" ? context.claimedLaneKey : undefined,
+    );
+  const restoreSpooledUpdate = (payload: TelegramSpooledUpdatePayload): unknown => {
+    const update = payload.update;
+    restoreTelegramAdoptedDmThreadId(update, payload.adoptedDmThreadId);
+    return update;
+  };
   return createChannelIngressMonitor<
     unknown,
     TelegramSpooledUpdatePayload,
     TelegramSpooledUpdatePayload
   >({
     queue: params.queue,
-    inspect: (update, context) => {
-      if (
-        context.phase === "admission" &&
-        typeof update === "object" &&
-        update !== null &&
-        isEligibleTelegramPollAnswerUpdate(update)
-      ) {
-        prepareTelegramPollAnswerContext({ update, accountId: params.accountId });
-      }
-      return inspectTelegramSpooledUpdate(
-        update,
-        params.botInfo,
-        context.phase === "claim" ? context.claimedLaneKey : undefined,
-      );
-    },
+    inspect,
     inspectAsync: async (update, context) => {
-      if (
-        context.phase === "admission" &&
-        typeof update === "object" &&
-        update !== null &&
-        isEligibleTelegramPollAnswerUpdate(update)
-      ) {
-        await prepareTelegramPollAnswerContextAsync({ update, accountId: params.accountId });
+      if (context.phase === "admission") {
+        adoptTelegramDmTopicUpdate(update, dmTopicAdoptState);
+        if (isEligibleTelegramPollAnswerUpdate(update)) {
+          await prepareTelegramPollAnswerContextAsync({ update, accountId: params.accountId });
+        }
       }
-      return inspectTelegramSpooledUpdate(
-        update,
-        params.botInfo,
-        context.phase === "claim" ? context.claimedLaneKey : undefined,
-      );
+      if (context.phase === "admission" && typeof update === "object" && update !== null) {
+        await prepareTelegramWidgetQueryContextAsync({ update, accountId: params.accountId });
+      }
+      return inspect(update, context);
     },
+    reuseAdmissionFactsForFreshClaims: true,
     payload: {
       version: TELEGRAM_SPOOLED_UPDATE_PAYLOAD_VERSION,
       serialize: (update, { receivedAt }) => {
-        const updateId = resolveTelegramUpdateId(update);
-        if (updateId === null) {
-          throw new TelegramIngressPayloadError(
-            "Telegram spooled update is missing numeric update_id.",
-          );
-        }
+        const updateId = requireTelegramSpooledUpdateId(update);
         const preparedPollAnswer =
           typeof update === "object" && update !== null
             ? getPreparedTelegramPollAnswer(update)
+            : undefined;
+        const adoptedDmThreadId = readTelegramAdoptedDmThreadId(update);
+        const preparedWidgetQuery =
+          typeof update === "object" && update !== null
+            ? getPreparedTelegramWidgetQuery(update)
             : undefined;
         return {
           version: TELEGRAM_SPOOLED_UPDATE_PAYLOAD_VERSION,
@@ -368,12 +384,20 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
           receivedAt,
           update,
           ...(preparedPollAnswer ? { preparedPollAnswer } : {}),
+          ...(adoptedDmThreadId === undefined ? {} : { adoptedDmThreadId }),
+          ...(preparedWidgetQuery ? { preparedWidgetQuery } : {}),
         };
       },
       deserialize: (payload) => {
-        const update = payload.update;
-        if (payload.preparedPollAnswer && typeof update === "object" && update !== null) {
-          recordPreparedTelegramPollAnswer(update, payload.preparedPollAnswer);
+        const update = restoreSpooledUpdate(payload);
+        if (typeof update === "object" && update !== null) {
+          recordTelegramUpdateReceivedAt(update, payload.receivedAt);
+          if (payload.preparedPollAnswer) {
+            recordPreparedTelegramPollAnswer(update, payload.preparedPollAnswer);
+          }
+          if (payload.preparedWidgetQuery) {
+            recordPreparedTelegramWidgetQuery(update, payload.preparedWidgetQuery);
+          }
         }
         return update;
       },
@@ -387,9 +411,14 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
         ),
     },
     deliver: async (update, lifecycle) => {
-      // The monitor supplies both callbacks; optional public fields preserve
-      // structural compatibility for channel lifecycles that do not need them.
-      const telegramLifecycle = lifecycle as TelegramIngressDrainLifecycle;
+      const isCallback = isRecord(update) && isRecord(update.callback_query);
+      const wrapFailure = (error: unknown) =>
+        isCallback ? new TelegramCallbackProcessingError(error) : error;
+      const ingressLifecycle = lifecycle as TelegramIngressDrainLifecycle;
+      const telegramLifecycle: TelegramIngressDrainLifecycle = {
+        ...ingressLifecycle,
+        onFailed: (error) => ingressLifecycle.onFailed(wrapFailure(error)),
+      };
       try {
         const result = await runWithTelegramSpooledReplayUpdate(
           update as object,
@@ -402,14 +431,9 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
           },
           telegramLifecycle,
         );
-        // A participant owns durable disposition; frame outcomes apply only
-        // to handlers that did not create one.
         const participant = result.deferredWork;
         if (participant) {
           const settleAfterOwnerAbort = async (error?: unknown) => {
-            // A lost owner did not finish a delivery attempt. Preserve only the
-            // rollback failure for which replay is unsafe after a dispatch key
-            // committed but could not be removed.
             if (
               error !== undefined &&
               resolveTelegramIngressNonRetryableFailure(error)?.reason ===
@@ -420,11 +444,6 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
             }
             await telegramLifecycle.onCancelled();
           };
-          // Two-arg then: the rejection arm must observe only a participant.task
-          // rejection. Chaining it as .catch would also swallow onFailed/onAdopted
-          // settlement errors and re-drive them through onFailed with an
-          // infrastructure error — applying the wrong disposition, or silently
-          // discarding a wedged tombstone once the phase moved past pre-adoption.
           void participant.task
             .then(
               async (terminal) => {
@@ -436,6 +455,14 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
                 }
                 if (terminal.kind === "failed-retryable") {
                   await telegramLifecycle.onFailed(terminal.error);
+                  return;
+                }
+                if (terminal.kind === "dropped") {
+                  if (telegramLifecycle.onDropped) {
+                    await telegramLifecycle.onDropped(terminal.reason);
+                  } else {
+                    await telegramLifecycle.onAbandoned();
+                  }
                   return;
                 }
                 await lifecycle.onAdopted();
@@ -461,11 +488,15 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
         }
         const outcome = result.value;
         if (outcome?.kind === "failed-retryable") {
-          return { kind: "failed-retryable", error: outcome.error };
+          return { kind: "failed-retryable", error: wrapFailure(outcome.error) };
         }
-        // A dispatched update that records no outcome and defers no participant
-        // was consumed silently; completing here tombstones the spool row with
-        // attempts=0 and no trace, so keep a diagnostic trail for regressions.
+        if (outcome?.kind === "dropped") {
+          if (!lifecycle.onDropped) {
+            return { kind: "failed-retryable", error: new Error("terminal drop is unsupported") };
+          }
+          await lifecycle.onDropped(outcome.reason);
+          return { kind: "transferred" };
+        }
         if (!outcome) {
           params.onLog?.(
             `telegram ingress: update ${resolveTelegramUpdateId(update) ?? "unknown"} completed without a recorded processing outcome`,
@@ -474,7 +505,7 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
         await lifecycle.onAdopted();
         return { kind: "completed" };
       } catch (error) {
-        return { kind: "failed-retryable", error };
+        return { kind: "failed-retryable", error: wrapFailure(error) };
       }
     },
     pollIntervalMs: params.pollIntervalMs ?? TELEGRAM_SPOOLED_DRAIN_POLL_INTERVAL_MS,
@@ -494,7 +525,8 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
         accountId: params.accountId,
         ...(params.botInfo?.username ? { botUsername: params.botInfo.username } : {}),
       }),
-      deriveLaneKey: (record) => telegramSpooledLaneKey(record.payload.update, params.botInfo),
+      deriveLaneKey: (record) =>
+        telegramSpooledLaneKey(restoreSpooledUpdate(record.payload), params.botInfo),
       reconcileStoredLaneKey: (record, storedLaneKey, derivedLaneKey) =>
         canReconcileTelegramLegacyLane({
           record,
@@ -503,6 +535,7 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
           accountId: params.accountId,
           botInfo: params.botInfo,
         }),
+      getReconciliationLaneReadFilter: getTelegramLegacyLaneReadFilter,
       ...(params.onLog ? { onLog: params.onLog } : {}),
     },
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),

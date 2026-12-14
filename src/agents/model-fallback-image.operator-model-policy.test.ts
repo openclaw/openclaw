@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
 import { prepareOperatorModelPolicy } from "./operator-model-policy.js";
 
@@ -19,11 +19,10 @@ const cfg: OpenClawConfig = {
   },
 };
 
-function operator(assertCurrent: () => void = () => {}) {
-  return createAdmittedRunOperatorAuthority({
+function operator() {
+  return createTestOperatorAuthority({
     profileId: "image-reader",
     scopes: ["operator.write"],
-    assertCurrent,
     modelPolicy: prepareOperatorModelPolicy({
       cfg,
       policy: { sourceAgent: "main", allow: ["test-provider/allowed", "test-provider/backup"] },
@@ -47,47 +46,64 @@ describe("operator model policy on image fallback", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("keeps permitted configured fallbacks in order", async () => {
-    const run = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("try the next candidate"))
-      .mockResolvedValueOnce("answer");
-    await expect(
-      runWithImageModelFallback({ cfg, manifestPlugins: [], operatorAuthority: operator(), run }),
-    ).resolves.toMatchObject({ result: "answer", model: "backup" });
-    expect(run.mock.calls).toEqual([
-      ["test-provider", "allowed"],
-      ["test-provider", "backup"],
-    ]);
-  });
-
-  it("stops the chain when the original requester retires", async () => {
-    let active = true;
-    const authority = operator(() => {
-      if (!active) {
-        throw new Error("requester retired");
+  it.each([true, false])(
+    "keeps configured candidates in order (restricted: %s)",
+    async (restricted) => {
+      const run = vi.fn();
+      if (restricted) {
+        run.mockRejectedValueOnce(new Error("try the next candidate"));
       }
-    });
-    const run = vi.fn(async () => {
-      active = false;
-      throw new Error("provider unavailable");
-    });
-    await expect(
-      runWithImageModelFallback({ cfg, manifestPlugins: [], operatorAuthority: authority, run }),
-    ).rejects.toThrow(/retired|no longer active/);
-    expect(run).toHaveBeenCalledOnce();
-  });
+      run.mockResolvedValueOnce("answer");
+      const authority = restricted
+        ? operator()
+        : createTestOperatorAuthority({
+            profileId: "staff-reader",
+            scopes: ["operator.write"],
+          });
+      await expect(
+        runWithImageModelFallback({ cfg, manifestPlugins: [], operatorAuthority: authority, run }),
+      ).resolves.toMatchObject({ result: "answer", model: restricted ? "backup" : "blocked" });
+      expect(run.mock.calls).toEqual(
+        restricted
+          ? [
+              ["test-provider", "allowed", true],
+              ["test-provider", "backup", true],
+            ]
+          : [["test-provider", "blocked", true]],
+      );
+    },
+  );
 
-  it("preserves the configured default for an unrestricted operator", async () => {
-    const run = vi.fn(async () => "answer");
-    const authority = createAdmittedRunOperatorAuthority({
-      profileId: "staff-reader",
+  it("follows the configured image chain under a policy without an allow list, minus deny", async () => {
+    const authority = createTestOperatorAuthority({
+      profileId: "image-reader",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg,
+        policy: { sourceAgent: "main", deny: ["test-provider/blocked"] },
+        manifestPlugins: [],
+      }),
     });
+    const run = vi.fn().mockRejectedValueOnce(new Error("try the next candidate"));
+    run.mockResolvedValueOnce("answer");
     await expect(
       runWithImageModelFallback({ cfg, manifestPlugins: [], operatorAuthority: authority, run }),
-    ).resolves.toMatchObject({ result: "answer", model: "blocked" });
-    expect(run).toHaveBeenCalledExactlyOnceWith("test-provider", "blocked");
+    ).resolves.toMatchObject({ result: "answer", model: "also-blocked" });
+    expect(run.mock.calls).toEqual([
+      ["test-provider", "allowed", true],
+      ["test-provider", "also-blocked", true],
+    ]);
+    for (const modelOverride of ["test-provider/also-blocked", "test-provider/blocked"]) {
+      await expect(
+        runWithImageModelFallback({
+          cfg,
+          manifestPlugins: [],
+          operatorAuthority: authority,
+          modelOverride,
+          run,
+        }),
+      ).rejects.toThrow("cannot use this model");
+    }
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

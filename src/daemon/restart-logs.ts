@@ -1,4 +1,3 @@
-/** Resolves daemon log paths and shell snippets for restart handoff diagnostics. */
 import fs from "node:fs";
 import path from "node:path";
 import { quoteCmdScriptArg } from "./cmd-argv.js";
@@ -35,7 +34,7 @@ export function resolveGatewayLogPaths(env: GatewayServiceEnv): GatewayLogPaths 
   };
 }
 
-function resolveMacLaunchAgentLogPaths(env: GatewayServiceEnv): GatewayLogPaths {
+export function resolveGatewaySupervisorLogPaths(env: GatewayServiceEnv): GatewayLogPaths {
   const home = resolveDaemonHomeDir(env).replaceAll("\\", "/");
   const logDir = path.posix.join(home, "Library", "Logs", "openclaw");
   const prefix =
@@ -48,22 +47,10 @@ function resolveMacLaunchAgentLogPaths(env: GatewayServiceEnv): GatewayLogPaths 
   };
 }
 
-export function resolveGatewaySupervisorLogPaths(
-  env: GatewayServiceEnv,
-  options?: { platform?: NodeJS.Platform },
-): GatewayLogPaths {
-  // launchd supervisors write to ~/Library/Logs; systemd and schtasks use the
-  // OpenClaw state dir so generated service users can create the directory.
-  return (options?.platform ?? process.platform) === "darwin"
-    ? resolveMacLaunchAgentLogPaths(env)
-    : resolveGatewayLogPaths(env);
-}
-
 export function resolveGatewayRestartLogPath(env: GatewayServiceEnv): string {
   return path.join(resolveGatewayLogPaths(env).logDir, GATEWAY_RESTART_LOG_FILENAME);
 }
 
-/** Append one best-effort lifecycle record without letting diagnostics block the mutation. */
 export function appendGatewayLifecycleAuditLog(
   env: GatewayServiceEnv,
   entry: GatewayLifecycleAuditEntry,
@@ -83,9 +70,7 @@ export function appendGatewayLifecycleAuditLog(
       `[${new Date().toISOString()}] openclaw gateway lifecycle ${fields.join(" ")}\n`,
       "utf8",
     );
-  } catch {
-    // Lifecycle logging is diagnostic only; service control remains authoritative.
-  }
+  } catch {}
 }
 
 function shellEscapeRestartLogValue(value: string): string {
@@ -97,8 +82,6 @@ export function renderPosixRestartLogSetup(env: GatewayServiceEnv): string {
   const logDir = path.dirname(logPath);
   const escapedLogDir = shellEscapeRestartLogValue(logDir);
   const escapedLogPath = shellEscapeRestartLogValue(logPath);
-  // Logging is best-effort; restart handoffs must still run when the log path
-  // cannot be created in constrained service environments.
   return `if mkdir -p '${escapedLogDir}' 2>/dev/null && : >>'${escapedLogPath}' 2>/dev/null; then
   exec >>'${escapedLogPath}' 2>&1
 fi`;

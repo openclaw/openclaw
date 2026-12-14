@@ -1,18 +1,11 @@
 import { asRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export type LogbookConfig = {
-  captureEnabled: boolean;
-  captureIntervalSeconds: number;
-  analysisIntervalMinutes: number;
-  nodeId?: string;
-  screenIndex: number;
-  maxWidth: number;
-  visionModel?: string;
-  retentionDays: number;
-};
+type ProducedLogbookConfig = ReturnType<typeof resolveLogbookConfig>;
+type OptionalLogbookFields = "nodeId" | "visionModel";
+export type LogbookConfig = Omit<ProducedLogbookConfig, OptionalLogbookFields> &
+  Partial<Pick<ProducedLogbookConfig, OptionalLogbookFields>>;
 
 const DEFAULTS = {
-  captureEnabled: true,
   captureIntervalSeconds: 30,
   analysisIntervalMinutes: 15,
   screenIndex: 0,
@@ -25,7 +18,7 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, Math.round(num)));
 }
 
-export function resolveLogbookConfig(raw: unknown): LogbookConfig {
+export function resolveLogbookConfig(raw: unknown) {
   const value = asRecord(raw);
   return {
     captureEnabled: value.captureEnabled !== false,
@@ -49,7 +42,6 @@ export function resolveLogbookConfig(raw: unknown): LogbookConfig {
   };
 }
 
-/** Splits a "provider/model" ref; model ids may themselves contain slashes. */
 export function parseModelRef(ref: string): { provider: string; model: string } | null {
   const slash = ref.indexOf("/");
   if (slash <= 0 || slash === ref.length - 1) {

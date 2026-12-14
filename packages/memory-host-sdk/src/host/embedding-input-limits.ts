@@ -1,16 +1,7 @@
 import { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/utf16-slice";
 import type { EmbeddingInput } from "./embedding-inputs.js";
 
-// Helpers for enforcing embedding model input size limits.
-//
-// We use UTF-8 byte length as a conservative upper bound for tokenizer output.
-// Tokenizers operate over bytes; a token must contain at least one byte, so
-// token_count <= utf8_byte_length.
-
 export function estimateUtf8Bytes(text: string): number {
-  if (!text) {
-    return 0;
-  }
   return Buffer.byteLength(text, "utf8");
 }
 
@@ -31,18 +22,13 @@ export function estimateStructuredEmbeddingInputBytes(input: EmbeddingInput): nu
 }
 
 export function splitTextToUtf8ByteLimit(text: string, maxUtf8Bytes: number): string[] {
-  if (maxUtf8Bytes <= 0) {
-    return [text];
-  }
-  if (estimateUtf8Bytes(text) <= maxUtf8Bytes) {
+  if (maxUtf8Bytes <= 0 || estimateUtf8Bytes(text) <= maxUtf8Bytes) {
     return [text];
   }
 
   const parts: string[] = [];
   let cursor = 0;
   while (cursor < text.length) {
-    // The number of UTF-16 code units is always <= the number of UTF-8 bytes.
-    // This makes `cursor + maxUtf8Bytes` a safe upper bound on the next split point.
     let low = cursor + 1;
     let high = Math.min(text.length, cursor + maxUtf8Bytes);
     let best = cursor;
@@ -62,7 +48,6 @@ export function splitTextToUtf8ByteLimit(text: string, maxUtf8Bytes: number): st
       best = Math.min(text.length, cursor + 1);
     }
 
-    // An indivisible code point may exceed the cap, but must never discard the remaining input.
     best = avoidTrailingHighSurrogateBreak(text, cursor, best);
 
     parts.push(text.slice(cursor, best));

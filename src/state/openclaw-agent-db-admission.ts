@@ -1,8 +1,15 @@
-import type { DatabaseSync } from "node:sqlite";
+import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { assertSqliteIntegrityInWorker } from "../infra/sqlite-integrity-worker.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { runSqliteIntegrityOperationInWorker } from "../infra/sqlite-integrity-operation.js";
+import {
+  assertSqliteIntegrityInWorker,
+  runSqliteIntegrityCheckInWorkerSync,
+} from "../infra/sqlite-integrity-worker.js";
 import {
   runSqliteIntegrityCheckSync,
   runSqliteIntegrityOperationSync,
@@ -12,6 +19,7 @@ import {
 import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
 import {
   runSqliteImmediateTransactionSync,
+  runSqliteSingleStatementSync,
   type SqliteTransactionOptions,
 } from "../infra/sqlite-transaction.js";
 import { registerDeferredSqliteWalWriteAdmission } from "../infra/sqlite-wal-write-admission.js";
@@ -27,6 +35,8 @@ import {
   assertAgentDeletionDatabaseCleanupAccess,
   getAgentDeletionDatabaseCleanup,
 } from "./agent-deletion-cleanup.js";
+import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
+import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
@@ -37,29 +47,37 @@ import { assertOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identit
 import type { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lease.js";
 import {
   agentDatabaseLifecycle as cache,
-  retainAgentDatabase,
   type PendingAgentDatabaseOpen,
 } from "./openclaw-agent-db-lifecycle.js";
-import { ensureOpenClawAgentDatabasePermissions } from "./openclaw-agent-db-permissions.js";
+import { assertAgentDatabaseResourceAdmission } from "./openclaw-agent-db-resources.js";
+import { revalidateAgentDatabaseTerminalOpenAsync } from "./openclaw-agent-db-terminal.js";
 import {
-  assertExistingAgentSchemaOwner,
-  assertSupportedAgentSchemaVersion,
-  readExistingAgentSchemaMeta,
-} from "./openclaw-agent-db-schema-helpers.js";
-import type { OpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
-import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
+  getOpenClawAgentDatabaseValidationForTransfer,
+  type OpenClawAgentDatabaseValidation,
+} from "./openclaw-agent-db-validation-cache.js";
+import { withWorkerAdmission } from "./openclaw-agent-db-worker-admission.js";
+import {
+  INCOGNITO_AGENT_SQLITE_BASENAME,
+  resolveOpenClawAgentSqlitePath,
+} from "./openclaw-agent-db.paths.js";
+import type {
+  AgentDatabaseRequestExecutionSource,
+  OpenClawAgentDatabaseAdmissionExecution,
+} from "./openclaw-agent-execution-admission-contract.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
   observeOpenClawDatabaseMaintenanceResource,
 } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
-/** Denial still invokes run under admission, with a throwing authority check, to permit cleanup. */
 export type OpenClawAgentDatabaseWriteAdmission = <T>(
-  run: (assertCurrent: () => void, validation?: OpenClawAgentDatabaseValidation) => T | Promise<T>,
+  run: (
+    assertCurrent: () => void,
+    validation?: OpenClawAgentDatabaseValidation,
+    integrityRevoked?: boolean,
+  ) => T | Promise<T>,
 ) => Promise<T>;
 
-/** Refusal must unwind ownership without entering corruption repair or changing its caller error. */
 function assertAgentDatabaseOpenAuthority(
   operation: SqliteIntegrityOperation<OpenClawAgentDatabase>,
   assertCurrent?: () => void,
@@ -96,13 +114,20 @@ function assertAgentDatabaseOperationCurrent(
   if (cache.databases.get(pending.path) !== database || !database.db.isOpen) {
     throw new Error(`Agent database closed before its admitted operation: ${pending.path}`);
   }
-  // Coalesced callers keep their own scope; admission cannot lend its cleanup authority.
   assertAgentDeletionDatabaseCleanupAccess(database, options);
   assertAgentCreationClaimAccess(database, options);
   assertCurrent?.();
 }
 
-/** Bind admission drivers to the canonical private database-open generator. */
+function assertAgentDatabaseWriteAllowed(pathname: string): void {
+  if (path.basename(pathname) === INCOGNITO_AGENT_SQLITE_BASENAME) {
+    throw new Error("Incognito sessions use the memory session actor, not a SQLite database.");
+  }
+  if (isArtifactPreservingStateRead("agent", pathname)) {
+    throw new Error("Programming error: writable agent database open during read-only inspection.");
+  }
+}
+
 export function createOpenClawAgentDatabaseAdmissionOwner(
   openSteps: (
     options: OpenClawAgentDatabaseOptions,
@@ -112,7 +137,6 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     repairAdmission?: OpenClawAgentDatabaseRepairAdmission,
   ) => SqliteIntegrityOperation<OpenClawAgentDatabase>,
 ) {
-  /** Open or return a cached per-agent database after schema and owner validation. */
   function openOpenClawAgentDatabase(
     options: OpenClawAgentDatabaseOptions,
     preparedLease?: ReturnType<typeof prepareOpenClawAgentDatabaseWorkerLease>,
@@ -127,6 +151,7 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     registrationObserver?: OpenClawAgentDatabaseRegistrationObserver,
     repairAdmission?: OpenClawAgentDatabaseRepairAdmission,
   ): OpenClawAgentDatabase {
+    assertAgentDatabaseWriteAllowed(resolveOpenClawAgentSqlitePath(options));
     const run = () => {
       const steps = openSteps(
         options,
@@ -135,24 +160,56 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
         registrationObserver,
         repairAdmission,
       );
+      const assertCurrent = () => {
+        repairAdmission?.assertCurrent?.();
+        if (preparedLease && !isMainThread) {
+          requestSqliteWorkerOperationAdmission({
+            stage: "prepare",
+            facts: { kind: "agent-open-resume", lease: preparedLease.receipt },
+          });
+        }
+      };
+      const repair = preparedLease?.startupRepair;
       return runSqliteIntegrityOperationSync(
         steps,
-        (preparedLease && !isMainThread) || repairAdmission?.assertCurrent
-          ? () =>
-              assertAgentDatabaseOpenAuthority(steps, () => {
-                repairAdmission?.assertCurrent?.();
-                if (preparedLease && !isMainThread) {
-                  requestSqliteWorkerOperationAdmission({
-                    stage: "prepare",
-                    facts: { kind: "agent-open-resume", lease: preparedLease.receipt },
-                  });
-                }
-              })
-          : undefined,
+        () => assertAgentDatabaseOpenAuthority(steps, assertCurrent),
+        repair && !isMainThread ? (check, error) => repair(check, error, assertCurrent) : undefined,
+        isMainThread ? runSqliteIntegrityCheckInWorkerSync : undefined,
       );
     };
     const scope = getOpenClawDatabaseMaintenanceScope();
     return scope ? scope.run(run) : run();
+  }
+
+  async function openOpenClawAgentDatabaseInWorker(
+    options: OpenClawAgentDatabaseOptions,
+    preparedLease: ReturnType<typeof prepareOpenClawAgentDatabaseWorkerLease>,
+    registrationObserver: OpenClawAgentDatabaseRegistrationObserver,
+    signal: AbortSignal,
+  ): Promise<OpenClawAgentDatabase> {
+    assertAgentDatabaseWriteAllowed(resolveOpenClawAgentSqlitePath(options));
+    const steps = openSteps(options, undefined, preparedLease, registrationObserver);
+    const assertCurrent = () =>
+      assertAgentDatabaseOpenAuthority(steps, () => {
+        signal.throwIfAborted();
+        requestSqliteWorkerOperationAdmission({
+          stage: "prepare",
+          facts: { kind: "agent-open-resume", lease: preparedLease.receipt },
+        });
+      });
+    const repair = preparedLease.startupRepair;
+    const database = await runSqliteIntegrityOperationInWorker(steps, {
+      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      signal,
+      beforeResume: assertCurrent,
+      repairIntegrityError: repair
+        ? (check, error) => repair(check, error, assertCurrent)
+        : undefined,
+    });
+    if (!database) {
+      throw new Error("Agent database opening ended without its native owner");
+    }
+    return database;
   }
 
   function runOpenClawAgentWriteTransaction<T>(
@@ -160,10 +217,13 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     options: OpenClawAgentDatabaseOptions,
     transactionOptions: Pick<
       SqliteTransactionOptions,
-      "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs"
-    > & { repairAdmission?: OpenClawAgentDatabaseRepairAdmission } = {},
+      "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs" | "diagnosticContext"
+    > & {
+      repairAdmission?: OpenClawAgentDatabaseRepairAdmission;
+      singleStatement?: boolean;
+    } = {},
   ): T {
-    const { repairAdmission, ...writeOptions } = transactionOptions;
+    const { repairAdmission, singleStatement, ...writeOptions } = transactionOptions;
     const database = openAgentDatabase(options, undefined, undefined, repairAdmission);
     const deletionCommit = getAgentDeletionDatabaseCleanup(options)?.withCommit;
     const withCommit = repairAdmission
@@ -179,79 +239,180 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           }
         }
       : deletionCommit;
-    const enteredNestedTransaction = database.db.isTransaction;
-    return withSqlitePostCommitPublications(database.db, () =>
-      runSqliteImmediateTransactionSync(
+    const write = () => {
+      assertAgentDeletionDatabaseCleanupAccess(database, options);
+      assertAgentCreationClaimAccess(database, options);
+      return operation(database);
+    };
+    if (singleStatement && !withCommit && !isPostgresSqlConnection(database.db)) {
+      return runWithSqliteBusyTimeout(
         database.db,
-        () => {
-          assertAgentDeletionDatabaseCleanupAccess(database, options);
-          assertAgentCreationClaimAccess(database, options);
-          const operationResult = operation(database);
-          if (!enteredNestedTransaction && !cache.incognito.has(database)) {
-            // Permission failure must roll back with the write. Repairing after
-            // COMMIT could make callers retry a transaction already durable in SQLite.
-            ensureOpenClawAgentDatabasePermissions(database.path, options);
-          }
-          return operationResult;
-        },
-        {
-          busyTimeoutMs: writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          databaseLabel: database.path,
-          ...writeOptions,
-          operationLabel: writeOptions.operationLabel ?? "agent.write",
-          withCommit,
-        },
-      ),
+        writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        () => runSqliteSingleStatementSync(database.db, write),
+      );
+    }
+    return withSqlitePostCommitPublications(database.db, () =>
+      runSqliteImmediateTransactionSync(database.db, write, {
+        busyTimeoutMs: writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        databaseLabel: database.path,
+        ...writeOptions,
+        operationLabel: writeOptions.operationLabel ?? "agent.write",
+        withCommit,
+      }),
     );
   }
 
-  /** The initiating caller guards its physical open; each coalesced caller guards its own operation. */
   function withOpenClawAgentDatabaseAsync<T>(
     inputOptions: OpenClawAgentDatabaseOptions,
     operation: (database: OpenClawAgentDatabase) => T | Promise<T>,
-    /** Synchronous live authority for the initiating open and this caller's operation. */
     assertCurrent?: () => void,
     signal?: AbortSignal,
   ): Promise<T> {
-    const run = () => runAgentDatabaseAsync(inputOptions, operation, assertCurrent, signal);
+    const run = () =>
+      runAgentDatabaseAsync(inputOptions, operation, assertCurrent, signal, "native");
     const scope = getOpenClawDatabaseMaintenanceScope();
     return scope ? scope.run(run) : run();
   }
 
-  function runAgentDatabaseAsync<T>(
+  function withOpenClawAgentDatabaseRuntime<T>(
     inputOptions: OpenClawAgentDatabaseOptions,
     operation: (database: OpenClawAgentDatabase) => T | Promise<T>,
     assertCurrent?: () => void,
     signal?: AbortSignal,
+    onRegistryChange?: AgentDatabaseRequestExecutionSource["onRegistryChange"],
   ): Promise<T> {
-    try {
-      signal?.throwIfAborted();
+    const run = () =>
+      runAgentDatabaseAsync(
+        inputOptions,
+        operation,
+        assertCurrent,
+        signal,
+        undefined,
+        undefined,
+        onRegistryChange,
+      );
+    const scope = getOpenClawDatabaseMaintenanceScope();
+    return scope ? scope.run(run) : run();
+  }
+
+  function withOpenClawAgentDatabaseRuntimeFromExecution<T>(
+    inputOptions: OpenClawAgentDatabaseOptions,
+    execution: OpenClawAgentDatabaseAdmissionExecution,
+    operation: (database: OpenClawAgentDatabase) => T | Promise<T>,
+    assertCurrent?: () => void,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const agentId = normalizeAgentId(inputOptions.agentId);
+    const pathname = resolveOpenClawAgentSqlitePath({ ...inputOptions, agentId });
+    const assertExecutionCurrent = () => {
+      execution.assertCurrent();
+      if (execution.agentId !== agentId || execution.path !== pathname) {
+        throw new Error("Agent runtime admission differs from its captured execution");
+      }
       assertCurrent?.();
-    } catch (error) {
-      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Caller assertions retain their original thrown value.
-      return Promise.reject(error);
-    }
-    // Admission retains its original path, registration, and permission inputs across awaits.
+    };
+    const run = () =>
+      runAgentDatabaseAsync(
+        inputOptions,
+        operation,
+        assertExecutionCurrent,
+        signal,
+        undefined,
+        execution,
+      );
+    const scope = getOpenClawDatabaseMaintenanceScope();
+    return scope ? scope.run(run) : run();
+  }
+
+  async function runAgentDatabaseAsync<T>(
+    inputOptions: OpenClawAgentDatabaseOptions,
+    operation: (database: OpenClawAgentDatabase) => T | Promise<T>,
+    assertCurrent?: () => void,
+    signal?: AbortSignal,
+    prepared?: "native" | "worker",
+    execution?: OpenClawAgentDatabaseAdmissionExecution,
+    onRegistryChange?: AgentDatabaseRequestExecutionSource["onRegistryChange"],
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    assertCurrent?.();
     const options = {
       ...inputOptions,
       env: cloneEnvWithPlatformSemantics(inputOptions.env ?? process.env),
     };
     const agentId = normalizeAgentId(options.agentId);
     const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
+    assertAgentDatabaseWriteAllowed(pathname);
+    options.env.OPENCLAW_STATE_DIR = resolveStateDir(options.env);
+    options.path = pathname;
+    if (cache.terminal.peek(pathname)) {
+      await revalidateAgentDatabaseTerminalOpenAsync(pathname, assertCurrent, signal);
+    }
+    const cached = cache.databases.get(pathname);
+    const schema = getOpenClawAgentDatabaseValidationForTransfer({
+      agentId,
+      path: pathname,
+    })?.schema;
+    if (
+      !prepared &&
+      isMainThread &&
+      (!cached?.db.isOpen || !schema || Atomics.load(new Int32Array(schema.valid), 0) !== 1) &&
+      !cache.pending.has(pathname)
+    ) {
+      return withWorkerAdmission(
+        options,
+        assertCurrent,
+        signal,
+        (preparation) =>
+          runAgentDatabaseAsync(
+            options,
+            operation,
+            assertCurrent,
+            signal,
+            preparation,
+            execution,
+            onRegistryChange,
+          ),
+        execution,
+        onRegistryChange,
+      );
+    }
     const existing = cache.pending.get(pathname);
     if (existing?.agentId !== undefined && existing.agentId !== agentId) {
-      return Promise.reject(
-        new Error(`Agent database ${pathname} is opening for ${existing.agentId}`),
-      );
+      throw new Error(`Agent database ${pathname} is opening for ${existing.agentId}`);
     }
     if (existing?.controller.signal.aborted) {
       return existing.promise.then(
-        () => withOpenClawAgentDatabaseAsync(options, operation, assertCurrent, signal),
-        () => withOpenClawAgentDatabaseAsync(options, operation, assertCurrent, signal),
+        () =>
+          runAgentDatabaseAsync(
+            options,
+            operation,
+            assertCurrent,
+            signal,
+            prepared,
+            execution,
+            onRegistryChange,
+          ),
+        () =>
+          runAgentDatabaseAsync(
+            options,
+            operation,
+            assertCurrent,
+            signal,
+            prepared,
+            execution,
+            onRegistryChange,
+          ),
       );
     }
     const pending =
-      existing ?? startOpenClawAgentDatabaseAdmission(options, agentId, pathname, assertCurrent);
+      existing ??
+      startOpenClawAgentDatabaseAdmission(
+        options,
+        agentId,
+        pathname,
+        assertCurrent,
+        prepared === "worker",
+      );
     pending.operations += 1;
     const work = racePromiseWithAbortSignal(pending.promise, signal)
       .then((database) => {
@@ -261,11 +422,8 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
         return operation(database);
       })
       .finally(() => {
-        // Every registered operation retains the publication borrow through its own
-        // settlement, including wrapper/adoption awaits before it reaches the writer.
         pending.operations -= 1;
         if (!pending.operations) {
-          // The physical owner survives one stopped waiter, but not the last one.
           if (!pending.releaseBorrow) {
             pending.controller.abort(new Error("Agent database admission has no waiting callers"));
           }
@@ -275,7 +433,6 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     return work;
   }
 
-  /** Run on a Worker to keep its same-connection integrity check outside the parent writer. */
   function withOpenClawAgentDatabaseAdmission<T>(
     inputOptions: OpenClawAgentDatabaseOptions,
     withAdmission: OpenClawAgentDatabaseWriteAdmission,
@@ -297,6 +454,10 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     };
     const agentId = normalizeAgentId(options.agentId);
     const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
+    assertAgentDatabaseWriteAllowed(pathname);
+    if (cache.terminal.peek(pathname)) {
+      await revalidateAgentDatabaseTerminalOpenAsync(pathname);
+    }
     const existing = cache.pending.get(pathname);
     if (existing) {
       if (existing.agentId !== agentId) {
@@ -313,7 +474,6 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     }
     const admission = createOpenClawAgentDatabaseAdmission(agentId, pathname);
     const { pending } = admission;
-    // This caller receives its scoped operation result; lifecycle disposal joins the open promise.
     void pending.promise.catch(() => {});
     pending.operations += 1;
     const steps = openSteps(options, pending);
@@ -322,13 +482,14 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     let suspended = false;
     try {
       while (true) {
-        const outcome = await withAdmission(async (assertCurrent, validation) => {
+        const outcome = await withAdmission(async (assertCurrent, validation, integrityRevoked) => {
           suspended = false;
           assertAgentDatabaseOpenAuthority(steps, () => {
             assertCurrent();
-            assertOpenClawAgentDatabaseAdmissionCurrent(options, pending, check?.database);
+            assertOpenClawAgentDatabaseAdmissionCurrent(options, pending);
           });
           pending.validation = validation;
+          pending.integrityRevoked = integrityRevoked;
           const step = failure ? steps.throw(failure.error) : steps.next();
           if (!step.done) {
             suspended = true;
@@ -339,9 +500,10 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           const assertOperationCurrent = () =>
             assertAgentDatabaseOperationCurrent(step.value, options, pending, assertCurrent);
           assertOperationCurrent();
-          const flushMaintenance = isMainThread
-            ? undefined
-            : registerDeferredSqliteWalWriteAdmission(step.value.db);
+          const flushMaintenance =
+            isMainThread || isPostgresSqlConnection(step.value.db)
+              ? undefined
+              : registerDeferredSqliteWalWriteAdmission(step.value.db);
           flushMaintenance?.(assertOperationCurrent);
           const result = await operation(step.value);
           flushMaintenance?.(assertOperationCurrent);
@@ -354,7 +516,7 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
         failure = undefined;
         try {
           pending.controller.signal.throwIfAborted();
-          runSqliteIntegrityCheckSync(check);
+          (isMainThread ? runSqliteIntegrityCheckInWorkerSync : runSqliteIntegrityCheckSync)(check);
         } catch (error) {
           failure = { error };
         }
@@ -366,8 +528,6 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           cause: error,
         });
         try {
-          // A lost scheduler cannot grant another permit. A generic refusal only
-          // unwinds this owner's handle and lease; it cannot enter index repair.
           steps.throw(cancellation);
         } catch (cleanupError) {
           if (cleanupError !== cancellation) {
@@ -392,6 +552,7 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
   }
 
   function createOpenClawAgentDatabaseAdmission(agentId: string, pathname: string) {
+    assertAgentDatabaseResourceAdmission({ agentId, path: pathname });
     const completion = createDeferredCore<OpenClawAgentDatabase>();
     const pending: PendingAgentDatabaseOpen = {
       agentId,
@@ -435,7 +596,6 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
   function assertOpenClawAgentDatabaseAdmissionCurrent(
     options: OpenClawAgentDatabaseOptions,
     pending: PendingAgentDatabaseOpen,
-    database?: DatabaseSync,
   ): void {
     const pathname = pending.path;
     pending.controller.signal.throwIfAborted();
@@ -443,18 +603,9 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     if (cache.pending.get(pathname) !== pending) {
       throw new Error(`Agent database open was replaced: ${pathname}`);
     }
-    // Cleanup may end during the native check; reject before schema repair can resume.
     assertAgentCreationClaimCurrent(options);
     getAgentDeletionDatabaseCleanup(options)?.assertCurrent();
     pending.assertHeld?.();
-    if (database) {
-      assertSupportedAgentSchemaVersion(database, pathname);
-      assertExistingAgentSchemaOwner(
-        readExistingAgentSchemaMeta(database),
-        pending.agentId,
-        pathname,
-      );
-    }
   }
 
   function startOpenClawAgentDatabaseAdmission(
@@ -462,15 +613,16 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     agentId: string,
     pathname: string,
     assertCurrent?: () => void,
+    workerPrepared = false,
   ): PendingAgentDatabaseOpen {
     const admission = createOpenClawAgentDatabaseAdmission(agentId, pathname);
     const { pending } = admission;
+    pending.workerPrepared = workerPrepared;
     const operation = openSteps(options, pending);
     void (async () => {
       assertAgentDatabaseOpenAuthority(operation, assertCurrent);
       let step = operation.next();
       while (!step.done) {
-        const database = step.value.database;
         let failure: unknown;
         let failed = false;
         try {
@@ -480,22 +632,22 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
             pending.controller.signal,
             undefined,
             step.value.timing,
-            step.value.tables,
+            {
+              check: step.value.check,
+              schemaOnly: step.value.schemaOnly,
+              tables: step.value.tables,
+            },
           );
         } catch (error) {
           failure = error;
           failed = true;
         }
-        // Throwing an integrity verdict into the generator can repair indexes too.
         assertAgentDatabaseOpenAuthority(operation, () => {
-          assertOpenClawAgentDatabaseAdmissionCurrent(options, pending, database);
+          assertOpenClawAgentDatabaseAdmissionCurrent(options, pending);
           assertCurrent?.();
         });
-        // Resuming, or throwing into, the same owner preserves repair and unwind policy.
         step = failed ? operation.throw(failure) : operation.next();
       }
-      // A peer may publish before promise consumers run. Their operation owner,
-      // not promise scheduling depth, releases this exact connection borrow.
       pending.releaseBorrow = retainAgentDatabase(step.value.db);
       return step.value;
     })()
@@ -506,8 +658,11 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
 
   return {
     openOpenClawAgentDatabase,
+    openOpenClawAgentDatabaseInWorker,
     runOpenClawAgentWriteTransaction,
     withOpenClawAgentDatabaseAsync,
+    withOpenClawAgentDatabaseRuntime,
+    withOpenClawAgentDatabaseRuntimeFromExecution,
     withOpenClawAgentDatabaseAdmission,
   };
 }

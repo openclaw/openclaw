@@ -6,7 +6,6 @@ import {
 import {
   resolveDeliveryQueueStateEnv,
   type DeliveryQueueStateContext,
-  type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.js";
 
 type MovePendingDeliveryQueueEntryNamespaceParams = Parameters<
@@ -15,21 +14,12 @@ type MovePendingDeliveryQueueEntryNamespaceParams = Parameters<
   stateDir?: string;
 };
 
-/** Replaces a pending entry only while its authoritative serialized value is unchanged. */
 export function replacePendingDeliveryQueueEntry(
-  params: {
-    queueName: string;
-    expectedEntry: DeliveryQueueEntryState;
-    replacementEntry: DeliveryQueueEntryState;
+  params: Parameters<typeof replacePendingDeliveryQueueEntryInDatabase>[1] & {
     stateDir?: string;
   },
   context?: DeliveryQueueStateContext,
 ): boolean {
-  if (params.expectedEntry.id !== params.replacementEntry.id) {
-    throw new Error(
-      `Delivery queue replacement id mismatch: ${params.expectedEntry.id} != ${params.replacementEntry.id}`,
-    );
-  }
   return runOpenClawStateWriteTransaction(
     (database) => replacePendingDeliveryQueueEntryInDatabase(database, params),
     { env: resolveDeliveryQueueStateEnv(params.stateDir, context) },
@@ -37,10 +27,6 @@ export function replacePendingDeliveryQueueEntry(
   );
 }
 
-/**
- * Commits an asynchronously prepared replacement only if the authoritative
- * source row is unchanged, then removes or terminally fences the old owner.
- */
 export function movePendingDeliveryQueueEntryNamespace(
   params: MovePendingDeliveryQueueEntryNamespaceParams,
   context?: DeliveryQueueStateContext,

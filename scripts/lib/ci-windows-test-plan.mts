@@ -1,6 +1,10 @@
 import { buildVitestRunPlans } from "../test-projects.test-support.mts";
-import { isRuntimeTestFileIncluded, type RuntimeTestSelection } from "./ci-node-test-plan.mts";
+import {
+  isRuntimeTestFileIncluded,
+  type RuntimeTestSelection,
+} from "./ci-runtime-test-eligibility.mts";
 import { resolveVitestPretestBuildMode } from "./vitest-build-prerequisites.mts";
+import { readWindowsTargets } from "./windows-test-targets.mts";
 
 export type WindowsTestShard = {
   check_name: string;
@@ -8,15 +12,8 @@ export type WindowsTestShard = {
   predicted_seconds: number;
 };
 
-// Run 35530187452, Windows jobs 106129453146/106129453046/106129453011/
-// 106129453124/106129453082: elapsed whole-file segments, including imports
-// and hooks, rounded up to 0.1s. Concurrent case sums overcount fixture walls.
-// Project startup belongs to its first file; keep compatible project files
-// together. Timings guide placement; package scripts alone own coverage.
-// Census timings: run 36437664939, Windows jobs 108980729190/108980729152.
 const fileSeconds: Readonly<Record<string, number>> = {
   "extensions/acpx/src/runtime-argv.process.test.ts": 16.2,
-  "extensions/canvas/scripts/pnpm-runner.test.ts": 1.5,
   "extensions/lobster/src/lobster-runner.test.ts": 6.4,
   "extensions/memory-core/src/memory-extra-file-path.windows.test.ts": 11,
   "extensions/memory-wiki/src/obsidian.discovery.test.ts": 1.6,
@@ -27,7 +24,7 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "extensions/mxc/test/path-comparison.test.ts": 1.6,
   "extensions/mxc/test/sandbox-policy-loader.test.ts": 0.1,
   "packages/terminal-core/src/display-string.test.ts": 0.1,
-  "src/agents/agent-tools.read.host-operations.test.ts": 6.2,
+  "src/agents/agent-tools.read.workspace-mutations.test.ts": 6.2,
   "src/agents/agent-tools.read.windows.test.ts": 18.2,
   "src/agents/apply-patch.test.ts": 3.9,
   "src/agents/bash-tools.exec.script-preflight.test.ts": 12.2,
@@ -56,9 +53,7 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "src/config/sessions/session-accessor.sqlite-archive.worker.test.ts": 26.3,
   "src/daemon/schtasks-state-probe.windows.test.ts": 0.9,
   "src/daemon/schtasks.env-case.real.test.ts": 8.9,
-  "src/daemon/schtasks.startup-fallback.test.ts": 8.3,
   "src/flows/doctor-health-contributions.windows-cloud-state.test.ts": 13.1,
-  "src/gateway/control-ui-asset-retention.publication.test.ts": 3.2,
   "src/gateway/gateway-cron-process-identity.windows.test.ts": 15.1,
   "src/gateway/worker-environments/workspace-quiescence.windows.test.ts": 4.2,
   "src/gateway/worker-environments/workspace-result-ref-mutation.test.ts": 15,
@@ -74,14 +69,12 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "src/infra/ports.test.ts": 3.2,
   "src/infra/process-env.test.ts": 0.1,
   "src/infra/sqlite-private-directory.windows.test.ts": 1.3,
-  "src/infra/sqlite-snapshot-staging.cancellation.test.ts": 7.4,
   "src/infra/sqlite-snapshot.test.ts": 9.7,
   "src/infra/ssh-client.windows.test.ts": 0.4,
   "src/infra/state-migrations.audit-logs.windows.test.ts": 1.6,
   "src/infra/state-migrations.legacy-session-store.test.ts": 3.9,
   "src/infra/update-candidate-state.budget.test.ts": 16.5,
   "src/infra/update-candidate-state.cleanup.test.ts": 23.2,
-  "src/infra/update-candidate-state.namespaced-paths.test.ts": 11.3,
   "src/infra/update-candidate-state.online-backup.process.test.ts": 4,
   "src/infra/update-managed-service-handoff-command.test.ts": 3.3,
   "src/infra/update-managed-service-handoff-database-publication.test.ts": 8.1,
@@ -114,9 +107,6 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "src/shared/pid-alive.env.test.ts": 1.4,
   "src/shared/runtime-import.test.ts": 1.4,
   "src/shared/worker-bundle-archive.test.ts": 4,
-  "src/skills/runtime/refresh-watch-path.test.ts": 0.2,
-  "src/skills/runtime/refresh.missing-root.integration.test.ts": 5.4,
-  "src/skills/runtime/refresh.windows.test.ts": 0.3,
   "src/snapshot/local-repository.windows.test.ts": 3.7,
   "src/state/openclaw-database-paths.windows.test.ts": 8.8,
   "src/state/openclaw-state-ownership.test.ts": 12.9,
@@ -151,32 +141,13 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "test/scripts/write-unified-entry-dts.test.ts": 66.8,
 };
 
-// Maximum observed setup (77s), shared worker compilation (21s), and
-// wrapper/project transitions (6s). Runtime preparation is charged once below.
 const setupSeconds = 104;
 const runtimeBuildSeconds = 68;
 const fallbackFileSeconds = 3;
 const targetSeconds = 420;
 
 function addTimingSeconds(total: number, seconds: number): number {
-  // Preserve measured 0.1s precision so floating-point drift cannot inflate Math.ceil.
   return Math.round((total + seconds) * 10) / 10;
-}
-
-function readWindowsTargets(scripts: Readonly<Record<string, string | undefined>>): string[] {
-  const targets = [1, 2].flatMap((part) => {
-    const script = scripts[`test:windows:ci:${part}`];
-    const match = script?.match(/^node --import \S+ scripts\/test-projects\.mts (.+)$/u);
-    const files = match?.[1]?.trim().split(/\s+/u);
-    if (!files?.length || files.some((file) => !/^[\w./-]+\.test\.tsx?$/u.test(file))) {
-      throw new Error(`Windows CI part ${part} must declare explicit test-projects file targets`);
-    }
-    return files;
-  });
-  if (new Set(targets).size !== targets.length) {
-    throw new Error("Windows CI package scripts must not repeat a test file");
-  }
-  return targets;
 }
 
 export function createWindowsTestShards(
@@ -191,7 +162,6 @@ export function createWindowsTestShards(
     .toSorted()) {
     const seconds = fileSeconds[file] ?? fallbackFileSeconds;
     if (resolveVitestPretestBuildMode([{ includePatterns: [file] }]) !== undefined) {
-      // test-projects prepares one runtime before all serial project borrowers.
       runtime.targets.push(file);
       runtime.seconds = addTimingSeconds(runtime.seconds, seconds);
     } else {
@@ -207,7 +177,6 @@ export function createWindowsTestShards(
     if (Math.ceil(project.seconds + setupSeconds) < targetSeconds) {
       envelopes.push(project);
     } else {
-      // A large project (currently tooling) still keeps each fixture file whole.
       envelopes.push(
         ...project.targets.map((file) => ({
           targets: [file],
@@ -237,8 +206,6 @@ export function createWindowsTestShards(
       shard.predicted_seconds = addTimingSeconds(shard.predicted_seconds, envelope.seconds);
       shard.targets.push(...envelope.targets);
     }
-    // Keep whole files: splitting a fixture file would repeat its prepared compiler.
-    // Growth may exceed the estimate, but must never remove coverage or exceed five jobs.
     if (
       count === 5 ||
       shards.every((shard) => Math.ceil(shard.predicted_seconds) < targetSeconds)

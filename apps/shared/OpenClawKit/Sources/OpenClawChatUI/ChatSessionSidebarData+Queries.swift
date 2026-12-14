@@ -1,5 +1,17 @@
 import Foundation
+import struct OpenClawKit.GatewayResponseError
 import OpenClawProtocol
+
+extension OpenClawChatSidebarStatus {
+    func includes(_ session: OpenClawChatSessionEntry, now: Date) -> Bool {
+        switch self {
+        case .active: !session.isArchived && !session.isSnoozed(at: now)
+        case .snoozed: !session.isArchived && session.isSnoozed(at: now)
+        case .archived: session.isArchived
+        case .all: true
+        }
+    }
+}
 
 struct ChatSidebarTranscriptResult: Decodable {
     let results: [SessionsSearchHit]
@@ -12,8 +24,10 @@ struct ChatSidebarQueryState {
     let transport: any OpenClawChatSidebarTransport
     var query: OpenClawChatSidebarQuery
     var page: OpenClawChatSessionsListResponse?
+    var rosterClock: OpenClawChatSessionSnooze.RosterClock?
     var owners: [OpenClawChatSessionEntry.CreatedActor]?
     var pageIDs: [String] = []
+    var readRevision = 0
     var searchIDs: [String]?
     var metadataIDs: Set<String> = []
     var hits: [SessionsSearchHit] = []
@@ -24,7 +38,6 @@ struct ChatSidebarQueryState {
     var excluded = 0
     var didLoad = false
     var failedAppend = false
-    var refreshPending = false
 }
 
 extension OpenClawChatSessionSidebarData {
@@ -61,21 +74,36 @@ extension OpenClawChatSessionSidebarData {
     }
 
     public var rows: [OpenClawChatSessionEntry] {
+        self.rows(at: .now)
+    }
+
+    public func rows(at now: Date) -> [OpenClawChatSessionEntry] {
+        self.queryRows.filter { self.query.status.includes($0, now: now) }
+    }
+
+    /// Cache query membership and ranking; time-dependent visibility uses the caller's clock.
+    var queryRows: [OpenClawChatSessionEntry] {
         guard let state = self.queryState else { return [] }
         return self.cachedProjection(.sidebar) {
-            let candidates: [OpenClawChatSessionEntry] = if let ids = state.searchIDs {
+            var candidates: [OpenClawChatSessionEntry] = if let ids = state.searchIDs {
                 self.project(ids)
-            } else if state.page == nil, state.query.agentID != nil, state.query.status == .active,
+            } else if state.page == nil, state.query.agentID != nil, state.query.wire.status == .active,
                       state.query.involvingMe != true
             {
                 self.conversationRows(agentID: state.query.agentID)
             } else {
                 self.project(state.pageIDs)
             }
+            if state.query.search.isEmpty, state.query.involvingMe != true {
+                let held = Set(candidates.map(Self.identity))
+                candidates += self.project(self.restoredIDs(after: state.readRevision)).filter {
+                    !held.contains(Self.identity($0)) && ChatSessionSidebarModel.isSessionInActiveAgentScope(
+                        key: $0.key, agentID: $0.agentId, activeAgentID: state.query.agentID)
+                }
+            }
             let rows = candidates.filter {
-                (state.query.status == .all || $0.isArchived == (state.query.status == .archived)) &&
-                    (state.query.involvingMe == true || state.query.ownerId == nil || $0.owner?.actor.id == state.query
-                        .ownerId)
+                state.query.involvingMe == true || state.query.ownerId == nil || $0.owner?.actor.id == state.query
+                    .ownerId
             }
             return state.query.search.isEmpty ? rows : Self.ranked(rows, state: state)
         }
@@ -90,9 +118,9 @@ extension OpenClawChatSessionSidebarData {
 
     var rowsIncludingLoadedDescendants: [OpenClawChatSessionEntry] {
         guard self.query.search.isEmpty, self.query.ownerId != nil,
-              self.query.involvingMe != true else { return self.rows }
+              self.query.involvingMe != true else { return self.queryRows }
         return self.cachedProjection(.sidebarTree) {
-            var rows = self.rows
+            var rows = self.queryRows
             var seen = Set(rows.map(Self.identity))
             var index = 0
             // Owner membership hides navigation rows, not facts from already-loaded, linked children.
@@ -154,15 +182,14 @@ extension OpenClawChatSessionSidebarData {
     }
 
     public func invalidateQuery(clear: Bool = false) {
-        self.queryTask?.cancel()
-        self.queryTask = nil
+        self.refreshCoordinator.cancel()
         self.queryState?.generation += 1
         self.queryState?.loading = false
         self.queryState?.error = nil
         self.queryState?.indexing = false
         self.queryState?.excluded = 0
         self.queryState?.didLoad = false
-        self.queryState?.refreshPending = false
+        self.queryState?.rosterClock = nil
         if clear {
             self.queryState?.searchIDs = nil
             self.queryState?.metadataIDs = []
@@ -170,25 +197,22 @@ extension OpenClawChatSessionSidebarData {
             self.queryState?.page = nil
             self.queryState?.owners = nil
             self.queryState?.pageIDs = []
+            self.queryState?.readRevision = 0
         }
         self.invalidateQueryProjection()
     }
 
-    public func scheduleLoad(debounce: Bool = false, coalescing: Bool = false) {
-        // ui/src/lib/sessions/event-refresh-coordinator.ts:18 retains one trailing invalidation.
-        if coalescing, self.isLoading {
-            self.queryState?.refreshPending = true
-            return
+    public func scheduleLoad(debounce: Bool = false, coalescing: Bool = false, afterRosterExpiry: Bool = false) {
+        self.refreshCoordinator.scheduleLoad(isLoading: self.isLoading, coalescing: coalescing) { [weak self] in
+            await self?.load(debounce: debounce, afterRosterExpiry: afterRosterExpiry)
         }
-        self.queryTask?.cancel()
-        self.queryTask = Task { [weak self] in await self?.load(debounce: debounce) }
     }
 
     public func retry() async {
         await self.load(append: self.queryState?.failedAppend == true)
     }
 
-    public func load(append: Bool = false, debounce: Bool = false) async {
+    public func load(append: Bool = false, debounce: Bool = false, afterRosterExpiry: Bool = false) async {
         guard let state = self.queryState, !append || (!state.loading && self.nextOffset != nil) else { return }
         self.queryState?.generation += 1
         let generation = self.queryState?.generation
@@ -201,10 +225,7 @@ extension OpenClawChatSessionSidebarData {
         defer {
             if generation == self.queryState?.generation {
                 self.queryState?.loading = false
-                if self.queryState?.refreshPending == true {
-                    self.queryState?.refreshPending = false
-                    self.scheduleLoad()
-                }
+                self.refreshCoordinator.finishLoad()
             }
         }
         do {
@@ -219,6 +240,8 @@ extension OpenClawChatSessionSidebarData {
             let read = self.beginRead()
             async let transcript = Self.searchTranscripts(query: query, request: request)
             var page = append && offset > 0 ? state.page : nil
+            // The clock belongs to the first page's membership, not a later append or another agent's roster.
+            var rosterClock = page == nil ? nil : state.rosterClock
             var incoming: [OpenClawChatSessionEntry] = []
             var ids = page != nil ? state.pageIDs : []
             var seen = Set(ids)
@@ -233,6 +256,9 @@ extension OpenClawChatSessionSidebarData {
                     offset: offset))
                 let next = try OpenClawChatGatewayPayloadCodec.decodeSessionsList(payload, agentID: query.agentID)
                 guard generation == self.queryState?.generation, !Task.isCancelled else { return }
+                if rosterClock == nil { rosterClock = .init(
+                    timestamp: next.ts,
+                    activityExpiresAt: next.activityExpiresAt) }
                 // ui/src/lib/sessions/session-managed-list-refresh.ts:128 discards duplicate page facts.
                 incoming += next.sessions.filter { seen.insert(Self.identity($0)).inserted }
                 page = Self.appendPage(next, previous: page, count: seen.count)
@@ -241,6 +267,7 @@ extension OpenClawChatSessionSidebarData {
             }
             let search = await transcript
             guard generation == self.queryState?.generation, !Task.isCancelled, var page else { return }
+            self.queryState?.rosterClock = rosterClock
             // Search and browsing share the complete facet, independently of retained page membership.
             self.queryState?.owners = page.owners
             if !query.search.isEmpty {
@@ -257,6 +284,7 @@ extension OpenClawChatSessionSidebarData {
                 page.sessions = []
                 self.queryState?.page = page
                 self.queryState?.pageIDs = ids
+                self.queryState?.readRevision = read.revision
             }
             self.queryState?.didLoad = true
             self.invalidateQueryProjection()
@@ -264,6 +292,16 @@ extension OpenClawChatSessionSidebarData {
         } catch {
             guard generation == self.queryState?.generation, !Task.isCancelled else { return }
             self.queryState?.error = error.localizedDescription
+            // A failed expiry read leaves old page membership visible. Give it one paced replacement;
+            // a manual read, changed query, or disconnected route supersedes it.
+            if afterRosterExpiry, let response = error as? GatewayResponseError,
+               response.method == "sessions.list", response.code == "UNAVAILABLE", response.retryable != false
+            {
+                self.refreshCoordinator.scheduleLoad(isLoading: false, debounce: .seconds(1)) { [weak self] in
+                    guard let self, self.queryState?.generation == generation else { return }
+                    await self.load()
+                }
+            }
         }
     }
 

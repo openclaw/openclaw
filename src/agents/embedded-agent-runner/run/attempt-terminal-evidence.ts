@@ -1,4 +1,3 @@
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -14,15 +13,12 @@ import {
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/** Reads this attempt's response without reviving an older transcript turn. */
 export function resolveCurrentAttemptAssistant(
   attempt: Pick<
     EmbeddedRunAttemptResult,
     "currentAttemptAssistant" | "currentAttemptCompletedAssistant"
   >,
 ) {
-  // The completed event survives transcript projection and is cleared before a
-  // compaction retry. Historical lastAssistant is not evidence of a new response.
   return attempt.currentAttemptAssistant ?? attempt.currentAttemptCompletedAssistant;
 }
 
@@ -36,7 +32,6 @@ type ReplayMetadataAttempt = Pick<
 > &
   Partial<Pick<EmbeddedRunAttemptResult, "messagingToolSentTargets" | "acceptedSessionSpawns">>;
 
-/** Uses current-attempt evidence when available and otherwise preserves fail-closed legacy state. */
 export function isCurrentAttemptReplaySafe(
   attempt: Pick<EmbeddedRunAttemptResult, "replayMetadata" | "currentAttemptReplayMetadata">,
 ): boolean {
@@ -44,11 +39,6 @@ export function isCurrentAttemptReplaySafe(
   return replayMetadata.replaySafe && !replayMetadata.hadPotentialSideEffects;
 }
 
-/**
- * Marks whether retrying the attempt can safely replay the prompt. Concrete
- * tool-instance policy, async work, committed delivery, spawned sessions, and
- * cron writes all contribute side-effect evidence.
- */
 export function buildAttemptReplayMetadata(
   params: ReplayMetadataAttempt,
 ): EmbeddedRunAttemptResult["replayMetadata"] {
@@ -63,13 +53,11 @@ export function buildAttemptReplayMetadata(
   };
 }
 
-type TerminalAttemptState = Pick<
+export type TerminalAttemptState = Pick<
   EmbeddedRunAttemptResult,
   | "clientToolCalls"
   | "yieldDetected"
   | "didSendDeterministicApprovalPrompt"
-  | "heartbeatToolResponse"
-  | "lastToolError"
   | "toolMediaUrls"
   | "toolAudioAsVoice"
   | "toolTrustedLocalMedia"
@@ -93,11 +81,9 @@ type TerminalAttemptState = Pick<
 
 export function hasAttemptTerminalState(attempt: TerminalAttemptState): boolean {
   return Boolean(
-    attempt.lastToolError ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||
-    attempt.heartbeatToolResponse ||
     attempt.toolMediaUrls?.some((url) => url.trim().length > 0) ||
     attempt.toolAudioAsVoice ||
     attempt.toolTrustedLocalMedia ||
@@ -115,48 +101,22 @@ export function hasAsyncActivity(toolMetas?: readonly { asyncStarted?: boolean }
   return (toolMetas ?? []).some((entry) => entry.asyncStarted === true);
 }
 
-type AcceptedSessionSpawnContinuationAttempt = Pick<
-  EmbeddedRunAttemptResult,
-  | "acceptedSessionSpawns"
-  | "assistantTexts"
-  | "clientToolCalls"
-  | "didDeliverSourceReplyViaMessageTool"
-  | "didSendDeterministicApprovalPrompt"
-  | "didSendViaMessagingTool"
-  | "heartbeatToolResponse"
-  | "lastToolError"
-  | "messagingToolSentMediaUrls"
-  | "messagingToolSentTargets"
-  | "messagingToolSentTexts"
-  | "messagingToolSourceReplyPayloads"
-  | "successfulCronAdds"
-  | "terminal"
-  | "toolAudioAsVoice"
-  | "toolMediaUrls"
-  | "toolTrustedLocalMedia"
-  | "toolMetas"
-  | "sourceReplyDelivered"
-  | "sourceReplyDeliveryState"
-  | "yieldDetected"
->;
-
-type AcceptedSessionSpawnContinuationRun = Pick<
-  RunEmbeddedAgentParams,
-  "currentInboundEventKind" | "inputProvenance" | "replyOperation" | "silentExpected"
->;
-
-/**
- * A visible parent that delegates its entire response to completion children or
- * to a still-running detached media run must remain alive for completion delivery.
- * Existing output, explicit silence, and non-user turns keep their established
- * terminal ownership instead.
- */
 export function shouldContinueInteractiveAcceptedSessionSpawns(params: {
-  attempt: AcceptedSessionSpawnContinuationAttempt;
-  run: AcceptedSessionSpawnContinuationRun;
+  attempt: Pick<
+    EmbeddedRunAttemptResult,
+    | Exclude<keyof TerminalAttemptState, "hasToolMediaBlockReply">
+    | "assistantTexts"
+    | "terminal"
+    | "sourceReplyDelivered"
+    | "preparedTerminalReply"
+    | "sourceReplyDeliveryState"
+  >;
+  run: Pick<
+    RunEmbeddedAgentParams,
+    "currentInboundEventKind" | "inputProvenance" | "replyOperation" | "silentExpected"
+  >;
 }): boolean {
   const { attempt, run } = params;
-  // Only an in-flight media run still owes this turn its result.
   const delegatedToMediaRun =
     resolveSourceReplyDelivery(attempt) === "missing" &&
     attempt.toolMetas.some((entry) => {
@@ -175,14 +135,9 @@ export function shouldContinueInteractiveAcceptedSessionSpawns(params: {
   ) {
     return false;
   }
-  if (
-    attempt.assistantTexts.some(
-      (text) => text.trim().length > 0 && !isSilentReplyText(text, SILENT_REPLY_TOKEN),
-    )
-  ) {
+  if (attempt.preparedTerminalReply?.terminalReply.disposition === "visible") {
     return false;
   }
-  // The media run delivers the result, so progress sends do not replace the owed reply.
   return !hasAttemptTerminalState({
     ...attempt,
     acceptedSessionSpawns: [],

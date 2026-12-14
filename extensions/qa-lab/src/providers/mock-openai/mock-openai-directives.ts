@@ -18,12 +18,6 @@ function extractLastCapture(text: string, pattern: RegExp) {
   return lastMatch?.[1]?.trim() || null;
 }
 
-function extractCaptures(text: string, pattern: RegExp) {
-  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
-  const globalPattern = new RegExp(pattern.source, flags);
-  return Array.from(text.matchAll(globalPattern), (match) => match[1]?.trim()).filter(Boolean);
-}
-
 export function extractExactReplyDirective(text: string) {
   return (
     extractLastCapture(text, /reply(?: with)? exactly\s+`([^`]+)`/i) ??
@@ -60,10 +54,10 @@ export function extractSlackProgressCommentaryDirectives(text: string) {
     return null;
   }
   const suffix = commentaryMarker.slice("SLACK-QA-COMMENTARY-".length);
-  const execCommand = `grep 'SLACK-QA-TOOL-${suffix}' /dev/null || sleep 5`;
+  const execCommand = `printf '%s' 'SLACK-QA-TOOL-${suffix}' >/dev/null; sleep 5; printf '%s\\n' 'SLACK-QA-OUTPUT-${suffix}'`;
   const commandDirective = extractLastCapture(
-    text,
-    /\b(grep 'SLACK-QA-TOOL-[A-F0-9]{8}' \/dev\/null \|\| sleep 5)(?=[.`\s]|$)/u,
+    text.replaceAll("&gt;", ">"),
+    /\b(printf '%s' 'SLACK-QA-TOOL-[A-F0-9]{8}' >\/dev\/null; sleep 5; printf '%s\\n' 'SLACK-QA-OUTPUT-[A-F0-9]{8}')(?=[.`\s]|$)/u,
   );
   if (
     toolMarker !== `SLACK-QA-TOOL-${suffix}` ||
@@ -72,7 +66,7 @@ export function extractSlackProgressCommentaryDirectives(text: string) {
   ) {
     return null;
   }
-  return { commentaryMarker, execCommand, finalMarker, toolMarker };
+  return { commentaryMarker, execCommand, finalMarker };
 }
 
 function extractWhatsAppMarkerDirective(text: string, kind: "location" | "contact" | "sticker") {
@@ -99,8 +93,6 @@ function hasWhatsAppStructuredMessageBody(prompt: string, bodyPattern: RegExp) {
     if (bodyPattern.test(envelopeBody)) {
       return true;
     }
-    // Sender attribution is structural only inside a WhatsApp envelope. Treating every colon as
-    // attribution would misclassify ordinary timestamped prose such as "Contact note: <contact>".
     if (envelopeBody === timestampedBody) {
       return false;
     }
@@ -127,9 +119,7 @@ function shouldUseWhatsAppStickerMarker(input: ResponsesInputItem[]) {
         if (value.payload?.kind === "sticker") {
           return true;
         }
-      } catch {
-        // Ignore malformed metadata and continue to the next matching block.
-      }
+      } catch {}
       searchFrom = fenceEnd + 3;
       continue;
     }
@@ -177,7 +167,9 @@ export function extractBlockStreamingMarkerDirectives(text: string) {
     };
   }
 
-  const markers = extractCaptures(text, /exact marker\b[^:\n]{0,120}:\s*`([^`]+)`/i);
+  const markers = Array.from(text.matchAll(/exact marker\b[^:\n]{0,120}:\s*`([^`]+)`/gi), (match) =>
+    match[1]?.trim(),
+  ).filter(Boolean);
   if (markers.length < 2) {
     return null;
   }
@@ -237,9 +229,6 @@ export function findNamedToolDefinition(
 }
 
 function instructionTextDeclaresTool(text: string, name: string) {
-  // Mirror the policy-filtered list and availability-gated messaging heading
-  // from system-prompt-tool-list.ts / system-prompt-messaging.ts. Ordinary
-  // instructions (including AGENTS.md's Tools notes) do not declare tools.
   const sections = text.replaceAll("\r\n", "\n").split(/^## /m);
   const tooling = sections.find((section) => section.startsWith("Tooling\n")) ?? "";
   const messaging = sections.find((section) => section.startsWith("Messaging\n")) ?? "";
@@ -310,21 +299,17 @@ export function extractSessionStatusSessionKey(
   toolOutput: string,
 ) {
   const details = toolJson?.details;
-  if (details && typeof details === "object") {
-    const sessionKey = (details as { sessionKey?: unknown }).sessionKey;
-    if (typeof sessionKey === "string" && sessionKey.trim()) {
-      return sessionKey.trim();
-    }
-  }
-  const topLevelSessionKey = toolJson?.sessionKey;
-  if (typeof topLevelSessionKey === "string" && topLevelSessionKey.trim()) {
-    return topLevelSessionKey.trim();
-  }
-  const statusLineSessionKey = /(?:^|\n)[^\n]*Session:\s*([^\s•\n]+)/u.exec(toolOutput)?.[1];
-  if (statusLineSessionKey?.trim()) {
-    return statusLineSessionKey.trim();
-  }
-  return /"sessionKey"\s*:\s*"([^"]+)"/.exec(toolOutput)?.[1]?.trim() ?? "";
+  return (
+    normalizeOptionalString(
+      details && typeof details === "object"
+        ? (details as { sessionKey?: unknown }).sessionKey
+        : undefined,
+    ) ??
+    normalizeOptionalString(toolJson?.sessionKey) ??
+    normalizeOptionalString(/(?:^|\n)[^\n]*Session:\s*([^\s•\n]+)/u.exec(toolOutput)?.[1]) ??
+    /"sessionKey"\s*:\s*"([^"]+)"/.exec(toolOutput)?.[1]?.trim() ??
+    ""
+  );
 }
 
 export function resolveHeartbeatPromptReply(text: string): "HEARTBEAT_OK" | "NO_REPLY" | undefined {

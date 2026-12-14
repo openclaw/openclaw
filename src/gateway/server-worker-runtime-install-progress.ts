@@ -14,10 +14,8 @@ export function createWorkerRuntimeInstallProgressPublisher(params: {
   ) => Pick<GatewayNodeWorkerBundleInstallObservation, "environmentIds"> | undefined;
   warn: (message: string) => void;
 }) {
-  // Transfer callbacks can inherit a caller's temporary read admission.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const pendingNodes = new Set<string>();
-  // Notifications name their environments: a completed install no longer lists them.
   const pendingEnvironments = new Set<string>();
   let publication: Promise<void> | undefined;
   let stopped = false;
@@ -55,9 +53,7 @@ export function createWorkerRuntimeInstallProgressPublisher(params: {
             if (stopped) {
               return;
             }
-            const observations = new Map(
-              [...nodeIds].map((nodeId) => [nodeId, params.readInstall(nodeId)]),
-            );
+            const observations = Array.from(nodeIds, (nodeId) => params.readInstall(nodeId));
             for (const placement of placements.values()) {
               const environment = placement.environmentId
                 ? params.environments.get(placement.environmentId)
@@ -77,10 +73,9 @@ export function createWorkerRuntimeInstallProgressPublisher(params: {
               ) {
                 continue;
               }
-              // Turn admission reports progress for runs waiting on an active refresh.
               if (
                 placement.state === "provisioning" &&
-                [...observations.values()].some((observation) =>
+                observations.some((observation) =>
                   observation?.environmentIds.includes(environment.environmentId),
                 )
               ) {

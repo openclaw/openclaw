@@ -40,7 +40,6 @@ import {
   resolveAcpAgentFromSessionKey,
 } from "./manager.utils.js";
 import {
-  normalizeRuntimeOptions,
   normalizeText,
   resolveRuntimeOptionsFromMeta,
   runtimeOptionsEqual,
@@ -48,7 +47,10 @@ import {
 
 export async function ensureManagerRuntimeHandle(
   params: Parameters<EnsureManagerRuntimeHandle>[0] & {
-    deps: Pick<AcpSessionManagerDeps, "requireRuntimeBackend" | "loadSessionEntryAsync">;
+    deps: Pick<
+      AcpSessionManagerDeps,
+      "requireRuntimeBackend" | "resolveRuntimeBackendOwner" | "loadSessionEntryAsync"
+    >;
     runtimeHandles: ManagerRuntimeHandleCache;
     writeSessionMeta: WriteManagerSessionMeta;
   },
@@ -97,12 +99,10 @@ export async function ensureManagerRuntimeHandle(
   };
   assertCurrent();
   const agent =
-    normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey, "main");
+    normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey);
   const mode = params.meta.mode;
   const runtimeOptions = resolveRuntimeOptionsFromMeta(params.meta);
-  const cwd = runtimeOptions.cwd ?? normalizeText(params.meta.cwd);
-  const model = normalizeText(runtimeOptions.model);
-  const thinking = normalizeText(runtimeOptions.thinking);
+  const { cwd, model, thinking } = runtimeOptions;
   const configuredBackend = (
     params.selectedBackend ||
     params.meta.backend ||
@@ -111,58 +111,51 @@ export async function ensureManagerRuntimeHandle(
   ).trim();
   const backend = params.deps.requireRuntimeBackend(configuredBackend || undefined);
   const runtime = backend.runtime;
+  const ownerPluginId = params.deps.resolveRuntimeBackendOwner(backend);
   assertAcpRuntimeOwnerSupport(runtime, params);
-  const cached = params.runtimeHandles.get(params);
+  const cached = params.runtimeHandles.get(params, true);
+  let eviction;
   if (cached) {
-    const backendMatches = !configuredBackend || cached.backend === configuredBackend;
-    const agentMatches = cached.agent === agent;
-    const modeMatches = cached.mode === mode;
-    const cwdMatches = (cached.cwd ?? "") === (cwd ?? "");
-    const handleMatchesMeta = params.runtimeHandles.handleMatchesMeta({
-      handle: cached.handle,
-      meta: params.meta,
-    });
+    const compatible =
+      (!configuredBackend || cached.backend === configuredBackend) &&
+      cached.agent === agent &&
+      cached.mode === mode &&
+      (cached.cwd ?? "") === (cwd ?? "") &&
+      (cached.retired ||
+        (cached.runtime === runtime &&
+          params.runtimeHandles.handleMatchesMeta({ handle: cached.handle, meta: params.meta })));
     const reusable =
-      backendMatches &&
-      agentMatches &&
-      modeMatches &&
-      cwdMatches &&
-      cached.runtime === runtime &&
-      handleMatchesMeta &&
-      (await params.runtimeHandles.isReusable({
-        sessionKey: params.sessionKey,
-        runtime: cached.runtime,
-        handle: cached.handle,
-      }));
+      compatible && (cached.retired ? "stale" : await params.runtimeHandles.isReusable(cached));
     assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
     params.assertActive?.();
     if (expectedControlBinding || params.readAcpControl?.()) {
       await assertControlBindingCurrent();
     }
-    if (reusable) {
+    if (reusable === true) {
       assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-      return {
-        runtime: cached.runtime,
-        handle: cached.handle,
-        meta: params.meta,
-      };
+      return { runtime, handle: cached.handle, meta: params.meta, ownerPluginId, agent };
     }
-    await params.runtimeHandles.close({
-      assertActive: params.assertActive,
-      sessionKey: params.sessionKey,
-      agentId: params.agentId,
-      reason: "runtime-handle-replaced",
-      expectedHandle: cached.handle,
-    });
+    if (reusable === "stale") {
+      params.runtimeHandles.clear(params, true);
+    } else {
+      await params.runtimeHandles.close({
+        ...params,
+        reason: "runtime-handle-replaced",
+        expectedHandle: cached.handle,
+      });
+    }
+    if (compatible) {
+      eviction = cached.eviction;
+    }
     assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
   }
 
   const previousMeta = params.meta;
+  const reusePersisted =
+    previousMeta.backend === backend.id && !params.resolveCurrentRecord && !eviction;
   const persistedIdentity = resolveSessionIdentityFromMeta(previousMeta);
-  // Identifiers belong to their persisted backend; a new backend may recover its own named session.
-  const backendOwnsPreviousIdentity = previousMeta.backend === backend.id;
-  const previousIdentity = backendOwnsPreviousIdentity ? persistedIdentity : undefined;
-  const persistedHandle = backendOwnsPreviousIdentity
+  const previousIdentity = reusePersisted ? persistedIdentity : undefined;
+  const persistedHandle = reusePersisted
     ? persistedAcpRuntimeHandle(params, previousMeta)
     : undefined;
   let identityForEnsure = previousIdentity;
@@ -186,8 +179,6 @@ export async function ensureManagerRuntimeHandle(
           agent,
           mode,
           ...(resumeSessionId ? { resumeSessionId } : {}),
-          // Stored options lack caller intent; runtime controls validate the
-          // saved model before submitting any prompt.
           ...(model ? { model } : {}),
           ...(thinking ? { thinking } : {}),
           cwd,
@@ -197,12 +188,8 @@ export async function ensureManagerRuntimeHandle(
     });
     try {
       assertCurrent();
-      if (params.readAcpControl?.()) {
-        await assertControlBindingCurrent();
-      }
       return ensured;
     } catch (error) {
-      // A control read can yield to reset before the caller receives this handle.
       if (!isCurrentActor()) {
         await closeSupersededRuntimeHandle({
           runtime,
@@ -215,7 +202,6 @@ export async function ensureManagerRuntimeHandle(
   };
   let ensured: AcpRuntimeHandle;
   if (shouldPrepareFreshPersistentSession) {
-    assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
     if (expectedControlBinding || params.readAcpControl?.()) {
       await assertControlBindingCurrent();
     }
@@ -256,8 +242,6 @@ export async function ensureManagerRuntimeHandle(
           agentSessionId: _staleAgentSessionId,
           ...retryIdentity
         } = identityForEnsure;
-        // The persisted resume identifiers already failed, so do not merge them back into the
-        // fresh named-session handle returned by the retry path.
         identityForEnsure = {
           ...retryIdentity,
           state: "pending",
@@ -271,13 +255,11 @@ export async function ensureManagerRuntimeHandle(
 
   const now = Date.now();
   const effectiveCwd = normalizeText(ensured.cwd) ?? cwd;
-  const nextRuntimeOptions = normalizeRuntimeOptions({
+  const nextRuntimeOptions = {
     ...runtimeOptions,
     ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-  });
+  };
   const ensuredIdentity = createIdentityFromEnsure({ handle: ensured, now });
-  // A new physical record cannot inherit resolved IDs from the previous record.
-  // In particular, a completed oneshot may be re-ensured for cleanup or status.
   if (
     identityForEnsure?.acpxRecordId &&
     ensuredIdentity?.acpxRecordId &&
@@ -361,13 +343,9 @@ export async function ensureManagerRuntimeHandle(
           return entry ? nextMeta : null;
         },
       });
-      // Ordinary writes may log errors; a refused cancellation publication cannot be cached.
       if (publication.refusal) {
         throw publication.refusal.error;
       }
-    }
-    if (expectedControlBinding || params.readAcpControl?.()) {
-      await assertControlBindingCurrent();
     }
     assertCurrent();
     params.runtimeHandles.set(params, {
@@ -377,15 +355,16 @@ export async function ensureManagerRuntimeHandle(
       agent,
       mode,
       cwd: effectiveCwd,
-      appliedControlSignature: undefined,
+      eviction,
     });
     return {
       runtime,
       handle: nextHandle,
       meta: nextMeta,
+      ownerPluginId,
+      agent,
     };
   } catch (error) {
-    // Ensure can reopen backend-owned state; task/binding loss grants no right to discard it.
     if (!isCurrentActor()) {
       await closeSupersededRuntimeHandle({
         runtime,

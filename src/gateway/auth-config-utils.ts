@@ -1,9 +1,7 @@
-// Gateway auth config utilities materialize token/password SecretRefs only for
-// the auth mode that can actually consume them.
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput, resolveSecretInputRef } from "../config/types.secrets.js";
-import { resolveRequiredConfiguredSecretRefInputString } from "./resolve-configured-secret-input-string.js";
+import { resolveCanonicalRequiredConfiguredSecretRefInputString } from "./resolve-configured-secret-input-string.js";
 import {
   assignResolvedGatewaySecretInput,
   readGatewaySecretInputValue,
@@ -25,7 +23,6 @@ type GatewayAuthSecretRefResolutionParams = {
   hasTokenFallback: boolean;
 };
 
-/** Check whether a local Gateway auth input is configured directly or through defaults. */
 export function hasConfiguredGatewayAuthSecretInput(
   cfg: OpenClawConfig,
   path: GatewayAuthSecretInputPath,
@@ -33,7 +30,6 @@ export function hasConfiguredGatewayAuthSecretInput(
   return hasConfiguredSecretInput(readGatewaySecretInputValue(cfg, path), cfg.secrets?.defaults);
 }
 
-/** Decide whether a token/password secret ref can be active for the configured auth mode. */
 function shouldResolveGatewayAuthSecretRef(
   params: GatewayAuthSecretRefResolutionParams,
   path: GatewayAuthSecretInputPath,
@@ -52,8 +48,6 @@ function shouldResolveGatewayAuthSecretRef(
   if (params.mode === "token" || params.mode === "password" || params.mode === "none") {
     return false;
   }
-  // With implicit mode, resolve the side that does not already have a concrete
-  // competing credential so token and password defaults do not both get materialized.
   return isTokenPath
     ? !(params.hasPasswordOverride || params.hasPasswordFallback)
     : !(params.hasTokenOverride || params.hasTokenFallback);
@@ -73,7 +67,6 @@ function hasActiveExecGatewayAuthSecretRef(
   return ref?.source === "exec";
 }
 
-/** Check whether active local Gateway auth refs can be read without invoking exec providers. */
 export function canMaterializeGatewayAuthSecretRefsWithoutExec(
   params: GatewayAuthSecretRefResolutionParams,
 ): boolean {
@@ -90,26 +83,22 @@ async function resolveGatewayAuthSecretRefValue(
   if (!shouldResolveGatewayAuthSecretRef(params, path)) {
     return undefined;
   }
-  const value = await resolveRequiredConfiguredSecretRefInputString({
+  const value = await resolveCanonicalRequiredConfiguredSecretRefInputString({
     config: params.cfg,
     env: params.env,
     value: readGatewaySecretInputValue(params.cfg, path),
     path,
+    unresolvedReasonStyle: "detailed",
   });
-  if (!value) {
-    return undefined;
-  }
-  return value;
+  return value || undefined;
 }
 
-/** Resolve the Gateway auth token ref only when token auth can use it. */
 export async function resolveGatewayTokenSecretRefValue(
   params: GatewayAuthSecretRefResolutionParams,
 ): Promise<string | undefined> {
   return resolveGatewayAuthSecretRefValue(params, "gateway.auth.token");
 }
 
-/** Resolve the Gateway auth password ref only when password auth can use it. */
 export async function resolveGatewayPasswordSecretRefValue(
   params: GatewayAuthSecretRefResolutionParams,
 ): Promise<string | undefined> {
@@ -125,8 +114,6 @@ async function resolveGatewayAuthSecretRef(
   if (!value) {
     return cfg;
   }
-  // Mutate a clone so startup validation can materialize secrets without
-  // altering the caller's raw config object.
   const nextConfig = structuredClone(cfg);
   nextConfig.gateway ??= {};
   nextConfig.gateway.auth ??= {};
@@ -138,7 +125,6 @@ async function resolveGatewayAuthSecretRef(
   return nextConfig;
 }
 
-/** Materialize active local Gateway auth secret refs on a cloned config. */
 export async function materializeGatewayAuthSecretRefs(
   params: GatewayAuthSecretRefResolutionParams,
 ): Promise<OpenClawConfig> {

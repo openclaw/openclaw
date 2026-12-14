@@ -1,5 +1,3 @@
-// Narrow shared secret-ref helpers for plugin config and secret-contract paths.
-
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -14,6 +12,8 @@ import {
   assertValidPluginSecretProviderAlias,
   buildPluginSecretRefSetupPlan,
   parsePluginSecretTargetSpecifier,
+  type PluginSecretRefConfigTargetMapping as SecretRefConfigTargetMapping,
+  type PluginSecretRefProviderMapping as SecretRefProviderMapping,
 } from "../secrets/plugin-setup-plan.js";
 import { createPrivateWindowsPlanFile } from "../secrets/private-plan-file.js";
 import {
@@ -51,17 +51,6 @@ type SecretRefProviderStatus = {
     pluginId: string;
     integrationId: string;
   };
-};
-
-type SecretRefProviderMapping = {
-  providerId: string;
-  secretId: string;
-};
-
-type SecretRefConfigTargetMapping = {
-  path: string;
-  agentId?: string;
-  secretId: string;
 };
 
 type PluginSecretRefSetupCliParams = {
@@ -110,7 +99,6 @@ async function writeSecretPlanFile(params: {
       rootDir,
       filePath: path.join(rootDir, path.basename(params.planPath)),
       content: params.content,
-      // Plans can live in trusted, readable directories without changing their permissions.
       dirMode: (await fs.stat(rootDir)).mode & 0o7777,
       durable: "file",
     });
@@ -155,7 +143,6 @@ function renderSecretRefApplyCommands(
   if (platform !== "win32") {
     return render("posix");
   }
-  // The parent shell is unknown, so emit native variants instead of unsafe hybrid syntax.
   const powershellCommands = ["PowerShell:", ...render("powershell", "  ")];
   if (/[%!]/u.test(planPath)) {
     return [
@@ -197,7 +184,6 @@ function writeSecretRefCliLine(message = ""): void {
   process.stdout.write(`${message}\n`);
 }
 
-/** Build the canonical setup/status adapter shared by plugin-owned SecretRef CLIs. */
 export function createPluginSecretRefSetupCli(params: PluginSecretRefSetupCliParams) {
   const isIntegrationProvider = (value: unknown): boolean =>
     isRecord(value) &&
@@ -334,7 +320,6 @@ export function createPluginSecretRefSetupCli(params: PluginSecretRefSetupCliPar
     const requestedPlanPath = normalizeOptionalString(options.planOut) ?? params.defaultPlanPath();
     const absolutePlanPath = path.resolve(requestedPlanPath);
     const planDirectory = await resolveTrustedPlanDirectoryPath(path.dirname(absolutePlanPath));
-    // Use the verified canonical parent for both the write and copy-paste commands.
     const planPath = path.join(planDirectory, path.basename(absolutePlanPath));
     const applyCommands = renderSecretRefApplyCommands(planPath);
     await writeSecretPlanFile({
@@ -397,7 +382,6 @@ export type { SecretInput, SecretRef } from "../config/types.secrets.js";
 export { resolveSecretRefValues } from "../secrets/resolve.js";
 export { applyResolvedAssignments, createResolverContext } from "../secrets/runtime-shared.js";
 
-/** Shared validation and apply-plan construction for plugin-owned SecretRef setup CLIs. */
 export const pluginSecretRefSetup = {
   assertValidModelProviderId: assertValidPluginModelProviderId,
   assertValidProviderAlias: assertValidPluginSecretProviderAlias,

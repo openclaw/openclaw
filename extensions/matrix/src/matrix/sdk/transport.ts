@@ -1,6 +1,9 @@
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
-import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import {
+  captureChannelReadAuthority,
+  captureEffectAuthority,
+} from "openclaw/plugin-sdk/fetch-runtime";
 import { parseMediaContentLength } from "openclaw/plugin-sdk/media-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
@@ -16,7 +19,6 @@ import {
 } from "openclaw/plugin-sdk/ssrf-dispatcher";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
 
-// The SDK retries every fetch error except AbortError, including stale host authority.
 class MatrixSdkAuthorityError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : "Matrix request authority expired", { cause });
@@ -26,14 +28,8 @@ class MatrixSdkAuthorityError extends Error {
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
 
-// Default ceiling for non-raw JSON control-plane responses (whoami, receipts,
-// directory search, key-backup status, generic doRequest). Matrix homeservers
-// are untrusted, so bound the body the same way the raw media path is bounded
-// instead of buffering an unbounded stream via response.text().
 const MATRIX_JSON_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 
-// matrix-js-sdk also uses the injected fetch for raw encrypted key bundles.
-// Keep that path bounded without applying the tighter control-plane JSON cap.
 const MATRIX_SDK_RESPONSE_MAX_BYTES = 64 * 1024 * 1024;
 
 type QueryValue =
@@ -91,12 +87,7 @@ function toFetchUrl(resource: RequestInfo | URL): string {
 const MATRIX_STATE_AFTER_SYNC_PARAM = "org.matrix.msc4222.use_state_after";
 
 function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return rawUrl;
-  }
+  const url = new URL(rawUrl);
 
   if (!url.pathname.endsWith("/sync") || !url.searchParams.has(MATRIX_STATE_AFTER_SYNC_PARAM)) {
     return rawUrl;
@@ -106,51 +97,43 @@ function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
   return url.toString();
 }
 
-function buildBufferedResponse(params: {
-  source: Response;
-  body: BodyInit;
-  url: string;
-}): Response {
-  const response = new Response(params.body, {
-    status: params.source.status,
-    statusText: params.source.statusText,
-    headers: new Headers(params.source.headers),
-  });
+async function consumeMatrixResponse<T>(
+  response: Response,
+  release: () => Promise<void>,
+  options: {
+    maxBytes: number;
+    createSizeError: (size: number) => Error;
+    assertCurrent?: () => void;
+    readOptions?: Parameters<typeof readResponseWithLimit>[2];
+  },
+  project: (buffer: Buffer) => T,
+): Promise<T> {
   try {
-    Object.defineProperty(response, "url", {
-      value: params.source.url || params.url,
-      configurable: true,
+    const contentLength = response.headers.get("content-length");
+    if (contentLength) {
+      try {
+        const length = parseMediaContentLength(contentLength);
+        if (!(length === null || length <= options.maxBytes)) {
+          throw options.createSizeError(length);
+        }
+      } catch (error) {
+        await response.body?.cancel(error).catch(() => undefined);
+        throw error;
+      }
+    }
+    const buffer = await readResponseWithLimit(response, options.maxBytes, {
+      ...options.readOptions,
+      onOverflow: ({ size }) => options.createSizeError(size),
     });
-  } catch {
-    // Response.url is read-only in some runtimes; metadata is best-effort only.
+    options.assertCurrent?.();
+    return project(buffer);
+  } finally {
+    try {
+      await release();
+    } finally {
+      options.assertCurrent?.();
+    }
   }
-  return response;
-}
-
-async function enforceDeclaredResponseSize(params: {
-  response: Response;
-  maxBytes: number;
-  createError: (length: number) => Error;
-}): Promise<void> {
-  const contentLength = params.response.headers.get("content-length");
-  if (!contentLength) {
-    return;
-  }
-
-  let length: number | null;
-  try {
-    length = parseMediaContentLength(contentLength);
-  } catch (error) {
-    await params.response.body?.cancel(error).catch(() => undefined);
-    throw error;
-  }
-  if (length === null || length <= params.maxBytes) {
-    return;
-  }
-
-  const error = params.createError(length);
-  await params.response.body?.cancel(error).catch(() => undefined);
-  throw error;
 }
 
 async function fetchWithMatrixGuardedRedirects(params: {
@@ -163,7 +146,8 @@ async function fetchWithMatrixGuardedRedirects(params: {
   assertCurrent?: () => void;
   beforeDispatch?: () => Promise<void> | undefined;
   assertSendCurrent?: () => void;
-}): Promise<{ response: Response; release: () => Promise<void>; finalUrl: string }> {
+}): Promise<{ response: Response; release: () => Promise<void> }> {
+  const effect = captureEffectAuthority();
   const assertDispatchCurrent = () => {
     params.assertCurrent?.();
     params.assertSendCurrent?.();
@@ -193,7 +177,6 @@ async function fetchWithMatrixGuardedRedirects(params: {
         signal,
       });
       dispatcher = createPinnedDispatcher(pinned, params.dispatcherPolicy, params.ssrfPolicy);
-      // The guard can persist dispatch custody, so reject stale requests before it runs.
       assertDispatchCurrent();
       signal?.throwIfAborted();
       await params.beforeDispatch?.();
@@ -207,11 +190,21 @@ async function fetchWithMatrixGuardedRedirects(params: {
         signal,
         dispatcher,
       };
-      assertDispatchCurrent();
-      signal?.throwIfAborted();
-      dispatched = true;
-      // The runtime fetch preserves the validated pinned-address dispatcher.
-      const response = await fetchWithRuntimeDispatcherOrMockedGlobal(fetchUrl, requestInit);
+      let entered = false;
+      const response = await effect
+        .initiate(() => {
+          entered = true;
+          assertDispatchCurrent();
+          signal?.throwIfAborted();
+          dispatched = true;
+          return fetchWithRuntimeDispatcherOrMockedGlobal(fetchUrl, requestInit);
+        })
+        .catch((error: unknown) => {
+          if (!entered) {
+            throw new MatrixSdkAuthorityError(error);
+          }
+          throw error;
+        });
 
       if (!isRedirectStatus(response.status)) {
         return {
@@ -220,7 +213,6 @@ async function fetchWithMatrixGuardedRedirects(params: {
             cleanup();
             await closeDispatcher(dispatcher);
           },
-          finalUrl: currentUrl.toString(),
         };
       }
 
@@ -270,21 +262,16 @@ async function fetchWithMatrixGuardedRedirects(params: {
         if (error instanceof PlatformMessageNotDispatchedError) {
           throw error;
         }
-        // The durable callback must precede I/O, but it is not proof of I/O.
-        // Roll back its queue marker if the final fence rejects the first fetch.
         const rejected = new PlatformMessageNotDispatchedError(
           error instanceof Error ? error.message : "Matrix request rejected before dispatch",
           { cause: error },
         );
         if (error instanceof MatrixSdkAuthorityError) {
-          // Retain proven-unsent custody while stopping the SDK's network backoff.
           rejected.name = "AbortError";
         }
         throw rejected;
       }
       if (error instanceof PlatformMessageNotDispatchedError) {
-        // A later redirect fence describes only that hop, not the earlier request.
-        // Keep an unproven branch so the queue cannot misread it as a whole-send proof.
         throw new AggregateError(
           [error, new Error("An earlier Matrix request crossed the fetch boundary")],
           error.message,
@@ -339,36 +326,34 @@ export function createMatrixGuardedFetch(params: {
       assertSendCurrent,
       ssrfPolicy: params.ssrfPolicy,
       dispatcherPolicy: params.dispatcherPolicy,
-      // Redirects belong to the same original timeline operation and task owner.
       beforeDispatch: beforeRequest ? () => beforeRequest(resource, init) : undefined,
     });
 
-    try {
-      await enforceDeclaredResponseSize({
-        response,
+    return await consumeMatrixResponse(
+      response,
+      release,
+      {
         maxBytes: MATRIX_SDK_RESPONSE_MAX_BYTES,
-        createError: (length) =>
+        createSizeError: (size) =>
           new Error(
-            `Matrix SDK response exceeds size limit (${length} bytes > ${MATRIX_SDK_RESPONSE_MAX_BYTES} bytes)`,
+            `Matrix SDK response exceeds size limit (${size} bytes > ${MATRIX_SDK_RESPONSE_MAX_BYTES} bytes)`,
           ),
-      });
-      const body = await readResponseWithLimit(response, MATRIX_SDK_RESPONSE_MAX_BYTES, {
-        onOverflow: ({ maxBytes, size }) =>
-          new Error(`Matrix SDK response exceeds size limit (${size} bytes > ${maxBytes} bytes)`),
-      });
-      assertCurrent?.();
-      return buildBufferedResponse({
-        source: response,
-        body: Uint8Array.from(body),
-        url,
-      });
-    } finally {
-      try {
-        await release();
-      } finally {
-        assertCurrent?.();
-      }
-    }
+        assertCurrent,
+      },
+      (body) => {
+        const bufferedBody = Uint8Array.from(body);
+        const bufferedResponse = new Response(bufferedBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: new Headers(response.headers),
+        });
+        Object.defineProperty(bufferedResponse, "url", {
+          value: response.url || url,
+          configurable: true,
+        });
+        return bufferedResponse;
+      },
+    );
   }) as typeof fetch;
 }
 
@@ -440,42 +425,31 @@ export async function performMatrixRequest(params: {
     signal: params.signal,
   });
 
-  try {
-    const maxBytes =
-      params.maxBytes ??
-      (params.raw ? MATRIX_SDK_RESPONSE_MAX_BYTES : MATRIX_JSON_RESPONSE_MAX_BYTES);
-    const createSizeError = (size: number): Error =>
-      params.raw
-        ? new MatrixMediaSizeLimitError(
-            `Matrix media exceeds configured size limit (${size} bytes > ${maxBytes} bytes)`,
-          )
-        : new Error(
-            `Matrix JSON response exceeds configured size limit (${size} bytes > ${maxBytes} bytes)`,
-          );
-    await enforceDeclaredResponseSize({
-      response,
+  const maxBytes =
+    params.maxBytes ??
+    (params.raw ? MATRIX_SDK_RESPONSE_MAX_BYTES : MATRIX_JSON_RESPONSE_MAX_BYTES);
+  return await consumeMatrixResponse(
+    response,
+    release,
+    {
       maxBytes,
-      createError: createSizeError,
-    });
-    const buffer = await readResponseWithLimit(response, maxBytes, {
-      onOverflow: ({ size }) => createSizeError(size),
-      chunkTimeoutMs: params.readIdleTimeoutMs,
-      onIdleTimeout: ({ chunkTimeoutMs }) =>
-        new Error(
-          `${params.raw ? "Matrix media download" : "Matrix JSON response"} stalled: no data received for ${chunkTimeoutMs}ms`,
-        ),
-    });
-    assertCurrent?.();
-    return {
-      response,
-      text: buffer.toString("utf8"),
-      buffer,
-    };
-  } finally {
-    try {
-      await release();
-    } finally {
-      assertCurrent?.();
-    }
-  }
+      createSizeError: (size) =>
+        params.raw
+          ? new MatrixMediaSizeLimitError(
+              `Matrix media exceeds configured size limit (${size} bytes > ${maxBytes} bytes)`,
+            )
+          : new Error(
+              `Matrix JSON response exceeds configured size limit (${size} bytes > ${maxBytes} bytes)`,
+            ),
+      assertCurrent,
+      readOptions: {
+        chunkTimeoutMs: params.readIdleTimeoutMs,
+        onIdleTimeout: ({ chunkTimeoutMs }) =>
+          new Error(
+            `${params.raw ? "Matrix media download" : "Matrix JSON response"} stalled: no data received for ${chunkTimeoutMs}ms`,
+          ),
+      },
+    },
+    (buffer) => ({ response, text: buffer.toString("utf8"), buffer }),
+  );
 }

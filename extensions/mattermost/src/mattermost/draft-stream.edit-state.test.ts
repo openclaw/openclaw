@@ -60,7 +60,6 @@ async function withPostFixture(
           } else if (!stored) {
             throw new Error("post not created");
           } else if (request.method === "PUT" && route === "/api/v4/posts/post-fixture") {
-            // Full UpdatePost preserves nil props/files but decodes omitted scalars to zero values.
             stored = {
               ...stored,
               message: input.message ?? "",
@@ -70,7 +69,6 @@ async function withPostFixture(
               file_ids: input.file_ids ?? stored.file_ids,
             };
           } else if (request.method === "PUT" && route === "/api/v4/posts/post-fixture/patch") {
-            // PatchPost applies mention suppression before Post.Patch replaces supplied properties.
             if (
               options.allowChannelMentions === false &&
               /\B@(channel|all|here)\b/i.test(input.message ?? "")
@@ -136,17 +134,6 @@ async function withPostFixture(
 }
 
 describe("Mattermost partial edits preserve provider-owned post state", () => {
-  it("preserves pin/reaction state on text edit", async () => {
-    await withPostFixture(async ({ stream, warnings, read, setFlags }) => {
-      setFlags(true);
-      const before = await read();
-      stream.update("Working with more detail");
-      await stream.flush();
-      expect(warnings).toEqual([]);
-      expect(await read()).toEqual({ ...before, message: "Working with more detail" });
-    });
-  });
-
   it("preserves message and flags on props-only edit", async () => {
     await withPostFixture(async ({ client, read, setFlags }) => {
       setFlags(true);
@@ -157,12 +144,14 @@ describe("Mattermost partial edits preserve provider-owned post state", () => {
     });
   });
 
-  it("preserves omitted props when channel mentions are restricted", async () => {
+  it("preserves flags and omitted props when channel mentions are restricted", async () => {
     await withPostFixture(
-      async ({ stream, read }) => {
+      async ({ stream, warnings, read, setFlags }) => {
+        setFlags(true);
         const before = await read();
         stream.update("Update for @channel");
         await stream.flush();
+        expect(warnings).toEqual([]);
         expect(await read()).toEqual({
           ...before,
           message: "Update for @channel",

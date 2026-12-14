@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Check Codex App Server Protocol script supports OpenClaw repository automation.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -52,7 +51,7 @@ const checks: Record<string, string[]> = {
     '"decline"',
     '"cancel"',
   ],
-  "v2/Account.ts": ['type: "apiKey"', 'type: "chatgpt"', 'type: "amazonBedrock"'],
+  "v2/Account.ts": ['type: "apiKey"', 'type: "chatgpt"', 'type: "amazonBedrock"', 'type: "gcp"'],
   "v2/AppSummary.ts": [
     "description: string | null",
     "installUrl: string | null",
@@ -198,14 +197,15 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const { generateCodexValidators } = await import("./generate-codex-validators.mts");
+  await generateCodexValidators({ check: true });
+
   console.log(
     `Codex app-server generated protocol matches OpenClaw bridge assumptions: ${source.codexRepo}`,
   );
 }
 
 async function checkMaintainedProtocolTypes(sourceRoot: string): Promise<void> {
-  // Raw requests go to Codex; raw responses flow into OpenClaw. Keep the
-  // assignability direction explicit so the probe permits deliberate projections.
   const probePath = path.join(sourceRoot, "openclaw-protocol-compatibility.ts");
   const protocolPath = path.resolve(process.cwd(), "extensions/codex/src/app-server/protocol.ts");
   const protocolImport = relativeTypeScriptImport(probePath, protocolPath);
@@ -217,6 +217,7 @@ import type {
   CodexAppServerRequestResult,
   CodexDynamicToolSpec,
   CodexDynamicToolCallParams,
+  CodexDynamicToolCallResponse,
   CodexErrorNotification,
   CodexGetAccountResponse,
   CodexModelListResponse,
@@ -227,6 +228,7 @@ import type {
   CodexTurnEnvironmentParams,
   v2,
 } from ${JSON.stringify(protocolImport)};
+import type { ServerNotification } from ${JSON.stringify(generatedImport("ServerNotification.ts"))};
 import type { AppSummary } from ${JSON.stringify(generatedImport("v2/AppSummary.ts"))};
 import type { AppsInstalledParams } from ${JSON.stringify(generatedImport("v2/AppsInstalledParams.ts"))};
 import type { AppsInstalledResponse } from ${JSON.stringify(generatedImport("v2/AppsInstalledResponse.ts"))};
@@ -241,6 +243,7 @@ import type { ConfigEdit } from ${JSON.stringify(generatedImport("v2/ConfigEdit.
 import type { ConfigValueWriteParams } from ${JSON.stringify(generatedImport("v2/ConfigValueWriteParams.ts"))};
 import type { ConfigWriteResponse } from ${JSON.stringify(generatedImport("v2/ConfigWriteResponse.ts"))};
 import type { DynamicToolCallParams } from ${JSON.stringify(generatedImport("v2/DynamicToolCallParams.ts"))};
+import type { DynamicToolCallResult } from ${JSON.stringify(generatedImport("v2/DynamicToolCallResult.ts"))};
 import type { DynamicToolSpec } from ${JSON.stringify(generatedImport("v2/DynamicToolSpec.ts"))};
 import type { ErrorNotification } from ${JSON.stringify(generatedImport("v2/ErrorNotification.ts"))};
 import type { ConfigReadParams } from ${JSON.stringify(generatedImport("v2/ConfigReadParams.ts"))};
@@ -376,8 +379,20 @@ const openClawPluginReadResponse: CodexAppServerRequestResult<"plugin/read"> =
 declare const generatedDynamicToolCallParams: Omit<DynamicToolCallParams, "arguments">;
 const openClawDynamicToolCallParams: Omit<CodexDynamicToolCallParams, "arguments"> =
   generatedDynamicToolCallParams;
+// Check the content items OpenClaw emits, not the opaque fallback used to read history.
+declare const openClawDynamicToolCallResponse: Omit<CodexDynamicToolCallResponse, "contentItems"> & {
+  contentItems: Array<Extract<CodexDynamicToolCallResponse["contentItems"][number], { type: string }>>;
+};
+const generatedDynamicToolCallResult: DynamicToolCallResult = openClawDynamicToolCallResponse;
 declare const generatedErrorNotification: ErrorNotification;
-const openClawErrorNotification: CodexErrorNotification = generatedErrorNotification;
+// Upstream uses an unknown-valued catch-all object; the JSON wire validator owns
+// codexErrorInfo while this probe checks the remaining error fields.
+const { codexErrorInfo: _generatedErrorInfo, ...generatedErrorFields } =
+  generatedErrorNotification.error;
+const openClawErrorNotification: CodexErrorNotification = {
+  ...generatedErrorNotification,
+  error: generatedErrorFields,
+};
 declare const generatedGetAccountResponse: GetAccountResponse;
 const openClawGetAccountResponse: CodexGetAccountResponse = generatedGetAccountResponse;
 declare const generatedModelListResponse: ModelListResponse;
@@ -386,14 +401,15 @@ declare const generatedMcpResourceReadResponse: McpResourceReadResponse;
 const openClawMcpResourceReadResponse: CodexAppServerRequestResult<"mcpServer/resource/read"> =
   generatedMcpResourceReadResponse;
 declare const generatedStrictReviewRequiredNotification: StrictReviewRequiredNotification;
-type OpenClawStrictReviewRequiredNotification = Extract<
-  CodexServerNotification,
+const generatedStrictReviewEnvelope: Extract<
+  ServerNotification,
   { method: "autoApprovalReview/strictReviewRequired" }
->;
-const openClawStrictReviewRequiredNotification: OpenClawStrictReviewRequiredNotification = {
+> = {
   method: "autoApprovalReview/strictReviewRequired",
   params: generatedStrictReviewRequiredNotification,
 };
+const openClawStrictReviewRequiredNotification: CodexServerNotification =
+  generatedStrictReviewEnvelope;
 declare const generatedThreadDeleteResponse: ThreadDeleteResponse;
 const openClawThreadDeleteResponse: CodexAppServerRequestResult<"thread/delete"> =
   generatedThreadDeleteResponse;

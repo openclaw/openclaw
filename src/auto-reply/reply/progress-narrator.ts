@@ -1,10 +1,11 @@
+import { performance } from "node:perf_hooks";
 import {
   createSessionActivityNoteState,
   flushSessionActivityAssistantNote,
   noteSessionActivityEvent,
 } from "../../agents/session-activity-notes.js";
 import { isCommandBearingToolCall } from "../../agents/tool-display.js";
-import { resolveUtilityModelRefForAgent } from "../../agents/utility-model.js";
+import { resolveUtilityModelSelectionForAgent } from "../../agents/utility-model.js";
 import { PROGRESS_STATUS_PREAMBLE_FRESH_MS } from "../../channels/progress-draft-compositor.js";
 import { sanitizeProgressStatusText } from "../../channels/progress-draft-status-text.js";
 import { isChannelProgressDraftWorkToolName } from "../../channels/streaming.js";
@@ -22,19 +23,16 @@ import {
 
 const narratorLog = createSubsystemLogger("auto-reply/progress-narrator");
 
-const MIN_EVENTS_PER_NARRATION = 4;
 const MIN_INTERVAL_MS = 12_000;
+const NARRATION_TIMEOUT_MS = 10_000;
 const NARRATION_MAX_CHARS = 280;
 const NARRATION_NOTE_MAX_CHARS = 160;
 const VISIBILITY_RETRY_MS = 1_000;
-// Keep hidden-draft polling bounded even when a channel never exposes the draft.
 const MAX_VISIBILITY_RETRIES = 30;
 const PREAMBLE_RETRY_EPSILON_MS = 1;
 const MAX_NARRATIONS_PER_TURN = 30;
 const MAX_CONSECUTIVE_FAILURES = 2;
-type ToolStartPayload = Parameters<NonNullable<InternalGetReplyOptions["onToolStart"]>>[0];
 type CommandOutputPayload = Parameters<NonNullable<InternalGetReplyOptions["onCommandOutput"]>>[0];
-type ItemEventPayload = Parameters<NonNullable<InternalGetReplyOptions["onItemEvent"]>>[0];
 
 function normalizeNarrationText(raw: string): string {
   const collapsed = raw
@@ -45,16 +43,30 @@ function normalizeNarrationText(raw: string): string {
   return compactProgressText(collapsed, NARRATION_MAX_CHARS);
 }
 
-function createProgressNarrator(params: {
+export function attachProgressNarratorToReplyOptions(params: {
   cfg: OpenClawConfig;
   agentId: string;
   userMessage?: string;
-  onUpdate: (payload: { text: string }) => Promise<void> | void;
-  isProgressDraftVisible?: () => boolean;
-  abortSignal?: AbortSignal;
-  /** Mirror of the channel's commandText: "status" policy for narration input. */
-  hideCommandText?: boolean;
-}) {
+  opts?: InternalGetReplyOptions;
+  disabled?: boolean;
+}): InternalGetReplyOptions | undefined {
+  const opts = params.opts;
+  const onNarrationUpdate = opts?.onNarrationUpdate;
+  if (!opts || !onNarrationUpdate || params.disabled === true) {
+    return opts;
+  }
+  const utility = resolveUtilityModelSelectionForAgent({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    modelPolicy: opts.operatorAuthority?.modelPolicy,
+  });
+  if (!("modelRef" in utility)) {
+    return opts;
+  }
+  const { cfg, agentId } = params;
+  const { abortSignal, isProgressDraftVisible } = opts;
+  const hideCommandText = opts.narrationHideCommandText === true;
+  const onUpdate = onNarrationUpdate;
   let activity = createSessionActivityNoteState();
   let disabled = false;
   let inFlight = false;
@@ -70,8 +82,6 @@ function createProgressNarrator(params: {
   let visibilityRetryCount = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryImmediate = false;
-  // Each turn owns cancellation; replacing it fences old continuations without
-  // discarding the model selection shared by queued turns.
   let turnController = new AbortController();
   let userMessage = params.userMessage ?? "";
 
@@ -93,8 +103,6 @@ function createProgressNarrator(params: {
   const resetTurnState = () => {
     stopTurn();
     turnController = new AbortController();
-    // Queued turns reuse the narrator lifecycle but not the primary request.
-    // Empty context is safer than describing follow-up work with stale intent.
     userMessage = "";
     activity = createSessionActivityNoteState();
     disabled = false;
@@ -107,49 +115,58 @@ function createProgressNarrator(params: {
     visibilityRetryCount = 0;
   };
 
-  // Stopping mid-turn must clear any rendered narration so the channel draft
-  // falls back to raw tool lines instead of pinning stale status text.
   function disableNarration() {
     clearRetryTimer();
     if (disabled) {
       return;
     }
     disabled = true;
-    if (!lastText || params.abortSignal?.aborted) {
+    if (!lastText || abortSignal?.aborted) {
       return;
     }
     lastText = "";
-    void Promise.resolve(params.onUpdate({ text: "" })).catch((err: unknown) => {
-      logVerbose(`progress-narrator: narration clear failed: ${String(err)}`);
-    });
+    void Promise.resolve()
+      .then(() => onUpdate({ text: "" }))
+      .catch((err: unknown) => {
+        logVerbose(`progress-narrator: narration clear failed: ${String(err)}`);
+      });
   }
 
-  const generate = async (input: ProgressNarrationInput, abortSignal: AbortSignal) => {
-    const preparation = (preparedPromise ??= prepareNarrationModel({
-      cfg: params.cfg,
-      agentId: params.agentId,
-    }));
-    const prepared = await preparation;
-    // Failed or borrowed routes recheck credentials on the next narration. A late
-    // waiter must not clear a newer preparation owned by a queued turn.
-    if ((!prepared || prepared.agentHarnessRuntimeOverride) && preparedPromise === preparation) {
-      preparedPromise = undefined;
+  const generate = async (input: ProgressNarrationInput, turnSignal: AbortSignal) => {
+    const deadline = performance.now() + NARRATION_TIMEOUT_MS;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([turnSignal, controller.signal]);
+    const timeout = setTimeout(() => controller.abort(), NARRATION_TIMEOUT_MS);
+    try {
+      const prepared = await (preparedPromise ??= prepareNarrationModel({
+        cfg,
+        agentId,
+      }));
+      if (!prepared || prepared.agentHarnessRuntimeOverride) {
+        preparedPromise = undefined;
+      }
+      const remainingTimeoutMs = deadline - performance.now();
+      if (signal.aborted || remainingTimeoutMs <= 0) {
+        return null;
+      }
+      if (!prepared) {
+        disableNarration();
+        return null;
+      }
+      const { provider, model, authProfileId } = prepared;
+      utilityModelLabel = `${provider}/${model}${authProfileId ? ` via ${authProfileId}` : ""}`;
+      const outcome = await generateNarrationWithUtilityModel({
+        cfg,
+        prepared,
+        input,
+        abortSignal: signal,
+        operatorAuthority: opts.operatorAuthority,
+        timeoutMs: Math.ceil(remainingTimeoutMs),
+      });
+      return signal.aborted || performance.now() >= deadline ? null : outcome;
+    } finally {
+      clearTimeout(timeout);
     }
-    if (abortSignal.aborted) {
-      return null;
-    }
-    if (!prepared) {
-      disableNarration();
-      return null;
-    }
-    const { provider, model, authProfileId } = prepared;
-    utilityModelLabel = `${provider}/${model}${authProfileId ? ` via ${authProfileId}` : ""}`;
-    return await generateNarrationWithUtilityModel({
-      cfg: params.cfg,
-      prepared,
-      input,
-      abortSignal,
-    });
   };
 
   const recordEvent = (
@@ -157,7 +174,7 @@ function createProgressNarrator(params: {
     data: Record<string, unknown>,
     options?: { immediate?: boolean; flushAssistant?: boolean },
   ): void => {
-    if (turnController.signal.aborted || disabled || params.abortSignal?.aborted) {
+    if (turnController.signal.aborted || disabled || abortSignal?.aborted) {
       return;
     }
     visibilityRetryCount = 0;
@@ -178,27 +195,11 @@ function createProgressNarrator(params: {
     }
   };
 
-  const shouldRunNow = (immediate: boolean): boolean => {
-    const newNotes = activity.noteSequence - Math.max(0, noteSequenceAtLastRun);
-    return (
-      newNotes > 0 &&
-      (immediate ||
-        noteSequenceAtLastRun < 0 ||
-        newNotes >= MIN_EVENTS_PER_NARRATION ||
-        Date.now() - lastRunAt >= MIN_INTERVAL_MS)
-    );
-  };
-
-  // Skips retain note bookkeeping; one replaceable timer rechecks the active gate.
   const scheduleRetry = (delayMs: number, immediate: boolean) => {
     retryImmediate ||= immediate;
     if (retryTimer !== undefined) {
       clearTimeout(retryTimer);
       retryTimer = undefined;
-    }
-    if (turnController.signal.aborted || disabled || params.abortSignal?.aborted) {
-      retryImmediate = false;
-      return;
     }
     retryTimer = setTimeout(
       () => {
@@ -212,11 +213,19 @@ function createProgressNarrator(params: {
   };
 
   function maybeRun(immediate: boolean) {
-    if (turnController.signal.aborted || disabled || params.abortSignal?.aborted) {
+    if (turnController.signal.aborted || disabled || abortSignal?.aborted) {
       clearRetryTimer();
       return;
     }
-    if (params.isProgressDraftVisible?.() === false) {
+    let visible: boolean | undefined;
+    try {
+      visible = isProgressDraftVisible?.();
+    } catch (err) {
+      stopTurn();
+      narratorLog.warn(`narration stopped after visibility check failed: ${String(err)}`);
+      return;
+    }
+    if (visible === false) {
       if (visibilityRetryCount < MAX_VISIBILITY_RETRIES) {
         visibilityRetryCount += 1;
         scheduleRetry(VISIBILITY_RETRY_MS, immediate);
@@ -231,14 +240,18 @@ function createProgressNarrator(params: {
       );
       return;
     }
-    // An event or completion wakeup inherits urgency from the timer it replaces.
     const runImmediately = immediate || retryImmediate;
     clearRetryTimer();
     if (inFlight) {
       pendingImmediate ||= runImmediately;
       return;
     }
-    if (!shouldRunNow(runImmediately)) {
+    if (activity.noteSequence <= Math.max(0, noteSequenceAtLastRun)) {
+      return;
+    }
+    const remainingInterval = MIN_INTERVAL_MS - (Date.now() - lastRunAt);
+    if (!runImmediately && noteSequenceAtLastRun >= 0 && remainingInterval > 0) {
+      scheduleRetry(remainingInterval, false);
       return;
     }
     if (narrationCount >= MAX_NARRATIONS_PER_TURN) {
@@ -266,9 +279,6 @@ function createProgressNarrator(params: {
         if (!text) {
           consecutiveFailures += 1;
           if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            // A dead utility-model credential otherwise degrades silently to raw
-            // tool lines; per-attempt detail is verbose-only, so emit one warn
-            // per turn naming the model/profile operators must repair.
             narratorLog.warn(
               `narration disabled after ${consecutiveFailures} consecutive failures` +
                 (utilityModelLabel ? ` (${utilityModelLabel})` : "") +
@@ -279,11 +289,11 @@ function createProgressNarrator(params: {
           return;
         }
         consecutiveFailures = 0;
-        if (text === lastText || params.abortSignal?.aborted) {
+        if (text === lastText || abortSignal?.aborted) {
           return;
         }
         lastText = text;
-        await params.onUpdate({ text });
+        await onUpdate({ text });
       } catch (err) {
         logVerbose(`progress-narrator: update failed: ${String(err)}`);
       } finally {
@@ -291,24 +301,22 @@ function createProgressNarrator(params: {
           inFlight = false;
           const rerunImmediate = pendingImmediate;
           pendingImmediate = false;
-          // Tool notes received during the request must not wait for another event.
           maybeRun(rerunImmediate);
         }
       }
     })();
   }
 
-  params.abortSignal?.addEventListener("abort", stopTurn, { once: true });
+  abortSignal?.addEventListener("abort", stopTurn, { once: true });
 
-  return {
+  const narrator = {
     beginTurn: resetTurnState,
     stopTurn,
-    noteToolStart(payload: ToolStartPayload) {
+    noteToolStart(payload: Parameters<NonNullable<InternalGetReplyOptions["onToolStart"]>>[0]) {
       if (payload.phase !== "start" || !isChannelProgressDraftWorkToolName(payload.name)) {
         return;
       }
-      const hideDetail =
-        params.hideCommandText === true && isCommandBearingToolCall(payload.name, payload.args);
+      const hideDetail = hideCommandText && isCommandBearingToolCall(payload.name, payload.args);
       recordEvent("tool", {
         phase: "start",
         name: payload.name,
@@ -325,11 +333,7 @@ function createProgressNarrator(params: {
       if (!failed) {
         return;
       }
-      // Command-output titles usually carry the raw command text; honor the
-      // channel's commandText: "status" policy for the failure note too.
-      const title = params.hideCommandText
-        ? payload.name || "command"
-        : payload.title || payload.name || "command";
+      const title = (!hideCommandText && payload.title) || payload.name || "command";
       recordEvent(
         "command_output",
         {
@@ -342,7 +346,7 @@ function createProgressNarrator(params: {
         { immediate: true },
       );
     },
-    noteItemEvent(payload: ItemEventPayload) {
+    noteItemEvent(payload: Parameters<NonNullable<InternalGetReplyOptions["onItemEvent"]>>[0]) {
       if (payload.kind === "preamble") {
         const preambleText = sanitizeProgressStatusText(payload.progressText ?? "")
           .replace(/\s+/g, " ")
@@ -369,66 +373,27 @@ function createProgressNarrator(params: {
       );
     },
   };
-}
-
-/**
- * Wraps reply options with a progress narrator when the channel opted in via
- * onNarrationUpdate and a utility model resolves (explicit config or the
- * primary provider's declared default; utilityModel: "" disables).
- * Returns the options unchanged otherwise.
- */
-export function attachProgressNarratorToReplyOptions(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  userMessage?: string;
-  opts?: InternalGetReplyOptions;
-  /** Model-locked native sessions must never invoke the utility model. */
-  disabled?: boolean;
-}): InternalGetReplyOptions | undefined {
-  const opts = params.opts;
-  const onNarrationUpdate = opts?.onNarrationUpdate;
-  if (!opts || !onNarrationUpdate || params.disabled === true) {
-    return opts;
-  }
-  // Explicit config or a provider-declared default both enable narration;
-  // utilityModel: "" and providers without a default keep it off.
-  if (!resolveUtilityModelRefForAgent({ cfg: params.cfg, agentId: params.agentId })) {
-    return opts;
-  }
-  const narrator = createProgressNarrator({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    userMessage: params.userMessage,
-    onUpdate: onNarrationUpdate,
-    isProgressDraftVisible: opts.isProgressDraftVisible,
-    abortSignal: opts.abortSignal,
-    hideCommandText: opts.narrationHideCommandText === true,
-  });
   opts.onProgressNarratorLifecycle?.({
     beginTurn: narrator.beginTurn,
     stopTurn: narrator.stopTurn,
   });
   return {
     ...opts,
-    ...(opts.onToolStart
-      ? {
-          onToolStart: async (payload) => {
-            narrator.noteToolStart(payload);
-            return await opts.onToolStart?.(payload);
-          },
-        }
-      : {}),
+    ...(opts.onToolStart && {
+      onToolStart: async (payload) => {
+        narrator.noteToolStart(payload);
+        return await opts.onToolStart?.(payload);
+      },
+    }),
     onCommandOutput: async (payload) => {
       narrator.noteCommandOutput(payload);
       return await opts.onCommandOutput?.(payload);
     },
-    ...(opts.onItemEvent
-      ? {
-          onItemEvent: async (payload) => {
-            narrator.noteItemEvent(payload);
-            return await opts.onItemEvent?.(payload);
-          },
-        }
-      : {}),
+    ...(opts.onItemEvent && {
+      onItemEvent: async (payload) => {
+        narrator.noteItemEvent(payload);
+        return await opts.onItemEvent?.(payload);
+      },
+    }),
   };
 }

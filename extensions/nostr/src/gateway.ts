@@ -1,12 +1,12 @@
-import { parseAccessGroupAllowFromEntry } from "openclaw/plugin-sdk/access-groups";
-import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-contract";
-import type { StableChannelIngressIdentityParams } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import type {
+  ChannelGatewayContext,
+  ChannelOutboundAdapter,
+} from "openclaw/plugin-sdk/channel-contract";
 import {
   bindIngressLifecycleToReplyOptions,
   runPassiveAccountLifecycle,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
-import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-plugin-common";
 import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
@@ -16,68 +16,57 @@ import {
   sanitizeAssistantVisibleText,
   stripMarkdown,
 } from "openclaw/plugin-sdk/text-chunking";
-import type { MetricEvent } from "./metrics.js";
+import { normalizeNostrAllowEntry, nostrIngressIdentity } from "./ingress-identity.js";
 import { startNostrBus, type NostrBusHandle } from "./nostr-bus.js";
 import { normalizePubkey } from "./nostr-key-utils.js";
 import { getNostrRuntime } from "./runtime.js";
 import { resolveDefaultNostrAccountId, type ResolvedNostrAccount } from "./types.js";
 
-type NostrGatewayStart = NonNullable<
-  NonNullable<ChannelPlugin<ResolvedNostrAccount>["gateway"]>["startAccount"]
->;
-type NostrOutboundAdapter = Pick<
-  ChannelOutboundAdapter,
-  "chunker" | "deliveryCapabilities" | "deliveryMode" | "textChunkLimit" | "sendText"
-> & {
-  sendText: NonNullable<ChannelOutboundAdapter["sendText"]>;
-  sanitizeText: NonNullable<ChannelOutboundAdapter["sanitizeText"]>;
-};
 const activeBuses = new Map<string, NostrBusHandle>();
 
 function normalizeRelayLifecycleKey(relay: string): string {
   return new URL(relay).toString();
 }
 
-function normalizeNostrAllowEntry(entry: string): string | null {
-  const trimmed = entry.trim();
-  if (!trimmed) {
-    return null;
-  }
-  if (trimmed === "*") {
-    return "*";
-  }
-  const accessGroup = parseAccessGroupAllowFromEntry(trimmed);
-  if (accessGroup) {
-    return `accessGroup:${accessGroup}`;
-  }
-  try {
-    return normalizePubkey(trimmed.replace(/^nostr:/i, ""));
-  } catch {
-    return null;
-  }
+function projectNostrText(text: string, cfg: OpenClawConfig, accountId?: string | null): string {
+  const core = getNostrRuntime();
+  const tableMode = core.channel.text.resolveMarkdownTableMode({
+    cfg,
+    channel: "nostr",
+    accountId: accountId ?? resolveDefaultNostrAccountId(cfg),
+  });
+  const sanitizedText = sanitizeAssistantVisibleText(text);
+  return sanitizedText
+    ? stripMarkdown(core.channel.text.convertMarkdownTables(sanitizedText, tableMode))
+    : "";
 }
 
-function normalizeNostrSenderPubkey(value: string): string | null {
-  try {
-    return normalizePubkey(value);
-  } catch {
-    return null;
+function resolveAdmissionPubkeys(account: ResolvedNostrAccount): string[] | undefined {
+  if (account.config.dmPolicy !== "allowlist" || !account.config.allowFrom?.length) {
+    return undefined;
   }
+  const pubkeys: string[] = [];
+  for (const entry of account.config.allowFrom) {
+    if (typeof entry !== "string") {
+      return undefined;
+    }
+    const normalized = normalizeNostrAllowEntry(entry);
+    if (!normalized || !/^[0-9a-f]{64}$/.test(normalized)) {
+      return undefined;
+    }
+    pubkeys.push(normalized);
+  }
+  return [...new Set(pubkeys)];
 }
 
-const nostrIngressIdentity = {
-  key: "nostr-pubkey",
-  normalizeEntry: normalizeNostrAllowEntry,
-  normalizeSubject: normalizeNostrSenderPubkey,
-  sensitivity: "pii",
-  entryIdPrefix: "nostr-entry",
-} satisfies StableChannelIngressIdentityParams;
-
-export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
+export async function startNostrGatewayAccount(
+  ctx: ChannelGatewayContext<ResolvedNostrAccount>,
+): Promise<void> {
   const account = ctx.account;
   ctx.setStatus({
     accountId: account.accountId,
     publicKey: account.publicKey,
+    profile: account.profile,
     lifecycle: "starting",
   });
   ctx.log?.info?.(`[${account.accountId}] starting Nostr provider (pubkey: ${account.publicKey})`);
@@ -125,24 +114,26 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
   const connectedRelays = new Set<string>();
 
   const authorizeSender = async (input: {
-    senderId: string;
+    senderPubkey: string;
     reply: (text: string) => Promise<void>;
   }): Promise<"allow" | "block" | "pairing"> => {
-    const resolved = await resolveInboundAccess(input.senderId, "");
+    const resolved = await resolveInboundAccess(input.senderPubkey, "");
     if (resolved.senderAccess.decision === "allow") {
       return "allow";
     }
     if (resolved.senderAccess.decision === "pairing") {
       await pairing.issueChallenge({
-        senderId: input.senderId,
-        senderIdLine: `Your Nostr pubkey: ${input.senderId}`,
+        senderId: input.senderPubkey,
+        senderIdLine: `Your Nostr pubkey: ${input.senderPubkey}`,
         sendPairingReply: input.reply,
         onCreated: () => {
-          ctx.log?.debug?.(`[${account.accountId}] nostr pairing request sender=${input.senderId}`);
+          ctx.log?.debug?.(
+            `[${account.accountId}] nostr pairing request sender=${input.senderPubkey}`,
+          );
         },
         onReplyError: (err) => {
           ctx.log?.warn?.(
-            `[${account.accountId}] nostr pairing reply failed for ${input.senderId}: ${String(
+            `[${account.accountId}] nostr pairing reply failed for ${input.senderPubkey}: ${String(
               err,
             )}`,
           );
@@ -151,7 +142,7 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
       return "pairing";
     }
     ctx.log?.debug?.(
-      `[${account.accountId}] blocked Nostr sender ${input.senderId} (${resolved.senderAccess.reasonCode})`,
+      `[${account.accountId}] blocked Nostr sender ${input.senderPubkey} (${resolved.senderAccess.reasonCode})`,
     );
     return "block";
   };
@@ -163,8 +154,8 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
         accountId: account.accountId,
         privateKey: account.privateKey,
         relays: account.relays,
-        authorizeSender: async ({ senderPubkey, reply }) =>
-          await authorizeSender({ senderId: senderPubkey, reply }),
+        authorizeSender,
+        admissionPubkeys: resolveAdmissionPubkeys(account),
         onMessage: async (senderPubkey, text, reply, meta, lifecycle) => {
           const resolvedAccess = await resolveInboundAccess(senderPubkey, text);
           if (resolvedAccess.senderAccess.decision !== "allow") {
@@ -207,20 +198,7 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
             turnAdoptionLifecycle:
               bindIngressLifecycleToReplyOptions(lifecycle).turnAdoptionLifecycle,
             deliver: async (payload) => {
-              // Inbound DM replies bypass the outbound adapter; sanitize before
-              // Markdown conversion so private tool traces cannot reach a relay.
-              const sanitizedText = sanitizeAssistantVisibleText(payload.text ?? "");
-              if (!sanitizedText) {
-                return;
-              }
-              const tableMode = runtime.channel.text.resolveMarkdownTableMode({
-                cfg: ctx.cfg,
-                channel: "nostr",
-                accountId: account.accountId,
-              });
-              const message = stripMarkdown(
-                runtime.channel.text.convertMarkdownTables(sanitizedText, tableMode),
-              );
+              const message = projectNostrText(payload.text ?? "", ctx.cfg, account.accountId);
               if (message) {
                 await reply(message);
               }
@@ -242,8 +220,6 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
         },
         onConnect: (relay) => {
           connectedRelays.add(normalizeRelayLifecycleKey(relay));
-          // Treat >=1 connected relay as ready. This favors partial availability over quorum
-          // fidelity; circuit-breaker health stays private to nostr-bus, so ready is not all-relays.
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           ctx.log?.debug?.(`[${account.accountId}] Connected to relay: ${relay}`);
         },
@@ -261,22 +237,8 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
         onEose: (relays) => {
           ctx.log?.debug?.(`[${account.accountId}] EOSE received from relays: ${relays}`);
         },
-        onMetric: (event: MetricEvent) => {
-          if (event.name.startsWith("event.rejected.")) {
-            ctx.log?.debug?.(
-              `[${account.accountId}] Metric: ${event.name} ${JSON.stringify(event.labels)}`,
-            );
-          } else if (event.name === "relay.circuit_breaker.open") {
-            ctx.log?.warn?.(
-              `[${account.accountId}] Circuit breaker opened for relay: ${event.labels?.relay}`,
-            );
-          } else if (event.name === "relay.circuit_breaker.close") {
-            ctx.log?.info?.(
-              `[${account.accountId}] Circuit breaker closed for relay: ${event.labels?.relay}`,
-            );
-          } else if (event.name === "relay.error") {
-            ctx.log?.debug?.(`[${account.accountId}] Relay error: ${event.labels?.relay}`);
-          }
+        onRejected: (reason) => {
+          ctx.log?.debug?.(`[${account.accountId}] Event rejected: ${reason}`);
         },
       });
       activeBuses.set(account.accountId, bus);
@@ -287,7 +249,6 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
 
       return {
         stop: async () => {
-          // Retire before fallible async shutdown so new work cannot reacquire this bus.
           if (activeBuses.get(account.accountId) === bus) {
             activeBuses.delete(account.accountId);
           }
@@ -300,7 +261,7 @@ export const startNostrGatewayAccount: NostrGatewayStart = async (ctx) => {
       await monitor.stop();
     },
   });
-};
+}
 
 export const nostrPairingTextAdapter = {
   idLabel: "nostrPubkey",
@@ -323,20 +284,20 @@ export const nostrPairingTextAdapter = {
     message: string;
     accountId?: string;
   }) => {
-    const bus = activeBuses.get(accountId ?? resolveDefaultNostrAccountId(cfg));
-    if (bus) {
-      await bus.sendDm(id, message);
+    const aid = accountId ?? resolveDefaultNostrAccountId(cfg);
+    const bus = activeBuses.get(aid);
+    if (!bus) {
+      throw new Error(`Nostr bus not running for account ${aid}`);
     }
+    await bus.sendDm(id, message);
   },
 };
 
-export const nostrOutboundAdapter: NostrOutboundAdapter = {
+export const nostrOutboundAdapter = {
   deliveryMode: "direct",
   textChunkLimit: 4000,
-  // The outbound planner ignores textChunkLimit unless the adapter also
-  // supplies its chunker, causing oversized encrypted events to be rejected.
   chunker: chunkTextForOutbound,
-  sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
+  sanitizeText: ({ text, cfg, accountId }) => projectNostrText(text, cfg ?? {}, accountId),
   deliveryCapabilities: {
     durableFinal: {
       text: true,
@@ -351,18 +312,12 @@ export const nostrOutboundAdapter: NostrOutboundAdapter = {
     assertDirectAdapterHandoff,
     onPlatformSendDispatch,
   }) => {
-    const core = getNostrRuntime();
     const aid = accountId ?? resolveDefaultNostrAccountId(cfg);
     const bus = activeBuses.get(aid);
     if (!bus) {
       throw new Error(`Nostr bus not running for account ${aid}`);
     }
-    const tableMode = core.channel.text.resolveMarkdownTableMode({
-      cfg,
-      channel: "nostr",
-      accountId: aid,
-    });
-    const message = stripMarkdown(core.channel.text.convertMarkdownTables(text ?? "", tableMode));
+    const message = text ?? "";
     if (!message) {
       throw new Error("Nostr send requires non-empty text after markdown stripping.");
     }
@@ -376,8 +331,8 @@ export const nostrOutboundAdapter: NostrOutboundAdapter = {
       messageId: eventId,
     });
   },
-};
+} satisfies ChannelOutboundAdapter;
 
-export function getActiveNostrBuses(): Map<string, NostrBusHandle> {
-  return new Map(activeBuses);
+export function getActiveNostrBuses(): ReadonlyMap<string, NostrBusHandle> {
+  return activeBuses;
 }

@@ -1,27 +1,123 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { withCanonicalSessionValidationDeferral } from "../config/sessions/session-canonical-validation-deferral.js";
+import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { prepareProjectedAgentRunProgressState } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PreparedRepositoryWorkspace } from "../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
+import type { GatewayClient } from "./server-methods/types.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
+import type { createSessionRowChildActivity } from "./session-row-child-activity.js";
+import type { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import * as records from "./session-row-projection-record.js";
-import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import type { SessionSharingTarget } from "./session-sharing-policy.js";
+import { prepareProjectedSessionSharing } from "./session-sharing-read.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
+import {
+  projectGatewaySessionRunState,
+  type GatewaySessionRunStateCache,
+} from "./session-utils-display.js";
+
+type SessionRunSource = Pick<
+  records.MaterializedRow["materialized"]["source"],
+  "entry" | "parsedKey"
+>;
+const preparedRunStates = new WeakMap<
+  SessionRunSource,
+  {
+    progress: ReturnType<typeof prepareProjectedAgentRunProgressState>;
+    cache: GatewaySessionRunStateCache;
+  }
+>();
+
+export function projectPreparedSessionRunState(
+  key: string,
+  source: SessionRunSource,
+  now: number,
+  rowContext: Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"],
+  visibleDescendantActivity?: boolean,
+) {
+  let prepared = preparedRunStates.get(source);
+  if (!prepared) {
+    prepared = {
+      progress: prepareProjectedAgentRunProgressState({
+        sessionKeys: [key],
+        sessionId: source.entry?.sessionId,
+        agentId: source.parsedKey?.agentId ?? "",
+      }),
+      cache: {},
+    };
+    preparedRunStates.set(source, prepared);
+  }
+  return projectGatewaySessionRunState({
+    key,
+    entry: source.entry,
+    parsedKey: source.parsedKey,
+    now,
+    rowContext,
+    projectRunProgress: prepared.progress,
+    visibleDescendantActivity,
+    cache: prepared.cache,
+  });
+}
+
+export function toProjectedSessionSharingTarget(
+  record: records.SelectionRow,
+  membership?: ReadonlySet<string>,
+  readMemberAccess?: SessionSharingTarget["readMemberAccess"],
+): SessionSharingTarget {
+  return {
+    agentId: record.agentId,
+    canonicalKey: record.key,
+    entry: record.entry,
+    storeKey: record.key,
+    storeKeys: [record.key],
+    storePath: record.storeTarget.storePath,
+    ...(membership && { membership }),
+    readMemberAccess,
+  };
+}
+
+export type SessionRowSelectionPreparationOptions = {
+  metadataOnly?: boolean;
+  includeCatalog?: boolean;
+  scope?: { agentId?: string; configuredAgentsOnly?: boolean };
+  keys?: ReadonlyMap<string, ReadonlySet<string>>;
+};
 
 export type SessionRowPreparationOptions = {
   includeAncestors?: boolean;
-  selection?: boolean;
+  metadataOnly?: boolean;
+  selection?: boolean | SessionRowSelectionPreparationOptions;
+  committedAccess?: boolean;
 };
 
-/** Synchronous selection reenters through the existing exact worker preparation owner. */
 export class SessionRowFactsPending extends Error {
   constructor(readonly queries: readonly records.Lookup[]) {
     super("Session row facts require worker reconciliation");
   }
 }
 
+export class SessionRowCatalogPending extends Error {
+  constructor() {
+    super("Session model catalog is unavailable; refresh and try again.");
+  }
+}
+
 export type SessionRowReadView = {
+  readLinkedSubagentWork: ReturnType<
+    typeof createSessionRowChildActivity
+  >["readLinkedSubagentWork"];
+  readChildVisibility: ReturnType<typeof createSessionRowChildVisibility>["read"];
+  readChildActivity(
+    record: records.MaterializedRow,
+    now: number,
+    excluded?: ReadonlySet<string>,
+    exclusionRevision?: object,
+  ): ReturnType<ReturnType<typeof createSessionRowChildActivity>["read"]>;
   describe(
     query: records.Lookup,
     captured?: records.Row,
@@ -29,17 +125,49 @@ export type SessionRowReadView = {
   ): records.MaterializedRow | undefined;
   readSource(row: records.MaterializedRow): CapturedSessionEntryReadSource | undefined;
   readMembership(query: records.Lookup): ReadonlySet<string> | undefined;
+  hasMembership(
+    storePath: string,
+    sessionKey: string,
+    identityId: string,
+    agentId: string,
+  ): boolean;
+  memberAccess(
+    this: void,
+    storePath: string,
+    sessionKey: string,
+    identityId: string,
+  ): SessionMemberPermissionLevel | undefined;
   present(
     record: records.MaterializedRow,
     options?: records.SnapshotOptions,
   ): ReturnType<typeof records.present>;
   selectEntries(query: { key: string }): records.EntryRow[];
-  readonly state: {
+  readonly physicalPaths: (locator: string, agentId?: string) => readonly string[];
+  readonly state: Readonly<{
     cfg: OpenClawConfig;
     policyConfig: OpenClawConfig;
     rowContext: SessionListRowContext;
-  };
+  }>;
 };
+
+const rowSharingOwners = new WeakMap<GatewayClient, object>();
+const rowSharingMembership = {
+  isMember: (
+    { membership, hasMembership, storePath, storeKey }: SessionSharingTarget,
+    id: string,
+  ) => membership?.has(id) ?? hasMembership?.(storePath, storeKey, id) ?? false,
+  memberAccess: ({ readMemberAccess, storePath, storeKey }: SessionSharingTarget, id: string) =>
+    readMemberAccess?.(storePath, storeKey, id),
+};
+
+export function prepareSessionRowSharing(cfg: OpenClawConfig, client: GatewayClient | null) {
+  let owner = client ? rowSharingOwners.get(client) : undefined;
+  if (client && !owner) {
+    owner = {};
+    rowSharingOwners.set(client, owner);
+  }
+  return prepareProjectedSessionSharing({ cfg, client, owner, ...rowSharingMembership });
+}
 
 export type PreparedPrivateSessionRepository = {
   row: records.Row;
@@ -48,15 +176,11 @@ export type PreparedPrivateSessionRepository = {
 };
 
 export function privateSessionRowReadKey(cfg: OpenClawConfig, query: records.Lookup) {
-  const key = resolveStoredSessionKeyForAgentStore({
-    cfg,
-    agentId: query.agentId,
-    sessionKey: query.key,
-  });
-  return isIncognitoSessionKey(key) ? JSON.stringify([query.agentId, key]) : undefined;
+  const key = resolveIncognitoSessionStoreKey(cfg, query.agentId, query.key);
+  return key && JSON.stringify([query.agentId, key]);
 }
 
-export async function withPreparedSessionRows<T>(
+export function readPreparedSessionRows<T>(
   owner: SessionRowReadView & {
     isCurrent(row: records.Row): boolean;
     getPolicyConfig(): OpenClawConfig;
@@ -65,70 +189,24 @@ export async function withPreparedSessionRows<T>(
   queries: (config: OpenClawConfig) => readonly records.Lookup[],
   consume: (read: SessionRowReadView) => T,
   privateRepositories?: ReadonlyMap<string, PreparedPrivateSessionRepository>,
+  capturedPrivateRows?: ReadonlyMap<string, records.Row | undefined>,
 ) {
   if (!isActive()) {
     throw new Error("Session row read view is no longer active");
   }
-  return withCanonicalSessionValidationDeferral(() => {
-    const state = owner.state;
-    return consumePreparedSessionRows(
-      owner,
-      isActive,
-      queries(state.cfg),
-      consume,
-      state,
-      privateRepositories,
-    );
-  });
-}
-
-/** Reenter the same synchronous consumer after canonical readiness finishes. */
-export async function withReadySessionRows<T>(
-  owner: {
-    withPreparedExactRows<U>(
-      queries: (config: OpenClawConfig) => readonly records.Lookup[],
-      consume: (read: SessionRowReadView) => U,
-      options?: SessionRowPreparationOptions,
-    ): ReturnType<typeof withPreparedSessionRows<U>>;
-  },
-  queries: (config: OpenClawConfig) => readonly records.Lookup[],
-  consume: (read: SessionRowReadView) => T,
-  options?: SessionRowPreparationOptions,
-): Promise<T> {
-  while (true) {
-    const prepared = await owner.withPreparedExactRows(queries, consume, options);
-    if (prepared.kind === "complete") {
-      return prepared.value;
-    }
-    const { certifySessionCanonicalValidationPending } =
-      await import("../config/sessions/session-canonical-validation-readiness.js");
-    await certifySessionCanonicalValidationPending(prepared.database);
-  }
-}
-
-/** Private rows belong only to this synchronous consumer, never to the resident roster. */
-function consumePreparedSessionRows<T>(
-  owner: SessionRowReadView & {
-    isCurrent(row: records.Row): boolean;
-    getPolicyConfig(): OpenClawConfig;
-  },
-  isActive: () => boolean,
-  queries: readonly records.Lookup[],
-  consume: (read: SessionRowReadView) => T,
-  initialState: SessionRowReadView["state"],
-  privateRepositories: ReadonlyMap<string, PreparedPrivateSessionRepository> | undefined,
-): T {
-  let state = initialState;
+  let state = owner.state;
   const privateRows = new Map<string, records.MaterializedRow | undefined>();
   const childSelections = new Map<string, records.EntryRow[]>();
   const privateKey = (query: records.Lookup) => privateSessionRowReadKey(state.cfg, query);
-  for (const query of queries) {
+  for (const query of queries(state.cfg)) {
     const key = privateKey(query);
     if (key && !privateRows.has(key)) {
       const prepared = privateRepositories?.get(key);
-      const row = prepared
-        ? owner.describe(query, prepared.row, prepared.repository.current() ?? null)
-        : owner.describe(query);
+      const row = capturedPrivateRows?.has(key)
+        ? capturedPrivateRows.get(key) && owner.describe(query, capturedPrivateRows.get(key))
+        : prepared
+          ? owner.describe(query, prepared.row, prepared.repository.current() ?? null)
+          : owner.describe(query);
       if (
         prepared &&
         (!records.isCurrentGeneration(prepared.row, row) ||
@@ -143,17 +221,25 @@ function consumePreparedSessionRows<T>(
     for (const group of row?.materialized.row.swarm?.groups ?? []) {
       for (const child of group.children ?? []) {
         if (!childSelections.has(child.sessionKey)) {
-          childSelections.set(child.sessionKey, owner.selectEntries({ key: child.sessionKey }));
+          const related = row?.preparedPrivate;
+          const prepared = related?.relatedRows[child.sessionKey];
+          childSelections.set(
+            child.sessionKey,
+            prepared
+              ? [{ ...records.create(prepared, prepared.entry), entry: prepared.entry }]
+              : related
+                ? []
+                : owner.selectEntries({ key: child.sessionKey }),
+          );
         }
       }
     }
-    // Native custody and deletion admission remain authoritative until the memory owner moves.
     if (row && !owner.isCurrent(row)) {
       throw new Error("Session changed while preparing its description; retry the request");
     }
   }
-  // Targeted materialization may refresh the owner's metadata context. Capture its final facts.
   const preparedState = owner.state;
+  const physicalPaths = owner.physicalPaths;
   state = {
     cfg: preparedState.cfg,
     policyConfig: preparedState.policyConfig,
@@ -166,6 +252,18 @@ function consumePreparedSessionRows<T>(
     }
   };
   const read: SessionRowReadView = {
+    readChildVisibility(...args) {
+      assertActive();
+      return owner.readChildVisibility(...args);
+    },
+    readLinkedSubagentWork(...args) {
+      assertActive();
+      return owner.readLinkedSubagentWork(...args);
+    },
+    readChildActivity(...args) {
+      assertActive();
+      return owner.readChildActivity(...args);
+    },
     readSource(row) {
       assertActive();
       return owner.readSource(row);
@@ -181,6 +279,19 @@ function consumePreparedSessionRows<T>(
       }
       const row = privateRows.get(key);
       return captured && !records.isCurrentGeneration(captured, row) ? undefined : row;
+    },
+    memberAccess(storePath, sessionKey, identityId) {
+      assertActive();
+      return owner.memberAccess(storePath, sessionKey, identityId);
+    },
+    hasMembership(storePath, sessionKey, identityId, agentId) {
+      assertActive();
+      return isIncognitoSessionKey(sessionKey)
+        ? readSessionMemberProfile(
+            identityId,
+            read.readMembership({ agentId, storePath, key: sessionKey }),
+          ).present
+        : owner.hasMembership(storePath, sessionKey, identityId, agentId);
     },
     readMembership(query) {
       assertActive();
@@ -208,9 +319,17 @@ function consumePreparedSessionRows<T>(
       }
       return owner.selectEntries(query);
     },
+    get physicalPaths() {
+      assertActive();
+      return physicalPaths;
+    },
     get state() {
       assertActive();
-      return { ...state, policyConfig: owner.getPolicyConfig() };
+      const policyConfig = owner.getPolicyConfig();
+      if (state.policyConfig !== policyConfig) {
+        state = { ...state, policyConfig };
+      }
+      return state;
     },
   };
   try {
@@ -219,10 +338,65 @@ function consumePreparedSessionRows<T>(
       void Promise.resolve(result).catch(() => {});
       throw new Error("Session row read consumers must remain synchronous");
     }
+    assertActive();
+    for (const row of privateRows.values()) {
+      row?.privateSource?.assertCurrent();
+    }
     return result;
   } finally {
     active = false;
     privateRows.clear();
     childSelections.clear();
   }
+}
+
+export async function withReadySessionRows<T>(
+  owner: {
+    withPreparedExactRows<U>(
+      queries: (config: OpenClawConfig) => readonly records.Lookup[],
+      consume: (read: SessionRowReadView) => U,
+      options?: SessionRowPreparationOptions,
+    ): Promise<U>;
+  },
+  queries: (config: OpenClawConfig) => readonly records.Lookup[],
+  consume: (read: SessionRowReadView) => T,
+  options?: SessionRowPreparationOptions,
+): Promise<T> {
+  const signal = getAsyncWorkSignal();
+  const select = (config: OpenClawConfig) => {
+    signal?.throwIfAborted();
+    return queries(config);
+  };
+  const consumeCurrent = (read: SessionRowReadView) => {
+    signal?.throwIfAborted();
+    return consume(read);
+  };
+  signal?.throwIfAborted();
+  const result = await owner.withPreparedExactRows(select, consumeCurrent, options);
+  signal?.throwIfAborted();
+  return result;
+}
+
+export function prepareLinkedSessionEntryFilter(
+  projection: SessionRowReadView,
+  filter:
+    | ((key: string, entry: SessionSharingTarget["entry"], isMember?: boolean) => boolean)
+    | undefined,
+  profileId: string | undefined,
+) {
+  return (
+    key: string,
+    entry: SessionSharingTarget["entry"],
+    agentId?: string,
+    storePath?: string,
+  ) =>
+    filter?.(
+      key,
+      entry,
+      Boolean(
+        profileId &&
+        agentId &&
+        projection.readMembership({ key, agentId, storePath })?.has(profileId),
+      ),
+    ) !== false;
 }

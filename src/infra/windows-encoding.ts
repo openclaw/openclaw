@@ -1,7 +1,7 @@
-// Detects Windows console/OEM code pages and decodes console output encodings.
 import { spawnSync } from "node:child_process";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
+import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
 import { getWindowsCmdExePath, queryWindowsRegistryValue } from "./windows-install-roots.js";
 
 const WINDOWS_CODEPAGE_ENCODING_MAP: Record<number, string> = {
@@ -21,25 +21,20 @@ const WINDOWS_CODEPAGE_ENCODING_MAP: Record<number, string> = {
   1256: "windows-1256",
   1257: "windows-1257",
   1258: "windows-1258",
+  866: "cp866",
 };
 const WINDOWS_ENCODING_PROBE_TIMEOUT_MS = 5_000;
 
-// Task Scheduler launchers use the system OEM page. Interactive consoles can
-// override it, so generated scripts also declare this page before their body.
 const WINDOWS_NLS_CODEPAGE_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage";
 
 const WINDOWS_OEM_CODEPAGE_ENCODING_MAP: Record<number, string> = {
   65001: "utf-8",
-  // These locales use the same ANSI/OEM identifier; labels match the ANSI map.
   874: "windows-874",
   932: "shift_jis",
   936: "gbk",
   949: "euc-kr",
   950: "big5",
   1258: "windows-1258",
-  // OEM-only single-byte pages used by windows-125x ANSI hosts, iconv-lite
-  // `cp###` labels. 864 is omitted: real CP864 repurposes ASCII 0x25 "%",
-  // which generated cmd scripts contain. Unsupported OEM pages fail closed.
   437: "cp437",
   720: "cp720",
   737: "cp737",
@@ -68,23 +63,11 @@ let cachedWindowsConsoleEncoding: string | null | undefined;
 let cachedWindowsSystemEncoding: string | null | undefined;
 let cachedWindowsOemCodePage: number | null | undefined;
 
-/** Extracts a Windows console code page number from localized `chcp` output. */
 function parseWindowsCodePage(raw: string): number | null {
-  if (!raw) {
-    return null;
-  }
-  const match = raw.match(/\b(\d{3,5})\b/);
-  if (!match?.[1]) {
-    return null;
-  }
-  const codePage = Number.parseInt(match[1], 10);
-  if (!Number.isFinite(codePage) || codePage <= 0) {
-    return null;
-  }
-  return codePage;
+  const codePage = Number(raw.match(/\b(\d{3,5})\b/)?.[1]);
+  return codePage > 0 ? codePage : null;
 }
 
-/** Resolves and caches the current Windows console encoding for subprocess output. */
 export function resolveWindowsConsoleEncoding(): string | null {
   if (process.platform !== "win32") {
     return null;
@@ -101,7 +84,6 @@ export function resolveWindowsConsoleEncoding(): string | null {
   return cachedWindowsConsoleEncoding;
 }
 
-/** Resolves and caches the Windows system encoding used by legacy text files. */
 function resolveWindowsSystemEncoding(): string | null {
   if (process.platform !== "win32") {
     return null;
@@ -117,6 +99,7 @@ function resolveWindowsSystemEncoding(): string | null {
 }
 
 function probeWindowsEncoding(command: () => string, args: string[]): string | null {
+  assertAppContainerSpawnSupported();
   try {
     const result = spawnSync(command(), args, {
       env: resolveDiagnosticProcessEnv(),
@@ -133,13 +116,11 @@ function probeWindowsEncoding(command: () => string, args: string[]): string | n
   }
 }
 
-/** Resolves and caches the boot-time Windows OEM encoding cmd.exe reads batch files with. */
 export function resolveWindowsOemEncoding(): string | null {
   const codePage = resolveWindowsOemCodePage();
   return codePage !== null ? (WINDOWS_OEM_CODEPAGE_ENCODING_MAP[codePage] ?? null) : null;
 }
 
-/** Resolves and caches the numeric boot-time Windows OEM code page. */
 export function resolveWindowsOemCodePage(): number | null {
   if (process.platform !== "win32") {
     return null;
@@ -152,12 +133,10 @@ export function resolveWindowsOemCodePage(): number | null {
   return cachedWindowsOemCodePage;
 }
 
-/** Returns the numeric Windows OEM page for one resolver encoding label. */
 export function resolveWindowsOemCodePageForEncoding(encoding: string): number | null {
   return WINDOWS_OEM_ENCODING_CODEPAGE_MAP.get(encoding) ?? null;
 }
 
-/** Decodes one complete subprocess output buffer, preferring valid UTF-8 before legacy code pages. */
 export function decodeWindowsOutputBuffer(params: {
   buffer: Buffer;
   platform?: NodeJS.Platform;
@@ -169,16 +148,46 @@ export function decodeWindowsOutputBuffer(params: {
   });
 }
 
-/** Decodes a text file, preferring valid UTF-8 before the Windows system encoding. */
-export function decodeWindowsTextFileBuffer(params: {
-  buffer: Buffer;
+export function decodeWindowsTextFileBuffer(
+  params: Parameters<typeof decodeWindowsOutputBuffer>[0],
+): string {
+  return createWindowsTextFileDecoder({ ...params, prefix: params.buffer }).decode(params.buffer);
+}
+
+export function createWindowsTextFileDecoder(params: {
+  prefix: Buffer;
+  complete?: boolean;
   platform?: NodeJS.Platform;
   windowsEncoding?: string | null;
-}): string {
-  return decodeWindowsBufferWithFallback({
-    ...params,
-    resolveFallbackEncoding: () => params.windowsEncoding ?? resolveWindowsSystemEncoding(),
-  });
+}): TextDecoder {
+  const [first, second] = params.prefix;
+  if ((first === 0xff && second === 0xfe) || (first === 0xfe && second === 0xff)) {
+    return new TextDecoder(first === 0xff ? "utf-16le" : "utf-16be");
+  }
+  if ((params.platform ?? process.platform) !== "win32") {
+    return new TextDecoder("utf-8", { ignoreBOM: true });
+  }
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(params.prefix, {
+      stream: params.complete === false,
+    });
+    return new TextDecoder("utf-8");
+  } catch {
+    const encoding = params.windowsEncoding ?? resolveWindowsSystemEncoding();
+    if (encoding && normalizeLowercaseStringOrEmpty(encoding) !== "utf-8") {
+      try {
+        return new TextDecoder(encoding);
+      } catch {}
+    }
+    return new TextDecoder("utf-8", { ignoreBOM: true });
+  }
+}
+
+function decodeUtf16BomBuffer(buffer: Buffer): string | undefined {
+  const [first, second] = buffer;
+  return (first === 0xff && second === 0xfe) || (first === 0xfe && second === 0xff)
+    ? new TextDecoder(first === 0xff ? "utf-16le" : "utf-16be").decode(buffer)
+    : undefined;
 }
 
 function decodeWindowsBufferWithFallback(params: {
@@ -191,11 +200,9 @@ function decodeWindowsBufferWithFallback(params: {
     return params.buffer.toString("utf8");
   }
 
-  // Windows PowerShell files and command output can declare UTF-16 with a BOM;
-  // honor it before consulting either the system or console legacy code page.
-  const [first, second] = params.buffer;
-  if ((first === 0xff && second === 0xfe) || (first === 0xfe && second === 0xff)) {
-    return new TextDecoder(first === 0xff ? "utf-16le" : "utf-16be").decode(params.buffer);
+  const utf16 = decodeUtf16BomBuffer(params.buffer);
+  if (utf16 !== undefined) {
+    return utf16;
   }
 
   const utf8 = decodeStrictUtf8(params.buffer);
@@ -214,7 +221,6 @@ function decodeWindowsBufferWithFallback(params: {
   }
 }
 
-/** Creates a streaming decoder for subprocess output chunks that may split multibyte characters. */
 export function createWindowsOutputDecoder(params?: {
   platform?: NodeJS.Platform;
   preserveUtf8Bom?: boolean;
@@ -232,64 +238,48 @@ export function createWindowsOutputDecoder(params?: {
       ? new TextDecoder(encoding)
       : null;
   const preserveUtf8Bom = params?.preserveUtf8Bom === true;
-  const utf8Decoder =
-    platform === "win32" && legacyDecoder
-      ? new TextDecoder("utf-8", {
+  let decoder = new TextDecoder(
+    "utf-8",
+    legacyDecoder
+      ? {
           fatal: true,
           ...(preserveUtf8Bom ? { ignoreBOM: true } : {}),
-        })
-      : null;
-  const streamingUtf8Decoder = legacyDecoder
-    ? null
-    : new TextDecoder("utf-8", preserveUtf8Bom ? { ignoreBOM: true } : undefined);
-  let useLegacyDecoder = false;
+        }
+      : preserveUtf8Bom
+        ? { ignoreBOM: true }
+        : undefined,
+  );
   let pendingUtf8Bytes = Buffer.alloc(0);
   let pendingBomByte: number | null | undefined = platform === "win32" ? undefined : null;
   let utf16Decoder: TextDecoder | null = null;
 
-  const decodeCurrent = (buffer: Buffer): string => {
-    if (!legacyDecoder || !utf8Decoder) {
-      return streamingUtf8Decoder?.decode(buffer, { stream: true }) ?? "";
+  const decodeCurrent = (buffer?: Buffer): string => {
+    const options = buffer === undefined ? undefined : { stream: true };
+    if (!legacyDecoder || decoder === legacyDecoder) {
+      return decoder.decode(buffer, options);
     }
-    if (useLegacyDecoder) {
-      return legacyDecoder.decode(buffer, { stream: true });
-    }
-    // Stay on strict UTF-8 until it fails; replay any pending lead bytes through the legacy
-    // decoder so split GBK/Big5/etc. characters are not lost at the fallback boundary.
     try {
-      const decoded = utf8Decoder.decode(buffer, { stream: true });
-      // Four trailing bytes contain every possible incomplete UTF-8 sequence.
+      const decoded = decoder.decode(buffer, options);
       const trailingBuffer =
-        buffer.length < 4 && pendingUtf8Bytes.length > 0
+        buffer && buffer.length < 4 && pendingUtf8Bytes.length > 0
           ? Buffer.concat([pendingUtf8Bytes, buffer])
           : buffer;
-      pendingUtf8Bytes = Buffer.from(getTrailingIncompleteUtf8Bytes(trailingBuffer));
+      pendingUtf8Bytes = trailingBuffer
+        ? Buffer.from(getTrailingIncompleteUtf8Bytes(trailingBuffer))
+        : Buffer.alloc(0);
       return decoded;
     } catch {
       const replayBuffer =
-        pendingUtf8Bytes.length > 0 ? Buffer.concat([pendingUtf8Bytes, buffer]) : buffer;
-      useLegacyDecoder = true;
+        buffer === undefined
+          ? pendingUtf8Bytes
+          : pendingUtf8Bytes.length > 0
+            ? Buffer.concat([pendingUtf8Bytes, buffer])
+            : buffer;
+      decoder = legacyDecoder;
       pendingUtf8Bytes = Buffer.alloc(0);
-      return legacyDecoder.decode(replayBuffer, { stream: true });
-    }
-  };
-
-  const flushCurrent = (): string => {
-    if (!legacyDecoder || !utf8Decoder) {
-      return streamingUtf8Decoder?.decode() ?? "";
-    }
-    if (useLegacyDecoder) {
-      return legacyDecoder.decode();
-    }
-    try {
-      const decoded = utf8Decoder.decode();
-      pendingUtf8Bytes = Buffer.alloc(0);
-      return decoded;
-    } catch {
-      useLegacyDecoder = true;
-      const replayBuffer = pendingUtf8Bytes;
-      pendingUtf8Bytes = Buffer.alloc(0);
-      return replayBuffer.length > 0 ? legacyDecoder.decode(replayBuffer) : "";
+      return buffer !== undefined || replayBuffer.length > 0
+        ? legacyDecoder.decode(replayBuffer, options)
+        : "";
     }
   };
 
@@ -308,7 +298,6 @@ export function createWindowsOutputDecoder(params?: {
           ? buffer
           : Buffer.concat([Buffer.from([pendingBomByte]), buffer]);
       const [first, second] = candidate;
-      // Delay only an ambiguous UTF-16 lead byte; replay non-matches unchanged.
       if (second === undefined && (first === 0xff || first === 0xfe)) {
         pendingBomByte = first;
         return "";
@@ -326,7 +315,7 @@ export function createWindowsOutputDecoder(params?: {
       }
       const pending = typeof pendingBomByte === "number" ? Buffer.from([pendingBomByte]) : null;
       pendingBomByte = null;
-      return (pending ? decodeCurrent(pending) : "") + flushCurrent();
+      return (pending ? decodeCurrent(pending) : "") + decodeCurrent();
     },
   };
 }
@@ -335,8 +324,8 @@ function getTrailingIncompleteUtf8Bytes(buffer: Buffer): Buffer {
   let index = buffer.length - 1;
   let continuationBytes = 0;
   while (index >= 0 && continuationBytes < 3) {
-    const byte = buffer.at(index);
-    if (byte === undefined || byte < 0x80 || byte > 0xbf) {
+    const byte = buffer.readUInt8(index);
+    if (byte < 0x80 || byte > 0xbf) {
       break;
     }
     continuationBytes += 1;
@@ -346,11 +335,7 @@ function getTrailingIncompleteUtf8Bytes(buffer: Buffer): Buffer {
     return buffer;
   }
 
-  const leadByte = buffer.at(index);
-  if (leadByte === undefined) {
-    return Buffer.alloc(0);
-  }
-  const sequenceLength = getUtf8SequenceLength(leadByte);
+  const sequenceLength = getUtf8SequenceLength(buffer.readUInt8(index));
   if (sequenceLength <= 1) {
     return Buffer.alloc(0);
   }

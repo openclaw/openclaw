@@ -1,9 +1,9 @@
-// Linux Bun-only package smoke. Artifacts deliberately survive failed runs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
 import {
   assertAgentReplyContainsMarker,
   assertOpenAiRequestLogUsed,
@@ -132,7 +132,6 @@ async function run(label, args, childEnv = env) {
   }
   const output = read(running.stdoutPath) + read(running.stderrPath);
   activeStep.commands.push({ label, args, ...result, timedOut });
-  // A hang is never an expected blocker outcome, even after printing the blocker's text.
   if (timedOut) {
     throw new Error(`${label} timed out in step ${activeStep.name}`);
   }
@@ -227,7 +226,6 @@ function assertNoNode() {
   }
 }
 function installPath() {
-  // A masked /usr/bin/node must not prevent Bun from injecting its lifecycle shim.
   const directories = basePath.split(":").map((dir, index) => {
     if (!fs.existsSync(path.join(dir, "node"))) {
       return dir;
@@ -256,10 +254,6 @@ function prepareInstall(name) {
   );
   return install;
 }
-/**
- * A listed blocker must fail with its recorded text; success is left to the classifier,
- * which reports the entry as stale. Once the entry is deleted, the feature must succeed.
- */
 function expectListedOutcome(result, blockerId) {
   activeStep.exitCode = result.exitCode;
   const blocker = blockers.find((item) => item.id === blockerId);
@@ -378,12 +372,7 @@ try {
     const home = path.join(artifactDir, "node-home");
     const state = path.join(home, ".openclaw");
     fs.mkdirSync(state, { recursive: true });
-    const nodeEnv = {
-      ...env,
-      HOME: home,
-      OPENCLAW_STATE_DIR: state,
-      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
-    };
+    const nodeEnv = createBuildSmokeEnv(home, env);
     fs.writeFileSync(
       nodeEnv.OPENCLAW_CONFIG_PATH,
       JSON.stringify({

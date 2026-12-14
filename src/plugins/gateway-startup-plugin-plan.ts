@@ -1,4 +1,3 @@
-// Plans deterministic Gateway startup plugin activation from prepared registry metadata.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
@@ -13,13 +12,16 @@ import {
   normalizePluginsConfigWithResolverCore,
   type NormalizePluginId,
 } from "./config-normalization-shared.js";
-import { resolveEffectivePluginActivationState } from "./config-state.js";
+import {
+  resolveEffectivePluginActivationState,
+  resolveSelectedContextEnginePluginIdFromConfig,
+  withContextEngineOwner,
+} from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginDiscoveryResult } from "./discovery.js";
 import { canStartGatewayStartupPlugin } from "./gateway-startup-plugin-activation.js";
 import {
   resolveAuthorizedGatewayStartupDreamingPluginIds,
-  resolveContextEngineSlotStartupPluginId,
   resolveMemorySlotStartupPluginId,
   shouldConsiderForGatewayStartup,
 } from "./gateway-startup-plugin-config.js";
@@ -30,16 +32,19 @@ import {
   collectConfiguredMemoryEmbeddingProviderIds,
   collectConfiguredVoiceProviderIds,
   collectConfiguredWebSearchProviderIds,
+  isWebSearchProviderAutoSelected,
 } from "./gateway-startup-plugin-providers.js";
 import { collectConfiguredSpeechProviderIds } from "./gateway-startup-speech-providers.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
+import { resolveMemoryBackendPolicyIds } from "./memory-backend.js";
+import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { createPluginRegistryIdNormalizer } from "./plugin-registry-contributions.js";
 import type { PluginRegistrySnapshot } from "./plugin-registry-snapshot.js";
 import { collectConfiguredStorageProviderIds } from "./storage-provider-manifest.js";
 import { collectConfiguredWorkerProviderIds } from "./worker-provider-config.js";
 import { normalizeWorkerProviderIds } from "./worker-provider-id.js";
 
-export function resolveChannelPluginIdsFromRegistry(params: {
+function resolveChannelPluginIdsFromRegistry(params: {
   manifestRegistry: PluginManifestRegistry;
 }): string[] {
   const { manifestRegistry } = params;
@@ -77,15 +82,14 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   const normalizePluginId =
     params.normalizePluginId ??
     createPluginRegistryIdNormalizer(params.index, { manifestRegistry: params.manifestRegistry });
-  const pluginsConfig = normalizePluginsConfigWithResolverCore(
-    params.config.plugins,
+  const pluginsConfig = withContextEngineOwner(
+    normalizePluginsConfigWithResolverCore(params.config.plugins, normalizePluginId),
+    params.index.plugins,
     normalizePluginId,
   );
-  // Startup must classify allowlist exceptions against the raw config snapshot,
-  // not the auto-enabled effective snapshot, or configured-only channels can be
-  // misclassified as explicit enablement.
-  const activationSourcePlugins = normalizePluginsConfigWithResolverCore(
-    activationSourceConfig.plugins,
+  const activationSourcePlugins = withContextEngineOwner(
+    normalizePluginsConfigWithResolverCore(activationSourceConfig.plugins, normalizePluginId),
+    params.index.plugins,
     normalizePluginId,
   );
   const activationSource = {
@@ -98,36 +102,56 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   const explicitlyDisabledChannelIds = new Set(
     listExplicitlyDisabledChannelIdsForConfig(params.config),
   );
-  const requiredAgentHarnessRuntimes = new Set(
-    collectConfiguredAgentHarnessRuntimes(activationSourceConfig),
-  );
   const configuredSpeechProviderIds = collectConfiguredSpeechProviderIds(activationSourceConfig);
-  const configuredWebSearchProviderIds =
-    collectConfiguredWebSearchProviderIds(activationSourceConfig);
-  const configuredModelProviderIds = collectConfiguredAgentModelProviderIds(
-    activationSourceConfig,
-    params.manifestRegistry,
-  );
-  const configuredGenerationProviderIds =
-    collectConfiguredGenerationProviderIds(activationSourceConfig);
-  const configuredVoiceProviderIds = collectConfiguredVoiceProviderIds(activationSourceConfig);
-  const configuredMemoryEmbeddingProviderIds =
-    collectConfiguredMemoryEmbeddingProviderIds(activationSourceConfig);
-  const configuredDecisionProviderIds = new Set(
-    getConfiguredDecisionProviderIds(activationSourceConfig),
-  );
-  const configuredWorkerProviderIds = new Set([
-    ...collectConfiguredWorkerProviderIds(activationSourceConfig),
-    ...normalizeWorkerProviderIds(params.workerProviderIds ?? []),
-  ]);
-  const configuredStorageProviderIds = new Set(
-    collectConfiguredStorageProviderIds(activationSourceConfig),
-  );
+  const startupParams = {
+    config: params.config,
+    pluginsConfig,
+    activationSource,
+    env: params.env,
+    requiredAgentHarnessRuntimes: new Set(
+      collectConfiguredAgentHarnessRuntimes(activationSourceConfig),
+    ),
+    configuredSpeechProviderIds,
+    autoSelectSpeechProvider: configuredSpeechProviderIds.size === 0,
+    configuredWebSearchProviderIds: collectConfiguredWebSearchProviderIds(activationSourceConfig),
+    autoSelectWebSearchProvider: isWebSearchProviderAutoSelected(activationSourceConfig),
+    configuredModelProviderIds: collectConfiguredAgentModelProviderIds(
+      activationSourceConfig,
+      params.manifestRegistry,
+    ),
+    configuredGenerationProviderIds: collectConfiguredGenerationProviderIds(activationSourceConfig),
+    configuredVoiceProviderIds: collectConfiguredVoiceProviderIds(activationSourceConfig),
+    configuredMemoryEmbeddingProviderIds:
+      collectConfiguredMemoryEmbeddingProviderIds(activationSourceConfig),
+    configuredDecisionProviderIds: new Set(
+      getConfiguredDecisionProviderIds(activationSourceConfig),
+    ),
+    configuredWorkerProviderIds: new Set([
+      ...collectConfiguredWorkerProviderIds(activationSourceConfig),
+      ...normalizeWorkerProviderIds(params.workerProviderIds ?? []),
+    ]),
+    configuredStorageProviderIds: new Set(
+      collectConfiguredStorageProviderIds(activationSourceConfig),
+    ),
+    platform: params.platform,
+  };
   const memorySlotStartupPluginId = resolveMemorySlotStartupPluginId({
     activationSourceConfig,
     activationSourcePlugins,
     normalizePluginId,
   });
+  const memoryBackendStartupPolicyIds = new Set(
+    memorySlotStartupPluginId
+      ? resolveMemoryBackendPolicyIds({
+          ownerId: memorySlotStartupPluginId,
+          entries: activationSourcePlugins.entries,
+          allow: activationSourcePlugins.allow,
+          deny: activationSourcePlugins.deny,
+          manifests: params.manifestRegistry.plugins,
+          normalizeId: normalizePluginPolicyId,
+        })
+      : [],
+  );
   const startupDreamingPluginIds = resolveAuthorizedGatewayStartupDreamingPluginIds({
     config: params.config,
     pluginsConfig,
@@ -137,13 +161,15 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
     index: params.index,
     platform: params.platform,
   });
-  const contextEngineSlotStartupPluginId = resolveContextEngineSlotStartupPluginId({
-    activationSourceConfig,
+  const contextEngineSlotStartupPluginId = resolveSelectedContextEnginePluginIdFromConfig(
     activationSourcePlugins,
+    activationSourcePlugins.slots.contextEngine,
+    params.index.plugins,
     normalizePluginId,
-  });
+  );
   const pluginIds: string[] = [];
   for (const plugin of params.index.plugins) {
+    const policyId = normalizePluginPolicyId(plugin.pluginId);
     const manifest = manifestLookup.get(plugin.pluginId);
     const manifestChannelIds = manifest?.channels ?? [];
     const hasEnabledManifestChannel =
@@ -151,17 +177,11 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
         const normalizedChannelId = normalizeOptionalLowercaseString(channelId);
         return normalizedChannelId ? !explicitlyDisabledChannelIds.has(normalizedChannelId) : false;
       }) ?? false;
-    // Non-bundled plugin that explicitly declares channels and is enabled
-    // in plugins.entries must be treated as a configured startup channel
-    // even when the channel itself is not listed in config.channels.
-    // Published install flows configure channels via plugins.entries, and
-    // the channel config may only have {enabled: true} which does not
-    // produce a `configuredChannelIds` entry.
     const hasExplicitlyEnabledNonBundledChannel =
       plugin.origin !== "bundled" &&
       hasEnabledManifestChannel &&
-      pluginsConfig.entries[plugin.pluginId]?.enabled === true &&
-      !pluginsConfig.deny.includes(plugin.pluginId);
+      pluginsConfig.entries[policyId]?.enabled === true &&
+      !pluginsConfig.deny.includes(policyId);
     if (
       manifestChannelIds.some((channelId) => configuredChannelIds.has(channelId)) ||
       hasExplicitlyEnabledNonBundledChannel
@@ -180,27 +200,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       }
       continue;
     }
-    if (
-      canStartGatewayStartupPlugin({
-        plugin,
-        manifest,
-        config: params.config,
-        pluginsConfig,
-        activationSource,
-        env: params.env,
-        requiredAgentHarnessRuntimes,
-        configuredWorkerProviderIds,
-        configuredStorageProviderIds,
-        configuredSpeechProviderIds,
-        configuredWebSearchProviderIds,
-        configuredModelProviderIds,
-        configuredGenerationProviderIds,
-        configuredVoiceProviderIds,
-        configuredMemoryEmbeddingProviderIds,
-        configuredDecisionProviderIds,
-        platform: params.platform,
-      })
-    ) {
+    if (canStartGatewayStartupPlugin({ ...startupParams, plugin, manifest })) {
       pluginIds.push(plugin.pluginId);
       continue;
     }
@@ -210,6 +210,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
         manifest,
         startupDreamingPluginIds,
         memorySlotStartupPluginId,
+        memoryBackendStartupPolicyIds,
         contextEngineSlotStartupPluginId,
       })
     ) {
@@ -221,8 +222,6 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
     }
     const isSourceExternalPlugin =
       plugin.origin === "bundled" && plugin.packageBuild?.bundledDist === false;
-    // Source checkout discovery still uses the bundled root, but source-only
-    // packages are externally owned and must keep the external explicit-startup policy.
     const startupPolicyOrigin = isSourceExternalPlugin ? "workspace" : plugin.origin;
     const activationState = resolveEffectivePluginActivationState({
       id: plugin.pluginId,

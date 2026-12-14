@@ -1,5 +1,8 @@
-// Reply payload helpers normalize plugin reply targets, text, media, and approval metadata.
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
+import {
+  getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
+} from "../auto-reply/reply-payload.js";
 import type { ReplyPayload as InternalReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/outbound.types.js";
 import { normalizeOutboundReplyPayloadCore as normalizeCoreOutboundReplyPayload } from "../infra/outbound/reply-payload-normalize.js";
@@ -18,12 +21,14 @@ export type { MediaPayloadInput } from "../channels/plugins/media-payload.js";
 export type { MediaPayload } from "../channels/plugins/media-payload.js";
 /** @deprecated Inbound contexts use `media`; outbound replies use `ReplyPayload.mediaUrl(s)`. */
 export { buildMediaPayload } from "../channels/plugins/media-payload.js";
-/** Plugin-facing reply payload without core-only trusted local media internals. */
 export type ReplyPayload = Omit<InternalReplyPayload, "trustedLocalMedia">;
+
+export function hasReplyPayloadFinalDeliveryCapture(payload: ReplyPayload): boolean {
+  return getReplyPayloadMetadata(payload)?.finalDeliveryCapture !== undefined;
+}
 
 export type AskUserQuestionOptionIndices = ReadonlyMap<string, ReadonlyMap<string, number>>;
 
-/** Read bounded Gateway-owned option ordering for one native ask_user question. */
 export function resolveAskUserQuestionOptionIndices(
   payload: Pick<ReplyPayload, "channelData">,
 ): AskUserQuestionOptionIndices | undefined {
@@ -60,7 +65,6 @@ export function resolveAskUserQuestionOptionIndices(
   return new Map([[questionId, optionIndices]]);
 }
 
-/** Match one presented choice to its Gateway-owned option index. */
 export function resolveAskUserQuestionOptionIndex(params: {
   questionOptionIndices?: AskUserQuestionOptionIndices;
   questionId: string;
@@ -70,62 +74,48 @@ export function resolveAskUserQuestionOptionIndex(params: {
     ?.get(params.questionId)
     ?.get(params.optionValue.trim().toLowerCase());
 }
-export type { ReplyPayloadTtsSupplement } from "../auto-reply/reply-payload.js";
+export type { ReplyMediaFailure, ReplyPayloadTtsSupplement } from "../auto-reply/reply-payload.js";
 export {
+  appendReplyMediaFailures,
   buildTtsSupplementMediaPayload,
   copyReplyPayloadMetadata,
   FAST_MODE_AUTO_PROGRESS_KIND,
   getReplyPayloadTtsSupplement,
   isFastModeAutoProgressPayload,
+  isHostNoticePayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTerminalContent,
   isReplyPayloadTtsSupplement,
   markReplyPayloadAsTtsSupplement,
+  stripReplyPayloadResponsePrefix,
 } from "../auto-reply/reply-payload.js";
 
-/** Normalized outbound reply payload accepted by channel send helpers. */
 export type OutboundReplyPayload = {
-  /** Plain text reply body. */
   text?: string;
-  /** Visible body a channel adapter may use when native structured content requires text. */
   fallbackText?: {
     text: string;
-    /** Batch payload replaced when the adapter adopts this fallback body. */
     replacesPayloadIndex?: number;
   };
-  /** Ordered media attachments for channels that can send multiple media items. */
   mediaUrls?: string[];
-  /** Legacy single media attachment. */
   mediaUrl?: string;
-  /** Rich presentation payload for channels that support structured replies. */
   presentation?: InternalReplyPayload["presentation"];
   /**
    * @deprecated Use presentation. Runtime support remains for legacy producers.
    */
   interactive?: InternalReplyPayload["interactive"];
-  /** Channel-specific opaque data forwarded to outbound adapters. */
   channelData?: InternalReplyPayload["channelData"];
-  /** Marks media as sensitive for channel-specific spoiler/safety handling. */
   sensitiveMedia?: boolean;
-  /** Platform message id that the outbound reply should target when supported. */
   replyToId?: string;
-  /** Portable geographic location or named place. */
   location?: InternalReplyPayload["location"];
-  /** Ask supporting channels to render video media as a round video note. */
   videoAsNote?: boolean;
 };
 
-/** Minimal payload shape used to identify reasoning/thinking replies. */
 export type ReasoningReplyPayload = {
-  /** Reply text that may carry hidden reasoning markers. */
   text?: string;
-  /** Explicit reasoning flag from upstream payload producers. */
   isReasoning?: boolean;
-  /** Marks pre-tool commentary (💬) — a display lane, suppressed unless the channel opts in. */
   isCommentary?: boolean;
 };
 
-/** Derived sendability facts for text/media outbound payload delivery. */
 export type { SendableOutboundReplyParts } from "../infra/outbound/reply-payload-parts.js";
 export {
   countOutboundMedia,
@@ -152,7 +142,6 @@ function trimLeadingMarkdownQuoteMarkers(text: string): string {
   return candidate;
 }
 
-/** Detect reasoning replies from explicit flags or common reasoning text prefixes. */
 export function isReasoningReplyPayload(payload: ReasoningReplyPayload): boolean {
   if (payload.isReasoning === true) {
     return true;
@@ -169,14 +158,12 @@ export function isReasoningReplyPayload(payload: ReasoningReplyPayload): boolean
   return REASONING_PREFIX_RE.test(unquoted);
 }
 
-/** Extract the supported outbound reply fields from loose tool or agent payload objects. */
 export function normalizeOutboundReplyPayload(
   payload: Record<string, unknown>,
 ): OutboundReplyPayload {
   return normalizeCoreOutboundReplyPayload(payload);
 }
 
-/** Wrap a deliverer so callers can hand it arbitrary payloads while channels receive normalized data. */
 export function createNormalizedOutboundDeliverer(
   handler: (payload: OutboundReplyPayload) => Promise<void>,
 ): (payload: unknown) => Promise<void> {
@@ -189,12 +176,10 @@ export function createNormalizedOutboundDeliverer(
   };
 }
 
-/** Resolve media URLs from a channel sendPayload context after legacy fallback normalization. */
 export function resolvePayloadMediaUrls(payload: SendPayloadContext["payload"]): string[] {
   return resolveOutboundMediaUrls(payload);
 }
 
-/** Check whether an outbound payload includes any sendable text, media, or rich reply content. */
 export function hasOutboundReplyContent(
   payload: {
     text?: string;
@@ -206,10 +191,12 @@ export function hasOutboundReplyContent(
   },
   options?: { trimText?: boolean },
 ): boolean {
-  return hasReplyPayloadContent(payload, { trimText: options?.trimText });
+  return (
+    hasReplyPayloadContent(payload, { trimText: options?.trimText }) ||
+    hasReplyPayloadSpeechContent(payload)
+  );
 }
 
-/** Preserve caller-provided chunking, but fall back to the full text when chunkers return nothing. */
 export function resolveTextChunksWithFallback(text: string, chunks: readonly string[]): string[] {
   if (chunks.length > 0) {
     return [...chunks];
@@ -220,24 +207,16 @@ export function resolveTextChunksWithFallback(text: string, chunks: readonly str
   return [text];
 }
 
-/** Send media-first payloads intact, or chunk text-only payloads through the caller's transport hooks. */
 export async function sendPayloadWithChunkedTextAndMedia<
   TContext extends { payload: object },
   TResult,
 >(params: {
-  /** Caller context containing the loose outbound payload. */
   ctx: TContext;
-  /** Text length limit passed to the chunker for text-only payloads. */
   textChunkLimit?: number;
-  /** Optional text chunker used only when no media URLs are present. */
   chunker?: ((text: string, limit: number) => string[]) | null;
-  /** Transport hook for text-only chunks. */
   sendText: (ctx: TContext & { text: string }) => Promise<TResult>;
-  /** Transport hook for media sends; first media receives the caption text. */
   sendMedia: (ctx: TContext & { text: string; mediaUrl: string }) => Promise<TResult>;
-  /** Result returned when payload has neither text nor media. */
   emptyResult: TResult;
-  /** Host callback that persists each completed sub-send before the next one starts. */
   onResult?: (result: TResult) => Promise<void> | void;
 }): Promise<TResult> {
   const payload = params.ctx.payload as { text?: string; mediaUrls?: string[]; mediaUrl?: string };
@@ -247,8 +226,6 @@ export async function sendPayloadWithChunkedTextAndMedia<
     return params.emptyResult;
   }
   if (urls.length > 0) {
-    // Caption-limited transports get text only on the first media item; the
-    // final result still represents the last platform send.
     let lastResult = params.emptyResult;
     for (const [index, mediaUrl] of urls.entries()) {
       lastResult = await params.sendMedia({
@@ -269,26 +246,15 @@ export async function sendPayloadWithChunkedTextAndMedia<
   }))!;
 }
 
-/**
- * Sends non-empty media URLs with caption text on the first actual send.
- * Returns the last send result, or undefined when every URL is empty.
- */
 export async function sendPayloadMediaSequence<TResult>(params: {
-  /** Caption text attached to the first non-empty media URL only. */
   text: string;
-  /** Ordered media URLs to send, with empty entries skipped. */
   mediaUrls: readonly string[];
   send: (input: {
-    /** Caption text for the first media send, otherwise empty. */
     text: string;
-    /** Media URL for this send. */
     mediaUrl: string;
-    /** Original index in `mediaUrls`. */
     index: number;
-    /** Whether this is the first non-empty media entry sent. */
     isFirst: boolean;
   }) => Promise<TResult>;
-  /** Called after each successful media send and before the next send starts. */
   onResult?: (result: TResult) => Promise<void> | void;
 }): Promise<TResult | undefined> {
   let lastResult: TResult | undefined;
@@ -311,12 +277,9 @@ export async function sendPayloadMediaSequence<TResult>(params: {
   return lastResult;
 }
 
-/** Sends text chunks sequentially and returns the last send result. */
 export async function sendPayloadTextChunkSequence<TResult>(params: {
-  /** Ordered text chunks to send. */
   chunks: readonly string[];
   send: (input: { text: string; index: number; isFirst: boolean }) => Promise<TResult>;
-  /** Called after each successful chunk send and before the next send starts. */
   onResult?: (result: TResult) => Promise<void> | void;
 }): Promise<TResult | undefined> {
   let lastResult: TResult | undefined;
@@ -331,11 +294,8 @@ export async function sendPayloadTextChunkSequence<TResult>(params: {
   return lastResult;
 }
 
-/** Sends a media sequence or returns a fallback when no media item is sent. */
 export async function sendPayloadMediaSequenceOrFallback<TResult>(params: {
-  /** Caption text attached to the first non-empty media URL only. */
   text: string;
-  /** Ordered media URLs to send, with empty entries skipped. */
   mediaUrls: readonly string[];
   send: (input: {
     text: string;
@@ -344,9 +304,7 @@ export async function sendPayloadMediaSequenceOrFallback<TResult>(params: {
     isFirst: boolean;
   }) => Promise<TResult>;
   onResult?: (result: TResult) => Promise<void> | void;
-  /** Result returned when no media item is sent. */
   fallbackResult: TResult;
-  /** Optional callback used instead of `fallbackResult` when no media item is sent. */
   sendNoMedia?: () => Promise<TResult>;
 }): Promise<TResult> {
   let hasSent = false;
@@ -366,11 +324,8 @@ export async function sendPayloadMediaSequenceOrFallback<TResult>(params: {
   return params.sendNoMedia ? await params.sendNoMedia() : params.fallbackResult;
 }
 
-/** Sends media when present, then always runs finalization and returns its result. */
 export async function sendPayloadMediaSequenceAndFinalize<TMediaResult, TResult>(params: {
-  /** Caption text attached to the first non-empty media URL only. */
   text: string;
-  /** Ordered media URLs to send before finalization. */
   mediaUrls: readonly string[];
   send: (input: {
     text: string;
@@ -379,7 +334,6 @@ export async function sendPayloadMediaSequenceAndFinalize<TMediaResult, TResult>
     isFirst: boolean;
   }) => Promise<TMediaResult>;
   onResult?: (result: TMediaResult) => Promise<void> | void;
-  /** Final callback whose result is returned after optional media sends. */
   finalize: () => Promise<TResult>;
 }): Promise<TResult> {
   if (params.mediaUrls.length > 0) {
@@ -388,13 +342,9 @@ export async function sendPayloadMediaSequenceAndFinalize<TMediaResult, TResult>
   return await params.finalize();
 }
 
-/** Sends normalized text/media payloads through a channel outbound adapter. */
 export async function sendTextMediaPayload(params: {
-  /** Channel id used in the empty fallback result. */
   channel: string;
-  /** Channel send payload context. */
   ctx: SendPayloadContext;
-  /** Adapter transport hooks for text, media, and optional chunking. */
   adapter: SendPayloadAdapter;
 }): Promise<SendPayloadResult> {
   const text = params.ctx.payload.text ?? "";
@@ -402,8 +352,6 @@ export async function sendTextMediaPayload(params: {
   if (!text && urls.length === 0) {
     return { channel: params.channel, messageId: "" };
   }
-  // Reply fanout may be single-use for implicit replies, so resolve it exactly
-  // once per platform send rather than copying the initial id into every part.
   const nextReplyToId = createReplyToFanout(params.ctx);
   const sendAndReport = async (
     send: (
@@ -438,9 +386,6 @@ export async function sendTextMediaPayload(params: {
         ),
     }))!;
   }
-  if (!text) {
-    return { channel: params.channel, messageId: "" };
-  }
   const limit = params.adapter.textChunkLimit;
   const chunkedText =
     limit && params.adapter.chunker
@@ -460,12 +405,10 @@ export async function sendTextMediaPayload(params: {
   }))!;
 }
 
-/** Detect numeric-looking target ids for channels that distinguish ids from handles. */
 export function isNumericTargetId(raw: string): boolean {
   return /^\d{3,}$/.test(raw.trim());
 }
 
-/** Append attachment links to plain text when the channel cannot send media inline. */
 export function formatTextWithAttachmentLinks(
   text: string | undefined,
   mediaUrls: string[],
@@ -475,7 +418,6 @@ export function formatTextWithAttachmentLinks(
   return [trimmedText, mediaBlock].filter(Boolean).join("\n\n");
 }
 
-/** Send a caption with only the first media item, mirroring caption-limited channel transports. */
 export async function sendMediaWithLeadingCaption(params: {
   mediaUrls: string[];
   caption: string;
@@ -514,7 +456,6 @@ export async function sendMediaWithLeadingCaption(params: {
   return true;
 }
 
-/** Deliver media with leading caption when possible, otherwise fall back to chunked text. */
 export async function deliverTextOrMediaReply(params: {
   payload: OutboundReplyPayload;
   text: string;
@@ -559,7 +500,6 @@ export async function deliverTextOrMediaReply(params: {
   return sentText ? "text" : "empty";
 }
 
-/** Send text with attachment links appended for channels without native media upload. */
 export async function deliverFormattedTextWithAttachments(params: {
   payload: OutboundReplyPayload;
   send: (params: { text: string; replyToId?: string }) => Promise<void>;

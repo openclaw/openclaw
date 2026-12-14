@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.gateway.SessionObserverDigest
+import ai.openclaw.app.gateway.isInboundMediaSource
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -12,6 +13,10 @@ import java.util.Locale
 
 private val visibleChatMessageRoles = setOf("user", "assistant", "system", "custom", "toolresult")
 internal const val CHAT_IMAGE_MAX_BASE64_CHARS = 300 * 1024
+internal const val CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES = 6L * 1024L * 1024L
+
+/** Wire text for an attachment-only send. */
+internal const val CHAT_ATTACHMENT_PLACEHOLDER_TEXT = "See attached."
 
 /** Keeps transcript rows limited to roles Android renders as user-visible chat. */
 internal fun normalizeVisibleChatMessageRole(role: String?): String? =
@@ -62,7 +67,12 @@ data class ChatMessage(
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
+  @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
+  /** Canonical content for cache writes and connection retirement. */
+  @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
 ) {
+  internal fun retiringPrivateCommandDisplay(): ChatMessage = privateCommandRedactedContent?.let { copy(content = it, privateCommandRedactedContent = null) } ?: this
+
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
   // Keep the ID for timeline actions, but never use it to recover or retain full text.
   internal val canReadFullMessage: Boolean
@@ -139,6 +149,7 @@ data class ChatTranscriptMarker(
   val id: String? = null,
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
+  val projectName: String? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -164,6 +175,7 @@ data class SessionForkResult(
 data class SessionEditorAttachment(
   val mimeType: String,
   val data: String,
+  val fileName: String? = null,
 )
 
 data class ChatTranscriptAnchorState(
@@ -193,7 +205,12 @@ data class ChatMessageContent(
   val playback: String? = null,
   val widget: ChatWidgetPreview? = null,
   val toolActivity: ChatToolActivity? = null,
+  /** True when the Gateway recorded that this audio attachment was transcribed for the turn. */
+  val transcribed: Boolean = false,
 )
+
+/** Managed images load by artifact ID; sent uploads load by their canonical inbound reference. */
+internal fun ChatMessageContent.imageLoadKey(): String? = artifactId?.takeIf(String::isNotBlank) ?: url?.takeIf(::isInboundMediaSource)
 
 /** Bounded, display-safe projection of a transcript tool block. */
 @Serializable
@@ -318,12 +335,13 @@ internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
 
 internal fun parseChatProgressCardGetResult(element: JsonElement): ChatProgressCardGetResult {
   val result = element as? JsonObject ?: error("Invalid progressCard.get response")
-  if (!result.containsKey("card")) error("Invalid progressCard.get response")
-  val rawCard = result["card"]
-  if (rawCard == null || rawCard is JsonNull) {
+  val rawCard = result["card"] ?: error("Invalid progressCard.get response")
+  if (rawCard is JsonNull) {
     return ChatProgressCardGetResult(sessionKey = null, card = null)
   }
   val card = rawCard as? JsonObject ?: error("Invalid progressCard.get response")
+
+  fun integer(key: String): Long? = (card[key] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
   val sessionKey =
     card["sessionKey"]
       .asJsonStringOrNull()
@@ -331,19 +349,11 @@ internal fun parseChatProgressCardGetResult(element: JsonElement): ChatProgressC
       ?.takeIf { it.isNotEmpty() }
       ?: error("Invalid progress card session key")
   val revision =
-    (card["revision"] as? JsonPrimitive)
-      ?.takeUnless { it.isString }
-      ?.content
-      ?.toLongOrNull()
+    integer("revision")
       ?.takeIf { it in 1..Int.MAX_VALUE }
       ?.toInt()
       ?: error("Invalid progress card revision")
-  val updatedAt =
-    (card["updatedAt"] as? JsonPrimitive)
-      ?.takeUnless { it.isString }
-      ?.content
-      ?.toLongOrNull()
-      ?: error("Invalid progress card update time")
+  val updatedAt = integer("updatedAt") ?: error("Invalid progress card update time")
   val markdown =
     if (card.containsKey("markdown")) {
       card["markdown"].asJsonStringOrNull()
@@ -353,16 +363,12 @@ internal fun parseChatProgressCardGetResult(element: JsonElement): ChatProgressC
     }?.takeIf { it.isNotBlank() }
   val steps = parseChatPlanSteps(card["steps"])
   val parsedCard =
-    if (markdown == null && steps.isEmpty()) {
-      null
-    } else {
-      ChatProgressCard(
-        revision = revision,
-        updatedAt = updatedAt,
-        markdown = markdown,
-        steps = steps,
-      )
-    }
+    ChatProgressCard(
+      revision = revision,
+      updatedAt = updatedAt,
+      markdown = markdown,
+      steps = steps,
+    ).takeUnless { markdown == null && steps.isEmpty() }
   return ChatProgressCardGetResult(sessionKey = sessionKey, card = parsedCard)
 }
 
@@ -462,6 +468,7 @@ data class ChatSessionEntry(
   val autoLabel: String? = null,
   /** In-memory presentation fallback; never server metadata or cached session state. */
   val localFallbackTitle: String? = null,
+  val kind: String? = null,
   val category: String? = null,
   val color: String? = null,
   val hasColorMetadata: Boolean = color != null,
@@ -477,6 +484,8 @@ data class ChatSessionEntry(
   val hasMarkedUnreadMetadata: Boolean = markedUnreadAt != null,
   val snoozedUntil: Long? = null,
   val snoozedAt: Long? = null,
+  // Gateway-to-handset offset at receipt. Local presentation only; never patch the wire deadline.
+  val snoozeClockOffsetMs: Long = 0L,
   val hasSnoozedUntilMetadata: Boolean = snoozedUntil != null,
   val hasSnoozedAtMetadata: Boolean = snoozedAt != null,
   val agentStatus: ChatSessionAgentStatus? = null,
@@ -510,6 +519,8 @@ data class ChatSessionEntry(
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
   val hasActiveRunIdsMetadata: Boolean = activeRunIds != null,
   val parentSessionKey: String? = null,
+  /** The Gateway keeps this row at the top level of navigation despite its parent link. */
+  val sidebarRoot: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
   val spawnDepth: Int? = null,
@@ -532,7 +543,9 @@ data class ChatSessionEntry(
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
 ) {
-  fun isSnoozed(nowMs: Long): Boolean = snoozedUntil?.let { it > nowMs } == true
+  val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
+
+  fun isSnoozed(nowMs: Long): Boolean = localSnoozeWakeMs?.let { it > nowMs } == true
 }
 
 // Match Gateway precedence: terminal status wins; only missing live flags use historical status.
@@ -545,6 +558,25 @@ internal fun isSessionRunActive(
     "queued", "running" -> hasActiveRun ?: true
     else -> false
   }
+
+internal data class ChatSessionPatch(
+  val key: String,
+  val ownerAgentId: String? = null,
+  val expectedSessionId: String? = null,
+  val label: String? = null,
+  val clearLabel: Boolean = false,
+  val category: String? = null,
+  val clearCategory: Boolean = false,
+  /** Handset-clock wake time; the controller converts it with the connection's Gateway clock sample. */
+  val snoozedUntil: Long? = null,
+  val clearSnooze: Boolean = false,
+  val color: String? = null,
+  val clearColor: Boolean = false,
+  val pinned: Boolean? = null,
+  val archived: Boolean? = null,
+  val unread: Boolean? = null,
+  val unreadExpectation: ChatSessionUnreadExpectation? = null,
+)
 
 data class ChatSessionUnreadExpectation(
   val markedUnreadAt: Long?,
@@ -589,6 +621,21 @@ data class ChatInFlightRun(
   val text: String,
 )
 
+/** Gateway placement for nested task activity; the physical cursor never uses display order. */
+@Serializable
+data class ChatHistoryActivityPosition(
+  val afterRawSeq: Long?,
+  val scopeId: String,
+  val startOrder: Long,
+)
+
+@Serializable
+data class ChatHistoryPosition(
+  val source: String,
+  val rawSeq: Long,
+  val activity: ChatHistoryActivityPosition? = null,
+)
+
 /**
  * Snapshot of one chat session, including optional thinking level selected on the gateway.
  */
@@ -598,8 +645,34 @@ data class ChatHistory(
   val thinkingLevel: String?,
   val messages: List<ChatMessage>,
   val sessionInfo: ChatSessionEntry? = null,
+  internal val stoppedInputIds: Set<String> = emptySet(),
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
+  val deltaCursor: String? = null,
+  val olderCursor: String? = null,
+  val newerCursor: String? = null,
+  val activeLeafEntryId: String? = null,
+  val hasActiveLeafEntryId: Boolean = false,
+  val isDelta: Boolean = false,
+  val olderComplete: Boolean = false,
+  // Local paging evidence belongs to the accepted rows, not to the session ID.
+  internal val loadedOlder: Boolean = false,
+) {
+  internal fun oldestPagingRow(): ChatMessage? {
+    val first = messages.firstOrNull() ?: return null
+    val source = first.displayPosition?.source ?: return first
+    // Activity can move within a same-source segment, but never across an imported row.
+    return messages.asSequence().takeWhile { it.displayPosition?.source == source }.minBy { checkNotNull(it.displayPosition).rawSeq }
+  }
+}
+
+/** Paging is independent of initial hydration and never blocks the composer. */
+internal data class ChatHistoryPaging(
+  val hasOlder: Boolean = false,
+  val hasNewer: Boolean = false,
+  val loading: Boolean = false,
+  val failed: Boolean = false,
+  val olderComplete: Boolean = false,
 )
 
 /**

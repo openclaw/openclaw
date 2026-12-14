@@ -1,5 +1,3 @@
-// Gateway startup auth preparation.
-// Merges auth overrides, resolves secret refs, validates weak secrets, and generates fallbacks.
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -24,7 +22,6 @@ import {
 const HOOKS_GATEWAY_AUTH_REUSE_WARNING =
   "Security warning: hooks.token matches active Gateway shared-secret auth. Startup continues for compatibility; rotate hooks.token or Gateway auth. Run openclaw security audit for a full report, and run openclaw doctor --fix when the reused hooks.token is persisted in config.";
 
-/** Merge sparse runtime Tailscale overrides into persisted Gateway Tailscale config. */
 export function mergeGatewayTailscaleConfig(
   base?: GatewayTailscaleConfig,
   override?: GatewayTailscaleConfig,
@@ -40,24 +37,6 @@ export function mergeGatewayTailscaleConfig(
     merged.preserveFunnel = override.preserveFunnel;
   }
   return merged;
-}
-
-function resolveGatewayAuthFromConfig(params: {
-  cfg: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  authOverride?: GatewayAuthConfig;
-  tailscaleOverride?: GatewayTailscaleConfig;
-}) {
-  const tailscaleConfig = mergeGatewayTailscaleConfig(
-    params.cfg.gateway?.tailscale,
-    params.tailscaleOverride,
-  );
-  return resolveGatewayAuthForConfig({
-    config: params.cfg,
-    authOverride: params.authOverride,
-    env: params.env,
-    tailscaleMode: tailscaleConfig.mode ?? "off",
-  });
 }
 
 function findActiveGatewaySharedSecret(auth: ResolvedGatewayAuth): string {
@@ -85,7 +64,6 @@ function warnHooksTokenReuseGatewayAuth(params: {
   params.warn(HOOKS_GATEWAY_AUTH_REUSE_WARNING);
 }
 
-/** Check every source that can satisfy token auth before startup generates one. */
 function hasGatewayTokenCandidate(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -105,17 +83,12 @@ function hasGatewayTokenCandidate(params: {
   return token.hasSecretRef || Boolean(token.value);
 }
 
-/** Ensure startup has effective Gateway auth, generating only an ephemeral token if needed. */
 export async function ensureGatewayStartupAuth(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   authOverride?: GatewayAuthConfig;
   tailscaleOverride?: GatewayTailscaleConfig;
   warn?: (message: string) => void;
-  /**
-   * Legacy startup option retained for external callers. Startup-generated auth
-   * is runtime-only; durable auth changes must go through explicit config tools.
-   */
   persist?: boolean;
   baseHash?: string;
 }): Promise<{
@@ -137,8 +110,6 @@ export async function ensureGatewayStartupAuth(params: {
     Boolean(normalizeOptionalString(params.authOverride?.token)) || tokenAlreadySubstituted;
   const hasPasswordOverride =
     Boolean(normalizeOptionalString(params.authOverride?.password)) || passwordAlreadySubstituted;
-  // Resolve only refs that can satisfy the effective mode; inactive refs stay
-  // as refs so startup does not require unrelated secret providers.
   const [resolvedTokenRefValue, resolvedPasswordRefValue] = await Promise.all([
     resolveGatewayTokenSecretRefValue({
       cfg: params.cfg,
@@ -192,11 +163,14 @@ export async function ensureGatewayStartupAuth(params: {
   if (resolutionConfig !== params.cfg) {
     copyConfigResolutionFactsExcept(params.cfg, resolutionConfig, ["gateway.auth.token"]);
   }
-  const resolved = resolveGatewayAuthFromConfig({
-    cfg: resolutionConfig,
+  const tailscaleMode =
+    mergeGatewayTailscaleConfig(resolutionConfig.gateway?.tailscale, params.tailscaleOverride)
+      .mode ?? "off";
+  const resolved = resolveGatewayAuthForConfig({
+    config: resolutionConfig,
     env,
     authOverride,
-    tailscaleOverride: params.tailscaleOverride,
+    tailscaleMode,
   });
   assertGatewayAuthNotKnownWeak(
     resolved,
@@ -225,16 +199,12 @@ export async function ensureGatewayStartupAuth(params: {
     },
   };
   copyConfigResolutionFactsExcept(params.cfg, nextCfg, ["gateway.auth.token"]);
-  const nextAuth = resolveGatewayAuthFromConfig({
-    cfg: nextCfg,
+  const nextAuth = resolveGatewayAuthForConfig({
+    config: nextCfg,
     env,
     authOverride: params.authOverride,
-    tailscaleOverride: params.tailscaleOverride,
+    tailscaleMode,
   });
-  // The generated token is crypto-random, so this cannot match the weak set
-  // in practice — but running the assertion on both branches documents that
-  // the rule applies uniformly and guards against any future path that might
-  // feed a non-generated value through nextAuth.
   assertGatewayAuthNotKnownWeak(nextAuth);
   warnHooksTokenReuseGatewayAuth({ cfg: nextCfg, auth: nextAuth, warn: params.warn });
   return {

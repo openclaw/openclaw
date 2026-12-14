@@ -1,10 +1,3 @@
-/**
- * Forced-consult dedupe coordinator for realtime voice sessions.
- *
- * The relay may synthesize an OpenClaw consult when the model hesitates, but a
- * native provider tool call can still arrive later. This coordinator prevents
- * duplicate consults and keeps late native calls correlated to forced handles.
- */
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import {
   matchRealtimeVoiceConsultQuestions,
@@ -14,30 +7,25 @@ import {
 const DEFAULT_REALTIME_VOICE_FORCED_CONSULT_NATIVE_DEDUPE_MS = 2_000;
 const DEFAULT_REALTIME_VOICE_FORCED_CONSULT_LIMIT = 12;
 
-/** Timer abstraction used so tests can inject deterministic fake timers. */
-export type RealtimeVoiceForcedConsultTimer = {
+type RealtimeVoiceForcedConsultTimer = {
   clear(): void;
 };
 
-/** Coordinator tuning and injectable clock/timer/matcher hooks. */
 export type RealtimeVoiceForcedConsultCoordinatorOptions = {
   limit?: number;
-  /** Window for matching late native consults to forced consult handles. */
   nativeDedupeMs?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => RealtimeVoiceForcedConsultTimer;
   questionsMatch?: (left: string | undefined, right: string | undefined) => boolean;
 };
 
-/** Stable handle for one forced consult lifecycle. */
 export type RealtimeVoiceForcedConsultHandle<TContext = unknown> = {
   id: string;
   question: string;
   context?: TContext;
 };
 
-/** Classification of a native provider consult relative to forced consult state. */
-export type RealtimeVoiceForcedConsultNativeMatch<TContext = unknown> =
+type RealtimeVoiceForcedConsultNativeMatch<TContext = unknown> =
   | { kind: "none"; question?: string }
   | { kind: "pending"; question?: string; handle: RealtimeVoiceForcedConsultHandle<TContext> }
   | { kind: "in_flight"; question?: string; handle: RealtimeVoiceForcedConsultHandle<TContext> }
@@ -47,45 +35,13 @@ export type RealtimeVoiceForcedConsultNativeMatch<TContext = unknown> =
       handle: RealtimeVoiceForcedConsultHandle<TContext>;
     };
 
-export type RealtimeVoiceForcedConsultNativeRecentOptions = {
-  /** Treat native calls without readable questions as recent generic consults. */
+type RealtimeVoiceForcedConsultNativeRecentOptions = {
   allowUnknownQuestion?: boolean;
 };
 
-/** Public state machine for forced/native consult dedupe in a voice session. */
-export type RealtimeVoiceForcedConsultCoordinator<TContext = unknown> = {
-  prepare(
-    question: string,
-    options?: { context?: TContext; id?: string },
-  ): RealtimeVoiceForcedConsultHandle<TContext> | undefined;
-  schedule(
-    handle: RealtimeVoiceForcedConsultHandle<TContext>,
-    delayMs: number,
-    run: (handle: RealtimeVoiceForcedConsultHandle<TContext>) => void,
-  ): void;
-  clearPending(): void;
-  consumePending(question?: string): RealtimeVoiceForcedConsultHandle<TContext> | undefined;
-  cancelPending(handle: RealtimeVoiceForcedConsultHandle<TContext>): void;
-  recordNativeConsult(
-    args: unknown,
-    nativeCallId?: string,
-  ): RealtimeVoiceForcedConsultNativeMatch<TContext>;
-  markStarted(handle: RealtimeVoiceForcedConsultHandle<TContext>): void;
-  markDelivered(handle: RealtimeVoiceForcedConsultHandle<TContext>): void;
-  markCancelled(handle: RealtimeVoiceForcedConsultHandle<TContext>): void;
-  isCancelled(handle: RealtimeVoiceForcedConsultHandle<TContext>): boolean;
-  nativeCallIds(handle: RealtimeVoiceForcedConsultHandle<TContext>): readonly string[];
-  handles(): readonly RealtimeVoiceForcedConsultHandle<TContext>[];
-  rememberQuestion(handle: RealtimeVoiceForcedConsultHandle<TContext>, question: string): void;
-  findRecent(question: string): RealtimeVoiceForcedConsultHandle<TContext> | undefined;
-  hasRecent(question: string): boolean;
-  hasRecentNativeConsult(
-    question: string,
-    options?: RealtimeVoiceForcedConsultNativeRecentOptions,
-  ): boolean;
-  remove(handle: RealtimeVoiceForcedConsultHandle<TContext>): void;
-  clear(): void;
-};
+export type RealtimeVoiceForcedConsultCoordinator<TContext = unknown> = ReturnType<
+  typeof createRealtimeVoiceForcedConsultCoordinator<TContext>
+>;
 
 type StoredForcedConsult<TContext> = {
   handle: RealtimeVoiceForcedConsultHandle<TContext>;
@@ -104,10 +60,9 @@ type RecentNativeConsult = {
   at: number;
 };
 
-/** Create an in-memory forced-consult coordinator for one realtime session. */
 export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
   options: RealtimeVoiceForcedConsultCoordinatorOptions = {},
-): RealtimeVoiceForcedConsultCoordinator<TContext> {
+) {
   const state = new Map<string, StoredForcedConsult<TContext>>();
   const recentNativeConsults: RecentNativeConsult[] = [];
   let nextId = 0;
@@ -132,8 +87,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
 
   const scheduleCleanup = (stored: StoredForcedConsult<TContext>) => {
     stored.cleanupTimer?.clear();
-    // Delivered/cancelled handles remain visible briefly so late provider tool
-    // calls can be matched and suppressed instead of spoken twice.
     stored.cleanupTimer = setTimer(() => {
       if (state.get(stored.handle.id) === stored) {
         state.delete(stored.handle.id);
@@ -157,7 +110,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       if (!first) {
         return;
       }
-      // Bound memory/timer use for long calls with repeated forced consults.
       first.timer?.clear();
       first.cleanupTimer?.clear();
       state.delete(first.handle.id);
@@ -183,8 +135,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
     if (stored.questions.some((candidate) => questionsMatch(candidate, trimmed))) {
       return;
     }
-    // Provider rewrites can use prompt/query aliases; remembering all observed
-    // question variants improves later dedupe matching.
     stored.questions.push(trimmed);
   };
 
@@ -193,24 +143,10 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
     prune();
   };
 
-  const hasRecentNativeConsult = (
-    question: string,
-    recentOptions: RealtimeVoiceForcedConsultNativeRecentOptions = {},
-  ) => {
-    prune();
-    return recentNativeConsults
-      .toReversed()
-      .some((recent) =>
-        recent.question
-          ? questionsMatch(recent.question, question)
-          : recentOptions.allowUnknownQuestion === true,
-      );
-  };
-
   const getStored = (handle: RealtimeVoiceForcedConsultHandle<TContext>) => state.get(handle.id);
 
   return {
-    prepare(question, prepareOptions) {
+    prepare(question: string, prepareOptions?: { context?: TContext; id?: string }) {
       const trimmed = question.trim();
       if (!trimmed) {
         return undefined;
@@ -240,7 +176,11 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       prune();
       return handle;
     },
-    schedule(handle, delayMs, run) {
+    schedule(
+      handle: RealtimeVoiceForcedConsultHandle<TContext>,
+      delayMs: number,
+      run: (handle: RealtimeVoiceForcedConsultHandle<TContext>) => void,
+    ) {
       const stored = getStored(handle);
       if (!stored || !stored.pending || stored.timer) {
         return;
@@ -252,7 +192,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
             run(handle);
           }
         },
-        // Clamp pathological delays before they reach Node timer APIs.
         resolveTimerTimeoutMs(delayMs, 0, 0),
       );
     },
@@ -264,10 +203,8 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
         }
       }
     },
-    consumePending(question) {
+    consumePending(question?: string) {
       const pendingCandidates = [...state.values()].filter((candidate) => candidate.pending);
-      // If there is exactly one pending forced consult, allow callers that do
-      // not have readable question text to consume it unambiguously.
       const stored =
         !question && pendingCandidates.length === 1
           ? pendingCandidates[0]
@@ -278,7 +215,7 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stopPending(stored);
       return stored.handle;
     },
-    cancelPending(handle) {
+    cancelPending(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       const stored = getStored(handle);
       if (!stored?.pending) {
         return;
@@ -286,16 +223,16 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stopPending(stored);
       state.delete(handle.id);
     },
-    recordNativeConsult(args, nativeCallId) {
+    recordNativeConsult(
+      args: unknown,
+      nativeCallId?: string,
+    ): RealtimeVoiceForcedConsultNativeMatch<TContext> {
       const question = readRealtimeVoiceConsultQuestion(args);
       recordRecentNativeConsult(question);
-      // Native calls win over scheduled forced calls when they match a pending
-      // question; the pending timer is cleared and the handle remains for dedupe.
       const pending = [...state.values()].findLast(
         (candidate) => candidate.pending && matchesQuestion(candidate, question),
       );
       if (pending) {
-        // Clear the timer before matcher callbacks; publish the consumed state afterward.
         pending.timer?.clear();
         pending.timer = undefined;
         rememberStoredQuestion(pending, question);
@@ -322,7 +259,7 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       }
       return { kind: "none", question };
     },
-    markStarted(handle) {
+    markStarted(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       const stored = getStored(handle);
       if (!stored) {
         return;
@@ -330,7 +267,7 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stopPending(stored);
       stored.started = true;
     },
-    markDelivered(handle) {
+    markDelivered(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       const stored = getStored(handle);
       if (!stored) {
         return;
@@ -340,7 +277,7 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stored.delivered = true;
       scheduleCleanup(stored);
     },
-    markCancelled(handle) {
+    markCancelled(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       const stored = getStored(handle);
       if (!stored || stored.delivered) {
         return;
@@ -349,30 +286,42 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stored.cancelled = true;
       scheduleCleanup(stored);
     },
-    isCancelled(handle) {
+    isCancelled(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       return getStored(handle)?.cancelled === true;
     },
-    nativeCallIds(handle) {
+    nativeCallIds(handle: RealtimeVoiceForcedConsultHandle<TContext>): readonly string[] {
       return [...(getStored(handle)?.nativeCallIds ?? [])];
     },
-    handles() {
+    handles(): readonly RealtimeVoiceForcedConsultHandle<TContext>[] {
       return [...state.values()].map((stored) => stored.handle);
     },
-    rememberQuestion(handle, question) {
+    rememberQuestion(handle: RealtimeVoiceForcedConsultHandle<TContext>, question: string) {
       const stored = getStored(handle);
       if (stored) {
         rememberStoredQuestion(stored, question);
       }
     },
-    findRecent(question) {
+    findRecent(question: string) {
       prune();
       return findMatching(question)?.handle;
     },
-    hasRecent(question) {
+    hasRecent(question: string) {
       return Boolean(findMatching(question));
     },
-    hasRecentNativeConsult,
-    remove(handle) {
+    hasRecentNativeConsult(
+      question: string,
+      recentOptions: RealtimeVoiceForcedConsultNativeRecentOptions = {},
+    ) {
+      prune();
+      return recentNativeConsults
+        .toReversed()
+        .some((recent) =>
+          recent.question
+            ? questionsMatch(recent.question, question)
+            : recentOptions.allowUnknownQuestion === true,
+        );
+    },
+    remove(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       const stored = getStored(handle);
       stored?.timer?.clear();
       stored?.cleanupTimer?.clear();

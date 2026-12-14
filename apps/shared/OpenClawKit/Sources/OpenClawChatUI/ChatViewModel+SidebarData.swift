@@ -10,11 +10,29 @@ extension OpenClawChatViewModel {
             if let sidebarData {
                 sidebarData.replaceConversationRows(newValue, agentID: self.currentSessionSnapshot().deliveryAgentID)
             } else {
+                let samePositions = self.sessionRosterIndex != nil &&
+                    self.legacySessions.elementsEqual(newValue) { $0.key == $1.key && $0.agentId == $1.agentId }
                 self.legacySessions = newValue
+                if !samePositions { self.sessionRosterIndex = nil }
                 self.syncContextUsageFraction()
-                self.syncActiveSessionRunIDsFromCurrentSession()
+                self.syncActiveSessionMetadata()
             }
         }
+    }
+
+    var sidebarRosterClock: OpenClawChatSessionSnooze.RosterClock {
+        self.sidebarData?.queryState?.rosterClock ?? self.rosterClock
+    }
+
+    /// A new metadata generation also retires the previous connection's Gateway clock.
+    func invalidateSessionMetadataReadiness() {
+        self.rosterClock = .init()
+        self.sessionMetadataGeneration &+= 1
+        self.readySessionMetadataGeneration = nil
+    }
+
+    var hasCurrentSessionMetadata: Bool {
+        self.readySessionMetadataGeneration == self.sessionMetadataGeneration
     }
 
     public func enableSidebarData() {
@@ -23,11 +41,12 @@ extension OpenClawChatViewModel {
         owner.replaceConversationRows(self.legacySessions, agentID: self.currentSessionSnapshot().deliveryAgentID)
         self.sidebarData = owner
         self.legacySessions = []
+        self.sessionRosterIndex = nil
         self.swarmRowIDs = owner.receive(self.legacySwarmSessions, read: owner.beginRead())
         self.legacySwarmSessions = []
         owner.onChange = { [weak self] in
             self?.syncContextUsageFraction()
-            self?.syncActiveSessionRunIDsFromCurrentSession()
+            self?.syncActiveSessionMetadata()
             self?.updateSwarmProjection()
         }
         self.updateSidebarQuery()
@@ -57,9 +76,9 @@ extension OpenClawChatViewModel {
         self.refreshSidebarData(debounce: search != nil)
     }
 
-    func refreshSidebarData(debounce: Bool = false, coalescing: Bool = false) {
+    func refreshSidebarData(debounce: Bool = false, coalescing: Bool = false, afterRosterExpiry: Bool = false) {
         guard !self.isTransportDetached, self.healthOK, self.sidebarData?.isQueryEnabled == true else { return }
-        self.sidebarData?.scheduleLoad(debounce: debounce, coalescing: coalescing)
+        self.sidebarData?.scheduleLoad(debounce: debounce, coalescing: coalescing, afterRosterExpiry: afterRosterExpiry)
     }
 
     func rosterEntry(key: String, agentID: String?) -> OpenClawChatSessionEntry? {
@@ -79,6 +98,10 @@ extension OpenClawChatViewModel {
             sidebarData.invalidate()
             self.refreshSidebarData()
         case .health(false): sidebarData.invalidate()
+        case .personalPinsChanged:
+            // Only the Mac sidebar owner negotiates personal pins; other clients ignore the preference event.
+            self.refreshSessions(limit: Self.sessionListFetchLimit)
+            self.refreshSidebarData(coalescing: true)
         case .health(true):
             if !self.healthOK, sidebarData.isQueryEnabled { sidebarData.scheduleLoad() }
         case let .sessionObserver(digest): sidebarData.applyObserver(digest)
@@ -100,7 +123,7 @@ extension OpenClawChatViewModel {
     {
         guard let sidebarData, sidebarData.scopeRevision == scopeRevision, let receipt, let target,
               receipt.matches(target) else { return false }
-        sidebarData.confirmFields(receipt, target: target, field: .unread)
+        sidebarData.confirmFields(receipt, target: target, fields: [.unread])
         if let row = sidebarData.row(key: target.key, agentID: target.agentId), let unread = row.unread {
             self.unreadPatchGuard.confirmReceipt(key: self.sessionMutationIdentity(
                 for: row.key, listedKey: row.key, agentID: row.agentId), unread: unread)

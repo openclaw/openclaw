@@ -1,13 +1,19 @@
 import { statSync } from "node:fs";
 import path from "node:path";
-import { resolveStateDir } from "../config/paths.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { LruCache } from "../infra/lru-cache.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isPathInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
+import { normalizeDatabasePath } from "../infra/sqlite-worker-identity.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db-contract.js";
 
+const stateSqlitePaths = new LruCache<string>(64);
+
 export function resolveDatabasePath(options: OpenClawStateDatabaseOptions = {}): string {
-  return path.resolve(options.path ?? resolveOpenClawStateSqlitePath(options.env ?? process.env));
+  return options.path === undefined
+    ? resolveOpenClawStateSqlitePath(options.env ?? process.env)
+    : normalizeDatabasePath(path.resolve(options.path));
 }
 
 export function existingPathOrUndefined(pathname: string): string | undefined {
@@ -22,28 +28,30 @@ export function existingPathOrUndefined(pathname: string): string | undefined {
   }
 }
 
-/** Resolve the directory that contains the shared state SQLite file. */
-export function resolveOpenClawStateSqliteDir(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(resolveStateDir(env), "state");
+function resolveOpenClawStateSqliteDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.dirname(resolveOpenClawStateSqlitePath(env));
 }
 
-/** Resolve the shared state SQLite file path. */
 export function resolveOpenClawStateSqlitePath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(resolveStateDir(env), "state", "openclaw.sqlite");
+  const stateDir = resolveStateDir(env);
+  const cached = stateSqlitePaths.peek(stateDir);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const resolved = normalizeDatabasePath(path.join(stateDir, "state", "openclaw.sqlite"));
+  stateSqlitePaths.set(stateDir, resolved);
+  return resolved;
 }
 
-/** Resolve the state owner directory for a canonical or explicit shared database path. */
 export function resolveOpenClawStateDirForDatabasePath(databasePath: string): string {
   const databaseDir = path.dirname(path.resolve(databasePath));
   return path.basename(databaseDir) === "state" ? path.dirname(databaseDir) : databaseDir;
 }
 
-/** Resolve the integrity/quarantine store that survives loss of the primary state database. */
 export function resolveQuarantineStorePath(env: NodeJS.ProcessEnv): string {
   return path.join(resolveOpenClawStateSqliteDir(env), "openclaw-quarantine.sqlite");
 }
 
-/** Resolve the durable registry form for one agent database path. */
 export function resolveOpenClawAgentDatabaseStoredPath(
   registryDatabasePath: string,
   agentDatabasePath: string,
@@ -56,7 +64,6 @@ export function resolveOpenClawAgentDatabaseStoredPath(
       ? agentDatabasePath
       : path.resolve(agentDatabasePath);
   const comparisonPath = windows ? normalizeWindowsPathPreservingCase(absolutePath) : absolutePath;
-  // Device namespaces without a plain drive/share spelling retain their original locator.
   if (!path.isAbsolute(stateDir) || !path.isAbsolute(comparisonPath)) {
     return absolutePath;
   }
@@ -65,7 +72,6 @@ export function resolveOpenClawAgentDatabaseStoredPath(
     relativePath.startsWith("..") ||
     path.isAbsolute(relativePath) ||
     (windows && !isPathInside(rawStateDir, absolutePath));
-  // Admit raw Windows locators before compression can erase their share or namespace identity.
   if (useCanonicalRoot) {
     const canonicalRoot = resolveIdentityPathViaExistingAncestorSync(stateDir);
     if (windows && !isPathInside(canonicalRoot, absolutePath)) {
@@ -83,7 +89,6 @@ export function resolveOpenClawAgentDatabaseStoredPath(
   if (useCanonicalRoot && !windows) {
     return relativePath;
   }
-  // Preserve raw traversal tokens after the root; only namespace spelling is an alias.
   const rawPrefix = [stateDir, path.toNamespacedPath(stateDir)]
     .map((root) => `${root}${root.endsWith(path.sep) ? "" : path.sep}`)
     .find((prefix) => agentDatabasePath.startsWith(prefix));
@@ -92,7 +97,6 @@ export function resolveOpenClawAgentDatabaseStoredPath(
     : relativePath;
 }
 
-/** Resolve one stored agent database registry path for runtime consumers. */
 export function resolveOpenClawRegisteredAgentDatabasePath(
   registryDatabasePath: string,
   storedPath: string,

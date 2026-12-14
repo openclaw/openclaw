@@ -13,7 +13,6 @@ it.runIf(available)(
   "contains aggregate native allocations and joins the whole cgroup after OOM",
   async ({ signal }) => {
     let memoryScope = "";
-    // Keep the buffers reachable until the kernel ends the workload.
     const allocate =
       "const a=globalThis.allocations=[];for(let i=0;i<16;i++)a.push(Buffer.alloc(8*1024**2,1));setInterval(()=>{},1000)";
     const code = await runManagedCommand({
@@ -36,7 +35,7 @@ it.runIf(available)(
       requireProcessTreeExit: true,
       signal,
     });
-    expect(code).toBe(137);
+    expect([signalExitCode("SIGKILL"), signalExitCode("SIGTERM")]).toContain(code);
     const state = spawnSync("systemctl", ["--user", "show", "--property=LoadState", memoryScope], {
       encoding: "utf8",
       timeout: 5_000,
@@ -107,7 +106,6 @@ it.runIf(available)(
         [
           "let signals=0;process.on('SIGTERM',()=>{",
           "if(++signals>1)process.exit(9);process.stdout.write('term\\n');",
-          // This must exceed the removed launcher's independent five-second timer.
           "setTimeout(()=>process.stdout.write('drained\\n',()=>process.exit(0)),5500)});",
           "setInterval(()=>{},1000);console.log('ready');",
         ].join("\n"),

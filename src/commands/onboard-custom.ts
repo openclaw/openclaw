@@ -1,6 +1,8 @@
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
+import { isLocalProviderBaseUrl } from "../agents/model-provider-local.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { ensureApiKeyFromEnvOrPrompt } from "../plugins/provider-auth-input.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -14,11 +16,13 @@ import {
   buildAnthropicVerificationProbeRequest,
   buildEndpointIdFromUrl,
   buildOpenAiVerificationProbeRequest,
+  discoverCustomApiModelIds,
   normalizeEndpointId,
   normalizeOptionalProviderApiKey,
   resolveCustomModelAliasError,
   resolveCustomModelImageInputInference,
   resolveCustomProviderId,
+  resolveCustomProviderApi,
   type CustomApiCompatibility,
   type CustomApiResult,
 } from "./onboard-custom-config.js";
@@ -54,23 +58,6 @@ const COMPATIBILITY_OPTIONS: Array<{
   },
 ];
 
-function formatVerificationError(error: unknown): string {
-  if (!error) {
-    return "unknown error";
-  }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  if (typeof error === "string") {
-    return error;
-  }
-  try {
-    return JSON.stringify(error);
-  } catch {
-    return "unknown error";
-  }
-}
-
 type VerificationResult = {
   ok: boolean;
   status?: number;
@@ -78,8 +65,7 @@ type VerificationResult = {
 };
 
 function isJsonVerificationResponse(res: Response): boolean {
-  const contentType =
-    typeof res.headers?.get === "function" ? (res.headers.get("content-type") ?? "") : "";
+  const contentType = res.headers.get("content-type") ?? "";
   if (!contentType.trim()) {
     return true;
   }
@@ -89,11 +75,9 @@ function isJsonVerificationResponse(res: Response): boolean {
   );
 }
 
-async function requestVerification(params: {
-  endpoint: string;
-  headers: Record<string, string>;
-  body: Record<string, unknown>;
-}): Promise<VerificationResult> {
+async function requestVerification(
+  params: ReturnType<typeof buildOpenAiVerificationProbeRequest>,
+): Promise<VerificationResult> {
   let res: Response | undefined;
   try {
     res = await fetchWithTimeout(
@@ -110,8 +94,6 @@ async function requestVerification(params: {
     );
     if (res.ok && !isJsonVerificationResponse(res)) {
       const contentType = res.headers.get("content-type") || "missing content-type";
-      // HTML success often means the user pasted a dashboard/root URL instead
-      // of the API base path; fail before storing a config that cannot run.
       return {
         ok: false,
         error: `Verification returned ${contentType} instead of JSON. Check the provider base URL; OpenAI-compatible endpoints usually need a /v1 path prefix.`,
@@ -125,28 +107,12 @@ async function requestVerification(params: {
   }
 }
 
-async function verifyCustomApiCompatibility(params: {
-  baseUrl: string;
-  apiKey: string;
-  modelId: string;
-  compatibility: CustomApiCompatibility;
-}): Promise<VerificationResult> {
-  return await requestVerification(
-    params.compatibility === "anthropic"
-      ? buildAnthropicVerificationProbeRequest(params)
-      : buildOpenAiVerificationProbeRequest({
-          ...params,
-          responsesApi: params.compatibility === "openai-responses",
-        }),
-  );
-}
-
 async function promptBaseUrlAndKey(params: {
   prompter: WizardPrompter;
   config: OpenClawConfig;
   secretInputMode?: SecretInputMode;
   initialBaseUrl?: string;
-}): Promise<{ baseUrl: string; apiKey?: SecretInput; resolvedApiKey: string }> {
+}): Promise<{ baseUrl: string; apiKey?: SecretInput; resolvedApiKey: string; noAuth: boolean }> {
   const baseUrlInput = await params.prompter.text({
     message: t("wizard.customProvider.apiBaseUrl"),
     initialValue: params.initialBaseUrl,
@@ -157,40 +123,44 @@ async function promptBaseUrlAndKey(params: {
   });
   const baseUrl = baseUrlInput.trim();
   const providerHint = buildEndpointIdFromUrl(baseUrl) || "custom";
-  let apiKeyInput: SecretInput | undefined;
-  // Keep the persisted key shape from the credential helper while also keeping
-  // the resolved plaintext only for the immediate verification probe.
-  const resolvedApiKey = await ensureApiKeyFromEnvOrPrompt({
-    config: params.config,
-    provider: providerHint,
-    envLabel: "CUSTOM_API_KEY",
-    promptMessage: t("wizard.customProvider.apiKeyPrompt"),
-    normalize: normalizeSecretInput,
-    validate: () => undefined,
-    prompter: params.prompter,
-    secretInputMode: params.secretInputMode,
-    setCredential: async (apiKey) => {
-      apiKeyInput = apiKey;
-    },
-  });
-  return {
-    baseUrl,
-    apiKey: normalizeOptionalProviderApiKey(apiKeyInput),
-    resolvedApiKey: normalizeSecretInput(resolvedApiKey),
-  };
+  for (;;) {
+    let apiKeyInput: SecretInput | undefined;
+    const resolvedApiKey = normalizeSecretInput(
+      await ensureApiKeyFromEnvOrPrompt({
+        config: params.config,
+        provider: providerHint,
+        envLabel: "CUSTOM_API_KEY",
+        promptMessage: t("wizard.customProvider.apiKeyPrompt"),
+        normalize: normalizeSecretInput,
+        validate: () => undefined,
+        prompter: params.prompter,
+        secretInputMode: params.secretInputMode,
+        setCredential: async (apiKey) => {
+          apiKeyInput = apiKey;
+        },
+      }),
+    );
+    if (resolvedApiKey.trim()) {
+      return {
+        baseUrl,
+        apiKey: normalizeOptionalProviderApiKey(apiKeyInput),
+        resolvedApiKey,
+        noAuth: false,
+      };
+    }
+    if (isLocalProviderBaseUrl(baseUrl)) {
+      return { baseUrl, apiKey: undefined, resolvedApiKey: "", noAuth: false };
+    }
+    const noAuth = await params.prompter.confirm({
+      message: t("wizard.customProvider.noAuthConfirm"),
+      initialValue: true,
+    });
+    if (noAuth) {
+      return { baseUrl, resolvedApiKey: "", noAuth: true };
+    }
+  }
 }
 
-async function promptCustomApiModelId(prompter: WizardPrompter): Promise<string> {
-  return (
-    await prompter.text({
-      message: t("wizard.customProvider.modelId"),
-      placeholder: t("wizard.customProvider.modelIdPlaceholder"),
-      validate: (val) => (val.trim() ? undefined : t("wizard.customProvider.modelIdRequired")),
-    })
-  ).trim();
-}
-
-/** Prompts for a custom API provider and prepares its endpoint config without writing it. */
 export async function promptCustomApiConfig(params: {
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
@@ -198,7 +168,6 @@ export async function promptCustomApiConfig(params: {
   target?: OnboardingAgentTarget;
   secretInputMode?: SecretInputMode;
   setAsPrimary?: boolean;
-  /** Setup owns its single confirmation turn after saving the credential. */
   verification?: "immediate" | "deferred";
 }): Promise<CustomApiResult> {
   const { prompter, runtime, config } = params;
@@ -208,7 +177,7 @@ export async function promptCustomApiConfig(params: {
     env: process.env,
   }).plugins;
 
-  let { baseUrl, apiKey, resolvedApiKey } = await promptBaseUrlAndKey({
+  let { baseUrl, apiKey, resolvedApiKey, noAuth } = await promptBaseUrlAndKey({
     prompter,
     config,
     secretInputMode: params.secretInputMode,
@@ -225,15 +194,55 @@ export async function promptCustomApiConfig(params: {
     })),
   });
 
-  let modelId = await promptCustomApiModelId(prompter);
+  const selectModel = async (): Promise<string> => {
+    if (compatibilityChoice !== "anthropic") {
+      const modelIds = await discoverCustomApiModelIds({ baseUrl, apiKey: resolvedApiKey });
+      if (modelIds?.length) {
+        const selected = await prompter.select({
+          message: t("wizard.customProvider.modelId"),
+          options: [
+            ...modelIds.map((id) => ({ value: id, label: id })),
+            { value: "", label: t("wizard.customProvider.modelIdManual") },
+          ],
+        });
+        if (selected) {
+          return selected;
+        }
+      } else {
+        await prompter.note(
+          t("wizard.customProvider.modelDiscoveryUnavailable"),
+          t("wizard.customProvider.modelId"),
+        );
+      }
+    }
+    return (
+      await prompter.text({
+        message: t("wizard.customProvider.modelId"),
+        placeholder: t("wizard.customProvider.modelIdPlaceholder"),
+        validate: (val) => (val.trim() ? undefined : t("wizard.customProvider.modelIdRequired")),
+      })
+    ).trim();
+  };
+  let modelId = await selectModel();
 
   let compatibility: CustomApiCompatibility | null =
     compatibilityChoice === "unknown" ? null : compatibilityChoice;
+  const verifyCompatibility = async (
+    candidate: CustomApiCompatibility,
+  ): Promise<VerificationResult> => {
+    const probeParams = { baseUrl, apiKey: resolvedApiKey, modelId, compatibility: candidate };
+    return await requestVerification(
+      candidate === "anthropic"
+        ? buildAnthropicVerificationProbeRequest(probeParams)
+        : buildOpenAiVerificationProbeRequest({
+            ...probeParams,
+            responsesApi: candidate === "openai-responses",
+          }),
+    );
+  };
 
   while (params.verification !== "deferred") {
     if (!compatibility) {
-      // Probe in a fixed order so unknown endpoints converge to a concrete
-      // config API value before we write provider metadata.
       const probeSpinner = prompter.progress(t("wizard.customProvider.detectionProgress"));
       const detectionMessages = {
         openai: "wizard.customProvider.detectedOpenAi",
@@ -241,12 +250,7 @@ export async function promptCustomApiConfig(params: {
         anthropic: "wizard.customProvider.detectedAnthropic",
       };
       for (const candidate of ["openai", "openai-responses", "anthropic"] as const) {
-        const result = await verifyCustomApiCompatibility({
-          baseUrl,
-          apiKey: resolvedApiKey,
-          modelId,
-          compatibility: candidate,
-        });
+        const result = await verifyCompatibility(candidate);
         if (result.ok) {
           probeSpinner.stop(t(detectionMessages[candidate]));
           compatibility = candidate;
@@ -262,15 +266,8 @@ export async function promptCustomApiConfig(params: {
         t("wizard.customProvider.detectionNoteTitle"),
       );
     } else {
-      // Explicit compatibility choices still get a live probe so setup does not
-      // persist endpoints or models that fail the selected protocol.
       const verifySpinner = prompter.progress(t("wizard.customProvider.verifying"));
-      const result = await verifyCustomApiCompatibility({
-        baseUrl,
-        apiKey: resolvedApiKey,
-        modelId,
-        compatibility,
-      });
+      const result = await verifyCompatibility(compatibility);
       if (result.ok) {
         verifySpinner.stop(t("wizard.customProvider.verificationSuccessful"));
         break;
@@ -278,7 +275,7 @@ export async function promptCustomApiConfig(params: {
       if (result.error !== undefined) {
         verifySpinner.stop(
           t("wizard.customProvider.verificationFailedError", {
-            error: formatVerificationError(result.error),
+            error: formatErrorMessage(result.error),
           }),
         );
       } else {
@@ -296,7 +293,7 @@ export async function promptCustomApiConfig(params: {
       ],
     });
     if (retryChoice === "baseUrl" || retryChoice === "both") {
-      ({ baseUrl, apiKey, resolvedApiKey } = await promptBaseUrlAndKey({
+      ({ baseUrl, apiKey, resolvedApiKey, noAuth } = await promptBaseUrlAndKey({
         prompter,
         config,
         secretInputMode: params.secretInputMode,
@@ -304,17 +301,17 @@ export async function promptCustomApiConfig(params: {
       }));
     }
     if (retryChoice === "model" || retryChoice === "both") {
-      modelId = await promptCustomApiModelId(prompter);
+      modelId = await selectModel();
     }
     if (compatibilityChoice === "unknown") {
       compatibility = null;
     }
   }
 
-  const suggestedId = buildEndpointIdFromUrl(baseUrl);
+  const suggested = resolveCustomProviderId({ config, baseUrl });
   const providerIdInput = await prompter.text({
     message: t("wizard.customProvider.endpointId"),
-    initialValue: suggestedId,
+    initialValue: suggested.providerIdRenamedFrom ?? suggested.providerId,
     placeholder: "custom",
     validate: (value) => {
       const normalized = normalizeEndpointId(value);
@@ -334,8 +331,6 @@ export async function promptCustomApiConfig(params: {
         baseUrl,
         providerId: providerIdInput,
       });
-      // Alias validation must use the post-collision provider id, otherwise a
-      // renamed endpoint could incorrectly collide with the requested id.
       return resolveCustomModelAliasError({
         raw: value,
         cfg: config,
@@ -348,18 +343,46 @@ export async function promptCustomApiConfig(params: {
   const imageInputInference = resolveCustomModelImageInputInference(modelId);
   const supportsImageInput =
     imageInputInference.confidence === "known"
-      ? imageInputInference.supportsImageInput
+      ? "infer"
       : await prompter.confirm({
           message: t("wizard.customProvider.imageInput"),
           initialValue: imageInputInference.supportsImageInput,
         });
   const resolvedCompatibility = compatibility ?? "openai";
+  const { providerId } = resolveCustomProviderId({ config, baseUrl, providerId: providerIdInput });
+  const modelApi = config.models?.providers?.[providerId]?.models.find(
+    (model) => model.id === modelId,
+  )?.api;
+  if (
+    noAuth &&
+    resolveCustomProviderApi({ baseUrl, compatibility: resolvedCompatibility, modelApi }) !==
+      "openai-completions"
+  ) {
+    noAuth = false;
+    let compatKeyInput: SecretInput | undefined;
+    resolvedApiKey = await ensureApiKeyFromEnvOrPrompt({
+      config,
+      provider: buildEndpointIdFromUrl(baseUrl) || "custom",
+      envLabel: "CUSTOM_API_KEY",
+      promptMessage: t("wizard.customProvider.apiKeyPrompt"),
+      normalize: normalizeSecretInput,
+      validate: (value) =>
+        value.trim() ? undefined : t("wizard.customProvider.noAuthCompatKeyRequired"),
+      prompter,
+      secretInputMode: params.secretInputMode,
+      setCredential: async (key) => {
+        compatKeyInput = key;
+      },
+    });
+    apiKey = normalizeOptionalProviderApiKey(compatKeyInput);
+  }
   const result = applyCustomApiConfig({
     config,
     baseUrl,
     modelId,
     compatibility: resolvedCompatibility,
     apiKey,
+    ...(noAuth ? { noAuth: true } : {}),
     providerId: providerIdInput,
     alias: aliasInput,
     manifestPlugins,

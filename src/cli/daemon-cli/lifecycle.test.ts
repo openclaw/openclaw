@@ -1,7 +1,9 @@
-// Daemon lifecycle tests cover CLI service lifecycle orchestration and cleanup.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { captureEnv } from "../../test-utils/env.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
+import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import {
   createHealthyRestartSnapshot,
   createDeferredSafeRestartResult,
@@ -84,15 +86,7 @@ const restartSystemdService = vi.hoisted(() =>
 );
 const stopSystemdService = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => {}));
 const isTerminalInteractive = vi.fn(() => true);
-const appendGatewayLifecycleAudit = vi.fn();
-const createGatewayLifecycleMutationAudit = vi.fn(
-  (params: { action: string; source?: string }) => (mutation: { mode: string; pid?: number }) =>
-    appendGatewayLifecycleAudit({
-      action: params.action,
-      source: params.source ?? "cli",
-      ...mutation,
-    }),
-);
+const appendGatewayLifecycleAuditLog = vi.hoisted(() => vi.fn());
 
 vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: () => loadConfig(),
@@ -103,8 +97,12 @@ vi.mock("../../config/config.js", () => ({
 
 vi.mock("../../config/io.js", () => ({ createConfigIO }));
 
+// mock-isolation: The fixture owns process identities and signals without native process discovery.
 vi.mock("../../infra/gateway-processes.js", () => ({
   findVerifiedGatewayListenerPidsOnPortSync,
+  findVerifiedGatewayListenerPidsOnPort: async (
+    ...args: Parameters<typeof findVerifiedGatewayListenerPidsOnPortSync>
+  ) => findVerifiedGatewayListenerPidsOnPortSync(...args),
   signalVerifiedGatewayPidSync,
   formatGatewayPidList: (pids: number[]) => formatGatewayPidList(pids),
 }));
@@ -149,16 +147,14 @@ vi.mock("./start-repair.js", () => ({
   repairLoadedGatewayServiceForStart: (args: unknown) => repairLoadedGatewayServiceForStart(args),
 }));
 
-vi.mock("../terminal-interactivity.js", () => ({
-  isTerminalInteractive: () => isTerminalInteractive(),
-  NON_INTERACTIVE_GATEWAY_STOP_MESSAGE:
-    "This stops the operator's running gateway service. Use an isolated dev gateway (openclaw gateway run --dev, or --profile <name> with a free port) for testing, or re-run with --force if you really mean it.",
+vi.mock(import("../terminal-interactivity.js"), async (original) => ({
+  ...(await original()),
+  isTerminalInteractive,
 }));
 
-vi.mock("./lifecycle-audit.js", () => ({
-  appendGatewayLifecycleAudit: (params: unknown) => appendGatewayLifecycleAudit(params),
-  createGatewayLifecycleMutationAudit: (params: { action: string; source?: string }) =>
-    createGatewayLifecycleMutationAudit(params),
+vi.mock(import("../../daemon/restart-logs.js"), async (original) => ({
+  ...(await original()),
+  appendGatewayLifecycleAuditLog,
 }));
 
 vi.mock("../../daemon/gateway-service-probe-hosts.js", () => ({ resolveGatewayServiceProbeHosts }));
@@ -210,6 +206,9 @@ function expectListenerHealth(
   });
 }
 const restartTarget = { pid: 4200, ownerId: "gateway-owner-old", port: 18_789 };
+function gatewayCommand(port: number, environment: Record<string, string> = {}) {
+  return { programArguments: ["openclaw", "gateway", "--port", String(port)], environment };
+}
 
 describe("runDaemonRestart health checks", () => {
   let envSnapshot: ReturnType<typeof captureEnv>;
@@ -230,19 +229,6 @@ describe("runDaemonRestart health checks", () => {
     );
   }
 
-  async function runUnmanagedStop(opts: { json?: boolean; force?: boolean } = { json: true }) {
-    let outcome: unknown;
-    runServiceStop.mockImplementation(
-      async (params: {
-        onNotLoaded?: (ctx: { stdout: NodeJS.WritableStream }) => Promise<unknown>;
-      }) => {
-        outcome = await params.onNotLoaded?.({ stdout: process.stdout });
-      },
-    );
-    await runDaemonStop(opts);
-    return outcome;
-  }
-
   beforeEach(() => {
     envSnapshot = captureEnv([
       "OPENCLAW_SUPERVISOR_MODE",
@@ -253,52 +239,22 @@ describe("runDaemonRestart health checks", () => {
     ]);
     delete process.env.OPENCLAW_CONTAINER_HINT;
     delete process.env.OPENCLAW_SUPERVISOR_MODE;
-    runServiceUninstall.mockReset();
-    service.readCommand.mockReset();
-    service.readRuntime.mockReset().mockResolvedValue({ status: "stopped" });
-    service.restart.mockReset().mockResolvedValue({ outcome: "completed" });
-    service.stop.mockReset();
-    runServiceStart.mockReset().mockResolvedValue(undefined);
-    runServiceRestart.mockReset();
-    runServiceStop.mockReset().mockResolvedValue(undefined);
-    waitForGatewayHealthyListener.mockReset();
-    waitForGatewayHealthyRestart.mockReset();
-    terminateStaleGatewayPids.mockReset();
-    renderGatewayPortHealthDiagnostics.mockReset();
-    renderRestartDiagnostics.mockReset();
-    resolveGatewayPort.mockReset();
-    findVerifiedGatewayListenerPidsOnPortSync.mockReset();
-    signalVerifiedGatewayPidSync.mockReset().mockImplementation(() => {});
-    writeGatewayRestartIntentSync.mockReset().mockReturnValue(true);
-    clearGatewayRestartIntentSync.mockReset();
-    formatGatewayPidList.mockReset().mockImplementation((pids) => pids.join(", "));
-    probeGateway.mockReset();
-    callGatewayCli.mockReset();
-    loadConfig.mockReset();
-    createConfigIO
-      .mockReset()
-      .mockImplementation(() => ({ readBestEffortConfig: async () => loadConfig() }));
-    readActiveGatewayLockPort.mockReset().mockResolvedValue(undefined);
-    readGatewayOwnerLease.mockReset().mockReturnValue(undefined);
-    readActiveGatewayLockIdentity.mockReset();
-    recoverInstalledLaunchAgent.mockReset().mockResolvedValue(null);
-    repairLoadedGatewayServiceForStart.mockReset();
-    isTerminalInteractive.mockReset().mockReturnValue(true);
-    appendGatewayLifecycleAudit.mockClear();
-    createGatewayLifecycleMutationAudit.mockClear();
-    resolveGatewayServiceProbeHosts.mockReset().mockResolvedValue(["127.0.0.1"]);
-    probePortUsage.mockReset().mockResolvedValue("free");
+    vi.resetAllMocks();
+    readActiveGatewayLockPort.mockResolvedValue(undefined);
+    service.readRuntime.mockResolvedValue({ status: "stopped" });
+    service.restart.mockResolvedValue({ outcome: "completed" });
+    writeGatewayRestartIntentSync.mockReturnValue(true);
+    recoverInstalledLaunchAgent.mockResolvedValue(null);
     mockSystemAccountHome();
 
-    service.readCommand.mockResolvedValue({
-      programArguments: ["openclaw", "gateway", "--port", "18789"],
-      environment: {},
-    });
+    service.readCommand.mockResolvedValue(gatewayCommand(18789));
     readActiveGatewayLockIdentity.mockResolvedValue(createGatewayLockIdentity());
-    findInstalledSystemdGatewayScope.mockReset().mockResolvedValue(null);
-    restartSystemdService.mockReset().mockResolvedValue({ outcome: "completed" });
-    stopSystemdService.mockReset().mockResolvedValue(undefined);
 
+    runServiceStop.mockImplementation(
+      async (params: {
+        onNotLoaded?: (ctx: { stdout: NodeJS.WritableStream }) => Promise<unknown>;
+      }) => params.onNotLoaded?.({ stdout: process.stdout }),
+    );
     runServiceRestart.mockImplementation(async (params: RestartParams) => {
       await runRestartPostCheck(params, true);
       return true;
@@ -318,6 +274,16 @@ describe("runDaemonRestart health checks", () => {
   afterEach(() => {
     envSnapshot.restore();
     vi.restoreAllMocks();
+  });
+
+  it("refuses an explicit legacy profile name before uninstalling a Gateway", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    process.env.OPENCLAW_PROFILE = "work";
+    process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-work.service";
+    await expect(runDaemonUninstall({ json: true })).rejects.toMatchObject({
+      humanOutput: expect.stringContaining("cannot override OPENCLAW_SYSTEMD_UNIT"),
+    });
+    expect(runServiceUninstall).not.toHaveBeenCalled();
   });
 
   it("re-bootstraps an installed LaunchAgent when start finds it not loaded", async () => {
@@ -343,36 +309,63 @@ describe("runDaemonRestart health checks", () => {
     const restartParams = requireMockCallArg(runServiceRestart, "runServiceRestart");
     process.env.OPENCLAW_STATE_DIR = "/tmp/openclaw-non-default-service-state";
     expect(() => (restartParams.beforeServiceMutation as () => void)()).toThrow(
-      /non-default state dir/,
+      expect.objectContaining({
+        humanOutput: expect.stringMatching(/^Gateway restart blocked: service management skipped/),
+      }),
     );
   });
 
-  it("re-reads the installed service environment after restart repair", async () => {
+  it("uses published repaired command and config without reopening their stores", async () => {
+    loadConfig.mockReturnValue({ gateway: { auth: { token: "caller-before" } } });
+    createConfigIO.mockImplementation(({ env }: { env?: NodeJS.ProcessEnv } = {}) => ({
+      readBestEffortConfig: async () => ({ gateway: { auth: { token: env?.OPENCLAW_STATE_DIR } } }),
+    }));
     process.env.OPENCLAW_STATE_DIR = "/tmp/openclaw-caller-state";
     process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway-maintenance.service";
-    service.readCommand
-      .mockResolvedValueOnce({
-        programArguments: ["openclaw", "gateway", "--port", "18789"],
-        environment: { OPENCLAW_STATE_DIR: "/tmp/openclaw-stale-state" },
-      })
-      .mockResolvedValue({
-        programArguments: ["openclaw", "gateway", "--port", "19001"],
-        environment: {
-          OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state",
-          OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
-        },
+    service.readCommand.mockResolvedValue(
+      gatewayCommand(18789, { OPENCLAW_STATE_DIR: "/tmp/openclaw-stale-state" }),
+    );
+    repairLoadedGatewayServiceForStart.mockImplementation(async () => {
+      service.readCommand.mockRejectedValue(new Error("Command custody was handed off."));
+      loadConfig.mockImplementation(() => {
+        throw new Error("Caller config custody was handed off.");
       });
-    repairLoadedGatewayServiceForStart.mockResolvedValue({
-      result: "restarted",
-      message: "Gateway service definition repaired and restarted.",
-      loaded: true,
+      createConfigIO.mockImplementation(() => {
+        throw new Error("Runtime config custody was handed off.");
+      });
+      return {
+        result: "restarted",
+        message: "Gateway service definition repaired and restarted.",
+        loaded: true,
+        lifecycle: {
+          command: gatewayCommand(19001, {
+            OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state",
+            OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+          }),
+          env: {
+            OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state",
+            OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-maintenance.service",
+          },
+          config: { gateway: { auth: { token: "/tmp/openclaw-repaired-state" } } },
+        },
+      };
+    });
+    waitForGatewayHealthyRestart.mockImplementation(async ({ service: observer }) => {
+      expect((await observer.readCommand(process.env))?.environment).toMatchObject({
+        OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state",
+      });
+      return createHealthyRestartSnapshot();
     });
     runServiceRestart.mockImplementation(async (params: RestartParams) => {
       await params.repairLoadedService?.({
         json: true,
         stdout: process.stdout,
         state: {},
-        issues: [{ code: "port-mismatch", message: "service port is stale" }],
+        issues: [],
+      });
+      expect(params.readDriftContext?.()).toMatchObject({
+        config: { gateway: { auth: { token: "/tmp/openclaw-repaired-state" } } },
+        command: { environment: { OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state" } },
       });
       await runRestartPostCheck(params, false);
       return true;
@@ -381,35 +374,27 @@ describe("runDaemonRestart health checks", () => {
     await runDaemonRestart({ json: true });
 
     expect(requireMockCallArg(runServiceRestart, "runServiceRestart").expectedPort).toBeUndefined();
-    expect(waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        port: 19_001,
-        env: expect.objectContaining({
-          OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state",
-          OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-maintenance.service",
-        }),
+    expectPartialCall(waitForGatewayHealthyRestart, {
+      port: 19_001,
+      config: { gateway: { auth: { token: "/tmp/openclaw-repaired-state" } } },
+      env: expect.objectContaining({
+        OPENCLAW_STATE_DIR: "/tmp/openclaw-repaired-state",
+        OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-maintenance.service",
       }),
-    );
-  });
-
-  it("requests a safe restart without native mutation", async () => {
-    await runDaemonRestart({ json: true, safe: true });
-    expectRestartRpc({ reason: "gateway.restart.safe" });
-    expect(runServiceRestart).not.toHaveBeenCalled();
-    expect(appendGatewayLifecycleAudit).toHaveBeenCalledWith({
-      action: "restart",
-      source: "safe-rpc",
-      mode: "deferred",
-      pid: 123,
     });
   });
 
-  it("rejects --skip-deferral without --safe", async () => {
-    await expect(runDaemonRestart({ json: true, skipDeferral: true })).rejects.toThrow(
-      "--skip-deferral requires --safe",
-    );
-    expect(callGatewayCli).not.toHaveBeenCalled();
-    expect(runServiceRestart).not.toHaveBeenCalled();
+  it.each([
+    [{ skipDeferral: true }, "--skip-deferral requires --safe"],
+    [{ safe: true, force: true }, "--safe cannot be combined with --force"],
+    [{ safe: true, wait: "5s" }, "--safe cannot be combined with --wait"],
+    [{ force: true, wait: "5s" }, "--force cannot be combined with --wait"],
+    [{ safe: true, preserveDefinition: true }, "--preserve-definition requires"],
+  ])("rejects restart flag conflict %o as an expected CLI error", async (opts, message) => {
+    const error = await runDaemonRestart({ json: true, ...opts }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ExpectedCliError);
+    expect((error as ExpectedCliError).machineOutput).toContain(message);
+    expectNoCalls(callGatewayCli, runServiceRestart);
   });
 
   it("repairs loaded service definitions with port drift from gateway start", async () => {
@@ -419,6 +404,11 @@ describe("runDaemonRestart health checks", () => {
       result: "started",
       message: "Gateway service definition repaired and started.",
       loaded: true,
+      lifecycle: {
+        command: gatewayCommand(19001),
+        env: process.env,
+        config: { gateway: { port: 19001 } },
+      },
     });
     runServiceStart.mockImplementation(
       async (params: {
@@ -433,7 +423,7 @@ describe("runDaemonRestart health checks", () => {
           json: true,
           stdout: process.stdout,
           state: { command: { environment: { OPENCLAW_GATEWAY_PORT: "18789" } } },
-          issues: [{ code: "port-mismatch", message: "service port is stale" }],
+          issues: [{ message: "service port is stale" }],
         });
       },
     );
@@ -441,19 +431,16 @@ describe("runDaemonRestart health checks", () => {
     await runDaemonStart({ json: true });
 
     expect(requireMockCallArg(runServiceStart, "runServiceStart").expectedPort).toBe(19_001);
-    expect(repairLoadedGatewayServiceForStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        service,
-        json: true,
-        state: { command: { environment: { OPENCLAW_GATEWAY_PORT: "18789" } } },
-        issues: [{ code: "port-mismatch", message: "service port is stale" }],
-      }),
-    );
+    expectPartialCall(repairLoadedGatewayServiceForStart, {
+      service,
+      json: true,
+      state: { command: { environment: { OPENCLAW_GATEWAY_PORT: "18789" } } },
+      issues: [{ message: "service port is stale" }],
+    });
   });
 
   it.each([
     { terminated: true, replaced: false, scheduled: false },
-    { terminated: false, replaced: false, scheduled: false },
     { terminated: true, replaced: true, scheduled: false },
     { terminated: true, replaced: false, scheduled: true },
   ])(
@@ -529,13 +516,11 @@ describe("runDaemonRestart health checks", () => {
         formatCliCommand("openclaw doctor"),
       ]);
       if (outcome === "timeout") {
-        expect(waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-          expect.objectContaining({
-            attempts: 360,
-            delayMs: 500,
-            port: 18789,
-          }),
-        );
+        expectPartialCall(waitForGatewayHealthyRestart, {
+          attempts: 10_800,
+          delayMs: 500,
+          port: 18789,
+        });
       }
       expect(terminateStaleGatewayPids).not.toHaveBeenCalled();
       expect(renderRestartDiagnostics).toHaveBeenCalledTimes(1);
@@ -546,14 +531,14 @@ describe("runDaemonRestart health checks", () => {
     isTerminalInteractive.mockReturnValue(false);
     findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4300, 4300, 4400]);
 
-    await runUnmanagedStop({ json: true, force: true });
+    await runDaemonStop({ json: true, force: true });
 
     gatewayProcessChecks.listeners(18789, process.env);
     gatewayProcessChecks.signal(4300, "SIGTERM", 18789, process.env);
     gatewayProcessChecks.signal(4400, "SIGTERM", 18789, process.env);
-    // Verified listeners win over the lock owner (pid 4200) when lsof can see them.
     gatewayProcessChecks.noSignal(4200, "SIGTERM", 18789, process.env);
-    expect(appendGatewayLifecycleAudit).toHaveBeenCalledWith({
+    expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(expect.anything(), {
+      interactive: false,
       action: "stop",
       source: "cli",
       mode: "sigterm",
@@ -563,49 +548,43 @@ describe("runDaemonRestart health checks", () => {
 
   it("blocks non-interactive stop without force before managed service access", async () => {
     isTerminalInteractive.mockReturnValue(false);
-    const { defaultRuntime } = await import("../../runtime.js");
+    const { defaultRuntime, ExitError } = await import("../../runtime.js");
     const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
 
-    await expect(runDaemonStop({ json: true })).rejects.toThrow(
-      'process.exit unexpectedly called with "1"',
-    );
+    const stopping = runDaemonStop({ json: true });
+    await expect(stopping).rejects.toBeInstanceOf(ExitError);
+    await expect(stopping).rejects.toMatchObject({ code: 1 });
 
-    expect(writeJson).toHaveBeenCalledWith(
+    expect(writeJson).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        action: "stop",
         ok: false,
         error: expect.stringContaining("openclaw gateway run --dev"),
       }),
     );
-    expect(runServiceStop).not.toHaveBeenCalled();
-    expect(service.stop).not.toHaveBeenCalled();
-    expect(findVerifiedGatewayListenerPidsOnPortSync).not.toHaveBeenCalled();
+    expectNoCalls(runServiceStop, service.stop, findVerifiedGatewayListenerPidsOnPortSync);
   });
 
   it("routes macOS disable stops through the service manager when not loaded", async () => {
+    runServiceStop.mockResolvedValue(undefined);
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
 
     await runDaemonStop({ json: true, disable: true });
 
-    expect(runServiceStop).toHaveBeenCalledWith(
-      expect.objectContaining({
-        opts: { json: true, disable: true },
-        stopWhenNotLoaded: true,
-      }),
-    );
-    expect(service.readCommand).not.toHaveBeenCalled();
-    expect(loadConfig).not.toHaveBeenCalled();
-    expect(resolveGatewayPort).not.toHaveBeenCalled();
+    expectPartialCall(runServiceStop, {
+      opts: { json: true, disable: true },
+      stopWhenNotLoaded: true,
+    });
+    expectNoCalls(service.readCommand, loadConfig, resolveGatewayPort);
   });
 
   it("stops a running disabled systemd unit through the service manager", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     service.readRuntime.mockResolvedValue({ status: "running" });
 
-    await runUnmanagedStop();
+    await runDaemonStop({ json: true });
 
-    expect(service.stop).toHaveBeenCalledWith(
-      expect.objectContaining({ env: process.env, stdout: process.stdout }),
-    );
+    expectPartialCall(service.stop, { env: process.env, stdout: process.stdout });
     expect(findVerifiedGatewayListenerPidsOnPortSync).not.toHaveBeenCalled();
   });
 
@@ -617,15 +596,9 @@ describe("runDaemonRestart health checks", () => {
       port: 39_471,
     });
 
-    const outcome = await runUnmanagedStop();
+    const outcome = await runDaemonStop({ json: true });
 
     expect(service.readCommand).not.toHaveBeenCalled();
-    expect(appendGatewayLifecycleAudit).toHaveBeenCalledWith({
-      action: "stop",
-      source: "cli",
-      mode: "sigterm",
-      pid: 4300,
-    });
     expect(outcome).toEqual({
       result: "stopped",
       message: "Gateway stop signal sent to unmanaged process on port 39471: 4300.",
@@ -654,7 +627,8 @@ describe("runDaemonRestart health checks", () => {
       reason: "gateway.restart",
       intent: { waitMs: 30_000 },
     });
-    expect(appendGatewayLifecycleAudit).toHaveBeenCalledWith({
+    expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(expect.anything(), {
+      interactive: true,
       action: "restart",
       source: "cli",
       mode: "sigusr1",
@@ -662,9 +636,7 @@ describe("runDaemonRestart health checks", () => {
     });
     expect(probeGateway).toHaveBeenCalledTimes(1);
     expect(waitForGatewayHealthyListener).toHaveBeenCalledTimes(1);
-    expect(waitForGatewayHealthyRestart).not.toHaveBeenCalled();
-    expect(terminateStaleGatewayPids).not.toHaveBeenCalled();
-    expect(service.restart).not.toHaveBeenCalled();
+    expectNoCalls(waitForGatewayHealthyRestart, terminateStaleGatewayPids, service.restart);
   });
 
   it("rejects denied Darwin recovery when no unmanaged listener exists", async () => {
@@ -674,41 +646,8 @@ describe("runDaemonRestart health checks", () => {
 
     await expect(runDaemonRestart({ json: true })).rejects.toThrow(/non-default state dir/);
 
-    expect(recoverInstalledLaunchAgent).not.toHaveBeenCalled();
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
+    expectNoCalls(recoverInstalledLaunchAgent, signalVerifiedGatewayPidSync);
   });
-
-  it.each([
-    { platform: "win32", force: true },
-    { platform: "darwin", force: false },
-  ] as const)(
-    "uses targeted RPC for an unmanaged $platform gateway restart (force=$force)",
-    async ({ platform, force }) => {
-      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-      callGatewayCli.mockResolvedValueOnce({ ok: true, status: "emitted", pid: 4200 });
-      findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
-      mockUnmanagedRestart({ runPostRestartCheck: true });
-
-      await runDaemonRestart({ json: true, force });
-
-      expectRestartRpc(
-        {
-          reason: "gateway.restart",
-          ...(force ? { restartIntent: { force: true, drainBudgetMs: 300_000 } } : {}),
-          target: restartTarget,
-        },
-        18_789,
-      );
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(clearGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expectListenerHealth(
-        platform === "win32" ? 960 : 720,
-        createGatewayLockIdentity(),
-        process.env,
-      );
-    },
-  );
 
   it.each([
     ["missing", undefined],
@@ -724,9 +663,7 @@ describe("runDaemonRestart health checks", () => {
       'gateway lock identity does not match the verified listener on port 18789; use "openclaw gateway status --deep"',
     );
 
-    expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(callGatewayCli).not.toHaveBeenCalled();
+    expectNoCalls(writeGatewayRestartIntentSync, signalVerifiedGatewayPidSync, callGatewayCli);
   });
 
   it("uses the legacy local RPC contract for a pre-upgrade Windows gateway lock", async () => {
@@ -753,7 +690,7 @@ describe("runDaemonRestart health checks", () => {
       intent: { waitMs: 30_000 },
     });
     expect(clearGatewayRestartIntentSync).not.toHaveBeenCalled();
-    expectListenerHealth(420, createGatewayLockIdentity({ ownerId: undefined }), process.env);
+    expectListenerHealth(10_860, createGatewayLockIdentity({ ownerId: undefined }), process.env);
   });
 
   it("restarts and verifies the active unmanaged port despite a config edit", async () => {
@@ -769,22 +706,16 @@ describe("runDaemonRestart health checks", () => {
 
     expect(requireMockCallArg(runServiceRestart, "runServiceRestart").expectedPort).toBe(19_001);
     gatewayProcessChecks.listeners(18_789);
-    expect(probeGateway).toHaveBeenCalledWith(
-      expect.objectContaining({ url: "ws://127.0.0.1:18789" }),
-    );
-    expect(callGatewayCli).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "gateway.restart.request",
-        localPortOverride: 18_789,
-        params: expect.objectContaining({
-          target: { pid: 4200, ownerId: "gateway-owner-old", port: 18_789 },
-        }),
+    expectPartialCall(probeGateway, { url: "ws://127.0.0.1:18789" });
+    expectPartialCall(callGatewayCli, {
+      method: "gateway.restart.request",
+      localPortOverride: 18_789,
+      params: expect.objectContaining({
+        target: { pid: 4200, ownerId: "gateway-owner-old", port: 18_789 },
       }),
-    );
+    });
     expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(waitForGatewayHealthyListener).toHaveBeenCalledWith(
-      expect.objectContaining({ port: 18_789 }),
-    );
+    expectPartialCall(waitForGatewayHealthyListener, { port: 18_789 });
   });
 
   it("prefers launchd repair over unmanaged restart when an installed LaunchAgent is unloaded", async () => {
@@ -800,25 +731,8 @@ describe("runDaemonRestart health checks", () => {
     await runDaemonRestart({ json: true });
 
     expect(recoverInstalledLaunchAgent).toHaveBeenCalledWith({ result: "restarted" });
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(waitForGatewayHealthyListener).not.toHaveBeenCalled();
-    expect(waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-      expect.objectContaining({ supervisorKeepsAlive: true }),
-    );
-  });
-
-  it("does not fall back to unmanaged restart when launchd repair reports headless GUI bootstrap failure", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    recoverInstalledLaunchAgent.mockRejectedValue(
-      new Error("LaunchAgent openclaw gateway restart requires a logged-in macOS GUI session"),
-    );
-    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
-    mockUnmanagedRestart();
-
-    await expect(runDaemonRestart({ json: true })).rejects.toThrow("logged-in macOS GUI session");
-
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(waitForGatewayHealthyListener).not.toHaveBeenCalled();
+    expectNoCalls(signalVerifiedGatewayPidSync, waitForGatewayHealthyListener);
+    expectPartialCall(waitForGatewayHealthyRestart, { supervisorKeepsAlive: true });
   });
 
   it("fails unmanaged restart when multiple gateway listeners are present", async () => {
@@ -854,39 +768,30 @@ describe("runDaemonRestart health checks", () => {
     findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
   }
 
-  it("delegates system-scope restart to systemctl without unmanaged signaling when root (openclaw#87577)", async () => {
-    mockSystemdScope("openclaw.service");
-    restartSystemdService.mockResolvedValue({ outcome: "completed" });
-    mockUnmanagedRestart();
-
-    await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
-
-    expect(restartSystemdService).toHaveBeenCalled();
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(probeGateway).not.toHaveBeenCalled();
-  });
-
-  it("surfaces systemd sudo guidance and never signals when restarting a system-scope unit as non-root (openclaw#87577)", async () => {
-    mockSystemdScope("openclaw.service");
-    restartSystemdService.mockRejectedValue(
-      new Error(
-        "openclaw.service is a system-scope unit (/etc/systemd/system/openclaw.service); run `sudo systemctl restart openclaw.service` to restart it",
-      ),
-    );
-    mockUnmanagedRestart();
-
-    await expect(runDaemonRestart({ json: true })).rejects.toThrow(
-      /sudo systemctl restart openclaw\.service/,
-    );
-
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(probeGateway).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    "handles system-scope restart with root=%s (openclaw#87577)",
+    async (root) => {
+      mockSystemdScope("openclaw.service");
+      if (!root) {
+        restartSystemdService.mockRejectedValue(
+          new Error("run `sudo systemctl restart openclaw.service`"),
+        );
+      }
+      mockUnmanagedRestart();
+      const result = expect(runDaemonRestart({ json: true }));
+      if (root) {
+        await result.resolves.toBe(true);
+      } else {
+        await result.rejects.toThrow(/sudo systemctl restart openclaw\.service/);
+      }
+      expect(restartSystemdService).toHaveBeenCalled();
+      expectNoCalls(signalVerifiedGatewayPidSync, probeGateway);
+    },
+  );
 
   it("delegates system-scope stop to systemctl without unmanaged signaling when root (openclaw#87577)", async () => {
     mockSystemdScope("openclaw-gateway.service");
-    stopSystemdService.mockResolvedValue(undefined);
-    await expect(runUnmanagedStop()).resolves.toEqual(
+    await expect(runDaemonStop({ json: true })).resolves.toEqual(
       expect.objectContaining({ result: "stopped" }),
     );
     expect(stopSystemdService).toHaveBeenCalled();
@@ -903,7 +808,7 @@ describe("runDaemonRestart health checks", () => {
       readActiveGatewayLockIdentity.mockResolvedValue(undefined);
       probePortUsage.mockResolvedValue(portUsage);
 
-      const outcome = runUnmanagedStop();
+      const outcome = runDaemonStop({ json: true });
       if (expectedError) {
         await expect(outcome).rejects.toThrow(expectedError);
       } else {
@@ -931,10 +836,8 @@ describe("runDaemonRestart health checks", () => {
     readActiveGatewayLockIdentity.mockResolvedValue(undefined);
     probePortUsage.mockResolvedValue("busy");
 
-    await expect(runUnmanagedStop()).rejects.toThrow(/Port 19000/);
-    expect(resolveGatewayServiceProbeHosts).toHaveBeenCalledWith(
-      expect.objectContaining({ command: serviceCommand }),
-    );
+    await expect(runDaemonStop({ json: true })).rejects.toThrow(/Port 19000/);
+    expectPartialCall(resolveGatewayServiceProbeHosts, { command: serviceCommand });
     expect(probePortUsage).toHaveBeenCalledWith(19000, ["127.0.0.1"]);
   });
   describe("external supervision", () => {
@@ -949,13 +852,11 @@ describe("runDaemonRestart health checks", () => {
 
       await expectRestartError(runDaemonRestart({ json: true }));
 
-      expect(writeJson).toHaveBeenCalledWith(
-        expect.objectContaining({
-          action: "restart",
-          ok: false,
-          error: expect.stringContaining(message),
-        }),
-      );
+      expectPartialCall(writeJson, {
+        action: "restart",
+        ok: false,
+        error: expect.stringContaining(message),
+      });
     }
 
     it("restarts through the exact running Gateway without candidate state access", async () => {
@@ -973,11 +874,13 @@ describe("runDaemonRestart health checks", () => {
         log.mock.invocationCallOrder[0]!,
       );
 
-      expect(runServiceRestart).not.toHaveBeenCalled();
-      expect(service.readCommand).not.toHaveBeenCalled();
-      expect(findInstalledSystemdGatewayScope).not.toHaveBeenCalled();
-      expect(probeGateway).not.toHaveBeenCalled();
-      expect(loadConfig).not.toHaveBeenCalled();
+      expectNoCalls(
+        runServiceRestart,
+        service.readCommand,
+        findInstalledSystemdGatewayScope,
+        probeGateway,
+        loadConfig,
+      );
       expectRestartRpc(
         {
           reason: "gateway.restart",
@@ -990,10 +893,13 @@ describe("runDaemonRestart health checks", () => {
         },
         19_455,
       );
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(clearGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-      expect(appendGatewayLifecycleAudit).toHaveBeenCalledWith({
+      expectNoCalls(
+        writeGatewayRestartIntentSync,
+        clearGatewayRestartIntentSync,
+        signalVerifiedGatewayPidSync,
+      );
+      expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(expect.anything(), {
+        interactive: true,
         action: "restart",
         source: "supervisor",
         mode: "rpc",
@@ -1022,9 +928,7 @@ describe("runDaemonRestart health checks", () => {
         18_789,
         true,
       );
-      expect(loadConfig).not.toHaveBeenCalled();
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
+      expectNoCalls(loadConfig, writeGatewayRestartIntentSync, signalVerifiedGatewayPidSync);
     });
 
     it("does not touch state when lock ownership changes before delivery", async () => {
@@ -1041,10 +945,12 @@ describe("runDaemonRestart health checks", () => {
 
       await expectExternalRestartFailure("gateway lock owner changed");
 
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(clearGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(callGatewayCli).not.toHaveBeenCalled();
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
+      expectNoCalls(
+        writeGatewayRestartIntentSync,
+        clearGatewayRestartIntentSync,
+        callGatewayCli,
+        signalVerifiedGatewayPidSync,
+      );
     });
 
     it("rejects a legacy generic restart acknowledgement", async () => {
@@ -1056,9 +962,11 @@ describe("runDaemonRestart health checks", () => {
 
       await expectExternalRestartFailure("invalid restart acknowledgement");
 
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-      expect(waitForGatewayHealthyListener).not.toHaveBeenCalled();
+      expectNoCalls(
+        writeGatewayRestartIntentSync,
+        signalVerifiedGatewayPidSync,
+        waitForGatewayHealthyListener,
+      );
     });
 
     it("fails closed before delivery for a pre-targeted-restart Gateway lock", async () => {
@@ -1070,28 +978,78 @@ describe("runDaemonRestart health checks", () => {
 
       await expectExternalRestartFailure("predates targeted restart ownership");
 
-      expect(callGatewayCli).not.toHaveBeenCalled();
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
+      expectNoCalls(callGatewayCli, writeGatewayRestartIntentSync, signalVerifiedGatewayPidSync);
     });
 
     it.each([
       ["start", () => runDaemonStart({ json: true })],
       ["stop", () => runDaemonStop({ json: true })],
       ["uninstall", () => runDaemonUninstall({ json: true })],
-      ["preserved restart", () => runDaemonRestart({ json: true, preserveDefinition: true })],
-    ])("blocks native %s lifecycle access", async (_action, run) => {
-      await expect(run()).rejects.toThrow("gateway lifecycle is managed by an external supervisor");
+      ["restart", () => runDaemonRestart({ json: true, preserveDefinition: true })],
+    ])("blocks native %s lifecycle access", async (action, run) => {
+      await expect(run()).rejects.toMatchObject({
+        humanOutput: expect.stringMatching(`^Gateway ${action} blocked: .*external supervisor`),
+      });
 
-      expect(runServiceStart).not.toHaveBeenCalled();
-      expect(runServiceRestart).not.toHaveBeenCalled();
-      expect(runServiceStop).not.toHaveBeenCalled();
-      expect(runServiceUninstall).not.toHaveBeenCalled();
-      expect(service.readCommand).not.toHaveBeenCalled();
-      expect(readActiveGatewayLockIdentity).not.toHaveBeenCalled();
-      expect(callGatewayCli).not.toHaveBeenCalled();
-      expect(writeGatewayRestartIntentSync).not.toHaveBeenCalled();
-      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
+      expectNoCalls(
+        runServiceStart,
+        runServiceRestart,
+        runServiceStop,
+        runServiceUninstall,
+        service.readCommand,
+        readActiveGatewayLockIdentity,
+        callGatewayCli,
+        writeGatewayRestartIntentSync,
+        signalVerifiedGatewayPidSync,
+      );
+    });
+  });
+  describe("fallback inspection", () => {
+    beforeEach(() => {
+      service.readCommand.mockResolvedValue(null);
+      readActiveGatewayLockIdentity.mockResolvedValue(undefined);
+    });
+    it.each(["restart command", "stop command", "stop runtime"])(
+      "does not fall back after uncertain %s cleanup",
+      async (inspection) => {
+        if (inspection === "stop runtime") {
+          vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+        }
+        const cleanupError = new CommandProcessCleanupError();
+        if (inspection === "stop runtime") {
+          service.readRuntime.mockRejectedValueOnce(cleanupError);
+        } else {
+          service.readCommand.mockRejectedValueOnce(cleanupError);
+        }
+        await expect(
+          (inspection === "restart command" ? runDaemonRestart : runDaemonStop)({ json: true }),
+        ).rejects.toBe(cleanupError);
+        expectNoCalls(runServiceRestart, signalVerifiedGatewayPidSync);
+        if (inspection === "stop runtime") {
+          expectNoCalls(
+            readActiveGatewayLockIdentity,
+            service.readCommand,
+            findVerifiedGatewayListenerPidsOnPortSync,
+          );
+        }
+      },
+    );
+
+    it("keeps unmanaged stop fallback for ordinary command inspection failures", async () => {
+      service.readCommand.mockRejectedValueOnce(new Error("inspection failed"));
+      findVerifiedGatewayListenerPidsOnPortSync.mockReturnValueOnce([4200]);
+
+      await expect(runDaemonStop({ json: true })).resolves.toEqual(
+        expect.objectContaining({ result: "stopped" }),
+      );
+
+      expect(findVerifiedGatewayListenerPidsOnPortSync).toHaveBeenCalledWith(18_789, {
+        env: process.env,
+      });
+      expect(signalVerifiedGatewayPidSync).toHaveBeenCalledWith(4200, "SIGTERM", {
+        env: process.env,
+        port: 18_789,
+      });
     });
   });
 });

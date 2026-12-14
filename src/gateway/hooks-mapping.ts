@@ -1,13 +1,20 @@
-import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
+  normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveConfigPathCandidate } from "../config/paths.js";
 import type { HookMappingConfig, HooksConfig, HookSessionMode } from "../config/types.hooks.js";
 import { resolveGmailHookMaxBytes } from "../hooks/gmail.js";
-import { importFileModule, resolveFunctionModuleExport } from "../hooks/module-loader.js";
+import { resolveFunctionModuleExport } from "../hooks/module-loader.js";
+import {
+  canonicalizeContainmentRootSync,
+  realpathViaExistingPrefixSync,
+} from "../infra/path-containment.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import type { HookMessageChannel } from "./hooks.types.js";
@@ -33,7 +40,6 @@ export type HookMappingResolved = {
   timeoutSeconds?: number;
   transform?: HookMappingTransformResolved;
   forEach?: string;
-  /** Path-scoped request body bound derived from the producer contract (e.g. gog gmail batches). */
   maxBodyBytes?: number;
 };
 
@@ -84,28 +90,11 @@ type HookMappingResult =
   | { ok: true; actions: HookAction[]; fanout: boolean; dropped: number }
   | { ok: false; error: string };
 
-// Bounded fan-out: gog gmail watch serve batches at most ~100 messages per push
-// (gogcli defaultHistoryMaxResults); anything beyond 2x that contract is a
-// pathological payload whose tail is dropped with a recorded reason instead of
-// spawning unbounded agent runs from one authenticated request.
 export const HOOK_MAPPING_FAN_OUT_MAX_ITEMS = 200;
 
-// Body bound for gmail-path hooks, derived from the producer contract OpenClaw
-// itself provisions: gog posts up to 100 history records per push (gogcli
-// internal/cmd/gmail_watch_types.go defaultHistoryMaxResults) with each body
-// truncated to hooks.gmail.maxBytes. Reserve JSON-escaping (up to ~3x for
-// escaped control chars) plus header/snippet/label overhead per message. A
-// rejected batch is never retried smaller: gog rewinds its history cursor and
-// Pub/Sub redelivers the same batch forever, so undersizing this bound wedges
-// inbound mail permanently (#120278).
 const GMAIL_HOOK_BATCH_MAX_MESSAGES = 100;
 const GMAIL_HOOK_JSON_ESCAPING_FACTOR = 3;
 const GMAIL_HOOK_PER_MESSAGE_OVERHEAD_BYTES = 8 * 1024;
-// Hard ceiling on the derived allowance: hooks.gmail.maxBytes is
-// operator-controlled and unbounded, and the batch multiplier would otherwise
-// amplify a large-but-valid setting into a hundreds-of-megabytes in-memory
-// request buffer for authenticated callers. 32 MiB covers ~100 KB per-message
-// settings; larger configs fall back to this bound.
 const GMAIL_HOOK_MAX_BODY_BYTES_CEILING = 32 * 1024 * 1024;
 
 function resolveGmailHookMaxBodyBytes(maxBytes: number): number {
@@ -124,9 +113,6 @@ const hookPresetMappings: Record<string, HookMappingConfig[]> = {
       action: "agent",
       wakeMode: "now",
       name: "Gmail",
-      // forEach dispatches one isolated run per pushed message; the templates
-      // below render against a payload holding only the current message, so
-      // messages[0] means "this message", not "the first of the batch".
       forEach: "messages",
       sessionKey: "hook:gmail:{{messages[0].id}}",
       messageTemplate:
@@ -167,11 +153,7 @@ type HookTransformFn = (
   ctx: HookMappingContext,
 ) => HookTransformResult | Promise<HookTransformResult>;
 
-/** Resolve configured hook mappings plus preset mappings into normalized matcher entries. */
-export function resolveHookMappings(
-  hooks?: HooksConfig,
-  opts?: { configDir?: string },
-): HookMappingResolved[] {
+export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] {
   const presets = hooks?.presets ?? [];
   const gmailAllowUnsafe = hooks?.gmail?.allowUnsafeExternalContent;
   const mappings: HookMappingConfig[] = [];
@@ -198,7 +180,7 @@ export function resolveHookMappings(
     return [];
   }
 
-  const configDir = path.resolve(opts?.configDir ?? path.dirname(resolveConfigPathCandidate()));
+  const configDir = path.resolve(path.dirname(resolveConfigPathCandidate()));
   const transformsRootDir = path.join(configDir, "hooks", "transforms");
   const transformsDir = resolveOptionalContainedPath(
     transformsRootDir,
@@ -211,9 +193,6 @@ export function resolveHookMappings(
   );
   return mappings.map((mapping, index) => {
     const normalized = normalizeHookMapping(mapping, index, transformsDir);
-    // Every gmail-path mapping (preset or the documented custom restricted
-    // reader) receives gog's batch payloads, so all of them inherit the
-    // producer-derived body bound.
     if (normalized.matchPath === "gmail") {
       normalized.maxBodyBytes = gmailMaxBodyBytes;
     }
@@ -279,18 +258,12 @@ async function applyFanOutMapping(
   const items = allItems.slice(0, HOOK_MAPPING_FAN_OUT_MAX_ITEMS);
   const actions: HookAction[] = [];
   for (const item of items) {
-    // Each item renders against a payload where the fan-out array holds only
-    // that item, so single-message templates like {{messages[0].id}} keep
-    // working per item and transforms see a per-item payload.
     const itemCtx: HookMappingContext = {
       ...ctx,
       payload: { ...ctx.payload, [forEachKey]: [item] },
     };
     const result = await applyMappingToContext(mapping, itemCtx);
     if (!result.ok) {
-      // A render/validation failure is a mapping bug affecting the whole
-      // batch; failing it keeps the producer retrying visibly instead of
-      // silently dropping the item.
       return result;
     }
     if (result.action) {
@@ -352,8 +325,6 @@ function normalizeForEachKey(raw: string | undefined): string | undefined {
   if (!key) {
     return undefined;
   }
-  // Fan-out replaces one top-level payload key with a single-item array per
-  // dispatch; nested paths would require rebuilding arbitrary object graphs.
   if (/[.[\]]/.test(key) || isBlockedObjectKey(key)) {
     throw new Error(`Hook mapping forEach must be a top-level payload key: ${raw}`);
   }
@@ -361,18 +332,10 @@ function normalizeForEachKey(raw: string | undefined): string | undefined {
 }
 
 function mappingMatches(mapping: HookMappingResolved, ctx: HookMappingContext) {
-  if (mapping.matchPath) {
-    if (mapping.matchPath !== normalizeHookMatchPath(ctx.path)) {
-      return false;
-    }
-  }
-  if (mapping.matchSource) {
-    const source = readStringValue(ctx.payload.source);
-    if (!source || source !== mapping.matchSource) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    (!mapping.matchPath || mapping.matchPath === normalizeHookMatchPath(ctx.path)) &&
+    (!mapping.matchSource || mapping.matchSource === readStringValue(ctx.payload.source))
+  );
 }
 
 function buildActionFromMapping(mapping: HookMappingResolved, ctx: HookMappingContext): HookAction {
@@ -417,7 +380,10 @@ function mergeAction(base: HookAction, override: HookTransformResult): HookMappi
   if (kind === "wake") {
     const baseWake = base.kind === "wake" ? base : undefined;
     const text = typeof override.text === "string" ? override.text : (baseWake?.text ?? "");
-    const mode = override.mode === "next-heartbeat" ? "next-heartbeat" : (baseWake?.mode ?? "now");
+    const mode =
+      override.mode === "now" || override.mode === "next-heartbeat"
+        ? override.mode
+        : (baseWake?.mode ?? "now");
     return validateAction({
       kind: "wake",
       mappingId: base.mappingId,
@@ -432,7 +398,9 @@ function mergeAction(base: HookAction, override: HookTransformResult): HookMappi
   const message =
     typeof override.message === "string" ? override.message : (baseAgent?.message ?? "");
   const wakeMode =
-    override.wakeMode === "next-heartbeat" ? "next-heartbeat" : (baseAgent?.wakeMode ?? "now");
+    override.wakeMode === "now" || override.wakeMode === "next-heartbeat"
+      ? override.wakeMode
+      : (baseAgent?.wakeMode ?? "now");
   return validateAction({
     kind: "agent",
     mappingId: base.mappingId,
@@ -498,8 +466,6 @@ function resolveMergedSessionKeySource(
   if (typeof override.sessionKey === "string") {
     const normalizedSessionKey = normalizeOptionalString(override.sessionKey);
     if (!normalizedSessionKey) {
-      // Empty transform overrides behave like an absent sessionKey and fall
-      // through to the default/generated key path later in hook dispatch.
       return undefined;
     }
     return override.sessionKeySource === "static" ? "static" : "templated";
@@ -518,11 +484,12 @@ async function loadTransform(transform: HookMappingTransformResolved): Promise<H
     return cached;
   }
   const generation = transformCacheBustVersion;
-  const mod = await importFileModule({
-    modulePath: transform.modulePath,
-    cacheBust: true,
-    nowMs: generation,
-  });
+  const revision = createHash("sha256")
+    .update(await readFile(transform.modulePath))
+    .digest("hex");
+  const mod: Record<string, unknown> = await import(
+    `${pathToFileURL(transform.modulePath).href}?v=${revision}`
+  );
   const fn = resolveFunctionModuleExport<HookTransformFn>({
     mod,
     exportName: transform.exportName,
@@ -537,56 +504,18 @@ async function loadTransform(transform: HookMappingTransformResolved): Promise<H
   return fn;
 }
 
-function safeRealpathSync(candidate: string): string | null {
-  try {
-    // Hook containment prefers native canonicalization when Node exposes it.
-    // Keep the plain fallback only for runtimes without the native entrypoint.
-    const nativeRealpath = fs.realpathSync.native as ((path: string) => string) | undefined;
-    return nativeRealpath ? nativeRealpath(candidate) : fs.realpathSync(candidate);
-  } catch {
-    return null;
-  }
-}
-
-function resolveExistingAncestor(candidate: string): string | null {
-  let current = path.resolve(candidate);
-  while (true) {
-    if (fs.existsSync(current)) {
-      return current;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      return null;
-    }
-    current = parent;
-  }
-}
-
 function resolveContainedPath(baseDir: string, target: string, label: string): string {
   const base = path.resolve(baseDir);
   const trimmed = target?.trim();
   if (!trimmed) {
     throw new Error(`${label} module path is required`);
   }
-  // Drive-less rooted Windows paths resolve on the process drive, not the hook root's drive.
   const resolved = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(base, trimmed);
-  if (!isPathInside(base, resolved)) {
+  const canonical = realpathViaExistingPrefixSync(resolved);
+  if (!canonical || !isPathInside(canonicalizeContainmentRootSync(base), canonical)) {
     throw new Error(`${label} module path must be within ${base}: ${target}`);
   }
-
-  // Block symlink escapes for existing path segments while preserving current
-  // behavior for not-yet-created files.
-  const baseRealpath = safeRealpathSync(base);
-  const existingAncestor = resolveExistingAncestor(resolved);
-  const existingAncestorRealpath = existingAncestor ? safeRealpathSync(existingAncestor) : null;
-  if (
-    baseRealpath &&
-    existingAncestorRealpath &&
-    !isPathInside(baseRealpath, existingAncestorRealpath)
-  ) {
-    throw new Error(`${label} module path must be within ${base}: ${target}`);
-  }
-  return resolved;
+  return canonical;
 }
 
 function resolveOptionalContainedPath(
@@ -602,14 +531,7 @@ function resolveOptionalContainedPath(
 }
 
 export function normalizeHookMatchPath(raw?: string): string | undefined {
-  if (!raw) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return trimmed.replace(/^\/+/, "").replace(/\/+$/, "");
+  return normalizeOptionalString(raw)?.replace(/^\/+/, "").replace(/\/+$/, "");
 }
 
 function renderOptional(value: string | undefined, ctx: HookMappingContext) {
@@ -621,9 +543,6 @@ function renderOptional(value: string | undefined, ctx: HookMappingContext) {
 }
 
 function renderTemplate(template: string, ctx: HookMappingContext) {
-  if (!template) {
-    return "";
-  }
   return template.replace(/\{\{\s*([^}]+)\s*\}\}/g, (_, expr: string) => {
     const value = resolveTemplateExpr(expr.trim(), ctx);
     if (value === undefined || value === null) {
@@ -647,7 +566,7 @@ function resolveTemplateExpr(expr: string, ctx: HookMappingContext) {
     return new Date().toISOString();
   }
   if (expr.startsWith("headers.")) {
-    return getByPath(ctx.headers, expr.slice("headers.".length));
+    return getByPath(ctx.headers, normalizeLowercaseStringOrEmpty(expr.slice("headers.".length)));
   }
   if (expr.startsWith("query.")) {
     return getByPath(

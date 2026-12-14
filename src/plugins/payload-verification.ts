@@ -1,4 +1,3 @@
-// Static payload checks for installed plugins after a core update swaps package files.
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -7,6 +6,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { pathExists } from "../infra/fs-safe.js";
+import { safeStat } from "../infra/path-existence.js";
 import { resolveUserPath } from "../utils.js";
 import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
@@ -22,14 +22,9 @@ import {
   auditOpenClawPeerDependencyLink,
   resolveOpenClawHostDependency,
 } from "./plugin-peer-link.js";
-import type { PluginVerificationFailureReason } from "./runtime-degraded-state.js";
+import type { PluginVerificationFailure } from "./runtime-degraded-state.js";
 
-export type PluginPayloadSmokeFailure = {
-  pluginId: string;
-  installPath?: string;
-  reason: PluginVerificationFailureReason;
-  detail: string;
-};
+export type PluginPayloadSmokeFailure = PluginVerificationFailure;
 
 export type PluginPayloadSmokeResult = {
   checked: string[];
@@ -57,19 +52,15 @@ export function isPayloadMissing(env: NodeJS.ProcessEnv, rawInstallPath?: string
   );
 }
 
-/** Finds tracked install records whose package payload is absent on disk. */
 export async function collectMissingPluginInstallPayloads(params: {
   records: Record<string, PluginInstallRecord>;
   config?: OpenClawConfig;
-  skipDisabledPlugins?: boolean;
-  syncOfficialPluginInstalls?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<MissingPluginInstallPayload[]> {
   const env = params.env ?? process.env;
-  const normalizedPluginConfig =
-    params.skipDisabledPlugins && params.config
-      ? normalizePluginsConfig(params.config.plugins)
-      : undefined;
+  const normalizedPluginConfig = params.config
+    ? normalizePluginsConfig(params.config.plugins)
+    : undefined;
   const missing: MissingPluginInstallPayload[] = [];
   for (const [pluginId, record] of Object.entries(params.records).toSorted(([left], [right]) =>
     left.localeCompare(right),
@@ -77,12 +68,14 @@ export async function collectMissingPluginInstallPayloads(params: {
     if (!TRACKED_SOURCES.has(record.source)) {
       continue;
     }
-    const officialNpmSpec = params.syncOfficialPluginInstalls
-      ? resolveTrustedSourceLinkedOfficialNpmInstall({ pluginId, record })?.npmSpec
-      : undefined;
-    const officialClawHubSpec = params.syncOfficialPluginInstalls
-      ? resolveTrustedSourceLinkedOfficialClawHubInstall({ pluginId, record })?.clawhubSpec
-      : undefined;
+    const officialNpmSpec = resolveTrustedSourceLinkedOfficialNpmInstall({
+      pluginId,
+      record,
+    })?.npmSpec;
+    const officialClawHubSpec = resolveTrustedSourceLinkedOfficialClawHubInstall({
+      pluginId,
+      record,
+    })?.clawhubSpec;
     if (normalizedPluginConfig && params.config) {
       const enableState = resolveEffectiveEnableState({
         id: pluginId,
@@ -126,7 +119,6 @@ export async function collectMissingPluginInstallPayloads(params: {
   return missing;
 }
 
-/** Check package entries and bundle manifests without executing plugins before Gateway restart. */
 export async function runPluginPayloadSmokeCheck(params: {
   records: Record<string, PluginInstallRecord>;
   env: NodeJS.ProcessEnv;
@@ -199,7 +191,6 @@ export async function runPluginPayloadSmokeCheck(params: {
   return { checked, failures };
 }
 
-/** Verifies the exact manifest records selected for this process. */
 export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
   plugins: readonly Pick<PluginManifestRecord, "id" | "rootDir" | "format">[];
   env: NodeJS.ProcessEnv;
@@ -214,7 +205,6 @@ export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
       } satisfies PluginInstallRecord,
     ]),
   );
-  // Manifest snapshots do not carry install ownership; their synthetic npm source is not a ledger.
   return await runPluginPayloadSmokeCheck({
     records,
     env: params.env,
@@ -263,28 +253,17 @@ function formatPackagePayloadReadFailure(params: {
   installPath: string;
   packagePayload: Exclude<PackagePayloadManifestReadResult, { status: "present" }>;
 }): PluginPayloadSmokeFailure {
-  if (params.packagePayload.status === "unreadable") {
-    const packageJsonPath = path.join(params.installPath, "package.json");
-    return {
-      pluginId: params.pluginId,
-      installPath: params.installPath,
-      reason: "unreadable-package-json",
-      detail: `Could not read package.json at ${packageJsonPath}: ${params.packagePayload.error}`,
-    };
-  }
-  if (params.packagePayload.status === "invalid") {
-    return {
-      pluginId: params.pluginId,
-      installPath: params.installPath,
-      reason: "invalid-package-json",
-      detail: `Could not parse package.json: ${params.packagePayload.error}`,
-    };
-  }
+  const { pluginId, installPath, packagePayload } = params;
   return {
-    pluginId: params.pluginId,
-    installPath: params.installPath,
-    reason: "missing-package-json",
-    detail: `package.json is missing under ${params.installPath}`,
+    pluginId,
+    installPath,
+    reason: `${packagePayload.status}-package-json`,
+    detail:
+      packagePayload.status === "unreadable"
+        ? `Could not read package.json at ${path.join(installPath, "package.json")}: ${packagePayload.error}`
+        : packagePayload.status === "invalid"
+          ? `Could not parse package.json: ${packagePayload.error}`
+          : `package.json is missing under ${installPath}`,
   };
 }
 
@@ -307,7 +286,6 @@ async function validatePackagePayload(params: {
   const failures: PluginPayloadSmokeFailure[] = [];
 
   const hostDependency = resolveOpenClawHostDependency(params.manifest);
-  // Older non-npm installs never guaranteed direct host links; only npm ownership can repair them.
   if (
     hostDependency &&
     (hostDependency.declaration === "peerDependencies" ||
@@ -332,25 +310,21 @@ async function validatePackagePayload(params: {
   }
 
   const extensionResolution = resolvePackageExtensionEntries(params.manifest);
-  if (extensionResolution.status === "invalid" || extensionResolution.status === "empty") {
-    failures.push({
-      pluginId: params.pluginId,
-      installPath: params.installPath,
-      reason: "missing-extension-entry",
-      detail: `Plugin extension entry validation failed: ${
-        extensionResolution.status === "invalid"
-          ? extensionResolution.error
-          : "package.json openclaw.extensions is empty"
-      }`,
-    });
-    return failures;
-  }
-  if (extensionResolution.status === "ok") {
-    const extensionValidation = await validatePackageExtensionEntriesForInstall({
-      packageDir: params.installPath,
-      extensions: extensionResolution.entries,
-      manifest: params.manifest,
-    });
+  if (extensionResolution.status !== "missing") {
+    const extensionValidation =
+      extensionResolution.status === "ok"
+        ? await validatePackageExtensionEntriesForInstall({
+            packageDir: params.installPath,
+            extensions: extensionResolution.entries,
+            manifest: params.manifest,
+          })
+        : {
+            ok: false,
+            error:
+              extensionResolution.status === "invalid"
+                ? extensionResolution.error
+                : "package.json openclaw.extensions is empty",
+          };
     if (!extensionValidation.ok) {
       failures.push({
         pluginId: params.pluginId,
@@ -360,13 +334,9 @@ async function validatePackagePayload(params: {
       });
     }
 
-    // Native plugin loading follows the declared extensions, not npm's main.
-    // Checking both would quarantine a loadable plugin or duplicate its real entry failure.
     return failures;
   }
 
-  // Without native extension metadata, only check an explicitly declared npm
-  // main. Conditional exports remain outside this static smoke-check contract.
   if (typeof params.manifest.main !== "string" || !params.manifest.main.trim()) {
     return failures;
   }
@@ -434,8 +404,4 @@ function validateBundleInstallRecordPayload(params: {
       : "invalid-bundle-manifest",
     detail: `Bundle manifest validation failed: ${bundleManifest.error}`,
   };
-}
-
-async function safeStat(target: string): Promise<import("node:fs").Stats | null> {
-  return await fs.stat(target).catch(() => null);
 }

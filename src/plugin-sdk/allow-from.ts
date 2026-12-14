@@ -3,6 +3,7 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "../../packages/normalization-core/src/string-normalization.js";
+import type { ChannelResolveResult } from "../channels/plugins/types.adapters.js";
 export { isAllowedParsedChatSender } from "../channels/plugins/chat-target-prefixes.js";
 
 export type {
@@ -34,11 +35,8 @@ export {
   summarizeMapping,
 } from "../channels/allowlists/resolve-utils.js";
 
-/** Lowercase and optionally strip prefixes from allowlist entries before sender comparisons. */
 export function formatAllowFromLowercase(params: {
-  /** Raw allowlist entries from config or channel-specific overrides. */
   allowFrom: Array<string | number>;
-  /** Optional prefix remover for channel aliases such as `tg:` or `zalo:`. */
   stripPrefixRe?: RegExp;
 }): string[] {
   return normalizeStringEntries(params.allowFrom)
@@ -47,11 +45,8 @@ export function formatAllowFromLowercase(params: {
     .filter((entry): entry is string => Boolean(entry));
 }
 
-/** Normalize allowlist entries through a channel-provided parser or canonicalizer. */
 export function formatNormalizedAllowFromEntries(params: {
-  /** Raw allowlist entries from config or channel-specific overrides. */
   allowFrom: Array<string | number>;
-  /** Channel-specific canonicalizer; empty results are omitted. */
   normalizeEntry: (entry: string) => string | undefined | null;
 }): string[] {
   return normalizeStringEntries(params.allowFrom)
@@ -61,7 +56,6 @@ export function formatNormalizedAllowFromEntries(params: {
 
 type ParsedAllowFromEntry = { value: string } | { error: string };
 
-/** Parse, validate, and deduplicate setup allow-from entries with wildcard support. */
 export function parseAllowFromEntries(
   raw: string,
   parseEntry: (entry: string) => ParsedAllowFromEntry,
@@ -81,7 +75,6 @@ export function parseAllowFromEntries(
   return { entries: uniqueStrings(normalizeStringEntries(entries)) };
 }
 
-/** Resolve basic setup allow-from entries when a channel token is available. */
 export async function resolveBasicAllowFromEntries(params: {
   token?: string | null;
   entries: string[];
@@ -101,13 +94,9 @@ export async function resolveBasicAllowFromEntries(params: {
   }));
 }
 
-/** Check whether a sender id matches a simple normalized allowlist with wildcard support. */
 export function isNormalizedSenderAllowed(params: {
-  /** Sender id or handle to compare after string coercion and lowercase normalization. */
   senderId: string | number;
-  /** Raw allowlist entries; `*` allows every sender. */
   allowFrom: Array<string | number>;
-  /** Optional prefix remover applied to allowlist entries before comparison. */
   stripPrefixRe?: RegExp;
 }): boolean {
   const normalizedAllow = formatAllowFromLowercase({
@@ -115,7 +104,6 @@ export function isNormalizedSenderAllowed(params: {
     stripPrefixRe: params.stripPrefixRe,
   });
   if (normalizedAllow.length === 0) {
-    // Empty allowlists deny by default; callers must opt into wildcard access explicitly.
     return false;
   }
   if (normalizedAllow.includes("*")) {
@@ -125,38 +113,10 @@ export function isNormalizedSenderAllowed(params: {
   return sender ? normalizedAllow.includes(sender) : false;
 }
 
-/** Serializable allowlist resolution record used by setup/status UI surfaces. */
-export type BasicAllowlistResolutionEntry = {
-  /** Original allowlist input. */
-  input: string;
-  /** Whether resolution found a concrete account/user id. */
-  resolved: boolean;
-  /** Resolved id when available. */
-  id?: string;
-  /** Resolved display name when available. */
-  name?: string;
-  /** Optional resolver note for UI or docs output. */
-  note?: string;
-};
+export type BasicAllowlistResolutionEntry = ChannelResolveResult;
 
-/** Clone allowlist resolution entries into a plain serializable shape for UI and docs output. */
-export function mapBasicAllowlistResolutionEntries(
-  entries: BasicAllowlistResolutionEntry[],
-): BasicAllowlistResolutionEntry[] {
-  return entries.map((entry) => ({
-    input: entry.input,
-    resolved: entry.resolved,
-    id: entry.id,
-    name: entry.name,
-    note: entry.note,
-  }));
-}
-
-/** Map allowlist inputs sequentially so resolver side effects stay ordered and predictable. */
 export async function mapAllowlistResolutionInputs<T>(params: {
-  /** Ordered allowlist inputs to resolve. */
   inputs: string[];
-  /** Resolver callback invoked once per input in order. */
   mapInput: (input: string) => Promise<T> | T;
 }): Promise<T[]> {
   const results: T[] = [];

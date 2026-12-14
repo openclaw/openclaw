@@ -50,25 +50,19 @@ function createSessionNodes(db: DatabaseSync): void {
   `);
 }
 
-type LegacySessionMigrationSelect = { columns: string; sql: string };
-
-/** Live entries take precedence over routes, then retained generations. */
-function createLegacySessionNodeSelects(
-  db: DatabaseSync,
-): Array<LegacySessionMigrationSelect & { replace: boolean }> {
-  const selects: Array<LegacySessionMigrationSelect & { replace: boolean }> = [];
+function backfillSessionNodes(db: DatabaseSync): void {
   const entryColumns = readSqliteTableColumns(db, "session_entries");
+  const routeColumns = readSqliteTableColumns(db, "session_routes");
   if (entryColumns) {
     const status = migratedColumn(entryColumns, "status", "NULL");
-    selects.push({
-      replace: true,
-      columns: `session_key, current_session_id, entry_json, updated_at, status,
+    db.exec(`INSERT OR REPLACE INTO session_nodes (
+        session_key, current_session_id, entry_json, updated_at, status,
         created_at, created_via, created_actor_type, created_actor_id,
         parent_session_key, spawned_by, fork_source_session_key,
         fork_source_session_id, fork_source_entry_id, label, display_name,
         category, icon, pinned_at, archived_at, last_read_at,
-        last_interaction_at, last_activity_at`,
-      sql: `SELECT
+        last_interaction_at, last_activity_at
+      ) SELECT
         session_key,
         session_id,
         entry_json,
@@ -104,55 +98,32 @@ function createLegacySessionNodeSelects(
         ${jsonNumber("$.lastReadAt")},
         ${jsonNumber("$.lastInteractionAt")},
         ${jsonNumber("$.lastActivityAt")}
-      FROM session_entries`,
-    });
+      FROM session_entries;`);
   }
-  if (readSqliteTableColumns(db, "session_routes")) {
-    selects.push({
-      replace: false,
-      columns: `session_key, current_session_id, entry_json, updated_at`,
-      sql: `SELECT session_key, session_id, '{}', updated_at
-      FROM session_routes`,
-    });
+  if (routeColumns) {
+    db.exec(`INSERT OR IGNORE INTO session_nodes
+      (session_key, current_session_id, entry_json, updated_at)
+      SELECT session_key, session_id, '{}', updated_at FROM session_routes;`);
   }
-  // Legacy history can contain a generation whose key has neither a live entry
-  // nor a route. It still needs one node owner so the flipped FK can retain it.
-  selects.push({
-    replace: false,
-    columns: `session_key, current_session_id, entry_json, updated_at`,
-    sql: `SELECT session_key, session_id, '{}', updated_at
-    FROM sessions`,
-  });
-  return selects;
+  db.exec(`INSERT OR IGNORE INTO session_nodes
+    (session_key, current_session_id, entry_json, updated_at)
+    SELECT session_key, session_id, '{}', updated_at FROM sessions;`);
 }
 
-function backfillSessionNodes(db: DatabaseSync): void {
-  for (const projection of createLegacySessionNodeSelects(db)) {
-    db.exec(`INSERT OR ${projection.replace ? "REPLACE" : "IGNORE"} INTO session_nodes
-      (${projection.columns}) ${projection.sql};`);
-  }
-}
-
-/** Project the legacy window owner with the migration's entry/route precedence. */
-function createLegacySessionWindowSelect(
-  db: DatabaseSync,
-  source: "sessions" | "session_windows",
-): LegacySessionMigrationSelect | undefined {
+function createLegacySessionWindowSelect(db: DatabaseSync) {
   const columns = readSqliteTableColumns(db, "sessions");
   if (!columns) {
     return undefined;
   }
   const entryColumns = readSqliteTableColumns(db, "session_entries");
   const routeColumns = readSqliteTableColumns(db, "session_routes");
-  // Keep owner preference local to each scalar query: supported SQLite 3.51
-  // cannot resolve an outer column reference from a correlated ORDER BY.
   const ownerValue = (
     table: "session_entries" | "session_routes",
     column: "session_key" | "entry_json",
   ) => `(SELECT candidate.${column}
         FROM ${table} AS candidate
-        INNER JOIN ${source} AS owner_window ON owner_window.session_id = candidate.session_id
-        WHERE candidate.session_id = ${source}.session_id
+        INNER JOIN session_windows AS owner_window ON owner_window.session_id = candidate.session_id
+        WHERE candidate.session_id = session_windows.session_id
         ORDER BY CASE WHEN candidate.session_key = owner_window.session_key THEN 0 ELSE 1 END,
                  candidate.updated_at DESC,
                  candidate.session_key ASC
@@ -199,17 +170,15 @@ function createLegacySessionWindowSelect(
       ${migratedColumn(columns, "parent_session_key", "NULL")},
       ${migratedColumn(columns, "spawned_by", "NULL")},
       ${migratedColumn(columns, "display_name", "NULL")}
-    FROM ${source}`,
+    FROM session_windows`,
   };
 }
 
 function migrateSessionWindows(db: DatabaseSync): void {
-  const projection = createLegacySessionWindowSelect(db, "session_windows");
+  const projection = createLegacySessionWindowSelect(db);
   if (!projection) {
     return;
   }
-  // SQLite rewrites child FK targets on RENAME even while enforcement is off.
-  // Rebuilding under the renamed owner keeps every transcript child attached.
   db.exec("ALTER TABLE sessions RENAME TO session_windows;");
   db.exec(`
     DROP TABLE IF EXISTS session_windows_new;
@@ -406,7 +375,6 @@ function rebuildTranscriptIndexState(db: DatabaseSync): void {
   `);
 }
 
-/** Replace split entry/route roots with logical nodes and generation windows. */
 export function migrateSessionNodesAndWindows(db: DatabaseSync, previousVersion: number): void {
   if (previousVersion >= SESSION_NODE_SCHEMA_VERSION || !readSqliteTableColumns(db, "sessions")) {
     return;

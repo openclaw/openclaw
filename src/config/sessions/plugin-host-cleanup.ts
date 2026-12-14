@@ -3,25 +3,16 @@ import { normalizeSessionEntrySlotKey } from "../../plugins/session-entry-slot-k
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../sessions/session-key-utils.js";
 import type { SessionEntry } from "./types.js";
 
-/** Cleanup variants owned by plugin host lifecycle paths. */
 type PluginHostSessionCleanupMode = "plugin-owned-state" | "promoted-slots";
 
 export type PluginHostSessionCleanupStoreParams = {
-  /** Agent that owns the resolved session store target. */
   agentId?: string;
-  /** Cleanup mode chosen by the plugin host lifecycle reason. */
   mode: PluginHostSessionCleanupMode;
-  /** Plugin owner to clear. Omit only for session-scoped all-plugin cleanup. */
   pluginId?: string;
-  /** Optional canonical key, alias, or runtime session id filter. */
   sessionKey?: string;
-  /** Promoted SessionEntry slots declared by the plugin registry. */
   sessionEntrySlotKeys?: ReadonlySet<string>;
-  /** Locked-harness ids whose sessions this cleanup must leave untouched. */
   preserveLockedHarnessIds?: ReadonlySet<string>;
-  /** Per-store SQLite transaction boundary. */
   storePath: string;
-  /** Cancels the cleanup before persistence when host lifecycle state changes. */
   shouldCleanup?: () => boolean;
 };
 
@@ -68,7 +59,6 @@ function clearPromotedSessionEntrySlots(
   if (!options.pruneSlotOwnership || !entry.pluginExtensionSlotKeys) {
     return;
   }
-  // Restart cleanup prunes only ownership for slot keys that disappeared from the new registry.
   for (const [ownerPluginId, record] of Object.entries(entry.pluginExtensionSlotKeys)) {
     if (pluginId && ownerPluginId !== pluginId) {
       continue;
@@ -88,7 +78,6 @@ function clearPromotedSessionEntrySlots(
   }
 }
 
-/** Clears plugin-owned extension state from one session entry. */
 export function clearPluginOwnedSessionState(
   entry: SessionEntry,
   pluginId?: string,
@@ -128,14 +117,13 @@ function hasPromotedSessionEntrySlot(
 
 export function matchesPluginHostCleanupSession(
   entryKey: string,
-  entry: SessionEntry,
+  entry: Pick<SessionEntry, "sessionId">,
   sessionKey?: string,
 ): boolean {
   const normalizedSessionKey = normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
   if (!normalizedSessionKey) {
     return true;
   }
-  // Only session keys have opaque peer spans; runtime IDs remain case-insensitive.
   return (
     normalizeSessionKeyPreservingOpaquePeerIds(entryKey) === normalizedSessionKey ||
     entry.sessionId.trim().toLowerCase() === sessionKey?.trim().toLowerCase()

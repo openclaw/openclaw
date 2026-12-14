@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { CompilerOptions } from "typescript/unstable/sync";
+import type { CompilerOptions } from "typescript/sync";
 import {
   ARTIFACT_CACHE_VERSION,
   portableRelativePath,
   listCacheFiles,
   type ArtifactRecord,
 } from "./build-artifact-cache.mts";
-import { readNativeTypeScriptConfig } from "./native-typescript-config.mts";
+import {
+  createNativeTypeScriptConfigReader,
+  readNativeTypeScriptConfig,
+} from "./native-typescript-config.mts";
 
 type CompilerInputPolicy = {
   toolchainFiles: string[];
@@ -19,36 +22,15 @@ type CompilerInputPolicy = {
 };
 type TopologyEntry = { id: string; name: string; directory: string; file?: string };
 type NamespaceDirectory = { directory: string; realDirectory: string; installed: boolean };
-type CapturedInput = { bytes: Buffer; hash: string; ctimeMs: number; dev: number; ino: number };
+type CapturedInput = { bytes: Buffer; hash: string };
 const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const PREPARATION_CONCURRENCY = 16;
 
-function diagnosticJson(value: object) {
-  // JSON escapes C0 controls but leaves terminal controls and bidi formatting literal.
-  return JSON.stringify(value).replace(
-    /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
-
-function namespaceEntries(
-  entries: TopologyEntry[],
-  outputRoot?: string,
-  producedFiles?: ReadonlySet<string>,
-  previousEntries?: TopologyEntry[],
-) {
-  const previousIds = previousEntries && new Set(previousEntries.map(({ id }) => id));
+function namespaceEntries(entries: TopologyEntry[], outputRoot?: string) {
   return entries.filter(
-    ({ id, name, directory, file }) =>
-      (!outputRoot ||
-        (directory !== outputRoot && !directory.startsWith(`${outputRoot}${path.sep}`))) &&
-      !(
-        previousIds &&
-        !previousIds.has(id) &&
-        name === id &&
-        file !== undefined &&
-        producedFiles?.has(file)
-      ),
+    ({ directory }) =>
+      !outputRoot ||
+      (directory !== outputRoot && !directory.startsWith(`${outputRoot}${path.sep}`)),
   );
 }
 
@@ -56,16 +38,16 @@ function skipNamespaceEntry(id: string, name: string, installed: boolean) {
   return (
     id === ".ci-harness" ||
     id === ".worktrees" ||
-    // Tests create and remove fixture packages here while sibling compilers run.
-    // Only checkout-root scratch is excluded; workspace and installed inputs still count.
     id === ".tmp" ||
+    id === ".openclaw/tmp" ||
     id === ".cache/openclaw-pnpm-store" ||
     id === ".cache/vitest" ||
+    id === ".cache/openclaw-vitest-fs-cache" ||
+    id === ".cache/openclaw-node-compile-cache" ||
     id === "apps/macos/.build" ||
     id === "apps/macos/.build-local" ||
     id === "apps/macos-mlx-tts/.build" ||
     (!installed && [".git", ".artifacts", ".claude", ".agents", ".local", "dist"].includes(name)) ||
-    // Installed tool scratch is not resolvable; pnpm's package store is.
     (installed && name !== ".pnpm" && name.startsWith(".")) ||
     /^extensions\/[^/]+\/(?:__rootdir_boundary_canary__\.ts|tsconfig\.rootdir-canary\.json)$/u.test(
       id,
@@ -156,7 +138,6 @@ function prepareNamespace(rootDir: string) {
               expand(context, result.entries);
             }
           }
-          // Speculative errors matter only if the ordered visitor admits this path.
           directory.complete(result);
         })
         .finally(() => {
@@ -198,15 +179,14 @@ async function prepareBatches<T>(values: T[], prepare: (value: T) => Promise<unk
   }
 }
 
-/** One phase owns all byte reads; freshness never trusts persisted timestamps. */
 export class CompilerInputSnapshot {
   private readonly files = new Map<string, CapturedInput>();
-  private sealedInputs?: ReadonlyMap<string, CapturedInput>;
   private readonly configs = new Map<
     string,
     { files: string[]; roots: string[]; options: CompilerOptions }
   >();
   private topology?: TopologyEntry[];
+  private ancestors?: TopologyEntry[];
   private readonly namespaceDigests = new Map<string | undefined, string>();
   private generatorInputs?: string[];
   private readonly policy: CompilerInputPolicy;
@@ -224,39 +204,24 @@ export class CompilerInputSnapshot {
   }
 
   private read(file: string) {
-    // Admit the same spelling used for reads and prior-snapshot keys, including Windows aliases.
+    const captured = this.files.get(path.resolve(this.rootDir, file));
+    if (captured) {
+      return captured;
+    }
     const absolute = this.inputPath(file);
     let entry = this.files.get(absolute);
     if (!entry) {
-      const before = fs.statSync(absolute);
-      const bytes = fs.readFileSync(absolute);
-      const after = fs.statSync(absolute);
-      entry = this.capture(absolute, before, bytes, after);
+      entry = this.capture(absolute, fs.readFileSync(absolute));
     }
     return entry;
   }
 
-  private capture(file: string, before: fs.Stats, bytes: Buffer, after: fs.Stats) {
-    if (
-      before.ctimeMs !== after.ctimeMs ||
-      before.dev !== after.dev ||
-      before.ino !== after.ino ||
-      before.size !== after.size
-    ) {
-      throw new Error(`Boundary input changed while reading: ${file}`);
-    }
-    const entry = {
-      bytes,
-      hash: digest(bytes),
-      ctimeMs: after.ctimeMs,
-      dev: after.dev,
-      ino: after.ino,
-    };
+  private capture(file: string, bytes: Buffer) {
+    const entry = { bytes, hash: digest(bytes) };
     this.files.set(file, entry);
     return entry;
   }
 
-  /** Prefetch I/O while the shared ordered visitor retains namespace ownership. */
   async prepare() {
     if (this.topology === undefined) {
       const directories = prepareNamespace(this.rootDir);
@@ -275,10 +240,7 @@ export class CompilerInputSnapshot {
       [...new Set(this.toolInputs().map((file) => this.inputPath(file)))],
       async (file) => {
         if (!this.files.has(file)) {
-          const before = await fs.promises.stat(file);
-          const bytes = await fs.promises.readFile(file);
-          const after = await fs.promises.stat(file);
-          this.capture(file, before, bytes, after);
+          this.capture(file, await fs.promises.readFile(file));
         }
       },
     );
@@ -286,19 +248,33 @@ export class CompilerInputSnapshot {
 
   hash = (file: string) => this.read(file).hash;
 
-  /** Supply the compiler with the same captured bytes that sealing will verify. */
   readText = (file: string) => this.read(file).bytes.toString("utf8");
 
-  private config(file: string) {
+  prepareConfigs(files: string[]) {
+    using reader = createNativeTypeScriptConfigReader({
+      cwd: this.rootDir,
+      readFile: this.readText,
+      assertInput: this.policy.assertInput,
+    });
+    for (const file of files) {
+      this.config(file, reader.read);
+    }
+  }
+
+  private config(
+    file: string,
+    read = (configFileName: string) =>
+      readNativeTypeScriptConfig({
+        cwd: this.rootDir,
+        configFileName,
+        readFile: this.readText,
+        assertInput: this.policy.assertInput,
+      }),
+  ) {
     let result = this.configs.get(file);
     if (!result) {
       try {
-        const parsed = readNativeTypeScriptConfig({
-          cwd: this.rootDir,
-          configFileName: this.inputPath(file),
-          readFile: this.readText,
-          assertInput: this.policy.assertInput,
-        });
+        const parsed = read(this.inputPath(file));
         result = {
           files: parsed.configFiles,
           roots: parsed.fileNames.toSorted(),
@@ -329,8 +305,6 @@ export class CompilerInputSnapshot {
       ) {
         return;
       }
-      // A local alias may precede an installed package, whose dist must count.
-      // Upgrade that traversal once; active ancestors still fence link cycles.
       visited.set(realDirectory, installed);
       active.add(realDirectory);
       const entries = (yield { directory, realDirectory, installed }).toSorted((left, right) =>
@@ -348,8 +322,6 @@ export class CompilerInputSnapshot {
         let canonical = canonicalFile;
         let isDirectory = entry.isDirectory();
         if (entry.isSymbolicLink()) {
-          // Resolve entries beneath the parent we enumerated. Windows relative
-          // links reached through a junction can otherwise follow a different alias.
           add(`${id}->${fs.readlinkSync(canonicalFile)}`);
           try {
             isDirectory = fs.statSync(canonicalFile).isDirectory();
@@ -361,7 +333,6 @@ export class CompilerInputSnapshot {
             continue;
           }
           add(`${id}:${isDirectory ? "directory" : "file"}`);
-          // The first link's text can stay unchanged while a later link retargets.
           canonical = fs.realpathSync.native(canonicalFile);
           const relativeTarget = portableRelativePath(rootDir, canonical);
           const target =
@@ -373,8 +344,6 @@ export class CompilerInputSnapshot {
           add(`${id}:target:${target}`);
         }
         if (isDirectory) {
-          // Native declaration module naming can resolve an empty package
-          // directory. Its presence is a dependency lookup fact even without files.
           if (
             !entry.isSymbolicLink() &&
             !entry.name.startsWith(".") &&
@@ -384,8 +353,6 @@ export class CompilerInputSnapshot {
           ) {
             add(`${id}:directory`);
           }
-          // Extend native-canonical parents; resolve only links so Windows aliases
-          // share output ownership without rewalking every ancestor.
           yield* visit(file, canonical, installed || entry.name === "node_modules");
         } else if (/\.(?:[cm]?[jt]sx?|json)$/u.test(entry.name)) {
           add(id, canonicalFile);
@@ -393,12 +360,17 @@ export class CompilerInputSnapshot {
       }
       active.delete(realDirectory);
     };
-    // A failed lookup can be outside declared roots. Name/existence changes in
-    // the local resolution namespace invalidate conservatively; unrelated byte
-    // edits do not. Installed package contents are included, not just lockfiles.
     yield* visit(rootDir, fs.realpathSync.native(rootDir));
-    // An ancestor install can change fallback resolution without a checkout edit.
-    // Capture its existence only; external packages are never snapshot byte inputs.
+    names.push(...this.ancestorTopology());
+    return names.toSorted((left, right) => (left.name < right.name ? -1 : 1));
+  }
+
+  private ancestorTopology() {
+    if (this.ancestors !== undefined) {
+      return this.ancestors;
+    }
+    const names: TopologyEntry[] = [];
+    const rootDir = this.rootDir;
     let ancestor = path.dirname(path.resolve(rootDir));
     while (true) {
       const install = path.join(ancestor, "node_modules");
@@ -411,7 +383,8 @@ export class CompilerInputSnapshot {
       }
       ancestor = parent;
     }
-    return names.toSorted((left, right) => (left.name < right.name ? -1 : 1));
+    this.ancestors = names.toSorted((left, right) => (left.name < right.name ? -1 : 1));
+    return this.ancestors;
   }
 
   private namespace(outputRoot?: string) {
@@ -423,8 +396,6 @@ export class CompilerInputSnapshot {
       }
       this.topology = next.value;
     }
-    // Workspace aliases can expose this producer's outputs as installed inputs.
-    // Keep their link identities, and retain the same subtree for other consumers.
     let signature = this.namespaceDigests.get(outputRoot);
     if (signature === undefined) {
       signature = digest(
@@ -438,7 +409,9 @@ export class CompilerInputSnapshot {
   }
 
   private toolInputs() {
-    this.namespace();
+    if (this.policy.isGeneratorInput) {
+      this.namespace();
+    }
     this.generatorInputs ??= [
       ...new Set([
         ...this.policy.generatorInputs.filter((file) =>
@@ -450,54 +423,6 @@ export class CompilerInputSnapshot {
       ]),
     ].toSorted();
     return [...this.policy.toolchainFiles, ...this.generatorInputs];
-  }
-
-  private namespaceChanges(
-    before: CompilerInputSnapshot,
-    outputRoot?: string,
-    producedFiles?: ReadonlySet<string>,
-  ) {
-    const identities = (entries: TopologyEntry[]) => {
-      const result = new Map<string, string[]>();
-      for (const { id, name } of entries) {
-        const names = result.get(id) ?? [];
-        names.push(name);
-        result.set(id, names);
-      }
-      return result;
-    };
-    // Compare captured topology only. Decorated names contain link targets;
-    // diagnostics must emit the separately captured logical identity instead.
-    const previous = identities(namespaceEntries(before.topology ?? [], outputRoot));
-    const current = identities(
-      namespaceEntries(this.topology ?? [], outputRoot, producedFiles, before.topology),
-    );
-    const changes: { change: string; path: string }[] = [];
-    let omitted = 0;
-    for (const id of [...new Set([...previous.keys(), ...current.keys()])].toSorted()) {
-      if (JSON.stringify(previous.get(id)) === JSON.stringify(current.get(id))) {
-        continue;
-      }
-      if (
-        changes.length >= 16 ||
-        path.posix.isAbsolute(id) ||
-        path.win32.isAbsolute(id) ||
-        id.split(/[\\/]/u).includes("..")
-      ) {
-        omitted++;
-        continue;
-      }
-      changes.push({
-        change: !previous.has(id) ? "added" : !current.has(id) ? "removed" : "changed",
-        path: id.length > 160 ? `${id.slice(0, 157)}...` : id,
-      });
-      // Leave room for category and omission count even with JSON escaping or UTF-8.
-      if (Buffer.byteLength(diagnosticJson(changes)) > 4000) {
-        changes.pop();
-        omitted++;
-      }
-    }
-    return { changes, omitted };
   }
 
   private toolchain() {
@@ -527,6 +452,19 @@ export class CompilerInputSnapshot {
     return this.toolPaths;
   }
 
+  environmentSignature(args: string[]) {
+    return digest(
+      JSON.stringify([
+        "recorded-compiler-inputs-v1",
+        ARTIFACT_CACHE_VERSION,
+        this.namespace(),
+        this.toolchainPaths(),
+        this.toolchain(),
+        args,
+      ]),
+    );
+  }
+
   signature(
     config: string,
     args: string[],
@@ -535,7 +473,7 @@ export class CompilerInputSnapshot {
     resolutionFingerprint?: string,
   ) {
     const parsed = this.config(config);
-    const namespace = this.namespace(outputRoot);
+    const namespace = resolutionFingerprint === undefined ? this.namespace(outputRoot) : undefined;
     return digest(
       JSON.stringify(
         [
@@ -546,11 +484,7 @@ export class CompilerInputSnapshot {
                 "compiler-lookups",
                 resolutionFingerprint,
                 this.toolchainPaths(),
-                (this.topology ?? [])
-                  .filter(
-                    ({ id, name }) => path.isAbsolute(id) && name === `${id}:ancestor-install`,
-                  )
-                  .map(({ name }) => name),
+                this.ancestorTopology().map(({ name }) => name),
               ],
           outputRoot,
           this.toolchain(),
@@ -562,7 +496,6 @@ export class CompilerInputSnapshot {
           inputs.map((file) => [file, this.hash(file)]),
         ],
         (_key, value: unknown) => {
-          // TypeScript config paths use forward slashes even on Windows.
           const normalized = typeof value === "string" ? path.normalize(value) : value;
           return normalized === this.rootDir
             ? "."
@@ -581,91 +514,47 @@ export class CompilerInputSnapshot {
     required: string[],
     outputRoot?: string,
     resolutionFingerprint?: string,
+    onMismatch?: (reason: string) => void,
   ) {
-    try {
-      return (
-        record?.inputs !== undefined &&
-        record.signature ===
-          this.signature(config, args, record.inputs, outputRoot, resolutionFingerprint) &&
-        required.every((file) => Object.hasOwn(record.outputs, file)) &&
-        (!outputRoot ||
-          listCacheFiles(
-            this.rootDir,
-            [{ path: outputRoot, extensions: [".d.ts", ".d.mts", ".d.cts"] }],
-            fs,
-          ).every((file) =>
-            Object.hasOwn(record.outputs, portableRelativePath(this.rootDir, file)),
-          )) &&
-        Object.entries(record.outputs).every(([file, hash]) => this.hash(file) === hash)
-      );
-    } catch {
+    const mismatch = (reason: string) => {
+      onMismatch?.(reason);
       return false;
-    }
-  }
-
-  /** Seal only successful compiler membership after its joined invocation. */
-  seal(
-    config: string,
-    args: string[],
-    inputs: string[],
-    before: CompilerInputSnapshot,
-    startedAt: number,
-    outputRoot?: string,
-    producedFiles?: ReadonlySet<string>,
-  ) {
-    // Sealing can read uncaptured configs and tools from before. Freeze once so
-    // successive seals cannot promote those late reads to precompilation evidence.
-    const previousInputs = (before.sealedInputs ??= new Map(before.files));
-    const signature = this.signature(config, args, inputs, outputRoot);
-    const previousNamespace = before.namespace(outputRoot);
-    // A concurrent producer can add its exact declared files. Existing entries,
-    // symlink identities, and every consumed input remain subject to their guards.
-    const currentNamespace = producedFiles?.size
-      ? digest(
-          namespaceEntries(this.topology!, outputRoot, producedFiles, before.topology)
-            .map(({ name }) => name)
-            .join("\0"),
-        )
-      : this.namespace(outputRoot);
-    const category =
-      previousNamespace !== currentNamespace
-        ? "namespace"
-        : before.toolchain() !== this.toolchain()
-          ? "toolchain"
-          : JSON.stringify(before.config(config)) !== JSON.stringify(this.config(config))
-            ? "config"
-            : before.config(config).files.some((file) => before.hash(file) !== this.hash(file))
-              ? "config-bytes"
-              : undefined;
-    if (category) {
-      const diagnostic = {
-        category,
-        ...(category === "namespace"
-          ? this.namespaceChanges(before, outputRoot, producedFiles)
-          : {}),
-      };
-      throw new Error(
-        `Boundary configuration or resolution topology changed during compilation: ${diagnosticJson(diagnostic)}`,
-      );
-    }
-    for (const file of [...inputs, ...this.config(config).files, ...this.toolInputs()]) {
-      const current = this.read(file);
-      const previous = previousInputs.get(before.inputPath(file));
-      // Captured identity survives clock ties; newly discovered inputs still use
-      // the invocation-only ctime fence. Neither becomes a persisted cache key.
-      const changed = previous
-        ? previous.hash !== current.hash ||
-          previous.ctimeMs !== current.ctimeMs ||
-          previous.dev !== current.dev ||
-          previous.ino !== current.ino
-        : current.ctimeMs >= startedAt;
-      if (changed) {
-        throw new Error(`Boundary input changed during compilation: ${file}`);
-      }
-    }
-    return {
-      signature,
-      inputs,
     };
+    try {
+      if (record?.inputs === undefined) {
+        return mismatch("compiler input inventory is missing");
+      }
+      if (
+        record.signature !==
+        this.signature(config, args, record.inputs, outputRoot, resolutionFingerprint)
+      ) {
+        return mismatch("compiler signature changed (inputs, config, toolchain or runtime)");
+      }
+      const missing = required.find((file) => !Object.hasOwn(record.outputs, file));
+      if (missing !== undefined) {
+        return mismatch(`required output is missing: ${JSON.stringify(missing)}`);
+      }
+      if (outputRoot) {
+        const unexpected = listCacheFiles(
+          this.rootDir,
+          [{ path: outputRoot, extensions: [".d.ts", ".d.mts", ".d.cts"] }],
+          fs,
+        ).find((file) => !Object.hasOwn(record.outputs, portableRelativePath(this.rootDir, file)));
+        if (unexpected !== undefined) {
+          return mismatch(
+            `unexpected declaration output: ${JSON.stringify(portableRelativePath(this.rootDir, unexpected))}`,
+          );
+        }
+      }
+      const changed = Object.entries(record.outputs).find(
+        ([file, hash]) => this.hash(file) !== hash,
+      );
+      if (changed !== undefined) {
+        return mismatch(`output bytes changed: ${JSON.stringify(changed[0])}`);
+      }
+      return true;
+    } catch {
+      return mismatch("compiler inputs or outputs could not be read");
+    }
   }
 }

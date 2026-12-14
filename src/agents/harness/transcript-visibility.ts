@@ -1,4 +1,5 @@
 import {
+  isCronExecutionInputProvenance,
   isProgressCardRefreshInputProvenance,
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
@@ -6,13 +7,10 @@ import {
 } from "../../sessions/input-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 
-/**
- * Keep internal messages in the audit/model transcript without
- * projecting them into user-facing chat history.
- */
 export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMessage>(params: {
   hidden: boolean;
   inputProvenance?: InputProvenance;
+  runId?: string;
   message: T;
 }): T {
   const inputProvenance =
@@ -20,10 +18,25 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
       ? (normalizeInputProvenance(Reflect.get(params.message, "provenance")) ??
         params.inputProvenance)
       : params.inputProvenance;
+  const scheduled = isCronExecutionInputProvenance(inputProvenance);
+  const toolCall =
+    params.message.role === "assistant" &&
+    params.message.content.some((block) => block.type === "toolCall");
+  const scheduledAssistant =
+    params.message.role === "assistant" &&
+    params.message.stopReason !== "error" &&
+    params.message.stopReason !== "aborted";
+  const executionOnly =
+    scheduled &&
+    (params.message.role === "user" ||
+      toolCall ||
+      (params.message.role === "toolResult" && !params.message.isError) ||
+      scheduledAssistant);
   if (
     !params.hidden &&
     !isSubagentCoordinationInputProvenance(inputProvenance) &&
-    !isProgressCardRefreshInputProvenance(inputProvenance)
+    !isProgressCardRefreshInputProvenance(inputProvenance) &&
+    !executionOnly
   ) {
     return params.message;
   }

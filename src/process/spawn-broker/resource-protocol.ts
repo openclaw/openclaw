@@ -1,13 +1,29 @@
 import type { NativeWorkerFailure } from "../../infra/worker-native-error.js";
+import type { NativeResourceAuthority } from "./resource-authority.js";
 
 export const SPAWN_BROKER_STARTUP_TIMEOUT_MS = 15_000;
 
+const monotonic = process.hrtime.bigint.bind(process.hrtime);
+
+export function spawnBrokerStartupNowMs(): number {
+  return Number(monotonic() / 1_000_000n);
+}
+
 export type BrokerBootstrap = {
   type: "bootstrap";
-  nativeResource?: { endpoint: string; secret: string; generation: number };
+  nativeResource?: NativeResourceAuthority & { generation: number };
 };
 
-/** The domain decoder, not a transport adapter, restores this original cleanup payload. */
+export function createBrokerBootstrap(
+  authority: NativeResourceAuthority | undefined,
+  generation: number,
+): BrokerBootstrap {
+  return {
+    type: "bootstrap",
+    ...(authority ? { nativeResource: { ...authority, generation } } : {}),
+  };
+}
+
 export class BrokerNativeResourceCloseError extends Error {
   constructor(readonly payload: unknown) {
     super("Native resource cleanup failed");
@@ -15,7 +31,6 @@ export class BrokerNativeResourceCloseError extends Error {
   }
 }
 
-/** Captured by the live spawn owner before its submitting Worker can start. */
 export type BrokerResourceAttachment = {
   endpoint: string;
   secret: string;
@@ -23,6 +38,7 @@ export type BrokerResourceAttachment = {
   startupDeadline?: number;
   id: number;
   moduleUrl: string;
+  sourceLoaderUrl?: string;
   input?: unknown;
   ownerPort: boolean;
 };

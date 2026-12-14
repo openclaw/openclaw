@@ -1,8 +1,3 @@
-/**
- * Shared runtime tool policy normalization.
- *
- * Keeps aliases, groups, profile expansion, and prefix matching consistent across allow/deny paths.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { CORE_TOOL_GROUPS } from "./tool-catalog.js";
@@ -13,22 +8,30 @@ export type { ToolProfileId } from "./tool-catalog.js";
 const TOOL_NAME_ALIASES = new Map<string, string>([
   ["bash", "exec"],
   ["apply-patch", "apply_patch"],
-  // Permanent scheduler-tool alias (owner decision, RFC 0026), like bash -> exec.
+  ["tool_call", "dispatch_action"],
   ["cron", "automations"],
 ]);
 
 const TOOL_ALLOWLIST_INTERSECTION = Symbol.for("openclaw.toolAllowlistIntersection");
+const TOOL_EXECUTION_ALLOWLIST = Symbol.for("openclaw.toolExecutionAllowlist");
 type ToolAllowlistWithIntersection = readonly string[] & {
   [TOOL_ALLOWLIST_INTERSECTION]?: readonly string[][];
+  [TOOL_EXECUTION_ALLOWLIST]?: true;
 };
 
-/** Core tool groups exposed to allow/deny policy config. */
-export const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
+const TOOL_GROUPS: Record<string, string[]> = { ...CORE_TOOL_GROUPS };
 
-/**
- * Preserves independent allowlists until a concrete tool surface can evaluate
- * them. Intersections of overlapping globs cannot be represented by one glob list.
- */
+export function attachToolExecutionAllowlist(toolsAllow: string[]): string[] {
+  Object.defineProperty(toolsAllow, TOOL_EXECUTION_ALLOWLIST, { value: true });
+  return toolsAllow;
+}
+
+export function isToolExecutionAllowlist(
+  toolsAllow: ToolAllowlistWithIntersection | undefined,
+): boolean {
+  return toolsAllow?.[TOOL_EXECUTION_ALLOWLIST] === true;
+}
+
 export function attachToolAllowlistIntersection(
   toolsAllow: string[],
   restrictions: readonly string[][],
@@ -41,35 +44,35 @@ export function attachToolAllowlistIntersection(
   return toolsAllow;
 }
 
-/** Reads independent restrictions attached by a modifying-hook merger. */
 export function readToolAllowlistIntersection(
   toolsAllow: readonly string[],
 ): readonly string[][] | undefined {
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
 }
 
-/** Refusal for a tool that keeps its schema but sits outside the run's execution allowlist. */
-export const TOOL_EXECUTION_GATED_MESSAGE =
-  "Unavailable in this run. Continue with the tools permitted by the run's instructions.";
+export function formatToolExecutionGatedMessage(
+  toolName: string,
+  allowNames: readonly string[],
+): string {
+  const allowed = allowNames.length > 0 ? allowNames.join(", ") : "the tools named in your task";
+  return `${toolName} is not available in this background run. Use ${allowed} instead; do not retry ${toolName}.`;
+}
 
 export function isToolExecutionAllowed(allowNames: readonly string[], toolName: string): boolean {
   const target = normalizeToolPolicyName(toolName);
   return allowNames.some((name) => normalizeToolPolicyName(name) === target);
 }
 
-/** Snapshot exact names for one synchronous batch; never retain this matcher across awaits. */
 export function createToolExecutionMatcher(allowNames: readonly string[]) {
   const allowed = new Set(allowNames.map(normalizeToolPolicyName));
   return (toolName: string) => allowed.has(normalizeToolPolicyName(toolName));
 }
 
-/** Normalizes a tool name or alias to the policy id used for matching. */
 export function normalizeToolPolicyName(name: string): string {
   const normalized = normalizeLowercaseStringOrEmpty(name);
   return TOOL_NAME_ALIASES.get(normalized) ?? normalized;
 }
 
-/** Checks whether an in-progress prefix can still resolve to an allowed tool or alias. */
 export function couldNormalizeToolNamePrefixToAllowedTool(
   prefix: string,
   allowedToolNames: Set<string>,
@@ -114,7 +117,6 @@ export function couldNormalizeToolNamePrefixToAllowedTool(
   return false;
 }
 
-/** Normalizes a configured allow/deny list while dropping blank entries. */
 export function normalizeToolList(list?: string[]) {
   if (!list) {
     return [];
@@ -122,7 +124,6 @@ export function normalizeToolList(list?: string[]) {
   return list.map(normalizeToolPolicyName).filter(Boolean);
 }
 
-/** Expands named tool groups into concrete tool ids. */
 export function expandToolGroups(list?: string[]) {
   const normalized = normalizeToolList(list);
   const expanded: string[] = [];

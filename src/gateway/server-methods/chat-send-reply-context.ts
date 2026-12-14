@@ -1,19 +1,17 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../../shared/text/assistant-visible-text.js";
-import { resolveAssistantIdentity } from "../assistant-identity.js";
+import { resolveAssistantIdentityName } from "../assistant-identity.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import {
   readSessionMessageByIdAsync,
   type SessionTranscriptReadScope,
 } from "../session-transcript-readers.js";
 
-// Reply targets are quoted context, not primary input: bound the body so a
-// reply to a huge transcript entry cannot flood the prompt metadata.
 const REPLY_CONTEXT_BODY_MAX_CHARS = 2000;
 
 export type ChatSendReplyContextFields = Partial<
@@ -31,18 +29,17 @@ type ChatSendReplyContextParams = {
   warn?: (message: string) => void;
 };
 
-/** Adds hydrated reply metadata to the direct-injection user prompt. */
 export function buildChatSendReplyInjectionText(params: {
   body: string;
   cfg: OpenClawConfig;
   ctx: MsgContext;
-  sessionEntry?: Parameters<typeof buildInboundUserContextPrefix>[2];
+  sessionEntry?: Parameters<typeof buildInboundUserContext>[2];
 }): string {
-  const prefix = buildInboundUserContextPrefix(
+  const prefix = buildInboundUserContext(
     params.ctx,
     resolveEnvelopeFormatOptions(params.cfg),
     params.sessionEntry,
-  );
+  ).text;
   return prefix ? `${prefix}\n\n${params.body}` : params.body;
 }
 
@@ -65,7 +62,6 @@ function extractReplyTargetText(entry: Record<string, unknown>): string | undefi
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-/** Copies hydrated reply fields onto the inbound context without clobbering unset keys. */
 export function applyChatSendReplyContextFields(
   ctx: MsgContext,
   fields: ChatSendReplyContextFields,
@@ -77,11 +73,6 @@ export function applyChatSendReplyContextFields(
   }
 }
 
-/**
- * Resolves a webchat reply target from session history. Always preserves the
- * reply_to_id linkage; body/sender hydrate only when the transcript message
- * still resolves, mirroring Discord's missing-referenced-message tolerance.
- */
 export async function resolveChatSendReplyContext(
   params: ChatSendReplyContextParams,
 ): Promise<ChatSendReplyContextFields> {
@@ -109,16 +100,13 @@ export async function resolveChatSendReplyContext(
     if (!resolved.found) {
       return fields;
     }
-    // Hydrate only what webchat displays: project the stored message through the
-    // same chat.history display normalization so envelope wrappers, runtime
-    // context, tool payloads, and reasoning-only content stay out of the prompt.
-    const displayMessage = projectChatDisplayMessage(resolved.message);
+    const displayMessage = projectChatDisplayMessage(resolved.message, {
+      resolveCronJobName: () => undefined,
+    });
     if (!displayMessage) {
       return fields;
     }
     const rawBody = extractReplyTargetText(displayMessage)?.trim();
-    // Assistant targets additionally scrub tool-call markers, thinking tags,
-    // and internal scaffolding, matching stored-message history text handling.
     const body =
       rawBody && displayMessage.role === "assistant"
         ? sanitizeAssistantVisibleTextWithProfile(rawBody, "history").trim()
@@ -129,7 +117,7 @@ export async function resolveChatSendReplyContext(
     fields.ReplyToBody = truncateUtf16Safe(body, REPLY_CONTEXT_BODY_MAX_CHARS);
     fields.ReplyToSender =
       displayMessage.role === "assistant"
-        ? (await resolveAssistantIdentity({ cfg: params.cfg, agentId: params.agentId })).name
+        ? (await resolveAssistantIdentityName({ cfg: params.cfg, agentId: params.agentId })).name
         : params.userSenderLabel?.trim() || "User";
     return fields;
   } catch (err) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { isTranscriptArtifactText } from "../media-understanding/transcription-text.js";
 import { acquirePluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
 import { runPluginCleanup } from "../plugins/plugin-instance-scope.js";
@@ -13,7 +14,9 @@ import {
   startingSessions,
   assertTranscriptCaptureEnabled,
   createStartupAbortScope,
+  revokeTranscriptStartRetries,
   TranscriptStartError,
+  type TranscriptStartRetry,
 } from "./capture-startup.js";
 import {
   createTranscriptSummaryUpdates,
@@ -25,8 +28,6 @@ import { resolveTranscriptsConfig } from "./config.js";
 import { manualTranscriptSourceProvider } from "./manual-source.js";
 import { getTranscriptSourceProvider } from "./provider-registry.js";
 import type {
-  TranscriptSessionDescriptor,
-  TranscriptSourceLocator,
   TranscriptSourceProvider,
   TranscriptToolAction,
   TranscriptToolCaller,
@@ -39,6 +40,7 @@ import {
 } from "./source-locator.js";
 import { TranscriptSessionConflictError, TranscriptsSummaryChangedError } from "./store-errors.js";
 import type { TranscriptsStore } from "./store.js";
+import type { TranscriptSessionDescriptor, TranscriptSourceLocator } from "./types.js";
 
 const ACCOUNT_ID_OUTPUT_MAX_CHARS = 64;
 
@@ -46,14 +48,12 @@ export function formatTranscriptAccountId(accountId: string): string {
   return JSON.stringify(truncateUtf16Safe(accountId, ACCOUNT_ID_OUTPUT_MAX_CHARS));
 }
 
-export type TranscriptsLogger = {
+type TranscriptsLogger = {
   warn: (message: string) => void;
 };
 
 export type TranscriptsRuntimeContext = {
   agentId?: string;
-  agentChannel?: string;
-  agentAccountId?: string;
   caller?: TranscriptToolCaller;
   assertCallerActive?: () => void;
   config?: OpenClawConfig;
@@ -90,7 +90,6 @@ export async function isTranscriptSelectionCurrent(
   return isTranscriptSelectionOwned(selection) && revision === selection.historicalRevision;
 }
 
-/** Read-only process facts; a retained stop/cleanup owner does not prove capture is armed. */
 export function readTranscriptCaptureSnapshot() {
   const captures = [...activeSessions.values()]
     .filter((entry) => entry.phase !== "terminal" && entry.phase !== "failed")
@@ -133,21 +132,10 @@ export function isTranscriptSessionStarting(sessionId: string): boolean {
 }
 
 async function settleTranscriptCaptureWork(entry: ActiveTranscriptsSession): Promise<void> {
-  // Capture pending append outcomes before summary shutdown can await inference.
   const settled = await Promise.allSettled([entry.appends.drain(), entry.summaryUpdates?.stop()]);
-  const failures: unknown[] = settled.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length === 1) {
-    throw failures[0];
-  }
-  if (failures.length > 1) {
-    throw new AggregateError(failures, "Transcript append and summary shutdown failed");
-  }
+  throwIfSettledRejected(settled, "Transcript append and summary shutdown failed");
 }
 
-// Retain the exact owner on failure so stop can retry persistence without touching
-// the provider again. A stop in flight keeps its reservation until it settles.
 export function finalizeTranscriptCapture(params: {
   ctx: TranscriptsRuntimeContext;
   store: TranscriptsStore;
@@ -197,7 +185,6 @@ export function finalizeTranscriptCapture(params: {
     void released.catch(() => {});
   }
   const { persisted, released } = entry.finalization;
-  // An inline callback can run before its stop promise is installed; check after persistence.
   return params.providerCallback
     ? persisted.then((result) => (entry.providerStopping ? result : released))
     : released;
@@ -270,7 +257,6 @@ export function resolveTranscriptSourceOwnership(params: {
       );
     }
   }
-  // Model input cannot redirect a same-channel capture to another configured account.
   const sourceForResolution = trustedAccountId
     ? { ...params.source, accountId: trustedAccountId }
     : params.source;
@@ -292,7 +278,7 @@ export function resolveTranscriptSourceOwnership(params: {
   const providerSource = ownership
     ? { ...sourceForResolution, accountId: resolvedAccountId }
     : sourceForResolution;
-  if (params.configuredLifecycle && ownership && !providerSource.accountId?.trim()) {
+  if (params.configuredLifecycle && ownership && !resolvedAccountId) {
     throw new Error(
       `transcripts provider ${params.provider.id} could not resolve an account for configured auto-start`,
     );
@@ -341,8 +327,6 @@ export function stopTranscriptProviderCapture(params: {
     } finally {
       await summariesStopped;
     }
-    // Successful stops may drain final utterances. Fence only after failure, and
-    // never turn an authoritative terminal notification back into pending cleanup.
     if (
       error !== undefined &&
       activeSessions.get(entry.session.sessionId) === entry &&
@@ -364,12 +348,16 @@ export async function startTranscripts(params: {
   startupWaitMs?: number;
   configuredLifecycle?: true;
   lifecycleToken?: symbol;
+  retry?: TranscriptStartRetry;
   existingSession?: TranscriptSessionDescriptor;
   existingSessionCondition?: Parameters<TranscriptsStore["writeSession"]>[1];
-  /** Configured capture retains the original choice before supplying its selected ID. */
   sessionIdOrigin?: "generated" | "supplied";
   onCaptureEnded?: () => void;
 }) {
+  const existingSession = params.retry?.session ?? params.existingSession;
+  const existingSessionCondition = params.retry
+    ? { expectedInputRevision: params.retry.revision, assertCurrent: params.retry.assertCurrent }
+    : params.existingSessionCondition;
   const getConfig = createRuntimeConfigReader(params.ctx.config ?? {});
   const assertEnabled = () =>
     assertTranscriptCaptureEnabled({ ...params.ctx, config: getConfig() });
@@ -381,7 +369,6 @@ export async function startTranscripts(params: {
     ...sourceFromParams(params.rawParams),
     ...(params.ctx.agentId ? { agentId: params.ctx.agentId } : {}),
   };
-  // Capture omissions before account resolution or provider handoff can replace them.
   const configuredSource = params.configuredLifecycle
     ? {
         providerId: requestedSource.providerId,
@@ -412,9 +399,9 @@ export async function startTranscripts(params: {
   });
   const agentId = params.ctx.agentId ?? providerSource.agentId;
   if (
-    params.existingSession &&
+    existingSession &&
     agentId !== undefined &&
-    (params.existingSession.metadata?.agentId ?? "main") !== agentId
+    (existingSession.metadata?.agentId ?? "main") !== agentId
   ) {
     throw new TranscriptStartError(
       "id-conflict",
@@ -432,15 +419,14 @@ export async function startTranscripts(params: {
   assertEnabled();
   const requestedSessionId = readTranscriptStringParam(params.rawParams, "sessionId");
   const session: TranscriptSessionDescriptor = {
-    sessionId:
-      params.existingSession?.sessionId ?? requestedSessionId ?? createTranscriptSessionId(),
-    title: params.existingSession
-      ? params.existingSession.title
+    sessionId: existingSession?.sessionId ?? requestedSessionId ?? createTranscriptSessionId(),
+    title: existingSession
+      ? existingSession.title
       : readTranscriptStringParam(params.rawParams, "title"),
-    source: params.existingSession?.source ?? sanitizeTranscriptSourceLocator(providerSource),
-    startedAt: params.existingSession?.startedAt ?? new Date().toISOString(),
-    metadata: params.existingSession
-      ? params.existingSession.metadata
+    source: existingSession?.source ?? sanitizeTranscriptSourceLocator(providerSource),
+    startedAt: existingSession?.startedAt ?? new Date().toISOString(),
+    metadata: existingSession
+      ? existingSession.metadata
       : {
           ...(agentId ? { agentId } : {}),
           sessionIdOrigin:
@@ -504,18 +490,20 @@ export async function startTranscripts(params: {
     };
   }
   startingSessions.set(session.sessionId, entry);
-  let admitted = false;
+  let admission: Awaited<ReturnType<TranscriptsStore["writeSession"]>> | undefined;
   let retry: TranscriptStartError["retry"];
   try {
     try {
-      await params.store.writeSession(session, params.existingSessionCondition);
+      admission = await params.store.writeSession(session, existingSessionCondition);
     } catch (error) {
       if (error instanceof TranscriptsSummaryChangedError) {
         throw new TranscriptStartError("id-conflict", error);
       }
       throw error;
     }
-    admitted = true;
+    if (!params.retry) {
+      revokeTranscriptStartRetries(params.ctx.stateDir, session);
+    }
     let result: TranscriptsStartResult;
     try {
       assertEnabled();
@@ -548,7 +536,6 @@ export async function startTranscripts(params: {
           abortSignal: startupAbort.signal,
           startupWaitMs: params.startupWaitMs,
           onUtterance: async (utterance) => {
-            // Reject empty speech and fence retired callbacks before any durable append.
             if (
               isTranscriptArtifactText(utterance.text) ||
               entry.phase === "terminal" ||
@@ -565,7 +552,6 @@ export async function startTranscripts(params: {
             );
           },
           onStatus: async (status) => {
-            // Payload ids/source are descriptive, never authority over another capture.
             if (status.active || entry.phase === "failed" || entry.phase === "terminal") {
               return;
             }
@@ -574,7 +560,6 @@ export async function startTranscripts(params: {
             }
             entry.phase = "terminal";
             entry.session = { ...session, stoppedAt: new Date().toISOString() };
-            // Awaiting start here would deadlock providers that notify inline.
             if (activeSessions.get(session.sessionId) === entry) {
               try {
                 await finalizeTranscriptCapture({ ...params, entry, providerCallback: true });
@@ -594,13 +579,9 @@ export async function startTranscripts(params: {
       entry.phase = "failed";
       throw error;
     }
-    // Provider failures retain cleanup ownership; only a successful result can
-    // transfer a live capture to this lifecycle for abort/stop retry handling.
-    // The capture now owns acquired.release, including failures that later finalization must join.
     providerScope.move();
     activeSessions.set(session.sessionId, entry);
-    // Retries and reopens retain the admitted title, including its absence.
-    if (!params.existingSession && !session.title) {
+    if (!existingSession && !session.title) {
       const title = truncateUtf16Safe(result.session.title?.trim() ?? "", 120);
       if (title) {
         session.title = title;
@@ -630,7 +611,6 @@ export async function startTranscripts(params: {
     return { status: "active" as const, session, providerId: provider.id };
   } catch (error) {
     const cleanupWasPending = entry.cleanupPending;
-    // Fence new speech before waiting for already accepted capture work.
     entry.cleanupPending = true;
     let failure = error;
     let settlementFailed = false;
@@ -662,20 +642,19 @@ export async function startTranscripts(params: {
         }
         await finalizeTranscriptCapture({ ...params, entry });
       }
-      // Failed reopening must not erase the durable stop time: the next bounded
-      // attempt still needs to find this same meeting, not create an empty sibling.
-      if (entry.phase === "failed") {
-        const restored = params.existingSession ?? {
+      if (entry.phase === "failed" && admission) {
+        const restored = existingSession ?? {
           ...session,
           stoppedAt: new Date().toISOString(),
         };
-        await params.store.writeSession(restored);
-        // Authority describes the durable tuple after restoration, including its
-        // original stop time. A failed restoration or revision read grants none.
-        const revision = await params.store.readSummaryInputRevision(restored);
-        if (revision !== undefined) {
-          retry = { session: restored, revision };
-        }
+        const { inputRevision } = await params.store.writeSession(restored, {
+          expectedSessionRevision: admission.sessionRevision,
+        });
+        retry = {
+          session: restored,
+          revision: inputRevision,
+          discardOnAbandon: admission.inserted,
+        };
       }
     } catch (cleanupError) {
       failure = settlementFailed
@@ -683,12 +662,10 @@ export async function startTranscripts(params: {
         : cleanupError;
       retry = undefined;
     }
-    // Cleanup and restoration failures remain terminal admissions, never authority
-    // to start another provider behind retained cleanup or an unrestored tuple.
-    if (!admitted && failure instanceof TranscriptSessionConflictError) {
+    if (!admission && failure instanceof TranscriptSessionConflictError) {
       throw new TranscriptStartError("id-conflict", failure);
     }
-    throw admitted ? new TranscriptStartError("admitted-start-failed", failure, retry) : failure;
+    throw admission ? new TranscriptStartError("admitted-start-failed", failure, retry) : failure;
   } finally {
     startupAbort.detach();
     try {

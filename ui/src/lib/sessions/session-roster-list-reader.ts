@@ -1,16 +1,15 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
+import type { SessionListRefreshHost } from "./session-refresh-types.ts";
+import { requestSessionList } from "./session-requests.ts";
+import type { createSessionRosterObservations } from "./session-roster-observations.ts";
 import type {
   SessionListOptions,
   SessionListScope,
   SessionRefreshOutcome,
   SessionState,
-} from "./session-capability.ts";
-import type { SessionListRefreshHost } from "./session-managed-list-refresh.ts";
-import { requestSessionList } from "./session-requests.ts";
-import type { createSessionRosterObservations } from "./session-roster-observations.ts";
+} from "./session-types.ts";
 
-/** Reads scoped roster facts without acquiring foreground query ownership. */
 export function createSessionRosterListReader(
   host: SessionListRefreshHost & { publish: (state: SessionState) => void },
   nextRevision: () => number,
@@ -58,8 +57,6 @@ export function createSessionRosterListReader(
     if (!scope) {
       return { status: "stale" };
     }
-    // A newer selection may have absorbed the foreground read. Reconcile the
-    // mutation's rows without replacing that selection or publishing unrelated errors.
     try {
       const read = await readList(options);
       if (!read || !host.connection.isCurrent(scope)) {

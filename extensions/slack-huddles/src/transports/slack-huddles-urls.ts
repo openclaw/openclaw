@@ -1,5 +1,5 @@
 import type { MeetingBrowserCandidateTab } from "openclaw/plugin-sdk/meeting-runtime";
-import { slackHuddlesInvalidRequest } from "../errors.js";
+import { SlackHuddlesInvalidRequestError } from "../errors.js";
 
 type SlackHuddleIdentity = { channel: string; team?: string };
 
@@ -42,15 +42,13 @@ function parseSlackHuddleIdentity(input: string | undefined): SlackHuddleIdentit
 export function normalizeSlackHuddleUrl(input: unknown): string {
   const identity = typeof input === "string" ? parseSlackHuddleIdentity(input) : undefined;
   if (!identity) {
-    throw slackHuddlesInvalidRequest(
+    throw new SlackHuddlesInvalidRequestError(
       "Use a Slack Copy huddle link (https://app.slack.com/huddle/TEAM/CHANNEL), an uppercase channel id such as C0123ABCD or channel:C0123ABCD, or team:T0123ABCD:channel:C0123ABCD. Message permalinks, user ids, and slack:// links are not huddle links.",
     );
   }
   return `https://app.slack.com/huddle/${identity.team ? `${identity.team}/` : ""}${identity.channel}`;
 }
 
-// Channel ids are only workspace-scoped, so team-qualified links keep their team; a bare channel
-// reference stays channel-only and never matches a team-qualified session.
 export function normalizeSlackHuddleUrlForReuse(url: string | undefined): string | undefined {
   const identity = parseSlackHuddleIdentity(url);
   if (!identity) {
@@ -70,7 +68,6 @@ export function isRecoverableSlackHuddleTab(
   tab: MeetingBrowserCandidateTab,
   url?: string,
 ): boolean {
-  // Recovery only discovers huddle links; client routes are interpreted inside the tracked page.
   return url
     ? isSameSlackHuddleUrl(tab.url, url)
     : Boolean(normalizeSlackHuddleUrlForReuse(tab.url));

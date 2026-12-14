@@ -1,8 +1,6 @@
 #!/usr/bin/env bun
 import assert from "node:assert/strict";
 import { execFileSync, fork, spawnSync } from "node:child_process";
-// Package proof: relocation, native load dependencies, provenance, and actual
-// JSONL worker readiness. Never admits or opens the operator's live state.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -44,7 +42,7 @@ if (!process.versions.bun || fs.realpathSync(process.execPath) !== bun) {
 }
 
 const pin = JSON.parse(
-  fs.readFileSync(new URL("./lib/openclaw-bun-macos.json", import.meta.url), "utf8"),
+  fs.readFileSync(new URL("./lib/openclaw-bun.json", import.meta.url), "utf8"),
 );
 const revision = execFileSync(bun, ["--revision"], { encoding: "utf8" }).trim();
 assert.equal(revision, pin.revision, "Bundled Bun revision does not match the pinned fork");
@@ -58,7 +56,6 @@ assert.equal(
   "Bundled Bun fork commit mismatch",
 );
 const nativeFiles = auditMacRuntimePortability(runtime, bun);
-// Staging checks the runtime; the packager supplies the app to check every payload.
 const noNodeRoot = appArg ? fs.realpathSync(appArg) : runtime;
 assert.equal(
   execFileSync("/usr/bin/find", [noNodeRoot, "-type", "f", "-name", "node", "-print"], {
@@ -320,7 +317,6 @@ function proveBrowserSetupRuntime(home) {
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-runtime-proof-")));
 try {
-  // Package imports and their worker threads use the same isolated launch facts.
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("OPENCLAW_")) {
       delete process.env[key];
@@ -353,16 +349,10 @@ try {
   assert.equal(selection.source, "env");
   assert.equal(selection.path, sqliteLibrary);
   assert.equal(selection.extensionLoadingSupported, true);
-  // Bun's SQLite selector is one-shot: load the database module and bootstrap
-  // fixture only after the staged package selects the signed library.
   const { DatabaseSync } = await import("node:sqlite");
   const { seedMacNodeWorkerProofState, readMacNodeWorkerProofRows } =
     await import("./lib/mac-node-worker-proof-state.mjs");
-  // Ready manifests do not load lazy native capabilities. Exercise their real
-  // package loaders so omitted optional packages and wrong slices fail staging.
   const require = createRequire(path.join(packageRoot, "package.json"));
-  // Keep required native mode and bundled module identity in a fresh process;
-  // worker readiness below must still use OpenClaw's normal defaults.
   execFileSync(
     bun,
     [fileURLToPath(new URL("./verify-mac-runtime-fs.mjs", import.meta.url)), packageRoot, home],
@@ -372,8 +362,6 @@ try {
       stdio: "inherit",
     },
   );
-  // Browser setup consumes native file operations; prove that prerequisite first.
-  // Its plugin-owned entry runs independently of the full CLI bootstrap.
   proveBrowserSetupRuntime(home);
   const database = new DatabaseSync(":memory:", { allowExtension: true });
   try {
@@ -415,8 +403,6 @@ try {
       }
     });
   });
-  // Browser screenshot normalization reaches this SDK helper, which launches a
-  // worker by its declared runtime path rather than through a module import.
   const { resizeToJpeg } = await import(
     pathToFileURL(path.join(packageRoot, "dist/plugin-sdk/media-runtime.js")).href
   );
@@ -426,8 +412,6 @@ try {
   );
   const jpeg = await resizeToJpeg({ buffer: png, maxSide: 1, quality: 80 });
   assert.deepEqual(jpeg.subarray(0, 2), Buffer.from([0xff, 0xd8]));
-  // The retained SQLite SDK launches its store host through another declared
-  // runtime path. Prove a real create/write/read/close cycle after relocation.
   const sqliteBackendPath = path.join(home, "sqlite-worker-proof-backend.mjs");
   fs.writeFileSync(
     sqliteBackendPath,
@@ -465,9 +449,6 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
   } finally {
     await sqliteStore.close();
   }
-  // Configured stdio MCP servers and hosted-workspace diffs both reach helpers
-  // through runtime descriptors. Execute those relocated process boundaries so
-  // a present-but-incomplete closure fails before the app is signed.
   await proveServiceChildRuntime(home);
   await proveGitWorkerRuntime(home);
   for (const { nativeFirst, desktopSharingEnabled } of [false, true].flatMap((nativeFirstEnabled) =>
@@ -484,8 +465,6 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
     const stateDir = path.join(proofHome, "state");
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
     fs.mkdirSync(proofHome, { recursive: true });
-    // State lifecycle coordination lives outside removable state. Only remove
-    // this fresh fixture's exact hashes after the complete worker tree exits.
     const coordinatorHash = createHash("sha256").update(databasePath).digest("hex").slice(0, 8);
     const coordinatorFiles = ["state-lifecycle", "gateway-lifecycle"].flatMap((family) => {
       const file = path.join(
@@ -500,6 +479,23 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
       "Proof coordinator already exists",
     );
     const nativeRows = nativeFirst ? seedMacNodeWorkerProofState(databasePath) : undefined;
+    if (nativeFirst) {
+      execFileSync(
+        bun,
+        [cli, "--profile", "mac-worker-proof", "doctor", "--fix", "--non-interactive"],
+        {
+          cwd: proofHome,
+          env: {
+            ...proofEnvironment(proofHome),
+            OPENCLAW_STATE_DIR: stateDir,
+            OPENCLAW_CONFIG_PATH: path.join(proofHome, "openclaw.json"),
+            OPENCLAW_NO_RESPAWN: "1",
+          },
+          stdio: "pipe",
+          timeout: 300_000,
+        },
+      );
+    }
     let ready = false;
     let failure;
     let diagnostic = "";
@@ -523,8 +519,6 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
         OPENCLAW_NODE_EXEC_FALLBACK: "0",
         ...(appGatedComputer
           ? {
-              // Match the Mac app's synchronous readiness lease so the proof verifies
-              // that the bundled CUA plugin registers its computer-control commands.
               OPENCLAW_CUA_DRIVER_ENDPOINT: JSON.stringify({
                 v: 1,
                 socketPath: path.join(proofHome, "cua-driver.sock"),
@@ -532,8 +526,6 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
               }),
             }
           : {}),
-        // Same launch shape as MacNodeHostWorker: the worker must stay in the owned
-        // process group, or requireProcessTreeExit only proves the respawn wrapper died.
         OPENCLAW_NO_RESPAWN: "1",
       },
       stdio: ["pipe", "pipe", "pipe"],
@@ -573,14 +565,25 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
             child.stdin.end('{"type":"stop"}\n');
             return;
           }
+          if (nativeFirst && desktopSharingEnabled === undefined) {
+            try {
+              const migration = new DatabaseSync(databasePath);
+              try {
+                migration.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK;");
+              } finally {
+                migration.close();
+              }
+            } catch (error) {
+              failure = error;
+              child.stdin.end('{"type":"stop"}\n');
+              return;
+            }
+          }
           ready = true;
           process.stdout.write(
             `${JSON.stringify({ architecture: process.arch, revision, sqlite: selection, nativeFirst, desktopSharingEnabled, build: actual, nativeFiles, databasePath, manifest: message.manifest })}\n`,
           );
           if (appGatedComputer) {
-            // The readiness lease uses a harmless executable, not a live MCP
-            // daemon. Kill this capability probe before provider cleanup tries
-            // to contact it; the second lane still proves graceful shutdown.
             terminateManagedChild(child, "SIGKILL");
           } else {
             child.stdin.end('{"type":"stop"}\n');
@@ -611,7 +614,13 @@ export function createSqliteWorkerBackend(_input, { databasePath }) {
     if (nativeRows) {
       const initialized = new DatabaseSync(databasePath, { readOnly: true });
       try {
-        assert.deepEqual(readMacNodeWorkerProofRows(initialized), nativeRows);
+        assert.deepEqual(
+          readMacNodeWorkerProofRows(
+            initialized,
+            path.join(stateDir, "client", "credentials.sqlite"),
+          ),
+          nativeRows,
+        );
       } finally {
         initialized.close();
       }

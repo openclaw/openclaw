@@ -1,9 +1,15 @@
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
+import { isToolResultPrompt } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import type {
   QueuedFollowupReplyBatch,
   QueuedFollowupReplyDelivery,
 } from "../../auto-reply/reply/queue/types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { isMediaBearingPayload } from "./chat-assistant-content.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type TerminalDisposition = "pending" | "deliver" | "delivering" | "drop" | "settled";
@@ -16,13 +22,17 @@ type DropReason =
   | "no-visible-content"
   | "delivery-failed";
 
-/** One Gateway admission owns the outcome of its queued reply, including concurrent duplicates. */
 export function createChatSendLateFollowupDisposition(params: {
   runId: string;
+  retainSourceIdentity?: boolean;
   originatingChannel: string;
   logGateway: GatewayRequestContext["logGateway"];
+  onTerminalDrop?: (
+    completion: Exclude<QueuedFollowupReplyBatch["completion"], { kind: "progress" }>,
+  ) => void | Promise<void>;
   deliver: (params: {
     runId: string;
+    clientRunId: string;
     payloads: ReplyPayload[];
     completion: QueuedFollowupReplyBatch["completion"];
     isCurrent: () => boolean;
@@ -36,9 +46,12 @@ export function createChatSendLateFollowupDisposition(params: {
 } {
   let terminal: TerminalDisposition = "pending";
   const progressPayloads: ReplyPayload[] = [];
-  const recordDrop = (batch: QueuedFollowupReplyBatch, reason: DropReason, settle = true) => {
-    if (settle) {
+  const recordDrop = async (batch: QueuedFollowupReplyBatch, reason: DropReason, settle = true) => {
+    if (settle && batch.completion.kind !== "progress") {
       terminal = "settled";
+      if (reason === "non-webchat-origin" || reason === "origin-mismatch") {
+        await params.onTerminalDrop?.(batch.completion);
+      }
     }
     params.logGateway.info("webchat late reply disposition", {
       runId: params.runId,
@@ -72,14 +85,36 @@ export function createChatSendLateFollowupDisposition(params: {
           return recordDrop(batch, "origin-mismatch");
         }
         if (batch.completion.kind === "progress") {
-          progressPayloads.push(...batch.payloads);
-          await params.deliver({ ...batch, isCurrent: () => terminal === "deliver" });
+          const payloads = batch.completion.toolResult
+            ? batch.payloads.flatMap((payload) =>
+                isToolResultPrompt(payload)
+                  ? [payload]
+                  : isMediaBearingPayload(payload)
+                    ? [copyReplyPayloadMetadata(payload, { ...payload, text: undefined })]
+                    : [],
+              )
+            : batch.payloads;
+          if (payloads.length === 0) {
+            return;
+          }
+          progressPayloads.push(
+            ...payloads.filter(
+              (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+            ),
+          );
+          await params.deliver({
+            ...batch,
+            payloads,
+            clientRunId: params.retainSourceIdentity === false ? batch.runId : params.runId,
+            isCurrent: () => terminal === "deliver",
+          });
           return;
         }
         terminal = "delivering";
         try {
           const result = await params.deliver({
             ...batch,
+            clientRunId: params.retainSourceIdentity === false ? batch.runId : params.runId,
             payloads: [...progressPayloads, ...batch.payloads],
             isCurrent: () => terminal === "delivering",
           });
@@ -88,7 +123,7 @@ export function createChatSendLateFollowupDisposition(params: {
           }
           terminal = "settled";
         } catch (error) {
-          recordDrop(batch, "delivery-failed");
+          await recordDrop(batch, "delivery-failed");
           throw error;
         } finally {
           progressPayloads.length = 0;
@@ -101,12 +136,14 @@ export function createChatSendLateFollowupDisposition(params: {
           if (terminal === "delivering" || terminal === "settled") {
             throw new Error("Queued source reply no longer owns recovery delivery");
           }
-          // A stalled live source hands its unanswered request to a queued
-          // recovery run, which then owns the only delivery for it.
           if (terminal === "pending") {
             terminal = "settled";
           }
-          const retry = createChatSendLateFollowupDisposition(params);
+          const retry = createChatSendLateFollowupDisposition({
+            ...params,
+            retainSourceIdentity: false,
+            onTerminalDrop: undefined,
+          });
           retry.recordQueued();
           return retry.deliver;
         },

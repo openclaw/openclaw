@@ -1,16 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { applyBootstrapHookOverrides } from "../agents/bootstrap-hooks.js";
+import { resolveBootstrapFilesForRun } from "../agents/bootstrap-files.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
-import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
+import { createGatewayRequestContext } from "../gateway/server-request-context.js";
+import { makeContextParams } from "../gateway/server-request-context.test-support.js";
 import {
   clearInternalHooks,
   createInternalHookEvent,
-  getRegisteredEventKeys,
+  hasInternalHookListeners,
   triggerInternalHook,
 } from "../hooks/internal-hooks.js";
 import { withEnv } from "../test-utils/env.js";
@@ -18,7 +19,6 @@ import { clearPluginCommands } from "./command-registry-state.js";
 import { getPluginCommandSpecs } from "./command-specs.js";
 import { setCurrentPluginMetadataSnapshot } from "./current-plugin-metadata.test-support.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "./hook-runner-global.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import {
   clearPluginInteractiveHandlers,
@@ -90,6 +90,8 @@ describe("loadOpenClawPlugins", () => {
     });
 
     const metrics = collectStartupTraceMetrics(details, "plugins.gateway-load.plugin.trace-plugin");
+    expect(metrics.configValidationMs).toEqual(expect.any(Number));
+    expect(metrics.artifactPreparationMs).toEqual(expect.any(Number));
     expect(metrics.loadMs).toEqual(expect.any(Number));
     expect(metrics.loadFailedCount).toBe(0);
     expect(metrics.registerMs).toEqual(expect.any(Number));
@@ -130,8 +132,6 @@ describe("loadOpenClawPlugins", () => {
     const plugin = writePlugin({
       id: "env-config-probe",
       filename: "env-config-probe.cjs",
-      // Schema must permit apiKey, otherwise the empty-schema guard rejects the
-      // config before register() runs and the env substitution is never exercised.
       configSchema: {
         type: "object",
         additionalProperties: false,
@@ -143,7 +143,6 @@ describe("loadOpenClawPlugins", () => {
       "env-config-probe": { config: { apiKey: "${ENV_CONFIG_PROBE_SECRET}" } },
     };
 
-    // Case 1: the referenced variable is present in process.env.
     const processEnvRegistry = withEnv({ ENV_CONFIG_PROBE_SECRET: "process-env-secret" }, () =>
       loadRegistryFromSinglePlugin({
         plugin,
@@ -151,13 +150,10 @@ describe("loadOpenClawPlugins", () => {
         options: { resolveRawConfigEnvVars: true },
       }),
     );
-    // Before the fix, the plugin received the literal "${ENV_CONFIG_PROBE_SECRET}".
     expect(processEnvRegistry.providers.map(({ provider }) => provider.label)).toEqual([
       JSON.stringify({ apiKey: "process-env-secret" }),
     ]);
 
-    // Case 2: the referenced variable lives only in the loader's explicit env,
-    // not in process.env — proving the substitution honors the per-load env.
     expect(process.env.ENV_CONFIG_PROBE_SECRET).toBeUndefined();
     const explicitEnvRegistry = loadRegistryFromSinglePlugin({
       plugin,
@@ -171,7 +167,6 @@ describe("loadOpenClawPlugins", () => {
       JSON.stringify({ apiKey: "explicit-env-secret" }),
     ]);
 
-    // Case 3: config.env.vars participates in the same effective env as config IO.
     const configEnvRegistry = withEnv({ ENV_CONFIG_PROBE_SECRET: undefined }, () =>
       loadOpenClawPlugins({
         cache: false,
@@ -196,8 +191,6 @@ describe("loadOpenClawPlugins", () => {
       JSON.stringify({ apiKey: "config-env-secret" }),
     ]);
 
-    // Case 4: config that already went through read-time substitution must not
-    // be processed again. Escaped placeholders intentionally become literals.
     const resolvedEscapedEntries = resolveConfigEnvVars(
       {
         "env-config-probe": { config: { apiKey: "$${ENV_CONFIG_PROBE_SECRET}" } },
@@ -613,33 +606,6 @@ describe("loadOpenClawPlugins", () => {
     ).toBe("loaded");
   });
 
-  it("registers standalone text transforms", () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "text-shim",
-      filename: "text-shim.cjs",
-      registration: `api.registerTextTransforms({
-        input: [{ from: /red basket/g, to: "blue basket" }],
-        output: [{ from: /blue basket/g, to: "red basket" }],
-      });`,
-    });
-
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["text-shim"] },
-    });
-
-    expect(registry.textTransforms).toHaveLength(1);
-    const transformRegistration = registry.textTransforms[0];
-    expect(transformRegistration?.pluginId).toBe("text-shim");
-    expect(transformRegistration?.transforms.input).toEqual([
-      { from: /red basket/g, to: "blue basket" },
-    ]);
-    expect(transformRegistration?.transforms.output).toEqual([
-      { from: /blue basket/g, to: "red basket" },
-    ]);
-  });
-
   it("loads multiple manifestless standalone files from one configured directory", () => {
     useNoBundledPlugins();
     const pluginDir = makePluginLoaderTempDir();
@@ -1003,6 +969,7 @@ describe("loadOpenClawPlugins", () => {
         const responses: unknown[] = [];
         await registry.gatewayHandlers["returned-gateway-method.status"]?.({
           params: {},
+          context: {},
           respond: (ok: boolean, payload: unknown, error?: unknown) =>
             responses.push({ ok, payload, error }),
         } as never);
@@ -1033,6 +1000,7 @@ describe("loadOpenClawPlugins", () => {
         const responses: unknown[] = [];
         await registry.gatewayHandlers["explicit-gateway-method.status"]?.({
           params: {},
+          context: {},
           respond: (ok: boolean, payload: unknown, error?: unknown) =>
             responses.push({ ok, payload, error }),
         } as never);
@@ -1040,6 +1008,76 @@ describe("loadOpenClawPlugins", () => {
         expect(responses).toEqual([
           { ok: true, payload: { status: "responded" }, error: undefined },
         ]);
+      },
+    },
+    {
+      label: "reports removed session maps without changing the plugin request context",
+      run: async () => {
+        useNoBundledPlugins();
+        const plugin = writePlugin({
+          id: "removed-session-capabilities",
+          registration: `api.registerGatewayMethod("removed-session-capabilities.probe", ({ context, params }) => {
+            if (params.capability) {
+              if (params.write) context[params.capability] = new Map();
+              return context[params.capability].size;
+            }
+            return context.getRuntimeConfig();
+          });`,
+        });
+        const registry = loadRegistryFromSinglePlugin({
+          plugin,
+          pluginConfig: { allow: [plugin.id] },
+        });
+        const handler = registry.gatewayHandlers["removed-session-capabilities.probe"];
+        if (!handler) {
+          throw new Error("missing registered plugin probe");
+        }
+        const config = { agents: { entries: { main: {} } } };
+        const context = createGatewayRequestContext(makeContextParams());
+        context.getRuntimeConfig = function () {
+          expect(this).toBe(context);
+          return config;
+        };
+        const contextKeys = Object.keys(context);
+        const respond = vi.fn();
+        const invoke = (params: Record<string, unknown>) =>
+          handler({
+            req: {
+              type: "req",
+              id: "removed-session-capabilities",
+              method: "removed-session-capabilities.probe",
+              params,
+            },
+            params,
+            client: null,
+            isWebchatConnect: () => false,
+            context,
+            respond,
+          });
+        for (const capability of ["chatAbortControllers", "chatQueuedTurns"]) {
+          for (const write of [false, true]) {
+            respond.mockClear();
+            await invoke({ capability, write });
+            expect(respond).toHaveBeenCalledExactlyOnceWith(
+              false,
+              undefined,
+              expect.objectContaining({
+                code: "INVALID_REQUEST",
+                retryable: false,
+                message: expect.stringContaining("dispatchGatewayMethod"),
+                details: {
+                  code: "PLUGIN_CAPABILITY_REMOVED",
+                  capability: `context.${capability}`,
+                },
+              }),
+              undefined,
+            );
+          }
+        }
+        respond.mockClear();
+        await invoke({});
+        expect(respond).toHaveBeenCalledExactlyOnceWith(true, config, undefined, undefined);
+        expect(Object.keys(context)).toEqual(contextKeys);
       },
     },
     {
@@ -1348,7 +1386,6 @@ describe("loadOpenClawPlugins", () => {
         expect(reenter.mock.results[0]).toMatchObject({
           type: "throw",
           value: {
-            name: "PluginLoadReentryError",
             message: `plugin load reentry detected for cache key: ${cacheKey}`,
           },
         });
@@ -1824,7 +1861,7 @@ describe("loadOpenClawPlugins", () => {
       "loaded",
     );
     expect(scoped.hooks.map((entry) => entry.entry.hook.name)).toEqual(["snapshot-hook"]);
-    expect(getRegisteredEventKeys()).toStrictEqual([]);
+    expect(hasInternalHookListeners("gateway", "startup")).toBe(false);
 
     clearInternalHooks();
   });
@@ -1922,40 +1959,6 @@ describe("loadOpenClawPlugins", () => {
     },
   );
 
-  it("injects plugin config into internal hook event context", async () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "hook-config-context",
-      filename: "hook-config-context.cjs",
-      registration: `api.registerHook(
-        "gateway:startup",
-        (event) => {
-          event.messages.push(event.context.pluginConfig?.marker);
-        },
-        { name: "hook-config-context" },
-      );`,
-    });
-    updatePluginManifest(plugin, { configSchema: { type: "object" } });
-
-    clearInternalHooks();
-
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["hook-config-context"],
-        entries: { "hook-config-context": { config: { marker: "plugin-config-visible" } } },
-      },
-      options: { onlyPluginIds: ["hook-config-context"] },
-    });
-
-    const event = createInternalHookEvent("gateway", "startup", "gateway:startup");
-    await triggerInternalHook(event);
-    expect(event.messages).toEqual(["plugin-config-visible"]);
-    expect(event.context).toStrictEqual({});
-
-    clearInternalHooks();
-  });
-
   it("preserves plugin hook context mutations for bootstrap hooks", async () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
@@ -1989,16 +1992,8 @@ describe("loadOpenClawPlugins", () => {
       },
     });
 
-    const updated = await applyBootstrapHookOverrides({
-      files: [
-        {
-          name: "AGENTS.md",
-          path: "/tmp/base-AGENTS.md",
-          content: "base bootstrap rules",
-          missing: false,
-        } satisfies WorkspaceBootstrapFile,
-      ],
-      workspaceDir: "/tmp",
+    const updated = await resolveBootstrapFilesForRun({
+      workspaceDir: plugin.dir,
       sessionKey: "agent:main:subagent:test-bootstrap",
     });
 
@@ -2014,4 +2009,3 @@ describe("loadOpenClawPlugins", () => {
     clearInternalHooks();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

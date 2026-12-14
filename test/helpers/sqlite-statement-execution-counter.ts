@@ -3,13 +3,20 @@ import { vi, type Mock } from "vitest";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../src/infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../src/infra/node-sqlite.js";
 
-/** Full node reads may add cold snapshot projections beside the node's columns. */
 export function isSessionNodePayloadSelect(sql: string): boolean {
-  return /^select \*(?:, [\s\S]+)? from "session_nodes"(?:\s|$)/i.test(sql);
+  return /^select (?:"session_nodes"\.)?\*(?:, [\s\S]+)? from "session_nodes"(?:\s|$)/i.test(sql);
 }
 
-/** Capture SQL during execution; closing a connection invalidates its statement getters. */
-export function observeSqliteReadSql(prototype: StatementSync): {
+export function isSessionEntryDataSql(sql: string): boolean {
+  return /\b(?:session_nodes|session_entry_snapshots|session_windows|session_participants|session_key_contract|transcript_events)\b/i.test(
+    sql,
+  );
+}
+
+export function observeSqliteReadSql(
+  prototype: StatementSync,
+  onRead?: (sql: string, bindings: readonly unknown[]) => void,
+): {
   queries: string[];
   restore: () => void;
 } {
@@ -19,7 +26,9 @@ export function observeSqliteReadSql(prototype: StatementSync): {
     return vi.spyOn(prototype, method).mockImplementation(
       new Proxy(original, {
         apply(target, receiver: StatementSync, args) {
-          queries.push(receiver.sourceSQL);
+          const sql = receiver.sourceSQL;
+          queries.push(sql);
+          onRead?.(sql, args);
           return Reflect.apply(target, receiver, args);
         },
       }),
@@ -31,13 +40,6 @@ export function observeSqliteReadSql(prototype: StatementSync): {
   };
 }
 
-/**
- * Count SQLite query executions per caller-defined bucket. Prepared-statement
- * caching (src/infra/kysely-sync.ts) reuses statements across calls, so
- * counting `prepare` invocations undercounts; this wraps `all`, `get`, `iterate`, and `run` on matching
- * statements and clears the statement cache at attach so statements cached
- * before the spy cannot bypass it.
- */
 export function trackSqliteStatementExecutions<Key extends string>(
   db: DatabaseSync,
   keys: readonly Key[],
@@ -69,7 +71,6 @@ export function trackSqliteStatementExecutions<Key extends string>(
     const statement = originalPrepare(sqlText);
     const key = classify(sqlText);
     if (key !== null) {
-      // Preserve both positional and named-binding overloads at the native call boundary.
       statement.run = new Proxy(statement.run.bind(statement), {
         apply(run, receiver, args) {
           counts[key] += 1;
@@ -99,7 +100,6 @@ export function trackSqliteStatementExecutions<Key extends string>(
       const originalIterate = statement.iterate.bind(statement) as (
         ...args: unknown[]
       ) => ReturnType<StatementSync["iterate"]>;
-      // iterate is overloaded, so the wrapper forwards untyped and casts back.
       statement.iterate = ((...args: unknown[]) => {
         counts[key] += 1;
         const rows = originalIterate(...args);
@@ -125,19 +125,16 @@ export function trackSqliteStatementExecutions<Key extends string>(
   };
 }
 
-/** Observe all host data SQL, including statements prepared before observation began. */
-export function observeHostDataSql(onQuery?: (sql: string) => void): {
+export function observeHostDataSql(onQuery?: (sql: string, database?: DatabaseSync) => void): {
   calls: Mock[];
   queries: string[];
   restore: () => void;
 } {
-  // Validate the real runtime once before measurement. The owner's capability
-  // probes are setup, not an exemption for arbitrary in-memory database SQL.
   const native = requireNodeSqlite();
   const queries: string[] = [];
-  const recordQuery = (sql: string) => {
+  const recordQuery = (sql: string, database?: DatabaseSync) => {
     queries.push(sql);
-    onQuery?.(sql);
+    onQuery?.(sql, database);
   };
   const prepare = vi.fn();
   const exec = vi.fn();
@@ -151,7 +148,7 @@ export function observeHostDataSql(onQuery?: (sql: string) => void): {
       sql,
     ) {
       prepare(sql);
-      recordQuery(sql);
+      recordQuery(sql, this);
       return originalPrepare.call(this, sql);
     }),
     vi.spyOn(native.DatabaseSync.prototype, "exec").mockImplementation(function (
@@ -159,7 +156,7 @@ export function observeHostDataSql(onQuery?: (sql: string) => void): {
       sql,
     ) {
       exec(sql);
-      recordQuery(sql);
+      recordQuery(sql, this);
       return originalExec.call(this, sql);
     }),
   ];

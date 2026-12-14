@@ -1,10 +1,13 @@
 import type { ResolvedChannelImplicitMentions } from "../../config/implicit-mentions.js";
 import type { AccessGroupConfig } from "../../config/types.access-groups.js";
+import type { DmPolicy, GroupPolicy } from "../../config/types.base.js";
+import type { ChatType } from "../chat-type.js";
 import type { ChatChannelId } from "../ids.js";
 import type { InboundImplicitMentionKind, InboundMentionFacts } from "../mention-gating.js";
 import type { IdentifierAuthentication } from "./identifier-authentication.js";
 
 export type ChannelIngressChannelId = ChatChannelId;
+export type ChannelIngressMatchContext = "dm" | "group" | "route" | "command";
 
 export type ChannelIngressIdentifierKind =
   | "stable-id"
@@ -14,7 +17,6 @@ export type ChannelIngressIdentifierKind =
   | "role"
   | `plugin:${string}`;
 
-/** Public, redacted identifier material that can participate in allowlist matching. */
 type MatchableIdentifier = {
   opaqueId: string;
   kind: ChannelIngressIdentifierKind;
@@ -24,7 +26,6 @@ type MatchableIdentifier = {
   sensitivity?: "normal" | "pii";
 };
 
-/** Internal identifier material with the raw comparable value retained. */
 type InternalMatchMaterial = MatchableIdentifier & {
   value: string;
 };
@@ -33,18 +34,15 @@ export type InternalChannelIngressSubject = {
   identifiers: InternalMatchMaterial[];
 };
 
-/** SDK inputs remain optional; kernel consumers receive resolved authentication. */
 export type NormalizedIngressSubject = {
   identifiers: Array<InternalMatchMaterial & { authentication: IdentifierAuthentication }>;
 };
 
-/** Public, redacted form of a normalized allowlist entry. */
 type ChannelIngressNormalizedEntry = Omit<MatchableIdentifier, "opaqueId"> & {
   opaqueEntryId: string;
   wildcard?: boolean;
 };
 
-/** Internal normalized allowlist entry with its raw comparable value retained. */
 export type InternalNormalizedEntry = ChannelIngressNormalizedEntry & {
   value: string;
   identityFieldKey?: string;
@@ -62,14 +60,11 @@ export type RedactedIngressEntryDiagnostic = {
 export type RedactedIngressMatch = {
   matched: boolean;
   matchedEntryIds: string[];
-  /** Exact redacted entry-to-subject edges retained for authentication policy. */
-  matchedPairs?: RedactedIngressMatchedPair[];
-};
-
-type RedactedIngressMatchedPair = {
-  opaqueEntryId: string;
-  opaqueSubjectId: string;
-  subjectAuthentication: IdentifierAuthentication;
+  matchedPairs?: {
+    opaqueEntryId: string;
+    opaqueSubjectId: string;
+    subjectAuthentication: IdentifierAuthentication;
+  }[];
 };
 
 type InternalChannelIngressNormalizeResult = {
@@ -78,18 +73,17 @@ type InternalChannelIngressNormalizeResult = {
   disabled: RedactedIngressEntryDiagnostic[];
 };
 
-/** Adapter that gives the shared ingress kernel channel-specific identity matching. */
 export type InternalChannelIngressAdapter = {
   normalizeEntries(params: {
     entries: readonly string[];
-    context: "dm" | "group" | "route" | "command";
+    context: ChannelIngressMatchContext;
     accountId: string;
   }): InternalChannelIngressNormalizeResult | Promise<InternalChannelIngressNormalizeResult>;
 
   matchSubject(params: {
     subject: NormalizedIngressSubject;
     entries: readonly NormalizedIngressEntry[];
-    context: "dm" | "group" | "route" | "command";
+    context: ChannelIngressMatchContext;
   }): RedactedIngressMatch | Promise<RedactedIngressMatch>;
 };
 
@@ -130,25 +124,18 @@ export type ResolvedIngressAllowlist = {
     failed: string[];
   };
   match: RedactedIngressMatch;
-  authentication?: RedactedIdentifierAuthenticationResult;
+  authentication?: {
+    evaluated: boolean;
+    threshold: IdentifierAuthentication;
+    affectedMatch: boolean;
+    rejectedEntryIds: string[];
+  };
 };
 
 export type NormalizedIngressAllowlist = Omit<ResolvedIngressAllowlist, "normalizedEntries"> & {
   normalizedEntries: Array<
     ChannelIngressNormalizedEntry & { authentication: IdentifierAuthentication }
   >;
-};
-
-type RedactedIdentifierAuthenticationResult = {
-  evaluated: boolean;
-  threshold: IdentifierAuthentication;
-  affectedMatch: boolean;
-  rejectedEntryIds: string[];
-};
-
-type RedactedIdentifierAuthenticationDecision = {
-  evaluated: boolean;
-  affectedMatch: boolean;
 };
 
 export type RedactedIngressAllowlistFacts = {
@@ -161,23 +148,15 @@ export type RedactedIngressAllowlistFacts = {
   accessGroups: ResolvedIngressAllowlist["accessGroups"];
 };
 
-type RouteGateState = "not-configured" | "matched" | "not-matched" | "disabled" | "lookup-failed";
-
-/** How a matched route affects sender allowlist evaluation. */
-type RouteSenderPolicy = "inherit" | "replace" | "deny-when-empty";
-
-/** Source list used when a route sender policy contributes sender entries. */
-type RouteSenderAllowlistSource = "effective-dm" | "effective-group";
-
 export type RouteGateFacts = {
   id: string;
   kind: "route" | "routeSender" | "membership" | "ownerAllowlist" | "nestedAllowlist";
-  gate: RouteGateState;
+  gate: "not-configured" | "matched" | "not-matched" | "disabled" | "lookup-failed";
   effect: "allow" | "block-dispatch" | "ignore";
   precedence: number;
-  senderPolicy: RouteSenderPolicy;
+  senderPolicy: "inherit" | "replace" | "deny-when-empty";
   senderAllowFrom?: Array<string | number>;
-  senderAllowFromSource?: RouteSenderAllowlistSource;
+  senderAllowFromSource?: "effective-dm" | "effective-group";
   match?: RedactedIngressMatch;
 };
 
@@ -185,7 +164,6 @@ type ResolvedRouteGateFacts = Omit<RouteGateFacts, "senderAllowFrom" | "senderAl
   senderAllowlist?: ResolvedIngressAllowlist;
 };
 
-/** Inbound event facts used to choose command, pairing, and origin-subject rules. */
 export type ChannelIngressEventInput = {
   kind:
     | "message"
@@ -211,7 +189,7 @@ export type ChannelIngressStateInput = {
   accountId: string;
   subject: InternalChannelIngressSubject;
   conversation: {
-    kind: "direct" | "group" | "channel";
+    kind: ChatType;
     id: string;
     parentId?: string;
     threadId?: string;
@@ -233,8 +211,8 @@ export type ChannelIngressStateInput = {
 };
 
 export type ChannelIngressPolicyInput = {
-  dmPolicy: "pairing" | "allowlist" | "open" | "disabled";
-  groupPolicy: "allowlist" | "open" | "disabled";
+  dmPolicy: DmPolicy;
+  groupPolicy: GroupPolicy;
   groupAllowFromFallbackToAllowFrom?: boolean;
   minIdentifierAuthentication?: IdentifierAuthentication;
   /** @deprecated `enabled` maps to minimum `mutable`; otherwise minimum `asserted`. Remove in the next Plugin SDK major. */
@@ -253,28 +231,6 @@ export type ChannelIngressPolicyInput = {
     modeWhenAccessGroupsOff?: "allow" | "deny" | "configured";
   };
 };
-
-type IngressGatePhase = "route" | "sender" | "command" | "event" | "activation";
-
-type IngressGateKind =
-  | "route"
-  | "routeSender"
-  | "dmSender"
-  | "groupSender"
-  | "membership"
-  | "ownerAllowlist"
-  | "nestedAllowlist"
-  | "command"
-  | "event"
-  | "mention";
-
-type IngressGateEffect =
-  | "allow"
-  | "block-dispatch"
-  | "block-command"
-  | "skip"
-  | "observe"
-  | "ignore";
 
 export type IngressReasonCode =
   | "allowed"
@@ -309,14 +265,27 @@ export type IngressReasonCode =
 
 export type AccessGraphGate = {
   id: string;
-  phase: IngressGatePhase;
-  kind: IngressGateKind;
-  effect: IngressGateEffect;
+  phase: "route" | "sender" | "command" | "event" | "activation";
+  kind:
+    | "route"
+    | "routeSender"
+    | "dmSender"
+    | "groupSender"
+    | "membership"
+    | "ownerAllowlist"
+    | "nestedAllowlist"
+    | "command"
+    | "event"
+    | "mention";
+  effect: "allow" | "block-dispatch" | "block-command" | "skip" | "observe" | "ignore";
   allowed: boolean;
   reasonCode: IngressReasonCode;
   match?: RedactedIngressMatch;
   allowlist?: RedactedIngressAllowlistFacts;
-  identifierAuthentication?: RedactedIdentifierAuthenticationDecision;
+  identifierAuthentication?: {
+    evaluated: boolean;
+    affectedMatch: boolean;
+  };
   sender?: {
     policy: ChannelIngressPolicyInput["dmPolicy"] | ChannelIngressPolicyInput["groupPolicy"];
   };
@@ -343,11 +312,10 @@ export type AccessGraphGate = {
   };
 };
 
-/** Normalized ingress state before policy gates are reduced into a decision. */
 export type ChannelIngressState = {
   channelId: ChannelIngressChannelId;
   accountId: string;
-  conversationKind: "direct" | "group" | "channel";
+  conversationKind: ChatType;
   event: RedactedChannelIngressEvent;
   mentionFacts?: InboundMentionFacts;
   routeFacts: ResolvedRouteGateFacts[];

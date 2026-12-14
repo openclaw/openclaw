@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Generate Bundled Channel Config Metadata script supports OpenClaw repository automation.
 import fs from "node:fs";
 import path from "node:path";
 import { asFiniteNumber } from "../packages/normalization-core/src/number-coercion.ts";
@@ -10,6 +9,7 @@ import {
   uniqueStrings,
 } from "../packages/normalization-core/src/string-normalization.ts";
 import { loadBundledPluginPublicArtifactModuleSync } from "../src/plugins/public-surface-loader.js";
+import { collectBundledPluginSources } from "./lib/bundled-plugin-source-utils.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { formatGeneratedModule } from "./lib/format-generated-module.mts";
 import { writeGeneratedOutput } from "./lib/generated-output-utils.mts";
@@ -18,43 +18,10 @@ import { loadChannelConfigSurfaceModule } from "./load-channel-config-surface.ts
 const GENERATED_BY = "scripts/generate-bundled-channel-config-metadata.ts";
 const DEFAULT_OUTPUT_PATH = "src/config/bundled-channel-config-metadata.generated.ts";
 const IDS_OUTPUT_PATH = "src/channels/bundled-channel-ids.generated.ts";
+const REGISTRATION_OUTPUT_PATH = "src/channels/bundled-channel-registration.generated.ts";
 const GENERATED_JSON_CHUNK_SIZE = 16 * 1024;
 
-type BundledPluginSource = {
-  dirName: string;
-  pluginDir: string;
-  manifestPath: string;
-  manifest: {
-    id: string;
-    channels?: unknown;
-    name?: string;
-    description?: string;
-  } & Record<string, unknown>;
-  packageJson?: Record<string, unknown>;
-};
-
-const { collectBundledPluginSources } = (await import(
-  new URL("./lib/bundled-plugin-source-utils.mjs", import.meta.url).href
-)) as {
-  collectBundledPluginSources: (params?: {
-    repoRoot?: string;
-    requirePackageJson?: boolean;
-  }) => BundledPluginSource[];
-};
-
-type BundledChannelConfigMetadata = {
-  pluginId: string;
-  channelId: string;
-  aliases?: readonly string[];
-  order?: number;
-  configurable?: boolean;
-  channelEnvVars?: readonly string[];
-  label?: string;
-  description?: string;
-  schema: Record<string, unknown>;
-  uiHints?: Record<string, unknown>;
-  unsupportedSecretRefSurfacePatterns?: readonly string[];
-};
+type BundledPluginSource = ReturnType<typeof collectBundledPluginSources>[number];
 
 type BundledChannelSecuritySurface = {
   unsupportedSecretRefSurfacePatterns?: readonly string[];
@@ -80,21 +47,9 @@ function resolveChannelConfigSchemaModulePath(rootDir: string): string | null {
 }
 
 function resolvePackageChannelMeta(source: BundledPluginSource) {
-  const openclawMeta =
-    source.packageJson &&
-    typeof source.packageJson === "object" &&
-    !Array.isArray(source.packageJson) &&
-    "openclaw" in source.packageJson
-      ? (source.packageJson.openclaw as Record<string, unknown> | undefined)
-      : undefined;
-  const channelMeta =
-    openclawMeta &&
-    typeof openclawMeta.channel === "object" &&
-    openclawMeta.channel &&
-    !Array.isArray(openclawMeta.channel)
-      ? (openclawMeta.channel as Record<string, unknown>)
-      : undefined;
-  return channelMeta;
+  return asOptionalRecord(
+    asOptionalRecord(asOptionalRecord(source.packageJson)?.openclaw)?.channel,
+  );
 }
 
 function resolveRootText(channelValue: unknown, manifestValue: unknown): string | undefined {
@@ -112,10 +67,6 @@ function resolveRootAliases(channelMeta: PackageChannelMeta): string[] {
   return uniqueStrings(
     normalizeTrimmedStringList(channelMeta?.aliases).map((alias) => alias.toLowerCase()),
   ).toSorted((left, right) => left.localeCompare(right));
-}
-
-function resolveRootConfigurable(channelMeta: PackageChannelMeta): boolean {
-  return asOptionalRecord(channelMeta?.exposure)?.configured !== false;
 }
 
 function resolveRootChannelEnvVars(channelMeta: PackageChannelMeta): string[] {
@@ -137,13 +88,13 @@ function formatTypeScriptModule(source: string, outputPath: string, repoRoot: st
   });
 }
 
-function formatJsonStringChunks(value: unknown): string {
+function formatJsonStringChunks(value: unknown): string[] {
   const json = JSON.stringify(value);
   const chunks: string[] = [];
   for (let index = 0; index < json.length; index += GENERATED_JSON_CHUNK_SIZE) {
     chunks.push(JSON.stringify(json.slice(index, index + GENERATED_JSON_CHUNK_SIZE)));
   }
-  return chunks.join(",\n  ");
+  return chunks;
 }
 
 function resolveChannelUnsupportedSecretRefSurfacePatterns(
@@ -174,14 +125,14 @@ function resolveChannelUnsupportedSecretRefSurfacePatterns(
   }
 }
 
-async function collectBundledChannelConfigMetadata(params?: { repoRoot?: string }) {
-  const repoRoot = path.resolve(params?.repoRoot ?? process.cwd());
+async function collectBundledChannelConfigMetadata(repoRoot: string) {
   const sources = collectBundledPluginSources({ repoRoot, requirePackageJson: true });
-  const entries: BundledChannelConfigMetadata[] = [];
+  const entries = [];
 
   for (const source of sources) {
-    const channelIds = Array.isArray(source.manifest?.channels)
-      ? source.manifest.channels.filter(
+    const manifest = asOptionalRecord(source.manifest);
+    const channelIds = Array.isArray(manifest?.channels)
+      ? manifest.channels.filter(
           (entry: unknown): entry is string => typeof entry === "string" && entry.trim().length > 0,
         )
       : [];
@@ -201,16 +152,16 @@ async function collectBundledChannelConfigMetadata(params?: { repoRoot?: string 
       const channelMeta = packageChannel?.id === channelId ? packageChannel : undefined;
       const aliases = resolveRootAliases(channelMeta);
       const order = asFiniteNumber(channelMeta?.order);
-      const configurable = resolveRootConfigurable(channelMeta);
+      const configurable = asOptionalRecord(channelMeta?.exposure)?.configured !== false;
       const channelEnvVars = resolveRootChannelEnvVars(channelMeta);
-      const label = resolveRootText(channelMeta?.label, source.manifest?.name);
-      const description = resolveRootText(channelMeta?.blurb, source.manifest?.description);
+      const label = resolveRootText(channelMeta?.label, manifest?.name);
+      const description = resolveRootText(channelMeta?.blurb, manifest?.description);
       const unsupportedSecretRefSurfacePatterns = resolveChannelUnsupportedSecretRefSurfacePatterns(
         source,
         channelId,
       );
       entries.push({
-        pluginId: source.manifest.id,
+        pluginId: manifest?.id,
         channelId,
         ...(aliases.length > 0 ? { aliases } : {}),
         ...(order === undefined ? {} : { order }),
@@ -230,15 +181,21 @@ async function collectBundledChannelConfigMetadata(params?: { repoRoot?: string 
   return entries.toSorted((left, right) => left.channelId.localeCompare(right.channelId));
 }
 
-async function writeBundledChannelConfigMetadataModule(params?: {
-  repoRoot?: string;
-  outputPath?: string;
-  check?: boolean;
-}) {
-  const repoRoot = path.resolve(params?.repoRoot ?? process.cwd());
-  const outputPath = params?.outputPath ?? DEFAULT_OUTPUT_PATH;
-  const entries = await collectBundledChannelConfigMetadata({ repoRoot });
-  const chunks = formatJsonStringChunks(entries);
+async function writeBundledChannelConfigMetadataModule(check: boolean) {
+  const repoRoot = process.cwd();
+  const outputPath = DEFAULT_OUTPUT_PATH;
+  const entries = await collectBundledChannelConfigMetadata(repoRoot);
+  const packedRows = entries.map((entry) => `[${formatJsonStringChunks(entry).join(",\n")}]`);
+  const metadataRows = entries.map((entry, index) => {
+    const fields = Object.entries(entry)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) =>
+        key === "schema" || key === "uiHints"
+          ? `get ${key}() { return readChannel(${index}).${key}; }`
+          : `${JSON.stringify(key)}: ${JSON.stringify(value)}`,
+      );
+    return `{ ${fields.join(",\n")} }`;
+  });
   const next = formatTypeScriptModule(
     `// Auto-generated by ${GENERATED_BY}. Do not edit directly.
 
@@ -256,13 +213,24 @@ type BundledChannelConfigMetadata = {
   unsupportedSecretRefSurfacePatterns?: readonly string[];
 };
 
-const RAW_BUNDLED_CHANNEL_CONFIG_METADATA = [
-  ${chunks},
-].join("");
+const loadPackedChannelRows = () => [
+  ${packedRows.join(",\n")},
+];
+let packedRows: string[][] | undefined;
+const decodedChannels: BundledChannelConfigMetadata[] = [];
 
-export const GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA = JSON.parse(
-  RAW_BUNDLED_CHANNEL_CONFIG_METADATA,
-) as readonly BundledChannelConfigMetadata[];
+function readChannel(index: number): BundledChannelConfigMetadata {
+  packedRows ??= loadPackedChannelRows();
+  const chunks = packedRows[index];
+  if (!chunks) {
+    throw new Error("Missing generated channel metadata row: " + index);
+  }
+  return (decodedChannels[index] ??= JSON.parse(chunks.join("")) as BundledChannelConfigMetadata);
+}
+
+export const GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA: readonly BundledChannelConfigMetadata[] = [
+  ${metadataRows.join(",\n")},
+];
 `,
     outputPath,
     repoRoot,
@@ -290,20 +258,45 @@ export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] 
     IDS_OUTPUT_PATH,
     repoRoot,
   );
+  const registration = entries.map(({ channelId, configurable, label, description }) => ({
+    channelId,
+    configurable,
+    label,
+    description,
+  }));
+  const registrationModule = formatTypeScriptModule(
+    `// Auto-generated by ${GENERATED_BY}. Do not edit directly.
+
+export const GENERATED_BUNDLED_CHANNEL_REGISTRATION: readonly {
+  channelId: string;
+  configurable?: boolean;
+  label?: string;
+  description?: string;
+}[] = ${JSON.stringify(registration, null, 2)};
+`,
+    REGISTRATION_OUTPUT_PATH,
+    repoRoot,
+  );
   return [
-    writeGeneratedOutput({ repoRoot, outputPath, next, check: params?.check === true }),
+    writeGeneratedOutput({ repoRoot, outputPath, next, check }),
     writeGeneratedOutput({
       repoRoot,
       outputPath: IDS_OUTPUT_PATH,
       next: idsModule,
-      check: params?.check === true,
+      check,
+    }),
+    writeGeneratedOutput({
+      repoRoot,
+      outputPath: REGISTRATION_OUTPUT_PATH,
+      next: registrationModule,
+      check,
     }),
   ];
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const check = process.argv.includes("--check");
-  const results = await writeBundledChannelConfigMetadataModule({ check });
+  const results = await writeBundledChannelConfigMetadataModule(check);
   for (const result of results) {
     if (!result.changed) {
       continue;

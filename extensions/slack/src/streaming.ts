@@ -11,16 +11,9 @@ export type SlackStreamSession = {
   streamer: ChatStreamer;
   channel: string;
   threadTs: string;
-  /** True once stopped locally, by Slack, or after an ambiguous delivery failure. */
   stopped: boolean;
-  /** Slack's native Stop event cancelled this stream, including any buffered tail. */
   stoppedBySlack?: boolean;
-  /**
-   * True once Slack acknowledges a start, append, or stop. Short appends can
-   * remain buffered locally; a lost response also leaves delivery unconfirmed.
-   */
   delivered: boolean;
-  /** Text accepted by the SDK but not yet acknowledged by Slack. */
   pendingText: string;
 };
 
@@ -32,19 +25,8 @@ type StartSlackStreamParams = {
   text?: string;
   chunks?: AnyChunk[];
   taskDisplayMode?: "plan" | "timeline";
-  /** Optional custom authorship supported by chat.startStream. */
   identity?: SlackSendIdentity;
-  /**
-   * The team ID of the workspace this stream belongs to.
-   * Required by the Slack API for `chat.startStream` / `chat.stopStream`.
-   * Obtain from `auth.test` response (`team_id`).
-   */
   teamId?: string;
-  /**
-   * The user ID of the message recipient (required for DM streaming).
-   * Without this, `chat.stopStream` fails with `missing_recipient_user_id`
-   * in direct message conversations.
-   */
   userId?: string;
 };
 
@@ -60,11 +42,6 @@ type StopSlackStreamParams = {
   metadata?: MessageMetadata;
 };
 
-/**
- * Thrown when Slack definitively rejects a stream flush/finalize while text
- * remains buffered locally by the Slack SDK. Carries the pending text so the
- * caller can deliver it via the normal Slack reply path.
- */
 export class SlackStreamNotDeliveredError extends Error {
   readonly pendingText: string;
   readonly slackCode: string;
@@ -76,6 +53,13 @@ export class SlackStreamNotDeliveredError extends Error {
     this.name = "SlackStreamNotDeliveredError";
     this.pendingText = pendingText;
     this.slackCode = slackCode;
+  }
+}
+
+export class SlackStreamMessageTooLongError extends SlackStreamNotDeliveredError {
+  constructor(pendingText: string) {
+    super(pendingText, "msg_too_long");
+    this.name = "SlackStreamMessageTooLongError";
   }
 }
 
@@ -111,13 +95,10 @@ function applySlackStreamStop(session: SlackStreamSession): boolean {
   }
   session.stopped = true;
   session.stoppedBySlack = true;
-  // Retain the unacknowledged tail for delivery bookkeeping; stopped state
-  // prevents it from ever being flushed or used for fallback.
   releaseSlackStream(session);
   return true;
 }
 
-/** Record streams Slack already halted; never flush their locally buffered tail. */
 export function markSlackStreamsStopped(
   client: WebClient,
   channelId: string,
@@ -127,8 +108,6 @@ export function markSlackStreamsStopped(
   for (const ts of streamingMessageTs) {
     state.stopped.set(`${channelId}:${ts}`, true);
   }
-  // The SDK learns ts only after startStream returns. Keep bounded unmatched
-  // events so a Stop arriving before that response still cancels the stream.
   for (const session of state.sessions) {
     applySlackStreamStop(session);
   }
@@ -140,10 +119,6 @@ export async function startSlackStream(
 ): Promise<SlackStreamSession> {
   const { client, channel, threadTs, text, chunks, taskDisplayMode, teamId, userId, identity } =
     params;
-  logVerbose(
-    `slack-stream: starting stream in ${channel} thread=${threadTs}${teamId ? ` team=${teamId}` : ""}${userId ? ` user=${userId}` : ""}`,
-  );
-
   const writeClient = getSlackListenerWriteClient({
     listenerClient: client,
     clientOptions: params.clientOptions,
@@ -171,7 +146,6 @@ export async function startSlackStream(
     delivered: false,
     pendingText: "",
   };
-  // Stop events carry the listener identity; the derived writer only owns I/O.
   const state = getSlackClientStreams(client);
   state.sessions.add(session);
   stateBySession.set(session, state);
@@ -184,7 +158,6 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
   const { session, text, chunks } = params;
 
   if (applySlackStreamStop(session) || session.stopped) {
-    logVerbose("slack-stream: attempted to append to a stopped stream, ignoring");
     return;
   }
 
@@ -196,8 +169,6 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
     session.pendingText += text;
   }
   try {
-    // Short markdown chunks stay buffered in the SDK until buffer_size is reached;
-    // structured chunks force a flush. Only a non-null response acknowledges delivery.
     const result = await session.streamer.append({
       ...(text ? { markdown_text: text } : {}),
       ...(chunks ? { chunks } : {}),
@@ -207,11 +178,6 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
       session.pendingText = "";
     }
     applySlackStreamStop(session);
-    logVerbose(
-      `slack-stream: appended ${text?.length ?? 0} chars, ${chunks?.length ?? 0} chunks (${
-        result ? "flushed" : "buffered"
-      })`,
-    );
   } catch (err) {
     if (applySlackStreamStop(session)) {
       return;
@@ -221,22 +187,16 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
   }
 }
 
-type StopSlackStreamResult = {
-  messageId?: string;
-};
-
 export async function stopSlackStream(
   params: StopSlackStreamParams,
-): Promise<StopSlackStreamResult> {
+): Promise<{ messageId?: string; rejected?: string }> {
   const { session, chunks, metadata } = params;
 
   if (applySlackStreamStop(session) || session.stopped) {
-    logVerbose("slack-stream: stream already stopped, ignoring duplicate stop");
     return {};
   }
 
   session.stopped = true;
-  logVerbose(`slack-stream: stopping stream in ${session.channel} thread=${session.threadTs}`);
 
   try {
     const stopResponse = await session.streamer.stop(
@@ -247,15 +207,11 @@ export async function stopSlackStream(
           }
         : undefined,
     );
-    // Accept a Stop racing the SDK's internal start/finalize when ts was unknown.
     if (applySlackStreamStop(session)) {
       return {};
     }
     session.delivered = true;
     session.pendingText = "";
-    logVerbose("slack-stream: stream stopped");
-    // `chat.stopStream` reports the finalized message `ts` at the top level
-    // (and on `message.ts`); prefer the former and fall back to the latter.
     const messageId = stopResponse?.ts ?? stopResponse?.message?.ts;
     return messageId ? { messageId } : {};
   } catch (err) {
@@ -267,7 +223,7 @@ export async function stopSlackStream(
       logVerbose(
         `slack-stream: finalize rejected by Slack (${code}); prior appends delivered, treating stream as stopped`,
       );
-      return {};
+      return { rejected: code };
     }
     return throwSlackStreamFailure(session, err);
   } finally {
@@ -275,20 +231,12 @@ export async function stopSlackStream(
   }
 }
 
-// Definitive rejections permit buffered-text fallback; already-delivered streams
-// can treat these finalize failures as stopped. Ambiguous errors must propagate.
 const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
-  // Slack Connect recipients: finalize fails because the external user id
-  // is not resolvable in the host workspace (#70295).
   "user_not_found",
-  // Slack Connect team mismatch in shared channels.
   "team_not_found",
-  // DMs that closed between stream start and stop.
   "missing_recipient_user_id",
   "missing_recipient_team_id",
-  // Slack expires established streams server-side; rejected tails can still post normally.
   "message_not_in_streaming_state",
-  // Channels where Slack accepts ordinary messages but not native streaming.
   "method_not_supported_for_channel_type",
   "channel_type_not_supported",
   "enterprise_is_restricted",
@@ -296,14 +244,21 @@ const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
 
 function throwSlackStreamFailure(session: SlackStreamSession, err: unknown): never {
   const code = extractSlackErrorCode(err) ?? "unknown";
+  if (code === "msg_too_long") {
+    if (session.delivered || session.streamer.ts) {
+      stateBySession.get(session)?.sessions.add(session);
+    }
+    throw new SlackStreamMessageTooLongError(session.pendingText);
+  }
+  if (code === "message_not_in_streaming_state") {
+    session.stopped = true;
+  }
   if (
     session.pendingText &&
     (BENIGN_SLACK_FINALIZE_ERROR_CODES.has(code) || code === "missing_scope")
   ) {
     throw new SlackStreamNotDeliveredError(session.pendingText, code);
   }
-  // Slack may have accepted the request despite a lost response. The SDK
-  // retains that buffer; retire it so later append/stop cannot replay it.
   session.stopped = true;
   throw err;
 }
@@ -313,17 +268,20 @@ function extractSlackErrorCode(err: unknown): string | undefined {
     return undefined;
   }
   const record = err as Record<string, unknown>;
-  // @slack/web-api errors expose `data.error` with the Slack error code.
   if (record.data && typeof record.data === "object") {
     const inner = (record.data as Record<string, unknown>).error;
     if (typeof inner === "string") {
       return inner;
     }
   }
-  // Fallback: parse from message string ("An API error occurred: user_not_found").
   const message = typeof record.message === "string" ? record.message : "";
   const match = message.match(/An API error occurred:\s*([a-z_][a-z0-9_]*)/i);
   return match?.[1];
+}
+
+export function discardSlackStreamPendingText(session: SlackStreamSession): void {
+  session.pendingText = "";
+  (session.streamer as unknown as { buffer: string }).buffer = "";
 }
 
 export function markSlackStreamFallbackDelivered(session: SlackStreamSession): void {
@@ -331,12 +289,7 @@ export function markSlackStreamFallbackDelivered(session: SlackStreamSession): v
     return;
   }
   const nativeStreamWasStarted = session.delivered || Boolean(session.streamer.ts);
-  session.pendingText = "";
-  // @slack/web-api 7.16.0 retains its private buffer after a failed flush.
-  // Clear fallback-owned text before retrying stop(), or the SDK resends it.
-  (session.streamer as unknown as { buffer: string }).buffer = "";
-  // A visible native stream still needs stop() to leave streaming state. If no
-  // native call succeeded, there is no Slack stream to finalize.
+  discardSlackStreamPendingText(session);
   session.stopped = !nativeStreamWasStarted;
   if (session.stopped) {
     releaseSlackStream(session);

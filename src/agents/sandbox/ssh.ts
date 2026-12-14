@@ -19,8 +19,8 @@ export type SshSandboxSession = {
   command: string;
   configPath: string;
   host: string;
-  /** Revalidate runtime authority after asynchronous upload preparation. */
   assertCurrent?: () => void;
+  prepareCurrent?: () => Promise<void>;
 };
 
 export type RunSshSandboxCommandParams = Parameters<RemoteShellSandboxSession["runCommand"]>[0] & {
@@ -51,21 +51,6 @@ function buildSshFailureMessage(stderr: string, exitCode: number): string {
   return trimmed || `ssh exited with code ${exitCode}`;
 }
 
-export function buildSshSandboxArgv(params: {
-  session: SshSandboxSession;
-  remoteCommand: string;
-  tty?: boolean;
-}): string[] {
-  return [
-    params.session.command,
-    "-F",
-    params.session.configPath,
-    ...(params.tty ? ["-tt", "-o", "RequestTTY=force"] : ["-T", "-o", "RequestTTY=no"]),
-    params.session.host,
-    params.remoteCommand,
-  ];
-}
-
 export async function createSshSandboxSessionFromConfigText(params: {
   configText: string;
   host?: string;
@@ -94,8 +79,6 @@ export async function createSshSandboxSessionFromSettings(
     settings.command.trim() || "ssh",
     "openclaw-sandbox",
     async (configDir) => {
-      // Inline secret material is written into the temp config dir with strict
-      // permissions so ssh can consume it without exposing values in argv/env.
       const materializedIdentity = settings.identityData
         ? await writeSecretMaterial(configDir, "identity", settings.identityData)
         : undefined;
@@ -153,10 +136,18 @@ export async function disposeSshSandboxSession(session: SshSandboxSession): Prom
 function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
   return createRemoteShellSandboxSession({
     buildCommand: ({ remoteCommand, tty }) => ({
-      argv: buildSshSandboxArgv({ session, remoteCommand, tty }),
+      argv: [
+        session.command,
+        "-F",
+        session.configPath,
+        ...(tty ? ["-tt", "-o", "RequestTTY=force"] : ["-T", "-o", "RequestTTY=no"]),
+        session.host,
+        remoteCommand,
+      ],
       env: sanitizeEnvVars(process.env).allowed,
     }),
     assertCurrent: session.assertCurrent,
+    prepareCurrent: session.prepareCurrent,
     formatFailure: buildSshFailureMessage,
   });
 }
@@ -167,7 +158,6 @@ export async function runSshSandboxCommand(
   return commandSession(params.session).runCommand(params);
 }
 
-/** Stage exec environment privately, keeping the established SSH cleanup contract. */
 export async function prepareSshSandboxExec(
   params: Parameters<RemoteShellSandboxSession["prepareExec"]>[0] & { session: SshSandboxSession },
 ): Promise<{ argv: string[]; cleanup: () => Promise<void> }> {
@@ -175,7 +165,6 @@ export async function prepareSshSandboxExec(
   return { argv: prepared.argv, cleanup: prepared.cleanup };
 }
 
-/** Stream a local directory with the shared guarded tar pipeline. */
 export async function uploadDirectoryToSshTarget(
   params: Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0] & {
     session: SshSandboxSession;
@@ -202,7 +191,6 @@ async function createSshSandboxSession(
     await writePrivateFile(configPath, await buildConfigText(configDir));
     return { command, configPath, host };
   } catch (error) {
-    // Best-effort rollback must not replace the initialization failure.
     await fs.rm(configDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
@@ -214,8 +202,6 @@ function assertSshConfigLineValue(value: string | undefined, field: string): voi
   }
 }
 
-// ssh_config tokenizes unquoted arguments on whitespace; default macOS key
-// locations ("Application Support") would otherwise parse as extra arguments.
 function quoteSshConfigPath(value: string): string {
   return /\s/.test(value) ? `"${value}"` : value;
 }

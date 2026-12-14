@@ -1,4 +1,4 @@
-export type ThreadBindingTargetKind = "subagent" | "acp";
+export type ThreadBindingTargetKind = "subagent" | "acp" | "session";
 
 export type ThreadBindingRecord = {
   accountId: string;
@@ -6,21 +6,17 @@ export type ThreadBindingRecord = {
   threadId: string;
   targetKind: ThreadBindingTargetKind;
   targetSessionKey: string;
-  agentId: string;
+  agentId?: string;
   label?: string;
   webhookId?: string;
   webhookToken?: string;
   boundBy: string;
   boundAt: number;
   lastActivityAt: number;
-  /** Inactivity timeout window in milliseconds (0 disables idle expiry). */
   idleTimeoutMs?: number;
-  /** Hard max-age window in milliseconds from bind time (0 disables hard cap). */
   maxAgeMs?: number;
   metadata?: Record<string, unknown>;
 };
-
-export type PersistedThreadBindingRecord = ThreadBindingRecord;
 
 export type ThreadBindingManager = {
   accountId: string;
@@ -28,7 +24,6 @@ export type ThreadBindingManager = {
   getIdleTimeoutMs: () => number;
   getMaxAgeMs: () => number;
   getByThreadId: (threadId: string) => ThreadBindingRecord | undefined;
-  getBySessionKey: (targetSessionKey: string) => ThreadBindingRecord | undefined;
   listBySessionKey: (targetSessionKey: string) => ThreadBindingRecord[];
   listBindings: () => ThreadBindingRecord[];
   touchThread: (params: {
@@ -36,12 +31,10 @@ export type ThreadBindingManager = {
     at?: number;
     persist?: boolean;
   }) => Promise<ThreadBindingRecord | null>;
-  /** @deprecated Generic SDK synchronous touch compatibility. */
-  touchThreadSync: (params: {
-    threadId: string;
-    at?: number;
-    persist?: boolean;
-  }) => ThreadBindingRecord | null;
+  /** @deprecated Use touchThread; compatible through 2026-12-31, removed in the first January 2027 stable. */
+  touchThreadSync: (
+    params: Parameters<ThreadBindingManager["touchThread"]>[0],
+  ) => ThreadBindingRecord | null;
   bindTarget: (params: {
     assertCurrent?: () => void;
     threadId?: string | number;
@@ -59,6 +52,7 @@ export type ThreadBindingManager = {
     metadata?: Record<string, unknown>;
   }) => Promise<ThreadBindingRecord | null>;
   unbindThread: (params: {
+    assertCurrent?: () => void;
     threadId: string;
     expected?: ThreadBindingRecord;
     persist?: boolean;
@@ -81,6 +75,6 @@ export type ThreadBindingManager = {
 };
 
 export const THREAD_BINDINGS_SWEEP_INTERVAL_MS = 120_000;
-export const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24h
-export const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0; // disabled
+export const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
 export const DISCORD_UNKNOWN_CHANNEL_ERROR_CODE = 10_003;

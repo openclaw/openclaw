@@ -3,7 +3,6 @@ import type { SessionPatch, SessionPatchResult } from "./patch.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 
-/** Translate a committed patch receipt into the row fields its write confirmed. */
 export function projectSessionPatchRowFields(
   patch: SessionPatch,
   result: SessionPatchResult,
@@ -37,19 +36,30 @@ export function projectSessionPatchRowFields(
       });
     }
   }
+  if (patch.cyberAccessProgram !== undefined) {
+    fields.push({ cyberAccessProgram: entry.cyberAccessProgram });
+  }
   if (patch.fastMode !== undefined) {
     fields.push({ fastMode: entry.fastMode });
   }
-  if (typeof patch.archived === "boolean") {
+  if (patch.archived !== undefined) {
     fields.push(projectSessionArchiveFields(patch.archived, entry));
   }
-  for (const key of ["label", "category", "boardPresentation", "boardFace"] as const) {
+  for (const key of [
+    "label",
+    "icon",
+    "color",
+    "category",
+    "snoozedUntil",
+    "boardPresentation",
+    "boardFace",
+  ] as const) {
     if (patch[key] !== undefined) {
       fields.push({ [key]: entry[key] });
     }
   }
   if (patch.pinned !== undefined || patch.unread === false) {
-    const pin = { pinned: entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
+    const pin = { pinned: entry.pinned ?? entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
     const read = {
       unread: deriveSessionUnread(entry),
       lastReadAt: entry.lastReadAt,

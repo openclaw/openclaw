@@ -19,7 +19,6 @@ function parseRuntimeDependencyOwnership(value: unknown): RuntimeDependencyOwner
       typeof chunk.sha256 !== "string" ||
       !/^[a-f0-9]{64}$/u.test(chunk.sha256) ||
       !Array.isArray(chunk.extensions) ||
-      chunk.extensions.length === 0 ||
       !chunk.extensions.every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]*$/u.test(id)) ||
       new Set(chunk.extensions).size !== chunk.extensions.length
     ) {

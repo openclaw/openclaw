@@ -5,7 +5,7 @@ import Network
 public final class GatewayDiscoveryBrowserSession {
     private var browsers: [String: NWBrowser] = [:]
     private var states: [String: NWBrowser.State] = [:]
-    private var generation: UInt64 = 0
+    private let browserQueue = DispatchQueue(label: "ai.openclaw.discovery.control", qos: .userInitiated)
 
     public init() {}
 
@@ -19,8 +19,6 @@ public final class GatewayDiscoveryBrowserSession {
         onResults: @escaping @MainActor (String, Set<NWBrowser.Result>) -> Void)
     {
         guard !self.isRunning else { return }
-        self.generation &+= 1
-        let generation = self.generation
         for domain in OpenClawBonjour.gatewayServiceDomains {
             let parameters = NWParameters.tcp
             parameters.includePeerToPeer = true
@@ -29,28 +27,31 @@ public final class GatewayDiscoveryBrowserSession {
                 using: parameters)
             browser.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
-                    guard let self, self.generation == generation else { return }
+                    guard let self else { return }
                     self.states[domain] = state
                     let status = GatewayDiscoveryStatusText.make(
                         states: Array(self.states.values), hasBrowsers: self.isRunning)
                     onState(domain, state, status)
                 }
             }
-            browser.browseResultsChangedHandler = { [weak self] results, _ in
+            browser.browseResultsChangedHandler = { results, _ in
                 Task { @MainActor in
-                    guard let self, self.generation == generation else { return }
                     onResults(domain, results)
                 }
             }
-            browser.start(queue: DispatchQueue(label: "\(queueLabelPrefix).\(domain)"))
+            let callbackQueue = DispatchQueue(label: "\(queueLabelPrefix).\(domain)")
             self.browsers[domain] = browser
+            self.browserQueue.async {
+                browser.start(queue: callbackQueue)
+            }
         }
     }
 
     public func stop() {
-        self.generation &+= 1
         for browser in self.browsers.values {
-            browser.cancel()
+            self.browserQueue.async {
+                browser.cancel()
+            }
         }
         self.browsers = [:]
         self.states = [:]

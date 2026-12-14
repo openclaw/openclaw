@@ -1,4 +1,3 @@
-// Composes explicitly selected source plugins into a custom core distribution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -14,6 +13,7 @@ import {
   DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV,
 } from "./bundled-plugin-build-entries.mjs";
 import { assertRealOutputRoot } from "./output-root-guard.mjs";
+import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
@@ -43,7 +43,6 @@ export function resolvePackageBundledPlugins(sourceDir: string, pluginIds: strin
   });
 }
 
-/** Called under the canonical packer's source lifecycle lock, before bundling workspace deps. */
 export async function preparePackageBundledPlugins(
   sourceDir: string,
   pluginIds: string[],
@@ -51,13 +50,15 @@ export async function preparePackageBundledPlugins(
 ) {
   const selected = resolvePackageBundledPlugins(sourceDir, pluginIds);
   if (selected.length === 0) {
-    return async () => {};
+    return { cleanup: async () => {}, bundleOwners: new Map<string, string>() };
   }
   assertRealOutputRoot(path.join(sourceDir, "dist"));
   const packagePath = path.join(sourceDir, "package.json");
   const original = await fs.readFile(packagePath, "utf8");
   const sourcePackageJson = JSON.parse(original) as PackageJson;
   const pluginPackages = new Map<string, PackageJson>();
+  const coreBundles = new Set(listBundleDependencies(sourcePackageJson));
+  const bundleOwners = new Map<string, string>();
   for (const { id, sourceEntries } of selected) {
     const sourcePackage = JSON.parse(
       await fs.readFile(path.join(sourceDir, "extensions", id, "package.json"), "utf8"),
@@ -86,8 +87,14 @@ export async function preparePackageBundledPlugins(
         `Built plugin ${id} does not match source metadata; rebuild before packaging`,
       );
     }
+    const extension = path.extname(builtPackage.openclaw?.extensions?.[0] ?? "index.js");
     for (const entry of sourceEntries) {
-      await fs.access(path.join(pluginRoot, entry.replace(/\.[^.]+$/u, ".js")));
+      await fs.access(path.join(pluginRoot, entry.replace(/\.[^.]+$/u, extension)));
+    }
+    for (const name of listBundleDependencies(sourcePackage)) {
+      if (!coreBundles.has(name) && !bundleOwners.has(name)) {
+        bundleOwners.set(name, path.join(sourceDir, "extensions", id));
+      }
     }
     pluginPackages.set(`dist/extensions/${id}/package.json`, builtPackage);
   }
@@ -138,8 +145,6 @@ export async function preparePackageBundledPlugins(
   };
   try {
     await fs.writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
-    // Explicit composition transfers ownership to this distribution. Without
-    // this fact, Doctor retains an older managed npm copy with the same version.
     for (const [relativePath, pluginPackage] of pluginPackages) {
       pluginPackage.openclaw = {
         ...pluginPackage.openclaw,
@@ -150,10 +155,9 @@ export async function preparePackageBundledPlugins(
         `${JSON.stringify(pluginPackage, null, 2)}\n`,
       );
     }
-    // Inventory must see the custom manifest before pack, or postinstall would prune the plugin.
     const { writePackageDistInventoryForPublish } = await import("./package-dist-inventory.ts");
     await writePackageDistInventoryForPublish(sourceDir);
-    return cleanup;
+    return { cleanup, bundleOwners };
   } catch (error) {
     await cleanup({ cause: error });
     throw error;

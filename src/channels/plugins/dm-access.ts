@@ -35,8 +35,6 @@ export function normalizeChannelDmPolicy(value: string | undefined): ChannelDmPo
 function resolveDmFieldPaths(mode: ChannelDmAllowFromMode, kind: DmFieldKind): DmFieldPaths {
   const topKey = kind === "policy" ? "dmPolicy" : "allowFrom";
   const nestedKey = kind === "policy" ? "policy" : "allowFrom";
-  // Some channels kept DM access under `dm.*`, while newer config uses top
-  // fields. Resolve both names here so read/write/migration logic stays paired.
   if (mode === "nestedOnly") {
     return {
       canonicalPath: ["dm", nestedKey],
@@ -138,8 +136,19 @@ export function resolveChannelDmAllowFrom(params: {
   account?: DmAccessRecord | null;
   parent?: DmAccessRecord | null;
   mode?: ChannelDmAllowFromMode;
+  dmAllowFromKey?: string;
 }): Array<string | number> | undefined {
   const mode = params.mode ?? "topOnly";
+  if (params.dmAllowFromKey && mode !== "nestedOnly") {
+    const key = params.dmAllowFromKey;
+    const entries = params.account?.[key] ?? params.parent?.[key];
+    if (typeof entries === "string") {
+      return normalizeStringEntries(entries.split(","));
+    }
+    return Array.isArray(entries)
+      ? entries.filter((entry) => typeof entry === "string" || typeof entry === "number")
+      : undefined;
+  }
   const value =
     readCanonicalOrLegacy(params.account, mode, "allowFrom") ??
     readCanonicalOrLegacy(params.parent, mode, "allowFrom");
@@ -189,8 +198,6 @@ export function normalizeLegacyDmAliases(params: {
   const dm = { ...rawDm };
   let updated = { ...params.entry };
   let changed = false;
-  // Canonical values win; equal aliases are removed so Doctor repairs are idempotent.
-  // Some channels still use nested allowlists and opt out of their promotion.
   for (const [topKey, legacyKey] of [
     ["dmPolicy", "policy"],
     ["allowFrom", "allowFrom"],
@@ -252,8 +259,6 @@ export function ensureOpenDmPolicyAllowFromWildcard(params: {
   const policyPaths = resolveDmFieldPaths(params.mode, "policy");
   const canonicalPolicy = readPath(params.entry, policyPaths.canonicalPath);
   const legacyPolicy = readPath(params.entry, policyPaths.legacyPath);
-  // Open policy may have arrived through the legacy nested path; move it before
-  // adding the wildcard so all repair output points at canonical config.
   if (canonicalPolicy === undefined && legacyPolicy === "open") {
     writePath(params.entry, policyPaths.canonicalPath, "open");
     deletePath(params.entry, policyPaths.legacyPath);
@@ -271,29 +276,26 @@ export function ensureOpenDmPolicyAllowFromWildcard(params: {
       ? (legacyAllowFrom as Array<string | number>)
       : undefined;
 
-  if (hasWildcard(sourceAllowFrom)) {
-    if (canonicalAllowFrom === undefined && sourceAllowFrom) {
-      setCanonicalDmAllowFrom({
-        entry: params.entry,
-        mode: params.mode,
-        allowFrom: sourceAllowFrom,
-        pathPrefix: params.pathPrefix,
-        changes: params.changes,
-        reason: `moved wildcard allowlist from ${formatPath(params.pathPrefix, allowPaths.legacyPath)}`,
-      });
+  let allowFrom: Array<string | number>;
+  const sourceHasWildcard = hasWildcard(sourceAllowFrom);
+  if (sourceHasWildcard) {
+    if (canonicalAllowFrom !== undefined || !sourceAllowFrom) {
+      return;
     }
-    return;
+    allowFrom = sourceAllowFrom;
+  } else {
+    allowFrom = [...(sourceAllowFrom ?? []), "*"];
   }
-
-  const nextAllowFrom = [...(sourceAllowFrom ?? []), "*"];
   setCanonicalDmAllowFrom({
     entry: params.entry,
     mode: params.mode,
-    allowFrom: nextAllowFrom,
+    allowFrom,
     pathPrefix: params.pathPrefix,
     changes: params.changes,
-    reason: Array.isArray(sourceAllowFrom)
-      ? 'added "*" (required by dmPolicy="open")'
-      : 'set to ["*"] (required by dmPolicy="open")',
+    reason: sourceHasWildcard
+      ? `moved wildcard allowlist from ${formatPath(params.pathPrefix, allowPaths.legacyPath)}`
+      : Array.isArray(sourceAllowFrom)
+        ? 'added "*" (required by dmPolicy="open")'
+        : 'set to ["*"] (required by dmPolicy="open")',
   });
 }

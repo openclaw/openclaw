@@ -2,7 +2,10 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
-import type { OfflineStorageClient } from "../../app/boot-record.ts";
+import { notifyListeners } from "../../../../src/shared/listeners.js";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
+import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
+import { listen } from "../reactive/listener.ts";
 import {
   normalizeAgentId,
   parseAgentSessionKey,
@@ -10,7 +13,6 @@ import {
   resolveUiConversationIdentity,
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
-import { observeOutboxRecoveryOwner } from "./outbox-payload-store.runtime.ts";
 import {
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
@@ -35,7 +37,7 @@ const PREVIOUS_STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v2:";
 const BLOB_STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v3:";
 const STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v4:";
 const storedChatOutboxChangeListeners = new Set<() => void>();
-let storageChangeListenerInstalled = false;
+let stopStorageChanges: (() => void) | undefined;
 
 export type ChatComposerScope = {
   client?: OfflineStorageClient | null;
@@ -44,10 +46,9 @@ export type ChatComposerScope = {
   settings?: { gatewayUrl?: string | null };
   assistantAgentId?: string | null;
   agentsList?: { defaultId?: string | null; mainKey?: string | null; scope?: string | null } | null;
-  hello?: { snapshot?: unknown } | null;
+  hello?: Pick<GatewayHelloOk, "snapshot"> | null;
 };
 
-/** Sidebar draft presence for a tab row; attachments exist only in durable drafts. */
 export function hasStoredComposerDraftInput(session: {
   draft?: string;
   goalMode?: unknown;
@@ -56,7 +57,6 @@ export function hasStoredComposerDraftInput(session: {
   return Boolean(session.draft || session.goalMode || session.replyTarget);
 }
 
-/** Content-only edits stay silent so projection subscribers cannot re-persist a stale pane. */
 export function notifyDraftPresence(
   before: Parameters<typeof hasStoredComposerDraftInput>[0],
   after: Parameters<typeof hasStoredComposerDraftInput>[0],
@@ -69,15 +69,25 @@ export function notifyDraftPresence(
 export function clearStoredComposerDraftInput(session: {
   draft?: unknown;
   draftMentions?: unknown;
+  draftAttachmentVersion?: unknown;
   goalMode?: unknown;
+  previousInput?: unknown;
   replyTarget?: unknown;
 }): boolean {
-  if (!session.draft && !session.draftMentions && !session.goalMode && !session.replyTarget) {
+  if (
+    !session.draft &&
+    !session.draftMentions &&
+    session.draftAttachmentVersion === undefined &&
+    !session.goalMode &&
+    !session.replyTarget
+  ) {
     return false;
   }
   delete session.draft;
   delete session.draftMentions;
+  delete session.draftAttachmentVersion;
   delete session.goalMode;
+  delete session.previousInput;
   delete session.replyTarget;
   return true;
 }
@@ -96,51 +106,47 @@ function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
   return changed;
 }
 
-// Keep the original recovery bound; excess whole legacy sources remain available.
 const MAX_RECOVERY_ROWS = 80;
+
+function retireEmptyComposerRecovery(store: StoredComposerState): void {
+  for (const [key, { session }] of Object.entries(store.recovery)) {
+    if (
+      !hasStoredComposerDraftInput(session) &&
+      !session.queue?.length &&
+      session.draftRevision !== undefined
+    ) {
+      delete store.recovery[key];
+    }
+  }
+}
 const pendingLegacyTransfers = new WeakMap<
   StoredComposerState,
   Array<{ key: string; raw: string }>
 >();
-// Projection reads share one normalized snapshot until a canonical write or
-// browser storage event invalidates it; mutation paths still reread for CAS.
 const projectedStoreByStorage = new WeakMap<Storage, Map<string, StoredComposerState>>();
 export function subscribeStoredChatOutboxChanges(listener: () => void): () => void {
   storedChatOutboxChangeListeners.add(listener);
-  if (!storageChangeListenerInstalled && typeof window !== "undefined") {
-    storageChangeListenerInstalled = true;
-    window.addEventListener("storage", handleStoredChatOutboxStorageChange);
+  if (!stopStorageChanges && typeof window !== "undefined") {
+    stopStorageChanges = listen(window, "storage", handleStoredChatOutboxStorageChange);
   }
   return () => {
     storedChatOutboxChangeListeners.delete(listener);
-    if (
-      storageChangeListenerInstalled &&
-      storedChatOutboxChangeListeners.size === 0 &&
-      typeof window !== "undefined"
-    ) {
-      storageChangeListenerInstalled = false;
-      window.removeEventListener("storage", handleStoredChatOutboxStorageChange);
+    if (storedChatOutboxChangeListeners.size === 0) {
+      stopStorageChanges?.();
+      stopStorageChanges = undefined;
     }
   };
 }
 
 export function notifyStoredChatOutboxChanges(): void {
-  for (const listener of storedChatOutboxChangeListeners) {
-    try {
-      listener();
-    } catch (error) {
-      console.error("[openclaw] stored chat outbox listener failed", error);
-    }
-  }
+  notifyListeners(storedChatOutboxChangeListeners, undefined, (error) =>
+    console.error("[openclaw] stored chat outbox listener failed", error),
+  );
 }
 
 function handleStoredChatOutboxStorageChange(event: StorageEvent): void {
-  if (event.key === null && event.storageArea) {
-    projectedStoreByStorage.get(event.storageArea)?.clear();
-    notifyStoredChatOutboxChanges();
-    return;
-  }
   if (
+    (event.key === null && event.storageArea) ||
     event.key?.startsWith(STORAGE_KEY_PREFIX) ||
     event.key?.startsWith(LEGACY_STORAGE_KEY_PREFIX) ||
     event.key?.startsWith(PREVIOUS_STORAGE_KEY_PREFIX) ||
@@ -167,14 +173,12 @@ export function storageTargetForGateway(
     previousKey: `${PREVIOUS_STORAGE_KEY_PREFIX}${encodedOwner}`,
     blobKey: `${BLOB_STORAGE_KEY_PREFIX}${encodedOwner}`,
     gatewayOwner,
-    // Shipped v1 keys omitted the owner and truncated its encoded value. A
-    // truncated row cannot prove which same-prefix gateway owns its outbox.
     legacyOwnerIsUnambiguous: encodedOwner.length < 240,
   };
 }
 
 export function storageTargetForComposer(state: ChatComposerScope): ComposerStorageTarget {
-  const owner = observeOutboxRecoveryOwner(state);
+  const owner = readOfflineStorageScope(state);
   return {
     ...storageTargetForGateway(state.settings?.gatewayUrl, owner),
     unavailable: Boolean(state.client && !owner),
@@ -201,8 +205,6 @@ export function parseStoredChatOutboxScope(key: string): StoredChatOutboxScope |
   return { sessionKey, ...(agentId ? { agentId: normalizeAgentId(agentId) } : {}) };
 }
 
-// Only admissions made before defaults arrived can move after reconnect. Stored
-// canonical identities never get reinterpreted by a later config or selection.
 export function resolvePendingComposerSessions(
   store: StoredComposerState,
   state: ChatComposerScope,
@@ -259,14 +261,13 @@ export function captureChatOutboxAdmission(
   agentId?: string,
 ) {
   return {
-    owner: observeOutboxRecoveryOwner(state),
+    owner: readOfflineStorageScope(state),
     gatewayOwner: storageTargetForGateway(state.settings?.gatewayUrl).gatewayOwner,
     scope: resolveUiConversationIdentity(state, sessionKey, agentId),
     awaitingDefaults: !hasUiSessionDefaults(state),
   };
 }
 
-/** Logical client ownership plus this key fences a retained delivery's display. */
 export function chatOutboxDeliveryKey(
   host: ChatComposerScope,
   scope: StoredChatOutboxScope,
@@ -290,7 +291,7 @@ function holdComposerRecovery(
 ): void {
   const { queue, ...draft } = session;
   const groups = new Map<string | undefined, ChatQueueItem[]>();
-  if (hasStoredComposerDraftInput(draft) || (!queue?.length && draft.draftRevision !== undefined)) {
+  if (hasStoredComposerDraftInput(draft)) {
     groups.set(undefined, []);
   }
   for (const item of queue ?? []) {
@@ -431,7 +432,6 @@ export function readStoredOutboxStore(
           ? value.queue.filter((item) => !isRecord(item) || !removed.includes(item.id))
           : [];
       if (!session || sourceQueue.length !== (session.queue?.length ?? 0)) {
-        // Do not acknowledge a partial migration or discard unreadable source bytes.
         throw new Error("Invalid legacy chat outbox record");
       }
       const scope = parseStoredChatOutboxScope(sourceScopeKey);
@@ -449,8 +449,6 @@ export function readStoredOutboxStore(
           (scope.sessionKey !== "global" &&
             scope.sessionKey !== "main" &&
             scope.sessionKey !== legacy.mainAlias?.key));
-      // Some pre-consolidation items still carry an independent qualified target.
-      // Move those items by their own identity; the bucket's draft remains ambiguous.
       if (!raw && version !== 1 && scope?.sessionKey === "global") {
         const identified = new Map<string, ChatQueueItem[]>();
         session.queue = session.queue?.filter((item) => {
@@ -489,8 +487,6 @@ export function readStoredOutboxStore(
         session.draftRevision !== undefined ||
         session.queue?.length
       ) {
-        // A later legacy writer may have already sent an earlier copy. Never
-        // auto-replay a downgraded writer's snapshot over current browser state.
         migrateComposerRow(
           store,
           version,
@@ -501,19 +497,15 @@ export function readStoredOutboxStore(
         );
       }
     }
+    retireEmptyComposerRecovery(store);
     if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
-      // Keep existing recovery usable while the next whole source waits for space.
       store.sessions = previousSessions;
       store.recovery = previousRecovery;
       store.recoveryBlocked = true;
       if (retiredLegacyDrafts && storage.getItem(key) === legacyRaw) {
         try {
-          // The whole source validated. Preserve queue bytes and unknown fields;
-          // no receipt acknowledges these deferred bytes until migration succeeds.
           storage.setItem(key, JSON.stringify(legacy));
-        } catch {
-          // Storage failures must not hide the existing recovery queue.
-        }
+        } catch {}
       }
       continue;
     }
@@ -527,9 +519,7 @@ export function readStoredOutboxStore(
     }
     try {
       writeStoredOutboxStore(storage, target, store);
-    } catch {
-      // The complete source remains readable; no queued entry is lost to quota.
-    }
+    } catch {}
   }
   return store;
 }
@@ -562,9 +552,8 @@ export function writeStoredOutboxStore(
   if (target.unavailable) {
     throw new Error("Offline account recovery is unavailable");
   }
-  // Queue and recovery mutations share this owner: none may carry a legacy
-  // private draft forward alongside the separately retained submitted message.
   retireStoredIncognitoDrafts(store);
+  retireEmptyComposerRecovery(store);
   const previous = storage.getItem(target.key);
   projectedStoreByStorage.get(storage)?.delete(target.key);
   if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
@@ -584,8 +573,6 @@ export function writeStoredOutboxStore(
     (b[1].draftRevision ?? 0) - (a[1].draftRevision ?? 0) ||
     a[0].localeCompare(b[0]);
   const unresolvedDraft = drafts.find(([sessionKey]) => sessionKey === unresolvedGlobalKey);
-  // Preserve bounded clear fences alongside queued sessions: otherwise an
-  // unknown main alias can resurrect an older draft when defaults reconnect.
   const protectedDrafts = [
     ...(unresolvedDraft ? [unresolvedDraft] : []),
     ...drafts
@@ -609,19 +596,15 @@ export function writeStoredOutboxStore(
     ].slice(0, MAX_STORED_SESSIONS),
     ...protectedDrafts,
   ];
-  // A recovery move consumes its remaining source. Unlike an ordinary bounded
-  // cache write, it must retain both that destination and every existing input.
   if (options.requiredSessionKey !== undefined) {
-    const required = new Set([
-      options.requiredSessionKey,
-      ...entries
-        .filter(([, session]) => session.queue?.length || hasStoredComposerDraftInput(session))
-        .map(([key]) => key),
-    ]);
-    for (const [key] of retained) {
-      required.delete(key);
-    }
-    if (required.size > 0) {
+    const retainedKeys = new Set(retained.map(([key]) => key));
+    if (
+      !retainedKeys.has(options.requiredSessionKey) ||
+      entries.some(
+        ([key, session]) =>
+          (session.queue?.length || hasStoredComposerDraftInput(session)) && !retainedKeys.has(key),
+      )
+    ) {
       throw new Error("Required chat outbox destination exceeds retention; source retained");
     }
   }
@@ -633,9 +616,6 @@ export function writeStoredOutboxStore(
   ) {
     options.beforeCommit?.();
     storage.removeItem(target.key);
-    if (storage.getItem(target.key) !== null) {
-      throw new Error("Chat outbox removal verification failed");
-    }
     retireRemovedOutboxPayloads(storage, target, previous, null);
     return;
   }
@@ -650,28 +630,18 @@ export function writeStoredOutboxStore(
     ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };
   const payload = JSON.stringify(retainedStore);
-  // Verification precedes deleting any legacy source, including quota/no-op writes.
   options.beforeCommit?.();
   storage.setItem(target.key, payload);
-  if (storage.getItem(target.key) !== payload) {
-    throw new Error("Chat outbox write verification failed");
-  }
   for (const source of pendingLegacyTransfers.get(store) ?? []) {
     if (storage.getItem(source.key) === source.raw) {
       try {
         storage.removeItem(source.key);
-      } catch {
-        // The verified receipt fences this exact source even if deletion fails.
-      }
+      } catch {}
       try {
         if (storage.getItem(source.key) === source.raw) {
-          // All rows already committed above. An empty legacy value is also
-          // absent to readers, so failed deletion need not retain private input.
           storage.setItem(source.key, "");
         }
-      } catch {
-        // Keep the receipt if storage cannot retire the acknowledged bytes.
-      }
+      } catch {}
     }
   }
   pendingLegacyTransfers.delete(store);

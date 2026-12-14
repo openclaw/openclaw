@@ -11,10 +11,6 @@ const migrationMessage =
 type SenderPolicyScope = { parent: Record<string, unknown>; path: string };
 type LegacySenderMap = SenderPolicyScope & { policies: Record<string, unknown>; keys: string[] };
 
-const channelSchemas = new Map(
-  GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.map(({ channelId, schema }) => [channelId, schema]),
-);
-
 function* channelPolicyScopes(
   value: unknown,
   schema: unknown,
@@ -54,11 +50,11 @@ function* legacySenderMaps(value: unknown): Generator<LegacySenderMap> {
   visitAgentConfigScopes(raw, (entry, path) => {
     scopes.push({ parent: entry.tools, path: `${path}.tools` });
   });
-  // Channel schemas declare policy locations; opaque plugin/model data is not a core policy.
   for (const [channelId, config] of Object.entries(asNullableRecord(raw.channels) ?? {})) {
     for (const scope of channelPolicyScopes(
       config,
-      channelSchemas.get(channelId),
+      GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast((entry) => entry.channelId === channelId)
+        ?.schema,
       `channels.${channelId}`,
     )) {
       scopes.push(scope);
@@ -89,7 +85,6 @@ export function collectLegacyToolsBySenderIssues(raw: unknown): ConfigValidation
 
 export const LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER: LegacyConfigMigrationSpec = {
   id: "toolsBySender.typed-keys",
-  describe: "Migrate untyped sender tool policies before config validation",
   legacyRules: [
     { path: [], match: (raw) => !legacySenderMaps(raw).next().done, message: migrationMessage },
   ],
@@ -111,7 +106,6 @@ export const LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER: LegacyConfigMigrationSpec 
             ? `id:${senderId.toLowerCase()}`
             : rawKey;
         const key = !typed && trimmed !== "*" ? `id:${senderId}` : rawKey;
-        // Runtime previously kept the first normalized ID, regardless of prefix.
         if (migrated.has(identity)) {
           collisions++;
         } else {

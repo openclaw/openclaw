@@ -11,6 +11,7 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stripLeadingPackageManagerSeparator } from "./lib/arg-utils.mts";
+import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import {
   parseNonNegativeInt,
   parsePositiveInt,
@@ -38,8 +39,6 @@ const SINGLE_VALUE_FLAGS = new Set([
 const DEFAULT_CPU_CORE_WARN = 0.9;
 const DEFAULT_HOT_WALL_WARN_MS = 30_000;
 const DEFAULT_GATEWAY_CONCURRENCY = 8;
-// Local N=8 mock-stream p99s were 1.3-1.5s on the shared maintainer host;
-// 3s leaves roughly 2x headroom while still flagging a material regression.
 const CONCURRENCY_EVENT_LOOP_DELAY_P99_WARN_MS = 3_000;
 const CONCURRENCY_RPC_P99_WARN_MS = 3_000;
 const CONCURRENCY_CONTROL_UI_P99_WARN_MS = 3_000;
@@ -171,13 +170,6 @@ Options:
 `);
 }
 
-function readJsonIfExists(filePath: string): unknown {
-  if (!fs.existsSync(filePath)) {
-    return null;
-  }
-  return JSON.parse(fs.readFileSync(filePath, "utf8"));
-}
-
 function parseStartupReport(report: unknown) {
   if (!isRecord(report)) {
     throw new Error("startup report must be a JSON object");
@@ -223,7 +215,7 @@ function readBenchReport<T>(
     return {
       diagnosticFailure: null,
       diagnosticDetail: null,
-      report: parse(readJsonIfExists(output)),
+      report: parse(JSON.parse(fs.readFileSync(output, "utf8"))),
     };
   } catch (error) {
     return {
@@ -288,15 +280,6 @@ function runStep(
   };
 }
 
-function pnpmCommand(args: string[], params: Pick<GatewayCpuRunParams, "cwd" | "env"> = {}) {
-  return createPnpmRunnerSpawnSpec({
-    cwd: params.cwd ?? process.cwd(),
-    env: params.env ?? process.env,
-    pnpmArgs: args,
-    stdio: "inherit",
-  });
-}
-
 function toRepoRelativePath(repoRoot: string, absolutePath: string): string {
   const relativePath = path.relative(repoRoot, absolutePath);
   if (!relativePath || relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
@@ -323,9 +306,7 @@ function buildPrivateQaEnv(
     ...env,
     ...(qaState
       ? {
-          HOME: qaState.home,
-          USERPROFILE: qaState.home,
-          OPENCLAW_HOME: qaState.home,
+          ...createBuildSmokeEnv(qaState.home, {}),
           OPENCLAW_STATE_DIR: qaState.stateDir,
           OPENCLAW_CONFIG_PATH: qaState.configPath,
         }
@@ -403,8 +384,6 @@ async function runGatewayCpuScenarios(
           "--concurrency",
           String(DEFAULT_GATEWAY_CONCURRENCY),
           "--workspace-fanout",
-          // Post-fix readyz/sessions.list p100 is 1.3-2.6s across environments;
-          // 4s still catches the pre-fix 8s+ stalls and handshake timeouts.
           "--max-control-ms",
           "4000",
           "--max-handshake-ms",
@@ -461,8 +440,11 @@ async function runGatewayCpuScenarios(
 
   let qaStep = null;
   if (!options.skipQa) {
-    const qaCommand = pnpmCommand(
-      [
+    const qaCommand = createPnpmRunnerSpawnSpec({
+      cwd: repoRoot,
+      env: qaBuildEnv,
+      stdio: "inherit",
+      pnpmArgs: [
         "openclaw",
         "qa",
         "suite",
@@ -474,8 +456,7 @@ async function runGatewayCpuScenarios(
         qaOutputArg,
         ...options.qaScenarios.flatMap((id) => ["--scenario", id]),
       ],
-      { cwd: repoRoot, env: qaBuildEnv },
-    );
+    });
     qaStep = privateQaBuildFailed
       ? { name: "qa suite", signal: null, status: 1 }
       : runStep("qa suite", qaCommand.command, qaCommand.args, qaCommand.options, params);
@@ -601,9 +582,6 @@ async function main(params: GatewayCpuRunParams = {}) {
   }
 }
 
-/**
- * Test-only access to the gateway CPU scenario parser and runner helpers.
- */
 export const testing = {
   parseArgs,
   runGatewayCpuScenarios,

@@ -1,6 +1,3 @@
-// Persists runtime tool-schema quarantines in the shared SQLite-backed core
-// plugin-state store so health surfaces can see failures from any live
-// runtime process.
 import {
   normalizeToolSchemaQuarantineRecord,
   runtimeToolSchemaIdentityKey,
@@ -22,12 +19,9 @@ const quarantineStore = createRuntimeHealthStore<ToolSchemaQuarantineRecord>({
   ownerId: "core:runtime-tool-quarantine-health",
   namespace: "schema-quarantines",
   maxEntries: 128,
-  // Failing runs re-register their quarantine and refresh this TTL, so it only
-  // expires records that stop recurring (e.g. a schema fixed without restart).
   ttlMs: 24 * 60 * 60 * 1_000,
   normalizeRecord: normalizeToolSchemaQuarantineRecord,
   displayKey: (record) => JSON.stringify([record.owner ?? "", record.toolName]),
-  // Latest wins: the most recent violation message is the actionable one.
   pick: "latest",
 });
 
@@ -42,9 +36,7 @@ export type RuntimeToolSchemaQuarantineIdentity = {
   owner?: string;
 };
 
-// Remember submitted records before awaiting them, so recovery also joins a pending write.
-// Identity checks below keep a late clear reply from forgetting a newer same-key failure.
-const submittedQuarantines = new Map<string, symbol>();
+const submittedQuarantines = new Set<string>();
 
 export async function recordPersistedRuntimeToolSchemaQuarantine(
   quarantine: RuntimeToolSchemaQuarantine,
@@ -55,52 +47,31 @@ export async function recordPersistedRuntimeToolSchemaQuarantine(
     ...createRuntimeHealthRecordEnvelope(quarantine.failedAt),
     ...(quarantine.owner ? { owner: quarantine.owner } : {}),
   };
-  submittedQuarantines.set(
-    runtimeToolSchemaIdentityKey(record),
-    Symbol("runtime-tool-quarantine-submission"),
-  );
+  submittedQuarantines.add(runtimeToolSchemaIdentityKey(record));
   await quarantineStore.register(recordKey(record), record);
 }
 
-/**
- * Removes this process's persisted quarantines for tools that now validate
- * cleanly. `listHealthyTools` is only invoked when this process has persisted
- * quarantines, keeping the common per-run path free of work.
- */
 export async function clearRecoveredPersistedRuntimeToolSchemaQuarantines(
   listHealthyTools: () => readonly RuntimeToolSchemaQuarantineIdentity[],
 ): Promise<void> {
   if (submittedQuarantines.size === 0) {
     return;
   }
-  const recoveredKeys = new Map(
-    listHealthyTools()
-      .map(runtimeToolSchemaIdentityKey)
-      .flatMap((key) => {
-        const submission = submittedQuarantines.get(key);
-        return submission ? [[key, submission] as const] : [];
-      }),
-  );
-  if (recoveredKeys.size === 0) {
+  const recoveredKeys = listHealthyTools()
+    .map(runtimeToolSchemaIdentityKey)
+    .filter((key) => submittedQuarantines.has(key));
+  if (recoveredKeys.length === 0) {
     return;
   }
-  // Capture every key's source now; a renewed failure must not veto another key's recovery.
-  await Promise.all(
-    Array.from(recoveredKeys, async ([key, submission]) => {
-      const cleared = await quarantineStore.clearForProcess(
-        process.pid,
-        { kind: "tool-schema", keys: [key] },
-        () => {
-          if (submittedQuarantines.get(key) !== submission) {
-            throw new Error("Runtime tool quarantine changed during recovery");
-          }
-        },
-      );
-      if (cleared && submittedQuarantines.get(key) === submission) {
-        submittedQuarantines.delete(key);
-      }
-    }),
-  );
+  const cleared = await quarantineStore.clearForProcess(process.pid, {
+    kind: "tool-schema",
+    keys: recoveredKeys,
+  });
+  if (cleared) {
+    for (const key of recoveredKeys) {
+      submittedQuarantines.delete(key);
+    }
+  }
 }
 
 export async function listPersistedRuntimeToolSchemaQuarantines(): Promise<

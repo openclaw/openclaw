@@ -4,7 +4,6 @@ import type {
   ManagedHandoffLeasePayload,
 } from "./update-managed-service-handoff-schema.js";
 
-/** Read-only authority borrowed while the shipped v1 helper owns its unchanged row. */
 export type BorrowedLegacyHandoffParent = Readonly<{
   version: 1;
   key: string;
@@ -42,10 +41,19 @@ export type ManagedHandoffLeaseStoreOptions = {
 };
 
 export type ManagedHandoffRepair = {
+  cancelledCustody?: Omit<ManagedHandoffRetainedCustody, "reason">;
   assertCurrent: () => void;
   bindRun(runId: string): void;
   complete(runId: string): void;
   [Symbol.dispose](): void;
+};
+
+export type ManagedHandoffRetainedCustody = {
+  key: string;
+  owner: string;
+  leaseVersion: number;
+  lastActivityAt: string;
+  reason: string;
 };
 
 export type ManagedHandoffLeaseTransition = (

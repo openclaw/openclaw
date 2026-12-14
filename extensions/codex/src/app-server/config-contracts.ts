@@ -10,7 +10,6 @@ import type {
 } from "./protocol.js";
 
 export {
-  CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN,
   type CodexAppServerCommandSource,
   type CodexPluginDestructiveApprovalMode,
   type CodexPluginMarketplaceName,
@@ -25,7 +24,6 @@ export type CodexAppServerTransportMode = "stdio" | "websocket" | "unix";
 export type CodexAppServerHomeScope = "agent" | "user";
 export type CodexAppServerPolicyMode = "yolo" | "guardian";
 export type CodexAppServerConnectionClass = "local-loopback" | "remote";
-export type CodexAppServerRemoteAppsSubstrate = "preconfigured";
 export type ProviderAuthAliasConfig = NonNullable<ProviderAuthAliasLookupParams>["config"];
 export type CodexAppServerDefaultPolicy = {
   mode: CodexAppServerPolicyMode;
@@ -36,7 +34,6 @@ export type CodexAppServerDefaultPolicy = {
 };
 export type CodexAppServerApprovalPolicy = "never" | "on-request";
 export type CodexAppServerManagedApprovalPolicy = Extract<CodexApprovalPolicy, string>;
-export type CodexAppServerApprovalPolicySource = "config" | "env" | "requirements" | "implicit";
 export type CodexAppServerEffectiveApprovalPolicy = CodexApprovalPolicy;
 export type CodexManagedCommandOrder = "package-first" | "desktop-first" | "package-only";
 export type CodexDynamicToolsLoading = "searchable" | "direct";
@@ -66,41 +63,35 @@ export type ResolvedCodexAppServerNetworkProxyConfig = {
 export type CodexAppServerStartOptions = {
   transport: CodexAppServerTransportMode;
   homeScope?: CodexAppServerHomeScope;
-  /** Lifecycle-captured local home; does not change requested home ownership. */
   codexHome?: string;
   command: string;
   commandSource?: CodexAppServerCommandSource;
-  /** Desktop-first is reserved for the macOS app process that owns Computer Use permissions. */
   managedCommandOrder?: CodexManagedCommandOrder;
-  /** Native plugin names checked at the final managed spawn boundary. */
   managedComputerUsePluginNames?: string[];
   managedFallbackCommandPaths?: string[];
   args: string[];
-  /** Process working directory for shipped Supervisor stdio endpoint compatibility. */
   cwd?: string;
   url?: string;
   authToken?: string;
+  tlsPeerCertificate?: string;
   headers: Record<string, string>;
   env?: Record<string, string>;
   clearEnv?: string[];
+  managedGitConfigParameters?: string;
 };
 
 export type CodexAppServerRuntimeOptions = {
   start: CodexAppServerStartOptions;
   connectionClass: CodexAppServerConnectionClass;
-  remoteAppsSubstrate: CodexAppServerRemoteAppsSubstrate;
   remoteWorkspaceRoot?: string;
+  nativeHookRelay?: { url: string; credentialDirectory: string };
   codeModeOnly: boolean;
-  loopDetectionPreToolUseRelay: boolean;
   requestTimeoutMs: number;
   approvalPolicy: CodexAppServerEffectiveApprovalPolicy;
-  approvalPolicySource?: CodexAppServerApprovalPolicySource;
   sandbox: CodexSandboxMode;
   approvalsReviewer: CodexApprovalsReviewer;
-  /** Prepared boundary for an explicit session permission mode. */
   sessionRoot?: string;
   serviceTier?: CodexServiceTier | null;
-  /** Prefer supported Ultrafast unless the shared Fast-mode control is off. */
   enableUltrafast?: boolean;
   networkProxy?: ResolvedCodexAppServerNetworkProxyConfig;
 };

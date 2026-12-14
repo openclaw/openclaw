@@ -1,7 +1,8 @@
-/** Shared Playwright download capture and output handling. */
 import crypto from "node:crypto";
 import path from "node:path";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
+import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { Download } from "playwright-core";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_DOWNLOAD_DIR } from "./paths.js";
@@ -11,8 +12,10 @@ type BrowserDownloadCaptureState = {
 };
 
 type BrowserDownloadPage = {
-  on(event: "download", handler: (download: unknown) => void): unknown;
-  off(event: "download", handler: (download: unknown) => void): unknown;
+  on(event: "download", handler: (download: Download) => void): unknown;
+  on(event: "close", handler: () => void): unknown;
+  off(event: "download", handler: (download: Download) => void): unknown;
+  off(event: "close", handler: () => void): unknown;
 };
 
 export type BrowserDownloadCaptureOptions = {
@@ -25,66 +28,51 @@ export type BrowserDownloadCaptureOptions = {
   timeoutMessage?: string;
 };
 
-export type PlaywrightDownload = {
-  cancel?: () => Promise<void>;
-  url?: () => string;
-  suggestedFilename?: () => string;
-  saveAs?: (outPath: string) => Promise<void>;
-};
-
 function buildManagedDownloadPath(rootDir: string, fileName: string): string {
   const id = crypto.randomUUID();
   const safeName = sanitizeUntrustedFileName(fileName, "download.bin");
   return path.join(rootDir, `${id}-${safeName}`);
 }
 
-/** Validate metadata and atomically save one Playwright download. */
 export async function saveBrowserDownload(
-  download: PlaywrightDownload,
+  download: Download,
   opts: BrowserDownloadCaptureOptions = {},
   onReadyToPublish?: () => void,
 ): Promise<BrowserDownloadResult> {
-  const suggestedFilename = download.suggestedFilename?.() || "download.bin";
+  const suggestedFilename = download.suggestedFilename() || "download.bin";
   const candidate: BrowserDownloadCandidate = {
-    url: download.url?.() || "",
+    url: download.url() || "",
     suggestedFilename,
   };
   try {
     await opts.beforeSave?.(candidate);
   } catch (error) {
     if (!opts.signal?.aborted && opts.cancelOnBeforeSaveError?.(error)) {
-      await download.cancel?.().catch(() => {});
+      await download.cancel().catch(() => {});
     }
     throw error;
   }
   opts.signal?.throwIfAborted();
-  const saveAs = download.saveAs?.bind(download);
-  if (!saveAs) {
-    throw new Error("Download cannot be saved");
-  }
-  const requestedPath = opts.outputPath?.trim();
+  const requestedPath = readNonBlankString(opts.outputPath);
   const implicitRoot = opts.outputRoot ?? DEFAULT_DOWNLOAD_DIR;
   const managedPath = requestedPath || buildManagedDownloadPath(implicitRoot, suggestedFilename);
   const savedPath = await writeExternalFileWithinOutputRoot({
     rootDir: requestedPath ? opts.outputRoot : implicitRoot,
     path: managedPath,
     write: async (tempPath) => {
-      await saveAs(tempPath);
+      await download.saveAs(tempPath);
       opts.signal?.throwIfAborted();
       onReadyToPublish?.();
     },
   }).catch((error: unknown) => {
-    // Admission failures can belong to a superseded waiter. Only failed saves
-    // cancel here; an aborted capture already owns its cancellation.
     if (!opts.signal?.aborted) {
-      void download.cancel?.().catch(() => {});
+      void download.cancel().catch(() => {});
     }
     throw error;
   });
   return { ...candidate, path: savedPath };
 }
 
-/** Arm one page download while maintaining explicit/passive ownership depth. */
 export function createDownloadCaptureForPage(
   page: BrowserDownloadPage,
   state: BrowserDownloadCaptureState,
@@ -95,8 +83,6 @@ export function createDownloadCaptureForPage(
   promise: Promise<BrowserDownloadResult>;
   cancel: () => void;
 } {
-  // Passive action capture yields to an explicit wait/download owner. Explicit
-  // waiters may overlap; their arm id decides which one is allowed to save.
   if (opts.mode !== "explicit" && state.downloadWaiterDepth > 0) {
     return {
       armed: false,
@@ -109,23 +95,23 @@ export function createDownloadCaptureForPage(
   const operation = new AbortController();
   let done = false;
   let timer: NodeJS.Timeout | undefined;
-  let handler: ((download: unknown) => void) | undefined;
-  let activeDownload: PlaywrightDownload | undefined;
+  let handler: ((download: Download) => void) | undefined;
+  let activeDownload: Download | undefined;
   let abort = () => {};
+  let onClose = () => {};
 
   const releaseWaiter = () => {
     if (handler) {
       state.downloadWaiterDepth = Math.max(0, state.downloadWaiterDepth - 1);
       page.off("download", handler);
+      page.off("close", onClose);
       handler = undefined;
     }
   };
 
   const retireDeadline = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    clearTimeout(timer);
+    timer = undefined;
   };
 
   const cleanup = () => {
@@ -142,32 +128,31 @@ export function createDownloadCaptureForPage(
       }
       operation.abort(reason);
       cleanup();
-      void activeDownload?.cancel?.().catch(() => {});
+      void activeDownload?.cancel().catch(() => {});
       reject(reason);
     };
-    handler = (download: unknown) => {
+    handler = (download) => {
       if (done) {
         return;
       }
-      activeDownload = download as PlaywrightDownload;
+      activeDownload = download;
       releaseWaiter();
       void saveBrowserDownload(activeDownload, { ...opts, signal: operation.signal }, () => {
-        // Atomic publication cannot be revoked, so a later abort must not
-        // report cancellation while its completed file is being published.
         opts.signal?.removeEventListener("abort", abort);
         retireDeadline();
       })
         .finally(cleanup)
         .then(resolve, reject);
     };
+    onClose = () => rejectCapture(new Error("Page closed before download started."));
+    page.on("close", onClose);
     page.on("download", handler);
     timer = setTimeout(
       () => {
         rejectCapture(new Error(opts.timeoutMessage ?? "Timeout waiting for download"));
       },
       Math.max(1, timeoutMs),
-    );
-    timer.unref?.();
+    ).unref();
     abort = () => {
       const reason = opts.signal?.reason;
       rejectCapture(reason instanceof Error ? reason : new Error("Download wait was cancelled"));

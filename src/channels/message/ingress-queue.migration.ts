@@ -37,7 +37,6 @@ export type ChannelIngressLegacyImport = {
   sources: readonly { sourcePath: string; sha256: string; size: number }[];
 };
 
-/** Offline Doctor import: failure tombstones must never pass through pending state. */
 export function importLegacyChannelIngressEntries(params: {
   channelId: string;
   accountId: string;
@@ -53,7 +52,7 @@ export function importLegacyChannelIngressEntries(params: {
     !accountId ||
     accountId !== accountId.trim()
   ) {
-    throw new Error("Doctor ingress import requires canonical channel and account IDs");
+    throw new Error("Doctor ingress import requires normalized channel and account IDs");
   }
   const queueName = JSON.stringify([params.channelId, accountId]);
   const seen = new Set<string>();
@@ -155,7 +154,6 @@ export function importLegacyChannelIngressEntries(params: {
           }
           return true;
         });
-        // Source receipts survive queue consumption, operator deletion, and tombstone pruning.
         if (prior.length) {
           if (prior.length !== receipts.length) {
             result.conflicts.push(entry.id);

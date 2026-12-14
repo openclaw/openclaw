@@ -13,15 +13,14 @@ import {
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceResponseOutcome,
   type RealtimeVoiceTranscriptEntry,
-  type TalkEvent,
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { startFaceTimeAudioPump } from "./audio-pump.js";
 import type { FaceTimeConfig } from "./config.js";
 import { createFaceTimeConsultController } from "./talk-consult-controller.js";
 import {
   agentIdFromSessionKey,
-  assertAuthenticatedSenderConsultSupport,
   buildRealtimeInstructions,
   FACETIME_END_CALL_TOOL,
   INPUT_AUDIO_STATUS_INTERVAL_MS,
@@ -30,18 +29,10 @@ import {
   REALTIME_READY_TIMEOUT_MS,
   resolveFaceTimeRealtimeProvider,
 } from "./talk-driver-config.js";
-import { createFaceTimeInitialGreeting } from "./talk-initial-greeting.js";
 
-export type FaceTimeTalkDriver = {
-  readonly callUUID: string;
-  readonly recentTalkEvents: readonly TalkEvent[];
-  readyForAudio(): Promise<void>;
-  processOutputSuppressed(): boolean;
-  realtimeActive(): boolean;
-  activate(): void;
-  suspendMedia(reason?: string): Promise<void>;
-  close(reason?: string): Promise<void>;
-};
+const FACETIME_INITIAL_GREETING =
+  "Greet the caller briefly, introduce yourself using your configured identity, and ask how you can help.";
+const FACETIME_GREETING_MEDIA_SETTLE_MS = 100;
 
 export async function startFaceTimeTalkDriver(params: {
   config: FaceTimeConfig;
@@ -50,18 +41,14 @@ export async function startFaceTimeTalkDriver(params: {
   logger: RuntimeLogger;
   callUUID: string;
   senderId: string;
-  senderIsOwner: true;
   captureBinary: string;
   signal?: AbortSignal;
   onHangupRequested: () => Promise<void>;
   onFailure?: (error: Error) => boolean | Promise<boolean>;
-}): Promise<FaceTimeTalkDriver> {
+}) {
   if (params.signal?.aborted) {
     throw new Error("FaceTime talk startup aborted");
   }
-  // Fail closed before the call is answered; older hosts silently ignore the
-  // owner fields and would otherwise create a privilege-downgrade footgun.
-  assertAuthenticatedSenderConsultSupport();
   const consultAgentId = agentIdFromSessionKey(
     params.config.realtime.sessionKey,
     params.fullConfig,
@@ -113,7 +100,6 @@ export async function startFaceTimeTalkDriver(params: {
     | undefined;
   const settledResponseIds = new Set<string>();
   let suppressNextUnkeyedLegacyTerminal = false;
-  const consultRef: { current?: ReturnType<typeof createFaceTimeConsultController> } = {};
   let failurePromise: Promise<boolean> | undefined;
   let activated = false;
   let providerReady = false;
@@ -130,8 +116,6 @@ export async function startFaceTimeTalkDriver(params: {
   let startupFailure: Error | undefined;
   const startupFailureDeferred = createDeferred<never>();
   const startupFailurePromise = startupFailureDeferred.promise;
-  // A provider or audio callback can fail while connect() is still pending.
-  // Keep that failure observable until startup either rejects or returns a live driver.
   void startupFailurePromise.catch(() => {});
 
   const signalStartupFailure = (error: Error) => {
@@ -142,13 +126,28 @@ export async function startFaceTimeTalkDriver(params: {
     startupFailureDeferred.reject(error);
   };
 
-  const initialGreeting = createFaceTimeInitialGreeting({
-    speak: (instructions) => {
-      if (!stopped && !mediaSuspended && activated && providerReady) {
-        bridge?.triggerGreeting(instructions);
+  let timer: NodeJS.Timeout | undefined;
+  let dismissed = false;
+  const initialGreeting = {
+    instructions: FACETIME_INITIAL_GREETING,
+    schedule() {
+      if (dismissed || timer) {
+        return;
       }
+      timer = setTimeout(() => {
+        timer = undefined;
+        dismissed = true;
+        if (!stopped && !mediaSuspended && activated && providerReady) {
+          bridge?.triggerGreeting(FACETIME_INITIAL_GREETING);
+        }
+      }, FACETIME_GREETING_MEDIA_SETTLE_MS).unref();
     },
-  });
+    cancel() {
+      dismissed = true;
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
 
   const reportFailure = (error: Error): Promise<boolean> => {
     if (failurePromise) {
@@ -164,8 +163,6 @@ export async function startFaceTimeTalkDriver(params: {
     if (suspendMediaPromise) {
       return await suspendMediaPromise;
     }
-    // Set the terminal media state before touching the provider. Its close
-    // callback must not report a second failure or restart any media path.
     mediaSuspended = true;
     activated = false;
     initialGreeting.cancel();
@@ -173,7 +170,7 @@ export async function startFaceTimeTalkDriver(params: {
     mediaSuspensionError ??= new Error(`FaceTime model media suspended: ${reason}`);
     mediaSuspendedDeferred.reject(mediaSuspensionError);
     interruptProviderConnect?.();
-    consultRef.current?.abortForClose();
+    consultController.abortForClose();
     suspendMediaPromise = (async () => {
       try {
         await bridge?.close();
@@ -185,8 +182,6 @@ export async function startFaceTimeTalkDriver(params: {
       try {
         await pump?.suspendMedia();
       } catch (error) {
-        // The logical media gates above are already terminal. Native cleanup
-        // failure must not prevent carrier safety reporting or final teardown.
         params.logger.warn?.(
           `[facetime] native media suspension failed: ${formatErrorMessage(error)}`,
         );
@@ -312,7 +307,7 @@ export async function startFaceTimeTalkDriver(params: {
   };
   const resetProviderContinuity = () => {
     modelMediaGeneration += 1;
-    consultRef.current?.abortForClose();
+    consultController.abortForClose();
     pump?.clearOutputAudio();
     resetResponsePlayback();
     finishOutputAudio("continuity-reset");
@@ -328,7 +323,6 @@ export async function startFaceTimeTalkDriver(params: {
     requesterSessionKey,
     normalizedCallUUID,
     senderId: params.senderId,
-    senderIsOwner: params.senderIsOwner,
     transcript,
     getBridge: () => bridge,
     getGeneration: () => modelMediaGeneration,
@@ -340,7 +334,6 @@ export async function startFaceTimeTalkDriver(params: {
     close,
     onHangupRequested: params.onHangupRequested,
   });
-  consultRef.current = consultController;
 
   remember({ type: "session.started", payload: { callUUID: params.callUUID } });
   const pump = startFaceTimeAudioPump({
@@ -386,7 +379,6 @@ export async function startFaceTimeTalkDriver(params: {
   });
   const providerConnect = (async () => {
     let removeAbortListener: (() => void) | undefined;
-    let readinessTimer: NodeJS.Timeout | undefined;
     const interrupted = new Promise<never>((_resolve, reject) => {
       const interrupt = () => reject(new Error("FaceTime talk startup aborted"));
       interruptProviderConnect = interrupt;
@@ -395,12 +387,6 @@ export async function startFaceTimeTalkDriver(params: {
       if (params.signal?.aborted || stopped || mediaSuspended) {
         interrupt();
       }
-    });
-    const readinessTimedOut = new Promise<never>((_resolve, reject) => {
-      readinessTimer = setTimeout(() => {
-        reject(new Error("Realtime provider was not ready within 15 seconds"));
-      }, REALTIME_READY_TIMEOUT_MS);
-      readinessTimer.unref?.();
     });
     const prepareAndConnect = async () => {
       const providerResolution = resolveFaceTimeRealtimeProvider({
@@ -428,8 +414,6 @@ export async function startFaceTimeTalkDriver(params: {
         agentId: consultAgentId,
         providerConfig: resolved.providerConfig,
         audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-        // Configured voice/personality instructions remain customizable, but the
-        // authoritative-agent boundary must not disappear when they are replaced.
         instructions: buildRealtimeInstructions({
           instructions: params.config.realtime.instructions,
           bootstrapContext,
@@ -586,14 +570,19 @@ export async function startFaceTimeTalkDriver(params: {
       await bridge.connect();
     };
     try {
-      // Provider connect() may return before the server's setup-complete
-      // event. onReady is the contract that the session can accept audio.
-      await Promise.race([
-        Promise.all([prepareAndConnect(), providerReadyDeferred.promise]),
-        startupFailurePromise,
-        interrupted,
-        readinessTimedOut,
-      ]);
+      await raceWithTimeout(
+        () =>
+          Promise.race([
+            Promise.all([prepareAndConnect(), providerReadyDeferred.promise]),
+            startupFailurePromise,
+            interrupted,
+          ]),
+        REALTIME_READY_TIMEOUT_MS,
+        () => {
+          throw new Error("Realtime provider was not ready within 15 seconds");
+        },
+        { ref: false },
+      );
       if (startupFailure) {
         throw startupFailure;
       }
@@ -605,17 +594,12 @@ export async function startFaceTimeTalkDriver(params: {
     } catch (error) {
       const normalized = error instanceof Error ? error : new Error(String(error));
       await suspendMedia(params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed");
-      // Lifecycle cancellation starts carrier shutdown; it does not confirm
-      // closure. Retain process-tap suppression until its owner confirms safety.
       const safeToClose = stopped || (await reportFailure(normalized));
       if (safeToClose) {
         await close(params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed");
       }
       throw normalized;
     } finally {
-      if (readinessTimer) {
-        clearTimeout(readinessTimer);
-      }
       interruptProviderConnect = undefined;
       removeAbortListener?.();
     }
@@ -633,15 +617,12 @@ export async function startFaceTimeTalkDriver(params: {
     throw error;
   }
   return {
-    callUUID: params.callUUID,
     get recentTalkEvents() {
       return talk.recentEvents;
     },
     async readyForAudio() {
       audioReadyPromise ??= providerConnect.then(async () => {
         await Promise.race([pump?.routeReady(), mediaSuspendedPromise]);
-        // A route-ready callback can race with safety suspension. Never let an
-        // already-waiting runtime resume carrier transmission afterward.
         if (mediaSuspended || stopped) {
           throw mediaSuspensionError ?? new Error("FaceTime model media is unavailable");
         }

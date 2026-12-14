@@ -20,7 +20,6 @@ import {
   editMatrixMessage,
   readMatrixMessage,
   readMatrixMessages,
-  sendMatrixMessage,
 } from "./matrix/actions/messages.js";
 import { pinMatrixMessage, unpinMatrixMessage, listMatrixPins } from "./matrix/actions/pins.js";
 import { voteMatrixPoll } from "./matrix/actions/polls.js";
@@ -50,9 +49,10 @@ import {
   startMatrixVerification,
   verifyMatrixRecoveryKey,
 } from "./matrix/actions/verification.js";
+import { resolveMatrixAuthContext } from "./matrix/client.js";
 import { withAuthorizedMatrixReadTarget } from "./matrix/read-policy.js";
 import type { MatrixClient } from "./matrix/sdk.js";
-import { reactMatrixMessage } from "./matrix/send.js";
+import { reactMatrixMessage, sendMessageMatrix } from "./matrix/send.js";
 import { applyMatrixProfileUpdate } from "./profile-update.js";
 import type { CoreConfig, MatrixAccountConfig } from "./types.js";
 
@@ -121,8 +121,6 @@ export async function handleMatrixAction(
   const { action, params } = ctx;
   const cfg = ctx.cfg as CoreConfig;
 
-  // Keep each branch's validation order around account resolution and gating.
-  // Some reaction checks intentionally run afterward.
   const prepareAction = (gate?: keyof typeof MATRIX_ACTION_DISABLED_MESSAGES) => {
     const accountParams =
       action === "poll-vote" || action === "permissions"
@@ -136,11 +134,11 @@ export async function handleMatrixAction(
       throw new Error(MATRIX_ACTION_DISABLED_MESSAGES[gate]);
     }
     const clientOpts = { cfg, ...(accountId ? { accountId } : {}) };
-    const withReadTarget = async <T>(
+    const withReadTarget = <T>(
       roomId: string,
       run: (roomId: string, opts: typeof clientOpts & { client: MatrixClient }) => Promise<T>,
     ) =>
-      await withAuthorizedMatrixReadTarget({
+      withAuthorizedMatrixReadTarget({
         cfg,
         accountId,
         roomId,
@@ -179,12 +177,12 @@ export async function handleMatrixAction(
           ? params.audioAsVoice
           : undefined;
     const { clientOpts } = prepareAction("messages");
-    const result = await sendMatrixMessage(to, content, {
-      mediaUrl: mediaUrl ?? undefined,
+    const result = await sendMessageMatrix(to, content, {
+      mediaUrl,
       ...(ctx.mediaAccess ? { mediaAccess: ctx.mediaAccess } : {}),
       mediaLocalRoots: ctx.mediaLocalRoots,
-      replyToId: replyToId ?? undefined,
-      threadId: threadId ?? undefined,
+      replyToId,
+      threadId,
       audioAsVoice,
       ...clientOpts,
     });
@@ -197,14 +195,12 @@ export async function handleMatrixAction(
     const removeValue = typeof params.remove === "boolean" ? params.remove : undefined;
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("reactions");
-    // Emoji-required and empty-remove errors follow the action gate; only the
-    // public message/room selectors were validated before it.
     const { emoji, remove, isEmpty } = readReactionParams(
       { emoji: emojiValue, remove: removeValue },
       { removeErrorMessage: "Emoji is required to remove a Matrix reaction." },
     );
     if (remove || isEmpty) {
-      const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+      const result = await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
         removeMatrixReactions(resolvedRoom, messageId, {
           ...actionOpts,
           emoji: remove ? emoji : undefined,
@@ -212,7 +208,7 @@ export async function handleMatrixAction(
       );
       return jsonResult({ ok: true, removed: result.removed });
     }
-    await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+    await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       reactMatrixMessage(resolvedRoom, messageId, emoji, actionOpts),
     );
     return jsonResult({ ok: true, added: emoji });
@@ -225,10 +221,10 @@ export async function handleMatrixAction(
     });
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("reactions");
-    const reactions = await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+    const reactions = await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       listMatrixReactions(resolvedRoom, messageId, {
         ...actionOpts,
-        limit: limit ?? undefined,
+        limit,
       }),
     );
     return jsonResult({ ok: true, reactions });
@@ -249,10 +245,8 @@ export async function handleMatrixAction(
       message: "limit must be a positive integer.",
     });
     const { withReadTarget } = prepareAction("reactions");
-    // The bound conversation bypasses the parameter reader above. Preserve
-    // its late normalization and missing-room error after the action gate.
     const resolvedRoomId = readRoomId({ roomId });
-    const emojis = await withReadTarget(resolvedRoomId, async (resolvedRoom, actionOpts) =>
+    const emojis = await withReadTarget(resolvedRoomId, (resolvedRoom, actionOpts) =>
       listMatrixEmojis(resolvedRoom, {
         ...actionOpts,
         limit,
@@ -280,10 +274,10 @@ export async function handleMatrixAction(
         };
       }
       const messages = await readMatrixMessages(resolvedRoom, {
-        limit: limit ?? undefined,
-        before: before ?? undefined,
-        after: after ?? undefined,
-        threadId: threadId ?? undefined,
+        limit,
+        before,
+        after,
+        threadId,
         ...actionOpts,
       });
       return {
@@ -301,7 +295,7 @@ export async function handleMatrixAction(
     const content = readStringParam(params, "message", { required: true, trim: false });
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("messages");
-    const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+    const result = await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       editMatrixMessage(resolvedRoom, messageId, content, actionOpts),
     );
     return jsonResult({ ok: true, result });
@@ -311,7 +305,7 @@ export async function handleMatrixAction(
     const messageId = readStringParam(params, "messageId", { required: true });
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("messages");
-    await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+    await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       deleteMatrixMessage(resolvedRoom, messageId, {
         reason: undefined,
         ...actionOpts,
@@ -325,6 +319,7 @@ export async function handleMatrixAction(
       action === "list-pins"
         ? { kind: "list" as const }
         : { kind: action, messageId: readStringParam(params, "messageId", { required: true }) };
+    const limit = action === "list-pins" ? readPositiveIntegerParam(params, "limit") : undefined;
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("pins");
     return await withReadTarget(roomId, async (resolvedRoom, actionOpts) => {
@@ -333,7 +328,7 @@ export async function handleMatrixAction(
         const result = await updatePin(resolvedRoom, request.messageId, actionOpts);
         return jsonResult({ ok: true, pinned: result.pinned });
       }
-      const result = await listMatrixPins(resolvedRoom, actionOpts);
+      const result = await listMatrixPins(resolvedRoom, { ...actionOpts, limit });
       return jsonResult({
         ok: true,
         pinned: result.pinned,
@@ -353,7 +348,12 @@ export async function handleMatrixAction(
       readStringParam(params, "filePath");
     const displayName = readStringParam(params, "displayName") ?? readStringParam(params, "name");
     const avatarUrl = readStringParam(params, "avatarUrl");
-    const { accountId } = prepareAction("profile");
+    const contextAccountId = readStringParam({ accountId: ctx.accountId }, "accountId");
+    const accountId = contextAccountId ?? resolveMatrixAuthContext({ cfg }).accountId;
+    const profileEnabled = createActionGate(resolveMatrixAccountConfig({ cfg, accountId }).actions);
+    if (!profileEnabled("profile")) {
+      throw new Error(MATRIX_ACTION_DISABLED_MESSAGES.profile);
+    }
     const result = await applyMatrixProfileUpdate({
       cfg,
       account: accountId,
@@ -369,7 +369,7 @@ export async function handleMatrixAction(
     const userId = readStringParam(params, "userId", { required: true });
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("memberInfo");
-    const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+    const result = await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       getMatrixMemberInfo(userId, { roomId: resolvedRoom, ...actionOpts }),
     );
     return jsonResult({ ok: true, member: result });
@@ -378,9 +378,7 @@ export async function handleMatrixAction(
   if (action === "channel-info") {
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("channelInfo");
-    const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
-      getMatrixRoomInfo(resolvedRoom, actionOpts),
-    );
+    const result = await withReadTarget(roomId, getMatrixRoomInfo);
     return jsonResult({ ok: true, room: result });
   }
 
@@ -403,7 +401,7 @@ export async function handleMatrixAction(
       ...readPollOptionIndexes(params),
       ...(optionIndex !== undefined ? [optionIndex] : []),
     ];
-    const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) =>
+    const result = await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       voteMatrixPoll(resolvedRoom, pollId, {
         ...actionOpts,
         optionIds,
@@ -481,14 +479,14 @@ export async function handleMatrixAction(
         return jsonResult({ ok: true, verification });
       },
       "verification-accept": () => runVerification(acceptMatrixVerification),
-      "verification-cancel": async () => {
+      "verification-cancel": () => {
         const reason = readStringParam(params, "reason");
         const code = readStringParam(params, "code");
         return runVerification((id, opts) =>
           cancelMatrixVerification(id, { reason, code, ...opts }),
         );
       },
-      "verification-start": async () => {
+      "verification-start": () => {
         const method = normalizeOptionalLowercaseString(readStringParam(params, "method"));
         if (method && method !== "sas") {
           throw new Error(
@@ -503,7 +501,7 @@ export async function handleMatrixAction(
         const qr = await generateMatrixVerificationQr(requireRequestId(), clientOpts);
         return jsonResult({ ok: true, ...qr });
       },
-      "verification-scan-qr": async () => {
+      "verification-scan-qr": () => {
         const qrDataBase64 =
           readStringParam(params, "qrDataBase64") ??
           readStringParam(params, "qrData") ??
@@ -525,7 +523,6 @@ export async function handleMatrixAction(
       "verification-mismatch": () => runVerification(mismatchMatrixVerificationSas),
       "verification-confirm-qr": () => runVerification(confirmMatrixVerificationReciprocateQr),
     };
-    // Reject unknown operations before account resolution; inherited keys are not actions.
     const runOperation = Object.hasOwn(operations, operation) ? operations[operation] : undefined;
     if (!runOperation) {
       throw new Error(

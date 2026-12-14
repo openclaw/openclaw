@@ -5,26 +5,8 @@ import { collectBaseArrayPaths } from "../../../../src/config/patch-replace-path
 
 type CloudWorkerConfigPatch = { patch: Record<string, unknown>; replacePaths: string[] };
 
-export type CloudWorkerProfileDraft = {
-  id: string;
-  backend: string;
-  target: string;
-  machineClass: string;
-  ttl: string;
-  idleTimeout: string;
-  setup: string;
-  setupEnv: string;
-  warmImage: "auto" | "on" | "off";
-  readyWorkers: string;
-  suspendAfter: string;
-  desktop: boolean;
-  binary: string;
-};
-
-export type ConfiguredCloudWorkerProfile = CloudWorkerProfileDraft & {
-  providerId: string;
-  install: "bundle" | "npm";
-};
+export type ConfiguredCloudWorkerProfile = ReturnType<typeof readCloudWorkerProfiles>[number];
+export type CloudWorkerProfileDraft = Omit<ConfiguredCloudWorkerProfile, "providerId">;
 
 export type CloudWorkerDraftError =
   | "profileId"
@@ -43,7 +25,6 @@ export type CloudWorkerDraftError =
   | "suspendAfter";
 
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-// Matches Crabbox's Go-duration grammar and requires at least one non-zero digit.
 const GO_DURATION_PATTERN = /^(?=.*[1-9])\+?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+$/u;
 const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[\\/]/u;
 
@@ -60,14 +41,12 @@ function stringSetting(settings: Record<string, unknown>, key: string): string {
   return normalizeOptionalString(settings[key]) ?? "";
 }
 
-export function readCloudWorkerProfiles(
-  config: Readonly<Record<string, unknown>> | null,
-): ConfiguredCloudWorkerProfile[] {
+export function readCloudWorkerProfiles(config: Readonly<Record<string, unknown>> | null) {
   if (!config) {
     return [];
   }
   return Object.entries(profileRecords(config))
-    .flatMap<ConfiguredCloudWorkerProfile>(([id, raw]) => {
+    .flatMap(([id, raw]) => {
       if (!isRecord(raw)) {
         return [];
       }
@@ -76,7 +55,6 @@ export function readCloudWorkerProfiles(
         {
           id,
           providerId: normalizeOptionalString(raw.provider) ?? "",
-          install: raw.install === "npm" ? "npm" : "bundle",
           backend: stringSetting(settings, "provider"),
           target: stringSetting(settings, "target"),
           machineClass: stringSetting(settings, "class"),
@@ -85,7 +63,11 @@ export function readCloudWorkerProfiles(
           setup: stringSetting(settings, "setup"),
           setupEnv: Array.isArray(settings.setupEnv) ? settings.setupEnv.join(", ") : "",
           warmImage:
-            settings.warmImage === true ? "on" : settings.warmImage === false ? "off" : "auto",
+            settings.warmImage === true
+              ? ("on" as const)
+              : settings.warmImage === false
+                ? ("off" as const)
+                : ("auto" as const),
           readyWorkers: typeof raw.readyWorkers === "number" ? String(raw.readyWorkers) : "",
           suspendAfter: stringSetting(raw, "suspendAfter"),
           desktop: settings.desktop === true,
@@ -174,7 +156,6 @@ export function validateCloudWorkerDraft(
   }
   const suspendAfter = draft.suspendAfter.trim();
   if (suspendAfter) {
-    // Keep the config schema's parser and minimum; TTL uses a different provider grammar.
     try {
       if (!/(?:ms|s|m|h|d)$/i.test(suspendAfter) || parseDurationMs(suspendAfter) < 60_000) {
         return "suspendAfter";
@@ -203,7 +184,6 @@ export function buildCloudWorkerUpsertPatch(
   const id = editingId ?? draft.id;
   const existing = isRecord(profiles[id]) ? profiles[id] : {};
   const existingSettings = profileSettings(existing);
-  // Recheck the authoritative snapshot: a stale rich draft must not overwrite an Advanced profile.
   if (
     editingId &&
     (normalizeOptionalString(existing.provider) !== "crabbox" ||
@@ -213,7 +193,6 @@ export function buildCloudWorkerUpsertPatch(
   }
   const setup = draft.setup.trim();
   const setupEnv = parseSetupEnv(draft.setupEnv);
-  // Omitted settings merge in place; resending opaque nulls would delete them.
   const settings = {
     provider: draft.backend.trim(),
     target: draft.target || null,

@@ -1,9 +1,8 @@
-// Normalizes direct cron payloads before TTS, custody, transport, or mirroring.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
-import { normalizeSilentReplyText } from "./delivery-dispatch-policy.js";
 
 type CronChannelTransform = {
   apply: (payload: ReplyPayload) => ReplyPayload | null;
@@ -16,16 +15,6 @@ function shouldAttachDirectCronFallbackText(payload: ReplyPayload): boolean {
   );
 }
 
-function normalizeDirectPayload(payload: ReplyPayload): ReplyPayload {
-  const normalized = payload.text ? normalizeSilentReplyText(payload.text) : undefined;
-  return normalized
-    ? copyReplyPayloadMetadata(payload, {
-        ...payload,
-        text: normalized.strippedTrailingSilentToken ? undefined : normalized.text,
-      })
-    : payload;
-}
-
 export function normalizeDirectCronDeliveryPayloads(params: {
   deliveryPayloads: ReplyPayload[];
   outputText?: string;
@@ -33,16 +22,23 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   synthesizedText?: string;
   channelTransform?: CronChannelTransform;
 }): NormalizeReplyOutcome<ReplyPayload[]> {
-  const fallback = normalizeSilentReplyText(
+  const fallbackText =
     normalizeOptionalString(params.outputText) ??
-      normalizeOptionalString(params.summary) ??
-      normalizeOptionalString(params.synthesizedText),
-  );
-  const fallbackText = fallback.strippedTrailingSilentToken ? undefined : fallback.text;
-  const candidates = params.deliveryPayloads
-    .map(normalizeDirectPayload)
-    .filter((payload) => hasReplyPayloadContent(payload, { trimText: true }));
-  if (candidates.length === 0 && fallbackText) {
+    normalizeOptionalString(params.summary) ??
+    normalizeOptionalString(params.synthesizedText);
+  const hasContent = (payload: ReplyPayload) => {
+    const parsed = payload.text ? parseReplyDirectives(payload.text) : undefined;
+    return hasReplyPayloadContent(
+      {
+        ...payload,
+        text: parsed ? parsed.text : payload.text,
+        mediaUrls: [...(payload.mediaUrls ?? []), ...(parsed?.mediaUrls ?? [])],
+      },
+      { trimText: true },
+    );
+  };
+  const candidates = params.deliveryPayloads.filter(hasContent);
+  if (candidates.length === 0 && fallbackText && hasContent({ text: fallbackText })) {
     candidates.push({ text: fallbackText });
   }
   const fallbackIndex = fallbackText
@@ -80,7 +76,10 @@ export function normalizeDirectCronDeliveryPayloads(params: {
     }
   }
   if (accepted.length === 0) {
-    return { kind: "suppress", reason: channelSuppressed ? "channel_transform" : "empty" };
+    return {
+      kind: "suppress",
+      reason: channelSuppressed ? "channel_transform" : "empty",
+    };
   }
 
   const acceptedFallbackIndex = accepted.findIndex(
@@ -105,24 +104,54 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   return { kind: "deliver", payload: payloads };
 }
 
-/**
- * Appends the Control UI run-inspection link to the last visible payload.
- * Callers invoke this only after silent-reply suppression so a link cannot turn
- * a silent or empty run into a visible announcement; the payload is replaced
- * rather than mutated because payload objects can be aliased by the caller.
- */
+export function labelCronDeliveryPayloads(
+  payloads: ReplyPayload[],
+  job: { id: string; name?: string },
+): ReplyPayload[] {
+  const index = payloads.findIndex(
+    (payload) =>
+      Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
+      hasReplyPayloadContent(payload, { trimText: true }),
+  );
+  if (index < 0) {
+    return payloads;
+  }
+  const payload = payloads[index]!;
+  const directives = /^(?:\s*\[\[[^\]]*\]\])*/.exec(payload.text ?? "")?.[0] ?? "";
+  const body = (payload.text ?? "").slice(directives.length).trimStart();
+  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]\n${body}`;
+  const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
+  return payloads.map((entry, at) => {
+    if (at === index) {
+      return labeled;
+    }
+    if (entry.fallbackText?.replacesPayloadIndex !== index) {
+      return entry;
+    }
+    return copyReplyPayloadMetadata(entry, {
+      ...entry,
+      fallbackText: { ...entry.fallbackText, text },
+    });
+  });
+}
+
 export function appendCronRunInspectionLink(
   payloads: ReplyPayload[],
   inspectionUrl: string | undefined,
+  channel: string,
 ): ReplyPayload[] {
   const index = payloads.findLastIndex((payload) => payload.text?.trim());
   if (!inspectionUrl || index < 0) {
     return payloads;
   }
   const payload = payloads[index]!;
+  const link =
+    channel === "telegram" || channel === "discord"
+      ? `[Inspect run](${inspectionUrl.replace(/[()]/g, (char) => (char === "(" ? "%28" : "%29"))})`
+      : `Inspect: ${inspectionUrl}`;
   const linked = copyReplyPayloadMetadata(payload, {
     ...payload,
-    text: `${payload.text}\nInspect: ${inspectionUrl}`,
+    text: `${payload.text}\n${link}`,
   });
   return payloads.map((entry, at) => (at === index ? linked : entry));
 }

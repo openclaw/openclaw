@@ -1,17 +1,20 @@
 import {
   COMMAND_PALETTE_SHORTCUT,
+  COMMAND_PALETTE_SHORTCUTS,
   isApplePlatform,
   matchesKeyboardShortcut,
   resolveAsciiShortcutKey,
   type KeyboardShortcutDefinition,
   type KeyboardShortcutModifier,
 } from "../../../src/shared/keyboard-shortcuts.ts";
+import { isNativeWebChromeHost } from "../app/native-web-chrome.ts";
 
 export { isApplePlatform } from "../../../src/shared/keyboard-shortcuts.ts";
 
 export const KEYBOARD_SHORTCUT_COMBOS = {
   commandPalette: COMMAND_PALETTE_SHORTCUT,
   newSession: { modifiers: ["mod", "shift"], key: "o", platformSpecific: true },
+  nativeNewSession: { modifiers: ["mod"], key: "n", platformSpecific: true },
   archiveSession: { modifiers: ["mod", "shift"], key: "a", platformSpecific: true },
   keyboardShortcuts: { modifiers: ["mod"], key: "/" },
   toggleSidebar: { modifiers: ["mod"], key: "b", platformSpecific: true },
@@ -42,14 +45,20 @@ export const KEYBOARD_SHORTCUT_COMBOS = {
   imagePanRight: { modifiers: ["shift"], key: "ArrowRight" },
   imagePanUp: { modifiers: ["shift"], key: "ArrowUp" },
   imagePanDown: { modifiers: ["shift"], key: "ArrowDown" },
-  // Display-only mouse chords; never keyboard-matched.
   toggleSessionSelect: { modifiers: ["alt"], key: "Click" },
   extendSessionSelect: { modifiers: ["shift"], key: "Click" },
 } as const satisfies Record<string, KeyboardShortcutDefinition>;
 
 type KeyboardShortcutKey =
-  (typeof KEYBOARD_SHORTCUT_COMBOS)[keyof typeof KEYBOARD_SHORTCUT_COMBOS]["key"];
+  | (typeof KEYBOARD_SHORTCUT_COMBOS)[keyof typeof KEYBOARD_SHORTCUT_COMBOS]["key"]
+  | (typeof COMMAND_PALETTE_SHORTCUTS)[number]["key"];
 export type KeyboardShortcutCombo = KeyboardShortcutDefinition<KeyboardShortcutKey>;
+
+export function resolveNewSessionShortcut(): KeyboardShortcutCombo {
+  return isNativeWebChromeHost()
+    ? KEYBOARD_SHORTCUT_COMBOS.nativeNewSession
+    : KEYBOARD_SHORTCUT_COMBOS.newSession;
+}
 
 export function formatKeyboardShortcutParts(
   combo: KeyboardShortcutCombo,
@@ -57,7 +66,7 @@ export function formatKeyboardShortcutParts(
 ): string[] {
   const modifiers: Record<KeyboardShortcutModifier, string> = applePlatform
     ? { mod: "⌘", ctrl: "⌃", shift: "⇧", alt: "⌥" }
-    : { mod: "Ctrl", ctrl: "Ctrl", shift: "Shift", alt: "Alt" };
+    : { mod: "Ctrl", ctrl: "Ctrl", shift: "⇧", alt: "Alt" };
   const keys: Partial<Record<KeyboardShortcutKey, string>> = {
     Backquote: "`",
     Comma: ",",
@@ -75,18 +84,10 @@ export function formatKeyboardShortcutParts(
   ];
 }
 
-export function formatKeyboardShortcutCombo(
-  combo: KeyboardShortcutCombo,
-  applePlatform = isApplePlatform(),
-): string {
-  return formatKeyboardShortcutParts(combo, applePlatform).join(applePlatform ? "" : "+");
-}
-
 export function matchesShortcutCombo(combo: KeyboardShortcutCombo, event: KeyboardEvent): boolean {
   return matchesKeyboardShortcut(combo, event, isApplePlatform(), resolveAsciiShortcutKey(event));
 }
 
-/** Runtime controls of the lazily loaded shortcuts dialog. */
 export type KeyboardShortcutsDialogElement = HTMLElement & {
   isOpen: boolean;
   toggle: () => void;

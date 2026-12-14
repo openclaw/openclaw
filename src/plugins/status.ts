@@ -1,7 +1,6 @@
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOpenClawVersionBase } from "../config/version.js";
-import { inspectDecisionProviders } from "../decisions/runtime.js";
 import { listImportedBundledPluginFacadeIds } from "../plugin-sdk/facade-runtime.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { inspectBundleLspRuntimeSupport } from "./bundle-lsp.js";
@@ -15,12 +14,11 @@ import {
   appendPluginControlPlaneWorkspaceDiagnostic,
   resolvePluginControlPlaneWorkspace,
 } from "./control-plane-workspace.js";
-import { resolveEffectivePluginIds } from "./effective-plugin-ids.js";
 import {
-  buildPluginShapeSummary,
-  type PluginCapabilityEntry,
-  type PluginInspectShape,
-} from "./inspect-shape.js";
+  resolveEffectivePluginIds,
+  resolveEffectivePluginIdsAsync,
+} from "./effective-plugin-ids.js";
+import { buildPluginShapeSummary } from "./inspect-shape.js";
 import {
   acquirePluginRegistryForInspection,
   loadPluginRegistryHandle,
@@ -37,6 +35,7 @@ import {
   type PluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
+import { normalizePluginIdScope } from "./plugin-scope.js";
 import { resolveBundledProviderCompatPluginIds } from "./providers.js";
 import { groupPluginRecords } from "./record-groups.js";
 import type { PluginRegistry } from "./registry.js";
@@ -44,10 +43,8 @@ import { listImportedRuntimePluginIds } from "./runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { loadPluginMetadataRegistrySnapshot } from "./runtime/metadata-registry-loader.js";
-import {
-  formatPluginCompatibilityNotice,
-  type PluginCompatibilityNotice,
-} from "./status-compatibility.js";
+import { buildPluginSdkDeprecationNotices } from "./sdk-deprecation-notices.js";
+import type { PluginCompatibilityNotice } from "./status-compatibility.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 import type { PluginHookName, PluginLogger } from "./types.js";
 
@@ -64,22 +61,12 @@ export {
 } from "./status-snapshot.js";
 export type { PluginCapabilityKind, PluginInspectShape } from "./inspect-shape.js";
 
-export {
-  formatPluginCompatibilityNotice,
-  summarizePluginCompatibility,
-} from "./status-compatibility.js";
-export type {
-  PluginCompatibilityNotice,
-  PluginCompatibilitySummary,
-} from "./status-compatibility.js";
+export { formatPluginCompatibilityNotice } from "./status-compatibility.js";
+export type { PluginCompatibilityNotice } from "./status-compatibility.js";
 
-export type PluginInspectReport = {
+export type PluginInspectReport = ReturnType<typeof buildPluginShapeSummary> & {
   workspaceDir?: string;
   plugin: PluginRegistry["plugins"][number];
-  shape: PluginInspectShape;
-  capabilityMode: "none" | "plain" | "hybrid";
-  capabilityCount: number;
-  capabilities: PluginCapabilityEntry[];
   typedHooks: Array<{
     name: PluginHookName;
     priority?: number;
@@ -95,7 +82,7 @@ export type PluginInspectReport = {
   commands: string[];
   cliCommands: string[];
   services: string[];
-  decisions?: ReturnType<typeof inspectDecisionProviders>;
+  decisions?: ReturnType<PluginRegistry["decisionProviders"][number]["host"]["inspect"]>[];
   gatewayDiscoveryServices: string[];
   gatewayMethods: string[];
   mcpServers: Array<{
@@ -127,7 +114,9 @@ function buildCompatibilityNoticesForInspect(
     diagnostics: readonly PluginDiagnostic[];
   },
 ): PluginCompatibilityNotice[] {
-  const warnings: PluginCompatibilityNotice[] = [];
+  const warnings: PluginCompatibilityNotice[] = buildPluginSdkDeprecationNotices(
+    inspect.plugin.id,
+  ).map((notice) => Object.assign(notice, { pluginId: inspect.plugin.id }));
   if (inspect.shape === "hook-only") {
     warnings.push({
       pluginId: inspect.plugin.id,
@@ -195,11 +184,9 @@ type PluginReportParams = {
   config?: OpenClawConfig;
   effectiveOnly?: boolean;
   onlyPluginIds?: readonly string[];
-  /** Capture full registrations without starting channel runtime sidecars. */
   runtimeInspection?: boolean;
   loadMode?: "validate";
   workspaceDir?: string;
-  /** Use an explicit env when plugin roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
   logger?: PluginLogger;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -239,8 +226,6 @@ function preparePluginReport(params: PluginReportParams | undefined) {
         };
   const config = context.config;
 
-  // Apply bundled-provider allowlist compat so that `plugins list` and `doctor`
-  // report the same loaded/disabled status the gateway uses at runtime.
   const bundledProviderIds = resolveBundledProviderCompatPluginIds({
     config,
     workspaceDir,
@@ -290,8 +275,8 @@ function preparePluginReport(params: PluginReportParams | undefined) {
 function buildPluginReport(
   params: PluginReportParams | undefined,
   loadModules: boolean,
+  prepared = preparePluginReport(params),
 ): PluginStatusReport {
-  const prepared = preparePluginReport(params);
   const { rawConfig, workspaceDir, metadataSnapshot, context, runtimeCompatConfig, onlyPluginIds } =
     prepared;
   const registry = loadModules
@@ -310,6 +295,7 @@ function buildPluginReport(
             env: params?.env,
             logger: params?.logger,
             loadModules: false,
+            throwOnLoadError: false,
             onlyPluginIds,
             manifestRegistry: metadataSnapshot.manifestRegistry,
             runtimeContext: context,
@@ -360,7 +346,26 @@ export function buildPluginSnapshotReport(params?: PluginReportParams): PluginSt
   return buildPluginReport(params, false);
 }
 
-/** Complete diagnostics projection before retiring its imported plugin generation. */
+export async function buildPluginSnapshotReportAsync(
+  params: Omit<PluginReportParams, "effectiveOnly">,
+): Promise<PluginStatusReport> {
+  const prepared = preparePluginReport({ ...params, effectiveOnly: false });
+  const requestedPluginIds = normalizePluginIdScope(params.onlyPluginIds);
+  const effectivePluginIds = await resolveEffectivePluginIdsAsync({
+    config: prepared.rawConfig,
+    workspaceDir: prepared.workspaceDir,
+    env: params.env ?? process.env,
+    metadataSnapshot: prepared.metadataSnapshot,
+  });
+  const onlyPluginIds =
+    requestedPluginIds === undefined
+      ? effectivePluginIds
+      : effectivePluginIds.filter((pluginId) => requestedPluginIds.includes(pluginId));
+  prepared.onlyPluginIds = onlyPluginIds;
+  prepared.runtimeLoadOptions = { ...prepared.runtimeLoadOptions, onlyPluginIds };
+  return buildPluginReport(params, false, prepared);
+}
+
 export async function withPluginDiagnosticsReport<T>(
   params: PluginReportParams | undefined,
   consume: (report: PluginStatusReport) => T | Promise<T>,
@@ -369,7 +374,6 @@ export async function withPluginDiagnosticsReport<T>(
   return await withPluginCache(cache, () => consume(buildPluginReport(params, true)));
 }
 
-/** Serializes an owned inspection before disposing its registration resources. */
 export async function withPluginDiagnosticsReportForInspection<Result extends string | undefined>(
   params: PluginReportParams,
   formatReport: (report: PluginStatusReport) => Result,
@@ -410,6 +414,7 @@ function resolvePluginInspectContext({ report, ...params }: PluginInspectParams)
   const { config } = resolvePluginRuntimeLoadContext(params);
   return {
     report,
+    config,
     entries: normalizePluginsConfig(config.plugins).entries,
   };
 }
@@ -429,12 +434,18 @@ export function buildPluginInspectReport({
 
 type PluginInspectRows = Pick<
   PluginRegistry,
-  "typedHooks" | "hooks" | "tools" | "diagnostics" | "gatewayMethodDescriptors" | "sessionCatalogs"
+  | "typedHooks"
+  | "hooks"
+  | "tools"
+  | "diagnostics"
+  | "gatewayMethodDescriptors"
+  | "sessionCatalogs"
+  | "decisionProviders"
 >;
 
 function buildPluginInspectRecord(
   plugin: PluginRegistry["plugins"][number],
-  { report, entries }: ReturnType<typeof resolvePluginInspectContext>,
+  { report, config, entries }: ReturnType<typeof resolvePluginInspectContext>,
   rows?: PluginInspectRows,
 ): PluginInspectReport {
   const typedHooks = (
@@ -462,12 +473,11 @@ function buildPluginInspectRecord(
   const shape = shapeSummary.shape;
   const gatewayMethods = (
     rows?.gatewayMethodDescriptors ??
-    (report.gatewayMethodDescriptors ?? []).filter(
+    report.gatewayMethodDescriptors.filter(
       (descriptor) => descriptor.owner.kind === "plugin" && descriptor.owner.pluginId === plugin.id,
     )
   ).map((descriptor) => descriptor.name);
 
-  // MCP metadata is process-stable and comes from the discovered plugin manifest.
   let mcpServers: PluginInspectReport["mcpServers"] = [];
   if (plugin.rootDir) {
     const mcpSupport =
@@ -499,7 +509,6 @@ function buildPluginInspectRecord(
     }
   }
 
-  // Populate LSP server info for bundle-format plugins with a known rootDir.
   let lspServers: PluginInspectReport["lspServers"] = [];
   if (plugin.format === "bundle" && plugin.bundleFormat && plugin.rootDir) {
     const lspSupport = inspectBundleLspRuntimeSupport({
@@ -537,9 +546,10 @@ function buildPluginInspectRecord(
     commands: [...plugin.commands],
     cliCommands: [...plugin.cliCommands],
     services: [...plugin.services],
-    decisions: inspectDecisionProviders(getRuntimeConfig(), report).filter(
-      (entry) => entry.pluginId === plugin.id,
-    ),
+    decisions: (
+      rows?.decisionProviders ??
+      report.decisionProviders.filter((entry) => entry.pluginId === plugin.id)
+    ).map((entry) => entry.host.inspect(config)),
     gatewayDiscoveryServices: [...plugin.gatewayDiscoveryServiceIds],
     gatewayMethods,
     mcpServers,
@@ -548,7 +558,7 @@ function buildPluginInspectRecord(
     bundleCapabilities: plugin.bundleCapabilities ?? [],
     diagnostics,
     policy: {
-      allowPromptInjection: policyEntry?.hooks?.allowPromptInjection,
+      allowPromptInjection: policyEntry?.hooks?.allowPromptModification,
       allowConversationAccess: policyEntry?.hooks?.allowConversationAccess,
       hookTimeoutMs: policyEntry?.hooks?.timeoutMs,
       hookTimeouts: policyEntry?.hooks?.timeouts ? { ...policyEntry.hooks.timeouts } : undefined,
@@ -571,8 +581,9 @@ export function buildAllPluginInspectReports(params: PluginInspectParams): Plugi
   const tools = groupPluginRecords(report.tools, (entry) => entry.pluginId);
   const diagnostics = groupPluginRecords(report.diagnostics, (entry) => entry.pluginId);
   const sessionCatalogs = groupPluginRecords(report.sessionCatalogs, (entry) => entry.pluginId);
+  const decisionProviders = groupPluginRecords(report.decisionProviders, (entry) => entry.pluginId);
   const gatewayMethodDescriptors = groupPluginRecords(
-    report.gatewayMethodDescriptors ?? [],
+    report.gatewayMethodDescriptors,
     (descriptor) => (descriptor.owner.kind === "plugin" ? descriptor.owner.pluginId : undefined),
   );
   return report.plugins.map((plugin) =>
@@ -582,13 +593,10 @@ export function buildAllPluginInspectReports(params: PluginInspectParams): Plugi
       tools: tools.get(plugin.id) ?? [],
       diagnostics: diagnostics.get(plugin.id) ?? [],
       sessionCatalogs: sessionCatalogs.get(plugin.id) ?? [],
+      decisionProviders: decisionProviders.get(plugin.id) ?? [],
       gatewayMethodDescriptors: gatewayMethodDescriptors.get(plugin.id) ?? [],
     }),
   );
-}
-
-export function buildPluginCompatibilityWarnings(params: PluginInspectParams): string[] {
-  return buildPluginCompatibilityNotices(params).map(formatPluginCompatibilityNotice);
 }
 
 export function buildPluginCompatibilityNotices(
@@ -606,8 +614,6 @@ export function buildPluginCompatibilityNotices(
 
 export function buildPluginCompatibilitySnapshotNotices(params?: {
   config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
 }): PluginCompatibilityNotice[] {
   const report = buildPluginSnapshotReport(params);
   const context = resolvePluginRuntimeLoadContext(params);
@@ -615,8 +621,6 @@ export function buildPluginCompatibilitySnapshotNotices(params?: {
     buildPluginRuntimeLoadOptions(context),
   );
   const registeredPlugins = new Map(runtimeRegistry?.plugins.map((plugin) => [plugin.id, plugin]));
-  // Hook shape is a runtime registration fact. Reuse compatible live registrations without
-  // importing cold plugins or guessing their capabilities from a manifest-only snapshot.
   const registrationReport = runtimeRegistry
     ? {
         ...report,

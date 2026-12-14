@@ -1,36 +1,31 @@
+import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
   runOpenClawAgentWriteTransaction,
-  type OpenClawAgentDatabase,
   type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import {
   resolveOpenClawStateDirForDatabasePath,
   resolveOpenClawStateSqlitePath,
 } from "../../state/openclaw-state-db.paths.js";
+import { resolveSessionArtifactDirectory } from "./paths.js";
 import { reclaimSessionArchivePublicationInTransaction } from "./session-accessor.sqlite-archive-transaction.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type {
   DeleteSessionEntryLifecycleParams,
   DeleteSessionEntryLifecycleResult,
 } from "./session-accessor.sqlite-contract.js";
-import {
-  prepareSessionDeletionInDatabase,
-  readValidatedSessionDeletionTarget,
-} from "./session-accessor.sqlite-deletion-plan.js";
+import { readValidatedSessionDeletionTarget } from "./session-accessor.sqlite-deletion-plan.js";
 import { runSqliteSessionDeletionTransaction } from "./session-accessor.sqlite-deletion.js";
 import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
-import {
-  deleteLifecycleTargetRows,
-  readSessionEntryCount,
-} from "./session-accessor.sqlite-entry-store.js";
+import { deleteLifecycleTargetRows } from "./session-accessor.sqlite-entry-store.js";
+import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-history-recency.js";
 import {
   assertPlannedLifecycleArtifactEntriesUnchanged,
   deleteMaterializedSessionStatePlans,
@@ -41,7 +36,6 @@ import type {
   SessionDeletionValidation,
   ReclamationDatabaseOptions,
   ReclamationDeleteParams,
-  SessionEntryMaintenanceInput,
   SessionEntryRemovalPlan,
   SqliteSessionReclamationCallbacks,
   SqliteSessionReclamationPlan,
@@ -49,23 +43,17 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import { reclaimSessionMaintenanceInTransaction } from "./session-accessor.sqlite-maintenance-transaction.js";
 import { deleteSessionDeliveryArtifacts } from "./session-accessor.sqlite-node-artifacts.js";
-import { commitProjectedSessionEntryRemovalsInDatabase } from "./session-accessor.sqlite-projection-state.js";
-import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-references.js";
+import { commitPreparedSessionEntryLifecycleMutationInDatabase } from "./session-accessor.sqlite-projection-state.js";
+import { readSessionGenerationIdsForKeys } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-
-type SessionBoardCleanupDatabase = Pick<
-  OpenClawAgentKyselyDatabase,
-  "board_tabs" | "board_widgets"
-> & {
-  sqlite_schema: { name: string | null; type: string };
-};
+import { publishDetachedSessionManifest } from "./session-cold-storage-detach.worker.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
 
 const reclamationQueue = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteSessionReclamationQueue"),
   () => new KeyedAsyncQueue(),
 );
 
-/** Bounds materialized archive bytes through the matching reclamation commit. */
 export function runExclusiveSqliteSessionReclamation<T>(run: () => Promise<T>): Promise<T> {
   return reclamationQueue.enqueue("session-reclamation", run);
 }
@@ -83,35 +71,6 @@ export function resolveSessionReclamationDatabaseOptions(
     },
     path: resolveOpenClawAgentSqlitePath(options),
   };
-}
-
-function deleteSessionBoardRows(
-  database: OpenClawAgentDatabase,
-  sessionKeys: readonly string[],
-): void {
-  const keys = [...new Set(sessionKeys)];
-  if (keys.length === 0) {
-    return;
-  }
-  const db = getNodeSqliteKysely<SessionBoardCleanupDatabase>(database.db);
-  const tables = new Set(
-    executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("sqlite_schema")
-        .select("name")
-        .where("type", "=", "table")
-        .where("name", "in", ["board_tabs", "board_widgets"]),
-    ).rows.map((row) => row.name),
-  );
-  if (!tables.has("board_tabs") || !tables.has("board_widgets")) {
-    return;
-  }
-  executeSqliteQuerySync(
-    database.db,
-    db.deleteFrom("board_widgets").where("session_key", "in", keys),
-  );
-  executeSqliteQuerySync(database.db, db.deleteFrom("board_tabs").where("session_key", "in", keys));
 }
 
 export function* prepareHistoricalGenerationDeletions(params: {
@@ -174,29 +133,14 @@ function reclaimSqliteRowsInTransaction(
   plan: Exclude<SqliteSessionReclamationPlan, { kind: "maintenance-pages" }>,
   callbacks: SqliteSessionReclamationCallbacks,
 ): SqliteSessionReclamationResult {
-  if (plan.kind === "deletion-plan") {
+  if (plan.kind === "lifecycle-projection-plan") {
     return runOpenClawAgentWriteTransaction(
       (database) => {
         callbacks.beforeMutation?.();
-        const value = prepareSessionDeletionInDatabase(database, plan.planning);
-        callbacks.onCommit?.(database);
-        return { kind: plan.kind, value };
-      },
-      plan.databaseOptions,
-      { operationLabel: "session.deletion.plan" },
-    );
-  }
-  if (plan.kind === "lifecycle-projection-plan" || plan.kind === "lifecycle-projection-count") {
-    return runOpenClawAgentWriteTransaction(
-      (database) => {
-        callbacks.beforeMutation?.();
-        const result: SqliteSessionReclamationResult =
-          plan.kind === "lifecycle-projection-plan"
-            ? {
-                kind: plan.kind,
-                value: projectSessionEntryLifecycleRemovalsInDatabase(database, plan.input),
-              }
-            : { kind: plan.kind, value: readSessionEntryCount(database) };
+        const result: SqliteSessionReclamationResult = {
+          kind: plan.kind,
+          value: projectSessionEntryLifecycleRemovalsInDatabase(database, plan.input),
+        };
         callbacks.onCommit?.(database);
         return result;
       },
@@ -208,11 +152,35 @@ function reclaimSqliteRowsInTransaction(
     const value = runSqliteSessionDeletionTransaction(
       (database) => {
         callbacks.beforeMutation?.();
-        const result = commitProjectedSessionEntryRemovalsInDatabase(
+        const progressCardResetKeys: string[] = [];
+        const projectionReconcileSessionIds: string[] = [];
+        const result = commitPreparedSessionEntryLifecycleMutationInDatabase(
           database,
           plan.input,
           plan.materializedPlans,
+          {
+            resetScope: {
+              agentId: plan.agentId,
+              path: database.path,
+              env: plan.databaseOptions.env,
+            },
+            onResetBoundary: ({
+              sessionKey,
+              sessionId,
+              progressCardReset,
+              projectionNeedsReconcile,
+            }) => {
+              if (progressCardReset) {
+                progressCardResetKeys.push(sessionKey);
+              }
+              if (projectionNeedsReconcile) {
+                projectionReconcileSessionIds.push(sessionId);
+              }
+            },
+          },
         );
+        result.progressCardResetKeys = progressCardResetKeys;
+        result.projectionReconcileSessionIds = projectionReconcileSessionIds;
         callbacks.onCommit?.(database, { kind: plan.kind, value: result });
         return result;
       },
@@ -226,6 +194,7 @@ function reclaimSqliteRowsInTransaction(
   }
   if (
     plan.kind === "maintenance-plan" ||
+    plan.kind === "maintenance-age" ||
     plan.kind === "maintenance-finalize" ||
     plan.kind === "maintenance-statistics"
   ) {
@@ -233,7 +202,9 @@ function reclaimSqliteRowsInTransaction(
   }
 
   if (plan.kind === "entry") {
-    const value = runSqliteSessionDeletionTransaction<DeleteSessionEntryLifecycleResult>(
+    const value = runSqliteSessionDeletionTransaction<
+      Extract<SqliteSessionReclamationResult, { kind: "entry" }>["value"]
+    >(
       (transactionDb) => {
         callbacks.beforeMutation?.();
         const current = readValidatedSessionDeletionTarget(transactionDb, {
@@ -249,13 +220,70 @@ function reclaimSqliteRowsInTransaction(
           ...plan.deleteParams.target.storeKeys,
           ...snapshot.map((row) => row.sessionKey),
         ];
+        const purgeOwners = plan.purgeOwnedGenerationIds && new Set(plan.purgeOwnedGenerationIds);
+        if (
+          purgeOwners &&
+          readSessionGenerationIdsForKeys(transactionDb, sessionKeys).some(
+            (id) => !purgeOwners.has(id),
+          )
+        ) {
+          return expectedEntryMismatchResult();
+        }
         const archivedTranscripts = deleteMaterializedSessionStatePlans(
           transactionDb,
           plan.materializedPlans,
           undefined,
           new Set(sessionKeys),
+          undefined,
+          purgeOwners
+            ? (windows) => {
+                if (windows.length === 0) {
+                  return;
+                }
+                const keys = new Set(sessionKeys.map(normalizeStoreSessionKey));
+                if (
+                  windows.some(
+                    ({ archive, ownerKey }) =>
+                      !purgeOwners.has(archive.session_id) ||
+                      !ownerKey ||
+                      !keys.has(normalizeStoreSessionKey(ownerKey)),
+                  )
+                ) {
+                  throw new Error(
+                    "Cannot verify ownership of a file-backed transcript before purge",
+                  );
+                }
+                publishDetachedSessionManifest(
+                  transactionDb,
+                  transactionDb.path,
+                  {
+                    entry,
+                    sessionKey: plan.deleteParams.target.canonicalKey,
+                    archivedAt: entry.archivedAt ?? entry.updatedAt,
+                    lastActivityAt: Math.max(
+                      entry.updatedAt,
+                      entry.lastActivityAt ?? 0,
+                      entry.lastInteractionAt ?? 0,
+                    ),
+                    archiveDirectory: path.join(
+                      resolveSessionArtifactDirectory(transactionDb.path),
+                      "cold",
+                    ),
+                    windows: windows
+                      .map(({ archive }) => archive)
+                      .toSorted((left, right) => left.session_id.localeCompare(right.session_id)),
+                  },
+                  () => callbacks.beforeMutation?.(),
+                );
+              }
+            : undefined,
         );
-        deleteLifecycleTargetRows(transactionDb, plan.deleteParams.target);
+        const transcriptInventoryUnchanged = deleteLifecycleTargetRows(
+          transactionDb,
+          plan.deleteParams.target,
+          snapshot,
+          callbacks.preparedReferenceOwners,
+        );
         if (plan.deleteParams.deleteDeliveryArtifacts === true) {
           deleteSessionDeliveryArtifacts(
             transactionDb,
@@ -263,12 +291,14 @@ function reclaimSqliteRowsInTransaction(
             sessionKeys,
           );
         }
-        deleteSessionBoardRows(transactionDb, sessionKeys);
         callbacks.onCommit?.(transactionDb);
         return {
           archivedTranscripts,
           deleted: true,
-          deletedEntry: structuredClone(entry),
+          deletedEntry: entry,
+          ...(plan.materializedPlans.length === 0 && transcriptInventoryUnchanged
+            ? { transcriptInventoryUnchanged: true as const }
+            : {}),
           ...(entry.sessionId ? { deletedSessionId: entry.sessionId } : {}),
         };
       },
@@ -313,14 +343,12 @@ function reclaimSqliteRowsInTransaction(
         if (!current) {
           return { archivedTranscripts: [], deleted: false, expectedEntryMismatch: true as const };
         }
-        // Explicit deletion excludes its validated owner; automatic pressure does not.
         excludedSessionKeys = new Set([
           plan.deleteParams.target.canonicalKey,
           ...plan.deleteParams.target.storeKeys,
           ...current.snapshot.map((row) => row.sessionKey),
         ]);
       } else if (
-        // Node activity can change after the parent dispatches the Worker.
         isRecentHistoricalSessionId({
           database: transactionDb,
           ...plan.diskBudget,
@@ -334,7 +362,6 @@ function reclaimSqliteRowsInTransaction(
         plan.materializedPlans,
         protectedSessionIds,
         excludedSessionKeys,
-        undefined,
         diskBudget,
       );
       const db = getSessionKysely(transactionDb.db);
@@ -361,35 +388,15 @@ function reclaimSqliteFreePagesBestEffort(databaseOptions: ReclamationDatabaseOp
   try {
     const database = openOpenClawAgentDatabase(databaseOptions);
     database.walMaintenance.reclaimFreePages({ checkpointMode: "PASSIVE" });
-  } catch {
-    // Deletion is already durable. The next budget pass can reclaim pages.
-  }
+  } catch {}
 }
 
-// The live assertion belongs to runSqliteSessionReclamation, never its cloneable plan.
-function prepareReclamationDeleteParams({
+export function prepareReclamationDeleteParams({
   commitGuard: _commitGuard,
   env: _env,
-  descendantRunBasis: _descendantRunBasis,
   ...params
 }: DeleteSessionEntryLifecycleParams): ReclamationDeleteParams {
   return params;
-}
-
-export function createSessionEntryReclamationPlan(params: {
-  databaseOptions: OpenClawAgentDatabaseOptions;
-  deleteParams: DeleteSessionEntryLifecycleParams;
-  materializedPlans: MaterializedSessionStateDeletePlan[];
-  preparedTargetSnapshot: SqliteLifecycleTargetSnapshot;
-}): Extract<SqliteSessionReclamationPlan, { kind: "entry" }> {
-  return {
-    descendantRunBasis: params.deleteParams.descendantRunBasis,
-    databaseOptions: resolveSessionReclamationDatabaseOptions(params.databaseOptions),
-    deleteParams: prepareReclamationDeleteParams(params.deleteParams),
-    kind: "entry",
-    materializedPlans: params.materializedPlans,
-    preparedTargetSnapshot: params.preparedTargetSnapshot,
-  };
 }
 
 export function createLifecycleArtifactReclamationPlan(params: {
@@ -407,18 +414,6 @@ export function createLifecycleArtifactReclamationPlan(params: {
   };
 }
 
-export function createSessionMaintenancePlanningOperation(params: {
-  databaseOptions: OpenClawAgentDatabaseOptions;
-  input: SessionEntryMaintenanceInput;
-}): Extract<SqliteSessionReclamationPlan, { kind: "maintenance-plan" }> {
-  return {
-    databaseOptions: resolveSessionReclamationDatabaseOptions(params.databaseOptions),
-    input: params.input,
-    kind: "maintenance-plan",
-    materializedPlans: [],
-  };
-}
-
 export function createSessionMaintenanceStatisticsOperation(
   databaseOptions: OpenClawAgentDatabaseOptions,
 ): Extract<SqliteSessionReclamationPlan, { kind: "maintenance-statistics" }> {
@@ -431,50 +426,18 @@ export function createSessionMaintenanceStatisticsOperation(
 
 export function createSessionMaintenanceFinalizationOperation(params: {
   agentId: string;
+  retainedMcpSessionIds?: readonly string[];
   databaseOptions: OpenClawAgentDatabaseOptions;
   entries: SessionEntryRemovalPlan[];
   materializedPlans: MaterializedSessionStateDeletePlan[];
 }): Extract<SqliteSessionReclamationPlan, { kind: "maintenance-finalize" }> {
   return {
     ...params,
+    entries: params.entries.map((removal) => ({
+      ...removal,
+      expectedEntry: removal.expectedEntry && { ...removal.expectedEntry },
+    })),
     databaseOptions: resolveSessionReclamationDatabaseOptions(params.databaseOptions),
     kind: "maintenance-finalize",
-  };
-}
-
-export function createHistoryEvictionReclamationPlan(params: {
-  databaseOptions: OpenClawAgentDatabaseOptions;
-  diskBudget: { preserveRecentMs?: number | null };
-  materializedPlans: MaterializedSessionStateDeletePlan[];
-  protectedSessionIds: ReadonlySet<string>;
-  sessionId: string;
-}): Extract<SqliteSessionReclamationPlan, { kind: "history-eviction" }> {
-  return {
-    databaseOptions: resolveSessionReclamationDatabaseOptions(params.databaseOptions),
-    diskBudget: params.diskBudget,
-    kind: "history-eviction",
-    materializedPlans: params.materializedPlans,
-    protectedSessionIds: [...params.protectedSessionIds],
-    sessionId: params.sessionId,
-  };
-}
-
-export function createHistoricalGenerationReclamationPlan(params: {
-  databaseOptions: OpenClawAgentDatabaseOptions;
-  deleteParams: DeleteSessionEntryLifecycleParams;
-  materializedPlans: MaterializedSessionStateDeletePlan[];
-  preparedTargetSnapshot: SqliteLifecycleTargetSnapshot;
-  protectedSessionIds: ReadonlySet<string>;
-  sessionId: string;
-}): Extract<SqliteSessionReclamationPlan, { kind: "historical-generation" }> {
-  return {
-    descendantRunBasis: params.deleteParams.descendantRunBasis,
-    databaseOptions: resolveSessionReclamationDatabaseOptions(params.databaseOptions),
-    deleteParams: prepareReclamationDeleteParams(params.deleteParams),
-    kind: "historical-generation",
-    materializedPlans: params.materializedPlans,
-    preparedTargetSnapshot: params.preparedTargetSnapshot,
-    protectedSessionIds: [...params.protectedSessionIds],
-    sessionId: params.sessionId,
   };
 }

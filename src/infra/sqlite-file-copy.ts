@@ -4,17 +4,20 @@ import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { RootCopyPublicationReceipt } from "@openclaw/fs-safe/root";
 import { FsSafeError, root } from "./fs-safe.js";
 
-/** Copy a physical SQLite file, not a coherent family. Its caller owns coherence and byte checks. */
 export async function copySqliteFile(
   sourcePath: string,
   targetPath: string,
   expectedIdentity: BigIntStats,
-  beforeByteCopy?: (sizeBytes: number) => void | Promise<void>,
+  copyOptions: {
+    beforeByteCopy?: (sizeBytes: number) => void | Promise<void>;
+    clone?: "auto" | "never";
+  } = {},
 ): Promise<RootCopyPublicationReceipt> {
+  const { beforeByteCopy, clone = "auto" } = copyOptions;
   const sourceRoot = await root(path.dirname(sourcePath));
   const targetRoot = await root(path.dirname(targetPath));
   let published: RootCopyPublicationReceipt | undefined;
-  const copy = (clone: "auto" | "always" | "never") =>
+  const copy = (transferClone: "auto" | "always" | "never") =>
     targetRoot.copyIn(
       path.basename(targetPath),
       {
@@ -36,10 +39,8 @@ export async function copySqliteFile(
         },
       },
       {
-        clone,
+        clone: transferClone,
         ...(beforeByteCopy ? { maxBytes: Number(expectedIdentity.size) } : {}),
-        // Reading an admitted alias is safe: this creates an independent inode.
-        // Recovery inventories keep their stricter one-link admission policy.
         sourceHardlinks: "allow",
         overwrite: false,
         mode: 0o600,
@@ -49,15 +50,18 @@ export async function copySqliteFile(
         },
       },
     );
-  if (beforeByteCopy) {
+  if (beforeByteCopy && clone === "auto") {
     try {
-      // A filesystem name or an automatic-copy receipt cannot establish sharing.
       await copy("always");
     } catch (error) {
       if (
         published ||
         !(error instanceof FsSafeError) ||
-        (error.code !== "helper-unavailable" && error.code !== "unsupported-platform")
+        !(
+          error.code === "unsupported-platform" ||
+          (error.code === "helper-unavailable" &&
+            error.message === "native file cloning is unavailable")
+        )
       ) {
         throw error;
       }
@@ -65,7 +69,8 @@ export async function copySqliteFile(
       await copy("never");
     }
   } else {
-    await copy("auto");
+    await beforeByteCopy?.(Number(expectedIdentity.size));
+    await copy(clone);
   }
   if (!published) {
     throw new Error(`SQLite copy was not published: ${targetPath}`);

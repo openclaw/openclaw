@@ -1,4 +1,3 @@
-// Gateway authorization checks.
 import type { IncomingMessage } from "node:http";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -6,16 +5,18 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { GatewayAuthConfig, GatewayTrustedProxyConfig } from "../config/types.gateway.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayIngressPrincipal } from "../plugins/gateway-ingress.types.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
-import {
-  AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
-  type AuthRateLimiter,
-  type RateLimitCheckResult,
-} from "./auth-rate-limit.js";
+import { delegatedProfileAuthority } from "../state/user-profile-delegation.js";
+import type { GatewayAuthMethod } from "./auth-policy.types.js";
+import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET, type AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth-resolve.js";
+import { verifyCloudflareAccessJwt } from "./cloudflare-access-jwt.js";
 import { getHeader } from "./http-header-value.js";
 import {
   prepareGatewayIngressAttribution,
+  readGatewayIngressTransport,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
   type GatewayIngressAttribution,
   type VerifiedTailscaleIngressIdentity,
@@ -31,30 +32,39 @@ import {
   resolveRequestClientIpFromHeaders,
   isTrustedProxyAddress,
 } from "./net.js";
-import { checkBrowserOrigin } from "./origin-check.js";
+import {
+  openclawIdTunnelUser,
+  resolveOpenClawIdTunnelPrincipal,
+  type OpenClawIdTunnelPrincipal,
+} from "./openclaw-id/tunnel-principal.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
+import {
+  isNamedOperatorRoleEnforcementEnabled,
+  isOperatorRoleEnforcedFor,
+  type OperatorRoleSubject,
+} from "./operator-role-enforcement.js";
+import { checkBrowserOrigin, type BrowserOriginPolicy } from "./origin-check.js";
 import { withSerializedRateLimitAttempt } from "./rate-limit-attempt-serialization.js";
+import {
+  authorizeGatewayDelegation,
+  GATEWAY_DELEGATION_DENIED,
+  hasGatewayDelegationClaim,
+  type GatewayDelegation,
+} from "./trusted-proxy-delegation.js";
 export { resolveGatewayAuth, type ResolvedGatewayAuth } from "./auth-resolve.js";
 const LEGACY_OPENCLAW_ENV_NOTE =
   " Legacy CLAWDBOT_* and MOLTBOT_* environment variables are ignored; use OPENCLAW_* names.";
 
-/** Normalized outcome for gateway shared-secret, Tailscale, device, and proxy auth. */
 export type GatewayAuthResult = {
   ok: boolean;
-  method?:
-    | "none"
-    | "token"
-    | "password"
-    | "tailscale"
-    | "device-token"
-    | "bootstrap-token"
-    | "trusted-proxy";
+  method?: GatewayAuthMethod;
   user?: string;
-  /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
+  deviceTokenPerson?: import("../infra/device-pairing.types.js").DeviceAuthToken["person"];
+  delegation?: GatewayDelegation;
   tailscaleIdentity?: VerifiedTailscaleIngressIdentity;
+  openclawId?: OpenClawIdTunnelPrincipal;
   reason?: string;
-  /** Present when the request was blocked by the rate limiter. */
   rateLimited?: boolean;
-  /** Milliseconds the client should wait before retrying (when rate-limited). */
   retryAfterMs?: number;
 };
 
@@ -65,7 +75,6 @@ type ConnectAuth = {
 
 type GatewayAuthSurface = "http" | "http-control-ui-read" | "ws-control-ui";
 
-/** Inputs needed to authorize one HTTP or websocket gateway connection. */
 type AuthorizeGatewayConnectParams = {
   auth: ResolvedGatewayAuth;
   connectAuth?: ConnectAuth | null;
@@ -73,44 +82,16 @@ type AuthorizeGatewayConnectParams = {
   trustedProxies?: string[];
   tailscaleWhois?: Parameters<typeof prepareGatewayIngressAttribution>[0]["tailscaleWhois"];
   ingressAttribution?: GatewayIngressAttribution;
-  /**
-   * Explicit auth surface. HTTP keeps Tailscale forwarded-header auth disabled.
-   * WS Control UI enables it intentionally for tokenless trusted-host login.
-   */
   authSurface?: GatewayAuthSurface;
-  /** Optional rate limiter instance; when provided, failed attempts are tracked per IP. */
   rateLimiter?: AuthRateLimiter;
-  /** Client IP used for rate-limit tracking. Falls back to proxy-aware request IP resolution. */
   clientIp?: string;
-  /** Optional limiter scope; defaults to shared-secret auth scope. */
   rateLimitScope?: string;
-  /** Let an owner with credential fallbacks record the shared-secret failure after all fallbacks fail. */
   deferRateLimitFailure?: boolean;
-  /** Trust X-Real-IP only when explicitly enabled. */
   allowRealIpFallback?: boolean;
-  /** Optional browser-origin policy for HTTP requests that require Origin checks. */
-  browserOriginPolicy?: {
-    requestHost?: string;
-    origin?: string;
-    fetchSite?: string;
-    allowedOrigins?: string[];
-    allowHostHeaderOriginFallback?: boolean;
-  };
+  browserOriginPolicy?: BrowserOriginPolicy;
 };
 
-type GatewayAuthRequestContext = {
-  authSurface: GatewayAuthSurface;
-  limiter?: AuthRateLimiter;
-  subject?: string;
-  rateLimitScope: string;
-  localDirect: boolean;
-  resetOnSuccess: boolean;
-  ingressAttribution?: GatewayIngressAttribution;
-};
-
-function resolveGatewayAuthRequestContext(
-  params: AuthorizeGatewayConnectParams,
-): GatewayAuthRequestContext {
+function resolveGatewayAuthRequestContext(params: AuthorizeGatewayConnectParams) {
   const { req, trustedProxies } = params;
   const authSurface = params.authSurface ?? "http";
   const attributed =
@@ -143,15 +124,13 @@ function hasExplicitSharedSecretAuth(connectAuth?: ConnectAuth | null): boolean 
   );
 }
 
-function resolveConnectSecret(
+export function resolveConnectSecret(
   mode: "token" | "password",
   connectAuth?: ConnectAuth | null,
 ): string | undefined {
-  // Either client field may carry the secret; the mode alone selects the configured value.
   return connectAuth?.[mode] ?? connectAuth?.[mode === "token" ? "password" : "token"];
 }
 
-/** Validate that the selected gateway auth mode has the required resolved credentials/config. */
 export function assertGatewayAuthConfigured(
   auth: ResolvedGatewayAuth,
   rawAuthConfig?: GatewayAuthConfig | null,
@@ -207,15 +186,71 @@ export function assertGatewayAuthConfigured(
   }
 }
 
-/**
- * Check if the request came from a trusted proxy and extract user identity.
- * Returns the user identity if valid, or null with a reason if not.
- */
-function authorizeTrustedProxy(params: {
+export function gatewayIngressPrincipalAuthError(
+  auth: ResolvedGatewayAuth,
+  cfg: OpenClawConfig,
+  principal: GatewayIngressPrincipal,
+): string | undefined {
+  if (principal.kind === "delegated-person") {
+    return undefined;
+  }
+  if (principal.kind === "person") {
+    return gatewayPersonPrincipalAuthError(auth, cfg);
+  }
+  if (cfg.gateway?.roles?.default) {
+    return "Owner ingress does not support gateway.roles. Use a person-bound grant approved in the Gateway Control UI.";
+  }
+  if (auth.mode !== "token" && auth.mode !== "password") {
+    return "Owner ingress requires gateway.auth.mode token or password without gateway.roles. Trusted-proxy Gateways require a person-bound grant.";
+  }
+  if (isRedactedSecretValue(auth[auth.mode])) {
+    return "Remote Control UI ingress cannot use a redacted Gateway credential. Replace the configured token or password with its real value locally before opening ingress.";
+  }
+  return undefined;
+}
+
+export function gatewayPersonPrincipalAuthError(
+  auth: ResolvedGatewayAuth,
+  cfg: OpenClawConfig,
+  emails?: readonly string[],
+  subject?: OperatorRoleSubject,
+): string | undefined {
+  const proxy = auth.trustedProxy;
+  if (
+    auth.mode !== "trusted-proxy" ||
+    !(subject
+      ? isOperatorRoleEnforcedFor(cfg, subject)
+      : isNamedOperatorRoleEnforcementEnabled(cfg) ||
+        Boolean(cfg.gateway?.openclawId?.enabled && cfg.gateway.roles)) ||
+    proxy?.userHeader.trim().toLowerCase() !== "cf-access-authenticated-user-email" ||
+    !proxy.requiredHeaders?.some(
+      (header) => header.trim().toLowerCase() === "cf-access-jwt-assertion",
+    )
+  ) {
+    return "Person ingress requires trusted-proxy authentication with verified Cloudflare Access profiles and gateway.roles. Approve the grant from the person's authenticated Gateway Control UI.";
+  }
+  if (emails && !isTrustedProxyUserAllowed(proxy, emails)) {
+    return "Person principal is no longer permitted by gateway.auth.trustedProxy.allowUsers.";
+  }
+  return undefined;
+}
+
+function isTrustedProxyUserAllowed(
+  trustedProxy: Pick<GatewayTrustedProxyConfig, "allowUsers"> | undefined,
+  users: readonly string[],
+): boolean {
+  const allowUsers = trustedProxy?.allowUsers;
+  return (
+    !allowUsers?.length ||
+    users.some((user) => allowUsers.some((identity) => matchesVerifiedIdentity(identity, user)))
+  );
+}
+
+async function authorizeTrustedProxy(params: {
   req?: IncomingMessage;
   trustedProxies?: string[];
   trustedProxyConfig: GatewayTrustedProxyConfig;
-}): { user: string } | { reason: string } {
+}): Promise<{ user: string; delegation?: GatewayDelegation } | { reason: string }> {
   const { req, trustedProxies, trustedProxyConfig } = params;
 
   if (!req) {
@@ -253,10 +288,29 @@ function authorizeTrustedProxy(params: {
     return { reason: "trusted_proxy_user_missing" };
   }
 
-  const user = userHeaderValue.trim();
+  let user = userHeaderValue.trim();
 
-  const allowUsers = trustedProxyConfig.allowUsers ?? [];
-  if (allowUsers.length > 0 && !allowUsers.includes(user)) {
+  const accessJwt = trustedProxyConfig.cloudflareAccessJwt;
+  if (accessJwt) {
+    const verified = await verifyCloudflareAccessJwt(
+      getHeader(req, "cf-access-jwt-assertion") ?? "",
+      accessJwt,
+    );
+    if (!verified.ok) {
+      return { reason: `trusted_proxy_access_${verified.reason}` };
+    }
+    if (!verified.email || verified.email.toLowerCase() !== user.toLowerCase()) {
+      return { reason: "trusted_proxy_access_user_mismatch" };
+    }
+    user = verified.email;
+  }
+
+  if (hasGatewayDelegationClaim(req, trustedProxyConfig.userHeader)) {
+    const delegation = authorizeGatewayDelegation(req, trustedProxyConfig, user);
+    return delegation ? { user, delegation } : { reason: GATEWAY_DELEGATION_DENIED };
+  }
+
+  if (!isTrustedProxyUserAllowed(trustedProxyConfig, [user])) {
     return { reason: "trusted_proxy_user_not_allowed" };
   }
 
@@ -267,7 +321,7 @@ function shouldAllowTailscaleHeaderAuth(authSurface: GatewayAuthSurface): boolea
   return authSurface === "ws-control-ui" || authSurface === "http-control-ui-read";
 }
 
-function authorizeHttpBrowserOrigin(params: {
+export function authorizeHttpBrowserOrigin(params: {
   authSurface: GatewayAuthSurface;
   browserOriginPolicy?: AuthorizeGatewayConnectParams["browserOriginPolicy"];
   isLocalClient: boolean;
@@ -333,7 +387,6 @@ async function authorizeSharedSecretAuth(params: {
     return { ok: false, reason: `${params.method}_missing_config` };
   }
   if (!params.providedSecret) {
-    // Missing credentials do not consume the wrong-credential rate limit.
     return { ok: false, reason: `${params.method}_missing` };
   }
   if (!safeEqualSecret(params.providedSecret, params.configuredSecret)) {
@@ -356,7 +409,7 @@ function rejectIfRateLimited(params: {
   if (!params.limiter) {
     return undefined;
   }
-  const rlCheck: RateLimitCheckResult = params.limiter.check(params.ip, params.rateLimitScope);
+  const rlCheck = params.limiter.check(params.ip, params.rateLimitScope);
   if (rlCheck.allowed) {
     return undefined;
   }
@@ -368,16 +421,30 @@ function rejectIfRateLimited(params: {
   };
 }
 
-/** Authorize a gateway connection, including rate-limit handling around shared-secret failures. */
 async function authorizeGatewayConnect(
   params: AuthorizeGatewayConnectParams,
 ): Promise<GatewayAuthResult> {
   const { auth } = params;
+  const delegationClaim = hasGatewayDelegationClaim(params.req, auth.trustedProxy?.userHeader);
+  const finish = (result: GatewayAuthResult): GatewayAuthResult =>
+    (delegationClaim || result.user?.startsWith(`${delegatedProfileAuthority}:`)) &&
+    !result.delegation
+      ? { ok: false, reason: GATEWAY_DELEGATION_DENIED }
+      : result;
+  if (delegationClaim && auth.mode !== "trusted-proxy") {
+    return { ok: false, reason: GATEWAY_DELEGATION_DENIED };
+  }
   if (
     (auth.mode === "token" || auth.mode === "password") &&
     isRedactedSecretValue(auth[auth.mode])
   ) {
     return { ok: false, reason: `${auth.mode}_redacted_config` };
+  }
+  const remoteForwarded =
+    params.ingressAttribution?.kind === "remote-forwarded" ||
+    (params.req && readGatewayIngressTransport(params.req)?.kind === "remote-forwarded");
+  if (remoteForwarded) {
+    return { ok: false, reason: "remote_control_ui_device_auth_required" };
   }
   if (auth.mode === "trusted-proxy") {
     if (!auth.trustedProxy) {
@@ -393,6 +460,7 @@ async function authorizeGatewayConnect(
       ? prepareGatewayIngressAttribution({
           req: params.req,
           trustedProxies: params.trustedProxies,
+          trustedProxy: auth.trustedProxy,
           allowRealIpFallback: params.allowRealIpFallback,
           tailscaleWhois: params.tailscaleWhois,
         })
@@ -404,8 +472,6 @@ async function authorizeGatewayConnect(
   const { authSurface, limiter, subject, rateLimitScope } =
     resolveGatewayAuthRequestContext(preparedParams);
 
-  // Keep the limiter strict on the async Serve WhoIs branch by serializing
-  // attempts for the same {scope, ip} key across the pre-check and failure write.
   if (
     limiter &&
     shouldAllowTailscaleHeaderAuth(authSurface) &&
@@ -415,11 +481,12 @@ async function authorizeGatewayConnect(
     return await withSerializedRateLimitAttempt({
       ip: subject,
       scope: rateLimitScope,
-      run: async () => await authorizeGatewayConnectCore(preparedParams),
+      run: async () => finish(await authorizeGatewayConnectCore(preparedParams)),
     });
   }
 
-  return await authorizeGatewayConnectCore(preparedParams);
+  const result = await authorizeGatewayConnectCore(preparedParams);
+  return finish(result);
 }
 
 async function authorizeGatewayConnectCore(
@@ -438,14 +505,19 @@ async function authorizeGatewayConnectCore(
   const allowTailscaleHeaderAuth = shouldAllowTailscaleHeaderAuth(authSurface);
   const explicitSharedSecretAuth = hasExplicitSharedSecretAuth(connectAuth);
 
+  if (ingressAttribution?.kind === "openclaw-id-tunnel") {
+    return await authorizeOpenClawIdTunnel(
+      ingressAttribution.peerKey,
+      authSurface === "ws-control-ui",
+    );
+  }
+
   if (
     authSurface === "http-control-ui-read" &&
     auth.allowTailscale &&
     !localDirect &&
     !explicitSharedSecretAuth
   ) {
-    // Reject cross-origin ambient Control UI requests before the Tailscale WhoIs
-    // lookup. Explicit shared-secret auth is not subject to this browser gate.
     const originResult = authorizeHttpBrowserOrigin({
       authSurface,
       browserOriginPolicy: params.browserOriginPolicy,
@@ -463,7 +535,7 @@ async function authorizeGatewayConnectCore(
     if (!auth.trustedProxy) {
       return { ok: false, reason: "trusted_proxy_config_missing" };
     }
-    const result = authorizeTrustedProxy({
+    const result = await authorizeTrustedProxy({
       req,
       trustedProxies,
       trustedProxyConfig: auth.trustedProxy,
@@ -480,9 +552,19 @@ async function authorizeGatewayConnectCore(
       if (originResult) {
         return originResult;
       }
-      return { ok: true, method: "trusted-proxy", user: result.user };
+      return {
+        ok: true,
+        method: "trusted-proxy",
+        user: result.user,
+        ...(result.delegation ? { delegation: result.delegation } : {}),
+      };
     }
-    if (localDirect && auth.password && connectAuth?.password) {
+    if (
+      !hasGatewayDelegationClaim(req, auth.trustedProxy.userHeader) &&
+      localDirect &&
+      auth.password &&
+      connectAuth?.password
+    ) {
       const rateLimitResult = rejectIfRateLimited({ limiter, ip: subject, rateLimitScope });
       if (rateLimitResult) {
         return rateLimitResult;
@@ -538,6 +620,9 @@ async function authorizeGatewayConnectCore(
         tailscaleIdentity: verifiedTailscaleUser,
       };
     }
+    if (verifiedTailscaleUser === null) {
+      return { ok: false, reason: "tailscale_identity_invalid" };
+    }
   }
 
   const rateLimitResult = rejectIfRateLimited({ limiter, ip: subject, rateLimitScope });
@@ -562,7 +647,21 @@ async function authorizeGatewayConnectCore(
   return { ok: false, reason: "unauthorized" };
 }
 
-/** Authorize an HTTP gateway request with Tailscale forwarded-header auth disabled. */
+async function authorizeOpenClawIdTunnel(
+  peerKey: string,
+  allowNode: boolean,
+): Promise<GatewayAuthResult> {
+  const principal = await resolveOpenClawIdTunnelPrincipal(peerKey);
+  if (!principal) {
+    return { ok: false, reason: "openclaw_id_not_admitted" };
+  }
+  if (principal.kind === "node" && !allowNode) {
+    return { ok: false, reason: "openclaw_id_node_role_required" };
+  }
+  const user = openclawIdTunnelUser(principal);
+  return { ok: true, method: "trusted-proxy", ...(user ? { user } : {}), openclawId: principal };
+}
+
 export async function authorizeHttpGatewayConnect(
   params: Omit<AuthorizeGatewayConnectParams, "authSurface">,
 ): Promise<GatewayAuthResult> {
@@ -572,7 +671,6 @@ export async function authorizeHttpGatewayConnect(
   });
 }
 
-/** Authorize a read-only Control UI HTTP request, including verified Tailscale identity. */
 export async function authorizeControlUiReadHttpGatewayConnect(
   params: Omit<AuthorizeGatewayConnectParams, "authSurface">,
 ): Promise<GatewayAuthResult> {
@@ -582,7 +680,6 @@ export async function authorizeControlUiReadHttpGatewayConnect(
   });
 }
 
-/** Authorize a Control UI websocket request with the WS-specific auth surface. */
 export async function authorizeWsControlUiGatewayConnect(
   params: Omit<AuthorizeGatewayConnectParams, "authSurface">,
 ): Promise<GatewayAuthResult> {

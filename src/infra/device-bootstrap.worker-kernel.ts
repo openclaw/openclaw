@@ -13,6 +13,7 @@ import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type {
   WorkerOperationHandlers,
   WorkerOperations,
+  WorkerWriteOperationContext,
 } from "../state/worker-operation-registry.js";
 import {
   DEVICE_BOOTSTRAP_TOKEN_TTL_MS,
@@ -23,25 +24,28 @@ import {
 import { normalizeDevicePublicKeyBase64Url } from "./device-identity.js";
 import { hasCloudWorkerSetupDeviceBinding } from "./device-pairing-cloud-worker.js";
 import { devicePairingMutation } from "./device-pairing-dispatch.worker.js";
-import { requestDevicePairingMutationAdmission } from "./device-pairing-mutation.worker.js";
+import {
+  requestDevicePairingMutationAdmission,
+  withDevicePairingMutationAdmission,
+} from "./device-pairing-mutation.worker.js";
 import type { CloudWorkerSetupCompletionPublication } from "./device-pairing-read.types.js";
 import {
   confirmDevicePairSetupCompletionDeliveryInTransaction,
   consumeDeviceBootstrapTokenWithSetupCompletionInTransaction,
+  readDevicePairSetupCompletionExpiryInDatabase,
   loadDeviceBootstrapTokenRecords,
   withDevicePairingStoreDatabase,
   loadDevicePairSetupCompletionRecord,
   persistDeviceBootstrapTokenRecords as persistState,
-  pruneExpiredDevicePairSetupCompletionRecords,
+  pruneExpiredDevicePairSetupCompletionsInDatabase,
 } from "./device-pairing-store.js";
 import type {
   DeviceBootstrapTokenRecord,
   DevicePairSetupCompletionRecord,
 } from "./device-pairing.types.js";
 import { generatePairingToken, verifyPairingToken } from "./pairing-token.js";
+import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 
-// Outlive generic setup credentials; cloud-worker completion also binds durably
-// on its environment row, independently of this retained delivery outcome.
 const DEVICE_PAIR_SETUP_COMPLETION_RETENTION_MS = 2 * DEVICE_BOOTSTRAP_TOKEN_TTL_MS;
 
 type DeviceBootstrapStateFile = Record<string, DeviceBootstrapTokenRecord>;
@@ -83,27 +87,17 @@ function bootstrapProfileSatisfiesProfile(params: {
   actualProfile: DeviceBootstrapProfile;
   requiredProfile: DeviceBootstrapProfile;
 }): boolean {
-  for (const requiredRole of params.requiredProfile.roles) {
-    if (!params.actualProfile.roles.includes(requiredRole)) {
-      return false;
-    }
-    const requiredScopes = resolveBootstrapProfileScopesForRole(
-      requiredRole,
-      params.requiredProfile.scopes,
-      params.requiredProfile.purpose,
-    );
-    if (
-      requiredScopes.length > 0 &&
-      !bootstrapProfileAllowsRequest({
-        allowedProfile: params.actualProfile,
-        requestedRole: requiredRole,
-        requestedScopes: requiredScopes,
-      })
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return params.requiredProfile.roles.every((role) =>
+    bootstrapProfileAllowsRequest({
+      allowedProfile: params.actualProfile,
+      requestedRole: role,
+      requestedScopes: resolveBootstrapProfileScopesForRole(
+        role,
+        params.requiredProfile.scopes,
+        params.requiredProfile.purpose,
+      ),
+    }),
+  );
 }
 
 function normalizeBootstrapPublicKey(publicKey: string): string {
@@ -111,7 +105,6 @@ function normalizeBootstrapPublicKey(publicKey: string): string {
   if (!trimmed) {
     return "";
   }
-  // PEM/base64/base64url encodings for the same key must bind to one token identity.
   if (trimmed.includes("BEGIN") || /[+/=]/.test(trimmed)) {
     return normalizeDevicePublicKeyBase64Url(trimmed) ?? trimmed;
   }
@@ -120,12 +113,19 @@ function normalizeBootstrapPublicKey(publicKey: string): string {
 
 function loadState(nowMs: number): DeviceBootstrapStateFile {
   const state = loadDeviceBootstrapTokenRecords();
+  const now = asDateTimestampMs(nowMs) ?? 0;
   for (const [token, record] of Object.entries(state)) {
-    if ((asDateTimestampMs(nowMs) ?? 0) > resolveDeviceBootstrapTokenExpiresAtMs(record)) {
+    if (now > resolveDeviceBootstrapTokenExpiresAtMs(record)) {
       delete state[token];
     }
   }
   return state;
+}
+
+function findBootstrapToken(state: DeviceBootstrapStateFile, providedToken: string) {
+  return Object.entries(state).find(([, candidate]) =>
+    verifyPairingToken(providedToken, candidate.token),
+  );
 }
 
 function issueDeviceBootstrapTokenRecord(
@@ -153,7 +153,6 @@ function issueDeviceBootstrapTokenRecord(
   return { token, expiresAtMs };
 }
 
-/** Reuse one environment-owned setup credential across provider replay. */
 function ensureDevicePairSetupBootstrapToken(params: {
   profile: DeviceBootstrapProfileInput;
   setupId: string;
@@ -190,11 +189,6 @@ function ensureDevicePairSetupBootstrapToken(params: {
   };
 }
 
-/**
- * Record that credential delivery is not yet known. Only cloud-worker setup
- * keeps its device-bound bearer until delivery is confirmed, allowing the same
- * worker to retry when its credential-bearing response never arrives.
- */
 function consumeDeviceBootstrapTokenWithSetupCompletion(
   params: { token: string; deviceId: string; completedAtMs: number; nowMs: number },
   recordWorkerEnvironment: (facts: CloudWorkerSetupCompletionPublication) => void,
@@ -206,7 +200,6 @@ function consumeDeviceBootstrapTokenWithSetupCompletion(
     completedAtMs: params.completedAtMs,
     recordWorkerEnvironment,
     nowMs,
-    // Retention follows the store clock rather than an injected event time.
     retentionNowMs: nowMs,
     retainUntilMs: nowMs + DEVICE_PAIR_SETUP_COMPLETION_RETENTION_MS,
     pairedDeviceMatches: (pairedDevice, record) => {
@@ -220,7 +213,6 @@ function consumeDeviceBootstrapTokenWithSetupCompletion(
   });
 }
 
-/** Remove every outstanding bootstrap token from the pairing state file. */
 function clearDeviceBootstrapTokens(params: { nowMs: number }): { removed: number } {
   const state = loadState(params.nowMs);
   const removed = Object.keys(state).length;
@@ -228,7 +220,6 @@ function clearDeviceBootstrapTokens(params: { nowMs: number }): { removed: numbe
   return { removed };
 }
 
-/** Preserve already-bound cloud-worker credentials for delivery retry. */
 function revokeDeviceBootstrapToken(
   params: { token: string; nowMs: number },
   database: OpenClawStateDatabase,
@@ -238,9 +229,7 @@ function revokeDeviceBootstrapToken(
     return { removed: false };
   }
   const state = loadState(params.nowMs);
-  const found = Object.entries(state).find(([, candidate]) =>
-    verifyPairingToken(providedToken, candidate.token),
-  );
+  const found = findBootstrapToken(state, providedToken);
   if (!found) {
     return { removed: false };
   }
@@ -262,7 +251,6 @@ function revokeDeviceBootstrapToken(
   return { removed: true, record };
 }
 
-/** Revoke bootstrap credentials inside the rejected request's pairing transaction. */
 export function revokeDeviceBootstrapTokensForDeviceInDatabase(
   database: OpenClawStateDatabase,
   params: { deviceId: string; publicKey: string; nowMs: number },
@@ -291,13 +279,11 @@ export function revokeDeviceBootstrapTokensForDeviceInDatabase(
   });
 }
 
-/** Restore an uncorrelated bootstrap bearer when its credential response was not delivered. */
 function restoreGenericDeviceBootstrapToken(params: {
   record: DeviceBootstrapTokenRecord;
   nowMs: number;
 }): boolean {
   if (params.record.setupId) {
-    // Correlated setup credentials are settled only by their exact completion owner.
     return false;
   }
   const state = loadState(params.nowMs);
@@ -306,7 +292,6 @@ function restoreGenericDeviceBootstrapToken(params: {
   return true;
 }
 
-/** Record that one role/scope leg of a multi-role bootstrap handoff was redeemed. */
 function redeemDeviceBootstrapTokenProfile(params: {
   token: string;
   role: string;
@@ -318,9 +303,7 @@ function redeemDeviceBootstrapTokenProfile(params: {
     return { recorded: false, fullyRedeemed: false };
   }
   const state = loadState(params.nowMs);
-  const found = Object.entries(state).find(([, candidate]) =>
-    verifyPairingToken(providedToken, candidate.token),
-  );
+  const found = findBootstrapToken(state, providedToken);
   if (!found) {
     return { recorded: false, fullyRedeemed: false };
   }
@@ -332,7 +315,6 @@ function redeemDeviceBootstrapTokenProfile(params: {
   });
   const pendingProfile = resolvePersistedPendingProfile(record);
   const previousRedeemedProfile = normalizeDeviceBootstrapProfile(record.redeemedProfile);
-  // Keep a pending profile until all requested roles/scopes from that handshake are redeemed.
   const redeemedProfile = normalizeDeviceBootstrapProfile({
     roles: [...previousRedeemedProfile.roles, params.role],
     scopes: [
@@ -370,7 +352,6 @@ function redeemDeviceBootstrapTokenProfile(params: {
   };
 }
 
-/** Verify a bootstrap token, bind it to the first device identity, and stage requested scopes. */
 function verifyDeviceBootstrapToken(
   params: DeviceBootstrapBoundContextInput & { role: string; scopes: readonly string[] },
 ): { ok: true } | { ok: false; reason: string } {
@@ -379,9 +360,7 @@ function verifyDeviceBootstrapToken(
   if (!providedToken) {
     return { ok: false, reason: "bootstrap_token_invalid" };
   }
-  const found = Object.entries(state).find(([, candidate]) =>
-    verifyPairingToken(providedToken, candidate.token),
-  );
+  const found = findBootstrapToken(state, providedToken);
   if (!found) {
     return { ok: false, reason: "bootstrap_token_invalid" };
   }
@@ -399,8 +378,6 @@ function verifyDeviceBootstrapToken(
     scopes: params.scopes,
     purpose: allowedProfile.purpose,
   });
-  // Fail closed for any attempt to redeem the token outside the issued
-  // role/scope allowlist before binding it to a concrete device identity.
   if (
     allowedProfile.roles.length === 0 ||
     (deviceBootstrapProfilesEqual(allowedProfile, CONTROL_UI_OWNER_BOOTSTRAP_PROFILE) &&
@@ -459,9 +436,7 @@ export function getBoundDeviceBootstrapContextFromRecords(
   if (!providedToken) {
     return null;
   }
-  const found = Object.entries(state).find(([, candidate]) =>
-    verifyPairingToken(providedToken, candidate.token),
-  );
+  const found = findBootstrapToken(state, providedToken);
   if (!found) {
     return null;
   }
@@ -506,9 +481,27 @@ export const deviceBootstrapOperations = {
   "bootstrap.readCompletion": devicePairingMutation((input: { setupId: string; nowMs: number }) =>
     loadDevicePairSetupCompletionRecord(input.setupId, input.nowMs),
   ),
-  "bootstrap.prune": devicePairingMutation((input: { nowMs: number }) =>
-    pruneExpiredDevicePairSetupCompletionRecords(input.nowMs),
-  ),
+  "bootstrap.prune": (input: { nowMs: number }, { open, write }) => {
+    const database = open();
+    const readExpiry = () =>
+      runSqliteReadOperationSync(database.db, () =>
+        readDevicePairSetupCompletionExpiryInDatabase(database.db),
+      );
+    let nextExpiryAtMs = readExpiry();
+    let removed = 0;
+    if (nextExpiryAtMs !== undefined && nextExpiryAtMs <= input.nowMs) {
+      removed = write(({ db }) =>
+        withDevicePairingMutationAdmission(() =>
+          pruneExpiredDevicePairSetupCompletionsInDatabase(db, input.nowMs),
+        ),
+      );
+      nextExpiryAtMs = readExpiry();
+    }
+    return {
+      removed,
+      nextExpiryAtMs: nextExpiryAtMs ?? null,
+    };
+  },
   "bootstrap.clear": devicePairingMutation(clearDeviceBootstrapTokens),
   "bootstrap.revoke": devicePairingMutation(
     (input: Parameters<typeof revokeDeviceBootstrapToken>[0], { database }) =>
@@ -517,6 +510,6 @@ export const deviceBootstrapOperations = {
   "bootstrap.restore": devicePairingMutation(restoreGenericDeviceBootstrapToken),
   "bootstrap.redeem": devicePairingMutation(redeemDeviceBootstrapTokenProfile),
   "bootstrap.verify": devicePairingMutation(verifyDeviceBootstrapToken),
-} satisfies WorkerOperationHandlers;
+} satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;
 
 export type DeviceBootstrapOperations = WorkerOperations<typeof deviceBootstrapOperations>;

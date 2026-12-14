@@ -1,7 +1,5 @@
-// Defines command approval Zod schema fragments.
 import { z } from "zod";
 
-/** Native exec approval mode accepted by config. */
 export const NativeExecApprovalEnableModeSchema = z.union([z.boolean(), z.literal("auto")]);
 
 const ExecApprovalForwardTargetSchema = z.strictObject({
@@ -21,7 +19,6 @@ const ExecApprovalForwardingSchema = z
   })
   .optional();
 
-// Raw IDs are scoped by the authenticated Slack account at the decision boundary.
 const SlackPluginApproverSchema = z.string().regex(/^(?:team:T[A-Z0-9]+:user:)?[UW][A-Z0-9]+$/i);
 
 const PluginSlackApproversSchema = z.strictObject({

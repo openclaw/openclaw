@@ -1,8 +1,13 @@
+import type { DoctorModelReplacement } from "./doctor/shared/model-replacement.js";
+
 export type DoctorOptions = {
+  watchExitAfterComplete?: boolean;
+  modelReplacements?: readonly DoctorModelReplacement[];
   workspaceSuggestions?: boolean;
   yes?: boolean;
   nonInteractive?: boolean;
   deep?: boolean;
+  fullIntegrityCheck?: boolean;
   repair?: boolean;
   force?: boolean;
   generateGatewayToken?: boolean;

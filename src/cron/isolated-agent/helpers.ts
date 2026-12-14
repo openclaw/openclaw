@@ -1,17 +1,18 @@
-/** Normalizes isolated cron run output into summaries, delivery payloads, and error state. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  readAgentTerminalPayloadSnapshot,
+  type AgentTerminalSnapshot,
+} from "../../agents/agent-terminal-snapshot.js";
 import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
-import { isHeartbeatAcknowledgementText } from "../../auto-reply/heartbeat.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
-import { AUTOMATION_FAILED_TOKEN, isSilentReplyPayloadText } from "../../auto-reply/tokens.js";
 import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
@@ -19,23 +20,18 @@ type DeliveryPayload = Pick<
   "text" | "mediaUrl" | "mediaUrls" | "presentation" | "interactive" | "channelData" | "isError"
 >;
 
-/** Normalized cron run payload state used for summaries, delivery, and failure classification. */
 type CronPayloadOutcome = {
+  agentTerminal?: AgentTerminalSnapshot;
   summary?: string;
   outputText?: string;
   synthesizedText?: string;
   deliveryPayload?: DeliveryPayload;
   deliveryPayloads: DeliveryPayload[];
-  deliveryDisposition:
-    | { kind: "visible" }
-    | { kind: "heartbeat"; controlOnly: boolean }
-    | { kind: "empty" };
+  deliveryDisposition: { kind: "visible" } | { kind: "silent" } | { kind: "empty" };
   deliveryPayloadHasStructuredContent: boolean;
   hasFatalErrorPayload: boolean;
   hasFatalStructuredErrorPayload: boolean;
   embeddedRunError?: string;
-  /** The run error is the agent's own AUTOMATION_FAILED report, not a runtime failure. */
-  agentReportedFailure?: true;
   pendingPresentationWarningError?: string;
 };
 
@@ -70,18 +66,6 @@ function formatCronRunLevelError(error: unknown): string | undefined {
   return detail ? `cron isolated run failed: ${detail}` : "cron isolated run failed";
 }
 
-/**
- * Returns the explanation when a reply reports AUTOMATION_FAILED on its exact first line.
- * A reply that only quotes the token elsewhere stays ordinary output.
- */
-export function readAutomationFailedReport(text: string | undefined): string | undefined {
-  const [firstLine, ...detail] = (text ?? "").trim().split("\n");
-  return firstLine?.trim() === AUTOMATION_FAILED_TOKEN
-    ? (normalizeOptionalString(detail.join("\n")) ?? "The automation run reported that it failed.")
-    : undefined;
-}
-
-/** Picks a bounded cron run summary from plain text output. */
 export function pickSummaryFromOutput(text: string | undefined) {
   const clean = (text ?? "").trim();
   if (!clean) {
@@ -91,19 +75,18 @@ export function pickSummaryFromOutput(text: string | undefined) {
   return clean.length > limit ? `${truncateUtf16Safe(clean, limit)}…` : clean;
 }
 
-/** Picks the last non-empty payload text while ignoring terminal error payloads first. */
-export function pickLastNonEmptyTextFromPayloads(
+function pickLastNonEmptyTextFromPayloads(
   payloads: Array<{ text?: string | undefined; isError?: boolean }>,
 ) {
-  const successful = payloads
-    .findLast((payload) => !payload?.isError && payload?.text?.trim())
-    ?.text?.trim();
+  const successful = payloads.findLast(
+    (payload) => !payload?.isError && payload?.text?.trim(),
+  )?.text;
   if (successful) {
     return successful;
   }
-  return payloads
-    .findLast((payload) => !isNonTerminalToolErrorWarning(payload) && payload?.text?.trim())
-    ?.text?.trim();
+  return payloads.findLast(
+    (payload) => !isNonTerminalToolErrorWarning(payload) && payload?.text?.trim(),
+  )?.text;
 }
 
 function isDeliverablePayload(payload: DeliveryPayload | null | undefined): boolean {
@@ -132,33 +115,19 @@ function payloadHasNonTextDeliveryContent(payload: DeliveryPayload): boolean {
 
 function resolveCronDeliveryPayloads(params: {
   payloads: DeliveryPayload[];
-  finalAssistantVisibleText?: string;
+  terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): Pick<CronPayloadOutcome, "deliveryPayloads" | "deliveryDisposition"> {
   if (params.payloads.length === 0) {
     return { deliveryPayloads: [], deliveryDisposition: { kind: "empty" } };
   }
-  // Structured output is always visible, even when a sibling text payload is
-  // an acknowledgement. Only the payload owner can safely preserve that batch.
   const hasNonTextContent = params.payloads.some(payloadHasNonTextDeliveryContent);
-  const terminalText = params.finalAssistantVisibleText ?? params.payloads.at(-1)?.text;
-  if (!hasNonTextContent && isHeartbeatAcknowledgementText(terminalText)) {
-    const controlOnly = params.payloads.every((payload) =>
-      isHeartbeatAcknowledgementText(payload.text, 0),
-    );
+  if (!hasNonTextContent && params.terminalReplyDisposition === "silent") {
     return {
       deliveryPayloads: params.payloads,
-      deliveryDisposition: { kind: "heartbeat", controlOnly },
+      deliveryDisposition: { kind: "silent" },
     };
   }
-  return {
-    // Earlier control acknowledgements cannot become visible siblings of a
-    // later result or fail before that result reaches recipient custody.
-    deliveryPayloads: params.payloads.filter(
-      (payload) =>
-        payloadHasNonTextDeliveryContent(payload) || !isHeartbeatAcknowledgementText(payload.text),
-    ),
-    deliveryDisposition: { kind: "visible" },
-  };
+  return { deliveryPayloads: params.payloads, deliveryDisposition: { kind: "visible" } };
 }
 
 function readToolErrorWarningName(payload: object | undefined): string | undefined {
@@ -178,13 +147,13 @@ function isSuccessfulCronPayload(payload: DeliveryPayload | undefined): boolean 
   );
 }
 
-/** Resolves summary, output text, delivery payloads, and fatal-error state from cron run output. */
 export function resolveCronPayloadOutcome(params: {
   payloads: DeliveryPayload[];
   runLevelError?: unknown;
   failureSignal?: CronFailureSignal | undefined;
   finalAssistantVisibleText?: string | undefined;
   preferFinalAssistantVisibleText?: boolean;
+  terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): CronPayloadOutcome {
   const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
   const fallbackSummary = pickSummaryFromOutput(fallbackOutputText);
@@ -208,9 +177,9 @@ export function resolveCronPayloadOutcome(params: {
   );
   const lastErrorPayloadText = lastTextErrorPayload?.text?.trim();
   const errorPayloads = params.payloads.filter((payload) => payload?.isError === true);
-  const finalText = normalizeOptionalString(params.finalAssistantVisibleText);
-  const normalizedFinalAssistantVisibleText =
-    finalText && !isSilentReplyPayloadText(finalText) ? finalText : undefined;
+  const normalizedFinalAssistantVisibleText = params.finalAssistantVisibleText?.trim()
+    ? params.finalAssistantVisibleText
+    : undefined;
   const hasSuccessfulPayloadAfterLastError =
     !params.runLevelError &&
     lastErrorPayloadIndex >= 0 &&
@@ -225,8 +194,6 @@ export function resolveCronPayloadOutcome(params: {
     normalizedFinalAssistantVisibleText !== undefined ||
     hasSuccessfulPayloadAfterLastError ||
     hasSuccessfulPayloadBeforeLastError;
-  // Only genuinely visible terminal text can recover preceding tool warnings;
-  // silent control replies must leave the error fatal for scheduler alerting.
   const canRecoverToolWarning =
     !params.runLevelError && params.failureSignal?.fatalForCron !== true;
   const hasNonTerminalToolErrorWarning =
@@ -247,20 +214,12 @@ export function resolveCronPayloadOutcome(params: {
     !hasStructuredDeliveryPayloads &&
     errorPayloads.length > 0 &&
     errorPayloads.every((payload) => isExecLikeToolName(readToolErrorWarningName(payload) ?? ""));
-  // Structured error payloads stay fatal unless later successful output or a
-  // known non-terminal warning proves the agent recovered.
   const hasFatalStructuredErrorPayload =
     errorPayloads.length > 0 &&
     !hasSuccessfulPayloadAfterLastError &&
     !hasPendingPresentationWarning &&
     !hasNonTerminalToolErrorWarning &&
     !hasRecoveredToolWarning;
-  // Fatal structured errors own the final delivery payload unless later output
-  // proves recovery; otherwise cron would announce stale partial success text.
-  // Keep structured/media announce payloads intact. Only collapse purely textual
-  // cron announce output to the final assistant-visible answer.
-  // A final assistant answer can replace textual warning payloads, but never
-  // structured/media payloads that carry the actual delivery content.
   const shouldUseFinalAssistantVisibleText =
     (params.preferFinalAssistantVisibleText === true || hasRecoveredToolWarning) &&
     normalizedFinalAssistantVisibleText !== undefined &&
@@ -282,8 +241,6 @@ export function resolveCronPayloadOutcome(params: {
     deliveryPayload.isError !== true &&
     deliveryPayload.text === normalizedFinalAssistantVisibleText
   ) {
-    // A replacement or assembled answer must not inherit another payload's
-    // speech. This fresh text projection never inherits transcript or custody ownership.
     const tts = getReplyPayloadMetadata(deliveryPayload)?.tts;
     if (tts) {
       setReplyPayloadMetadata(finalDeliveryPayload, { tts });
@@ -296,27 +253,18 @@ export function resolveCronPayloadOutcome(params: {
       : synthesizedText
         ? [{ text: synthesizedText }]
         : [];
-  // Only explicit fatal signals become cron failures; ordinary tool warnings
-  // still need payload/output evidence before failing the run.
   const failureMessage = normalizeOptionalString(params.failureSignal?.message);
   const failureSignal =
     params.failureSignal?.fatalForCron === true && failureMessage
       ? { ...params.failureSignal, message: failureMessage }
       : undefined;
   const runLevelError = formatCronRunLevelError(params.runLevelError);
-  const reportedFailure = readAutomationFailedReport(
-    normalizedFinalAssistantVisibleText ?? fallbackOutputText,
-  );
   const hasFatalErrorPayload =
-    hasFatalStructuredErrorPayload ||
-    failureSignal !== undefined ||
-    runLevelError !== undefined ||
-    reportedFailure !== undefined;
+    hasFatalStructuredErrorPayload || failureSignal !== undefined || runLevelError !== undefined;
   const structuredErrorText = hasFatalStructuredErrorPayload
     ? (lastErrorPayloadText ?? "cron isolated run returned an error payload")
     : undefined;
-  const fatalDeliveryText =
-    structuredErrorText ?? failureSignal?.message ?? runLevelError ?? reportedFailure;
+  const fatalDeliveryText = structuredErrorText ?? failureSignal?.message ?? runLevelError;
   const fatalDeliveryPayload = fatalDeliveryText
     ? ({ text: fatalDeliveryText, isError: true } satisfies DeliveryPayload)
     : undefined;
@@ -327,7 +275,7 @@ export function resolveCronPayloadOutcome(params: {
       }
     : resolveCronDeliveryPayloads({
         payloads: resolvedDeliveryPayloads,
-        finalAssistantVisibleText: normalizedFinalAssistantVisibleText,
+        terminalReplyDisposition: params.terminalReplyDisposition,
       });
   return {
     summary: fatalDeliveryText ? (pickSummaryFromOutput(fatalDeliveryText) ?? summary) : summary,
@@ -341,14 +289,14 @@ export function resolveCronPayloadOutcome(params: {
       : deliveryPayloadHasStructuredContent,
     hasFatalErrorPayload,
     hasFatalStructuredErrorPayload,
+    agentTerminal: hasFatalStructuredErrorPayload
+      ? readAgentTerminalPayloadSnapshot(lastErrorPayload)
+      : undefined,
     embeddedRunError: structuredErrorText
       ? structuredErrorText
       : failureSignal
         ? formatCronFailureSignal(failureSignal)
-        : (runLevelError ?? reportedFailure),
-    ...(fatalDeliveryText === reportedFailure && reportedFailure !== undefined
-      ? { agentReportedFailure: true as const }
-      : {}),
+        : runLevelError,
     pendingPresentationWarningError: hasPendingPresentationWarning
       ? lastErrorPayloadText
       : undefined,

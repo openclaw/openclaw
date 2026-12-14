@@ -1,4 +1,3 @@
-// Web fetch benchmark covers direct response loading, HTML extraction, and fallback cleanup.
 import { performance } from "node:perf_hooks";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import type { LookupFn } from "../src/infra/net/ssrf.js";
@@ -12,28 +11,8 @@ type BenchmarkCase = {
   run: () => Promise<void> | void;
 };
 
-type Options = {
-  cases: BenchmarkCaseId[];
-  json: boolean;
-  output?: string;
-  runs: number;
-  warmup: number;
-};
-
-type SummaryStats = {
-  avg: number;
-  max: number;
-  min: number;
-  p50: number;
-  p95: number;
-};
-
-type CaseReport = {
-  id: BenchmarkCaseId;
-  label: string;
-  samplesMs: number[];
-  summaryMs: SummaryStats;
-};
+type Options = ReturnType<typeof parseOptions>;
+type CaseReport = Awaited<ReturnType<typeof measureCase>>;
 
 type BenchmarkReport = {
   cases: CaseReport[];
@@ -97,7 +76,6 @@ const SHELL_HTML = `<!doctype html>
 
 const TEXT_BODY = "OpenClaw web_fetch direct text benchmark body.".repeat(160);
 const MARKDOWN_BODY = "# Web Fetch Benchmark\n\n" + "- markdown list item\n".repeat(220);
-const OFFLINE_PROVIDER_ENV_VARS = ["FIRECRAWL_API_KEY"] as const;
 
 const lookupFn: LookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
 const toolConfig: OpenClawConfig = {
@@ -134,7 +112,7 @@ function parseBenchmarkCount(raw: string, flag: string, minimum: 0 | 1): number 
   throw new CliArgumentError(`${flag} must be a ${kind} integer`);
 }
 
-function parseOptions(args = process.argv.slice(2)): Options {
+function parseOptions(args = process.argv.slice(2)) {
   const normalizedArgs = cliArgs.stripLeadingPackageManagerSeparator(args);
   try {
     const parsed = cliArgs.parseFlagArgs(
@@ -205,7 +183,7 @@ function percentile(values: number[], p: number): number {
   return round(sorted[index] ?? 0);
 }
 
-function stats(values: number[]): SummaryStats {
+function stats(values: number[]) {
   if (values.length === 0) {
     return { avg: 0, max: 0, min: 0, p50: 0, p95: 0 };
   }
@@ -220,8 +198,6 @@ function stats(values: number[]): SummaryStats {
 }
 
 function installMockFetch(params: { body: string; contentType: string }) {
-  // fetchWithSsrFGuard preserves dispatcher support unless global fetch is a
-  // test double. The marker keeps this benchmark offline and deterministic.
   globalThis.fetch = Object.assign(
     async () =>
       new Response(params.body, {
@@ -230,25 +206,6 @@ function installMockFetch(params: { body: string; contentType: string }) {
       }),
     { mock: {} },
   );
-}
-
-async function withOfflineProviderEnv<T>(run: () => Promise<T>): Promise<T> {
-  const previous = new Map<string, string | undefined>();
-  for (const name of OFFLINE_PROVIDER_ENV_VARS) {
-    previous.set(name, process.env[name]);
-    process.env[name] = "";
-  }
-  try {
-    return await run();
-  } finally {
-    for (const [name, value] of previous) {
-      if (value === undefined) {
-        delete process.env[name];
-      } else {
-        process.env[name] = value;
-      }
-    }
-  }
 }
 
 async function loadCaseFactory(): Promise<() => Record<BenchmarkCaseId, BenchmarkCase>> {
@@ -352,11 +309,7 @@ async function loadCaseFactory(): Promise<() => Record<BenchmarkCaseId, Benchmar
   });
 }
 
-async function measureCase(
-  id: BenchmarkCaseId,
-  testCase: BenchmarkCase,
-  options: Options,
-): Promise<CaseReport> {
+async function measureCase(id: BenchmarkCaseId, testCase: BenchmarkCase, options: Options) {
   for (let index = 0; index < options.warmup; index += 1) {
     await testCase.run();
   }
@@ -391,15 +344,17 @@ async function main(): Promise<void> {
     return;
   }
   const options = parseOptions(args);
-  // Preserve runtime import environment, then construct tools inside the offline scope.
   const createCases = await loadCaseFactory();
-  const report = await withOfflineProviderEnv(async () => {
+  const previousApiKey = process.env.FIRECRAWL_API_KEY;
+  process.env.FIRECRAWL_API_KEY = "";
+  let report: BenchmarkReport;
+  try {
     const casesById = createCases();
     const cases: CaseReport[] = [];
     for (const caseId of options.cases) {
       cases.push(await measureCase(caseId, casesById[caseId], options));
     }
-    return {
+    report = {
       cases,
       node: process.version,
       options: {
@@ -410,7 +365,13 @@ async function main(): Promise<void> {
       },
       rssMb: Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10,
     };
-  });
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.FIRECRAWL_API_KEY;
+    } else {
+      process.env.FIRECRAWL_API_KEY = previousApiKey;
+    }
+  }
   await writeReportArtifact(options.output ?? null, `${JSON.stringify(report, null, 2)}\n`);
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));

@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
-// Validates docs MDX files for syntax and repository-specific conventions.
-
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile } from "@mdx-js/mdx";
 import { requireOptionArgument } from "./lib/arg-utils.runtime.mjs";
+import { parsePositiveInt } from "./lib/numeric-options.mjs";
 
 type DocsCheckError = {
   type: string;
@@ -22,12 +21,10 @@ function validationCache(cacheFile: string) {
   const fingerprint = createHash("sha256").update(
     JSON.stringify([process.version, process.platform, process.arch, process.execArgv]),
   );
-  // The publish workflow installs with npm ci before invoking this opt-in cache.
-  // Include the installed lock as well as the requested lock; never infer a
-  // successful check from a source commit or translation's source_hash.
   for (const input of [
     fileURLToPath(import.meta.url),
     fileURLToPath(new URL("./lib/arg-utils.runtime.mjs", import.meta.url)),
+    fileURLToPath(new URL("./lib/numeric-options.mjs", import.meta.url)),
     path.join(root, "package.json"),
     path.join(root, "package-lock.json"),
     path.join(root, "node_modules", ".package-lock.json"),
@@ -53,9 +50,7 @@ function validationCache(cacheFile: string) {
       }
       previous = new Map(entries);
     }
-  } catch {
-    // Missing, obsolete, or corrupt disposable build artifacts are cold checks.
-  }
+  } catch {}
   const checked = new Map<string, string>();
   return {
     root,
@@ -104,18 +99,6 @@ const POISON_TEXT_PATTERNS = [
   },
 ];
 
-function parsePositiveIntegerArg(raw: string | undefined, label: string): number {
-  const text = raw?.trim() ?? "";
-  if (!/^\d+$/u.test(text)) {
-    throw new Error(`${label} must be a positive integer`);
-  }
-  const value = Number(text);
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${label} must be a positive integer`);
-  }
-  return value;
-}
-
 export function parseArgs(argv: string[]) {
   const roots: string[] = [];
   let jsonOut = "";
@@ -138,7 +121,7 @@ export function parseArgs(argv: string[]) {
       continue;
     }
     if (part === "--max-errors") {
-      maxErrors = parsePositiveIntegerArg(
+      maxErrors = parsePositiveInt(
         requireOptionArgument(argv, index, "--max-errors"),
         "--max-errors",
       );
@@ -185,7 +168,6 @@ function stripFrontmatter(raw: string): string {
   const lines = raw.split(/\r?\n/u);
   for (let index = 1; index < lines.length; index += 1) {
     if (lines[index] === "---" || lines[index] === "...") {
-      // Preserve source line numbers for both MDX and component diagnostics.
       return lines.fill("", 0, index + 1).join("\n");
     }
   }

@@ -44,8 +44,23 @@ export function useBrowserDashboardTestHarness(
       return {
         isAvailable: async () => true,
         request: fixture.readBoard,
+        subscribeSessionChanges() {
+          throw new Error("Unexpected session change subscription");
+        },
         async readSessionFacts() {
           throw new Error("Unexpected session facts request");
+        },
+        async withSessionFacts() {
+          throw new Error("Unexpected selected session facts request");
+        },
+        async notifyPage() {
+          throw new Error("Unexpected page notification");
+        },
+        async appendAgentMessage() {
+          throw new Error("Unexpected agent message");
+        },
+        async openPluginPanel() {
+          throw new Error("Unexpected plugin panel request");
         },
       };
     },

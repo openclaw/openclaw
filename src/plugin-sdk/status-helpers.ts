@@ -7,7 +7,6 @@ import {
   resolveChannelAccountState,
 } from "../channels/status/account-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-// Preserve the shipped Plugin SDK name while the implementation stays canonical.
 export { normalizeOptionalString as asString };
 export type { ChannelAccountSnapshot } from "../channels/plugins/types.core.js";
 export type { ChannelStatusIssue } from "../channels/plugins/types.public.js";
@@ -95,7 +94,6 @@ export type AccountStatusSnapshot<TField extends string = never> = Record<
   unknown
 >;
 
-/** Coerce a status row to the standard account fields plus channel-owned extras. */
 export function readAccountStatusSnapshot<TField extends string>(
   value: unknown,
   extraFields: readonly TField[],
@@ -112,7 +110,6 @@ export function readAccountStatusSnapshot<TField extends string>(
   return result as AccountStatusSnapshot<TField>;
 }
 
-/** Build the standard warning for an enabled/configured account with open DM policy. */
 export function standardDmPolicyOpenIssue(params: {
   channel: ChannelStatusIssue["channel"];
   accountId: string;
@@ -128,7 +125,6 @@ export function standardDmPolicyOpenIssue(params: {
   };
 }
 
-/** Build a standard authentication issue for an enabled but unconfigured account. */
 export function standardNotConfiguredIssue(params: {
   channel: ChannelStatusIssue["channel"];
   accountId: string;
@@ -160,7 +156,6 @@ function buildComputedAccountStatusAdapterBase<ResolvedAccount, Probe, Audit>(
   };
 }
 
-/** Create the baseline runtime snapshot shape used by channel/account status stores. */
 export function createDefaultChannelRuntimeState<T extends Record<string, unknown>>(
   accountId: string,
   extra?: T,
@@ -181,7 +176,6 @@ export function createDefaultChannelRuntimeState<T extends Record<string, unknow
   };
 }
 
-/** Normalize a channel-level status summary so missing lifecycle fields become explicit nulls. */
 export function buildBaseChannelStatusSummary<TExtra extends StatusSnapshotExtra>(
   snapshot: {
     configured?: boolean | null;
@@ -192,7 +186,6 @@ export function buildBaseChannelStatusSummary<TExtra extends StatusSnapshotExtra
   },
   extra?: TExtra,
 ) {
-  // Channel summaries already consume projected account state; this helper only normalizes nulls.
   return {
     configured: snapshot.configured ?? false,
     ...(extra ?? ({} as TExtra)),
@@ -203,7 +196,6 @@ export function buildBaseChannelStatusSummary<TExtra extends StatusSnapshotExtra
   };
 }
 
-/** Extend the base summary with probe fields while preserving stable null defaults. */
 export function buildProbeChannelStatusSummary<TExtra extends Record<string, unknown>>(
   snapshot: Parameters<typeof buildBaseChannelStatusSummary>[0] & {
     probe?: unknown;
@@ -218,7 +210,6 @@ export function buildProbeChannelStatusSummary<TExtra extends Record<string, unk
   };
 }
 
-/** Build webhook channel summaries with a stable default mode. */
 export function buildWebhookChannelStatusSummary<TExtra extends StatusSnapshotExtra>(
   snapshot: Parameters<typeof buildBaseChannelStatusSummary>[0] & {
     mode?: string | null;
@@ -231,7 +222,6 @@ export function buildWebhookChannelStatusSummary<TExtra extends StatusSnapshotEx
   });
 }
 
-/** Build the standard per-account status payload from config metadata plus runtime state. */
 export function buildBaseAccountStatusSnapshot<TExtra extends StatusSnapshotExtra>(
   params: {
     account: ComputedAccountStatusBase;
@@ -261,7 +251,6 @@ export function buildBaseAccountStatusSnapshot<TExtra extends StatusSnapshotExtr
   return snapshot;
 }
 
-/** Convenience wrapper when the caller already has flattened account fields instead of an account object. */
 export function buildComputedAccountStatusSnapshot<TExtra extends StatusSnapshotExtra>(
   params: ComputedAccountStatusBase & {
     runtime?: RuntimeLifecycleSnapshot | null;
@@ -275,13 +264,8 @@ export function buildComputedAccountStatusSnapshot<TExtra extends StatusSnapshot
   );
 }
 
-function buildResolvedComputedAccountStatusSnapshot<
-  ResolvedAccount,
-  Probe,
-  Audit,
-  TExtra extends StatusSnapshotExtra,
->(
-  params: ComputedAccountStatusAdapterParams<ResolvedAccount, Probe, Audit>,
+function buildResolvedComputedAccountStatusSnapshot<TExtra extends StatusSnapshotExtra>(
+  params: { runtime?: ChannelAccountSnapshot; probe?: unknown },
   { extra, ...snapshot }: ComputedAccountStatusSnapshot<TExtra>,
 ) {
   return buildComputedAccountStatusSnapshot(
@@ -290,7 +274,6 @@ function buildResolvedComputedAccountStatusSnapshot<
   );
 }
 
-/** Build a full status adapter when only configured/extras vary per account. */
 export function createComputedAccountStatusAdapter<
   ResolvedAccount,
   Probe = unknown,
@@ -310,7 +293,6 @@ export function createComputedAccountStatusAdapter<
   };
 }
 
-/** Async variant for channels that compute configured state or snapshot extras from I/O. */
 export function createAsyncComputedAccountStatusAdapter<
   ResolvedAccount,
   Probe = unknown,
@@ -333,7 +315,6 @@ export function createAsyncComputedAccountStatusAdapter<
   };
 }
 
-/** Normalize runtime-only account state into the shared status snapshot fields. */
 export function buildRuntimeAccountStatusSnapshot<TExtra extends StatusSnapshotExtra>(
   params: {
     runtime?: RuntimeLifecycleSnapshot | null;
@@ -366,7 +347,6 @@ export function buildRuntimeAccountStatusSnapshot<TExtra extends StatusSnapshotE
       : {}),
     ...(typeof runtime?.healthState === "string" ? { healthState: runtime.healthState } : {}),
     ...(runtime?.lifecycle ? { lifecycle: runtime.lifecycle } : {}),
-    // Absence means unknown; only a recorded ingress failure crosses the projection.
     ...(runtime?.ingressUnavailable === true ? { ingressUnavailable: true as const } : {}),
     ...(runtime?.terminalDisconnect ? { terminalDisconnect: runtime.terminalDisconnect } : {}),
     ...(typeof runtime?.busy === "boolean" ? { busy: runtime.busy } : {}),
@@ -381,7 +361,6 @@ export function buildRuntimeAccountStatusSnapshot<TExtra extends StatusSnapshotE
   };
 }
 
-/** Build token-based channel status summaries with optional mode reporting. */
 export function buildTokenChannelStatusSummary(
   snapshot: Parameters<typeof buildProbeChannelStatusSummary>[0] & {
     tokenSource?: string | null;
@@ -404,7 +383,6 @@ export function buildTokenChannelStatusSummary(
   };
 }
 
-/** Build a config-issue collector from snapshot-safe source metadata only. */
 export function createDependentCredentialStatusIssueCollector(options: {
   channel: string;
   dependencySourceKey: string;
@@ -437,7 +415,6 @@ export function createDependentCredentialStatusIssueCollector(options: {
     });
 }
 
-/** Convert account runtime errors into the generic channel status issue format. */
 export function collectStatusIssuesFromLastError(
   channel: string,
   accounts: Array<{ accountId: string; lastError?: unknown }>,

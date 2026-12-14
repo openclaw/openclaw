@@ -1,6 +1,3 @@
-// Agent method tests cover run/steer/reset/wait behavior, native subagent state,
-// approval followups, lifecycle hooks, and emitted gateway events.
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   mocks,
@@ -10,12 +7,27 @@ import {
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { registerExecApprovalFollowupRuntimeHandoff } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import type { SessionEntry } from "../../config/sessions.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
+import {
+  releaseSessionControllerClaim,
+  retireSessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
+import {
+  resetSessionControllerStateForTest,
+  rpcSourceTesting,
+} from "../../sessions/session-lifecycle-admission.test-support.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
+import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
@@ -25,11 +37,11 @@ import {
   waitForAssertion,
 } from "./agent-clock.test-helpers.js";
 import { agentIdentityHandlers } from "./agent-identity.js";
+import { agentRunHandler } from "./agent-run-handler.js";
 import { createAgentTestSessionRowProjection } from "./agent-session-projection.test-support.js";
-import { agentHandlers } from "./agent.js";
 import { resetSubagentRegistryMocks } from "./agent.subagent-registry.mocks.test-support.js";
+import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
-import { suspendHandlers } from "./suspend.js";
 import type { GatewayRequestContext } from "./types.js";
 export {
   flushScheduledDispatchStep,
@@ -38,6 +50,7 @@ export {
 } from "./agent-clock.test-helpers.js";
 
 export { getAgentTestMocks } from "./agent.mocks.test-utils.js";
+export { expectRecordFields };
 
 const envSnapshot = captureEnv(["OPENCLAW_STATE_DIR"]);
 
@@ -48,18 +61,33 @@ export const REAL_PNG = Buffer.from(
 
 export const REAL_PNG_DATA_URL = `data:image/png;base64,${REAL_PNG.toString("base64")}`;
 
+async function disposeTestSources() {
+  const sources = [...rpcSourceTesting.values()];
+  const owners = sources.flatMap((ref) =>
+    ref.input.claim?.operation ? [ref.input.claim.operation.ownerSettlement] : [],
+  );
+  for (const ref of sources) {
+    ref.input.claim?.operation?.complete();
+    if (ref.input.claim) {
+      releaseSessionControllerClaim(ref.input.claim);
+    }
+    retireSessionControllerInput(ref.input);
+  }
+  await Promise.allSettled(owners);
+  resetSessionControllerStateForTest();
+}
+
 export const makeContext = (session?: {
   agentId: string;
   row: GatewaySessionRow;
 }): GatewayRequestContext => {
+  setRuntimeConfigSnapshot(resolveAgentTestConfig());
   const projection = createAgentTestSessionRowProjection(resolveAgentTestConfig, session);
-  return {
+  const context = {
     trackExecution: trackAsyncWork,
     dedupe: new Map(),
     addChatRun: vi.fn(),
     removeChatRun: vi.fn(),
-    chatAbortControllers: new Map(),
-    chatQueuedTurns: new Map(),
     chatRunState: createChatRunState(),
     agentRunSeq: new Map(),
     broadcast: vi.fn(),
@@ -70,9 +98,10 @@ export const makeContext = (session?: {
     getRuntimeConfig: () => resolveAgentTestConfig(),
     ...bindSessionRowProjection({}, () => projection),
   } as unknown as GatewayRequestContext;
+  return context;
 };
 
-type AgentHandler = NonNullable<typeof agentHandlers.agent>;
+type AgentHandler = typeof agentRunHandler;
 
 export type AgentHandlerArgs = Parameters<AgentHandler>[0];
 
@@ -91,17 +120,6 @@ export function requireValue<T>(value: T | null | undefined, message: string): T
     throw new Error(message);
   }
   return value;
-}
-
-export function expectRecordFields(record: unknown, expected: Record<string, unknown>) {
-  if (!record || typeof record !== "object") {
-    throw new Error("Expected record");
-  }
-  const actual = record as Record<string, unknown>;
-  for (const [key, value] of Object.entries(expected)) {
-    expect(actual[key]).toEqual(value);
-  }
-  return actual;
 }
 
 export function expectStringFieldContains(
@@ -134,20 +152,46 @@ export function expectRespondError(
   return expectRecordFields(mockCallArg(mock, 0, 2), expected);
 }
 
+export function createElevatedExecApprovalFixture(approvalId: string, count: 1 | 2 = 1) {
+  const bashElevated = {
+    enabled: true,
+    allowed: true,
+    defaultLevel: "on" as const,
+  };
+  const register = () =>
+    registerExecApprovalFollowupRuntimeHandoff({
+      approvalId,
+      sessionKey: "agent:main:telegram:direct:123",
+      bashElevated,
+    });
+  return {
+    bashElevated,
+    registration: register(),
+    secondRegistration: count === 2 ? register() : undefined,
+  };
+}
+
+export function mockTelegramSessionEntry(sessionId = "existing-session-id") {
+  mockMainSessionEntry({ sessionId, lastChannel: "telegram", lastTo: "123" });
+}
+
 export function mockMainSessionEntry(
   entry: Record<string, unknown>,
   cfg: Record<string, unknown> = {},
 ) {
+  const sessionEntry = buildExistingMainStoreEntry(entry);
   mocks.loadSessionEntry.mockReturnValue({
     cfg,
-    storePath: mocks.userTurnStorePath ?? "/tmp/sessions.json",
-    entry: {
-      sessionId: "existing-session-id",
-      updatedAt: Date.now(),
-      ...entry,
-    },
+    agentId: "main",
+    storePath: mocks.userTurnStorePath ?? getAgentTestStorePath(),
+    store: { "agent:main:main": sessionEntry },
+    storeKeys: ["agent:main:main"],
+    entry: sessionEntry,
     canonicalKey: "agent:main:main",
-  });
+    legacyKey: undefined,
+  } satisfies Awaited<
+    ReturnType<typeof import("../session-entry-load.test-support.js").loadSessionEntryAsync>
+  >);
 }
 
 export function buildExistingMainStoreEntry(overrides: Record<string, unknown> = {}) {
@@ -161,7 +205,7 @@ export function buildExistingMainStoreEntry(overrides: Record<string, unknown> =
 export function setupNewYorkTimeConfig(isoDate: string) {
   vi.useFakeTimers({ toFake: ["Date"] });
   setDateOnlyFakeClockActive(true);
-  vi.setSystemTime(new Date(isoDate)); // Wed Jan 28, 8:30 PM EST
+  vi.setSystemTime(new Date(isoDate));
   mocks.loadConfigReturn = {
     agents: {
       defaults: {
@@ -188,16 +232,20 @@ export async function expectResetCall(expectedMessage: string) {
   return call;
 }
 
+export function mockSuccessfulAgentCommand() {
+  mocks.agentCommand.mockResolvedValue({
+    payloads: [{ text: "ok" }],
+    meta: { durationMs: 100 },
+  });
+}
+
 export function primeMainAgentRun(params?: { sessionId?: string; cfg?: Record<string, unknown> }) {
   mockMainSessionEntry(
     { sessionId: params?.sessionId ?? "existing-session-id" },
     params?.cfg ?? {},
   );
   mocks.updateSessionStore.mockResolvedValue(undefined);
-  mocks.agentCommand.mockResolvedValue({
-    payloads: [{ text: "ok" }],
-    meta: { durationMs: 100 },
-  });
+  mockSuccessfulAgentCommand();
 }
 
 export async function runMainAgent(message: string, idempotencyKey: string) {
@@ -227,10 +275,7 @@ export async function runMainAgentAndCaptureEntry(idempotencyKey: string) {
     capturedEntry = structuredClone(store[canonicalKey]) as Record<string, unknown>;
     return result;
   });
-  mocks.agentCommand.mockResolvedValue({
-    payloads: [{ text: "ok" }],
-    meta: { durationMs: 100 },
-  });
+  mockSuccessfulAgentCommand();
   await runMainAgent("hi", idempotencyKey);
   return requireValue(capturedEntry, "updated session entry missing");
 }
@@ -241,7 +286,7 @@ function readLastAgentCommandCall(): AgentCommandCall | undefined {
   return call?.[0] as AgentCommandCall | undefined;
 }
 
-export function backendGatewayClient(): AgentHandlerArgs["client"] {
+export function backendGatewayClient(): NonNullable<AgentHandlerArgs["client"]> {
   return {
     connect: {
       minProtocol: 1,
@@ -254,17 +299,7 @@ export function backendGatewayClient(): AgentHandlerArgs["client"] {
       },
       scopes: ["operator.write"],
     },
-  } as AgentHandlerArgs["client"];
-}
-
-export function cronContinuationGatewayClient(): AgentHandlerArgs["client"] {
-  const client = backendGatewayClient();
-  if (!client) {
-    throw new Error("expected backend gateway client");
-  }
-  return {
-    ...client,
-    internal: { ...client.internal, cronRunContinuation: true },
+    internal: { localBackendClient: true },
   };
 }
 
@@ -283,61 +318,6 @@ export function cronMediaCompletionEvent(): AgentInternalEvent {
   };
 }
 
-export function setupCronContinuationReleaseFixture() {
-  const sessionKey = "agent:main:cron:job-1:run:run-1";
-  const entry: SessionEntry = {
-    sessionId: "run-1",
-    updatedAt: Date.now(),
-    lifecycleRevision: "revision-1",
-    modelProvider: "openai",
-    model: "gpt-5.4",
-    cronRunContinuation: {
-      lifecycleRevision: "revision-1",
-      phase: "ready",
-      basePersisted: true,
-    },
-  };
-  mocks.loadSessionEntry.mockReturnValue({
-    cfg: {},
-    storePath: mocks.userTurnStorePath ?? "/tmp/sessions.json",
-    canonicalKey: sessionKey,
-    entry,
-  });
-  return {
-    sessionKey,
-    store: { [sessionKey]: structuredClone(entry) } as Record<string, SessionEntry>,
-  };
-}
-
-export async function invokeGatewaySuspendPrepare(
-  context: GatewayRequestContext,
-  requestId: string,
-) {
-  const respond = vi.fn();
-  await expectDefined(
-    suspendHandlers["gateway.suspend.prepare"],
-    'suspendHandlers["gateway.suspend.prepare"] test invariant',
-  )({
-    params: { requestId },
-    respond: respond as never,
-    context: {
-      ...context,
-      cron: {
-        pauseScheduling: vi.fn(),
-        resumeScheduling: vi.fn(),
-        getSuspensionBlockerCount: () => 0,
-      },
-    } as unknown as GatewayRequestContext,
-    req: { type: "req", id: requestId, method: "gateway.suspend.prepare" },
-    client: null,
-    isWebchatConnect: () => false,
-  });
-  return respond;
-}
-
-// Operator-write client that is NOT the in-process backend ACP spawn caller:
-// a control-UI connection with the same operator.write scope. It can set
-// acpTurnSource without receiving the authority of the in-process backend.
 export function operatorWriteGatewayClient(): AgentHandlerArgs["client"] {
   return {
     connect: {
@@ -368,6 +348,19 @@ export function operatorWriteCliClient(
         mode: "cli",
       },
       scopes,
+    },
+  };
+}
+
+export function localOwnerCliClient(): NonNullable<AgentHandlerArgs["client"]> {
+  return {
+    ...operatorWriteCliClient(["operator.admin"]),
+    internal: {
+      isLocalClient: true,
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "gateway-owner",
+        scopes: ["operator.admin"],
+      }),
     },
   };
 }
@@ -427,6 +420,26 @@ export function mockSessionResetSuccess(params: {
   );
 }
 
+export async function observeAgentLifecycleAdmission(runId: string) {
+  const requested = createDeferredCore();
+  const lifecycle = await import("../../sessions/session-controller.lifecycle.js");
+  const beginEffect = lifecycle.beginSessionEffect;
+  let receipt: ReturnType<typeof beginEffect> | undefined;
+  const observer = vi.spyOn(lifecycle, "beginSessionEffect").mockImplementation((params) => {
+    const pending = beginEffect(params);
+    if (params.sourceInput?.protocolRunId === runId && !receipt) {
+      receipt = pending;
+      requested.resolve();
+    }
+    return pending;
+  });
+  return {
+    requested: requested.promise,
+    getReceipt: () => expectDefined(receipt, "Expected agent lifecycle admission receipt"),
+    restore: () => observer.mockRestore(),
+  };
+}
+
 export async function invokeAgent(
   params: AgentParams,
   options?: {
@@ -442,30 +455,24 @@ export async function invokeAgent(
   const context = options?.context ?? makeContext();
   const initialRespondCallCount = respond.mock.calls.length;
   const commandCallCount = mocks.agentCommand.mock.calls.length;
-  // Most cases only need to cross the accepted-ack timer; keep tests that own
-  // timer semantics on their explicit clock while avoiding a real sleep here.
   const ownsDispatchTimers = options?.flushDispatch !== false && !vi.isFakeTimers();
   if (ownsDispatchTimers) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   }
   try {
-    await expectDefined(agentHandlers.agent, "agentHandlers.agent test invariant").call(
-      agentHandlers,
-      {
-        params,
-        respond: respond as never,
-        context,
-        req: { type: "req", id: options?.reqId ?? "agent-test-req", method: "agent" },
-        client: options?.client ?? null,
-        isWebchatConnect: options?.isWebchatConnect ?? (() => false),
-      },
-    );
+    await agentRunHandler({
+      params,
+      respond: respond as never,
+      context,
+      req: { type: "req", id: options?.reqId ?? "agent-test-req", method: "agent" },
+      client: options?.client ?? null,
+      isWebchatConnect: options?.isWebchatConnect ?? (() => false),
+    });
     if (options?.flushDispatch !== false) {
       await waitForAcceptedRunDispatch({
         respond,
         initialRespondCallCount,
         hasDispatched: () => mocks.agentCommand.mock.calls.length > commandCallCount,
-        // Cancellation can settle the accepted invocation without dispatch or another reply.
         hasTerminalResult: () => {
           const idempotencyKey = params.idempotencyKey;
           if (typeof idempotencyKey !== "string") {
@@ -515,13 +522,14 @@ export async function invokeAgentIdentityGet(
 }
 
 export const describe0AfterEach0 = async () => {
+  await disposeTestSources();
   mocks.userTurnStorePath = undefined;
-  // Drain deferred broadcasts before retiring the test-owned row and runtime state.
   await flushPendingSessionsChangedEvents();
   envSnapshot.restore();
   resetDiagnosticEventsForTest();
-  resetSubagentRegistryForTests({ persist: false });
+  await resetSubagentRegistryForTests({ persist: false });
   resetSubagentRegistryMocks();
+  mocks.getLatestLiveSubagentRunByChildSessionKey.mockReset();
   mocks.agentCommand.mockReset();
   mocks.updateSessionStore.mockReset().mockResolvedValue(undefined);
   mocks.loadConfigReturn = {};
@@ -546,12 +554,14 @@ export const describe0AfterEach0 = async () => {
   mocks.lifecycleGeneration = "test-generation";
   setDateOnlyFakeClockActive(false);
   vi.useRealTimers();
+  clearRuntimeConfigSnapshot();
 };
 
 async function resetIntegrationState() {
+  await disposeTestSources();
   await flushPendingSessionsChangedEvents();
   envSnapshot.restore();
-  resetSubagentRegistryForTests({ persist: false });
+  await resetSubagentRegistryForTests({ persist: false });
   resetSubagentRegistryMocks();
   mocks.agentCommand.mockReset();
   mocks.loadConfigReturn = {};
@@ -561,6 +571,7 @@ async function resetIntegrationState() {
   mocks.emitGatewaySessionEndPluginHook.mockReset();
   mocks.emitGatewaySessionStartPluginHook.mockReset();
   mocks.getLatestSubagentRunByChildSessionKey.mockReset();
+  mocks.getLatestLiveSubagentRunByChildSessionKey.mockReset();
   mocks.replaceSubagentRunAfterSteer.mockReset();
   mocks.resolveExplicitAgentSessionKey.mockReset().mockReturnValue(undefined);
   mocks.readAcpSessionMetaAsync.mockReset().mockResolvedValue(undefined);
@@ -573,6 +584,7 @@ async function resetIntegrationState() {
   mocks.lifecycleGeneration = "test-generation";
   setDateOnlyFakeClockActive(false);
   vi.useRealTimers();
+  clearRuntimeConfigSnapshot();
 }
 
 export const describe1BeforeEach0 = () => {

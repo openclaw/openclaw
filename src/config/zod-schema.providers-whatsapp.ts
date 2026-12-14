@@ -12,19 +12,9 @@ const WhatsAppGroupEntrySchema = buildGroupEntrySchema(undefined, {
   omit: ["skills", "enabled", "allowFrom"],
 }).optional();
 
-const WhatsAppGroupsSchema = z.record(z.string(), WhatsAppGroupEntrySchema).optional();
-
 const WhatsAppDirectEntrySchema = z
   .strictObject({
     systemPrompt: z.string().optional(),
-  })
-  .optional();
-
-const WhatsAppDirectSchema = z.record(z.string(), WhatsAppDirectEntrySchema).optional();
-
-const WhatsAppPluginHooksSchema = z
-  .strictObject({
-    messageReceived: z.boolean().optional(),
   })
   .optional();
 
@@ -40,20 +30,22 @@ const WhatsAppCommonShape = {
   ...accountShape,
   sendReadReceipts: ChannelSendReadReceiptsSchema,
   selfChatMode: z.boolean().optional(),
-  groups: WhatsAppGroupsSchema,
-  direct: WhatsAppDirectSchema,
+  groups: z.record(z.string(), WhatsAppGroupEntrySchema).optional(),
+  direct: z.record(z.string(), WhatsAppDirectEntrySchema).optional(),
   ...buildChannelReactionShape({
     reactionLevels: ["off", "ack", "minimal", "extensive"],
   }),
-  pluginHooks: WhatsAppPluginHooksSchema,
+  pluginHooks: z
+    .strictObject({
+      messageReceived: z.boolean().optional(),
+    })
+    .optional(),
 };
 
 const WhatsAppAccountSchema = z.strictObject({
   ...WhatsAppCommonShape,
   name: z.string().optional(),
-  /** Override auth directory for this WhatsApp account (Baileys multi-file auth state). */
   authDir: z.string().optional(),
-  mediaMaxMb: z.number().int().positive().optional(),
 });
 
 export const WhatsAppConfigSchema = z
@@ -75,7 +67,6 @@ export const WhatsAppConfigSchema = z
   .superRefine((value, ctx) => {
     const defaultAccount = resolveAccountEntry(value.accounts, "default");
     refineChannelDmPolicy({ channelId: "whatsapp", value, ctx });
-    // Named accounts inherit the default account before the channel root.
     const inherited = {
       ...value,
       dmPolicy: defaultAccount?.dmPolicy ?? value.dmPolicy,

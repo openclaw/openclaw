@@ -1,10 +1,10 @@
-/** Reads Agent/Codex/Claude/Cursor bundle manifests into OpenClaw plugin manifest metadata. */
 import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { validatePluginRecommendedPrompts } from "../../packages/plugin-package-contract/src/index.js";
 import { matchRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -23,45 +23,37 @@ import {
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
 
-/** Relative manifest path for Codex-style plugin bundles. */
-export const CODEX_BUNDLE_MANIFEST_RELATIVE_PATH = ".codex-plugin/plugin.json";
+const CODEX_BUNDLE_MANIFEST_RELATIVE_PATH = ".codex-plugin/plugin.json";
 export const CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH = ".claude-plugin/plugin.json";
-export const CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH = ".cursor-plugin/plugin.json";
-export const AGENT_BUNDLE_MANIFEST_RELATIVE_PATH = "plugin.json";
+const CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH = ".cursor-plugin/plugin.json";
+const AGENT_BUNDLE_MANIFEST_RELATIVE_PATH = "plugin.json";
+export const BUNDLE_MANIFEST_PATHS: Readonly<Record<PluginBundleFormat, string>> = {
+  agent: AGENT_BUNDLE_MANIFEST_RELATIVE_PATH,
+  claude: CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
+  codex: CODEX_BUNDLE_MANIFEST_RELATIVE_PATH,
+  cursor: CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH,
+};
 const AGENT_BUNDLE_EXTENSION_NAMESPACE = "ai.openclaw";
 const AGENT_BUNDLE_MANIFEST_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const MAX_AGENT_BUNDLE_MANIFEST_BYTES = 256 * 1024;
 const log = createSubsystemLogger("plugins/bundle-manifest");
 
-/** Normalized bundle manifest shape consumed by plugin discovery. */
 type BundlePluginManifest = {
   id: string;
   name?: string;
   description?: string;
   version?: string;
+  recommendedPrompts?: string[];
   skills: string[];
   settingsFiles?: string[];
-  // Only include hook roots that OpenClaw can execute via HOOK.md + handler files.
+  onboardingSkill?: string;
   hooks: string[];
   bundleFormat: PluginBundleFormat;
   activation?: PluginManifestActivation;
   capabilities: string[];
 };
 
-type BundleManifestLoadResult =
-  | { ok: true; manifest: BundlePluginManifest; manifestPath: string }
-  | { ok: false; error: string; manifestPath: string };
-
-type BundleManifestFileLoadResult =
-  | { ok: true; raw: Record<string, unknown>; manifestPath: string }
-  | { ok: false; error: string; manifestPath: string };
-
-/** Normalizes string-or-list path fields from bundle manifests. */
-export function normalizeBundlePathList(value: unknown): string[] {
-  return normalizeUniqueSingleOrTrimmedStringList(value);
-}
-
-export function mergeBundlePathLists(...groups: string[][]): string[] {
+function mergeBundlePathLists(...groups: string[][]): string[] {
   return [...new Set(groups.flat())];
 }
 
@@ -92,7 +84,9 @@ function loadBundleManifestFile(params: {
   rejectHardlinks: boolean;
   allowMissing?: boolean;
   strictJson?: boolean;
-}): BundleManifestFileLoadResult {
+}):
+  | { ok: true; raw: Record<string, unknown>; manifestPath: string }
+  | { ok: false; error: string; manifestPath: string } {
   const manifestPath = path.join(params.rootDir, params.manifestRelativePath);
   const file = readPluginCacheFile({
     rootDir: params.rootDir,
@@ -135,45 +129,70 @@ function resolveCodexComponentDirs(
   rootDir: string,
   component: "skills" | "hooks",
 ): string[] {
-  const declared = normalizeBundlePathList(raw[component]);
+  const declared = normalizeUniqueSingleOrTrimmedStringList(raw[component]);
   if (declared.length > 0) {
     return declared;
   }
   return pluginCacheExistsSync(path.join(rootDir, component)) ? [component] : [];
 }
 
-function resolveCursorCommandRootDirs(raw: Record<string, unknown>, rootDir: string): string[] {
-  return resolveBundleComponentPaths(raw.commands, rootDir, [".cursor/commands"]);
-}
-
-function resolveCursorSkillDirs(raw: Record<string, unknown>, rootDir: string): string[] {
-  return mergeBundlePathLists(
-    resolveBundleComponentPaths(raw.skills, rootDir, ["skills"]),
-    resolveCursorCommandRootDirs(raw, rootDir),
-  );
-}
-
-function resolveCursorAgentDirs(raw: Record<string, unknown>, rootDir: string): string[] {
-  return resolveBundleComponentPaths(raw.subagents ?? raw.agents, rootDir, [".cursor/agents"]);
-}
-
-function resolveBundleComponentPaths(
+export function resolveBundleComponentPaths(
   value: unknown,
   rootDir: string,
   defaults: string[],
 ): string[] {
-  const declared = normalizeBundlePathList(value);
+  const declared = normalizeUniqueSingleOrTrimmedStringList(value);
   const existingDefaults = defaults.filter((candidate) =>
     pluginCacheExistsSync(path.join(rootDir, candidate)),
   );
   return mergeBundlePathLists(existingDefaults, declared);
 }
 
-function buildCursorCapabilities(raw: Record<string, unknown>, rootDir: string): string[] {
+function resolveBundleCommandPaths(
+  value: unknown,
+  rootDir: string,
+  format: "claude" | "cursor",
+): string[] {
+  const paths = resolveBundleComponentPaths(value, rootDir, [
+    format === "cursor" ? ".cursor/commands" : "commands",
+  ]);
+  const commands = path.resolve(rootDir, "commands");
+  if (
+    format === "cursor" &&
+    pluginCacheExistsSync(commands) &&
+    !paths.some((dir) => path.resolve(rootDir, dir) === commands)
+  ) {
+    paths.push("commands");
+  }
+  return paths;
+}
+
+export function readBundleCommandPaths(rootDir: string, format: "claude" | "cursor"): string[] {
+  const manifest = loadBundleManifestFile({
+    rootDir,
+    manifestRelativePath: BUNDLE_MANIFEST_PATHS[format],
+    rejectHardlinks: true,
+    allowMissing: format === "claude",
+  });
+  return manifest.ok ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format) : [];
+}
+
+function resolveCursorComponents(
+  raw: Record<string, unknown>,
+  rootDir: string,
+): Pick<BundlePluginManifest, "skills" | "capabilities"> {
+  const commands = resolveBundleCommandPaths(raw.commands, rootDir, "cursor");
+  const skills = mergeBundlePathLists(
+    resolveBundleComponentPaths(raw.skills, rootDir, ["skills"]),
+    commands,
+  );
+  const agents = resolveBundleComponentPaths(raw.subagents ?? raw.agents, rootDir, [
+    ".cursor/agents",
+  ]);
   const capabilities = [
-    ...(resolveCursorSkillDirs(raw, rootDir).length > 0 ? ["skills"] : []),
-    ...(resolveCursorCommandRootDirs(raw, rootDir).length > 0 ? ["commands"] : []),
-    ...(resolveCursorAgentDirs(raw, rootDir).length > 0 ? ["agents"] : []),
+    ...(skills.length > 0 ? ["skills"] : []),
+    ...(commands.length > 0 ? ["commands"] : []),
+    ...(agents.length > 0 ? ["agents"] : []),
   ];
   for (const [capability, defaultPath] of [
     ["hooks", ".cursor/hooks.json"],
@@ -187,15 +206,7 @@ function buildCursorCapabilities(raw: Record<string, unknown>, rootDir: string):
       capabilities.push(capability);
     }
   }
-  return capabilities;
-}
-
-function resolveAgentSkillDirs(rootDir: string): string[] {
-  try {
-    return pluginCacheStatSync(path.join(rootDir, "skills"))?.isDirectory() ? ["skills"] : [];
-  } catch {
-    return [];
-  }
+  return { skills, capabilities };
 }
 
 function resolveAgentActivation(
@@ -227,16 +238,16 @@ export function loadBundleManifest(params: {
   rootRealPath?: string;
   bundleFormat: PluginBundleFormat;
   rejectHardlinks?: boolean;
-}): BundleManifestLoadResult {
+}):
+  | { ok: true; manifest: BundlePluginManifest; manifestPath: string }
+  | { ok: false; error: string; manifestPath: string } {
   const rejectHardlinks = params.rejectHardlinks ?? true;
   const manifestRelativePath =
-    params.bundleFormat === "codex"
-      ? CODEX_BUNDLE_MANIFEST_RELATIVE_PATH
-      : params.bundleFormat === "cursor"
-        ? CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH
-        : params.bundleFormat === "agent"
-          ? AGENT_BUNDLE_MANIFEST_RELATIVE_PATH
-          : CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH;
+    params.bundleFormat === "codex" ||
+    params.bundleFormat === "cursor" ||
+    params.bundleFormat === "agent"
+      ? BUNDLE_MANIFEST_PATHS[params.bundleFormat]
+      : CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH;
   const loaded = loadBundleManifestFile({
     rootDir: params.rootDir,
     ...(params.rootRealPath !== undefined ? { rootRealPath: params.rootRealPath } : {}),
@@ -285,7 +296,9 @@ export function loadBundleManifest(params: {
         manifestPath: loaded.manifestPath,
       };
     }
-    manifest.skills = resolveAgentSkillDirs(params.rootDir);
+    manifest.skills = pluginCacheStatSync(path.join(params.rootDir, "skills"))?.isDirectory()
+      ? ["skills"]
+      : [];
     manifest.activation = resolveAgentActivation(raw, loaded.manifestPath);
     manifest.capabilities = [
       ...(manifest.skills.length > 0 ? ["skills"] : []),
@@ -312,10 +325,51 @@ export function loadBundleManifest(params: {
         }
       }
     } else if (params.bundleFormat === "cursor") {
-      manifest.skills = resolveCursorSkillDirs(raw, params.rootDir);
-      manifest.capabilities = buildCursorCapabilities(raw, params.rootDir);
+      Object.assign(manifest, resolveCursorComponents(raw, params.rootDir));
     } else {
       Object.assign(manifest, resolveClaudeComponents(raw, params.rootDir));
+    }
+  }
+  const extensions = isRecord(raw.extensions) ? raw.extensions : undefined;
+  const openai = isRecord(extensions?.["com.openai"]) ? extensions["com.openai"] : undefined;
+  const presentation =
+    params.bundleFormat === "agent"
+      ? isRecord(openai?.interface)
+        ? openai.interface
+        : undefined
+      : params.bundleFormat === "codex"
+        ? interfaceRecord
+        : undefined;
+  const defaultPrompt = presentation?.defaultPrompt;
+  const prompts = validatePluginRecommendedPrompts(
+    typeof defaultPrompt === "string" ? [defaultPrompt] : defaultPrompt,
+  );
+  if (prompts.ok && prompts.recommendedPrompts !== undefined) {
+    manifest.recommendedPrompts = prompts.recommendedPrompts;
+  } else if (!prompts.ok) {
+    log.warn(
+      `ignoring invalid bundle interface.defaultPrompt in ${loaded.manifestPath}: ${prompts.error}`,
+    );
+  }
+  const onboardingSkill = normalizeOptionalString(openai?.onboardingSkill);
+  if (onboardingSkill) {
+    const relative = path.normalize(onboardingSkill);
+    const packaged =
+      !path.isAbsolute(relative) &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      path.basename(relative) === "SKILL.md" &&
+      manifest.skills.some((root) => {
+        const fromRoot = path.relative(
+          path.resolve(params.rootDir, root),
+          path.resolve(params.rootDir, relative),
+        );
+        return (
+          fromRoot !== ".." && !fromRoot.startsWith(`..${path.sep}`) && !path.isAbsolute(fromRoot)
+        );
+      });
+    if (packaged) {
+      manifest.onboardingSkill = relative;
     }
   }
   return { ok: true, manifest, manifestPath: loaded.manifestPath };
@@ -326,7 +380,7 @@ function resolveClaudeComponents(
   rootDir: string,
 ): Pick<BundlePluginManifest, "skills" | "settingsFiles" | "hooks" | "capabilities"> {
   const skillRoots = resolveBundleComponentPaths(raw.skills, rootDir, ["skills"]);
-  const commands = resolveBundleComponentPaths(raw.commands, rootDir, ["commands"]);
+  const commands = resolveBundleCommandPaths(raw.commands, rootDir, "claude");
   const agents = resolveBundleComponentPaths(raw.agents, rootDir, ["agents"]);
   const outputStyles = resolveBundleComponentPaths(raw.outputStyles, rootDir, ["output-styles"]);
   const skills = mergeBundlePathLists(skillRoots, commands, agents, outputStyles);
@@ -355,14 +409,7 @@ function resolveClaudeComponents(
   return { skills, settingsFiles, hooks, capabilities };
 }
 
-export function detectBundleManifestFormat(
-  rootDir: string,
-  hasPackageExtensions = false,
-): PluginBundleFormat | null {
-  // Explicit package entrypoints own native manifests; bundles only precede native fallback.
-  if (hasPackageExtensions && pluginCacheExistsSync(path.join(rootDir, PLUGIN_MANIFEST_FILENAME))) {
-    return null;
-  }
+export function detectBundleManifestFormat(rootDir: string): PluginBundleFormat | null {
   if (pluginCacheExistsSync(path.join(rootDir, CODEX_BUNDLE_MANIFEST_RELATIVE_PATH))) {
     return "codex";
   }
@@ -375,8 +422,6 @@ export function detectBundleManifestFormat(
   if (pluginCacheExistsSync(path.join(rootDir, PLUGIN_MANIFEST_FILENAME))) {
     return null;
   }
-  // Client-specific bundle dirs and native OpenClaw manifests take precedence;
-  // the portable root manifest is the fallback when neither is present.
   if (pluginCacheExistsSync(path.join(rootDir, AGENT_BUNDLE_MANIFEST_RELATIVE_PATH))) {
     const agentManifest = loadBundleManifestFile({
       rootDir,

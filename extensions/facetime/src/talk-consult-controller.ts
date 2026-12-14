@@ -27,7 +27,6 @@ type PendingAgentConsult = {
   terminalSubmitted: boolean;
   generation: number;
   abortController: AbortController;
-  runRegistration?: { runId: string; controller: AbortController };
 };
 
 export function createFaceTimeConsultController(params: {
@@ -40,7 +39,6 @@ export function createFaceTimeConsultController(params: {
   requesterSessionKey: string;
   normalizedCallUUID: string;
   senderId: string;
-  senderIsOwner: true;
   transcript: RealtimeVoiceTranscriptEntry[];
   getBridge: () => RealtimeVoiceBridgeSession | undefined;
   getGeneration: () => number;
@@ -86,7 +84,6 @@ export function createFaceTimeConsultController(params: {
 
   const abortConsult = (consult: PendingAgentConsult, reason: string) => {
     consult.abortController.abort(new Error(`FaceTime agent consult ${reason}`));
-    consult.runRegistration?.controller.abort(new Error(`FaceTime agent consult run ${reason}`));
   };
   const abortForClose = () => {
     for (const consult of pending.values()) {
@@ -102,8 +99,6 @@ export function createFaceTimeConsultController(params: {
       }
       consult.cancelRequested = true;
       abortConsult(consult, "superseded");
-      // A terminal write may already have reached the provider. Never submit a
-      // second terminal result while its acknowledgement is pending.
       if (consult.terminalSubmitted) {
         continue;
       }
@@ -228,9 +223,6 @@ export function createFaceTimeConsultController(params: {
       await submitToolError(event, `Tool "${event.name}" not available`);
       return;
     }
-    // Caller speech can be a clarification or a request for progress. Keep the
-    // current task alive until the realtime model actually requests a new
-    // agent consult, which is the unambiguous replacement boundary.
     cancelPending();
     const turnId = params.ensureTurn();
     const consult: PendingAgentConsult = {
@@ -318,8 +310,8 @@ export function createFaceTimeConsultController(params: {
       sessionKey: params.consultSessionKey,
       spawnedBy: params.requesterSessionKey,
       senderId: params.senderId,
-      senderIsOwner: params.senderIsOwner,
       contextMode: "fork",
+      runner: "agent-turn",
       messageProvider: AGENT_CONSULT_MESSAGE_PROVIDER,
       lane: `facetime:${params.normalizedCallUUID}`,
       runIdPrefix: `facetime:${params.normalizedCallUUID}`,
@@ -333,21 +325,6 @@ export function createFaceTimeConsultController(params: {
       extraSystemPrompt: CONSULT_SYSTEM_PROMPT,
       thinkLevel: "off",
       abortSignal: consult.abortController.signal,
-      onRunStarted: ({ runId }) => {
-        const registration = { runId, controller: new AbortController() };
-        consult.runRegistration = registration;
-        if (consult.cancelRequested || pending.get(consult.callId) !== consult) {
-          registration.controller.abort(new Error("FaceTime agent consult was already cancelled"));
-        }
-        return {
-          abortSignal: registration.controller.signal,
-          cleanup: () => {
-            if (consult.runRegistration === registration) {
-              consult.runRegistration = undefined;
-            }
-          },
-        };
-      },
     }).then(
       (result) => deliverResult(result),
       async (error: unknown) => {

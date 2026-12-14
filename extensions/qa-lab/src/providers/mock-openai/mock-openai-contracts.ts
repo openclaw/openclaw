@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
+import { GATEWAY_RESTART_RESUME_TEXT } from "openclaw/plugin-sdk/qa-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readRequestBodyWithLimit } from "openclaw/plugin-sdk/webhook-ingress";
 import type { MockProviderVariant } from "../shared/mock-provider-variant.js";
 import type { QaMockRequestSnapshot } from "../shared/types.js";
@@ -33,6 +35,7 @@ export type QaMockProviderFailure = {
   code?: string;
   message: string;
   retryAfterSeconds?: number;
+  retryAfterMs?: number;
   presentation?: "anthropic-thinking";
 };
 
@@ -41,8 +44,12 @@ export type QaMockProviderDispatchResult = {
   model: string;
   failure?: QaMockProviderFailure;
   onResponseSent?: () => void;
+  recordHttpFailureStatus?: (status: number) => void;
   previewPauseMs?: number;
+  previewPause?: () => Promise<void>;
   responsePauseMs?: number;
+  responseKeepaliveMs?: number;
+  deltaIntervalMs?: number;
 };
 
 export type StreamEvent =
@@ -163,6 +170,8 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   requestKind: MockOpenAiRequestKind;
   compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
   outcome: MockOpenAiRequestOutcome;
+  httpStatus?: number;
+  httpFinishedAt?: number;
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;
@@ -170,23 +179,10 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   plannedToolArgs?: Record<string, unknown>;
 };
 
+export type FindMockToolPlan = (callId: string) => MockOpenAiRequestSnapshot | undefined;
+
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
-/** Snapshot fields known before the mock decides an outcome or plans a tool. */
-export type MockOpenAiRequestSnapshotBase = Omit<
-  MockOpenAiRequestSnapshotInput,
-  | "outcome"
-  | "errorCode"
-  | "plannedToolCallId"
-  | "plannedToolItemId"
-  | "plannedToolName"
-  | "plannedWireToolName"
-  | "plannedToolArgs"
-  | "toolOutputCallId"
-  | "toolOutputStructuredError"
->;
-
-// Anthropic wire fields used by the shared Responses scenario dispatcher.
 export type AnthropicMessageContentBlock =
   | { type: "text"; text: string }
   | {
@@ -241,10 +237,9 @@ export const QA_STREAMING_PROMPT_RE = /(?:partial|quiet) streaming qa check/i;
 export const QA_FINAL_ONLY_MARKER_STREAMING_PROMPT_RE = /final-only marker streaming qa check/i;
 export const QA_BLOCK_STREAMING_PROMPT_RE = /block streaming qa check/i;
 export const QA_TOOL_PROGRESS_PROMPT_RE = /tool progress( error)? qa check/i;
-export const QA_TOOL_LOOP_GLOBAL_BREAKER_PROMPT_RE = /global tool loop breaker qa check/i;
-export const QA_PROVIDER_HTTP_503_AFTER_TOOL_PROMPT_RE = /provider http 503 after tool qa check/i;
 export const QA_GROUP_VISIBLE_REPLY_TOOL_PROMPT_RE = /qa group visible reply tool check/i;
 export const QA_GROUP_PROGRESS_THEN_EMPTY_PROMPT_RE = /qa group progress then empty check/i;
+export const QA_GROUP_BATCHED_SEND_PROMPT_RE = /qa group batched send check/i;
 export const QA_MSTEAMS_THREAD_DEDUPE_PROMPT_RE = /qa msteams thread message-tool final dedupe/i;
 export const QA_THREAD_REPLY_RECEIPT_PROMPT_RE =
   /qa thread reply receipt check[\s\S]*channel id: `([^`]+)`[\s\S]*thread id: `([^`]+)`/i;
@@ -293,23 +288,16 @@ export const QA_WHATSAPP_REPLY_TO_BOT_TRIGGER_MARKER_RE =
 export const QA_WHATSAPP_BATCHED_FINAL_MARKER_RE = /\bWHATSAPP_QA_BATCHED_FINAL_([A-Z0-9]+)\b/u;
 export const QA_SUBAGENT_DIRECT_FALLBACK_PROMPT_RE = /subagent direct fallback qa check/i;
 export const QA_SUBAGENT_DIRECT_FALLBACK_WORKER_RE = /subagent direct fallback worker/i;
-// A message-tool-only group turn that starts detached image generation, calls
-// sessions_yield (which cannot wait for detached media), sends a progress ack,
-// and ends empty. The delayed image keeps the media run pending meanwhile.
 export const QA_YIELD_REJECTION_PROMPT_RE = /yield rejection qa check/i;
 export const QA_YIELD_REJECTION_ACK_MARKER = "QA-YIELD-REJECTION-ACK";
 export const QA_YIELD_REJECTION_IMAGE_PROMPT = "QA yield rejection pending lighthouse image.";
 export const QA_YIELD_REJECTION_IMAGE_DELAY_MS = 4_000;
-// A subagent that yields on its own behalf, then finishes on a later follow-up
-// dispatched to the same paused child session. The worker regex must not match
-// the follow-up text, so the two turns carry deliberately disjoint wording: the
-// kickoff yields, and only the follow-up may finish.
 export const QA_SUBAGENT_SELF_YIELD_WORKER_RE = /subagent self yield qa worker/i;
 export const QA_SUBAGENT_SELF_YIELD_FOLLOW_UP_RE = /subagent self yield qa remote job finished/i;
 export const QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE =
-  /subagent terminal reply qa check:\s*(visible|silent|empty|restart|fallback|private)/i;
+  /subagent terminal reply qa check:\s*(visible|silent|empty|restart|fallback|race|private)/i;
 export const QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE =
-  /subagent terminal reply qa worker:\s*(visible|silent|empty|restart|fallback)/i;
+  /subagent terminal reply qa worker:\s*(visible|silent|empty|restart|fallback|race)/i;
 export const QA_SUBAGENT_PRIVATE_WORKER_RE =
   /subagent private completion qa worker:\s*(first|second)/i;
 export const QA_SUBAGENT_PRIVATE_RESULT_RE = /QA-PARENT-PRIVATE-CHILD1-[A-F0-9]{32}/u;
@@ -348,20 +336,23 @@ export const QA_SUBAGENT_TERMINAL_MARKERS = {
   empty: "QA-SUBAGENT-TERMINAL-EMPTY-REPRESENTED",
   restart: "QA-SUBAGENT-TERMINAL-RESTART-OK",
   fallback: "QA-SUBAGENT-TERMINAL-FALLBACK-OK",
+  race: "QA-SUBAGENT-TERMINAL-RACE-OK",
 } as const;
 export const QA_SUBAGENT_EMPTY_PARENT_VISIBLE_MARKER = "QA-SUBAGENT-EMPTY-PARENT-ACK";
 export const QA_SUBAGENT_TERMINAL_METADATA_SENTINEL = "QA-SUBAGENT-TERMINAL-INTERNAL-MUST-NOT-LEAK";
 export const QA_NATIVE_STOP_DELAY_PROMPT_RE =
   /subagent recovery worker native command target proof\.\s*wait until stopped\./i;
 export const QA_NATIVE_STOP_DELAY_MS = 180_000;
+export const QA_MISSING_READ_PATH = "qa-failed-terminal-missing-file.txt";
+export const QA_IMAGE_GENERATION_SUCCESS =
+  "Protocol note: generated the QA lighthouse image successfully.";
 export const QA_IMAGE_GENERATION_PROMPT_RE =
   /image generation check|capability flip image check|\/tool\s+image_generate/i;
 export const QA_REASONING_ONLY_RETRY_NEEDLE =
-  "recorded reasoning but did not produce a user-visible answer";
-export const QA_EMPTY_RESPONSE_RETRY_NEEDLE =
-  "The previous attempt did not produce a user-visible answer.";
+  "Continue from the current conversation and answer the user's request now";
+export const QA_EMPTY_RESPONSE_RETRY_NEEDLE = "Continue from the current state";
 export const QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE =
-  "The previous assistant turn completed its tool calls but did not produce a user-visible answer.";
+  "Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 export const QA_SKILL_WORKSHOP_GIF_PROMPT_RE =
   /externally sourced animated GIF asset|animated GIF asset in a product UI/i;
 export const QA_SKILL_WORKSHOP_REVIEW_PROMPT_RE = /Review transcript for durable skill updates/i;
@@ -370,9 +361,10 @@ export const QA_TOOL_SEARCH_PROMPT_RE = /tool search qa check/i;
 export const QA_TOOL_SEARCH_FAILURE_PROMPT_RE = /tool search qa failure/i;
 export const QA_MCP_CODE_MODE_PROMPT_RE = /mcp code mode qa check/i;
 export const QA_RESTART_CODE_MODE_WAIT_PROMPT_RE = /code mode restart wait qa check/i;
-export const QA_RESTART_RECOVERY_PROMPT_RE = /previous turn was interrupted by a gateway restart/i;
-export const QA_KILL_RESTART_PROMPT_RE = /\bKILL-RESTART-PROMPT\b/u;
-export const QA_KILL_RESTART_RECOVERED_MARKER = "KILL-RESTART-RECOVERED-OK";
+export const QA_RESTART_RESUME_PROMPT_RE = new RegExp(
+  escapeRegExp(GATEWAY_RESTART_RESUME_TEXT),
+  "u",
+);
 const QA_AUDIO_TRANSCRIPTION_TEXT =
   "Reply with only this exact marker: WHATSAPP_QA_AUDIO_TRANSCRIPT_OK";
 const QA_GROUP_AUDIO_TRANSCRIPTION_TEXT =
@@ -393,6 +385,7 @@ export type MockScenarioState = {
   repeatedRequestRecoveryAttempts: number;
   stalledTurnRecoveryAttempts: number;
   toolLoopReadAttempts: number;
+  rateLimitAfterToolInjected: boolean;
 };
 
 export function sourceDiscoveryReadPathForProvider(providerVariant: MockProviderVariant) {
@@ -424,7 +417,6 @@ export function readBody(req: IncomingMessage): Promise<string> {
   return readRequestBodyWithLimit(req, {
     maxBytes: MOCK_OPENAI_MAX_BODY_BYTES,
     timeoutMs: MOCK_OPENAI_BODY_TIMEOUT_MS,
-    // The HTTP handler must deliver the rejection before closing the request.
     destroyOnLimit: false,
   });
 }
@@ -452,11 +444,18 @@ export function isPreviewCompletion(
   event: StreamEvent | AnthropicStreamEvent,
   previous: StreamEvent | AnthropicStreamEvent | undefined,
 ) {
-  // Message builders keep each preview's last delta next to text.done.
-  // Plain answers also finish text, but must not acquire a preview pause.
   return (
     event.type === "response.output_text.done" && previous?.type === "response.output_text.delta"
   );
+}
+
+export function writeSseHeaders(res: ServerResponse, contentLength?: number) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-store",
+    connection: "keep-alive",
+    ...(contentLength === undefined ? {} : { "content-length": contentLength }),
+  });
 }
 
 export async function writeSse(
@@ -464,35 +463,34 @@ export async function writeSse(
   events: Array<StreamEvent | AnthropicStreamEvent>,
   protocol: "responses" | "anthropic",
   pauseMs?: number,
+  pause?: () => Promise<void>,
 ) {
   const frames = events.map(
     (event) =>
       `${protocol === "anthropic" ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`,
   );
   const completionIndex =
-    pauseMs === undefined
+    pauseMs === undefined && pause === undefined
       ? -1
       : events.findIndex((event, index) => isPreviewCompletion(event, events[index - 1]));
   const body =
     frames.slice(Math.max(0, completionIndex)).join("") +
     (protocol === "responses" ? "data: [DONE]\n\n" : "");
-  res.writeHead(200, {
-    "content-type": "text/event-stream",
-    "cache-control": "no-store",
-    connection: "keep-alive",
-    ...(completionIndex < 0 ? { "content-length": Buffer.byteLength(body) } : {}),
-  });
+  if (!res.headersSent) {
+    writeSseHeaders(res, completionIndex < 0 ? Buffer.byteLength(body) : undefined);
+  }
   if (completionIndex >= 0) {
-    // Flush preview deltas before delaying the final text and completion frames.
     res.write(frames.slice(0, completionIndex).join(""));
-    await sleep(pauseMs);
+    if (pause) {
+      await pause();
+    } else {
+      await sleep(pauseMs);
+    }
   }
   res.end(body);
 }
 
 export function isRemoteCompactionV2Request(input: ResponsesInputItem[]) {
-  // Codex sends compaction through /responses with a trigger item. Keep it
-  // outside scenario dispatch so maintenance calls never become tool evidence.
   return input.some((item) => item.type === "compaction_trigger");
 }
 
@@ -501,11 +499,7 @@ export type AnthropicStreamEvent = Record<string, unknown> & {
 };
 
 export function countApproxTokens(text: string) {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return 0;
-  }
-  return Math.max(1, Math.ceil(trimmed.length / 4));
+  return Math.ceil(text.trim().length / 4);
 }
 
 export function extractEmbeddingInputTexts(input: unknown): string[] {
@@ -525,7 +519,8 @@ export function extractEmbeddingInputTexts(input: unknown): string[] {
   return [];
 }
 
-export function buildDeterministicEmbedding(text: string, dimensions = 16) {
+export function buildDeterministicEmbedding(text: string) {
+  const dimensions = 16;
   const values = Array.from({ length: dimensions }, () => 0);
   for (let index = 0; index < text.length; index += 1) {
     const embeddingIndex = index % dimensions;

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import fs from "node:fs";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import fs, { type BigIntStats } from "node:fs";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export type MaintenanceResource = {
@@ -23,8 +23,11 @@ export type AgentSchemaMigration = {
 
 export type OpenClawDatabaseMaintenanceScope = {
   readonly ownsSchemaMaintenance: boolean;
+  readonly sqliteIntegrityCheck?: "quick" | "full";
   assertOwnerCurrent(this: void, access?: "read"): void;
   assertDatabaseAccess(this: void, databasePath: string): void;
+  assertCleanupDatabaseAccess(this: void, databasePath: string): void;
+  assertAdmissionLifecycle(this: void): void;
   assertAdmission(this: void): void;
   assertReadAdmission(this: void): void;
   addAgentSchemaMigrationCheck(check: (migration: AgentSchemaMigration) => void): void;
@@ -36,7 +39,7 @@ export type OpenClawDatabaseMaintenanceScope = {
     phase: MaintenanceResource["phase"],
     close: MaintenanceResource["close"],
   ): void;
-  close(): Promise<void>;
+  close(beforeResources?: () => void | Promise<void>): Promise<void>;
 };
 
 const liveAuthorityReads = resolveGlobalSingleton(
@@ -49,19 +52,25 @@ export function allowsMaintenanceLiveAuthorityReads(
   pathname: string,
 ): boolean {
   const canonicalPath = resolveIdentityPathViaExistingAncestorSync(pathname);
+  return hasAdmittedMaintenanceLiveAuthorityReads(scope, canonicalPath);
+}
+
+export function hasAdmittedMaintenanceLiveAuthorityReads(
+  scope: OpenClawDatabaseMaintenanceScope,
+  pathname: string,
+): boolean {
   for (
     let current: OpenClawDatabaseMaintenanceScope | undefined = scope;
     current;
     current = maintenanceResources.parents.get(current)
   ) {
-    if (liveAuthorityReads.get(current)?.has(canonicalPath)) {
+    if (liveAuthorityReads.get(current)?.has(pathname)) {
       return true;
     }
   }
   return false;
 }
 
-/** Raw source descriptor closes are safe only before maintenance admits native source reads. */
 export function maintenanceOwnerHasSourceCustody(
   scope: OpenClawDatabaseMaintenanceScope | undefined,
   pathname: string,
@@ -73,6 +82,20 @@ export function maintenanceOwnerHasSourceCustody(
   return !allowsMaintenanceLiveAuthorityReads(scope, pathname);
 }
 
+export function readCustodiedDrainedSqliteSource(pathname: string): BigIntStats | undefined {
+  if (!maintenanceOwnerHasSourceCustody(getOpenClawDatabaseMaintenanceScope(), pathname)) {
+    return undefined;
+  }
+  const canonicalPath = resolveIdentityPathViaExistingAncestorSync(pathname);
+  if (
+    fs.existsSync(`${canonicalPath}-journal`) ||
+    (fs.statSync(`${canonicalPath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0
+  ) {
+    return undefined;
+  }
+  return fs.statSync(canonicalPath, { bigint: true });
+}
+
 const MAINTENANCE_IN_PROCESS_COPY_MAX_BYTES = 64 * 1024 * 1024;
 
 export function maintenanceOwnerMayCopySourcesInProcess(
@@ -82,7 +105,6 @@ export function maintenanceOwnerMayCopySourcesInProcess(
   if (!maintenanceOwnerHasSourceCustody(scope, pathname)) {
     return false;
   }
-  // Larger families keep the cancellable isolated child so a slow copy cannot pin Doctor's main thread.
   let bytes = 0;
   for (const suffix of ["", "-wal", "-shm", "-journal"]) {
     bytes += fs.statSync(`${pathname}${suffix}`, { throwIfNoEntry: false })?.size ?? 0;
@@ -96,7 +118,11 @@ export function maintenanceOwnerMayCopySourcesInProcess(
 export const maintenanceResources = resolveGlobalSingleton(
   Symbol.for("openclaw.databaseMaintenanceResources"),
   () => ({
-    current: new AsyncLocalStorage<{ scope: OpenClawDatabaseMaintenanceScope; active: boolean }>(),
+    current: new AsyncLocalStorage<{
+      scope: OpenClawDatabaseMaintenanceScope;
+      active: boolean;
+      workerAccess?: boolean;
+    }>(),
     claims: new WeakMap<
       object,
       MaintenanceResource & { scope: OpenClawDatabaseMaintenanceScope; release: () => void }
@@ -111,7 +137,10 @@ export function getOpenClawDatabaseMaintenanceScope():
   return maintenanceResources.current.getStore()?.scope;
 }
 
-/** Doctor selects live source reads only after its pre-mutation backup boundary. */
+export function isOpenClawDatabaseMaintenanceWorkerAccess(): boolean {
+  return maintenanceResources.current.getStore()?.workerAccess === true;
+}
+
 export function admitOpenClawMaintenanceLiveAuthorityReads(pathname: string): void {
   const scope = getOpenClawDatabaseMaintenanceScope();
   if (!scope?.ownsSchemaMaintenance) {
@@ -124,9 +153,9 @@ export function admitOpenClawMaintenanceLiveAuthorityReads(pathname: string): vo
     liveAuthorityReads.set(scope, admitted);
   }
   admitted.add(resolveIdentityPathViaExistingAncestorSync(pathname));
+  admitted.add(pathname);
 }
 
-/** Delayed work acquires its own resources instead of inheriting the completed scope. */
 export function runOutsideOpenClawDatabaseMaintenanceScope<T>(operation: () => T): T {
   return maintenanceResources.current.exit(operation);
 }
@@ -144,8 +173,12 @@ export function getOpenClawDatabaseMaintenanceResourceScope(
   return maintenanceResources.claims.get(resource)?.scope;
 }
 
-export function runMaintenance<T>(scope: OpenClawDatabaseMaintenanceScope, operation: () => T): T {
-  const accepted = { scope, active: true };
+export function runMaintenance<T>(
+  scope: OpenClawDatabaseMaintenanceScope,
+  operation: () => T,
+  workerAccess = isOpenClawDatabaseMaintenanceWorkerAccess(),
+): T {
+  const accepted = { scope, active: true, workerAccess };
   try {
     const result = maintenanceResources.current.run(accepted, operation);
     if (result instanceof Promise) {
@@ -164,7 +197,6 @@ export function runMaintenance<T>(scope: OpenClawDatabaseMaintenanceScope, opera
   }
 }
 
-/** Retain one exact resource claim for finite commands while its maintenance scope drains. */
 export function captureOpenClawDatabaseMaintenanceResource(
   resource: object,
   expectedScope: OpenClawDatabaseMaintenanceScope,
@@ -183,10 +215,13 @@ export function captureOpenClawDatabaseMaintenanceResource(
       assertCurrent();
       return runMaintenance(expectedScope, operation);
     },
+    async runWorker<T>(operation: () => Promise<T>): Promise<T> {
+      assertCurrent();
+      return runMaintenance(expectedScope, operation, true);
+    },
   };
 }
 
-/** A cached handle used by an independent caller remains with the ordinary cache owner. */
 export function observeOpenClawDatabaseMaintenanceResource(resource: object | undefined): void {
   if (!resource) {
     return;

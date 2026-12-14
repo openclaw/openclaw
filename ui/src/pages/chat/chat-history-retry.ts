@@ -1,21 +1,87 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
+import {
+  monotonicDeadlineAfter,
+  remainingMonotonicMs,
+} from "../../../../src/shared/monotonic-time.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import {
+  isAgentDatabaseInspectionPendingError,
+  resolveGatewayReadRetryDelayMs,
+} from "../../lib/gateway-availability.ts";
+import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts";
 
-const DEFAULT_RETRY_MS = 500;
-const MAX_RETRY_MS = 5_000;
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
 type RetryableChatReadError = GatewayRequestError | GatewayProtocolRequestTimeoutError;
 
-/** Reads are replayable; subscription acquisition first settles its coordinator's compensation. */
+export async function retryChatHistoryRead<T>(options: {
+  method: "chat.history" | "chat.startup";
+  controller: AbortController;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  isCurrent: () => boolean;
+  request: (signal: AbortSignal) => Promise<T>;
+  onRetry?: () => void;
+}): Promise<T> {
+  const { controller, method } = options;
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  let lastRetryableError: unknown;
+  const timeoutMs = options.timeoutMs ?? CHAT_HISTORY_RETRY_WINDOW_MS;
+  const deadlineAt = monotonicDeadlineAfter(timeoutMs);
+  const timeout = setTimeout(
+    () =>
+      controller.abort(
+        isAgentDatabaseInspectionPendingError(lastRetryableError)
+          ? lastRetryableError
+          : new GatewayProtocolRequestTimeoutError(
+              { method, timeoutMs, requestSent: true },
+              t("chat.historyRequestTimedOut"),
+            ),
+      ),
+    timeoutMs,
+  );
+  const shouldRetry = () =>
+    !signal.aborted && remainingMonotonicMs(deadlineAt) > 0 && options.isCurrent();
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      signal.throwIfAborted();
+      try {
+        return await options.request(signal);
+      } catch (error) {
+        if (!shouldRetry() || !isRetryableChatReadError(error, method)) {
+          throw error;
+        }
+        lastRetryableError = error;
+        options.onRetry?.();
+        await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal);
+        if (!shouldRetry()) {
+          throw error;
+        }
+      }
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function isRetryableChatReadError(
   err: unknown,
   method: string,
 ): err is RetryableChatReadError {
   if (err instanceof GatewayProtocolRequestTimeoutError) {
     return err.method === method;
+  }
+  if (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) {
+    return true;
   }
   if (
     !(err instanceof GatewayRequestError) ||
@@ -24,28 +90,22 @@ export function isRetryableChatReadError(
   ) {
     return false;
   }
-  const details = err.details;
-  if (!details || typeof details !== "object") {
-    return true;
-  }
-  const detailMethod = (details as { method?: unknown }).method;
+  const detailMethod = asOptionalRecord(err.details)?.method;
   return typeof detailMethod !== "string" || detailMethod === method;
 }
 
+export function isChatSubscriptionTargetChanged(error: unknown): boolean {
+  return (
+    error instanceof GatewayRequestError &&
+    isGatewaySessionTargetChangedError(error, "sessions.messages.subscribe")
+  );
+}
+
 export function formatChatHistoryLoadError(error: unknown): string {
+  if (isAgentDatabaseInspectionPendingError(error)) {
+    return t("chat.agentDatabaseWarming");
+  }
   return error instanceof GatewayProtocolRequestTimeoutError
     ? t("chat.historyRequestTimedOut")
     : formatUiError(error);
-}
-
-export function resolveChatReadRetryDelayMs(err: RetryableChatReadError, attempt = 0): number {
-  if (
-    err instanceof GatewayRequestError &&
-    typeof err.retryAfterMs === "number" &&
-    Number.isFinite(err.retryAfterMs)
-  ) {
-    // Server hints are minimum waits; the owning consumer deadline bounds the operation.
-    return Math.max(err.retryAfterMs, 100);
-  }
-  return Math.min(DEFAULT_RETRY_MS * 2 ** Math.min(attempt, 4), MAX_RETRY_MS);
 }

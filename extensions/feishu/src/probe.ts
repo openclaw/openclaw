@@ -1,22 +1,13 @@
 import { createHash } from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  isFutureDateTimestampMs,
-  resolveExpiresAtMsFromDurationMs,
-} from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeoutAndAbort } from "./async.js";
 import { createFeishuClient, type FeishuClientCredentials } from "./client.js";
 import type { FeishuProbeResult } from "./types.js";
 
-/** Cache probe results to reduce repeated health-check calls.
- * Gateway health checks call probeFeishu() every minute; without caching this
- * burns ~43,200 calls/month, easily exceeding Feishu's free-tier quota.
- * Successful bot info is effectively static, while failures are cached briefly
- * to avoid hammering the API during transient outages. */
 const probeCache = new Map<string, { result: FeishuProbeResult; expiresAt: number }>();
-const PROBE_SUCCESS_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const PROBE_ERROR_TTL_MS = 60 * 1000; // 1 minute
+const PROBE_SUCCESS_TTL_MS = 10 * 60 * 1000;
+const PROBE_ERROR_TTL_MS = 60 * 1000;
 const MAX_PROBE_CACHE_SIZE = 64;
 const FEISHU_PROBE_REQUEST_TIMEOUT_MS = 10_000;
 type ProbeFeishuOptions = {
@@ -43,8 +34,6 @@ type FeishuAiAgentRegistrationResult =
     };
 
 function buildProbeCacheKey(creds: FeishuClientCredentials): string {
-  // Account ids survive config reloads. Bind cached health and identity to the
-  // complete credentials so a reconfigured account must perform a fresh probe.
   const identity = [creds.accountId ?? null, creds.appId, creds.appSecret, creds.domain ?? null];
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
@@ -54,12 +43,7 @@ function setCachedProbeResult(
   result: FeishuProbeResult,
   ttlMs: number,
 ): FeishuProbeResult {
-  const expiresAt = resolveExpiresAtMsFromDurationMs(ttlMs);
-  if (expiresAt === undefined) {
-    probeCache.delete(cacheKey);
-    return result;
-  }
-  probeCache.set(cacheKey, { result, expiresAt });
+  probeCache.set(cacheKey, { result, expiresAt: performance.now() + ttlMs });
   pruneMapToMaxSize(probeCache, MAX_PROBE_CACHE_SIZE);
   return result;
 }
@@ -78,19 +62,18 @@ export async function probeFeishu(
     return {
       ok: false,
       appId: creds.appId,
-      error: "probe aborted",
+      error: "check aborted",
     };
   }
 
   const timeoutMs = options.timeoutMs ?? FEISHU_PROBE_REQUEST_TIMEOUT_MS;
 
-  // Return cached result if still valid for this exact configured identity.
   const cacheKey = buildProbeCacheKey(creds);
   const cacheError = (error: string) =>
     setCachedProbeResult(cacheKey, { ok: false, appId: creds.appId, error }, PROBE_ERROR_TTL_MS);
   const cached = probeCache.get(cacheKey);
   if (cached) {
-    if (isFutureDateTimestampMs(cached.expiresAt)) {
+    if (cached.expiresAt > performance.now()) {
       return cached.result;
     }
     probeCache.delete(cacheKey);
@@ -98,8 +81,6 @@ export async function probeFeishu(
 
   try {
     const client = createFeishuClient(creds);
-    // Bot identity is required for mention and self-message filtering. Keep it on the
-    // standard bot-info API so optional AI-agent registration cannot gate the channel.
     const responseResult = await raceWithTimeoutAndAbort(
       client.request<FeishuBotInfoResponse>({
         method: "GET",
@@ -116,11 +97,11 @@ export async function probeFeishu(
       return {
         ok: false,
         appId: creds.appId,
-        error: "probe aborted",
+        error: "check aborted",
       };
     }
     if (responseResult.status === "timeout") {
-      return cacheError(`probe timed out after ${timeoutMs}ms`);
+      return cacheError(`check timed out after ${timeoutMs}ms`);
     }
 
     const response = responseResult.value;
@@ -128,7 +109,7 @@ export async function probeFeishu(
       return {
         ok: false,
         appId: creds.appId,
-        error: "probe aborted",
+        error: "check aborted",
       };
     }
 
@@ -155,13 +136,9 @@ export async function probeFeishu(
   }
 }
 
-/**
- * Preserve Feishu's optional AI-agent registration without coupling it to health or
- * identity. Monitor startup calls this once per account and never awaits it.
- */
 export async function registerFeishuAiAgent(
   creds?: FeishuClientCredentials,
-  options: ProbeFeishuOptions = {},
+  options: Pick<ProbeFeishuOptions, "abortSignal"> = {},
 ): Promise<FeishuAiAgentRegistrationResult> {
   if (!creds?.appId || !creds?.appSecret) {
     return { ok: false, reason: "missing-credentials" };
@@ -170,7 +147,6 @@ export async function registerFeishuAiAgent(
     return { ok: false, reason: "aborted" };
   }
 
-  const timeoutMs = options.timeoutMs ?? FEISHU_PROBE_REQUEST_TIMEOUT_MS;
   try {
     const client = createFeishuClient(creds);
     const responseResult = await raceWithTimeoutAndAbort(
@@ -178,9 +154,9 @@ export async function registerFeishuAiAgent(
         method: "POST",
         url: "/open-apis/bot/v1/openclaw_bot/ping",
         data: { needBotInfo: true },
-        timeout: timeoutMs,
+        timeout: FEISHU_PROBE_REQUEST_TIMEOUT_MS,
       }),
-      { timeoutMs, abortSignal: options.abortSignal },
+      { timeoutMs: FEISHU_PROBE_REQUEST_TIMEOUT_MS, abortSignal: options.abortSignal },
     );
     if (responseResult.status === "aborted" || options.abortSignal?.aborted) {
       return { ok: false, reason: "aborted" };

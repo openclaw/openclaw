@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { executeTsdownBuildPlan, type prepareTsdownBuildExecution } from "../tsdown-build.mts";
 import {
   listCacheFiles,
@@ -36,8 +36,6 @@ function declarationReferences(file: string, contents: string, parser: NativeTyp
     node.forEachChild(visit);
   }
   source.forEachChild(visit);
-  // Parse declarations so comments cannot invent imports, and reference directives
-  // and import-equals declarations cannot hide missing staged dependencies.
   return [
     ...source.referencedFiles.map((reference) => reference.fileName),
     ...modules
@@ -52,9 +50,8 @@ function declarationReferences(file: string, contents: string, parser: NativeTyp
   ];
 }
 
-/** Publish a declaration subset only after its complete canonical build succeeds. */
 export async function publishStagedDeclarations(
-  plan: NonNullable<ReturnType<typeof prepareTsdownBuildExecution>>,
+  plan: ReturnType<typeof prepareTsdownBuildExecution>,
   sources: { output: string; required: string[] }[],
   staging: string,
   dist: string,
@@ -63,7 +60,7 @@ export async function publishStagedDeclarations(
   sealInputs?: () => void,
   concurrency: 1 | 2 = 1,
 ) {
-  if (plan.invocations.length) {
+  if (plan?.invocations.length) {
     const code = await executeTsdownBuildPlan(plan, concurrency);
     if (code !== 0) {
       throw Object.assign(new Error(`Declaration build failed with exit ${code}`), {
@@ -88,11 +85,7 @@ export async function publishStagedDeclarations(
       const relative = portableRelativePath(source.output, file);
       const target = path.join(staging, relative);
       const raw = fs.readFileSync(file, "utf8");
-      // Strip generated bundler helpers before staged bytes become the published
-      // declaration identity.
       const bytes = Buffer.from(sanitizeBundlerHelperDtsExports(raw, parser).sourceText, "utf8");
-      // Shared chunks may be identical across groups. A differing owner must
-      // fail before publication; last-writer-wins can corrupt nominal identity.
       if (fs.existsSync(target)) {
         if (!fs.readFileSync(target).equals(bytes)) {
           throw new Error(`Conflicting canonical declaration owners: ${relative}`);
@@ -108,8 +101,6 @@ export async function publishStagedDeclarations(
     [{ path: ".", extensions: [".d.ts", ".d.mts", ".d.cts"] }],
     fs,
   ).map((file) => portableRelativePath(staging, file));
-  // Invocation-written stages never pass through the source-copy sanitizer above.
-  // Normalize every staged declaration before closure checks and publication.
   for (const file of files) {
     const absolute = path.join(staging, file);
     const current = fs.readFileSync(absolute, "utf8");
@@ -124,8 +115,6 @@ export async function publishStagedDeclarations(
       throw new Error(`Missing canonical declaration: ${entry}`);
     }
   }
-  // Validate all staged relative edges before touching live declarations, including
-  // shared root chunks. The caller supplies only its owned previous inventory.
   const dependencies = new Map<string, string[]>();
   for (const file of files) {
     const targets: string[] = [];
@@ -142,8 +131,6 @@ export async function publishStagedDeclarations(
     }
     dependencies.set(file, targets);
   }
-  // Postorder makes dependencies visible before their importers. Mark before
-  // descending because declaration cycles are legal and the closure is validated.
   const visited = new Set<string>();
   const ordered: string[] = [];
   function visit(file: string) {
@@ -161,8 +148,5 @@ export async function publishStagedDeclarations(
   }
   sealInputs?.();
   publishArtifactFiles(staging, dist, ordered, previous);
-  // Main tsdown also emits hashed root/extension .d.ts into dist/ without
-  // passing through the staging sanitizer above. Sweep the live tree so
-  // undeclared bundler helpers cannot reach the published package.
   sanitizeBundlerHelperDtsExportTree(dist);
 }

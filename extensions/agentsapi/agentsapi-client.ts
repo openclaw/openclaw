@@ -11,11 +11,12 @@ import type { EventCreateParams } from "openai/resources/beta/agents/sessions/ev
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
-import { DEFAULT_NATIVE_TOOLS, type AgentsApiConfig, type AgentsApiEnvironment } from "./config.js";
+import type { AgentsApiConfig, AgentsApiEnvironment } from "./config.js";
 
 const usageSchema = z.looseObject({
   input_tokens: z.number(),
@@ -69,7 +70,6 @@ const artifactSchema = z.looseObject({
   size_bytes: z.number().int().nonnegative().safe(),
 });
 const textPartSchema = z.looseObject({ type: z.string(), text: z.string().optional() });
-// Validate native correlation and projection fields while retaining complete payloads.
 const itemSchema = z.looseObject({
   id: z.string(),
   type: z.string(),
@@ -150,7 +150,6 @@ export type AgentsApiFunctionResult =
   | { success: true; output: string }
   | { success: false; error: string };
 
-/** The SDK owns the wire protocol; OpenClaw retains native session authority. */
 export class AgentsApiClient {
   private readonly sessions: OpenAI["beta"]["agents"]["sessions"];
   private readonly environments: OpenAI["beta"]["agents"]["environments"];
@@ -162,9 +161,7 @@ export class AgentsApiClient {
   ) {
     const agents = new OpenAI({
       apiKey,
-      // Ignore OPENAI_BASE_URL while retaining the SDK's official endpoint default.
       baseURL: null,
-      // SDK retry backoff ignores aborts; preserve the harness's operation deadlines.
       maxRetries: 0,
       defaultHeaders: {
         Authorization: `Bearer ${apiKey}`,
@@ -182,7 +179,7 @@ export class AgentsApiClient {
         });
         const guarded = await fetchWithSsrFGuard({
           url,
-          init: { ...init, headers },
+          init: { ...init, headers: omitNullRequestHeaders(headers) },
           signal: init?.signal ?? undefined,
           beforeRequest: assertRequestCurrent,
         });
@@ -204,37 +201,32 @@ export class AgentsApiClient {
     signal: AbortSignal,
     instructions: string,
     model: string,
-    options?: {
-      nativeTools?: AgentsApiConfig["nativeTools"];
-      functions?: AgentToolParam.AgentToolConfigParamFunction[];
-      mcpTools?: AgentToolParam.AgentToolConfigParamMcp[];
+    options: {
+      nativeTools: AgentsApiConfig["nativeTools"];
+      functions: AgentToolParam.AgentToolConfigParamFunction[];
+      mcpTools: AgentToolParam.AgentToolConfigParamMcp[];
       files?: AgentsApiInputFile[];
       reasoning?: AgentReasoningParam;
       environment?: AgentsApiEnvironment;
     },
   ): Promise<string> {
-    const environment: AgentsApiEnvironment = options?.environment ?? { type: "openai_hosted" };
-    const tools = [
-      ...(options?.nativeTools ?? DEFAULT_NATIVE_TOOLS),
-      ...(options?.mcpTools ?? []),
-      ...(options?.functions ?? []),
-    ];
+    const environment: AgentsApiEnvironment = options.environment ?? { type: "openai_hosted" };
+    const tools = [...options.nativeTools, ...options.mcpTools, ...options.functions];
     const body = {
       agent: {
         model,
         instructions,
-        reasoning: options?.reasoning,
+        reasoning: options.reasoning,
         multi_agent: { enabled: false },
       },
       environment:
         environment.type === "openai_hosted"
-          ? { ...environment, files: options?.files ?? [] }
+          ? { ...environment, files: options.files ?? [] }
           : environment,
     };
     const session = await this.sessions.create(body, {
       signal,
       headers: { "Idempotency-Key": randomUUID() },
-      // The SDK body override forwards new tool types/options before its types catch up.
       body: { ...body, agent: { ...body.agent, tools } },
     });
     this.assertCurrent();
@@ -280,7 +272,6 @@ export class AgentsApiClient {
       {
         signal,
         headers: { "Idempotency-Key": randomUUID() },
-        // The API supports agent updates; this SDK version types only metadata.
         body: { agent: { reasoning: { effort: effort ?? null } } },
       },
     );
@@ -329,7 +320,6 @@ export class AgentsApiClient {
         session.environment.type === "self_hosted" &&
         action.environment_id === session.environment.id
       ) {
-        // The operator's executor connects independently; keep the event stream open.
         continue;
       }
       if (action.type !== "function_call") {
@@ -564,7 +554,6 @@ export class AgentsApiClient {
 
   async cancel(sessionId: string, signal: AbortSignal): Promise<void> {
     await this.submitEvents(sessionId, [{ type: "agent.session.input.cancel" }], signal);
-    // The input acknowledgement is not a settlement barrier for hosted work.
     while (true) {
       const session = await this.session(sessionId, signal);
       if (session.status === "idle" || session.status === "failed") {
@@ -600,7 +589,6 @@ export class AgentsApiClient {
     events: EventCreateParams["events"],
     signal: AbortSignal,
   ): Promise<void> {
-    // Retry this submission, not a new turn: its payload and key must stay together.
     const params: EventCreateParams = { events, "Idempotency-Key": randomUUID() };
     await retryAsync(
       async () => {

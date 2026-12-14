@@ -1,12 +1,21 @@
-/** Validates persisted cron job records before loading them from disk/state. */
 import {
   asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
+import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
-import { isSystemOwnedCronPayloadKind, type CronJobState } from "./types.js";
+import {
+  isAutomationLastMeaningfulResult,
+  isCronCyberAccessProgram,
+} from "./persisted-validators.generated.js";
+import { decodePluginCommandSchedule } from "./plugin-command-schedule.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "./plugin-command-schedule.types.js";
+import { isCronEventSchedule } from "./source-schedule.js";
+import { decodeCronStreamOperatorSource } from "./stream-operator-source.js";
+import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
+import type { CronJobState } from "./types.js";
 
 const CRON_STATE_TIMESTAMP_FIELDS = [
   "nextRunAtMs",
@@ -40,8 +49,17 @@ function getInvalidCronJobStateTimestampField(state: unknown): string | undefine
   return atMs !== undefined && !isValidStateTimestamp(atMs) ? "autoDisabled.atMs" : undefined;
 }
 
-/** Rejects caller-authored state timestamps that cannot round-trip through Date and SQLite. */
 export function assertCronJobStateTimestamps(state: Partial<CronJobState>): void {
+  if (Object.hasOwn(state, "pluginCommandRuns")) {
+    throw new Error(
+      "cron state.pluginCommandRuns is private launch accounting and cannot be authored",
+    );
+  }
+  if (Object.hasOwn(state, "pluginCommandBinding")) {
+    throw new Error(
+      "cron state.pluginCommandBinding is private restart continuity and cannot be authored",
+    );
+  }
   const invalidField = getInvalidCronJobStateTimestampField(state);
   if (invalidField) {
     throw new Error(
@@ -50,18 +68,18 @@ export function assertCronJobStateTimestamps(state: Partial<CronJobState>): void
   }
 }
 
-/** Structural rejection code for persisted cron jobs that cannot be loaded safely. */
 type InvalidPersistedCronJobReason =
   | "missing-id"
   | "missing-schedule"
   | "invalid-schedule"
   | "invalid-state"
+  | "invalid-plugin-command"
+  | "invalid-execution-policy"
   | "unsatisfiable-schedule"
   | "invalid-trigger"
   | "missing-payload"
   | "invalid-payload";
 
-/** Returns the first structural reason a persisted cron job cannot be loaded safely. */
 export function getInvalidPersistedCronJobReason(
   candidate: Record<string, unknown>,
 ): InvalidPersistedCronJobReason | null {
@@ -69,8 +87,48 @@ export function getInvalidPersistedCronJobReason(
   if (typeof id !== "string" || !id.trim()) {
     return "missing-id";
   }
+  const lastMeaningfulResult = asRecord(candidate.state).lastMeaningfulResult;
+  if (
+    lastMeaningfulResult !== undefined &&
+    !isAutomationLastMeaningfulResult(lastMeaningfulResult)
+  ) {
+    return "invalid-state";
+  }
   if (getInvalidCronJobStateTimestampField(candidate.state)) {
     return "invalid-state";
+  }
+  if (candidate.pluginCommand !== undefined) {
+    try {
+      decodePluginCommandSchedule(candidate.pluginCommand);
+    } catch {
+      return "invalid-plugin-command";
+    }
+  }
+  if (
+    candidate.cyberAccessProgram !== undefined &&
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
+      (asRecord(candidate.payload).kind !== "agentTurn" &&
+        asRecord(candidate.payload).kind !== "accessAgentTurn"))
+  ) {
+    return "invalid-execution-policy";
+  }
+  if (candidate.idleOnly !== undefined && typeof candidate.idleOnly !== "boolean") {
+    return "invalid-execution-policy";
+  }
+  if (candidate.activeHours !== undefined) {
+    const { start, end, timezone } = asRecord(candidate.activeHours);
+    if (
+      typeof start !== "string" ||
+      typeof end !== "string" ||
+      (timezone !== undefined && typeof timezone !== "string")
+    ) {
+      return "invalid-execution-policy";
+    }
+    try {
+      assertCronActiveHours({ start, end, timezone });
+    } catch {
+      return "invalid-execution-policy";
+    }
   }
   const schedule = candidate.schedule;
   if (!schedule || Array.isArray(schedule)) {
@@ -80,8 +138,6 @@ export function getInvalidPersistedCronJobReason(
   if (!legacySchedule && typeof schedule !== "object") {
     return "missing-schedule";
   }
-  // String schedules are a shipped legacy shape. Doctor canonicalizes them;
-  // runtime validation must still check their trigger and payload fields.
   const scheduleRecord = asRecord(schedule);
   const scheduleKind = scheduleRecord.kind;
   if (
@@ -90,8 +146,30 @@ export function getInvalidPersistedCronJobReason(
     scheduleKind !== "every" &&
     scheduleKind !== "cron" &&
     scheduleKind !== "on-exit" &&
-    scheduleKind !== "stream"
+    scheduleKind !== "stream" &&
+    scheduleKind !== "event" &&
+    scheduleKind !== "sandbox-stream"
   ) {
+    return "invalid-schedule";
+  }
+  if (
+    (scheduleKind === "sandbox-stream" || candidate.streamSandbox !== undefined) &&
+    ((scheduleKind !== "stream" && scheduleKind !== "sandbox-stream") ||
+      !parseCronStreamSandboxTarget(candidate.streamSandbox))
+  ) {
+    return "invalid-schedule";
+  }
+  if (candidate.streamOperatorSource !== undefined) {
+    if (scheduleKind !== "stream" || candidate.streamSandbox !== undefined) {
+      return "invalid-execution-policy";
+    }
+    try {
+      decodeCronStreamOperatorSource(candidate.streamOperatorSource);
+    } catch {
+      return "invalid-execution-policy";
+    }
+  }
+  if (scheduleKind === "event" && !isCronEventSchedule(schedule)) {
     return "invalid-schedule";
   }
   if (scheduleKind === "at") {
@@ -129,13 +207,9 @@ export function getInvalidPersistedCronJobReason(
       return "invalid-schedule";
     }
   }
-  if (scheduleKind === "stream") {
+  if (scheduleKind === "stream" || scheduleKind === "sandbox-stream") {
     const command = scheduleRecord.command;
     const mode = scheduleRecord.mode ?? "line";
-    // Batching fields are optional but, when present, must be safe integers:
-    // cronStreamScheduleKey -> resolveCronStreamBatching throws otherwise, and
-    // one such throw would abort the single-pass stream reconcile and block
-    // every valid stream job. Quarantine the row here instead.
     const batchFieldValid = (value: unknown) =>
       value === undefined || asSafeIntegerInRange(value, {}) !== undefined;
     if (
@@ -166,7 +240,8 @@ export function getInvalidPersistedCronJobReason(
       typeof script !== "string" ||
       script.trim().length === 0 ||
       scheduleKind === "at" ||
-      scheduleKind === "on-exit"
+      scheduleKind === "on-exit" ||
+      scheduleKind === "event"
     ) {
       return "invalid-trigger";
     }
@@ -176,13 +251,34 @@ export function getInvalidPersistedCronJobReason(
     return "missing-payload";
   }
   const payloadRecord = payload as Record<string, unknown>;
-  const payloadKind = payloadRecord.kind;
+  if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
+    return "invalid-execution-policy";
+  }
+  const payloadKind =
+    payloadRecord.kind === "accessAgentTurn"
+      ? "agentTurn"
+      : payloadRecord.kind === "operatorScript"
+        ? "script"
+        : payloadRecord.kind;
+  if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
+    const stored =
+      payloadKind === "pluginCommand" &&
+      Object.keys(payloadRecord).every((key) => key === "kind" || key === "toolsAllow");
+    const decoded =
+      payloadKind === "agentTurn" && payloadRecord.message === PLUGIN_COMMAND_SCHEDULE_MESSAGE;
+    return candidate.pluginCommand !== undefined &&
+      (stored || decoded) &&
+      Array.isArray(payloadRecord.toolsAllow) &&
+      payloadRecord.toolsAllow.every((tool) => typeof tool === "string") &&
+      scheduleKind !== "event"
+      ? null
+      : "invalid-payload";
+  }
   if (
     payloadKind !== "systemEvent" &&
     payloadKind !== "agentTurn" &&
     payloadKind !== "command" &&
-    payloadKind !== "script" &&
-    !isSystemOwnedCronPayloadKind(payloadKind)
+    payloadKind !== "script"
   ) {
     return "invalid-payload";
   }
@@ -200,6 +296,17 @@ export function getInvalidPersistedCronJobReason(
   ) {
     return "invalid-payload";
   }
+  if (scheduleKind === "event" && payloadKind !== "agentTurn") {
+    return "invalid-payload";
+  }
+  if (
+    payloadKind === "agentTurn" &&
+    ["skipIfScratchEmpty", "includeReasoning"].some(
+      (field) => payloadRecord[field] !== undefined && typeof payloadRecord[field] !== "boolean",
+    )
+  ) {
+    return "invalid-payload";
+  }
   if (payloadKind === "command") {
     const argv = payloadRecord.argv;
     if (
@@ -209,7 +316,7 @@ export function getInvalidPersistedCronJobReason(
     ) {
       return "invalid-payload";
     }
-    if (scheduleKind === "stream") {
+    if (scheduleKind === "stream" || scheduleKind === "sandbox-stream") {
       return "invalid-payload";
     }
   }

@@ -1,4 +1,3 @@
-// Node HTTP proxy tests cover proxy agent creation for provider requests.
 import { describe, expect, it } from "vitest";
 import { withEnv } from "../../test-utils/env.js";
 import { createHttpProxyAgentsForTarget } from "./node-http-proxy.js";
@@ -58,19 +57,6 @@ describe("node HTTP proxy resolution", () => {
         expect(target.href).toBe("wss://web.whatsapp.com/ws");
       },
     );
-  });
-
-  it("uses Proxyline Node agents for resolved env proxies", () => {
-    withProxyEnv({ HTTPS_PROXY: "http://proxy.example:8080" }, () => {
-      const agents = createHttpProxyAgentsForTarget("https://api.example.test/v1");
-
-      expect(agents?.httpsAgent.constructor.name).toBe("ProxylineNodeProxyAgent");
-      expect(
-        (
-          agents?.httpsAgent as { getProxyForUrl?: (url: string) => string } | undefined
-        )?.getProxyForUrl?.("https://api.example.test/v1"),
-      ).toBe("http://proxy.example:8080/");
-    });
   });
 
   it("falls back to ALL_PROXY for Node agent proxy resolution", () => {

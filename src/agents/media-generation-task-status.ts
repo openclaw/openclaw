@@ -7,7 +7,6 @@ import {
 
 export const IMAGE_GENERATION_TASK_KIND = "image_generation";
 
-/** Image generation keeps multi-task status and prompt-specific duplicate lookup. */
 export const {
   listActiveTasksForSession: listActiveImageGenerationTasksForSession,
   findDuplicateGuardTaskForSession: findDuplicateGuardImageGenerationTaskForSession,
@@ -53,11 +52,13 @@ export const {
   promptCompletionLabel: "videos",
 });
 
-/** Shared by embedded and CLI prompts; all sections use this turn's owner snapshot. */
+export const MEDIA_TASKS_HEADING = "## Media Generation Tasks";
+
 export async function buildMediaTaskRuntimeContext(params: {
   capabilityToolNames: ReadonlySet<string>;
   sessionKey?: string;
   agentId: string;
+  includeEmptySnapshots?: boolean;
 }): Promise<string | undefined> {
   const sections = [
     ["image_generate", IMAGE_GENERATION_TASK_KIND],
@@ -70,14 +71,14 @@ export async function buildMediaTaskRuntimeContext(params: {
   }
   const sessionKey = normalizeOptionalString(params.sessionKey);
   const tasks = sessionKey ? listMediaGenerationOperations(sessionKey, params.agentId) : [];
-  const facts = enabled.map(
-    ([tool, taskKind]) =>
-      buildActiveMediaGenerationTaskPromptContext({
-        tasks,
-        agentId: params.agentId,
-        taskKind,
-        sourcePrefix: tool,
-      }) ?? `- tool=${tool}; none`,
-  );
-  return ["## Media Generation Tasks", ...facts].join("\n");
+  const facts = enabled.flatMap(([tool, taskKind]) => {
+    const text = buildActiveMediaGenerationTaskPromptContext({
+      tasks,
+      agentId: params.agentId,
+      taskKind,
+      sourcePrefix: tool,
+    });
+    return text ? [text] : params.includeEmptySnapshots ? [`- tool=${tool}; none`] : [];
+  });
+  return facts.length ? [MEDIA_TASKS_HEADING, ...facts].join("\n") : undefined;
 }

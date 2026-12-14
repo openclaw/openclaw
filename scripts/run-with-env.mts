@@ -1,4 +1,3 @@
-// Runs a command with inline KEY=value assignments while preserving signal behavior.
 import { spawn } from "node:child_process";
 import { terminateManagedChild } from "./lib/managed-child-process.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
@@ -9,9 +8,6 @@ const USAGE =
 const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 type ForwardedSignal = "SIGHUP" | "SIGINT" | "SIGTERM";
 
-/**
- * Detects help requests before the command separator.
- */
 export function isRunWithEnvHelpRequest(argv: readonly string[]) {
   for (const arg of argv) {
     if (arg === "--") {
@@ -24,9 +20,6 @@ export function isRunWithEnvHelpRequest(argv: readonly string[]) {
   return false;
 }
 
-/**
- * Parses KEY=value assignments and the command following --.
- */
 export function parseRunWithEnvArgs(argv: string[]) {
   const separatorIndex = argv.indexOf("--");
   if (separatorIndex <= 0 || separatorIndex === argv.length - 1) {
@@ -50,10 +43,6 @@ export function parseRunWithEnvArgs(argv: string[]) {
   return { env, command, args };
 }
 
-/**
- * Resolves bare Node command names to the current executable so wrapper and child use the same
- * runtime. Windows command lookup is case-insensitive; explicit paths remain caller-owned.
- */
 export function resolveSpawnCommand(
   command: string,
   args: string[],
@@ -63,14 +52,8 @@ export function resolveSpawnCommand(
   const normalizedCommand = platform === "win32" ? command.toLowerCase() : command;
   const isNodeCommand =
     normalizedCommand === "node" || (platform === "win32" && normalizedCommand === "node.exe");
-  if (isNodeCommand) {
-    return {
-      command: execPath,
-      args,
-    };
-  }
   return {
-    command,
+    command: isNodeCommand ? execPath : command,
     args,
   };
 }
@@ -85,9 +68,6 @@ export function resolveForceKillDelayMs(env: NodeJS.ProcessEnv = process.env) {
   return Math.min(parsed, MAX_TIMER_TIMEOUT_MS);
 }
 
-/**
- * Signals the wrapped command tree when this small parent wrapper is stopped.
- */
 function main(argv: string[] = process.argv.slice(2)) {
   if (isRunWithEnvHelpRequest(argv)) {
     console.log(USAGE);
@@ -95,15 +75,9 @@ function main(argv: string[] = process.argv.slice(2)) {
   }
 
   let parsed: ReturnType<typeof parseRunWithEnvArgs>;
+  let forceKillDelayMs: number;
   try {
     parsed = parseRunWithEnvArgs(argv);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(2);
-  }
-
-  let forceKillDelayMs;
-  try {
     forceKillDelayMs = resolveForceKillDelayMs();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
@@ -122,9 +96,6 @@ function main(argv: string[] = process.argv.slice(2)) {
   });
   let forwardedSignal: ForwardedSignal | undefined;
   let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-  // Keep the child in the foreground process group so TTY signals such as
-  // Ctrl-C, Ctrl-Z, and window resizes stay native. Forward direct wrapper
-  // shutdown signals that would otherwise only kill this small parent process.
   const forwardedSignals: ForwardedSignal[] = useChildProcessGroup
     ? ["SIGTERM", "SIGHUP", "SIGINT"]
     : ["SIGTERM", "SIGHUP"];

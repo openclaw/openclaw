@@ -1,24 +1,18 @@
-/** Compiles, matches, and expands secret target registry path patterns. */
 import type { ConcreteConfigPathSegment } from "../shared/dot-path.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { isRecord, parseDotPath } from "./shared.js";
 import type { SecretTargetRegistryEntry } from "./target-registry-types.js";
 
-/** Tokenized segment in a secret target path pattern. */
 type PathPatternToken =
   | { kind: "literal"; value: string }
   | { kind: "wildcard" }
   | { kind: "array"; field: string };
 
-/** Registry entry with compiled path/ref pattern tokens. */
 export type CompiledTargetRegistryEntry = SecretTargetRegistryEntry & {
   pathTokens: PathPatternToken[];
-  pathDynamicTokenCount: number;
   refPathTokens?: PathPatternToken[];
-  refPathDynamicTokenCount: number;
 };
 
-/** Concrete config value matched by expanding a path pattern. */
 type ExpandedPathMatch = {
   segments: ConcreteConfigPathSegment[];
   captures: ConcreteConfigPathSegment[];
@@ -29,10 +23,7 @@ function countDynamicPatternTokens(tokens: PathPatternToken[]): number {
   return tokens.filter((token) => token.kind === "wildcard" || token.kind === "array").length;
 }
 
-/**
- * Parses a dotted target pattern into literal, wildcard, and array traversal tokens.
- */
-function parsePathPattern(pathPattern: string, pathSegments?: string[]): PathPatternToken[] {
+export function parsePathPattern(pathPattern: string, pathSegments?: string[]): PathPatternToken[] {
   const segments = pathSegments ?? parseDotPath(pathPattern);
   return segments.map((segment) => {
     if (segment === "*") {
@@ -49,9 +40,6 @@ function parsePathPattern(pathPattern: string, pathSegments?: string[]): PathPat
   });
 }
 
-/**
- * Compiles a registry entry and verifies its value path/ref path wildcard shape matches.
- */
 export function compileTargetRegistryEntry(
   entry: SecretTargetRegistryEntry,
 ): CompiledTargetRegistryEntry {
@@ -63,22 +51,16 @@ export function compileTargetRegistryEntry(
   if (requiresSiblingRefPath && !refPathTokens) {
     throw new Error(`Missing refPathPattern for sibling_ref target: ${entry.id}`);
   }
-  // Value and sibling-ref paths must capture the same wildcard/array values in the same order.
   if (refPathTokens && refPathDynamicTokenCount !== pathDynamicTokenCount) {
     throw new Error(`Mismatched wildcard shape for target ref path: ${entry.id}`);
   }
   return {
     ...entry,
     pathTokens,
-    pathDynamicTokenCount,
     refPathTokens,
-    refPathDynamicTokenCount,
   };
 }
 
-/**
- * Matches concrete path segments against compiled pattern tokens and returns dynamic captures.
- */
 export function matchPathTokens(
   segments: readonly ConcreteConfigPathSegment[],
   tokens: PathPatternToken[],
@@ -101,7 +83,6 @@ export function matchPathTokens(
       if (value === undefined || value === "") {
         return null;
       }
-      // Capture order must match materializePathTokens for sibling ref path reconstruction.
       captures.push(value);
       index += 1;
       continue;
@@ -125,9 +106,6 @@ export function matchPathTokens(
   return index === segments.length ? { captures } : null;
 }
 
-/**
- * Rebuilds a concrete path from tokens and captures produced by matchPathTokens/expandPathTokens.
- */
 export function materializePathTokens(
   tokens: PathPatternToken[],
   captures: ConcreteConfigPathSegment[],
@@ -161,10 +139,11 @@ export function materializePathTokens(
   return captureIndex === captures.length ? out : null;
 }
 
-/**
- * Expands a pattern across a config object and returns every matching value with captures.
- */
-export function expandPathTokens(root: unknown, tokens: PathPatternToken[]): ExpandedPathMatch[] {
+export function expandPathTokens(
+  root: unknown,
+  tokens: PathPatternToken[],
+  options: { requireOwnKeys?: boolean } = {},
+): ExpandedPathMatch[] {
   const out: ExpandedPathMatch[] = [];
   const walk = (
     node: unknown,
@@ -180,18 +159,10 @@ export function expandPathTokens(root: unknown, tokens: PathPatternToken[]): Exp
     const isLeaf = tokenIndex === tokens.length - 1;
 
     if (token.kind === "literal") {
-      if (!isRecord(node)) {
+      if (!isRecord(node) || (options.requireOwnKeys && !Object.hasOwn(node, token.value))) {
         return;
       }
-      if (isLeaf) {
-        out.push({
-          segments: [...segments, token.value],
-          captures,
-          value: node[token.value],
-        });
-        return;
-      }
-      if (!Object.hasOwn(node, token.value)) {
+      if (!isLeaf && !Object.hasOwn(node, token.value)) {
         return;
       }
       walk(node[token.value], tokenIndex + 1, [...segments, token.value], captures);
@@ -211,7 +182,7 @@ export function expandPathTokens(root: unknown, tokens: PathPatternToken[]): Exp
       return;
     }
 
-    if (!isRecord(node)) {
+    if (!isRecord(node) || (options.requireOwnKeys && !Object.hasOwn(node, token.field))) {
       return;
     }
     const items = node[token.field];

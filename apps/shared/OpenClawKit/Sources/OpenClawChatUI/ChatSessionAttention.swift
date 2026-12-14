@@ -93,6 +93,25 @@ public struct OpenClawChatAttentionSummary: Identifiable, Equatable, Sendable {
 
 extension ChatSessionSidebarModel {
     @MainActor
+    public static func attentionSourceMatchesSession(
+        source: String,
+        sourceAgentID: String?,
+        sessionKey: String,
+        mainSessionKey: String,
+        agentID: String?,
+        sessionRoutingContract: String?) -> Bool
+    {
+        self.isSessionInActiveAgentScope(key: source, agentID: sourceAgentID, activeAgentID: agentID) &&
+            OpenClawChatViewModel.matchesCurrentSessionKey(
+                incoming: source,
+                agentId: sourceAgentID,
+                current: sessionKey,
+                mainSessionKey: mainSessionKey,
+                activeAgentId: agentID,
+                sessionRoutingContract: sessionRoutingContract)
+    }
+
+    @MainActor
     public static func attentionSummary(
         requests: [OpenClawChatAttentionRequest],
         sessions: [OpenClawChatSessionEntry],
@@ -105,16 +124,13 @@ extension ChatSessionSidebarModel {
         let pending = requests.filter { request in
             guard request.expiresAtMs > nowMs, let source = request.sessionKey else { return false }
             return sessions.contains { session in
-                let agentID = session.agentId ?? activeAgentID
-                return self.isSessionInActiveAgentScope(
-                    key: source, agentID: request.agentID, activeAgentID: agentID) &&
-                    OpenClawChatViewModel.matchesCurrentSessionKey(
-                        incoming: source,
-                        agentId: request.agentID,
-                        current: session.key,
-                        mainSessionKey: mainSessionKey,
-                        activeAgentId: agentID,
-                        sessionRoutingContract: sessionRoutingContract)
+                self.attentionSourceMatchesSession(
+                    source: source,
+                    sourceAgentID: request.agentID,
+                    sessionKey: session.key,
+                    mainSessionKey: mainSessionKey,
+                    agentID: session.agentId ?? activeAgentID,
+                    sessionRoutingContract: sessionRoutingContract)
             }
         }.sorted {
             if $0.createdAtMs != $1.createdAtMs { return $0.createdAtMs < $1.createdAtMs }
@@ -165,15 +181,18 @@ public struct OpenClawChatAttentionBadge: View {
     public let summary: OpenClawChatAttentionSummary
     private let targetID: String
     @Binding private var presentation: OpenClawChatAttentionPresentation?
+    private let showsCount: Bool
 
     public init(
         summary: OpenClawChatAttentionSummary,
         targetID: String,
-        presentation: Binding<OpenClawChatAttentionPresentation?>)
+        presentation: Binding<OpenClawChatAttentionPresentation?>,
+        showsCount: Bool = false)
     {
         self.summary = summary
         self.targetID = targetID
         self._presentation = presentation
+        self.showsCount = showsCount
     }
 
     private var selection: OpenClawChatAttentionPresentation {
@@ -203,8 +222,18 @@ public struct OpenClawChatAttentionBadge: View {
                 #if os(iOS)
                 .frame(width: 44, height: 44)
                 #else
-                .frame(width: 22, height: 22)
+                .frame(width: self.showsCount ? 32 : 22, height: self.showsCount ? 32 : 22)
                 #endif
+                .overlay(alignment: .topTrailing) {
+                    if self.showsCount {
+                        Text(self.summary.count, format: .number)
+                            .font(OpenClawChatTypography.body(size: 9, weight: .bold, relativeTo: .caption))
+                            .monospacedDigit()
+                            .padding(.horizontal, 3)
+                            .frame(minWidth: 14, minHeight: 14)
+                            .background(OpenClawChatTheme.warning.opacity(0.2), in: Capsule())
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)

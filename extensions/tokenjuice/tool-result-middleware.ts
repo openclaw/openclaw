@@ -4,8 +4,12 @@ import type {
   AgentToolResultMiddlewareEvent,
   OpenClawAgentToolResult,
 } from "openclaw/plugin-sdk/agent-harness";
+import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createTokenjuiceOpenClawEmbeddedExtension } from "./runtime-api.js";
+
+const shellToolNames = new Set(["exec", "bash", "gateway_exec", "node_exec"]);
+const retainedRuleScopes = new Set<string>();
 
 type TokenjuiceToolResultHandler = (
   event: {
@@ -20,21 +24,13 @@ type TokenjuiceToolResultHandler = (
 
 function normalizeDetails(
   event: AgentToolResultMiddlewareEvent,
-  current: OpenClawAgentToolResult,
-): unknown {
-  if (
-    (event.toolName !== "exec" && event.toolName !== "bash") ||
-    typeof event.args.command !== "string" ||
-    !event.args.command
-  ) {
-    return current.details;
+  details: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (event.toolName !== "exec" && event.toolName !== "bash") {
+    return details;
   }
-  const metadata = isRecord(current.details) ? { ...current.details } : {};
-  // Tokenjuice reads text content when `aggregated` is absent, then merges details
-  // into its response. Drop the duplicate raw copy or compaction can exceed host limits.
+  const metadata = { ...details };
   delete metadata.aggregated;
-  // A concrete status is already canonical. Other terminal hints are preserved below
-  // while supplying only the completed/failed status Tokenjuice requires.
   if (typeof metadata.status === "string" && metadata.status.trim()) {
     return metadata;
   }
@@ -48,49 +44,97 @@ function normalizeDetails(
     (typeof rawExitCode === "number" && Number.isFinite(rawExitCode) && rawExitCode !== 0);
   const exitCode =
     typeof rawExitCode === "number" && Number.isFinite(rawExitCode) ? rawExitCode : failed ? 1 : 0;
-  return {
-    ...metadata,
-    status: failed ? "failed" : "completed",
-    exitCode,
-  };
+  metadata.status = failed ? "failed" : "completed";
+  metadata.exitCode = exitCode;
+  return metadata;
 }
 
-export function createTokenjuiceAgentToolResultMiddleware(): AgentToolResultMiddleware {
-  const handlers: TokenjuiceToolResultHandler[] = [];
+export function createTokenjuiceAgentToolResultMiddleware(
+  logger: Pick<PluginLogger, "warn">,
+): AgentToolResultMiddleware {
+  let handler: TokenjuiceToolResultHandler | undefined;
+  let warned = false;
   createTokenjuiceOpenClawEmbeddedExtension()({
-    on(event, handler) {
+    on(event, registeredHandler) {
       if (event === "tool_result") {
-        handlers.push(handler as TokenjuiceToolResultHandler);
+        handler = registeredHandler as TokenjuiceToolResultHandler;
       }
     },
   });
 
   return async (event) => {
-    let current = event.result;
-    const workdir = event.args.workdir;
-    const cwd = event.cwd?.trim()
-      ? event.cwd
-      : typeof workdir === "string" && workdir.trim()
-        ? workdir
-        : process.cwd();
-    for (const handler of handlers) {
-      const next = await handler(
-        {
-          toolName: event.toolName,
-          input: event.args,
-          content: current.content,
-          details: normalizeDetails(event, current),
-          isError: event.isError,
-        },
-        { cwd },
-      );
-      if (next) {
-        current = Object.assign({}, current, {
-          content: next.content ?? current.content,
-          details: next.details ?? current.details,
-        });
-      }
+    const { args, result: current, toolName } = event;
+    if (
+      !handler ||
+      !shellToolNames.has(toolName) ||
+      "code" in args ||
+      typeof args.command !== "string" ||
+      !args.command.trim()
+    ) {
+      return undefined;
     }
-    return current === event.result ? undefined : { result: current };
+    const originalDetails = isRecord(current.details) ? current.details : undefined;
+    if (
+      originalDetails?.timedOut === true ||
+      originalDetails?.noOutputTimedOut === true ||
+      isRecord(originalDetails?.spill)
+    ) {
+      return undefined;
+    }
+    const details = normalizeDetails(event, originalDetails);
+    if (details?.status !== "completed" && details?.status !== "failed") {
+      return undefined;
+    }
+    const { workdir } = args;
+    const detailsCwd = details.cwd;
+    const cwd =
+      typeof workdir === "string" && workdir.trim()
+        ? workdir
+        : typeof detailsCwd === "string" && detailsCwd.trim()
+          ? detailsCwd
+          : event.cwd?.trim()
+            ? event.cwd
+            : process.cwd();
+    try {
+      let next;
+      try {
+        next = await handler(
+          { toolName, input: args, content: current.content, details, isError: event.isError },
+          { cwd },
+        );
+      } finally {
+        retainedRuleScopes.add(cwd);
+        if (retainedRuleScopes.size >= 128) {
+          const { clearRuleCache } = await import("tokenjuice");
+          clearRuleCache();
+          retainedRuleScopes.clear();
+        }
+      }
+      if (!next) {
+        return undefined;
+      }
+      const nextDetails = next.details ?? details;
+      return {
+        result: Object.assign({}, current, {
+          content: next.content ?? current.content,
+          details:
+            next.content && isRecord(nextDetails)
+              ? {
+                  ...nextDetails,
+                  aggregated: next.content
+                    .filter((block) => block.type === "text")
+                    .map((block) => block.text)
+                    .join("\n"),
+                }
+              : nextDetails,
+        }),
+      };
+    } catch {
+      if (!warned) {
+        warned = true;
+        logger.warn("Tokenjuice could not compact shell output; keeping the original result.");
+      }
+      return undefined;
+    }
   };
 }

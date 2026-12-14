@@ -1,6 +1,4 @@
-// Manages exec approval policy, allowlist entries, and host targeting.
 import {
-  normalizeExecApprovalsInternal,
   resolveExecApprovalsDisplayPath,
   resolveExecApprovalsSocketPath,
 } from "./exec-approvals-config.js";
@@ -10,8 +8,12 @@ import type {
   ExecApprovalsResolved,
   ExecApprovalsSnapshot,
 } from "./exec-approvals-core.js";
-import { resolveExecApprovalsFromFilePrepared } from "./exec-approvals-resolver.js";
-import { ensureExecApprovalsSnapshot, loadExecApprovals } from "./exec-approvals-store.js";
+import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
+import { readExecApprovalsSocket } from "./exec-approvals-socket.js";
+import {
+  ensureExecApprovalsSnapshot,
+  loadExecApprovalsReadOnlyAsync,
+} from "./exec-approvals-store.js";
 import { expandHomePrefix } from "./home-dir.js";
 
 export * from "./exec-approvals-analysis.js";
@@ -23,14 +25,18 @@ export type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.ty
 export type { ExecApprovalsDefaultOverrides } from "./exec-approvals-contracts.js";
 export {
   DEFAULT_EXEC_APPROVAL_ASK_FALLBACK,
-  mergeExecApprovalsSocketDefaults,
+  getLegacyExecApprovalsAgentError,
+  normalizeExecApprovalsInternal as normalizeExecApprovals,
   resolveExecApprovalsDisplayPath,
 } from "./exec-approvals-config.js";
+export { resolveExecApprovalsFromFileInternal as resolveExecApprovalsFromFile } from "./exec-approvals-resolver.js";
 export {
   ensureExecApprovalsSnapshot,
   loadExecApprovals,
   loadExecApprovalsReadOnly,
+  loadExecApprovalsReadOnlyAsync,
   readExecApprovalsSnapshot,
+  readExecApprovalsSnapshotAsync,
   restoreExecApprovalsSnapshotLocked,
   updateExecApprovals,
   withAgentExecApprovalsRemoved,
@@ -41,7 +47,6 @@ export function redactExecApprovals(
 ): Omit<ExecApprovalsSnapshot, "raw"> {
   const { raw: _raw, ...rest } = snapshot;
   const socketPath = snapshot.file.socket?.path?.trim();
-  // Socket connection material is runtime-only; presentation boundaries need only its path.
   return {
     ...rest,
     file: {
@@ -49,15 +54,6 @@ export function redactExecApprovals(
       socket: socketPath ? { path: socketPath } : undefined,
     },
   };
-}
-
-export function normalizeExecApprovals(file: ExecApprovalsFile): ExecApprovalsFile {
-  const socketPath = file.socket?.path?.trim();
-  const token = file.socket?.token?.trim();
-  return normalizeExecApprovalsInternal({
-    ...file,
-    socket: { path: socketPath, token },
-  });
 }
 
 function shapeResolvedExecApprovals(params: {
@@ -68,7 +64,7 @@ function shapeResolvedExecApprovals(params: {
   socket: "none" | "persisted";
 }): ExecApprovalsResolved {
   const defaultSocketPath = resolveExecApprovalsSocketPath();
-  return resolveExecApprovalsFromFile({
+  return resolveExecApprovalsFromFileInternal({
     file: params.file,
     agentId: params.agentId,
     overrides: params.overrides,
@@ -81,33 +77,25 @@ function shapeResolvedExecApprovals(params: {
   });
 }
 
-function resolveExecApprovalsWithoutSocket(params: {
-  file: ExecApprovalsFile;
-  filePath: string;
-  agentId?: string;
-  overrides?: ExecApprovalsDefaultOverrides;
-}): ExecApprovalsResolved | null {
-  const resolved = shapeResolvedExecApprovals({ ...params, socket: "none" });
-  const noPrompt =
-    (resolved.agent.security === "full" || resolved.agent.security === "deny") &&
-    resolved.agent.ask === "off";
-  return noPrompt && !params.file.socket?.token?.trim() ? resolved : null;
-}
-
 export async function resolveExecApprovalsLocked(
   agentId?: string,
   overrides?: ExecApprovalsDefaultOverrides,
 ): Promise<ExecApprovalsResolved> {
   const filePath = resolveExecApprovalsDisplayPath();
   if (!overrides?.requireSocket) {
-    const file = loadExecApprovals();
-    const resolved = resolveExecApprovalsWithoutSocket({
+    const file = await loadExecApprovalsReadOnlyAsync();
+    const resolved = shapeResolvedExecApprovals({
       file,
       filePath,
       agentId,
       overrides,
+      socket: "none",
     });
-    if (resolved) {
+    if (
+      (resolved.agent.security === "full" || resolved.agent.security === "deny") &&
+      resolved.agent.ask === "off" &&
+      !(await readExecApprovalsSocket())?.socket_token?.trim()
+    ) {
       return resolved;
     }
   }
@@ -117,24 +105,6 @@ export async function resolveExecApprovalsLocked(
     agentId,
     overrides,
     socket: "persisted",
-  });
-}
-
-export function resolveExecApprovalsFromFile(params: {
-  file: ExecApprovalsFile;
-  agentId?: string;
-  overrides?: ExecApprovalsDefaultOverrides;
-  path?: string;
-  socketPath?: string;
-  token?: string;
-}): ExecApprovalsResolved {
-  const rawFile = params.file;
-  const file = normalizeExecApprovals(params.file);
-  return resolveExecApprovalsFromFilePrepared({
-    ...params,
-    rawFile,
-    file,
-    token: params.token ?? file.socket?.token ?? "",
   });
 }
 
@@ -158,8 +128,5 @@ export {
   resolveDurableExecApprovalRequirement,
 } from "./exec-approvals-allow-always.js";
 export type { AllowAlwaysPersistenceDecision } from "./exec-approvals-contracts.js";
-export {
-  commitExecAuthorizationLocked,
-  recordAllowlistMatchesUse,
-} from "./exec-approvals-authorization.js";
+export { commitExecAuthorizationLocked } from "./exec-approvals-authorization.js";
 export type { ExecApprovalUsageAuthorization } from "./exec-approvals-authorization.js";

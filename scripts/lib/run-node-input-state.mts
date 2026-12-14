@@ -1,5 +1,4 @@
 import type { SpawnSyncOptionsWithStringEncoding } from "node:child_process";
-// Canonical watched-input state shared by artifact producers and freshness readers.
 import { createHash } from "node:crypto";
 import type fs from "node:fs";
 import { createRequire } from "node:module";
@@ -11,6 +10,7 @@ import {
   normalizeRunNodePath as normalizePath,
   runNodeWatchedPaths,
 } from "../run-node-watch-paths.mts";
+import { CLI_DIAGNOSTIC_COMPANIONS } from "../runtime-postbuild-shared.mjs";
 import {
   BUNDLED_PLUGIN_BUILD_ENV_NAMES,
   collectSourceCheckoutPluginBuildEntries,
@@ -40,6 +40,9 @@ export type BundledPluginBuildEntry = ReturnType<
 >[number] & {
   hasManifest: boolean;
 };
+const cliDiagnosticSources = new Set(
+  CLI_DIAGNOSTIC_COMPANIONS.map((fileName) => `src/cli/${fileName}`),
+);
 export const runtimePostBuildWatchedPaths = [
   "scripts/check-built-plugin-control-plane-modules.mts",
   "scripts/copy-bundled-plugin-metadata.mjs",
@@ -59,6 +62,7 @@ export const runtimePostBuildWatchedPaths = [
   "scripts/write-build-info.ts",
   "scripts/write-official-channel-catalog.mjs",
   "scripts/write-official-channel-catalog.mts",
+  ...cliDiagnosticSources,
   BUNDLED_PLUGIN_ROOT_DIR,
 ];
 const runtimePostBuildScriptPaths = new Set(
@@ -74,7 +78,6 @@ const readGitStatus = (
   try {
     const result = deps.spawnSync(
       "git",
-      // NUL framing preserves filenames; separate delete/add records keep both rename sides.
       [
         "status",
         "--porcelain=v1",
@@ -120,7 +123,10 @@ export const hasDirtySourceTree = (deps: RunNodeInputDeps) => {
 
 export const isRuntimePostBuildRelevantPath = (repoPath: string) => {
   const normalizedPath = normalizePath(repoPath);
-  if (runtimePostBuildStaticAssetPaths.has(normalizedPath)) {
+  if (
+    runtimePostBuildStaticAssetPaths.has(normalizedPath) ||
+    cliDiagnosticSources.has(normalizedPath)
+  ) {
     return true;
   }
   if (
@@ -275,7 +281,6 @@ function listRunNodeInputFiles(deps: RunNodeInputDeps, scope: "build" | "runtime
     .toSorted();
 }
 
-// A Control UI manifest contains both authored metadata and generated entry paths.
 function generatedControlUiManifest(deps: RunNodeInputDeps, file: string) {
   if (!/^extensions\/[^/]+\/openclaw\.plugin\.json$/u.test(file)) {
     return false;
@@ -295,7 +300,23 @@ function generatedControlUiManifest(deps: RunNodeInputDeps, file: string) {
   );
 }
 
-/** Identifies effective production inputs, independently of transport-carrier commits. */
+function installedModulesInputs(contents: Buffer<ArrayBuffer>): Buffer<ArrayBuffer> {
+  try {
+    const metadata: unknown = JSON.parse(contents.toString());
+    if (
+      isRecord(metadata) &&
+      typeof metadata.packageManager === "string" &&
+      metadata.packageManager.startsWith("pnpm@12.") &&
+      metadata.layoutVersion === 5 &&
+      typeof metadata.prunedAt === "string"
+    ) {
+      const { prunedAt: _prunedAt, ...inputs } = metadata;
+      return Buffer.from(JSON.stringify(inputs));
+    }
+  } catch {}
+  return contents;
+}
+
 export function resolveRunNodeInputSignature(
   deps: RunNodeInputDeps,
   scope: "build" | "runtime",
@@ -319,11 +340,14 @@ export function resolveRunNodeInputSignature(
     const capture = (file: string, optional = false, identity = file) => {
       hash.update(`\0${identity}\0`);
       const absolute = path.resolve(deps.cwd, file);
+      const generatedManifest = generatedControlUiManifest(deps, file);
       try {
-        const before = deps.fs.statSync(absolute);
-        const link = deps.fs.lstatSync(absolute);
+        const link = deps.fs.lstatSync(absolute, { bigint: true });
         let contents = deps.fs.readFileSync(absolute);
-        if (generatedControlUiManifest(deps, file)) {
+        if (file === "node_modules/.modules.yaml") {
+          contents = installedModulesInputs(contents);
+        }
+        if (generatedManifest) {
           const manifest: unknown = JSON.parse(contents.toString());
           if (!isRecord(manifest)) {
             throw new Error(`Invalid plugin manifest: ${file}`);
@@ -333,20 +357,12 @@ export function resolveRunNodeInputSignature(
         }
         hash.update(
           JSON.stringify([
-            link.mode,
+            Number(link.mode),
             contents.length,
             link.isSymbolicLink() ? deps.fs.readlinkSync(absolute) : null,
           ]),
         );
         hash.update(contents);
-        const after = deps.fs.statSync(absolute);
-        if (
-          before.ctimeMs !== after.ctimeMs ||
-          before.size !== after.size ||
-          before.ino !== after.ino
-        ) {
-          throw new Error(`Build input changed while reading: ${file}`);
-        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !optional) {
           throw error;
@@ -357,7 +373,6 @@ export function resolveRunNodeInputSignature(
     for (const file of files) {
       capture(file, true);
     }
-    // Keep the declared compiler installation in the identity without loading it.
     capture("node_modules/.modules.yaml", true);
     const require = createRequire(import.meta.url);
     for (const name of ["tsdown", "typescript"]) {
@@ -365,52 +380,6 @@ export function resolveRunNodeInputSignature(
       capture(require.resolve(name), false, `${name}/entry`);
     }
     return hash.digest("hex");
-  } catch {
-    return null;
-  }
-}
-
-export type RunNodeInputState = { signature: string; generation: string };
-
-/** Transient mutation evidence includes clean inputs that can change and revert during a build. */
-export function captureRunNodeInputState(
-  deps: RunNodeInputDeps,
-  scope: "build" | "runtime",
-  options: { assetPhase?: boolean } = {},
-): RunNodeInputState | null {
-  const signature = resolveRunNodeInputSignature(deps, scope);
-  if (!signature) {
-    return null;
-  }
-  try {
-    const files = listRunNodeInputFiles(deps, scope);
-    if (!files) {
-      return null;
-    }
-    const generation = createHash("sha256");
-    for (const file of files) {
-      generation.update(`${file}\0`);
-      // The asset writer atomically replaces these files. Their authored fields
-      // remain guarded by the signature; later compiler phases also guard stat identity.
-      if (options.assetPhase && generatedControlUiManifest(deps, file)) {
-        continue;
-      }
-      try {
-        const absolute = path.resolve(deps.cwd, file);
-        const link = deps.fs.lstatSync(absolute, { bigint: true });
-        const stat = deps.fs.statSync(absolute, { bigint: true });
-        generation.update(
-          [link.dev, link.ino, link.ctimeNs, stat.dev, stat.ino, stat.ctimeNs, stat.size].join(":"),
-        );
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
-        }
-        generation.update("missing");
-      }
-      generation.update("\0");
-    }
-    return { signature, generation: generation.digest("hex") };
   } catch {
     return null;
   }

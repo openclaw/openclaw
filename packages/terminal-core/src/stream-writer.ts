@@ -1,52 +1,39 @@
-// Safe terminal stream writer that treats broken pipes as closed output.
+import { clearActiveProgressLine } from "./progress-line.js";
 
-/** Hooks for safe stream writes. */
-export type SafeStreamWriterOptions = {
-  beforeWrite?: () => void;
-  onBrokenPipe?: (err: NodeJS.ErrnoException, stream: NodeJS.WriteStream) => void;
-};
-
-/** Writer facade that tracks closed/broken-pipe state. */
 export type SafeStreamWriter = {
   write: (stream: NodeJS.WriteStream, text: string) => boolean;
   writeLine: (stream: NodeJS.WriteStream, text: string) => boolean;
 };
 
-/** Detect broken pipe style stream errors. */
 function isBrokenPipeError(err: unknown): err is NodeJS.ErrnoException {
   const code = (err as NodeJS.ErrnoException)?.code;
   return code === "EPIPE" || code === "EIO";
 }
 
-/** Create a stream writer that stops writing after EPIPE/EIO. */
-export function createSafeStreamWriter(options: SafeStreamWriterOptions = {}): SafeStreamWriter {
+export function createSafeStreamWriter(
+  onBrokenPipe?: (err: NodeJS.ErrnoException, stream: NodeJS.WriteStream) => void,
+): SafeStreamWriter {
   let closed = false;
-
-  const handleError = (err: unknown, stream: NodeJS.WriteStream): boolean => {
-    if (!isBrokenPipeError(err)) {
-      throw err;
-    }
-    if (!closed) {
-      closed = true;
-      options.onBrokenPipe?.(err, stream);
-    }
-    return false;
-  };
 
   const write = (stream: NodeJS.WriteStream, text: string): boolean => {
     if (closed) {
       return false;
     }
+    let errorStream: NodeJS.WriteStream = process.stderr;
     try {
-      options.beforeWrite?.();
-    } catch (err) {
-      return handleError(err, process.stderr);
-    }
-    try {
+      clearActiveProgressLine();
+      errorStream = stream;
       stream.write(text);
       return !closed;
     } catch (err) {
-      return handleError(err, stream);
+      if (!isBrokenPipeError(err)) {
+        throw err;
+      }
+      if (!closed) {
+        closed = true;
+        onBrokenPipe?.(err, errorStream);
+      }
+      return false;
     }
   };
 

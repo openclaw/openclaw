@@ -1,20 +1,26 @@
-// Top-level legacy config migration runner used before full config validation.
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
+import {
+  inheritLegacyDefaultAgentId,
+  tryGetLegacyDefaultAgentId,
+} from "../../../config/legacy.default-agent-owner.js";
 import type { LegacyConfigMigrationContext } from "../../../config/legacy.shared.js";
 import {
   cloneConfigWithResolutionFacts,
   copyConfigResolutionFactsThroughRewrite,
 } from "../../../config/resolution-facts.js";
+import { materializeLegacyAgentOwnershipForActiveChannelsResult } from "../../../config/validation.js";
 import {
   isPluginSourceModulePath,
   tryNativeRequireModule,
 } from "../../../plugins/native-module-require.js";
 import { getCachedPluginModuleLoader } from "../../../plugins/plugin-module-loader-cache.js";
 import { preparePluginLoaderAliases } from "../../../plugins/sdk-alias.js";
-import { applyChannelDoctorCompatibilityMigrations } from "./channel-legacy-config-migrate.js";
+import {
+  applyChannelDoctorCompatibilityMigrations,
+  type ChannelDoctorCompatibilityOptions,
+} from "./channel-legacy-config-migrate.js";
 import { resolveChannelAccountBindingRepairInput } from "./legacy-config-binding-repair-input.js";
 import { LEGACY_CONFIG_MIGRATIONS } from "./legacy-config-migrations.js";
 import { collectToolPolicyConflictWarnings } from "./legacy-config-migrations.runtime.tool-policy-conflicts.js";
@@ -23,8 +29,6 @@ import { removeLegacyCopilotDiscovery } from "./legacy-copilot-discovery.js";
 
 const require = createRequire(import.meta.url);
 
-// Recovery also migrates synchronously. Load repair machinery only when a full
-// migration runs, leaving config readers and the extracted PR wrapper lightweight.
 function loadBindingRepair(): typeof import("./legacy-config-binding-repair.runtime.js") {
   const source = isPluginSourceModulePath(fileURLToPath(import.meta.url));
   const modulePath = fileURLToPath(
@@ -35,7 +39,6 @@ function loadBindingRepair(): typeof import("./legacy-config-binding-repair.runt
       import.meta.url,
     ),
   );
-  // Host repairs share native module owners; unsupported source loaders keep the transform path.
   const native = source
     ? tryNativeRequireModule(modulePath, {
         aliasMap: preparePluginLoaderAliases({ modulePath, moduleUrl: import.meta.url })
@@ -54,14 +57,10 @@ function loadBindingRepair(): typeof import("./legacy-config-binding-repair.runt
 }
 
 export type LegacyDoctorMigrationOptions = {
-  /** Original include/env-resolved source, or explicitly unavailable. Never the normalized roster. */
   sourceConfigBeforeMigrations: unknown;
   context?: LegacyConfigMigrationContext;
-  // State-free previews skip plugin contracts; the committed result always uses a full run.
-  pluginContracts?: boolean;
-};
+} & ChannelDoctorCompatibilityOptions;
 
-/** Apply all legacy doctor migrations to raw config, returning null when nothing changed. */
 export function applyLegacyDoctorMigrations(
   raw: unknown,
   options: LegacyDoctorMigrationOptions,
@@ -76,7 +75,10 @@ export function applyLegacyDoctorMigrations(
   const original = raw;
   const copilotConfig = removeLegacyCopilotDiscovery(original);
   const contextBudget = migrateLegacyContextBudgetConfig(copilotConfig);
-  const next = cloneConfigWithResolutionFacts(contextBudget.config);
+  const next = inheritLegacyDefaultAgentId(
+    original,
+    cloneConfigWithResolutionFacts(contextBudget.config),
+  );
   const changes = contextBudget.changes.map(({ message }) => message);
   if (copilotConfig !== original) {
     changes.push(
@@ -86,10 +88,19 @@ export function applyLegacyDoctorMigrations(
   for (const migration of LEGACY_CONFIG_MIGRATIONS) {
     migration.apply(next, changes, options.context);
   }
-  const compat = applyChannelDoctorCompatibilityMigrations(next, {
-    pluginContracts: options.pluginContracts !== false,
-  });
+  const compat = applyChannelDoctorCompatibilityMigrations(next, options);
   changes.push(...compat.changes);
+  const legacyOwner = tryGetLegacyDefaultAgentId(next);
+  if (legacyOwner && options.pluginContracts !== false) {
+    const materialized = materializeLegacyAgentOwnershipForActiveChannelsResult(
+      compat.next,
+      legacyOwner,
+    );
+    if (materialized.insertedPaths.length > 0) {
+      Object.assign(compat.next, materialized.config);
+      changes.push("Preserved legacy ownership for enabled channels.");
+    }
+  }
   const ownership: ReturnType<
     typeof import("./legacy-config-binding-repair.runtime.js").repairUnownedChannelAccountBindings
   > =
@@ -107,10 +118,8 @@ export function applyLegacyDoctorMigrations(
     ...collectToolPolicyConflictWarnings(ownership.config),
   ];
   copyConfigResolutionFactsThroughRewrite(original, ownership.config);
-  // The config reader keeps the retired default-agent marker outside the object.
-  // Cloning must retain that owner so validation does not roll back a repairable roster.
   return {
-    next: changes.length > 0 ? inheritLegacyDefaultAgentId(original, ownership.config) : null,
+    next: changes.length > 0 ? inheritLegacyDefaultAgentId(next, ownership.config) : null,
     changes,
     ...(warnings.length ? { warnings } : {}),
   };

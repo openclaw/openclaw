@@ -5,11 +5,9 @@ import type { MessagePresentation } from "../interactive/payload.js";
 import { createMcpAppStandaloneTicket } from "./mcp-app-standalone.js";
 import { getTailscalePublishedOrigin } from "./tailscale-published-origin.js";
 
-/** Mint one short-lived launch action only after the final reply route is known. */
 export function materializeMcpAppChannelPresentation(params: {
   sessionKey: string;
   view: McpAppChannelView;
-  nowMs?: number;
 }): MessagePresentation | undefined {
   const origin = getTailscalePublishedOrigin();
   if (!origin) {
@@ -19,7 +17,7 @@ export function materializeMcpAppChannelPresentation(params: {
   if (!runtime || runtime.mcpAppsEnabled !== true) {
     return undefined;
   }
-  const nowMs = params.nowMs ?? Date.now();
+  const nowMs = Date.now();
   const view = getMcpAppViewLease(params.view.viewId, runtime);
   if (!view || view.expiresAtMs <= nowMs) {
     return undefined;

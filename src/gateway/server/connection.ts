@@ -1,52 +1,46 @@
-// Shared Gateway connection owner: admission, registration, dispatch, and tracked cleanup.
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolvePreauthHandshakeTimeoutMs } from "../../../packages/gateway-client/src/timeouts.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_PENDING_CLOSE_CAUSE } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../config/io.js";
-import type { CloudWorkerSetupMutationAdmission } from "../../infra/device-bootstrap.worker-types.js";
 import { recordPairedNodeDisconnection } from "../../infra/device-pairing-node.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { commitPresence, upsertPresence } from "../../infra/system-presence.js";
 import { logRejectedLargePayload } from "../../logging/diagnostic-payload.js";
-import type { createSubsystemLogger } from "../../logging/subsystem.js";
 import { removeRemoteNodeInfo } from "../../skills/runtime/remote.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
-import type { AuthRateLimiter } from "../auth-rate-limit.js";
-import type { ResolvedGatewayAuth } from "../auth.js";
-import { resolvePreauthHandshakeTimeoutMs } from "../handshake-timeouts.js";
 import { getHeader } from "../http-header-value.js";
-import type { GatewayIngressAttribution } from "../ingress-attribution.js";
-import type { GatewayMethodRegistry } from "../methods/registry.js";
+import {
+  getRemoteControlUiIngressContext,
+  hasCurrentRemoteControlUiIngress,
+  type GatewayIngressAttribution,
+} from "../ingress-attribution.js";
 import { isLoopbackAddress } from "../net.js";
-import type { NodeReapprovalCoordinator } from "../node-reapproval-coordinator.js";
 import { clearNodeWakeState } from "../node-wake-state.js";
+import { recordOpenClawIdTunnelConnection } from "../openclaw-id/tunnel-connections.js";
 import {
   indexPluginNodeCapabilitySurfaces,
   reconcileClientPluginNodeCapabilities,
   type PluginNodeCapabilitySurface,
 } from "../plugin-node-capability.js";
-import { serializeGatewayFrame } from "../serialized-json.js";
-import type { GatewayConnectionWork } from "../server-connection-work.js";
+import { serializeGatewayFrame, type SerializedGatewayFrame } from "../serialized-json.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_OPEN_READY_STATE } from "../server-constants.js";
-import type { GatewayRequestContext, GatewayRequestHandlers } from "../server-methods/types.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 import { cleanupTalkConnection } from "../talk/session-registry.js";
 import type { WebSocketHeartbeatDiagnostics } from "../websocket-keepalive.js";
 import { formatForLog, logWs } from "../ws-log.js";
 import { refreshClientPresence } from "./client-presence.js";
-import type { GatewayClientRegistry } from "./client-registry.js";
 import { closeGatewayTransportWithGrace } from "./connection-transport-close.js";
 import type {
   GatewayConnectionTransport,
+  GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "./connection-transport.js";
 import { sanitizeWsLogValue, stringMetaValue } from "./ws-connection-diagnostics.js";
-import {
-  buildHandshakeAuthLogKey,
-  HandshakeAuthLogLimiter,
-  shouldLimitMissingCredentialAuthLog,
-} from "./ws-connection/handshake-auth-log-limiter.js";
+import { HandshakeAuthLogLimiter } from "./ws-connection/handshake-auth-log-limiter.js";
 import { attachGatewayWsMessageHandlerOnDemand } from "./ws-connection/message-handler-loader.js";
 import type {
   GatewayWsMessageHandlerParams,
@@ -59,40 +53,36 @@ import {
 import { resolveSharedGatewaySessionGeneration } from "./ws-shared-generation.js";
 import { WS_HANDSHAKE_PHASES, type GatewayWsClient, type WsHandshakePhase } from "./ws-types.js";
 
-type SubsystemLogger = ReturnType<typeof createSubsystemLogger>;
-const unauthorizedCloseBeforeConnectLogLimiter = new HandshakeAuthLogLimiter();
-export type GatewayConnectionOptions = {
-  bootId: string;
-  clients: GatewayClientRegistry;
-  connectionWork: GatewayConnectionWork;
+const preconnectAuthLogLimiter = new HandshakeAuthLogLimiter();
+export type GatewayConnectionOptions = Pick<
+  GatewayWsMessageHandlerParams,
+  | "bootId"
+  | "clients"
+  | "connectionWork"
+  | "getResolvedAuth"
+  | "gatewayExposure"
+  | "getRequiredSharedGatewaySessionGeneration"
+  | "rateLimiter"
+  | "browserRateLimiter"
+  | "nodeReapprovalCoordinator"
+  | "isConnectPending"
+  | "startupMethodsReady"
+  | "isStartupPending"
+  | "isPendingWorkerNodeSetup"
+  | "admitsNodeSetupCompletion"
+  | "gatewayMethods"
+  | "events"
+  | "refreshHealthSnapshot"
+  | "logGateway"
+  | "logHealth"
+  | "logWsControl"
+  | "extraHandlers"
+  | "getMethodRegistry"
+  | "buildRequestContext"
+> & {
   getPluginNodeCapabilities?: () => PluginNodeCapabilitySurface[];
-  // Read per connection so reloads cannot leave a stale auth snapshot.
-  getResolvedAuth: () => ResolvedGatewayAuth;
-  getRequiredSharedGatewaySessionGeneration?: () => string | undefined;
-  rateLimiter?: AuthRateLimiter;
-  browserRateLimiter?: AuthRateLimiter;
-  nodeReapprovalCoordinator?: NodeReapprovalCoordinator;
   preauthHandshakeTimeoutMs?: number;
-  isStartupPending?: () => boolean;
-  isPendingWorkerNodeSetup?: (setupId: string, deviceId: string) => boolean;
-  admitsNodeSetupCompletion?: (setup: CloudWorkerSetupMutationAdmission) => boolean;
-  gatewayMethods: string[];
-  events: string[];
-  refreshHealthSnapshot: GatewayRequestContext["refreshHealthSnapshot"];
-  logGateway: SubsystemLogger;
-  logHealth: SubsystemLogger;
-  logWsControl: SubsystemLogger;
-  extraHandlers: GatewayRequestHandlers;
-  getMethodRegistry?: () => GatewayMethodRegistry;
-  broadcast: (
-    event: string,
-    payload: unknown,
-    opts?: {
-      dropIfSlow?: boolean;
-      stateVersion?: { presence?: number; health?: number };
-    },
-  ) => void;
-  buildRequestContext: () => GatewayRequestContext;
+  broadcast: GatewayRequestContext["broadcast"];
 };
 
 type GatewayConnectionLifecycle = Pick<
@@ -136,14 +126,12 @@ type AttachGatewayConnectionParams = GatewayConnectionOptions & {
 };
 
 export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
+  const remoteIngress = getRemoteControlUiIngressContext(params.request);
   const {
     socket,
     connectionKind,
     request: upgradeReq,
     ingressAttribution,
-    pluginNodeCapabilities,
-    pluginSurfaceBaseUrl,
-    originCheckMetrics,
     clients,
     connectionWork,
     getPluginNodeCapabilities,
@@ -153,23 +141,12 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         getResolvedAuth(),
         getRuntimeConfig().gateway?.trustedProxies,
       ),
-    rateLimiter,
-    browserRateLimiter,
-    nodeReapprovalCoordinator,
     isStartupPending,
-    isPendingWorkerNodeSetup,
-    admitsNodeSetupCompletion,
-    gatewayMethods,
-    events,
-    refreshHealthSnapshot,
     logGateway,
-    logHealth,
     logWsControl,
-    extraHandlers,
-    getMethodRegistry,
     buildRequestContext,
   } = params;
-  if (connectionWork.isClosing) {
+  if (connectionWork.isClosing || !hasCurrentRemoteControlUiIngress(remoteIngress)) {
     socket.terminate();
     return;
   }
@@ -286,12 +263,21 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeGatewayTransportWithGrace(socket, code, reason ?? "");
   };
   const close = closeWithGrace;
+  const closeRemoteIngress = () => closeWithGrace(1008, "remote web app ingress closed");
+  remoteIngress?.signal.addEventListener("abort", closeRemoteIngress, { once: true });
+  socket.once("close", () =>
+    remoteIngress?.signal.removeEventListener("abort", closeRemoteIngress),
+  );
 
   const releaseConnection = connectionWork.registerConnection(() => {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
   });
 
-  const send = (obj: unknown) => {
+  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
+    if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
+      closeRemoteIngress();
+      return { kind: "unavailable" } as const;
+    }
     if (closed) {
       return { kind: "unavailable" } as const;
     }
@@ -313,20 +299,25 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       closeWithGrace(1008, connectionKind === "worker" ? "slow-consumer" : "slow consumer");
       return { kind: "unavailable" } as const;
     }
-    let encoded: string | Buffer;
+    let encoded: Buffer | SerializedGatewayFrame;
     try {
-      encoded = serializeGatewayFrame(obj);
+      const serialized = serializeGatewayFrame(obj);
+      encoded = typeof serialized === "string" ? Buffer.from(serialized) : serialized;
     } catch (error) {
       return { kind: "serialization", error } as const;
     }
+    let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
-      if (typeof encoded === "string") {
-        socket.send(encoded);
-      } else {
-        socket.send(encoded, { binary: false });
+      onWritten = observeWrite?.(encoded.byteLength);
+      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
+      const bytes = encoded.byteLength;
+      const frame = asOptionalRecord(obj);
+      if (frame?.type === "event" && typeof frame.event === "string") {
+        socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
       }
-      return { kind: "sent" } as const;
-    } catch {
+      return { kind: "sent", bytes } as const;
+    } catch (error) {
+      onWritten?.(error instanceof Error ? error : new Error("WebSocket send failed"));
       socket.terminate();
       retireConnection();
       return { kind: "unavailable" } as const;
@@ -341,7 +332,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       payload: {
         nonce: connectNonce,
         ts: Date.now(),
-        capabilities: [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT],
+        capabilities: [
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+          GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
+        ],
       },
     });
   }
@@ -362,13 +356,13 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
 
   const handleSocketClose = async (code: number, reason: Buffer) => {
     const durationMs = Date.now() - openedAt;
-    // Only the typed heartbeat snapshot is safe for default connected-close logs.
     const disconnectContext = { cause: closeCause, durationMs, ...heartbeatDiagnostics };
     const logForwardedFor = sanitizeWsLogValue(forwardedFor);
     const logOrigin = sanitizeWsLogValue(requestOrigin);
     const logHost = sanitizeWsLogValue(requestHost);
     const logUserAgent = sanitizeWsLogValue(requestUserAgent);
-    const logReason = sanitizeWsLogValue(reason?.toString());
+    const rawReason = reason?.toString() ?? "";
+    const logReason = sanitizeWsLogValue(rawReason);
     const handshakeIncomplete = lastHandshakePhase !== "ready";
     const closeContext = {
       ...disconnectContext,
@@ -395,32 +389,28 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         isExpectedLocalAppStartupAbort(code)
           ? logWsControl.debug
           : logWsControl.warn;
-      const authReason = stringMetaValue(closeMeta, "authReason");
-      // Only missing shared credentials are suppressible startup retry noise.
-      const shouldLimitMissingAuthClose =
-        closeCause === "unauthorized" &&
-        shouldLimitMissingCredentialAuthLog({
-          reason: authReason,
-          authProvided: "none",
-        });
-      const closeLogDecision = shouldLimitMissingAuthClose
-        ? unauthorizedCloseBeforeConnectLogLimiter.register(
-            buildHandshakeAuthLogKey({
-              reason: authReason,
+      const suppressedText =
+        closeCause === "unauthorized"
+          ? preconnectAuthLogLimiter.missingCredentialLogSuffix({
+              reason: stringMetaValue(closeMeta, "authReason"),
               remoteAddr,
               client:
                 stringMetaValue(closeMeta, "clientDisplayName") ??
                 stringMetaValue(closeMeta, "client"),
               mode: stringMetaValue(closeMeta, "mode"),
               authProvided: "none",
-            }),
-          )
-        : { shouldLog: true, suppressedSinceLastLog: 0 };
-      if (closeLogDecision.shouldLog) {
-        const suppressedText =
-          closeLogDecision.suppressedSinceLastLog > 0
-            ? ` suppressed=${closeLogDecision.suppressedSinceLastLog}`
-            : "";
+            })
+          : preconnectAuthLogLimiter.nativeAuthUnavailableLogSuffix({
+              code,
+              reason: rawReason,
+              remoteAddr:
+                ingressAttribution && ingressAttribution.kind !== "unattributable-proxy"
+                  ? ingressAttribution.clientIp
+                  : remoteAddr,
+              origin: requestOrigin,
+              userAgent: requestUserAgent,
+            });
+      if (suppressedText !== undefined) {
         logFn(
           `closed before connect conn=${connId} peer=${endpoint ?? "n/a"} remote=${remoteAddr ?? "?"} fwd=${logForwardedFor || "n/a"} origin=${logOrigin || "n/a"} host=${logHost || "n/a"} ua=${logUserAgent || "n/a"} code=${code ?? "n/a"} reason=${logReason || "n/a"} phase=${lastHandshakePhase}${suppressedText}`,
           closeContext,
@@ -443,25 +433,11 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       const context = buildRequestContext();
       cleanupTalkConnection(connId, logGateway);
       context.unsubscribeAllSessionEvents(connId);
-      // Detach or kill owned PTY shells; detached sessions remain reattachable until reaped.
       context.terminalSessions?.handleDisconnect(connId);
       let currentDisconnectedNodeId: string | null = null;
       let disconnectedNodeHistory: Parameters<typeof recordPairedNodeDisconnection>[0] | undefined;
       if (client?.connect?.role === "node") {
         const nodeId = client.connect.device?.id ?? client.connect.client.id;
-        const nodeSession = context.nodeRegistry.get(nodeId);
-        if (nodeSession?.connId === connId && nodeSession.pairingGeneration) {
-          disconnectedNodeHistory = {
-            nodeId: nodeSession.nodeId,
-            connectedAtMs: nodeSession.connectedAtMs,
-            disconnectedAtMs: Date.now(),
-            expectedPairingGeneration: {
-              nodeId: nodeSession.nodeId,
-              key: nodeSession.pairingGeneration,
-            },
-          };
-        }
-        // Retire I/O now, but retain revocation until admitted lifecycle work drains.
         retainClientUntilNodeDrain = true;
         retireTransport();
         try {
@@ -473,13 +449,24 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
               );
             }
           }
+          const nodeSession = context.nodeRegistry.get(nodeId);
+          if (nodeSession?.connId === connId && nodeSession.pairingGeneration) {
+            disconnectedNodeHistory = {
+              nodeId: nodeSession.nodeId,
+              connectedAtMs: nodeSession.connectedAtMs,
+              disconnectedAtMs: Date.now(),
+              ...(nodeSession.hostStats ? { hostStats: nodeSession.hostStats } : {}),
+              expectedPairingGeneration: {
+                nodeId: nodeSession.nodeId,
+                key: nodeSession.pairingGeneration,
+              },
+            };
+          }
           currentDisconnectedNodeId = context.nodeRegistry.unregister(connId);
         } finally {
           retainClientUntilNodeDrain = false;
         }
       }
-      // Retire node-owned projections before history persistence yields; a reconnect
-      // may own this node id by the time the write finishes.
       if (
         client?.presenceKey &&
         (client.connect.role !== "node" || currentDisconnectedNodeId !== null)
@@ -521,10 +508,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     retireConnection();
   };
   socket.once("close", (code, reason) => {
-    // Delivery subscriptions end before asynchronous node drain or history cleanup.
     connectionController.abort();
-    // ws removes its client synchronously; the Gateway retains this connection
-    // until asynchronous node history and other close cleanup have settled.
     void connectionWork
       .trackCleanup(() => handleSocketClose(code, reason))
       .catch((error: unknown) => {
@@ -535,8 +519,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   });
 
   const setClient = (next: GatewayWsClient) => {
-    // Keep one socket owner when concurrent connect frames finish out of order.
-    if (closed || client) {
+    if (closed || client || !hasCurrentRemoteControlUiIngress(remoteIngress)) {
       return false;
     }
     if (
@@ -566,6 +549,13 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     next.connectionSignal = connectionController.signal;
     client = next;
     clients.add(next);
+    if (next.internal?.openclawIdPeerKey) {
+      recordOpenClawIdTunnelConnection(
+        next.connId,
+        next.internal.openclawIdPeerKey,
+        connectionController.signal,
+      );
+    }
     if (
       next.presenceKey &&
       (next.authenticatedUserId || next.authenticatedUserProfile) &&
@@ -575,7 +565,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       refreshClientPresence(clients, next);
     }
     stopKeepalive = params.onAuthenticated?.(next, (diagnostics) => {
-      // A half-open control connection must release its node and worker owners.
       heartbeatDiagnostics = diagnostics;
       setCloseCause("heartbeat-timeout");
       try {
@@ -593,7 +582,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     isStartupPending,
     send,
     close,
-    isClosed: () => closed,
+    isClosed: () => closed || !hasCurrentRemoteControlUiIngress(remoteIngress),
     clearHandshakeTimer: () => clearTimeout(handshakeTimer),
     getClient: () => client,
     setClient,
@@ -619,40 +608,17 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   }
 
   attachGatewayWsMessageHandlerOnDemand({
-    clients,
+    ...params,
     ...connectionLifecycle,
-    socket,
-    prepareAuthenticatedReceive: params.prepareAuthenticatedReceive,
     upgradeReq,
     ingressAttribution,
-    bootId: params.bootId,
-    remoteAddr,
-    remotePort,
-    localAddr,
-    localPort,
-    endpoint,
+    ...params.addresses,
     forwardedFor,
     requestHost,
     requestOrigin,
     requestUserAgent,
-    pluginSurfaceBaseUrl,
-    pluginNodeCapabilities,
     connectNonce,
-    getResolvedAuth,
     getRequiredSharedGatewaySessionGeneration,
-    rateLimiter,
-    browserRateLimiter,
-    nodeReapprovalCoordinator,
-    isPendingWorkerNodeSetup,
-    admitsNodeSetupCompletion,
-    gatewayMethods,
-    events,
-    extraHandlers,
-    getMethodRegistry,
-    buildRequestContext,
     nodeLifecycleDispatch,
-    refreshHealthSnapshot,
-    originCheckMetrics,
-    logHealth,
   });
 }

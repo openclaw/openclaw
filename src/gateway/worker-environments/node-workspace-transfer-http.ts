@@ -94,7 +94,6 @@ function sendOpaqueNotFound(res: ServerResponse): void {
   sendJson(res, 404, OPAQUE_NOT_FOUND);
 }
 
-/** Reserve and authenticate the node workspace transfer namespace before normal HTTP routing. */
 export async function handleNodeWorkspaceTransferHttpRequest(
   params: ArtifactTransferHttpRequest & { callback?: NodeWorkspaceTransferHttpCallback },
 ): Promise<boolean> {
@@ -132,14 +131,8 @@ export function createNodeWorkspaceTransferHttpCallback(
           AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
         ]);
         const abortTransfer = () => {
-          // The request can be fully read and destroyed while its uploader still
-          // awaits staging validation on the open response.
-          if (!res.destroyed) {
-            res.destroy(signal.reason instanceof Error ? signal.reason : undefined);
-          }
-          if (!req.destroyed) {
-            req.destroy(signal.reason instanceof Error ? signal.reason : undefined);
-          }
+          res.destroy(signal.reason instanceof Error ? signal.reason : undefined);
+          req.destroy(signal.reason instanceof Error ? signal.reason : undefined);
         };
         signal.addEventListener("abort", abortTransfer, { once: true });
         if (signal.aborted) {
@@ -168,8 +161,6 @@ export function createNodeWorkspaceTransferHttpCallback(
                   { signal },
                 );
               }
-              // Token revocation need not abort the context. Revalidate after zlib
-              // completes, then queue the complete response without another await.
               if (!stillCurrent()) {
                 if (!signal.aborted) {
                   sendOpaqueNotFound(res);
@@ -226,29 +217,17 @@ export function createNodeWorkspaceTransferHttpCallback(
             if (!stillCurrent()) {
               return;
             }
-            const body = Buffer.from(JSON.stringify(result));
-            res.writeHead(200, {
-              "content-type": "application/json; charset=utf-8",
-              "content-length": String(body.byteLength),
-            });
-            res.end(body);
+            sendJson(res, 200, result);
           } catch (error) {
             if (signal.aborted || res.destroyed) {
               return;
             }
             const limit = error instanceof NodeWorkspaceTransferLimitError;
             const reason = nodeWorkspaceTransferInvalidReason(error);
-            const body = Buffer.from(
-              JSON.stringify({
-                error: limit ? "workspace_transfer_limit" : "workspace_transfer_invalid",
-                ...(reason ? { reason } : {}),
-              }),
-            );
-            res.writeHead(limit ? 413 : 400, {
-              "content-type": "application/json; charset=utf-8",
-              "content-length": String(body.byteLength),
+            sendJson(res, limit ? 413 : 400, {
+              error: limit ? "workspace_transfer_limit" : "workspace_transfer_invalid",
+              ...(reason ? { reason } : {}),
             });
-            res.end(body);
           }
         } catch (error) {
           if (!signal.aborted && !res.destroyed) {

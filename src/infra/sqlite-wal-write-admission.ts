@@ -9,6 +9,7 @@ import type {
 
 export type SqliteWalPeriodicRequest = {
   maxPages: number;
+  continuation?: boolean;
   checkpointMode: SqliteWalCheckpointMode;
   checkpoint?: SqliteWalCheckpointSnapshot;
 };
@@ -23,6 +24,7 @@ type MaintenanceAdmission = {
   execute?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   flush?: (assertCurrent: () => void) => void;
   cancel?: () => void | Promise<void>;
+  stopCheckpointTick?: () => void;
 };
 
 const admissions = resolveGlobalSingleton(
@@ -30,27 +32,19 @@ const admissions = resolveGlobalSingleton(
   () => new WeakMap<DatabaseSync, MaintenanceAdmission>(),
 );
 
-/** A worker-maintained writer never checkpoints inline; its maintenance owner ticks instead. */
 export function registerSqliteWalWorkerMaintenance(
   database: DatabaseSync,
   execute: NonNullable<MaintenanceAdmission["execute"]>,
   cancel?: MaintenanceAdmission["cancel"],
 ): void {
-  const previous = Number(
-    // sqlite-allow-raw -- Checkpoint policy belongs to the WAL owner.
-    database.prepare("PRAGMA wal_autocheckpoint;").get()?.wal_autocheckpoint ?? 0,
-  );
   database.exec("PRAGMA wal_autocheckpoint = 0;"); // sqlite-allow-raw -- Checkpoint policy belongs to the WAL owner.
-  admissions.set(database, {
-    execute,
-    cancel: () => {
-      // Without its worker the writer falls back to the bounded inline threshold.
-      if (previous > 0 && database.isOpen && !database.isTransaction) {
-        database.exec(`PRAGMA wal_autocheckpoint = ${previous};`); // sqlite-allow-raw -- Restore the connection-local threshold.
-      }
-      return cancel?.();
-    },
-  });
+  const stopCheckpointTick = admissions.get(database)?.stopCheckpointTick;
+  admissions.set(database, { execute, cancel });
+  stopCheckpointTick?.();
+}
+
+export function isSqliteWalWorkerMaintained(database: DatabaseSync): boolean {
+  return admissions.get(database)?.execute !== undefined;
 }
 
 export function cancelSqliteWalWriteAdmission(database: DatabaseSync): void | Promise<void> {
@@ -64,20 +58,22 @@ export function createSqliteWalMaintenanceScheduler(
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
   pageBudget: () => number,
+  stopCheckpointTick: () => void,
 ): () => Promise<void> {
+  const existingAdmission = admissions.get(database);
+  admissions.set(database, { ...existingAdmission, stopCheckpointTick });
   let pending: Promise<void> | undefined;
   return () => {
     if (!pending) {
       const run = async () => {
-        // A zero budget runs one checkpoint-only pass without vacuum units.
         let remaining = pageBudget();
+        let continuation = false;
         while (true) {
           const request = prepare(remaining);
-          // A delegated writer's checkpoint-only tick would round-trip through its worker
-          // and race store replacement; worker connections to the same WAL tick inline.
           if (!request || (remaining === 0 && admissions.get(database)?.execute)) {
             return;
           }
+          request.continuation = continuation;
           let result: SqliteWalPeriodicResult | undefined;
           const admitted = () => {
             if (prepare(remaining)) {
@@ -87,9 +83,6 @@ export function createSqliteWalMaintenanceScheduler(
           const admission = admissions.get(database);
           if (admission?.execute) {
             result = await admission.execute(request);
-            if (!prepare(remaining)) {
-              return;
-            }
             if (result?.checkpoint) {
               observe(result.checkpoint);
             }
@@ -103,16 +96,12 @@ export function createSqliteWalMaintenanceScheduler(
           if (reclaimed <= 0 || remaining <= 0) {
             return;
           }
-          // Return both the native lock and FIFO custody before another page unit.
+          continuation = true;
           await setImmediate();
         }
       };
       pending = run()
-        .catch((error: unknown) => {
-          if (prepare(0)) {
-            onError(error);
-          }
-        })
+        .catch(onError)
         .finally(() => {
           pending = undefined;
         });
@@ -121,7 +110,6 @@ export function createSqliteWalMaintenanceScheduler(
   };
 }
 
-/** Retained Workers drain timer work only while their parent grants write admission. */
 export function registerDeferredSqliteWalWriteAdmission(
   database: DatabaseSync,
 ): (assertCurrent: () => void) => void {
@@ -144,13 +132,12 @@ export function registerDeferredSqliteWalWriteAdmission(
         current.reject(error);
       }
     }
-    // Maintenance can catch the primary error before returning to its admission owner.
-    // Unsettled native state must still reach the caller that retains the writer.
     if (database.isOpen && database.isTransaction) {
       assertTransactionUsable(database);
     }
   };
   admissions.set(database, {
+    stopCheckpointTick: admissions.get(database)?.stopCheckpointTick,
     admit: (operation) =>
       new Promise<void>((resolve, reject) => {
         pending = { operation, resolve, reject };

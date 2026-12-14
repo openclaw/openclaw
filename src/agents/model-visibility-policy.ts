@@ -1,6 +1,3 @@
-/**
- * Builds model visibility policies while retaining configured automatic fallbacks.
- */
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -12,26 +9,27 @@ import {
   createModelVisibilityPolicyWithFallbacks,
   type ModelVisibilityPolicy,
 } from "./model-selection-shared.js";
+import { readUtilityModelSetting } from "./utility-model-setting.js";
 
 export const RUNTIME_MODEL_VISIBILITY_NORMALIZATION = {
   allowManifestNormalization: true,
   allowPluginNormalization: true,
 } as const;
 
-function resolveAdditionalConfiguredModelRefs(params: {
+export function resolveAdditionalConfiguredModelRefs(params: {
   cfg: OpenClawConfig;
   agentId?: string;
 }): string[] {
   const defaults = params.cfg.agents?.defaults;
   const agent = params.agentId ? resolveAgentConfig(params.cfg, params.agentId) : undefined;
+  const utility = readUtilityModelSetting(params.cfg, params.agentId);
   return [
     resolveAgentModelPrimaryValue(defaults?.model),
     ...resolveAgentModelFallbackValues(defaults?.model),
     resolveAgentModelPrimaryValue(agent?.model),
     ...resolveAgentModelFallbackValues(agent?.model),
-    ...Object.keys(defaults?.models ?? {}),
-    ...Object.keys(agent?.models ?? {}),
-    agent?.utilityModel ?? defaults?.utilityModel,
+    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
+    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
     resolveAgentModelPrimaryValue(defaults?.imageModel),
     ...resolveAgentModelFallbackValues(defaults?.imageModel),
     resolveAgentModelPrimaryValue(defaults?.pdfModel),
@@ -49,9 +47,6 @@ export function createModelVisibilityPolicy(
     ...params,
     fallbackModels: resolveConfiguredModelFallbacks(params),
     additionalConfiguredModelRefs: resolveAdditionalConfiguredModelRefs(params),
-    // Model visibility is used by lightweight status/list paths. Keep plugin
-    // manifest normalization opt-in so those paths do not load plugin runtime
-    // metadata unless a caller explicitly needs it.
     allowManifestNormalization: params.allowManifestNormalization ?? false,
     allowPluginNormalization: params.allowPluginNormalization ?? false,
   });

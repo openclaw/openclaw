@@ -1,6 +1,5 @@
 import fs from "node:fs";
 
-// Container identity is process-stable; cache misses as well as detections.
 let containerEnvironmentCache: boolean | undefined;
 
 export function isContainerEnvironment(): boolean {
@@ -16,9 +15,7 @@ function detectContainerEnvironment(): boolean {
     try {
       fs.accessSync(sentinelPath, fs.constants.F_OK);
       return true;
-    } catch {
-      // Not present; try the next signal.
-    }
+    } catch {}
   }
 
   try {
@@ -30,14 +27,7 @@ function detectContainerEnvironment(): boolean {
     ) {
       return true;
     }
-  } catch {
-    // /proc may not exist on non-Linux platforms.
-  }
+  } catch {}
 
   return false;
-}
-
-/** @internal test helper */
-export function resetContainerEnvironmentCacheForTest(): void {
-  containerEnvironmentCache = undefined;
 }

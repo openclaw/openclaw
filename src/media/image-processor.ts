@@ -19,8 +19,8 @@ import type {
 
 const pool = new WorkerTaskPool<ImageProcessorRequest, ImageProcessorReply>({
   workerUrl: resolveRuntimeProcessEntrypointUrl("imageProcessor"),
-  // Each Photon instance retains a WASM heap; serialize transforms rather than multiply decodes.
-  maxWorkers: 1,
+  maxWorkers: 2,
+  burstIdleTimeoutMs: 5_000,
   sharedCompute: true,
 });
 
@@ -34,7 +34,6 @@ async function runImageTask(
     () => ({
       ...operation,
       ...(limits ? { limits } : {}),
-      // The caller may reuse its Buffer. Transfer a dedicated copy only after admission.
       input: Uint8Array.from(input instanceof ArrayBuffer ? new Uint8Array(input) : input),
     }),
     {
@@ -44,14 +43,12 @@ async function runImageTask(
       transferList: (request) => [request.input.buffer],
     },
   );
-  // Structured cloning preserves Error messages but drops Rastermill's public error codes.
   if (reply.kind === "failed" && reply.code && !reply.unavailable) {
     reply.error = new RastermillError(reply.code, reply.error.message, { cause: reply.error });
   }
   return reply;
 }
 
-/** Keep cheap probes local and move in-process image computation off the caller's event loop. */
 export function createImageProcessor(): Rastermill {
   return createImageProcessorWithPixelLimits({
     inputPixels: MAX_IMAGE_INPUT_PIXELS,
@@ -59,7 +56,6 @@ export function createImageProcessor(): Rastermill {
   });
 }
 
-/** Internal operation-specific admission uses the same worker and native fallback owners. */
 export function createImageProcessorWithPixelLimits(params: ImageProcessorPixelLimits): Rastermill {
   const limits = { inputPixels: params.inputPixels, outputPixels: params.outputPixels };
   const local = createLocalImageProcessor("auto", limits);
@@ -94,7 +90,6 @@ export function createImageProcessorWithPixelLimits(params: ImageProcessorPixelL
         if (!reply.unavailable) {
           throw reply.error;
         }
-        // Preserve Rastermill's native-codec and alpha policy when its internal backend declines.
         return local.encode(input, options);
       }
       if (reply.kind !== "encode") {

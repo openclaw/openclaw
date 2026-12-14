@@ -3,10 +3,15 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   upsertSessionEntryCore,
   loadSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import {
   listSkillCommandsForWorkspace,
   resolveSkillCommandInvocation,
@@ -55,6 +60,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
+    clearRuntimeConfigSnapshot();
     vi.unstubAllEnvs();
     expect(
       hasOpenClawAgentDatabaseAsyncResources(),
@@ -88,15 +94,11 @@ describe("manual library resources through embedded and host-bound reads", () =>
           skillsSnapshot: hostSnapshot,
         });
         hosts.push(host);
-        // Plugin-visible inputs may change after handoff; the host keeps this turn
-        // on its captured selection rather than adopting a later mutation.
         if (hostSnapshot) {
           hostSnapshot.librarySelections = [];
           hostSnapshot.resolvedSkills = [];
         }
         const { skillsSnapshot, ...rest } = options;
-        // Codex supplies the prompt snapshot; Copilot must also work when its
-        // factory options omit it. Neither caller supplies private read resources.
         return host.hostCapabilities.createToolSurface!({
           ...rest,
           ...(toolOwner === "codex-host" ? { skillsSnapshot } : {}),
@@ -134,6 +136,7 @@ describe("manual library resources through embedded and host-bound reads", () =>
           exec: { applyPatch: { enabled: true, workspaceOnly: true } },
         },
       };
+      setRuntimeConfigSnapshot(config);
       const actor = (email: string): SkillLibraryAuthority => ({
         profileId: ensureProfileForEmail(email).id,
         scopes: ["operator.read", "operator.write"],
@@ -148,7 +151,7 @@ describe("manual library resources through embedded and host-bound reads", () =>
         files: supporting,
         expectedRevision: null,
       });
-      const pins = changeSkillLibrarySelection(alice, [], {
+      const pins = await changeSkillLibrarySelection(alice, [], {
         action: "attach",
         sessionKey: "agent:main:manual",
         skillId: saved.entry.skillId,
@@ -235,8 +238,6 @@ describe("manual library resources through embedded and host-bound reads", () =>
         });
         const read = tools.find((tool) => tool.name === "read")!;
         expect(read).toBeDefined();
-        // Real publication -> exact session pin -> snapshot -> preparation -> registered read.
-        // Paging must not truncate SKILL.md, even though it is absent from the model catalog.
         expect(
           getTextContent(
             await read.execute("manual-instructions", {
@@ -342,10 +343,18 @@ describe("manual library resources through embedded and host-bound reads", () =>
         );
         const child = await createInitialSubagentSession({
           cfg: config,
+          projectRequester: { kind: "internal" },
+          requesterAgentId: "main",
           targetAgentId: "main",
           childSessionKey: childKey,
           incognito: false,
           requesterInternalKey: parentKey,
+          parentTarget: await resolveGatewaySessionStoreTargetInWorker({
+            cfg: config,
+            key: parentKey,
+            agentId: "main",
+            projection: "full",
+          }),
           completionOwnerSessionKey: parentKey,
           creationPolicy: { actor: { type: "agent", id: "main" } },
           modelPatch: {},
@@ -375,9 +384,8 @@ describe("manual library resources through embedded and host-bound reads", () =>
           childPrepared.restoreSkillEnv();
         }
 
-        // Pin survival across unshare/removal is intentional; current library defaults are not revocation.
         for (const action of ["share", "unshare", "remove"] as const) {
-          mutateSkillLibrary(alice, {
+          await mutateSkillLibrary(alice, {
             skillId: saved.entry.skillId,
             expectedRevision: newer.entry.revision,
             action,
@@ -416,9 +424,8 @@ describe("manual library resources through embedded and host-bound reads", () =>
           await expect(read.execute("symlink-escape", { path: escapeLink })).rejects.toThrow(
             /symlink|sandbox|outside|escape/i,
           );
-          // The existing regular-file reader rejects final symlinks, even within an allowed root.
           await expect(read.execute("contained-link", { path: containedLink })).rejects.toThrow(
-            /regular file/i,
+            /symlink|regular file/i,
           );
         }
         if (toolOwner !== "embedded") {

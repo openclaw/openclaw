@@ -1,10 +1,10 @@
-// Line type declarations define plugin contracts.
 import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
 import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
 import type { MediaKind } from "openclaw/plugin-sdk/media-runtime";
+import type { Static } from "typebox";
 import type { z } from "zod";
 import type { LineAccountConfigSchema, LineConfigSchema } from "./config-schema.js";
-import type { LineRichCard } from "./rich-message-schema.js";
+import type { lineChannelDataSchema } from "./rich-message-schema.js";
 
 export type LineTokenSource = "config" | "env" | "file" | "none";
 export type LineCredentialStatus = "available" | "configured_unavailable" | "missing";
@@ -36,16 +36,8 @@ export interface LineSendResult {
   receipt: MessageReceipt;
 }
 
-/** Console-side webhook state, which decides whether LINE delivers anything at all. */
 export type LineProbeWebhookState = { status: "active" | "disabled" | "unset" };
 
-/**
- * LINE's own view of an account's monthly message allowance.
- *
- * The plan decides whether a limit exists at all, so the two cases stay separate
- * shapes instead of encoding "unlimited" as a sentinel number that every caller
- * would have to remember to special-case.
- */
 export type LineMessageQuota =
   | { kind: "unlimited" }
   | { kind: "limited"; limit: number; used: number };
@@ -58,14 +50,8 @@ export type LineProbeResult = BaseProbeResult<string> & {
     basicId?: string;
     pictureUrl?: string;
   };
-  /** Absent when LINE did not answer, which stays "unknown" rather than "fine". */
   webhook?: LineProbeWebhookState;
   quota?: LineMessageQuota;
-};
-
-type LineFlexMessagePayload = {
-  altText: string;
-  contents: unknown;
 };
 
 export type LineQuickReplyItem = {
@@ -109,21 +95,13 @@ export type LineTemplateMessagePayload =
       altText?: string;
     };
 
-export type LineChannelData = {
+export type LineChannelData = Static<typeof lineChannelDataSchema>["line"] & {
   quickReplies?: string[];
   quickReplyItems?: LineQuickReplyItem[];
-  mediaKind?: LineOutboundMediaKind;
-  previewImageUrl?: string;
-  durationMs?: number;
-  trackingId?: string;
-  location?: {
-    title: string;
-    address: string;
-    latitude: number;
-    longitude: number;
+  flexMessage?: {
+    altText: string;
+    contents: unknown;
   };
-  card?: LineRichCard;
-  flexMessage?: LineFlexMessagePayload;
   templateMessage?: LineTemplateMessagePayload;
 };
 

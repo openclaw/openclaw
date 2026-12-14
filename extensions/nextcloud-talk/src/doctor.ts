@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { collectAccountCommandOwnerWarnings } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   ChannelDoctorAdapter,
   ChannelDoctorSequenceResult,
@@ -52,17 +53,17 @@ function runNextcloudTalkDoctorSequence(params: {
       warningNotes.push(
         `- channels.nextcloud-talk.${account.accountId}: ${routeConflict}` +
           (legacyListener
-            ? ` Legacy webhook listener ${legacyListener.host}:${legacyListener.port} remains available; verify the new route before setting legacyWebhook: false.`
+            ? ` Legacy webhook listener ${legacyListener.host}:${legacyListener.port} remains available; verify the new route before removing the legacyWebhook pin.`
             : " This account cannot start until the callback path is changed."),
       );
     } else if (legacyListener) {
       infoNotes.push(
         `- channels.nextcloud-talk.${account.accountId}: legacy webhook listener ${legacyListener.host}:${legacyListener.port} forwards to the Gateway route. ` +
-          `Point the Nextcloud callback or reverse-proxy upstream to ${destination}, verify delivery, then set legacyWebhook: false to disable this account's legacy forwarding.`,
+          `Point the Nextcloud callback or reverse-proxy upstream to ${destination}, verify delivery, then remove the legacyWebhook pin; use legacyWebhook: false to override an inherited endpoint.`,
       );
     } else {
       infoNotes.push(
-        `- channels.nextcloud-talk.${account.accountId}: legacyWebhook is false; use ${destination} for the Nextcloud callback or reverse-proxy upstream.`,
+        `- channels.nextcloud-talk.${account.accountId}: no legacy listener is configured; use ${destination} for the Nextcloud callback or reverse-proxy upstream.`,
       );
     }
   }
@@ -72,7 +73,14 @@ function runNextcloudTalkDoctorSequence(params: {
 async function collectNextcloudTalkBotResponseWarnings(params: {
   cfg: CoreConfig;
 }): Promise<string[]> {
-  const warnings: string[] = [];
+  const warnings = collectAccountCommandOwnerWarnings({
+    cfg: params.cfg,
+    channelId: "nextcloud-talk",
+    accountIds: listNextcloudTalkAccountIds(params.cfg).filter((accountId) => {
+      const account = resolveNextcloudTalkAccount({ cfg: params.cfg, accountId });
+      return account.enabled && isNextcloudTalkAccountConfigured(account);
+    }),
+  });
   for (const accountId of listNextcloudTalkAccountIds(params.cfg)) {
     const account = resolveNextcloudTalkAccount({ cfg: params.cfg, accountId });
     if (!account.enabled || !account.secret || !account.baseUrl) {

@@ -1,16 +1,13 @@
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
-/**
- * Projects OpenClaw context-engine assemblies into Codex prompt text while
- * preserving safety boundaries and redacting tool payloads.
- */
 import {
   isOpenClawRuntimeContextCustomMessage,
+  isTranscriptOnlyOpenClawAssistantMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
-import { redactSensitiveFieldValue, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
   developerInstructionAddition?: string;
@@ -22,9 +19,8 @@ type CodexContextProjection = {
 type PrepareContextFile = (
   message: AgentMessage,
   maxChars: number,
-) => Promise<{ text?: string; images: ImageContent[] }>;
+) => Promise<{ text?: string; images: ImageContent[]; imageOnly?: boolean }>;
 
-/** Attachment preparation must not degrade to a prompt that silently loses the saved input. */
 export class CodexContextAttachmentError extends Error {}
 
 export type CodexProjectedContextRange = {
@@ -32,7 +28,6 @@ export type CodexProjectedContextRange = {
   end: number;
 };
 
-/** Images follow their complete historical message span in the projected prompt. */
 export type CodexProjectedImageGroup = CodexProjectedContextRange & {
   images: ImageContent[];
 };
@@ -48,28 +43,29 @@ const MAX_RENDERED_CONTEXT_CHARS = 1_000_000;
 const DEFAULT_TEXT_PART_CHARS = 6_000;
 const MAX_TEXT_PART_CHARS = 128_000;
 const APPROX_RENDERED_CHARS_PER_TOKEN = 4;
-// Codex app-server validates the summed v2 turn/start text input against
-// codex-rs/protocol/src/user_input.rs::MAX_USER_INPUT_TEXT_CHARS.
 export const CODEX_TURN_START_TEXT_INPUT_MAX_CHARS = 1 << 20;
-/** Default token reserve kept out of rendered context-engine prompt text. */
 const DEFAULT_CODEX_PROJECTION_RESERVE_TOKENS = 20_000;
 const MIN_PROMPT_BUDGET_RATIO = 0.5;
 const MIN_PROMPT_BUDGET_TOKENS = 8_000;
 const CODEX_CONTEXT_SENDER_FIELD_MAX_CHARS = 256;
 
-/**
- * This projection has no access to agent-core's private compaction helper, but
- * must keep the same attribution contract: a stable ID is identity; display
- * labels are optional metadata, never provenance on their own.
- */
-function formatCodexContextSenderSuffix(message: AgentMessage): string {
+export function measureCodexContextImageChars(images: readonly ImageContent[]): number {
+  return images.reduce(
+    (chars, image) =>
+      chars +
+      Math.max(
+        IMAGE_BLOCK_TOKENS * APPROX_RENDERED_CHARS_PER_TOKEN,
+        Buffer.byteLength(JSON.stringify(image), "utf8"),
+      ),
+    0,
+  );
+}
+
+export function formatCodexContextSenderSuffix(message: AgentMessage): string {
   if (message.role !== "user") {
     return "";
   }
-  const metadata = Reflect.get(message, "__openclaw");
-  if (!metadata || typeof metadata !== "object") {
-    return "";
-  }
+  const metadata = asOptionalObjectRecord(Reflect.get(message, "__openclaw"));
   const normalize = (value: unknown): string | undefined => {
     if (typeof value !== "string") {
       return undefined;
@@ -79,30 +75,21 @@ function formatCodexContextSenderSuffix(message: AgentMessage): string {
       ? truncateUtf16Safe(normalized, CODEX_CONTEXT_SENDER_FIELD_MAX_CHARS)
       : undefined;
   };
-  // SAFETY: object narrowing above guarantees a record; each sender field is validated below.
-  const record = metadata as Record<string, unknown>;
-  const id = normalize(record.senderId);
+  const id = normalize(metadata?.senderId);
   if (!id) {
     return "";
   }
-  const name = normalize(record.senderName);
-  const username = normalize(record.senderUsername);
+  const name = normalize(metadata?.senderName);
+  const username = normalize(metadata?.senderUsername);
   return ` sender=${JSON.stringify({ id, ...(name ? { name } : {}), ...(username ? { username } : {}) })}`;
 }
 
-// Codex scans every turn text input byte-for-byte for explicit `$name` skill
-// mentions and `[@name](plugin://…)` links (codex-rs/skills/src/mentions.rs),
-// including whitespace accepted between the label and link target;
-// quoted history must never count as a current explicit invocation, so swap
-// the sigils to same-length fullwidth lookalikes (same technique as
-// escapeCodexChatText). Only the raw current request stays selectable.
 export function neutralizeCodexExplicitMentionSigils(text: string): string {
   return text
     .replace(/\$(?=[A-Za-z0-9_:-])/gu, "＄")
     .replace(/\[@(?=[A-Za-z0-9_:-]+\]\s*\()/gu, "[＠");
 }
 
-/** Hidden durable notes are context; transient runtime carriers are current-turn only. */
 export function isCodexDurableCustomMessage(message: AgentMessage): boolean {
   return (
     message.role === "custom" &&
@@ -111,7 +98,6 @@ export function isCodexDurableCustomMessage(message: AgentMessage): boolean {
   );
 }
 
-/** Projects assembled OpenClaw context-engine messages into Codex prompt inputs. */
 export async function projectContextEngineAssemblyForCodex(params: {
   assembledMessages: AgentMessage[];
   prompt: string;
@@ -120,27 +106,129 @@ export async function projectContextEngineAssemblyForCodex(params: {
   toolPayloadMode?: "elide" | "preserve";
   prepareFileContext?: PrepareContextFile;
   currentUserTurnIdempotencyKey?: string;
+  currentUserMessage?: AgentMessage;
+  imageHistory?: "none" | "latest-turn";
 }): Promise<CodexContextProjection> {
   const prompt = params.prompt.trim();
   const maxRenderedContextChars = normalizeRenderedContextMaxChars(params.maxRenderedContextChars);
-  const context = await renderMessagesForCodexContext(
-    params.assembledMessages.filter(
-      (message) => message.role !== "custom" || isCodexDurableCustomMessage(message),
-    ),
-    {
-      maxTextPartChars: resolveTextPartMaxChars(maxRenderedContextChars),
-      toolPayloadMode: params.toolPayloadMode ?? "elide",
-      maxRenderedContextChars,
-      prepareFileContext: params.prepareFileContext,
-      currentUserTurnIdempotencyKey: params.currentUserTurnIdempotencyKey,
-    },
+  const messages = params.assembledMessages.filter(
+    (message) => message.role !== "custom" || isCodexDurableCustomMessage(message),
   );
+  const options: MessageRenderOptions = {
+    maxTextPartChars: Math.min(
+      MAX_TEXT_PART_CHARS,
+      Math.max(DEFAULT_TEXT_PART_CHARS, Math.floor(maxRenderedContextChars / 4)),
+    ),
+    toolPayloadMode: params.toolPayloadMode ?? "elide",
+    confirmedSends: confirmedSourceReplyTexts(messages),
+  };
+  const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
+  let retainedImageChars = 0;
+  let totalChars = 0;
+  let retainedChars = 0;
+  let seenImageTurn = params.imageHistory === "none";
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (
+      message.role === "user" &&
+      params.currentUserTurnIdempotencyKey &&
+      Reflect.get(message, "idempotencyKey") === params.currentUserTurnIdempotencyKey
+    ) {
+      continue;
+    }
+    const remaining = maxRenderedContextChars - retainedChars;
+    let files =
+      remaining > 0 && (message.role === "user" || message.role === "assistant")
+        ? await params.prepareFileContext?.(message, Math.min(remaining, options.maxTextPartChars))
+        : undefined;
+    if (params.imageHistory && files?.imageOnly) {
+      if (seenImageTurn) {
+        files = {
+          ...files,
+          images: [],
+          text: [
+            files.text,
+            "[Earlier image pixels omitted; retrieve the attachment if requested.]",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        };
+      }
+      seenImageTurn = true;
+    }
+    const imageChars = measureCodexContextImageChars(files?.images ?? []);
+    const imagesFit = imageChars < remaining;
+    const acceptedImageChars = imagesFit ? imageChars : 0;
+    const text = [
+      renderMessageBody(message, { ...options, mediaPrepared: files !== undefined }),
+      files?.text ? truncateText(files.text, options.maxTextPartChars) : undefined,
+      imageChars > 0 && !imagesFit
+        ? "[Attachment images omitted: context budget exceeded]"
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (!text && acceptedImageChars === 0) {
+      continue;
+    }
+    const separator = totalChars > 0 ? "\n\n" : "";
+    const chunk = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n${text}${separator}`;
+    totalChars += chunk.length;
+    if (remaining > 0) {
+      const retained = neutralizeCodexExplicitMentionSigils(chunk).slice(
+        -(remaining - acceptedImageChars),
+      );
+      tail.push({
+        text: retained,
+        separatorLength: separator.length,
+        ...(imagesFit && files?.images.length && retained.length === chunk.length
+          ? { images: files.images }
+          : {}),
+      });
+      retainedChars += retained.length + acceptedImageChars;
+      retainedImageChars += acceptedImageChars;
+    }
+  }
+  const ordered = tail.toReversed();
+  const retainedContext = ordered.map((entry) => entry.text).join("");
+  const fitted = truncateOlderContext(
+    retainedContext,
+    maxRenderedContextChars - retainedImageChars,
+    totalChars,
+  );
+  const imageGroups: CodexProjectedImageGroup[] = [];
+  let offset = 0;
+  for (const entry of ordered) {
+    if (entry.images && offset >= fitted.retainedStart) {
+      const start = offset - fitted.retainedStart + fitted.prefixLength;
+      imageGroups.push({
+        start,
+        end: start + entry.text.length - entry.separatorLength,
+        images: entry.images,
+      });
+    }
+    offset += entry.text.length;
+  }
+  const context = {
+    text: fitted.text,
+    imageGroups,
+  };
   const boundedContext = context.text;
   const promptPrefix = boundedContext
     ? [CONTEXT_HEADER, CONTEXT_SAFETY_NOTE, "", CONTEXT_OPEN].join("\n") + "\n"
     : undefined;
-  const promptSuffix = boundedContext ? `\n${CONTEXT_CLOSE}\n\n${REQUEST_HEADER}\n${prompt}` : "";
-  const promptText = boundedContext ? `${promptPrefix}${boundedContext}${promptSuffix}` : prompt;
+  const currentUserSenderSuffix = params.currentUserMessage
+    ? formatCodexContextSenderSuffix(params.currentUserMessage)
+    : "";
+  const currentRequest = currentUserSenderSuffix
+    ? `${neutralizeCodexExplicitMentionSigils(`[user${currentUserSenderSuffix}]`)}\n${prompt}`
+    : prompt;
+  const promptSuffix = boundedContext
+    ? `\n${CONTEXT_CLOSE}\n\n${REQUEST_HEADER}\n${currentRequest}`
+    : "";
+  const promptText = boundedContext
+    ? `${promptPrefix}${boundedContext}${promptSuffix}`
+    : currentRequest;
   const promptContextRange =
     promptPrefix && boundedContext
       ? { start: promptPrefix.length, end: promptPrefix.length + boundedContext.length }
@@ -164,10 +252,8 @@ export async function projectContextEngineAssemblyForCodex(params: {
   };
 }
 
-/** Resolves rendered context size from a token budget and reserve. */
 export function resolveCodexContextEngineProjectionMaxChars(params: {
   contextTokenBudget?: number;
-  reserveTokens?: number;
 }): number {
   const contextTokenBudget = Math.floor(asFiniteNumber(params.contextTokenBudget) ?? 0);
   if (contextTokenBudget <= 0) {
@@ -176,41 +262,25 @@ export function resolveCodexContextEngineProjectionMaxChars(params: {
   const scaledChars =
     resolveProjectionPromptBudgetTokens({
       contextTokenBudget,
-      reserveTokens: params.reserveTokens,
     }) * APPROX_RENDERED_CHARS_PER_TOKEN;
   return normalizeRenderedContextMaxChars(scaledChars);
 }
 
-// Reserve half the window so no-engine continuity leaves room for later delta turns.
 const CONTINUITY_PROJECTION_RESERVE_RATIO = 0.5;
-// Native input tokens arrive after the turn; calibrate future character budgets from
-// observed density. The default rounds down a measured 703,134 chars / 226,146 tokens.
 const CONTINUITY_EMPIRICAL_CHARS_PER_TOKEN = 3;
-// Samples only tighten the default cap. Uncounted tool/instruction overhead also
-// lowers the measured ratio, preserving conservative headroom.
 const CONTINUITY_MIN_CHARS_PER_TOKEN = 0.5;
 const CONTINUITY_MAX_CHARS_PER_TOKEN = CONTINUITY_EMPIRICAL_CHARS_PER_TOKEN;
-// Only projection-dominated turns give a usable density sample; short prompts are
-// dominated by developer-instruction and tool overhead in the token count.
 const CONTINUITY_CALIBRATION_MIN_PROMPT_CHARS = 50_000;
 
-/** Observed chars-vs-tokens sample from a completed Codex turn. */
 type CodexContinuityCalibration = {
   promptChars: number;
   inputTokens: number;
 };
 
-/** Builds a calibration sample from a completed turn, or undefined if unusable. */
-export function buildCodexContinuityCalibration(params: {
-  promptChars: number;
-  inputTokens: number;
-}): CodexContinuityCalibration | undefined {
-  if (
-    !Number.isFinite(params.promptChars) ||
-    !Number.isFinite(params.inputTokens) ||
-    params.promptChars < CONTINUITY_CALIBRATION_MIN_PROMPT_CHARS ||
-    params.inputTokens <= 0
-  ) {
+export function buildCodexContinuityCalibration(
+  params: CodexContinuityCalibration,
+): CodexContinuityCalibration | undefined {
+  if (resolveContinuityCharsPerToken(params) === undefined) {
     return undefined;
   }
   return {
@@ -221,15 +291,13 @@ export function buildCodexContinuityCalibration(params: {
 
 function resolveContinuityCharsPerToken(
   calibration: CodexContinuityCalibration | undefined,
-): number {
+): number | undefined {
   if (
     !calibration ||
-    !Number.isFinite(calibration.promptChars) ||
-    !Number.isFinite(calibration.inputTokens) ||
     calibration.promptChars < CONTINUITY_CALIBRATION_MIN_PROMPT_CHARS ||
     calibration.inputTokens <= 0
   ) {
-    return CONTINUITY_EMPIRICAL_CHARS_PER_TOKEN;
+    return undefined;
   }
   return Math.min(
     CONTINUITY_MAX_CHARS_PER_TOKEN,
@@ -237,7 +305,6 @@ function resolveContinuityCharsPerToken(
   );
 }
 
-/** Resolves rendered context size for no-engine continuity projections. */
 export function resolveCodexContinuityProjectionMaxChars(params: {
   contextTokenBudget?: number;
   calibration?: CodexContinuityCalibration;
@@ -254,11 +321,11 @@ export function resolveCodexContinuityProjectionMaxChars(params: {
     ),
   });
   return normalizeRenderedContextMaxChars(
-    continuityBudgetTokens * resolveContinuityCharsPerToken(params.calibration),
+    continuityBudgetTokens *
+      (resolveContinuityCharsPerToken(params.calibration) ?? CONTINUITY_EMPIRICAL_CHARS_PER_TOKEN),
   );
 }
 
-/** Fits projected context prompts under Codex app-server turn/start text limits. */
 export function fitCodexProjectedContextForTurnStart(params: {
   promptText: string;
   contextRange?: CodexProjectedContextRange;
@@ -269,6 +336,10 @@ export function fitCodexProjectedContextForTurnStart(params: {
 }): { promptText: string; imageGroups?: CodexProjectedImageGroup[] } {
   const slice = (start: number, end: number, budget = end - start) => {
     const retained = truncateOlderContext(params.promptText.slice(start, end), budget);
+    return { ...retained, sourceStart: start + retained.retainedStart, sourceEnd: end };
+  };
+  const sliceCurrent = (start: number, end: number, budget: number) => {
+    const retained = truncateCurrentRequest(params.promptText.slice(start, end), budget);
     return { ...retained, sourceStart: start + retained.retainedStart, sourceEnd: end };
   };
   const finish = (...parts: ReturnType<typeof slice>[]) => {
@@ -288,19 +359,13 @@ export function fitCodexProjectedContextForTurnStart(params: {
       ...(imageGroups.length ? { imageGroups } : {}),
     };
   };
-  const maxChars =
-    typeof params.maxChars === "number" && Number.isFinite(params.maxChars)
-      ? Math.max(0, Math.floor(params.maxChars))
-      : CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+  const maxChars = Math.max(0, params.maxChars ?? CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
   if (params.promptText.length <= maxChars) {
     return finish(slice(0, params.promptText.length));
   }
-  const range = normalizeProjectedContextRange(params.contextRange, params.promptText.length);
+  const range = params.contextRange;
   if (!range) {
-    const preservedRange = normalizeProjectedContextRange(
-      params.preservedRange,
-      params.promptText.length,
-    );
+    const preservedRange = params.preservedRange;
     if (!preservedRange) {
       return finish(slice(0, params.promptText.length));
     }
@@ -309,7 +374,7 @@ export function fitCodexProjectedContextForTurnStart(params: {
       return finish(slice(0, params.promptText.length, maxChars));
     }
     if (preservedText.length >= maxChars) {
-      return finish(slice(preservedRange.start, preservedRange.end, maxChars));
+      return finish(sliceCurrent(preservedRange.start, preservedRange.end, maxChars));
     }
     return finish(
       slice(0, preservedRange.start, maxChars - preservedText.length),
@@ -319,10 +384,7 @@ export function fitCodexProjectedContextForTurnStart(params: {
 
   const beforeContext = params.promptText.slice(0, range.start);
   const afterContext = params.promptText.slice(range.end);
-  const requestRange = normalizeProjectedContextRange(
-    params.requestRange,
-    params.promptText.length,
-  );
+  const requestRange = params.requestRange;
   if (
     requestRange &&
     requestRange.start >= range.end &&
@@ -330,10 +392,8 @@ export function fitCodexProjectedContextForTurnStart(params: {
   ) {
     const request = params.promptText.slice(requestRange.start, requestRange.end);
     if (request.length >= maxChars) {
-      return finish(slice(requestRange.start, requestRange.end, maxChars));
+      return finish(sliceCurrent(requestRange.start, requestRange.end, maxChars));
     }
-    // Keep current request and hook context ahead of history when they fit.
-    // If they exceed the limit, retain the existing request/tail-first priority.
     const fittedAppendedContext = slice(
       requestRange.end,
       params.promptText.length,
@@ -358,42 +418,16 @@ export function fitCodexProjectedContextForTurnStart(params: {
       slice(range.end, params.promptText.length),
     );
   }
-  // Hook-added prefixes can make the non-context text exceed the limit. Keep
-  // the current context tail before the user's request; dropping it would make
-  // a duplicated earlier projection crowd out the newest assembled context.
-  const afterContextText = slice(range.end, params.promptText.length, maxChars);
+  const afterContextText = sliceCurrent(range.end, params.promptText.length, maxChars);
   const contextBudgetAfterRequest = maxChars - afterContextText.text.length;
   return finish(slice(range.start, range.end, contextBudgetAfterRequest), afterContextText);
-}
-
-function normalizeProjectedContextRange(
-  range: CodexProjectedContextRange | undefined,
-  textLength: number,
-): CodexProjectedContextRange | undefined {
-  if (!range) {
-    return undefined;
-  }
-  const start = Math.floor(range.start);
-  const end = Math.floor(range.end);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) {
-    return undefined;
-  }
-  if (end > textLength) {
-    return undefined;
-  }
-  return { start, end };
 }
 
 export function resolveProjectionPromptBudgetTokens(params: {
   contextTokenBudget: number;
   reserveTokens?: number;
 }): number {
-  const requestedReserveTokens =
-    typeof params.reserveTokens === "number" &&
-    Number.isFinite(params.reserveTokens) &&
-    params.reserveTokens >= 0
-      ? Math.floor(params.reserveTokens)
-      : DEFAULT_CODEX_PROJECTION_RESERVE_TOKENS;
+  const requestedReserveTokens = params.reserveTokens ?? DEFAULT_CODEX_PROJECTION_RESERVE_TOKENS;
   const minPromptBudget = Math.min(
     MIN_PROMPT_BUDGET_TOKENS,
     Math.max(1, Math.floor(params.contextTokenBudget * MIN_PROMPT_BUDGET_RATIO)),
@@ -405,111 +439,17 @@ export function resolveProjectionPromptBudgetTokens(params: {
   return Math.max(1, params.contextTokenBudget - effectiveReserveTokens);
 }
 
-async function renderMessagesForCodexContext(
-  messages: AgentMessage[],
-  options: {
-    maxTextPartChars: number;
-    toolPayloadMode: "elide" | "preserve";
-    maxRenderedContextChars: number;
-    prepareFileContext?: PrepareContextFile;
-    currentUserTurnIdempotencyKey?: string;
-  },
-): Promise<{ text: string; imageGroups: CodexProjectedImageGroup[] }> {
-  const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
-  let retainedImageChars = 0;
-  let totalChars = 0;
-  let retainedChars = 0;
-  // Count the discarded prefix for the existing marker, but never materialize the
-  // whole history. Sigil neutralization preserves UTF-16 length and cannot span separators.
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (
-      message.role === "user" &&
-      options.currentUserTurnIdempotencyKey &&
-      Reflect.get(message, "idempotencyKey") === options.currentUserTurnIdempotencyKey
-    ) {
-      continue;
-    }
-    const remaining = options.maxRenderedContextChars - retainedChars;
-    // Read only retained attachments, then charge their rendered text to this same window.
-    const files =
-      remaining > 0 && message.role === "user"
-        ? await options.prepareFileContext?.(message, Math.min(remaining, options.maxTextPartChars))
-        : undefined;
-    // Use the shared image estimate; native image payloads consume context too.
-    const imageChars =
-      (files?.images.length ?? 0) * IMAGE_BLOCK_TOKENS * APPROX_RENDERED_CHARS_PER_TOKEN;
-    const imagesFit = imageChars < remaining;
-    const acceptedImageChars = imagesFit ? imageChars : 0;
-    const text = [
-      renderMessageBody(message, { ...options, mediaPrepared: files !== undefined }),
-      files?.text ? truncateText(files.text, options.maxTextPartChars) : undefined,
-      imageChars > 0 && !imagesFit
-        ? "[Attachment images omitted: context budget exceeded]"
-        : undefined,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    if (!text && acceptedImageChars === 0) {
-      continue;
-    }
-    const separator = totalChars > 0 ? "\n\n" : "";
-    // The context-engine path owns a second history projection. Keep its user
-    // labels aligned with generic compaction: only authenticated stable IDs
-    // establish speaker provenance; legacy/name-only rows remain anonymous.
-    const chunk = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n${text}${separator}`;
-    totalChars += chunk.length;
-    if (remaining > 0) {
-      // The final truncation below owns the surrogate-safe boundary after adding its marker.
-      const retained = neutralizeCodexExplicitMentionSigils(chunk).slice(
-        -(remaining - acceptedImageChars),
-      );
-      tail.push({
-        text: retained,
-        separatorLength: separator.length,
-        ...(imagesFit && files?.images.length && retained.length === chunk.length
-          ? { images: files.images }
-          : {}),
-      });
-      retainedChars += retained.length + acceptedImageChars;
-      retainedImageChars += acceptedImageChars;
-    }
-  }
-  const ordered = tail.toReversed();
-  const retainedContext = ordered.map((entry) => entry.text).join("");
-  const fitted = truncateOlderContext(
-    retainedContext,
-    options.maxRenderedContextChars - retainedImageChars,
-    totalChars,
-  );
-  const imageGroups: CodexProjectedImageGroup[] = [];
-  let offset = 0;
-  for (const entry of ordered) {
-    if (entry.images && offset >= fitted.retainedStart) {
-      const start = offset - fitted.retainedStart + fitted.prefixLength;
-      imageGroups.push({
-        start,
-        end: start + entry.text.length - entry.separatorLength,
-        images: entry.images,
-      });
-    }
-    offset += entry.text.length;
-  }
-  return {
-    text: fitted.text,
-    imageGroups,
-  };
-}
+type MessageRenderOptions = {
+  confirmedSends?: ReadonlyMap<object, string>;
+  maxTextPartChars: number;
+  toolPayloadMode: "elide" | "preserve";
+  mediaPrepared?: boolean;
+};
 
-function renderMessageBody(
-  message: AgentMessage,
-  options: {
-    maxTextPartChars: number;
-    toolPayloadMode: "elide" | "preserve";
-    mediaPrepared?: boolean;
-  },
-): string {
-  // Canonical summaries carry `summary`, not `content`; keep them in the quoted history.
+export function renderMessageBody(message: AgentMessage, options: MessageRenderOptions): string {
+  if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+    return "";
+  }
   if (message.role === "compactionSummary" || message.role === "branchSummary") {
     return message.summary.trim();
   }
@@ -520,9 +460,8 @@ function renderMessageBody(
   const toolResultLabel =
     toolResult && message.toolCallId ? `tool result: ${message.toolCallId}` : "tool result";
   if (toolResult && options.toolPayloadMode === "elide") {
-    return `${toolResultLabel} [content omitted]`;
+    return "";
   }
-  // The history window bounds conversation text; per-part caps apply only to payloads.
   const body =
     typeof message.content === "string"
       ? message.content.trim()
@@ -534,19 +473,13 @@ function renderMessageBody(
             .trim()
         : "[non-text content omitted]";
   return toolResult
-    ? redactToolPayloadText(
-        `${toolResultLabel}${message.toolName ? ` (${message.toolName})` : ""}\n${body}`,
-      )
+    ? `${toolResultLabel}${message.toolName ? ` (${message.toolName})` : ""}\n${body}`
     : body;
 }
 
 function renderMessagePart(
   part: unknown,
-  options: {
-    maxTextPartChars: number;
-    toolPayloadMode: "elide" | "preserve";
-    mediaPrepared?: boolean;
-  },
+  options: MessageRenderOptions,
   toolResultBody: boolean,
 ): string {
   if (!part || typeof part !== "object") {
@@ -561,26 +494,24 @@ function renderMessagePart(
   if (type === "image") {
     return options.mediaPrepared ? "" : "[image omitted]";
   }
-  if (type === "toolCall" || type === "tool_use") {
-    const label = `tool call${typeof record.name === "string" ? `: ${record.name}` : ""}`;
-    if (options.toolPayloadMode === "preserve") {
-      return truncateText(
-        `${label}\n${stableJson(renderToolCallPayload(record))}`,
-        options.maxTextPartChars,
-      );
+  const toolCall = type === "toolCall" || type === "tool_use";
+  if (toolCall || type === "toolResult" || type === "tool_result") {
+    const label = toolCall
+      ? `tool call${typeof record.name === "string" ? `: ${record.name}` : ""}`
+      : typeof record.toolUseId === "string"
+        ? `tool result: ${record.toolUseId}`
+        : "tool result";
+    const deliveredText = toolCall ? options.confirmedSends?.get(part) : undefined;
+    if (options.toolPayloadMode !== "preserve") {
+      return deliveredText ?? "";
     }
-    return `${label} [input omitted]`;
-  }
-  if (type === "toolResult" || type === "tool_result") {
-    const label =
-      typeof record.toolUseId === "string" ? `tool result: ${record.toolUseId}` : "tool result";
-    if (options.toolPayloadMode === "preserve") {
-      return truncateText(
-        `${toolResultBody ? "" : `${label}\n`}${stableJson(renderToolResultPayload(record))}`,
-        options.maxTextPartChars,
-      );
-    }
-    return `${label} [content omitted]`;
+    const renderPayload = toolCall ? renderToolCallPayload : renderToolResultPayload;
+    const prefix = !toolCall && toolResultBody ? "" : `${label}\n`;
+    const payload = truncateText(
+      `${prefix}${stableJson(renderPayload(record))}`,
+      options.maxTextPartChars,
+    );
+    return deliveredText ? `${payload}\n${deliveredText}` : payload;
   }
   return `[${type ?? "non-text"} content omitted]`;
 }
@@ -600,7 +531,7 @@ function renderToolResultPayload(record: Record<string, unknown>): Record<string
     ...Object.fromEntries(
       Object.entries(record)
         .filter(([key]) => !TOOL_PAYLOAD_METADATA_KEYS.has(key))
-        .map(([key, value]) => [key, projectToolPayloadValue(value, "content", key)]),
+        .map(([key, value]) => [key, projectToolPayloadValue(value, "content")]),
     ),
   };
 }
@@ -619,27 +550,22 @@ function pickToolPayloadMetadata(record: Record<string, unknown>): Record<string
   for (const key of TOOL_PAYLOAD_METADATA_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
-      payload[key] = redactSensitiveFieldValue(key, value);
+      payload[key] = value;
     }
   }
   return payload;
 }
 
-// Inputs retain shape only; results retain useful content with log redaction.
-// Both projections preserve the same object order and repeated-reference marker.
 function projectToolPayloadValue(
   value: unknown,
   mode: "shape" | "content",
-  key = "",
   seen = new WeakSet<object>(),
 ): unknown {
   if (
     mode === "content" &&
     (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
   ) {
-    const text = String(value);
-    const redacted = redactSensitiveFieldValue(key, redactToolPayloadText(text));
-    return redacted === text ? value : redacted;
+    return value;
   }
   if (value === null || (mode === "content" && value === undefined)) {
     return value;
@@ -650,12 +576,12 @@ function projectToolPayloadValue(
     }
     seen.add(value);
     if (Array.isArray(value)) {
-      return value.map((entry) => projectToolPayloadValue(entry, mode, key, seen));
+      return value.map((entry) => projectToolPayloadValue(entry, mode, seen));
     }
     return Object.fromEntries(
       Object.entries(value).map(([childKey, child]) => [
         childKey,
-        projectToolPayloadValue(child, mode, childKey, seen),
+        projectToolPayloadValue(child, mode, seen),
       ]),
     );
   }
@@ -677,19 +603,36 @@ function normalizeRenderedContextMaxChars(value: unknown): number {
   return Math.min(MAX_RENDERED_CONTEXT_CHARS, Math.max(1, Math.floor(value)));
 }
 
-function resolveTextPartMaxChars(maxRenderedContextChars: number): number {
-  return Math.min(
-    MAX_TEXT_PART_CHARS,
-    Math.max(DEFAULT_TEXT_PART_CHARS, Math.floor(maxRenderedContextChars / 4)),
-  );
-}
-
 function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) {
     return text;
   }
   const truncated = truncateUtf16Safe(text, maxChars);
   return `${truncated}\n[truncated ${text.length - truncated.length} chars]`;
+}
+
+function truncateCurrentRequest(
+  text: string,
+  maxChars: number,
+): { text: string; retainedStart: number; prefixLength: number } {
+  if (text.length <= maxChars) {
+    return { text, retainedStart: 0, prefixLength: 0 };
+  }
+  const buildMarker = (omittedChars: number): string =>
+    `\n[truncated ${omittedChars} chars from the middle of the current request]\n`;
+  const keptChars = Math.max(0, maxChars - buildMarker(text.length).length);
+  const head = truncateUtf16Safe(text, Math.ceil(keptChars / 2));
+  const tailChars = Math.floor(keptChars / 2);
+  const tail = tailChars > 0 ? sliceUtf16Safe(text, -tailChars) : "";
+  const marker = buildMarker(text.length - head.length - tail.length);
+  if (head.length + marker.length > maxChars) {
+    return { text: marker.slice(0, maxChars), retainedStart: text.length, prefixLength: maxChars };
+  }
+  return {
+    text: `${head}${marker}${tail}`,
+    retainedStart: text.length - tail.length,
+    prefixLength: head.length + marker.length,
+  };
 }
 
 function truncateOlderContext(

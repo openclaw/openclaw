@@ -1,12 +1,12 @@
 import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, onTestFinished, vi } from "vitest";
+import * as payloads from "../../lib/blob-data-url.ts";
+import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import * as payloads from "./durable-composer-persistence.ts";
 
 export function useChatSendBrowserFixture(): void {
   beforeEach(() => {
-    // Child hosts and storage retire before their browser globals.
     onTestFinished(() => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
@@ -42,11 +42,8 @@ function createDocumentLocks() {
   };
 }
 
-// The cached tab claim and its lock share the document's lifetime, even when a
-// test replaces storage. Reinstall the same manager for the same navigator.
 const documentLocks = new WeakMap<Navigator, ReturnType<typeof createDocumentLocks>>();
 
-/** Node send tests exercise IDB transactions and lock ownership; native FileReader lives in E2E. */
 export function installOutboxBrowserStorage(): void {
   const factory = new IDBFactory();
   vi.stubGlobal("indexedDB", factory);
@@ -58,11 +55,7 @@ export function installOutboxBrowserStorage(): void {
   documentLocks.set(browserNavigator, locks);
   Object.defineProperty(browserNavigator, "locks", { configurable: true, value: locks });
   const restoreLocks = () => {
-    if (descriptor) {
-      Object.defineProperty(browserNavigator, "locks", descriptor);
-    } else {
-      Reflect.deleteProperty(browserNavigator, "locks");
-    }
+    restorePropertyDescriptor(browserNavigator, "locks", descriptor);
   };
   vi.spyOn(payloads, "readBlobAsDataUrl").mockImplementation(
     async (blob) =>

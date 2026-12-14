@@ -1,5 +1,5 @@
-import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import type {
   ElevatedLevel,
   ReasoningLevel,
@@ -8,6 +8,13 @@ import type {
 } from "../../auto-reply/thinking.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  applySessionYieldWait,
+  prepareGatewaySessionBackgroundProcessScope,
+  type SessionActivityFields,
+} from "../../gateway/session-utils-core.js";
+import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
+import { isGatewayTransportTimeoutError } from "../../gateway/transport-error.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   buildAgentMainSessionKey,
@@ -36,10 +43,13 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
+import { readBackgroundProcessActivity } from "../bash-process-observation.js";
+import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
 import { resolveSessionModelIdentityRef } from "../session-model-ref.js";
+import { readLiveSessionSubagentYieldWait } from "../subagents/registry/subagent-registry-read.js";
 import {
   describeSessionStatusTool,
   SESSION_STATUS_TOOL_DISPLAY_SUMMARY,
@@ -59,7 +69,11 @@ import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
 } from "./scoped-session-access.js";
-import { patchSessionStatusModel } from "./session-status-model.js";
+import {
+  formatSessionCapabilities,
+  resolveSessionCapabilities,
+} from "./session-status-capabilities.js";
+import { patchSessionStatusModel, withActiveStatusModelIdentity } from "./session-status-model.js";
 import {
   listImplicitDefaultDirectFallbackKeys,
   resolveImplicitCurrentSessionFallback,
@@ -67,65 +81,28 @@ import {
   resolveStoreScopedRequesterKey,
 } from "./session-status-session-resolve.js";
 import {
+  compactSessionStateChanges,
+  formatSessionStateChanges,
+} from "./session-status-state-changes.js";
+import {
   SessionStatusOutputSchema,
   SessionStatusToolSchema,
   type SessionStatusDeliveryContextDetails,
   type SessionStatusOriginDetails,
 } from "./session-status-tool.schema.js";
-import { assertSessionStatusVisible } from "./session-status-visibility.js";
 import {
   formatSessionToolAccessDenial,
   resolveCurrentSessionClientAlias,
   resolveSessionReference,
   resolveSessionToolAccess,
+  resolveSessionReadToolContext,
   resolveSessionToolContext,
   resolveVisibleSessionReference,
+  sessionToolActivity,
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
 
-function compactSessionStateEventPayload(
-  payload: Record<string, unknown> | undefined,
-): { outcome?: "error" | "timeout" | "cancelled"; channel?: string; turns?: number } | undefined {
-  if (!payload) {
-    return undefined;
-  }
-  const outcome =
-    payload.outcome === "error" || payload.outcome === "timeout" || payload.outcome === "cancelled"
-      ? payload.outcome
-      : undefined;
-  const channel = readStringValue(payload.channel);
-  const turns = asPositiveSafeInteger(payload.turns);
-  return outcome || channel || turns !== undefined
-    ? {
-        ...(outcome ? { outcome } : {}),
-        ...(channel ? { channel } : {}),
-        ...(turns !== undefined ? { turns } : {}),
-      }
-    : undefined;
-}
-
-function compactSessionStateChanges(stateChanges: ReturnType<typeof listSessionStateEventsSince>) {
-  return {
-    ...stateChanges,
-    events: stateChanges.events.map((event) => {
-      const payload = compactSessionStateEventPayload(event.payload);
-      return {
-        sequence: event.sequence,
-        kind: event.kind,
-        actorType: event.actorType,
-        occurredAt: event.occurredAt,
-        summary: event.summary,
-        ...(event.actorId ? { actorId: event.actorId } : {}),
-        ...(event.runId ? { runId: event.runId } : {}),
-        ...(payload ? { payload } : {}),
-      };
-    }),
-  };
-}
-
 const loadCommandsStatusRuntime = createLazyPromise(() => import("../../status/status-text.js"));
-
-type ActiveStatusModelIdentity = { provider?: string; model: string };
 
 type SessionStatusRouteDetails = {
   origin?: SessionStatusOriginDetails;
@@ -218,85 +195,18 @@ function buildSessionStatusRouteDetails(params: {
   };
 }
 
-function formatSessionStatusRouteContext(details: SessionStatusRouteDetails): string | undefined {
-  if (Object.keys(details).length === 0) {
-    return undefined;
-  }
-  return `Route context:
-\`\`\`json
-${JSON.stringify(details, null, 2)}
-\`\`\``;
-}
-
-function formatSessionStateChanges(details: {
-  stateVersion: number;
-  stateChanges: ReturnType<typeof compactSessionStateChanges>;
-}): string {
-  return `Session state changes:
-\`\`\`json
-${JSON.stringify(details, null, 2)}
-\`\`\``;
-}
-
-function resolveActiveStatusModelIdentity(params: {
-  activeModelId?: string;
-  activeModelProvider?: string;
-  isImplicitCurrentRequest: boolean;
-  isSemanticCurrentRequest: boolean;
-  liveSessionKeys: ReadonlySet<string>;
-  modelRaw?: string;
-  resolvedKey: string;
-  resolvedAgentId: string;
-  requesterAgentId: string;
-}): ActiveStatusModelIdentity | undefined {
-  const activeModelId = params.activeModelId?.trim();
-  if (
-    !activeModelId ||
-    params.modelRaw !== undefined ||
-    (!params.isSemanticCurrentRequest && !params.isImplicitCurrentRequest) ||
-    params.resolvedAgentId !== params.requesterAgentId ||
-    !params.liveSessionKeys.has(params.resolvedKey.trim())
-  ) {
-    return undefined;
-  }
-  const activeModelProvider = params.activeModelProvider?.trim();
-  return activeModelProvider
-    ? { provider: activeModelProvider, model: activeModelId }
-    : { model: activeModelId };
-}
-
-function withActiveStatusModelIdentity(
-  entry: SessionEntry,
-  identity: ActiveStatusModelIdentity,
-): SessionEntry {
-  const next: SessionEntry = {
-    ...entry,
-    model: identity.model,
-    ...(identity.provider ? { modelProvider: identity.provider } : {}),
-  };
-  delete next.providerOverride;
-  delete next.modelOverride;
-  delete next.modelOverrideSource;
-  delete next.modelOverrideRouteResolution;
-  return next;
-}
-
 export function createSessionStatusTool(opts?: {
   agentSessionKey?: string;
   requesterAgentIdOverride?: string;
-  /**
-   * The actual live run session key. When the tool is constructed with a sandbox/policy
-   * session key (e.g. a Telegram direct peer key), this allows `session_status({sessionKey:
-   * "current"})` to resolve to the live run session instead of the stale sandbox key.
-   */
   runSessionKey?: string;
   config?: OpenClawConfig;
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
+  requesterThinkingLevel?: ThinkLevel;
+  requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
   callGateway?: AgentToolGatewayRequestCaller;
-  /** Active live-run route, kept separate from the persisted/origin delivery route. */
   activeDeliveryContext?: DeliveryContext;
 }): AnyAgentTool {
   return {
@@ -312,6 +222,7 @@ export function createSessionStatusTool(opts?: {
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
       const gatewayScoped = opts?.callGateway !== undefined || hasGatewayToolRoutingContext();
       const changesSince = readNonNegativeIntegerParam(params, "changesSince");
+      const includeCapabilities = params.capabilities === true;
       const {
         cfg,
         mainKey,
@@ -321,7 +232,11 @@ export function createSessionStatusTool(opts?: {
         restrictToSpawned,
         sessionVisibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } =
+        params.model === undefined
+          ? await resolveSessionReadToolContext(opts, gatewayCall)
+          : { ...resolveSessionToolContext(opts), creatorReads: undefined };
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: opts?.agentSessionKey ?? effectiveRequesterKey,
@@ -349,7 +264,6 @@ export function createSessionStatusTool(opts?: {
       };
       const normalizeVisibilityTargetSessionKey = (sessionKey: string, sessionAgentId: string) => {
         const trimmed = sessionKey.trim();
-        // Preserve legacy bare main keys for requester tree checks.
         const isMain = trimmed.startsWith("agent:")
           ? parseAgentSessionKey(trimmed)?.rest === mainKey
           : isLegacyMainVisibilityKey(trimmed);
@@ -379,6 +293,7 @@ export function createSessionStatusTool(opts?: {
             mainSessionKey,
             visibility: sessionVisibility,
             a2aPolicy,
+            creatorReads,
             callGateway: gatewayCall,
           }));
         accessByTarget.set(cacheKey, access);
@@ -396,36 +311,25 @@ export function createSessionStatusTool(opts?: {
       const requestedKeyParam = readToolStringParam(params, "sessionKey");
       const isImplicitRunSessionStatus =
         requestedKeyParam === undefined && Boolean(opts?.runSessionKey?.trim());
-      // No-arg status should prefer the live run session when available (#82669).
       let requestedKeyInput =
         (isImplicitRunSessionStatus
           ? opts?.runSessionKey
           : (requestedKeyParam ?? opts?.agentSessionKey)
         )?.trim() ?? "";
 
-      // Track whether this is a semantic-current request (literal "current" or a
-      // current-client alias) BEFORE any rewrite, so visibility treats it as self.
-      const isSemanticCurrentRequest =
-        requestedKeyInput === "current" ||
-        isImplicitRunSessionStatus ||
-        Boolean(
-          resolveCurrentSessionClientAlias({
-            key: requestedKeyInput,
-            requesterInternalKey: effectiveRequesterKey,
-          }),
-        );
-
-      // Resolve semantic "current" to the live run session key for lookup purposes (#76708).
-      // In sandboxed channel runs there may be no separate runSessionKey because the sandbox
-      // key already is the live requester; avoid probing literal "current" through the gateway.
-      if (requestedKeyInput === "current" && (opts?.runSessionKey || opts?.sandboxed === true)) {
-        requestedKeyInput = (opts.runSessionKey ?? effectiveRequesterKey).trim();
-      }
-
       const currentSessionAlias = resolveCurrentSessionClientAlias({
         key: requestedKeyInput,
         requesterInternalKey: effectiveRequesterKey,
       });
+      const isSemanticCurrentRequest =
+        requestedKeyInput === "current" ||
+        isImplicitRunSessionStatus ||
+        Boolean(currentSessionAlias);
+
+      if (requestedKeyInput === "current" && (opts?.runSessionKey || opts?.sandboxed === true)) {
+        requestedKeyInput = (opts.runSessionKey ?? effectiveRequesterKey).trim();
+      }
+
       if (currentSessionAlias) {
         requestedKeyInput = (opts?.runSessionKey ?? currentSessionAlias).trim();
       }
@@ -446,8 +350,6 @@ export function createSessionStatusTool(opts?: {
             targetSessionKey: requestedKeyInput,
             requesterAgentId,
           });
-      // Semantic current is self for ordinary visibility, but its live-run key can
-      // still be process-only. Preserve that target for the shared guard before storage.
       const mustCheckRequestedKeyBeforeStore =
         !isSemanticCurrentRequest || isIncognitoSessionKey(requestedKeyInput);
       if (mustCheckRequestedKeyBeforeStore && !deferTargetOwnerResolution) {
@@ -479,10 +381,9 @@ export function createSessionStatusTool(opts?: {
           includeAliasFallback,
         });
 
-      // Resolve against the requester-scoped store first to avoid leaking default agent data.
       let resolved = deferTargetOwnerResolution
         ? undefined
-        : readStatusEntry(requestedKeyInput, requestedKeyInput !== "current");
+        : await readStatusEntry(requestedKeyInput, requestedKeyInput !== "current");
 
       if (
         !resolved &&
@@ -510,8 +411,6 @@ export function createSessionStatusTool(opts?: {
             callGateway: gatewayCall,
           });
           if (!visibleSession.ok) {
-            // The resolver's copy already names the denying policy (including the
-            // watched-group carve-out); a local string here would drift from it.
             throw new Error(visibleSession.error);
           }
           const visibleAgentId = resolveSessionToolTargetAgentId({
@@ -544,18 +443,18 @@ export function createSessionStatusTool(opts?: {
             agentId,
             mainKey,
           });
-          resolved = readStatusEntry(requestedKeyInput);
+          resolved = await readStatusEntry(requestedKeyInput);
         } else if (!resolvedSession.notFound || resolvedSession.status === "forbidden") {
           throw new Error(resolvedSession.error);
         }
       }
 
       if (!resolved && requestedKeyInput === "current" && effectiveRequesterLookupKey) {
-        resolved = readStatusEntry(effectiveRequesterLookupKey, false);
+        resolved = await readStatusEntry(effectiveRequesterLookupKey, false);
       }
 
       if (!resolved && requestedKeyInput === "current") {
-        resolved = readStatusEntry(requestedKeyInput, true);
+        resolved = await readStatusEntry(requestedKeyInput, true);
       }
 
       if (!resolved && requestedKeyParam === undefined) {
@@ -563,7 +462,7 @@ export function createSessionStatusTool(opts?: {
           keyRaw: requestedKeyInput,
           mainKey,
         })) {
-          resolved = readStatusEntry(fallbackKey, true);
+          resolved = await readStatusEntry(fallbackKey, true);
           if (resolved) {
             resolvedViaImplicitCurrentFallback = true;
             break;
@@ -595,7 +494,6 @@ export function createSessionStatusTool(opts?: {
         throw new Error(`Unknown ${kind}: ${requestedKeyInput}`);
       }
 
-      // Preserve caller-scoped raw-key/current lookups as "self" for visibility checks.
       const shouldTreatVisibilityTargetAsSelf =
         isSemanticCurrentRequest ||
         resolvedViaImplicitCurrentFallback ||
@@ -616,18 +514,45 @@ export function createSessionStatusTool(opts?: {
         requestedKeyInput,
       );
       let scopedResolved = resolved;
-      const assertStatusVisible = () =>
-        assertSessionStatusVisible({
-          selection: operatorSelection,
-          resolved: scopedResolved,
-          agentId,
-          requesterAgentId,
-          currentSessionKey: opts?.runSessionKey?.trim() ?? effectiveRequesterLookupKey,
-          normalizeSessionKey: normalizeVisibilityTargetSessionKey,
-          requestedKey: requestedKeyInput,
-          gatewayCall,
-        });
-      await assertStatusVisible();
+      const currentSessionKey = opts?.runSessionKey?.trim() ?? effectiveRequesterLookupKey;
+      const isCurrentSession = () =>
+        agentId === requesterAgentId &&
+        normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId) ===
+          normalizeVisibilityTargetSessionKey(currentSessionKey, requesterAgentId);
+      const assertStatusVisible = async (stage: "admission" | "result") => {
+        operatorSelection.assertCurrent();
+        if (
+          !scopedResolved.persisted ||
+          isCurrentSession() ||
+          (!operatorSelection.operatorAuthority && (stage === "admission" || !gatewayScoped))
+        ) {
+          return undefined;
+        }
+        let described: { session: GatewaySessionRow | null };
+        try {
+          described = await gatewayCall({
+            method: "sessions.describe",
+            params: { key: scopedResolved.key, agentId },
+          });
+        } catch (error) {
+          if (
+            !operatorSelection.operatorAuthority &&
+            ((error instanceof GatewayProtocolRequestTimeoutError &&
+              error.method === "sessions.describe") ||
+              isGatewayTransportTimeoutError(error))
+          ) {
+            return undefined;
+          }
+          throw error;
+        } finally {
+          operatorSelection.assertCurrent();
+        }
+        if (described.session?.sessionId !== scopedResolved.entry.sessionId) {
+          throw new Error(`Session not visible from session tools: ${requestedKeyInput}`);
+        }
+        return described.session;
+      };
+      await assertStatusVisible("admission");
 
       return await runWithScopedSessionAccess({
         cfg,
@@ -656,7 +581,6 @@ export function createSessionStatusTool(opts?: {
             changedModel = patched.changedModel;
           }
 
-          const isImplicitCurrentRequest = requestedKeyParam === undefined;
           const liveSessionKeys = new Set(
             [
               opts?.runSessionKey,
@@ -667,38 +591,40 @@ export function createSessionStatusTool(opts?: {
               .map((value) => value?.trim())
               .filter((value): value is string => Boolean(value)),
           );
-          const activeModelIdentity = resolveActiveStatusModelIdentity({
-            activeModelId: opts?.activeModelId,
-            activeModelProvider: opts?.activeModelProvider,
-            isImplicitCurrentRequest,
-            isSemanticCurrentRequest,
-            liveSessionKeys,
-            modelRaw,
-            resolvedKey: scopedResolved.key,
-            resolvedAgentId: agentId,
-            requesterAgentId,
-          });
+          const activeModelId = opts?.activeModelId?.trim();
+          const activeModelProvider = opts?.activeModelProvider?.trim();
+          const activeModelIdentity =
+            activeModelId &&
+            modelRaw === undefined &&
+            (isSemanticCurrentRequest || requestedKeyParam === undefined) &&
+            agentId === requesterAgentId &&
+            liveSessionKeys.has(scopedResolved.key.trim())
+              ? {
+                  model: activeModelId,
+                  ...(activeModelProvider ? { provider: activeModelProvider } : {}),
+                }
+              : undefined;
           const runtimeModelIdentity =
             activeModelIdentity ??
             resolveSessionModelIdentityRef(
               cfg,
               scopedResolved.entry,
               agentId,
-              `${configured.provider}/${configured.model}`,
+              configured && `${configured.provider}/${configured.model}`,
             );
           const hasExplicitModelOverride = Boolean(
             !activeModelIdentity &&
             (scopedResolved.entry.providerOverride?.trim() ||
               scopedResolved.entry.modelOverride?.trim()),
           );
-          const runtimeProviderForCard = runtimeModelIdentity.provider?.trim();
-          const runtimeModelForCard = runtimeModelIdentity.model.trim();
+          const runtimeProviderForCard = runtimeModelIdentity?.provider?.trim();
+          const runtimeModelForCard = runtimeModelIdentity?.model.trim() ?? "";
           const defaultProviderForCard = hasExplicitModelOverride
-            ? configured.provider
+            ? (configured?.provider ?? "")
             : (runtimeProviderForCard ?? "");
           const defaultModelForCard = hasExplicitModelOverride
-            ? configured.model
-            : runtimeModelForCard || configured.model;
+            ? (configured?.model ?? "")
+            : runtimeModelForCard || (configured?.model ?? "");
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -715,7 +641,6 @@ export function createSessionStatusTool(opts?: {
             statusSessionEntry.chatType === "channel" ||
             scopedResolved.key.includes(":group:") ||
             scopedResolved.key.includes(":channel:");
-          // Tool status may read persisted/configured facts, but must not start provider discovery.
           const thinkingCatalog = await loadPublishedPreparedModelCatalog({
             config: cfg,
             agentId,
@@ -726,6 +651,14 @@ export function createSessionStatusTool(opts?: {
               : {}),
           });
           const { buildStatusText } = await loadCommandsStatusRuntime();
+          const runSessionKey = opts?.runSessionKey?.trim();
+          const isLiveRunSession =
+            agentId === requesterAgentId &&
+            (runSessionKey
+              ? scopedResolved.key.trim() === runSessionKey
+              : liveSessionKeys.has(scopedResolved.key.trim()));
+          const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
+          const runFastMode = runModes?.requesterFastMode;
           const statusText = await buildStatusText({
             cfg,
             agentId,
@@ -739,8 +672,12 @@ export function createSessionStatusTool(opts?: {
             provider: providerForCard,
             model: defaultModelForCard,
             thinkingCatalog,
-            resolvedThinkLevel: statusSessionEntry.thinkingLevel as ThinkLevel | undefined,
-            resolvedFastMode: statusSessionEntry.fastMode,
+            resolvedThinkLevel:
+              runModes?.requesterThinkingLevel ??
+              (statusSessionEntry.thinkingLevel as ThinkLevel | undefined),
+            resolvedFastMode:
+              (typeof runFastMode === "function" ? runFastMode() : runFastMode) ??
+              statusSessionEntry.fastMode,
             resolvedVerboseLevel: (statusSessionEntry.verboseLevel ?? "off") as VerboseLevel,
             resolvedReasoningLevel: (statusSessionEntry.reasoningLevel ?? "off") as ReasoningLevel,
             resolvedElevatedLevel: statusSessionEntry.elevatedLevel as ElevatedLevel | undefined,
@@ -761,32 +698,74 @@ export function createSessionStatusTool(opts?: {
           });
           const resultOverrideProvider = statusSessionEntry.providerOverride?.trim();
           const resultOverrideModel = statusSessionEntry.modelOverride?.trim();
-          const activeRouteRunSessionKey = opts?.runSessionKey?.trim();
-          const isLiveRouteSession =
-            agentId === requesterAgentId &&
-            (activeRouteRunSessionKey
-              ? scopedResolved.key.trim() === activeRouteRunSessionKey
-              : liveSessionKeys.has(scopedResolved.key.trim()));
           const routeDetails = buildSessionStatusRouteDetails({
             entry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             activeDeliveryContext: opts?.activeDeliveryContext,
-            isLiveRunSession: isLiveRouteSession,
+            isLiveRunSession,
           });
-          const routeContextText = formatSessionStatusRouteContext(routeDetails);
-          const stateVersion = getSessionStateVersion(scopedResolved.key, agentId);
+          const routeContextText = Object.keys(routeDetails).length
+            ? `Route context:
+\`\`\`json
+${JSON.stringify(routeDetails)}
+\`\`\``
+            : undefined;
+          const stateVersion = await getSessionStateVersion(scopedResolved.key, agentId);
           const rawStateChanges =
             changesSince !== undefined
-              ? listSessionStateEventsSince(scopedResolved.key, agentId, changesSince, 200)
+              ? await listSessionStateEventsSince(scopedResolved.key, agentId, changesSince, 200)
               : undefined;
           const stateChanges = rawStateChanges
             ? compactSessionStateChanges(rawStateChanges)
             : undefined;
+          const capabilities = includeCapabilities
+            ? await resolveSessionCapabilities({
+                callGateway: gatewayCall,
+                agentId,
+                sessionKey: normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId),
+              })
+            : undefined;
           const extraBlocks = [
             routeContextText,
             stateChanges ? formatSessionStateChanges({ stateVersion, stateChanges }) : undefined,
+            capabilities ? formatSessionCapabilities(capabilities) : undefined,
           ].filter((block): block is string => Boolean(block));
-          const visibleStatusText = [statusText, ...extraBlocks].join("\n\n");
+          const visibleSession = await assertStatusVisible("result");
+          const activity: SessionActivityFields = visibleSession
+            ? sessionToolActivity(visibleSession)
+            : {};
+          if (scopedResolved.persisted && isCurrentSession()) {
+            const { key, entry } = scopedResolved;
+            const scope = prepareGatewaySessionBackgroundProcessScope({ cfg, key, agentId, entry });
+            applySessionYieldWait(activity, {
+              background: readBackgroundProcessActivity(scope),
+              subagent: readLiveSessionSubagentYieldWait({
+                sessionKey: key,
+                agentId,
+                storePath,
+                entry,
+              }),
+            });
+          }
+          const waitLabels = {
+            children: "child results",
+            "background-command": "a command to finish",
+            message: "a message",
+          };
+          const waitingFor = activity.yieldWaitReasons
+            ?.map((reason) => waitLabels[reason])
+            .join(", ");
+          const activityText = [
+            activity.backgroundProcessCount !== undefined
+              ? `Background commands: ${activity.backgroundProcessCount}`
+              : undefined,
+            waitingFor ? `Waiting for ${waitingFor}.` : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n");
+          const visibleStatusText = [statusText, activityText, ...extraBlocks]
+            .filter(Boolean)
+            .join("\n\n");
           const modelOverrideForResult =
             modelRaw === undefined
               ? undefined
@@ -796,7 +775,6 @@ export function createSessionStatusTool(opts?: {
                   : resultOverrideModel
                 : null;
 
-          await assertStatusVisible();
           return textResult(visibleStatusText, {
             ok: true,
             sessionKey: scopedResolved.key,
@@ -814,6 +792,8 @@ export function createSessionStatusTool(opts?: {
                 }
               : {}),
             statusText: visibleStatusText,
+            ...activity,
+            ...(capabilities ? { capabilities } : {}),
             ...routeDetails,
           });
         },
@@ -821,4 +801,3 @@ export function createSessionStatusTool(opts?: {
     }),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

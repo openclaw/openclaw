@@ -1,4 +1,3 @@
-// Standalone package builds share the root build's entry and declaration ownership.
 import fs from "node:fs";
 import path from "node:path";
 import type { InlineConfig, PackageJsonWithPath, UserConfig } from "tsdown";
@@ -22,12 +21,11 @@ export function selectWorkspacePackageBuildConfig(
     ...selected[0],
     config: false,
     clean: false,
-    dts: true,
+    dts: { tsconfig: "tsconfig.packages.json" },
     platform: "node",
     format: "esm",
     target,
     concurrency: 1,
-    // Application folding and dependency policy do not belong to standalone libraries.
     env: {},
     deps: {},
     inputOptions: undefined,
@@ -51,12 +49,10 @@ export async function buildWorkspacePackage(packageName: string) {
   const previousCwd = process.cwd();
   process.chdir(root);
   try {
-    // The canonical config reads manifests relative to the repository root.
     const { default: configs } = await import("../tsdown.config.ts");
     const config = selectWorkspacePackageBuildConfig(
       configs,
       packageName,
-      // No engine means no transformation, as in the package-local tsdown CLI.
       nodeVersion ? `node${nodeVersion.version}` : false,
     );
     const canonicalHooks = config.hooks;
@@ -66,9 +62,6 @@ export async function buildWorkspacePackage(packageName: string) {
       } else if (canonicalHooks) {
         hooks.addHooks(canonicalHooks);
       }
-      // tsdown indexes package completion before this hook, but creates dependency
-      // plugins afterward. Preserve its coordinator identity while supplying the
-      // standalone library's metadata to its native dependency-policy owner.
       hooks.hook("build:prepare", ({ options }) => {
         if (!options.pkg) {
           throw new Error("Missing build package metadata");

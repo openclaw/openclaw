@@ -1,10 +1,11 @@
+import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
+
 export type DeviceAuthTokenRecord = {
   token?: string;
   scopes?: string[];
 };
 
 export type DeviceAuthTokenObservation = {
-  // Null records a completed load without a token; undefined means no load completed.
   token: string | null | undefined;
   receiptToken?: string;
   persistence?: Promise<void>;
@@ -45,7 +46,6 @@ export type GatewayClientDeviceAuthStorage = {
   ) => unknown;
 };
 
-/** Owns pending host storage work for one client across connection generations. */
 export class GatewayClientDeviceAuth {
   private readonly operations = new Set<Promise<unknown>>();
   private unreportedPersistenceFailure: Error | undefined;
@@ -58,7 +58,6 @@ export class GatewayClientDeviceAuth {
       params.assertCurrent?.();
       return this.track(this.storage.loadDeviceAuthToken(params));
     };
-    // A retired connection's accepted store/clear must settle before the next read.
     return this.operations.size > 0 ? this.settle().then(load) : load();
   }
 
@@ -68,13 +67,11 @@ export class GatewayClientDeviceAuth {
     onFailed: (error: Error) => boolean,
   ) {
     const failed = (error: unknown): never => {
-      const failure = error instanceof Error ? error : new Error(String(error));
+      const failure = toStringifiedError(error);
       let reported = false;
       try {
         reported = onFailed(failure);
-      } catch {
-        // A broken reporter must not replace or discard the original storage error.
-      }
+      } catch {}
       if (!reported) {
         this.unreportedPersistenceFailure ??= failure;
       }
@@ -95,8 +92,6 @@ export class GatewayClientDeviceAuth {
       if (!canClear()) {
         return undefined;
       }
-      // A rejected result may follow a committed write. Reconcile only the sampled
-      // and received token identities; never clear an unrelated replacement.
       const knownTokens = [observation.token, observation.receiptToken].filter(
         (token): token is string => typeof token === "string",
       );
@@ -121,7 +116,6 @@ export class GatewayClientDeviceAuth {
       }
       return pending;
     };
-    // Register the entire cleanup now so reconnect and shutdown also join deferred clearing.
     return this.track(
       observation.persistence ? observation.persistence.then(clear, clear) : clear(),
     );

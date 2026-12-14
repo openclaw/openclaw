@@ -12,11 +12,6 @@ export type SignalSender =
   | { kind: "phone"; raw: string; e164: string; aliases?: SignalSenderAliases }
   | { kind: "uuid"; raw: string; aliases?: SignalSenderAliases };
 
-type SignalAllowEntry =
-  | { kind: "any" }
-  | { kind: "phone"; e164: string }
-  | { kind: "uuid"; raw: string };
-
 export { looksLikeUuid } from "./uuid.js";
 
 function stripSignalPrefix(value: string): string {
@@ -65,7 +60,9 @@ export function resolveSignalRecipient(sender: SignalSender): string {
 
 export const resolveSignalPeerId = formatSignalSenderId;
 
-function parseSignalAllowEntry(entry: string): SignalAllowEntry | null {
+function parseSignalAllowEntry(
+  entry: string,
+): { kind: "any" } | { kind: "phone"; e164: string } | { kind: "uuid"; raw: string } | null {
   const trimmed = entry.trim();
   if (!trimmed) {
     return null;
@@ -111,10 +108,6 @@ export function isSignalSenderAllowed(sender: SignalSender, allowFrom: readonly 
     }
     return [parsed.kind === "phone" ? `phone:${parsed.e164}` : `uuid:${parsed.raw}`];
   });
-  // A sender carries an alias when signal-cli has both forms cached locally
-  // (e.g. after the daemon resolved a number → uuid for an outbound send).
-  // Treat both forms as the same identity so an allowlist entry approved as
-  // one form keeps matching after the other becomes available.
   const senderE164 = sender.kind === "phone" ? sender.e164 : sender.aliases?.e164;
   const senderUuid = sender.kind === "uuid" ? sender.raw : sender.aliases?.uuid;
   return resolveAllowlistMatchByCandidates({

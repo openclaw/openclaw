@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import type {
   OpenClawStateLeaseAcquisition,
   OpenClawStateLeaseIdentity,
@@ -6,18 +6,20 @@ import type {
 
 export type OpenClawStateLeaseContext = {
   signal: AbortSignal;
-  /** Renew before a blocking phase, carrying this caller's authority into timer renewal.
-   * Renew again after a temporary authority scope ends to restore the caller's context. */
-  renew?(): void;
-  /** Verify that this exact owner holds a non-expired lease at this instant. */
-  assertOwned(): void;
-  /** Verify ownership using the caller's active write transaction. */
-  assertOwnedInTransaction(database: DatabaseSync): void;
+  assertCurrent(this: void): void;
+  renew?(this: void): void;
+  assertOwned(this: void): void;
+  assertOwnedAsync?(this: void): Promise<void>;
+  assertOwnedInTransaction(database: EngineConnection): void;
+  holdWriteFence?(
+    this: void,
+    database: EngineConnection,
+  ): { renew(): string | undefined } | undefined;
 };
 
-/** Ordinary runtime leases whose durable checks and renewal are awaited. */
 export type OpenClawStateAsyncLeaseContext = {
   signal: AbortSignal;
+  assertCurrent(this: void): void;
   assertOwned(): Promise<void>;
   renew(): Promise<void>;
 };
@@ -26,12 +28,15 @@ export type OpenClawStateWorkerLeaseContext =
   | OpenClawStateLeaseContext
   | OpenClawStateAsyncLeaseContext;
 
+export type OpenClawStateLeasePreparedCommand = "plugins.metadata.index.refresh";
+
 export type OpenClawStateLeaseLifecycleOperations = {
   "stateLease.acquire": {
     input: {
       identity: OpenClawStateLeaseIdentity;
       leaseMs: number;
       operationLabel: string;
+      prepareCommand?: OpenClawStateLeasePreparedCommand;
       observeExpiry?: true;
       schemaPolicy?: "existing";
       processBound?: boolean;

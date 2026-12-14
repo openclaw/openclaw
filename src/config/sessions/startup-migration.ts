@@ -1,42 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
-import { readDeferredPluginSessionImport } from "../../infra/deferred-plugin-session-sources.js";
+import {
+  readDeferredPluginSessionImport,
+  readStaleDeferredPluginSessionImport,
+} from "../../infra/deferred-plugin-session-sources.js";
+import { canonicalMigrationFilePath } from "../../infra/session-sqlite-migration-manifest.js";
+import { recordStartupMigrationWarnings } from "../../infra/state-migrations.messages.js";
 import { formatDoctorStateRepairFailure } from "../../infra/state-repair-message.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
-import {
-  createAgentDatabaseDeletionClassifier,
-  createRetainedAgentDatabaseMatcherFromSnapshot,
-} from "../../state/agent-deletion-discovery.js";
-import {
-  prepareAgentDatabaseDeletionSnapshotRead,
-  readAgentDatabaseDeletionSnapshot,
-  readAgentDeletionJournalStatusInWorker,
-} from "../../state/agent-deletion-journal.read.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
-import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry.js";
-import {
-  closeOpenClawAgentDatabaseByPathAsync,
-  isOpenClawAgentDatabaseOpen,
-  withOpenClawAgentDatabaseAsync,
-  resolveOpenClawAgentSqlitePath,
-  type OpenClawAgentDatabaseOptions,
-} from "../../state/openclaw-agent-db.js";
-import { AGENT_DATABASE_PREFLIGHT_CONCURRENCY } from "../../state/openclaw-database-preflight-agent-scheduler.js";
-import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
+import { getAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
+import { createAgentDatabaseDeletionClassifier } from "../../state/agent-deletion-discovery.js";
+import { readAgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-journal.read.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
 import {
   isLegacySessionRecordOwnedByTarget,
   listLegacySessionTranscriptFiles,
   readLegacySessionStoreEntries,
   shouldFilterLegacySessionRecordsByTarget,
 } from "./legacy-store-inspection.js";
+import { isExistingLegacySessionStore } from "./legacy-store-source.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
-import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
-import { isCanonicalSqliteSessionMainKeyCurrent } from "./session-canonical-key-read.js";
-import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
 import {
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
@@ -46,8 +30,6 @@ import {
   resolveConfiguredAgentDatabaseTargets,
 } from "./targets.js";
 
-export type SessionStartupMigrationLogger = Record<"info" | "warn", (message: string) => void>;
-
 export function assertSessionStoreMigrationComplete(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -56,6 +38,7 @@ export function assertSessionStoreMigrationComplete(params: {
   operation?: "doctor";
 }): void {
   const env = params.env ?? process.env;
+  const startup = params.operation === "doctor" ? undefined : getAgentDatabaseStartupAdmission();
   const readOptions = { env, registeredDatabases: params.registeredDatabases };
   const targets = (
     params.targets ?? resolveAllAgentSessionStoreTargetsSync(params.cfg, readOptions)
@@ -67,8 +50,8 @@ export function assertSessionStoreMigrationComplete(params: {
     const sourcePath = path.resolve(target.storePath);
     sourcesByPath.set(sourcePath, [...(sourcesByPath.get(sourcePath) ?? []), target]);
   }
-  const legacySources = [...sourcesByPath].filter(
-    ([storePath]) => !storePath.endsWith(".sqlite") && fs.existsSync(storePath),
+  const legacySources = [...sourcesByPath].filter(([storePath]) =>
+    isExistingLegacySessionStore(storePath),
   );
   if (legacySources.length === 0) {
     return;
@@ -107,7 +90,18 @@ export function assertSessionStoreMigrationComplete(params: {
       const deletion =
         classifyDeletion?.(storePath, target.agentId) ??
         classifyDeletion?.(destination, target.agentId);
-      const retained = deletion !== undefined && deletion !== "unavailable";
+      const staleImport = readStaleDeferredPluginSessionImport({
+        target: { ...target, agentId: target.agentId },
+        sqlitePath: destination,
+        env,
+      });
+      if (staleImport) {
+        recordStartupMigrationWarnings([
+          `Session import receipt belongs to another database; serving live SQLite at ${destination}. Run openclaw doctor --fix to recover retained history.`,
+        ]);
+      }
+      const retained =
+        (deletion !== undefined && deletion !== "unavailable") || Boolean(staleImport);
       owners.set(`${target.agentId}\0${destination}`, {
         target: { ...target, agentId: target.agentId },
         destination,
@@ -123,7 +117,6 @@ export function assertSessionStoreMigrationComplete(params: {
           }) !== undefined,
       });
     }
-    // A shared path still needs record-level ownership even when every candidate is held.
     if (
       [...owners.values()].every(
         ({ target, retained, imported }) =>
@@ -132,15 +125,11 @@ export function assertSessionStoreMigrationComplete(params: {
     ) {
       return false;
     }
-    // A roster entry is only a possible importer. Inspect retained source ownership
-    // here, never in runtime session access, and bind parsed bytes to every receipt.
     const issues: Array<{ code: string; message: string; sessionKey?: string }> = [];
     const source = readLegacySessionStoreEntries({ storePath }, issues);
     if (issues.some((issue) => issue.code !== "entry_invalid") || !source.bytes) {
       return [...owners.values()].some(({ imported, retained }) => !imported && !retained);
     }
-    // Empty indexes may have unindexed history: retain the existing requirement
-    // for every named owner's verified receipt rather than infer ownership here.
     const required = new Set<SourceOwner>(source.entries.length === 0 ? owners.values() : []);
     for (const sessionKey of [
       ...source.entries.map((entry) => entry.sessionKey),
@@ -156,18 +145,29 @@ export function assertSessionStoreMigrationComplete(params: {
       }
       required.add(matches[0]!);
     }
+    if (
+      params.operation !== "doctor" &&
+      source.entries.length === 0 &&
+      issues.length === 0 &&
+      listLegacySessionTranscriptFiles(path.dirname(storePath)).length === 0
+    ) {
+      return false;
+    }
     let hasUnindexedHistory: boolean | undefined;
     return [...required].some(({ target, destination, retained, imported }) => {
       if (
         imported ||
+        startup?.hasDeferredSessionImport(
+          env,
+          target.agentId,
+          canonicalMigrationFilePath(storePath),
+          canonicalMigrationFilePath(destination),
+        ) ||
         (retained &&
           (source.entries.length > 0 || !shouldFilterLegacySessionRecordsByTarget(target)))
       ) {
         return false;
       }
-      // Owners without a database cannot have completed a core session import.
-      // Without a receipt or unindexed history, demanding one deadlocks startup:
-      // Doctor refuses to create a database just for the receipt.
       if (source.entries.length === 0 && !fs.existsSync(destination)) {
         hasUnindexedHistory ??=
           listLegacySessionTranscriptFiles(path.dirname(storePath)).length > 0;
@@ -188,166 +188,4 @@ export function assertSessionStoreMigrationComplete(params: {
         : `Legacy session store requires migration: ${legacyStore}. Run "${formatCliCommand("openclaw doctor --fix", env)}" against the same state/config before starting OpenClaw.`,
     );
   }
-}
-
-/** Maintains existing stores, optionally handing each live database to its runtime owner. */
-export async function runSessionStartupMigration(params: {
-  cfg: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
-  agentIds?: ReadonlySet<string>;
-  assertCurrent?: () => void;
-  log: SessionStartupMigrationLogger;
-  handoffDatabase?: (database: OpenClawAgentDatabaseOptions) => Promise<void>;
-  deps?: {
-    migrateLegacyMainSessionKeys?: typeof migrateLegacyMainSessionKeys;
-    resolveAllAgentSessionStoreTargetsSync?: typeof resolveAllAgentSessionStoreTargetsSync;
-  };
-}): Promise<void> {
-  params.assertCurrent?.();
-  const env = cloneEnvWithPlatformSemantics(params.env ?? process.env);
-  const deletionRead = prepareAgentDatabaseDeletionSnapshotRead({ env }, "runtime");
-  const resolveTargets =
-    params.deps?.resolveAllAgentSessionStoreTargetsSync ?? resolveAllAgentSessionStoreTargetsSync;
-  const admittedTargets = () =>
-    resolveTargets(params.cfg, { env }).filter(
-      (target) =>
-        (!params.agentIds || params.agentIds.has(target.agentId)) &&
-        !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
-    );
-  const targets = admittedTargets();
-  // Stable installations may still have file-backed history. Only Doctor imports it;
-  // do not serve an empty SQLite history or rewrite those files during startup.
-  assertSessionStoreMigrationComplete({ cfg: params.cfg, env, targets });
-  const migrateLegacyMain =
-    params.deps?.migrateLegacyMainSessionKeys ?? migrateLegacyMainSessionKeys;
-  const result = await migrateLegacyMain({ cfg: params.cfg, env, mode: "detect" });
-  params.assertCurrent?.();
-  if (result.warnings.length > 0) {
-    params.log.warn(
-      `session: retired main-agent session migration warnings:\n${result.warnings.map((warning) => `- ${warning}`).join("\n")}`,
-    );
-  }
-
-  const databases = new Set<string>();
-  const registeredDatabases = new Set(
-    listOpenClawRegisteredAgentDatabases({ env }).map((entry) => `${entry.agentId}\0${entry.path}`),
-  );
-  const tasks = targets.map((target) => async () => {
-    params.assertCurrent?.();
-    const options = toDatabaseOptions(resolveSqliteReadScope({ ...target, env }));
-    const databasePath = resolveOpenClawAgentSqlitePath(options);
-    if (databases.has(databasePath) || !fs.existsSync(databasePath)) {
-      return;
-    }
-    databases.add(databasePath);
-    // Retained stores remain discoverable, but only deletion cleanup may write them.
-    // Check the physical owner so surviving shared stores still reach their runtime.
-    const runUnlessDeleted = (operation: () => Promise<void>) =>
-      deletionRead.withCurrentSnapshot((snapshot) => {
-        params.assertCurrent?.();
-        const retained = createRetainedAgentDatabaseMatcherFromSnapshot(
-          env,
-          () =>
-            resolveConfiguredAgentDatabaseTargets(params.cfg, {
-              env,
-              registeredDatabases: (snapshot?.registeredAgentDatabases ?? []).filter(
-                (entry) => entry.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION,
-              ),
-            }),
-          snapshot,
-          "database",
-          "runtime",
-        )(databasePath, options.agentId);
-        if (typeof retained !== "object") {
-          return operation().then(() => true);
-        }
-        params.log.info(
-          `session: skipping deleted agent database for ${options.agentId} at ${databasePath} (cleanup complete); run "${formatCliCommand("openclaw doctor --fix", env)}" for explicit restoration guidance`,
-        );
-        return false;
-      });
-    const deletion = await readAgentDeletionJournalStatusInWorker(options.agentId, { env });
-    params.assertCurrent?.();
-    if (deletion !== "absent") {
-      params.log.info(
-        `session: skipping deleted agent database for ${options.agentId} (${deletion === "complete" ? "cleanup complete" : "cleanup pending; retry agent deletion"})`,
-      );
-      return;
-    }
-    let alreadyOpen: boolean | undefined;
-    let handedOff = false;
-    try {
-      if (
-        !(await runUnlessDeleted(async () => {
-          alreadyOpen = isOpenClawAgentDatabaseOpen(databasePath);
-          try {
-            const mainKey = params.cfg.session?.mainKey;
-            if (
-              !registeredDatabases.has(`${options.agentId}\0${databasePath}`) ||
-              !isCanonicalSqliteSessionMainKeyCurrent(options, mainKey)
-            ) {
-              await withOpenClawAgentDatabaseAsync(
-                options,
-                (database) => setCanonicalSqliteSessionMainKey(database, mainKey),
-                params.assertCurrent,
-              );
-            }
-          } catch (error) {
-            params.assertCurrent?.();
-            params.log.warn(
-              `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
-            );
-          }
-        }))
-      ) {
-        return;
-      }
-      // Canonical refusal is readiness failure. Drain before runtime visitors can
-      // otherwise parse a whole migrated store on the main thread.
-      const { certifySessionCanonicalValidationPending } =
-        await import("./session-canonical-validation-readiness.js");
-      const { withSqliteCanonicalValidationWorker } =
-        await import("./session-accessor.sqlite-reclamation-worker.js");
-      params.assertCurrent?.();
-      if (
-        !(await runUnlessDeleted(() =>
-          withSqliteCanonicalValidationWorker((withWorker) =>
-            certifySessionCanonicalValidationPending(options, withWorker, params.assertCurrent),
-          ),
-        ))
-      ) {
-        return;
-      }
-      params.assertCurrent?.();
-      const handoffDatabase = params.handoffDatabase;
-      if (handoffDatabase) {
-        // Runtime readiness failures must propagate; only successful handoff
-        // transfers the cold connection beyond this maintenance operation.
-        await runUnlessDeleted(async () => {
-          await handoffDatabase(options);
-          params.assertCurrent?.();
-          handedOff = true;
-        });
-      }
-    } finally {
-      if (alreadyOpen === false && !handedOff) {
-        await closeOpenClawAgentDatabaseByPathAsync(databasePath);
-      }
-    }
-  });
-  // Share preflight's two-agent disk budget: overlap admission without multiplying
-  // SQLite scans and worker heaps across the whole fleet. Drain active work on failure.
-  const { withSqliteCanonicalValidationWorkerPool } =
-    await import("./session-accessor.sqlite-canonical-worker-pool.js");
-  await withSqliteCanonicalValidationWorkerPool(env, async () => {
-    const { hasError, firstError } = await runTasksWithConcurrency({
-      tasks,
-      limit: AGENT_DATABASE_PREFLIGHT_CONCURRENCY,
-      errorMode: "stop",
-    });
-    if (hasError) {
-      throw firstError;
-    }
-  });
-  params.assertCurrent?.();
 }

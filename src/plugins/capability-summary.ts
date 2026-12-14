@@ -1,5 +1,3 @@
-// Inventory needs capability facts without artifact inspection or lifecycle writes.
-import { createHash } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { PLUGIN_DECLARED_SURFACE_GROUPS } from "../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
 import type {
@@ -16,17 +14,24 @@ import type {
   PluginEntryConfig,
   PluginInstallRecord,
 } from "../config/types.plugins.js";
+import { loadPluginDeclaredMcpServers } from "./bundle-mcp.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   resolveConversationAccessAllowed,
   resolvePromptInjectionAllowed,
 } from "./hook-policy-decisions.js";
 import type { InstalledPluginInstallRecordInfo } from "./installed-plugin-index-types.js";
 import type { InstalledPluginPackageOwnership } from "./installed-plugin-package-ownership.js";
-import { PLUGIN_MANIFEST_CONTRACT_KEYS } from "./manifest-contract-keys.js";
-import type { PluginManifestRecord } from "./manifest-registry.js";
+import {
+  CONVERSATION_ACCESS_SURFACE_ENTRY,
+  PLUGIN_MANIFEST_CONTRACT_KEYS,
+} from "./manifest-contract-keys.js";
+import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 
-type PluginCapabilityManifest = {
+type PluginCapabilityManifest = Partial<
+  Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir">
+> & {
   channels?: readonly string[];
   channel?: { id?: string };
   providers?: readonly (string | { id?: string })[];
@@ -81,7 +86,6 @@ export function mergePluginDeclaredSurfaces(
   return merged;
 }
 
-/** Acceptance belongs to the package; missing siblings must never shrink its review. */
 export function resolvePluginPackageDeclaredSurface(
   ownership: Pick<InstalledPluginPackageOwnership, "pluginIds">,
   manifests: ReadonlyMap<string, PluginManifestRecord>,
@@ -95,13 +99,6 @@ export function resolvePluginPackageDeclaredSurface(
     surfaces.push(buildPluginCapabilitySummary({ manifest, origin: manifest.origin }).declared);
   }
   return mergePluginDeclaredSurfaces(surfaces);
-}
-
-export function computeDeclaredSurfaceHash(declared: PluginAcceptedDeclaredSurface): string {
-  const canonical = Object.fromEntries(
-    PLUGIN_DECLARED_SURFACE_GROUPS.map((group) => [group, declared[group].toSorted()]),
-  );
-  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 export function resolvePluginInstallRecordIntegrity(
@@ -149,11 +146,23 @@ export function buildPluginCapabilitySummary(params: {
   manifest: PluginCapabilityManifest;
   origin: PluginOrigin | "official";
   entryConfig?: PluginEntryConfig;
+  conversationAccessAccepted?: boolean | "if-declared";
 }): { declared: PluginDeclaredSurface; grants: PluginOperatorGrants } {
   const { manifest, entryConfig } = params;
   const hooks = entryConfig?.hooks;
   const llm = entryConfig?.llm;
   const subagent = entryConfig?.subagent;
+  const contracts = [
+    ...new Set(
+      PLUGIN_MANIFEST_CONTRACT_KEYS.flatMap((family) =>
+        (manifest.contracts?.[family] ?? []).map((id) => `${family}: ${id}`),
+      ),
+    ),
+  ].toSorted();
+  const conversationAccessAccepted =
+    params.conversationAccessAccepted === "if-declared"
+      ? contracts.includes(CONVERSATION_ACCESS_SURFACE_ENTRY)
+      : params.conversationAccessAccepted === true;
   return {
     declared: {
       channels: (
@@ -170,15 +179,17 @@ export function buildPluginCapabilitySummary(params: {
           ...Object.keys(manifest.toolMetadata ?? {}),
         ]),
       ].toSorted(),
-      contracts: [
-        ...new Set(
-          PLUGIN_MANIFEST_CONTRACT_KEYS.flatMap((family) =>
-            (manifest.contracts?.[family] ?? []).map((id) => `${family}: ${id}`),
-          ),
-        ),
-      ].toSorted(),
+      contracts,
       hooks: (manifest.hooks ?? []).toSorted(),
-      mcpServers: Object.keys(manifest.mcpServers ?? {}).toSorted(),
+      mcpServers: Object.keys(
+        manifest.format === "bundle" && manifest.id && manifest.rootDir
+          ? loadPluginDeclaredMcpServers({
+              ...manifest,
+              id: manifest.id,
+              rootDir: manifest.rootDir,
+            })
+          : (manifest.mcpServers ?? {}),
+      ).toSorted(),
       cliCommands: (manifest.cliCommands ?? []).map((command) => command.name).toSorted(),
       cliBackends: (manifest.cliBackends ?? []).toSorted(),
       skills: (manifest.skills ?? []).toSorted(),
@@ -190,10 +201,10 @@ export function buildPluginCapabilitySummary(params: {
       hooks: {
         allowPromptInjection: buildHookGrant(
           resolvePromptInjectionAllowed(hooks),
-          hooks?.allowPromptInjection,
+          hooks?.allowPromptModification,
         ),
         allowConversationAccess: buildHookGrant(
-          resolveConversationAccessAllowed(params.origin, hooks),
+          resolveConversationAccessAllowed(params.origin, hooks, conversationAccessAccepted),
           hooks?.allowConversationAccess,
         ),
       },
@@ -237,6 +248,7 @@ export type PluginCapabilityConsentReview = Omit<
   "ok" | "plugin" | "components" | "catalog"
 > & {
   pluginId: string;
+  reviewToken: string;
   name: string;
   version?: string;
   widened?: Partial<PluginAcceptedDeclaredSurface>;
@@ -278,6 +290,8 @@ export function buildPluginCapabilityConsentReview(params: {
     manifest,
     origin: "global",
     entryConfig: params.config.plugins?.entries?.[pluginId],
+    conversationAccessAccepted:
+      params.declared?.contracts.includes(CONVERSATION_ACCESS_SURFACE_ENTRY) ?? "if-declared",
   });
   const declared = params.declared ?? summary.declared;
   const spec = record.resolvedSpec ?? record.spec;
@@ -300,7 +314,6 @@ export function buildPluginCapabilityConsentReview(params: {
     reviewToken: computeDeclaredSurfaceHash(declared),
     source: {
       kind: record.source,
-      // Keep operational specs in install records; prompts and RPCs receive display-safe copies.
       ...(spec ? { spec: redactSensitiveUrlLikeString(spec) } : {}),
       ...(packageName ? { packageName } : {}),
       ...resolvePluginInstallRecordIntegrity(record),

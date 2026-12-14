@@ -1,4 +1,3 @@
-// Resolves exec, plugin, and system-agent approvals through the gateway client.
 import type {
   ApprovalChannelReviewer,
   ApprovalDecision,
@@ -22,6 +21,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   channel?: string;
   accountId?: string | null;
   senderId?: string | null;
+  conversationId?: string;
   gatewayUrl?: string;
   clientDisplayName?: string;
 };
@@ -35,7 +35,6 @@ type ApprovalGatewayRuntime = {
 };
 
 type CanonicalResolveApprovalOverGatewayParams = ResolveApprovalOverGatewayBaseParams & {
-  /** Explicit owner required by the canonical approval resolver. */
   approvalKind: ChannelApprovalKind;
   gatewayRuntime?: ApprovalGatewayRuntime;
   allowPluginFallback?: never;
@@ -71,7 +70,6 @@ type ResolveApprovalOverGatewayParams =
 export function resolveApprovalOverGateway(
   params: LegacyResolveApprovalOverGatewayParams,
 ): Promise<void>;
-/** Resolves a typed approval through the canonical operator approval service. */
 export function resolveApprovalOverGateway(
   params: CanonicalResolveApprovalOverGatewayParams,
 ): Promise<ApprovalResolveResult>;
@@ -115,32 +113,34 @@ export async function resolveApprovalOverGateway(
   const senderId = params.senderId?.trim();
   const channel = params.channel?.trim();
   const accountId = params.accountId?.trim();
-  const hasReviewerIdentity = Boolean(channel || accountId || senderId);
+  const conversationId = params.conversationId?.trim();
+  const hasReviewerIdentity = Boolean(channel || accountId || senderId || conversationId);
   if (hasReviewerIdentity && (!channel || !accountId || !senderId)) {
     throw new Error("channel approval resolution requires channel, account, and sender identity");
   }
   const reviewer: ApprovalChannelReviewer | undefined =
-    channel && accountId && senderId ? { channel, accountId, senderId } : undefined;
-  // Channel manifests own operator-facing labels; using their generated metadata
-  // keeps approval clients aligned without importing plugin runtime or hardcoding ids.
+    channel && accountId && senderId
+      ? { channel, accountId, senderId, ...(conversationId ? { conversationId } : {}) }
+      : undefined;
   const channelLabel = channel ? (findChatChannelLabel(channel) ?? channel) : undefined;
   const clientDisplayName =
     params.clientDisplayName ??
     (channelLabel
       ? `${channelLabel} approval (${senderId ?? "unknown"})`
       : `Approval (${senderId ?? "unknown"})`);
+  const canonicalResolveParams = (kind: ChannelApprovalKind): ApprovalResolveParams => ({
+    id: approvalId,
+    kind,
+    decision: params.decision,
+    ...(reviewer ? { reviewer } : {}),
+  });
 
   const canonicalGatewayRuntime = (params as CanonicalResolveApprovalOverGatewayParams)
     .gatewayRuntime;
   if (canonicalGatewayRuntime && canonicalKind) {
     return await canonicalGatewayRuntime.request(
       "approval.resolve",
-      {
-        id: approvalId,
-        kind: canonicalKind,
-        decision: params.decision,
-        ...(reviewer ? { reviewer } : {}),
-      },
+      canonicalResolveParams(canonicalKind),
       { clientDisplayName },
     );
   }
@@ -152,12 +152,7 @@ export async function resolveApprovalOverGateway(
     ) => Promise<T>;
   }) => {
     if (hasCanonicalKind) {
-      const resolveParams: ApprovalResolveParams = {
-        id: approvalId,
-        kind: canonicalKind,
-        decision: params.decision,
-        ...(reviewer ? { reviewer } : {}),
-      };
+      const resolveParams = canonicalResolveParams(canonicalKind);
       return await gatewayClient.request<ApprovalResolveResult>("approval.resolve", resolveParams);
     }
 
@@ -204,11 +199,6 @@ export async function resolveApprovalOverGateway(
   return hasCanonicalKind ? result : undefined;
 }
 
-/**
- * Whether an approval id is a pending OpenClaw change this chat approval client
- * can see. The approval runtime is device-less, so it reads the pending list it
- * already replays rather than the device-bound `approval.get` projection.
- */
 export async function isPendingSystemAgentApprovalOverGateway(params: {
   cfg: OpenClawConfig;
   approvalId: string;

@@ -1,4 +1,3 @@
-// Mattermost plugin entrypoint registers its OpenClaw integration.
 import {
   defineBundledChannelEntry,
   loadBundledEntryExportSync,
@@ -31,8 +30,6 @@ export default defineBundledChannelEntry({
     exportName: "setMattermostRuntime",
   },
   registerFull(api) {
-    // Actual slash-command registration happens after the monitor connects and
-    // knows the team id; the route itself can be wired here.
     registerSlashCommandRoute(api);
   },
 });

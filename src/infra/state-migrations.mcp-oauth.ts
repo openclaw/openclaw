@@ -1,29 +1,15 @@
-// Doctor-only import for retired per-server MCP OAuth JSON stores.
 import fs from "node:fs";
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
 import { mcpOAuthStoreKeyFromLegacyFileName } from "../agents/mcp-oauth-identity.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import {
-  executeOpenClawStateWorker,
-  runOpenClawStateWorkerOperation,
-} from "../state/openclaw-state-worker-store.js";
 import { pathMayExistSync } from "./path-existence.js";
 import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
-import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
-import { parseLegacyMcpOAuthStore } from "./state-migrations.mcp-oauth-format.js";
-import { withRootBoundedLegacyFileLock } from "./state-migrations.mcp-oauth-lock.js";
-import { importLegacyMcpOAuthStore } from "./state-migrations.mcp-oauth-store.js";
 import type { LegacyMcpOAuthDetection } from "./state-migrations.mcp-oauth.types.js";
 import type { LegacyMcpOAuthImportResult } from "./state-migrations.mcp-oauth.worker-contract.js";
-import {
-  resolveLegacyMigrationSourceKey,
-  type LegacyMigrationReceipt,
-} from "./state-migrations.receipts.js";
+import { resolveLegacyMigrationSourceKey } from "./state-migrations.receipts.js";
 import {
   LegacyMigrationSourceClaim,
-  legacyMigrationSourceSnapshotsMatch as snapshotsMatch,
   readLegacyMigrationSourceSnapshot,
   resolveLegacyMigrationRelativePath,
   type LegacyMigrationSourceSnapshot,
@@ -63,17 +49,10 @@ function exactLegacyBaseNames(entries: Iterable<{ name: string }>): string[] {
   return Array.from(baseNames).toSorted();
 }
 
-function listLegacySourcePaths(sourceDir: string): string[] {
-  const entries = fs.readdirSync(sourceDir, { withFileTypes: true });
-  return exactLegacyBaseNames(entries).map((baseName) => path.join(sourceDir, baseName));
-}
-
 async function listLegacySourcePathsFromRoot(params: {
   stateRoot: Root;
   stateDir: string;
 }): Promise<string[]> {
-  // Validate the legacy directory through the pinned root before creating any
-  // retired-runtime lock sidecars. A symlinked directory must never escape stateDir.
   const entries = await params.stateRoot.list(LEGACY_MCP_OAUTH_DIR, {
     withFileTypes: true,
   });
@@ -82,7 +61,6 @@ async function listLegacySourcePathsFromRoot(params: {
   );
 }
 
-/** Detect exact retired MCP OAuth filenames only for an explicit Doctor flow. */
 export function detectLegacyMcpOAuthStores(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -92,15 +70,13 @@ export function detectLegacyMcpOAuthStores(params: {
     return { sourceDir, sourcePaths: [], hasLegacy: false };
   }
   try {
-    const sourcePaths = listLegacySourcePaths(sourceDir);
+    const sourcePaths = exactLegacyBaseNames(
+      fs.readdirSync(sourceDir, { withFileTypes: true }),
+    ).map((baseName) => path.join(sourceDir, baseName));
     return { sourceDir, sourcePaths, hasLegacy: sourcePaths.length > 0 };
   } catch {
     return { sourceDir, sourcePaths: [], hasLegacy: pathMayExistSync(sourceDir) };
   }
-}
-
-function relativeLegacyPath(stateDir: string, filePath: string): string {
-  return resolveLegacyMigrationRelativePath(stateDir, filePath, "MCP OAuth", false);
 }
 
 async function readLegacySourceSnapshot(
@@ -119,7 +95,9 @@ async function readLegacySourceSnapshot(
   const parsed =
     options.parseStore === false
       ? {}
-      : parseLegacyMcpOAuthStore(parseLegacyMcpOAuthJson(snapshot.buffer));
+      : (await import("./state-migrations.mcp-oauth-format.js")).parseLegacyMcpOAuthStore(
+          parseLegacyMcpOAuthJson(snapshot.buffer),
+        );
   return { ...snapshot, store: parsed };
 }
 
@@ -132,6 +110,8 @@ function storeKeyForSource(sourcePath: string): string {
 }
 
 async function markLegacySourceRemoved(context: OpenClawStateWorkerContext, sourceKey: string) {
+  const { runOpenClawStateWorkerOperation } =
+    await import("../state/openclaw-state-worker-store.js");
   await runOpenClawStateWorkerOperation(
     context,
     (scope) => scope.execute({ type: "legacyMcpOAuth.markRemoved", input: { sourceKey } }),
@@ -141,35 +121,6 @@ async function markLegacySourceRemoved(context: OpenClawStateWorkerContext, sour
       ]),
     },
   );
-}
-
-async function cleanupReceiptAuthoritativeSources(params: {
-  stateRoot: Root;
-  stateDir: string;
-  sourcePath: string;
-  receipt: LegacyMigrationReceipt;
-  context: OpenClawStateWorkerContext;
-  removeSource?: (sourcePath: string) => Promise<void> | void;
-}): Promise<number> {
-  let removed = 0;
-  for (const candidate of [params.sourcePath, `${params.sourcePath}${DOCTOR_CLAIM_SUFFIX}`]) {
-    if (!(await params.stateRoot.exists(relativeLegacyPath(params.stateDir, candidate)))) {
-      continue;
-    }
-    await readLegacySourceSnapshot(params.stateRoot, params.stateDir, candidate, {
-      parseStore: false,
-    });
-    if (params.removeSource) {
-      await params.removeSource(candidate);
-    } else {
-      await params.stateRoot.remove(relativeLegacyPath(params.stateDir, candidate));
-    }
-    removed += 1;
-  }
-  if (!params.receipt.removedSource || removed > 0) {
-    await markLegacySourceRemoved(params.context, params.receipt.sourceKey);
-  }
-  return removed;
 }
 
 async function migrateOneStore(params: {
@@ -195,13 +146,23 @@ async function migrateOneStore(params: {
   });
   await source.recoverLinkedMove();
   const sourceKey = resolveLegacyMigrationSourceKey("mcp-oauth-json", params.sourcePath);
+  const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
   const receipt = await executeOpenClawStateWorker(params.context, {
     type: "legacyMcpOAuth.readReceipt",
     input: { sourceKey },
   });
   if (receipt) {
     try {
-      const removed = await cleanupReceiptAuthoritativeSources({ ...params, receipt });
+      const removed = await source.removeRetiredSources({
+        readSnapshot: (candidate) =>
+          readLegacySourceSnapshot(params.stateRoot, params.stateDir, candidate, {
+            parseStore: false,
+          }),
+        removeSource: params.removeSource,
+      });
+      if (!receipt.removedSource || removed > 0) {
+        await markLegacySourceRemoved(params.context, receipt.sourceKey);
+      }
       if (removed > 0) {
         changes.push("Discarded recreated retired MCP OAuth JSON without importing it.");
       }
@@ -236,6 +197,7 @@ async function migrateOneStore(params: {
     return { changes, warnings };
   }
 
+  const { importLegacyMcpOAuthStore } = await import("./state-migrations.mcp-oauth-store.js");
   let result: LegacyMcpOAuthImportResult;
   let restoreSource = true;
   try {
@@ -246,7 +208,6 @@ async function migrateOneStore(params: {
         beforeClaim: () => params.beforeClaim?.(params.sourcePath),
       });
     }
-    // Only the worker's definite pre-commit outcome can release this claim back to legacy code.
     restoreSource = false;
     const outcome = await importLegacyMcpOAuthStore(params.context, {
       sourceKey,
@@ -279,10 +240,7 @@ async function migrateOneStore(params: {
     if (await source.exists()) {
       throw new Error("legacy MCP OAuth source reappeared during import");
     }
-    const finalSnapshot = await source.read(true);
-    if (!snapshotsMatch(snapshot, finalSnapshot)) {
-      throw new Error("legacy MCP OAuth claim changed after SQLite import");
-    }
+    await source.verify(snapshot, "legacy MCP OAuth claim changed after SQLite import", true);
     await source.remove({
       removeSource: params.removeSource,
       claimRemainingMessage: "legacy MCP OAuth Doctor claim remains after cleanup",
@@ -303,57 +261,6 @@ async function migrateOneStore(params: {
   return { changes, warnings, notices };
 }
 
-async function migrateWithExclusiveStateOwnership(params: {
-  stateRoot: Root;
-  stateDir: string;
-  env: NodeJS.ProcessEnv;
-  beforeLegacyLock?: (sourcePath: string) => void;
-  beforeClaim?: (sourcePath: string) => void;
-  removeSource?: (sourcePath: string) => Promise<void> | void;
-}): Promise<MigrationMessages> {
-  const changes: string[] = [];
-  const warnings: string[] = [];
-  const notices: string[] = [];
-  let sourcePaths: string[];
-  try {
-    sourcePaths = await listLegacySourcePathsFromRoot(params);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "not-found") {
-      return { changes, warnings };
-    }
-    return { changes, warnings: [`Failed reading legacy MCP OAuth directory: ${String(error)}`] };
-  }
-  const context = captureOpenClawStateWorkerContext({ env: params.env });
-  for (const sourcePath of sourcePaths) {
-    try {
-      // Retired releases serialize complete refresh/login flows on this exact
-      // path. Hold their lock while claiming bytes so an old CLI cannot race Doctor.
-      params.beforeLegacyLock?.(sourcePath);
-      const result = await withRootBoundedLegacyFileLock(
-        {
-          stateRoot: params.stateRoot,
-          targetRelativePath: relativeLegacyPath(params.stateDir, sourcePath),
-        },
-        async () => await migrateOneStore({ ...params, sourcePath, context }),
-      );
-      changes.push(...result.changes);
-      warnings.push(...result.warnings);
-      notices.push(...(result.notices ?? []));
-    } catch (error) {
-      const staleGuidance =
-        (error as { code?: unknown }).code === "file_lock_stale"
-          ? " Verify no older OpenClaw process is running, remove the retired .lock sidecar, and rerun Doctor."
-          : "";
-      warnings.push(
-        `Failed locking legacy MCP OAuth store ${path.basename(sourcePath)}: ${String(error)}.${staleGuidance}`,
-      );
-    }
-  }
-  return notices.length > 0 ? { changes, warnings, notices } : { changes, warnings };
-}
-
-/** Import retired MCP OAuth stores while excluding old Gateways that can recreate them. */
 export async function migrateLegacyMcpOAuthStores(params: {
   detected: LegacyMcpOAuthDetection;
   stateDir: string;
@@ -365,6 +272,15 @@ export async function migrateLegacyMcpOAuthStores(params: {
   if (!params.detected.hasLegacy) {
     return { changes: [], warnings: [] };
   }
+  const [
+    { withLegacyMigrationStateLock },
+    { captureOpenClawStateWorkerContext },
+    { withRootBoundedLegacyFileLock },
+  ] = await Promise.all([
+    import("./state-migrations.lock.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("./state-migrations.mcp-oauth-lock.js"),
+  ]);
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
     env: params.env,
@@ -377,7 +293,52 @@ export async function migrateLegacyMcpOAuthStores(params: {
         maxBytes: MAX_LEGACY_STORE_BYTES,
         symlinks: "reject",
       });
-      return await migrateWithExclusiveStateOwnership({ ...params, env, stateRoot });
+      const changes: string[] = [];
+      const warnings: string[] = [];
+      const notices: string[] = [];
+      let sourcePaths: string[];
+      try {
+        sourcePaths = await listLegacySourcePathsFromRoot({ stateRoot, stateDir: params.stateDir });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "not-found") {
+          return { changes, warnings };
+        }
+        return {
+          changes,
+          warnings: [`Failed reading legacy MCP OAuth directory: ${String(error)}`],
+        };
+      }
+      const context = captureOpenClawStateWorkerContext({ env });
+      for (const sourcePath of sourcePaths) {
+        try {
+          params.beforeLegacyLock?.(sourcePath);
+          const result = await withRootBoundedLegacyFileLock(
+            {
+              stateRoot,
+              targetRelativePath: resolveLegacyMigrationRelativePath(
+                params.stateDir,
+                sourcePath,
+                "MCP OAuth",
+                false,
+              ),
+            },
+            async () => await migrateOneStore({ ...params, stateRoot, sourcePath, context }),
+          );
+          changes.push(...result.changes);
+          warnings.push(...result.warnings);
+          notices.push(...(result.notices ?? []));
+        } catch (error) {
+          const staleGuidance =
+            (error as { code?: unknown }).code === "file_lock_stale"
+              ? " Verify no older OpenClaw process is running, remove the retired .lock sidecar, and rerun Doctor."
+              : "";
+          warnings.push(
+            `Failed locking legacy MCP OAuth store ${path.basename(sourcePath)}: ${String(error)}.${staleGuidance}`,
+          );
+        }
+      }
+      return notices.length > 0 ? { changes, warnings, notices } : { changes, warnings };
     },
   });
 }

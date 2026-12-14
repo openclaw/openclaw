@@ -15,25 +15,8 @@ extension GatewayProcessManager {
     }
 
     enum GatewayReadinessDeadlinePolicy {
-        case migration(window: TimeInterval, tolerance: TimeInterval)
+        case startup(timeout: TimeInterval)
         case fixed(timeout: TimeInterval)
-
-        func extensionDecision<Instant: InstantProtocol>(
-            deadline: Instant,
-            finalProbeDeadline: Instant,
-            responsiveStartupProgressObserved: Bool,
-            freshInstallGraceAuthorized: Bool) -> (deadline: Instant, requiresLaunchdProof: Bool)?
-            where Instant.Duration == Duration
-        {
-            guard case let .migration(window, _) = self,
-                  deadline < finalProbeDeadline
-            else { return nil }
-            // Advance the previous deadline, not the current time, so delayed authorization
-            // cannot restart the budget. Progress or prior grace avoids repeated launchd proof.
-            return (
-                min(deadline.advanced(by: .seconds(window)), finalProbeDeadline),
-                !responsiveStartupProgressObserved && !freshInstallGraceAuthorized)
-        }
     }
 
     enum Status: Equatable {
@@ -63,10 +46,21 @@ extension GatewayProcessManager {
     nonisolated static func profileAllowsExistingGatewayAttachment(
         profile: AppProfile,
         listenerPID: Int32?,
-        managedServicePID: Int32?) -> Bool
+        managedServicePID: Int32?,
+        parentPID: (Int32) -> Int32? = GatewayProcessManager.parentPID) -> Bool
     {
         guard profile.isActive else { return true }
         guard let listenerPID, let managedServicePID else { return false }
-        return listenerPID == managedServicePID
+        // A release launcher is the service process; its Gateway child owns the listener.
+        return listenerPID == managedServicePID || parentPID(listenerPID) == managedServicePID
+    }
+
+    nonisolated static func parentPID(_ pid: Int32) -> Int32? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid
+        else { return nil }
+        return info.kp_eproc.e_ppid
     }
 }

@@ -1,104 +1,115 @@
-// Browser tests cover security audit plugin behavior.
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { collectBrowserSecurityAuditFindings } from "./security-audit.js";
 
-function collectFindings(
-  config: Parameters<typeof collectBrowserSecurityAuditFindings>[0]["config"],
-) {
+type Config = Parameters<typeof collectBrowserSecurityAuditFindings>[0]["config"];
+function finding(config: Config, id: string) {
   return collectBrowserSecurityAuditFindings({
     config,
     sourceConfig: config,
-    env: {} as NodeJS.ProcessEnv,
+    env: {},
     stateDir: "/tmp/openclaw-state",
     configPath: "/tmp/openclaw.json",
-  });
+  }).find((entry) => entry.checkId === `browser.${id}`);
 }
 
-function findingByCheckId(
-  findings: ReturnType<typeof collectBrowserSecurityAuditFindings>,
-  checkId: string,
-) {
-  const finding = findings.find((candidate) => candidate.checkId === checkId);
-  if (!finding) {
-    throw new Error(`expected browser security finding ${checkId}`);
+it.each([true, false])("reports legacy relay authentication only when enabled=%s", (enabled) => {
+  const result = finding(
+    { browser: { extensionRelay: { allowLegacyAuth: enabled } } },
+    "extension_relay_legacy_auth",
+  );
+  if (enabled) {
+    expect(result).toMatchObject({
+      severity: "warn",
+      remediation: expect.stringContaining("allowLegacyAuth=false"),
+    });
+  } else {
+    expect(result).toBeUndefined();
   }
-  return finding;
+});
+
+it("flags browser control without auth", () => {
+  expect(
+    finding(
+      {
+        gateway: { controlUi: { enabled: false }, auth: {} },
+        browser: { enabled: true },
+      },
+      "control_no_auth",
+    ),
+  ).toMatchObject({ severity: "critical" });
+});
+
+it("does not flag trusted-proxy browser control, which gets a process-local password", () => {
+  expect(
+    finding(
+      {
+        gateway: { auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-user" } } },
+        browser: { enabled: true },
+      },
+      "control_no_auth",
+    ),
+  ).toBeUndefined();
+});
+
+const cdpMarkers = {
+  username: "fixture-cdp-username",
+  password: "fixture-cdp-password",
+  path: "fixture-cdp-path-bearer",
+  query: "fixture-cdp-query-secret",
+  fragment: "fixture-cdp-fragment",
+};
+
+function cdpUrlWithMarkers(scheme: string, host: string): string {
+  const url = new URL(`${scheme}://${host}:9222/session/${cdpMarkers.path}/devtools/browser/abc`);
+  url.username = cdpMarkers.username;
+  url.password = cdpMarkers.password;
+  url.searchParams.set("token", cdpMarkers.query);
+  url.hash = cdpMarkers.fragment;
+  return url.href;
 }
 
-describe("browser security audit collector", () => {
-  it("warns while legacy extension relay auth remains enabled", () => {
-    const findings = collectFindings({
-      browser: {
-        extensionRelay: { allowLegacyAuth: true },
-      },
+it.each([
+  ["ws", "203.0.113.10", true],
+  ["wss", "203.0.113.10", false],
+  ["http", "203.0.113.10", true],
+  ["https", "203.0.113.10", false],
+  ["ws", "127.0.0.1", false],
+])("flags unencrypted remote CDP over %s at %s: %s", (scheme, host, warns) => {
+  const cdpUrl = cdpUrlWithMarkers(scheme, host);
+  const result = finding({ browser: { profiles: { remote: { cdpUrl } } } }, "remote_cdp_http");
+  if (warns) {
+    for (const marker of Object.values(cdpMarkers)) {
+      expect(JSON.stringify(result).includes(marker)).toBe(false);
+    }
+    expect(result).toMatchObject({
+      severity: "warn",
+      detail: expect.stringContaining(`uses ${scheme} CDP (${scheme}://${host}:9222)`),
     });
-
-    const finding = findingByCheckId(findings, "browser.extension_relay_legacy_auth");
-    expect(finding.severity).toBe("warn");
-    expect(finding.remediation).toContain("allowLegacyAuth=false");
-  });
-
-  it("does not warn when legacy extension relay auth is disabled", () => {
-    const findings = collectFindings({
-      browser: {
-        extensionRelay: { allowLegacyAuth: false },
-      },
-    });
-
-    expect(
-      findings.some((finding) => finding.checkId === "browser.extension_relay_legacy_auth"),
-    ).toBe(false);
-  });
-
-  it("flags browser control without auth", () => {
-    const findings = collectFindings({
-      gateway: {
-        controlUi: { enabled: false },
-        auth: {},
-      },
-      browser: {
-        enabled: true,
-      },
-    });
-
-    const finding = findingByCheckId(findings, "browser.control_no_auth");
-    expect(finding.severity).toBe("critical");
-  });
-
-  it("warns on remote http CDP profiles", () => {
-    const findings = collectFindings({
-      browser: {
-        profiles: {
-          remote: {
-            cdpUrl: "http://example.com:9222",
-            color: "#0066CC",
-          },
-        },
-      },
-    });
-
-    const finding = findingByCheckId(findings, "browser.remote_cdp_http");
-    expect(finding.severity).toBe("warn");
-  });
-
-  it("redacts private-host CDP URLs in findings", () => {
-    const findings = collectFindings({
-      browser: {
-        ssrfPolicy: {
-          dangerouslyAllowPrivateNetwork: true,
-        },
-        profiles: {
-          remote: {
-            cdpUrl:
-              "http://169.254.169.254:9222/json/version?token=supersecrettokenvalue1234567890",
-            color: "#0066CC",
-          },
-        },
-      },
-    });
-
-    const finding = findingByCheckId(findings, "browser.remote_cdp_private_host");
-    expect(finding.severity).toBe("warn");
-    expect(finding.detail).toContain("token=supers…7890");
-  });
+  } else {
+    expect(result).toBeUndefined();
+  }
 });
+
+it.each(["http", "ws"])(
+  "warns about a private CDP host over %s without exposing secrets",
+  (scheme) => {
+    const host = "169.254.169.254";
+    const cdpUrl = cdpUrlWithMarkers(scheme, host);
+    const result = finding(
+      {
+        browser: {
+          ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+          profiles: { remote: { cdpUrl } },
+        },
+      },
+      "remote_cdp_private_host",
+    );
+    for (const marker of Object.values(cdpMarkers)) {
+      expect(JSON.stringify(result).includes(marker)).toBe(false);
+    }
+    expect(result).toMatchObject({
+      severity: "warn",
+      detail: expect.stringContaining(`private/internal CDP host (${scheme}://${host}:9222)`),
+    });
+  },
+);

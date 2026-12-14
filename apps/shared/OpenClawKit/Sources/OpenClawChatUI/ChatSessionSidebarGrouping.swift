@@ -8,7 +8,8 @@ extension ChatSessionSidebarModel {
         options: ViewOptions,
         peopleAvailable: Bool,
         selfOwnerID: String?,
-        sectionOrder: [String]) -> [Section]
+        sectionOrder: [String],
+        identity: (OpenClawChatSessionEntry) -> String = { $0.key }) -> [Section]
     {
         let grouping = options.effectiveGrouping(peopleAvailable: peopleAvailable)
         let known = groups.sorted { $0.position == $1.position ? $0.name < $1.name : $0.position < $1.position }
@@ -21,26 +22,33 @@ extension ChatSessionSidebarModel {
         var categories = grouping == .category ? known : []
         var returnToGroups = false
         // ui/src/components/app-sidebar-session-tree.ts:102: archived parents never expose descendants, even in All.
-        let byKey = Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-        var hidden = Set<String>()
-        var pending = rows.filter(\.isArchived).flatMap { $0.childSessions ?? [] }
-        while let key = pending.popLast() {
-            if let row = byKey[key],
-               row.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil
-            {
-                continue
-            }
-            if hidden.insert(key).inserted { pending += byKey[key]?.childSessions ?? [] }
+        func childIdentity(_ key: String, parent: OpenClawChatSessionEntry) -> String {
+            var child = parent
+            child.key = key
+            child.agentId = Self.sidebarAgentID(parent)
+            return identity(child)
         }
-        let eligible = rows.filter { !hidden.contains($0.key) }.map { row in
+        let byKey = Dictionary(rows.map { (identity($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let curatedKeys = Set(byKey.values.filter {
+            $0.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString($0.category) != nil
+        }.map(identity))
+        var hidden = Set<String>()
+        var pending = rows.filter(\.isArchived).flatMap { row in
+            (row.childSessions ?? []).map { childIdentity($0, parent: row) }
+        }
+        while let key = pending.popLast() {
+            guard !curatedKeys.contains(key), hidden.insert(key).inserted else { continue }
+            pending += byKey[key].map { row in
+                (row.childSessions ?? []).map { childIdentity($0, parent: row) }
+            } ?? []
+        }
+        let eligible = rows.filter { !hidden.contains(identity($0)) }.map { row in
             var row = row
             // ui/src/components/app-sidebar-session-tree.ts:92,105: curated children own root placement.
-            row.childSessions = row.childSessions?.filter {
-                byKey[$0]?.pinned != true && ChatPayloadDecoding.trimmedNonEmptyString(byKey[$0]?.category) == nil
-            }
+            row.childSessions = row.childSessions?.filter { !curatedKeys.contains(childIdentity($0, parent: row)) }
             return row
         }
-        for node in self.nodes(self.tree(from: eligible), matchingOwner: options.ownerID) {
+        for node in self.nodes(self.tree(from: eligible, identity: identity), matchingOwner: options.ownerID) {
             let row = node.session
             let id: String
             let category = ChatPayloadDecoding.trimmedNonEmptyString(row.category)
@@ -51,7 +59,7 @@ extension ChatSessionSidebarModel {
             } else if grouping == .project, let path = self.projectPath(row) {
                 id = "project:\(path)"
                 projects[id] = path
-                titles[id] = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+                titles[id] = self.projectName(fromPath: path)
             } else if grouping == .person, let actor = row.owner?.actor,
                       let identity = actor.identity, let ownerID = self.identityField(identity, "id"), !ownerID.isEmpty
             {
@@ -120,13 +128,15 @@ extension ChatSessionSidebarModel {
             default: titles[id] ?? String(id.dropFirst(6))
             }
             let nodes = buckets[id] ?? []
-            let nodesByKey = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let nodesByKey = Dictionary(
+                nodes.map { (identity($0.session), $0) },
+                uniquingKeysWith: { first, _ in first })
             return Section(
                 id: id,
                 title: title,
                 nodes: id == "pinned"
                     ? OpenClawChatSessionListOrganizer.organize(nodes.map(\.session))
-                    .compactMap { nodesByKey[$0.key] } : nodes)
+                    .compactMap { nodesByKey[identity($0)] } : nodes)
         }
     }
 
@@ -168,6 +178,15 @@ extension ChatSessionSidebarModel {
               !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         return parts.dropFirst(2).joined(separator: ":").trimmingCharacters(in: .whitespacesAndNewlines)
             .hasPrefix("acp:")
+    }
+
+    /// The same project label shown when grouping sessions in the sidebar.
+    public static func projectName(for session: OpenClawChatSessionEntry) -> String? {
+        self.projectPath(session).map(self.projectName(fromPath:))
+    }
+
+    private static func projectName(fromPath path: String) -> String {
+        path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
     }
 
     static func projectPath(_ row: OpenClawChatSessionEntry) -> String? {

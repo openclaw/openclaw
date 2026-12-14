@@ -40,35 +40,58 @@ export async function restoreSessionSqliteMigrationRuns(params: {
   env: NodeJS.ProcessEnv;
   trustedTargets: readonly SessionSqliteMigrationTargetInput[];
 }): Promise<DoctorSessionSqliteRestoreReport> {
-  const restoreReport: DoctorSessionSqliteRestoreReport = emptyRestoreReport();
   const contexts = loadRestoreManifestContexts(
     listSessionSqliteMigrationManifestPaths(params.env).toReversed(),
     params.trustedTargets,
   );
-  await reconcileRestorePublications(contexts, params.env);
+  return restoreManifestContexts(contexts, params.env);
+}
+
+async function restoreManifestContexts(
+  contexts: readonly RestoreManifestContext[],
+  env: NodeJS.ProcessEnv,
+): Promise<DoctorSessionSqliteRestoreReport> {
+  const restoreReport = emptyRestoreReport();
+  await reconcileRestorePublications(contexts, env);
   const restorePlan = createRestorePlan(contexts);
   for (const { manifest, manifestPath, targets } of contexts) {
-    const manifestRestoreReport: DoctorSessionSqliteRestoreReport = {
-      ...emptyRestoreReport(),
-      manifestPaths: [manifestPath],
-    };
+    const manifestRestoreReport = emptyRestoreReport(manifestPath);
     restoreReport.manifestPaths.push(manifestPath);
-    await restoreSessionSqliteMigrationManifest(
-      manifest,
-      manifestPath,
-      targets,
-      manifestRestoreReport,
-      restorePlan,
-    );
-    restoreReport.conflicts.push(...manifestRestoreReport.conflicts);
-    restoreReport.restoredFiles.push(...manifestRestoreReport.restoredFiles);
-    restoreReport.skippedFiles.push(...manifestRestoreReport.skippedFiles);
+    for (const target of targets) {
+      for (const move of uniqueRestoreMoves(target)) {
+        await restoreMigrationMove({
+          manifest,
+          manifestPath,
+          target,
+          move,
+          restorePlan,
+          restoreReport: manifestRestoreReport,
+        });
+      }
+    }
+    const consumedArchives = collectRecordedConsumedArchives(manifest);
+    manifest.restore = {
+      attemptedAt: new Date().toISOString(),
+      ...(consumedArchives.size > 0 ? { consumedArchives: [...consumedArchives].toSorted() } : {}),
+      conflicts: manifestRestoreReport.conflicts,
+      restoredFiles: manifestRestoreReport.restoredFiles,
+      skippedFiles: manifestRestoreReport.skippedFiles,
+      status: resolveRestoreStatus(manifestRestoreReport),
+    };
+    for (const conflict of manifestRestoreReport.conflicts) {
+      restoreReport.conflicts.push(conflict);
+    }
+    for (const file of manifestRestoreReport.restoredFiles) {
+      restoreReport.restoredFiles.push(file);
+    }
+    for (const file of manifestRestoreReport.skippedFiles) {
+      restoreReport.skippedFiles.push(file);
+    }
     writeSessionSqliteMigrationManifest({ manifest, manifestPath });
   }
   return restoreReport;
 }
 
-/** Undo only recorded, still-linked publication intermediates before a fresh import or restore. */
 export async function reconcileSessionSqliteMigrationPublications(params: {
   env: NodeJS.ProcessEnv;
   trustedTargets: readonly SessionSqliteMigrationTargetInput[];
@@ -104,18 +127,16 @@ async function reconcileRestorePublications(
         }
         const source = statMigrationPath(move.sourcePath);
         const archive = statMigrationPath(move.archivePath);
-        if (!source || !archive) {
-          continue;
-        }
         if (
+          !source ||
+          !archive ||
           !source.isFile() ||
           !archive.isFile() ||
           source.dev !== archive.dev ||
-          source.ino !== archive.ino
+          source.ino !== archive.ino ||
+          source.nlink !== 2 ||
+          archive.nlink !== 2
         ) {
-          continue;
-        }
-        if (source.nlink !== 2 || archive.nlink !== 2) {
           continue;
         }
         if (
@@ -131,8 +152,6 @@ async function reconcileRestorePublications(
           [context.manifestPath, ...resolveSqliteDatabaseFilePaths(target.sqlitePath)],
           [stateDir],
         );
-        // The exact recorded original stays at its source; reconciliation never needs
-        // the replacement SQLite database to exist or opens it for ownership inspection.
         await moveMigrationArtifact(
           move.archivePath,
           move.sourcePath,
@@ -152,14 +171,10 @@ function recordRestoredMigrationMove(
   manifestPath: string,
   move: SessionSqliteMigrationMove,
 ): void {
-  // Sessions and archives are siblings. Retry their parent sync even when a previous
-  // attempt created the sessions directory, before consuming its original archive.
   requireDirectorySync(
     syncDirectorySync(path.dirname(path.dirname(move.sourcePath))),
     "Restored session directory",
   );
-  // Commit consumption before unlinking the archive, so an interrupted restore cannot
-  // make a settled generation look like unexplained missing history.
   const consumed = collectRecordedConsumedArchives(manifest);
   consumed.add(move.archivePath);
   manifest.restore = {
@@ -216,10 +231,6 @@ function loadRestoreManifestContexts(
   return contexts;
 }
 
-/**
- * Resolve every duplicate destination before moving an archive. A missing archive only disappears
- * from the conflict set when its own manifest proves that an earlier restore consumed it.
- */
 function createRestorePlan(
   contexts: readonly RestoreManifestContext[],
 ): Map<string, RestoreMovePlan> {
@@ -295,13 +306,11 @@ function createRestorePlan(
     }
 
     if (blocked) {
-      for (const candidate of available) {
-        plan.set(restoreMovePlanKey(candidate.context.manifestPath, candidate.move), {
-          action: "conflict",
-          reason:
-            "another archive for this source is unavailable without prior restore evidence; refusing automatic selection",
-        });
-      }
+      setRestoreCandidateConflicts(
+        plan,
+        available,
+        "another archive for this source is unavailable without prior restore evidence; refusing automatic selection",
+      );
       continue;
     }
     if (available.length === 0) {
@@ -328,8 +337,6 @@ function createRestorePlan(
       );
       continue;
     }
-    // Shared owners can repeat one publication. Every copy of its plan key must select
-    // the same action, or a later owner overwrites the winner with a skip.
     const winnerKey = restoreMovePlanKey(winner.context.manifestPath, winner.move);
     for (const candidate of available) {
       const candidateKey = restoreMovePlanKey(candidate.context.manifestPath, candidate.move);
@@ -354,17 +361,12 @@ function selectRestoreCandidate<
   if (candidates[0]?.move.kind !== "legacy-store") {
     return undefined;
   }
-  const nonemptyDigests = new Set(
-    candidates
-      .filter((candidate) => (candidate.snapshot.legacyEntryCount ?? 0) > 0)
-      .map((candidate) => candidate.snapshot.digest),
-  );
+  const nonempty = candidates.filter((candidate) => (candidate.snapshot.legacyEntryCount ?? 0) > 0);
+  const nonemptyDigests = new Set(nonempty.map((candidate) => candidate.snapshot.digest));
   if (nonemptyDigests.size === 0) {
     return candidates[0];
   }
-  return nonemptyDigests.size === 1
-    ? candidates.find((candidate) => (candidate.snapshot.legacyEntryCount ?? 0) > 0)
-    : undefined;
+  return nonemptyDigests.size === 1 ? nonempty[0] : undefined;
 }
 
 function setRestoreCandidateConflicts(
@@ -450,8 +452,6 @@ function inspectRestoreArchive(move: SessionSqliteMigrationMove): RestoreArchive
       }
       legacyEntryCount = Object.keys(parsed).length;
     } else {
-      // Transcript-like archives can be arbitrarily large. Hash them incrementally so duplicate
-      // planning cannot turn a Doctor restore into a synchronous whole-file allocation.
       const hashed = hashFileDescriptorSync(fd, descriptorStat.size);
       if (hashed.sizeBytes !== descriptorStat.size) {
         throw new Error("archive changed while it was inspected");
@@ -498,85 +498,31 @@ export async function restoreSessionSqliteMigrationRun(params: {
   manifestPath: string;
   trustedTargets: readonly SessionSqliteMigrationTargetInput[];
 }): Promise<DoctorSessionSqliteRestoreReport> {
-  const restoreReport: DoctorSessionSqliteRestoreReport = {
-    ...emptyRestoreReport(),
-    manifestPaths: [params.manifestPath],
-  };
+  const restoreReport = emptyRestoreReport(params.manifestPath);
   const manifest = readSessionSqliteMigrationManifest(params.manifestPath);
-  if (!manifest) {
+  const targets = manifest ? filterRestoreManifestTargets(manifest, params.trustedTargets) : [];
+  if (!manifest || targets.length === 0) {
     restoreReport.conflicts.push({
       archivePath: params.manifestPath,
-      reason: "manifest is missing or unreadable",
+      reason: manifest
+        ? "manifest does not match a trusted session target"
+        : "manifest is missing or unreadable",
       sourcePath: params.manifestPath,
     });
     return restoreReport;
   }
-  const targetManifests = filterRestoreManifestTargets(manifest, params.trustedTargets);
-  if (targetManifests.length === 0) {
-    restoreReport.conflicts.push({
-      archivePath: params.manifestPath,
-      reason: "manifest does not match a trusted session target",
-      sourcePath: params.manifestPath,
-    });
-    return restoreReport;
-  }
-  await reconcileRestorePublications(
-    [{ manifest, manifestPath: params.manifestPath, targets: targetManifests }],
+  return restoreManifestContexts(
+    [{ manifest, manifestPath: params.manifestPath, targets }],
     params.env ?? process.env,
   );
-  await restoreSessionSqliteMigrationManifest(
-    manifest,
-    params.manifestPath,
-    targetManifests,
-    restoreReport,
-    createRestorePlan([
-      {
-        manifest,
-        manifestPath: params.manifestPath,
-        targets: targetManifests,
-      },
-    ]),
-  );
-  writeSessionSqliteMigrationManifest({ manifest, manifestPath: params.manifestPath });
-  return restoreReport;
 }
 
-function emptyRestoreReport(): DoctorSessionSqliteRestoreReport {
+function emptyRestoreReport(manifestPath?: string): DoctorSessionSqliteRestoreReport {
   return {
     conflicts: [],
-    manifestPaths: [],
+    manifestPaths: manifestPath === undefined ? [] : [manifestPath],
     restoredFiles: [],
     skippedFiles: [],
-  };
-}
-
-async function restoreSessionSqliteMigrationManifest(
-  manifest: SessionSqliteMigrationManifest,
-  manifestPath: string,
-  targets: readonly SessionSqliteMigrationTargetManifest[],
-  restoreReport: DoctorSessionSqliteRestoreReport,
-  restorePlan: ReadonlyMap<string, RestoreMovePlan>,
-): Promise<void> {
-  for (const target of targets) {
-    for (const move of uniqueRestoreMoves(target)) {
-      await restoreMigrationMove({
-        manifest,
-        manifestPath,
-        target,
-        move,
-        restorePlan,
-        restoreReport,
-      });
-    }
-  }
-  const consumedArchives = collectRecordedConsumedArchives(manifest);
-  manifest.restore = {
-    attemptedAt: new Date().toISOString(),
-    ...(consumedArchives.size > 0 ? { consumedArchives: [...consumedArchives].toSorted() } : {}),
-    conflicts: restoreReport.conflicts,
-    restoredFiles: restoreReport.restoredFiles,
-    skippedFiles: restoreReport.skippedFiles,
-    status: resolveRestoreStatus(restoreReport),
   };
 }
 
@@ -585,7 +531,6 @@ function readRestoreArchiveIdentity(
   expectedLinks = 1n,
 ): MigrationArtifactIdentity {
   const identity = readMigrationArtifactIdentity(move.archivePath, expectedLinks);
-  // A retained receipt can predate an APFS remount; publication must bind to the live device.
   if (
     move.artifact &&
     !sameMigrationArtifact(identity, move.artifact.identity, { ignoreDevice: true })
@@ -642,7 +587,6 @@ async function restoreMigrationMove(params: {
     fs.mkdirSync(path.dirname(move.sourcePath), { recursive: true, mode: 0o700 });
     assertRestoreDirectories(move);
     const identity = readRestoreArchiveIdentity(move);
-    // Publication rechecks these exact bytes; matching the plan also preserves its index count.
     if (
       planned.action === "restore" &&
       (identity.sha256 !== planned.snapshot.digest || identity.size !== planned.snapshot.size)
@@ -650,8 +594,6 @@ async function restoreMigrationMove(params: {
       throw new Error("archive changed after restore planning; refusing restore");
     }
     if (!move.artifact) {
-      // Historical manifests need an identity before the first link so a crash is retryable.
-      // This proves the original's identity, not its import; cleanup must keep it protected.
       move.artifact = {
         identity,
         classification: "protected",
@@ -693,11 +635,8 @@ function assertRestoreDirectories(move: SessionSqliteMigrationMove): void {
 function resolveRestoreStatus(
   report: DoctorSessionSqliteRestoreReport,
 ): NonNullable<SessionSqliteMigrationManifest["restore"]>["status"] {
-  if (report.conflicts.length > 0 && report.restoredFiles.length > 0) {
-    return "partial";
-  }
   if (report.conflicts.length > 0) {
-    return "conflicts";
+    return report.restoredFiles.length > 0 ? "partial" : "conflicts";
   }
   if (report.restoredFiles.length > 0) {
     return "restored";

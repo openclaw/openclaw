@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { stripNodeTypeScriptTypes } from "../helpers/node-toolchain.js";
 
-/** Private compiler/type inputs; unrelated executable tool dependencies may stay shared. */
 export function materializeDeclarationPackages(root: string, unified: boolean) {
   const locate = (name: string, from: string) => {
     const require = createRequire(path.join(from, "package.json"));
@@ -36,7 +35,6 @@ export function materializeDeclarationPackages(root: string, unified: boolean) {
       ...manifest.optionalDependencies,
     })) {
       const compilerPackage = ["typescript", "rolldown-plugin-dts"].includes(dependency);
-      // Optional tool peers (e.g. Vue) are not part of this fixture's compiler graph.
       let dependencySource: string;
       try {
         dependencySource = locate(dependency, source);
@@ -49,8 +47,6 @@ export function materializeDeclarationPackages(root: string, unified: boolean) {
         }
         throw new Error(`Missing fixture dependency ${dependency} from ${name}`);
       }
-      // One root compiler instance is shared by tsdown, its plugin, and receipts.
-      // Physical private inputs keep cache relocation independent of junction targets.
       const target = path.join(compilerPackage ? root : destination, "node_modules", dependency);
       if (types || compilerPackage) {
         copy(dependency, source, target, types);
@@ -59,39 +55,35 @@ export function materializeDeclarationPackages(root: string, unified: boolean) {
       }
     }
   };
-  // Physical package inputs keep relocation independent of absolute junction targets.
-  // The build fence needs this real workspace helper before any package build.
   const normalizationCore = path.join(root, "node_modules/@openclaw/normalization-core");
   const normalizationSource = path.resolve("packages/normalization-core");
   const normalizationManifest = JSON.parse(
     fs.readFileSync(path.join(normalizationSource, "package.json"), "utf8"),
   );
   fs.mkdirSync(normalizationCore, { recursive: true });
-  const errorCoercion = fs.readFileSync(
-    path.join(normalizationSource, "src/error-coercion.ts"),
-    "utf8",
-  );
-  fs.writeFileSync(path.join(normalizationCore, "error-coercion.ts"), errorCoercion);
-  fs.writeFileSync(
-    path.join(normalizationCore, "error-coercion.mjs"),
-    stripNodeTypeScriptTypes(errorCoercion),
-  );
+  const normalizationEntries = ["error-coercion", "record-coerce", "stringified-error"];
+  for (const entry of normalizationEntries) {
+    const source = fs.readFileSync(path.join(normalizationSource, `src/${entry}.ts`), "utf8");
+    fs.writeFileSync(path.join(normalizationCore, `${entry}.ts`), source);
+    fs.writeFileSync(path.join(normalizationCore, `${entry}.js`), stripNodeTypeScriptTypes(source));
+  }
   fs.writeFileSync(
     path.join(normalizationCore, "package.json"),
     JSON.stringify({
       name: normalizationManifest.name,
       version: normalizationManifest.version,
       type: "module",
-      exports: {
-        "./error-coercion": {
-          types: "./error-coercion.ts",
-          default: "./error-coercion.mjs",
-        },
-      },
+      exports: Object.fromEntries(
+        normalizationEntries.map((entry) => [
+          `./${entry}`,
+          { types: `./${entry}.ts`, default: `./${entry}.js` },
+        ]),
+      ),
     }),
   );
   for (const name of [
     "typescript",
+    "tsrs",
     "tsdown",
     ...(unified ? ["@types/node", "apache-arrow"] : []),
   ]) {

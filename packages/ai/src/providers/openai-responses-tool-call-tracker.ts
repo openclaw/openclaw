@@ -14,10 +14,6 @@ type ResponsesToolCallEvent = {
   item_id?: unknown;
 };
 
-function readEventIdentity(event: ResponsesToolCallEvent): ResponsesToolCallIdentity {
-  return { itemId: normalizeOptionalString(event.item_id) };
-}
-
 export function readResponsesToolCallItemIdentity(item: {
   id?: unknown;
   call_id?: unknown;
@@ -63,8 +59,6 @@ export function createResponsesToolCallTracker<TState extends ResponsesToolCallS
     }
     const compatible = uniqueCandidates.filter((state) => !identitiesConflict(state, identity));
     const matches = compatible.filter((state) => sharesIdentity(state, identity));
-    // Only a sole active call may adopt an identity it did not already know.
-    // Parallel calls require a positive match so missing indices stay fail-closed.
     const matched =
       matches.length === 1
         ? matches.at(0)
@@ -90,7 +84,7 @@ export function createResponsesToolCallTracker<TState extends ResponsesToolCallS
 
     resolve(
       event: ResponsesToolCallEvent,
-      identity: ResponsesToolCallIdentity = readEventIdentity(event),
+      identity: ResponsesToolCallIdentity = { itemId: normalizeOptionalString(event.item_id) },
       allowUnmatchedIdentity = true,
     ): TState | undefined {
       const outputIndex = readResponsesOutputIndex(event);
@@ -100,13 +94,9 @@ export function createResponsesToolCallTracker<TState extends ResponsesToolCallS
           if (indexed.callId && identity.callId && indexed.callId !== identity.callId) {
             return undefined;
           }
-          // output_index owns routing once registered, but call_id stays stable;
-          // compatible providers may rotate item_id for the same output item.
           return adoptIdentity(indexed, identity);
         }
 
-        // A compatibility stream may add calls without indices, then start
-        // including them. Bind only the one identity-matched (or sole) candidate.
         const unindexed = resolveCompatible(unindexedCalls, identity, allowUnmatchedIdentity);
         if (unindexed) {
           unindexedCalls.delete(unindexed);
@@ -133,8 +123,6 @@ export function createResponsesToolCallTracker<TState extends ResponsesToolCallS
     },
 
     markArgumentsUnreliable(): void {
-      // An unrouteable argument event may belong to any active call. Only an
-      // authoritative full argument snapshot can recover that call.
       for (const toolCall of new Set([...indexedCalls.values(), ...unindexedCalls])) {
         toolCall.argumentStreamReliable = false;
       }

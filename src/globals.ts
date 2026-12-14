@@ -13,16 +13,7 @@ export function logVerbose(message: string) {
   }
   try {
     getLogger().debug({ message }, "verbose");
-  } catch {
-    // ignore logger failures to avoid breaking verbose printing
-  }
-  if (!isVerbose()) {
-    return;
-  }
-  console.log(theme.muted(message));
-}
-
-export function logVerboseConsole(message: string) {
+  } catch {}
   if (!isVerbose()) {
     return;
   }

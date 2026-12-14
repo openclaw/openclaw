@@ -8,7 +8,8 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveEnvVars } from "./config.js";
+import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { acquireMemoryTableUsage, resolveLocalTablePath } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
   memoryAgentPredicate,
@@ -36,12 +37,6 @@ function resolveLegacyMemoryOwner(config: OpenClawConfig): {
     : { agentId: resolveDefaultAgentId(config), label: "default" };
 }
 
-// Doctor deletes rows containing a complete known legacy sentinel line, a legacy
-// label followed by a fenced JSON body, or the complete legacy external-content
-// header line. Bare label-like prose and partial header prefixes survive.
-// Accepted tradeoff: deleting a genuinely contaminated row can also discard
-// salvageable trailer text stored in that row; doctor-only keeps this destructive
-// cleanup behind explicit operator intent.
 const LEGACY_ENVELOPE_SENTINELS = [
   "Conversation info (untrusted metadata):",
   "Sender (untrusted metadata):",
@@ -74,8 +69,6 @@ function isLegacyEnvelopeContaminatedText(text: unknown): boolean {
 
 async function scanLegacyEnvelopeRowIds(table: LanceDbTable): Promise<string[]> {
   const contaminatedIds: string[] = [];
-  // Stream record batches instead of toArray(): scan holds one batch of
-  // id/text at a time so large or remote tables do not materialize fully.
   for await (const batch of table.query().select(["id", "text"])) {
     for (const row of batch.toArray() as Array<Record<string, unknown>>) {
       if (!isLegacyEnvelopeContaminatedText(row.text)) {
@@ -105,11 +98,12 @@ function resolveConfiguredDbPath(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   pluginRoot: string,
+  stateDir: string,
 ): string {
   const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
   const configured = typeof pluginConfig?.dbPath === "string" ? pluginConfig.dbPath.trim() : "";
   if (!configured) {
-    return path.join(resolveHome(env), ".openclaw", "memory", "lancedb");
+    return resolveDefaultDbPath(stateDir);
   }
   if (configured.includes("://")) {
     return configured;
@@ -117,7 +111,6 @@ function resolveConfiguredDbPath(
   if (configured.startsWith("~")) {
     return path.resolve(configured.replace(/^~(?=$|[\\/])/, () => resolveHome(env)));
   }
-  // Plugin runtime api.resolvePath() anchors relative paths at this same root.
   return path.resolve(pluginRoot, configured);
 }
 
@@ -144,25 +137,37 @@ async function openMemoryTable(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   pluginRoot: string;
+  stateDir: string;
+  custody?: true;
 }): Promise<{
   connection: LanceDbConnection | null;
   table: LanceDbTable | null;
   dbPath: string;
+  usage?: Awaited<ReturnType<typeof acquireMemoryTableUsage>>;
 }> {
-  const dbPath = resolveConfiguredDbPath(params.config, params.env, params.pluginRoot);
-  if (!dbPath.includes("://") && !fs.existsSync(dbPath)) {
+  const dbPath = resolveConfiguredDbPath(
+    params.config,
+    params.env,
+    params.pluginRoot,
+    params.stateDir,
+  );
+  const localPath = resolveLocalTablePath(dbPath);
+  if (localPath !== null && !fs.existsSync(localPath)) {
     return { connection: null, table: null, dbPath };
   }
-  const lancedb = await import("@lancedb/lancedb");
-  const storageOptions = resolveStorageOptions(params.config, params.env);
-  const connection = await lancedb.connect(dbPath, storageOptions ? { storageOptions } : {});
+  const usage = params.custody ? await acquireMemoryTableUsage(dbPath) : null;
+  let connection: LanceDbConnection | null = null;
   try {
+    const lancedb = await import("@lancedb/lancedb");
+    const storageOptions = resolveStorageOptions(params.config, params.env);
+    connection = await lancedb.connect(dbPath, storageOptions ? { storageOptions } : {});
     const table = (await connection.tableNames()).includes(MEMORY_TABLE_NAME)
       ? await connection.openTable(MEMORY_TABLE_NAME)
       : null;
-    return { connection, table, dbPath };
+    return { connection, table, dbPath, usage };
   } catch (error) {
-    connection.close();
+    connection?.close();
+    await usage?.release();
     throw error;
   }
 }
@@ -179,6 +184,7 @@ async function withMemoryTable<T>(
   } finally {
     opened.table?.close();
     opened.connection?.close();
+    await opened.usage?.release();
   }
 }
 
@@ -204,7 +210,7 @@ export function createMemoryLanceDbStateMigrations(
         });
       },
       async migrateLegacyState(params: StateMigrationParams) {
-        return await withMemoryTable({ ...params, pluginRoot }, async (opened) => {
+        return await withMemoryTable({ ...params, pluginRoot, custody: true }, async (opened) => {
           if (!opened.table || hasAgentScopeColumn(await opened.table.schema())) {
             return { changes: [], warnings: [] };
           }
@@ -234,8 +240,6 @@ export function createMemoryLanceDbStateMigrations(
     {
       id: "memory-lancedb-legacy-envelope-rows",
       label: "Memory LanceDB legacy envelope contamination",
-      // Row deletion is destructive; gate it behind explicit `doctor --fix` so
-      // startup auto-migration never purges memories without operator intent.
       doctorOnly: true,
       async detectLegacyState(params: StateMigrationParams) {
         return await withMemoryTable({ ...params, pluginRoot }, async (opened) => {
@@ -254,7 +258,7 @@ export function createMemoryLanceDbStateMigrations(
         });
       },
       async migrateLegacyState(params: StateMigrationParams) {
-        return await withMemoryTable({ ...params, pluginRoot }, async (opened) => {
+        return await withMemoryTable({ ...params, pluginRoot, custody: true }, async (opened) => {
           if (!opened.table) {
             return { changes: [], warnings: [] };
           }

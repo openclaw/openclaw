@@ -1,14 +1,19 @@
 import path from "node:path";
 import { listAgentEntries } from "../../agents/agent-scope-config.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { formatCliJsonFailure } from "../../cli/failure-output.js";
 import { resolveGatewayPort } from "../../config/config.js";
 import { logConfigUpdated } from "../../config/logging.js";
+import { isDefaultStateDir, resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
 import { resolveGatewayAuthToken } from "../../gateway/auth-token-resolution.js";
-import { resolveConfiguredSecretInputWithFallback } from "../../gateway/resolve-configured-secret-input-string.js";
+import { resolveCanonicalConfiguredSecretInputWithFallback } from "../../gateway/resolve-configured-secret-input-string.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { redactSecrets } from "../../logging/redact.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { ExitError, type RuntimeEnv } from "../../runtime.js";
+import { ExitError, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
+import { resolveUserPath } from "../../utils.js";
 import { DEFAULT_GATEWAY_DAEMON_RUNTIME } from "../daemon-runtime.js";
 import { resolveGatewayStartupTiming } from "../gateway-startup-timing.js";
 import {
@@ -19,6 +24,7 @@ import {
 import {
   applyLocalSetupWorkspaceConfig,
   applySkipBootstrapConfig,
+  describeSetupToolProfile,
   resolveOnboardingWorkspaceConflict,
 } from "../onboard-config.js";
 import {
@@ -33,14 +39,204 @@ import { rejectOnboardingOption } from "../onboard-options.js";
 import type { OnboardOptions } from "../onboard-types.js";
 import { commitNonInteractiveOnboardConfig } from "./config-write.js";
 import { applyNonInteractiveGatewayConfig } from "./local/gateway-config.js";
-import {
-  classifyGatewayHealthFailure,
-  type GatewayHealthFailureDiagnostics,
-  logNonInteractiveOnboardingFailure,
-  logNonInteractiveOnboardingJson,
-} from "./local/output.js";
-import { applyNonInteractiveSkillsConfig } from "./local/skills-config.js";
-import { resolveNonInteractiveWorkspaceDir } from "./local/workspace.js";
+
+type GatewayHealthFailureDiagnostics = {
+  service?: {
+    label: string;
+    loaded: boolean | null;
+    loadState: GatewayServiceLoadState;
+    loadedText: string;
+    runtimeStatus?: string;
+    state?: string;
+    pid?: number;
+    lastExitStatus?: number;
+    lastExitReason?: string;
+  };
+  lastGatewayError?: string;
+  inspectError?: string;
+};
+
+type GatewayHealthFailureClassification =
+  | "not-listening"
+  | "auth-mismatch"
+  | "service-missing"
+  | "service-stopped"
+  | "startup-blocked"
+  | "module-missing";
+
+function formatGatewayRuntimeSummary(
+  diagnostics: GatewayHealthFailureDiagnostics | undefined,
+): string | undefined {
+  const service = diagnostics?.service;
+  if (!service?.runtimeStatus) {
+    return undefined;
+  }
+  const parts = [service.runtimeStatus];
+  if (typeof service.pid === "number") {
+    parts.push(`pid ${service.pid}`);
+  }
+  if (service.state) {
+    parts.push(`state ${service.state}`);
+  }
+  if (typeof service.lastExitStatus === "number") {
+    parts.push(`last exit ${service.lastExitStatus}`);
+  }
+  if (service.lastExitReason) {
+    parts.push(`reason ${service.lastExitReason}`);
+  }
+  return parts.join(", ");
+}
+
+function classifyGatewayHealthFailure(params: {
+  detail?: string;
+  diagnostics?: GatewayHealthFailureDiagnostics;
+}): GatewayHealthFailureClassification | undefined {
+  const detail = params.detail ?? "";
+  const connectionRefused = /\b(?:econnrefused|connection refused|connect refused)\b/i.test(detail);
+  const lastGatewayError = params.diagnostics?.lastGatewayError ?? "";
+  const combined = `${detail}\n${lastGatewayError}`;
+  if (
+    /\b(?:unauthorized|forbidden|invalid token|invalid password|auth mismatch)\b/i.test(combined)
+  ) {
+    return "auth-mismatch";
+  }
+  if (
+    /\b(?:runtime[- ]deps?|runtime dependencies|cannot find (?:module|package)|(?:err_)?module_not_found|sqlite-vec|loadextension)\b/i.test(
+      combined,
+    )
+  ) {
+    return "module-missing";
+  }
+  if (params.diagnostics?.service?.loadState.status === "not-loaded" && connectionRefused) {
+    return "service-missing";
+  }
+  const runtimeStatus = params.diagnostics?.service?.runtimeStatus;
+  if (
+    runtimeStatus &&
+    runtimeStatus !== "running" &&
+    runtimeStatus !== "active" &&
+    connectionRefused
+  ) {
+    return "service-stopped";
+  }
+  if (lastGatewayError.trim()) {
+    return "startup-blocked";
+  }
+  if (connectionRefused) {
+    return "not-listening";
+  }
+  return undefined;
+}
+
+function recoveryHintForGatewayHealthFailure(
+  classification: GatewayHealthFailureClassification | undefined,
+): string | undefined {
+  switch (classification) {
+    case "auth-mismatch":
+    case "module-missing":
+      return `Fix: run \`${formatCliCommand("openclaw doctor --fix")}\`.`;
+    case "service-missing":
+      return `Fix: run \`${formatCliCommand("openclaw gateway install --force")}\`.`;
+    case "service-stopped":
+      return `Fix: run \`${formatCliCommand("openclaw gateway restart")}\`.`;
+    case "startup-blocked":
+      return `Fix: run \`${formatCliCommand("openclaw gateway status --deep")}\`.`;
+    case "not-listening":
+      return `Fix: start \`${formatCliCommand("openclaw gateway run")}\`, or run \`${formatCliCommand("openclaw gateway restart")}\` for a managed gateway.`;
+    default:
+      return undefined;
+  }
+}
+
+function logNonInteractiveOnboardingFailure(params: {
+  opts: OnboardOptions;
+  runtime: RuntimeEnv;
+  mode: "local" | "remote";
+  phase: string;
+  message: string;
+  detail?: string;
+  hints?: string[];
+  gateway?: {
+    wsUrl?: string;
+    httpUrl?: string;
+  };
+  installDaemon?: boolean;
+  daemonInstall?: {
+    requested: boolean;
+    installed: boolean;
+    skippedReason?: string;
+  };
+  daemonRuntime?: string;
+  diagnostics?: GatewayHealthFailureDiagnostics;
+  informational?: boolean;
+}) {
+  const classification = classifyGatewayHealthFailure({
+    detail: params.detail,
+    diagnostics: params.diagnostics,
+  });
+  const callerHints = params.hints?.filter(Boolean) ?? [];
+  const recoveryHint = callerHints.some((hint) => hint.startsWith("Fix:"))
+    ? undefined
+    : recoveryHintForGatewayHealthFailure(classification);
+  const hints = [...(recoveryHint ? [recoveryHint] : []), ...callerHints];
+  const output = redactSecrets({
+    message: params.message,
+    detail: params.detail,
+    hints,
+    gateway: params.gateway,
+    daemonInstall: params.daemonInstall,
+    daemonRuntime: params.daemonRuntime,
+    diagnostics: params.diagnostics,
+  });
+  const gatewayRuntime = formatGatewayRuntimeSummary(output.diagnostics);
+  const service = output.diagnostics?.service;
+  const serviceLoadText = service
+    ? service.loadState.status === "loaded"
+      ? service.loadedText
+      : service.loadState.status.replace("-", " ")
+    : undefined;
+
+  if (params.opts.json) {
+    writeRuntimeJson(params.runtime, {
+      ...formatCliJsonFailure(output.message),
+      mode: params.mode,
+      phase: params.phase,
+      message: output.message,
+      classification,
+      detail: output.detail,
+      gateway: output.gateway,
+      installDaemon: Boolean(params.installDaemon),
+      daemonInstall: output.daemonInstall,
+      daemonRuntime: output.daemonRuntime,
+      diagnostics: output.diagnostics,
+      hints: output.hints.length > 0 ? output.hints : undefined,
+    });
+    return;
+  }
+
+  const lines = [
+    output.message,
+    classification ? `Classification: ${classification}` : undefined,
+    output.detail ? `Last check: ${output.detail}` : undefined,
+    service ? `Service: ${service.label} (${serviceLoadText})` : undefined,
+    gatewayRuntime ? `Runtime: ${gatewayRuntime}` : undefined,
+    output.diagnostics?.lastGatewayError
+      ? `Recent Gateway log error (may be from an earlier run): ${output.diagnostics.lastGatewayError}`
+      : undefined,
+    output.diagnostics?.inspectError
+      ? `Diagnostics warning: ${output.diagnostics.inspectError}`
+      : undefined,
+    output.hints.length > 0 ? output.hints.join("\n") : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  if (params.informational) {
+    params.runtime.log(lines);
+  } else {
+    params.runtime.error(lines);
+  }
+}
 
 async function collectGatewayHealthFailureDiagnostics(): Promise<
   GatewayHealthFailureDiagnostics | undefined
@@ -48,8 +244,6 @@ async function collectGatewayHealthFailureDiagnostics(): Promise<
   const diagnostics: GatewayHealthFailureDiagnostics = {};
 
   try {
-    // Load daemon diagnostics only on failure; successful setup should not pay
-    // the service/log inspection cost or import daemon-specific modules.
     const { readGatewayServiceState, resolveGatewayService } =
       await import("../../daemon/service.js");
     const service = resolveGatewayService();
@@ -86,14 +280,14 @@ async function collectGatewayHealthFailureDiagnostics(): Promise<
     : undefined;
 }
 
-/** Resolves the auth material used by the post-setup gateway health probe. */
-async function resolveGatewayHealthProbeToken(
+async function resolveGatewayHealthProbeAuth(
   nextConfig: OpenClawConfig,
 ): Promise<{ token?: string; password?: string; unresolvedRefReason?: string }> {
-  if (nextConfig.gateway?.auth?.mode === "password") {
-    // Password mode uses the configured password directly; token fallback must
-    // stay disabled or the probe can validate the wrong auth mode.
-    const resolved = await resolveConfiguredSecretInputWithFallback({
+  if (
+    nextConfig.gateway?.auth?.mode === "password" ||
+    nextConfig.gateway?.auth?.mode === "trusted-proxy"
+  ) {
+    const resolved = await resolveCanonicalConfiguredSecretInputWithFallback({
       config: nextConfig,
       env: process.env,
       value: nextConfig.gateway.auth.password,
@@ -122,7 +316,6 @@ async function resolveGatewayHealthProbeToken(
   return probeAuth;
 }
 
-/** Runs local non-interactive setup from config mutation through health verification. */
 export async function runNonInteractiveLocalSetup(params: {
   opts: OnboardOptions;
   runtime: RuntimeEnv;
@@ -133,12 +326,17 @@ export async function runNonInteractiveLocalSetup(params: {
   const { opts, runtime, baseConfig, sourceConfigBeforeMigrations, baseHash } = params;
   const mode = "local" as const;
 
-  const requestedWorkspaceDir = resolveNonInteractiveWorkspaceDir({
-    opts,
-    baseConfig,
-    defaultWorkspaceDir: DEFAULT_WORKSPACE,
-  });
-  // Injected main is not authored membership; legacy workspace state still owns its guard.
+  const implicitWorkspaceDir = isDefaultStateDir(process.env)
+    ? DEFAULT_WORKSPACE
+    : path.join(resolveStateDir(process.env), "workspace");
+  const requestedWorkspaceDir = resolveUserPath(
+    (
+      opts.workspace?.trim() ||
+      baseConfig.agents?.defaults?.workspace?.trim() ||
+      process.env.OPENCLAW_WORKSPACE_DIR?.trim() ||
+      implicitWorkspaceDir
+    ).trim(),
+  );
   const hasAuthoredRoster = listAgentEntries(sourceConfigBeforeMigrations).length > 0;
   if (opts.team && hasAuthoredRoster) {
     rejectOnboardingOption(
@@ -173,8 +371,6 @@ export async function runNonInteractiveLocalSetup(params: {
   if (opts.skipBootstrap) {
     nextConfig = applySkipBootstrapConfig(nextConfig);
   }
-  // Workspace defaults are already staged above; provider discovery must use
-  // that requested owner before first-agent creation is allowed to write.
   const authTarget = resolveOnboardingSetupTarget(
     nextConfig,
     !hasAuthoredRoster && (opts.agentName || opts.team)
@@ -195,8 +391,6 @@ export async function runNonInteractiveLocalSetup(params: {
         env: process.env,
       });
   if (!opts.authChoice && inferredAuthChoice && inferredAuthChoice.matches.length > 1) {
-    // Multiple provider flags make implicit auth selection ambiguous; require a
-    // single explicit --auth-choice rather than choosing by flag order.
     const message = [
       "Multiple API key flags were provided for non-interactive setup.",
       "Use a single provider flag or pass --auth-choice explicitly.",
@@ -207,9 +401,7 @@ export async function runNonInteractiveLocalSetup(params: {
   }
   const authChoice = opts.authChoice ?? inferredAuthChoice?.choice ?? "skip";
 
-  // Validate the complete Gateway proposal before provider methods or first-
-  // agent creation can write credentials, config, or workspace state.
-  const gatewayResult = applyNonInteractiveGatewayConfig({
+  const gatewayResult = await applyNonInteractiveGatewayConfig({
     nextConfig,
     opts,
     runtime,
@@ -219,11 +411,32 @@ export async function runNonInteractiveLocalSetup(params: {
     return;
   }
   nextConfig = gatewayResult.nextConfig;
-  nextConfig = applyNonInteractiveSkillsConfig({ nextConfig, opts, runtime });
+  if (!opts.skipSkills) {
+    nextConfig = {
+      ...nextConfig,
+      skills: {
+        ...nextConfig.skills,
+        install: {
+          ...nextConfig.skills?.install,
+          nodeManager: opts.nodeManager ?? nextConfig.skills?.install?.nodeManager ?? "npm",
+        },
+      },
+    };
+  }
 
   if (authChoice !== "skip") {
-    // Auth-choice handling is loaded only when needed so skip-only onboarding
-    // avoids provider plugin discovery and credential helper imports.
+    const { repairAuthProfileMigration } = await import("../doctor/auth-profile-repair.js");
+    const migration = await repairAuthProfileMigration({
+      cfg: nextConfig,
+      prompter: { shouldRepair: true, confirmAutoFix: async () => true },
+    });
+    nextConfig = migration.config;
+    for (const change of [...migration.storeChanges, ...migration.changes]) {
+      runtime.log(change);
+    }
+    for (const warning of migration.warnings) {
+      runtime.error(`Warning: ${warning}`);
+    }
     const { applyNonInteractiveAuthChoice } = await import("./local/auth-choice.js");
     const nextConfigAfterAuth = await applyNonInteractiveAuthChoice({
       nextConfig,
@@ -255,8 +468,6 @@ export async function runNonInteractiveLocalSetup(params: {
     runtime.log(`Warning: ${warning}`);
   }
   nextConfig = applyLocalSetupWorkspaceConfig(created.config, requestedWorkspaceDir);
-  // First-agent creation is the first permitted config mutation. Preserve its
-  // resulting hash so the canonical wizard write still rejects foreign edits.
   const effectiveBaseHash = created.configHash ?? baseHash;
   if (opts.skipBootstrap) {
     nextConfig = applySkipBootstrapConfig(nextConfig);
@@ -276,9 +487,14 @@ export async function runNonInteractiveLocalSetup(params: {
     reset: opts.reset,
   });
   logConfigUpdated(runtime);
+  const { initializeFreshDaemonRuntimePinMigration } =
+    await import("../../infra/state-migrations.daemon-runtime-pins.js");
+  initializeFreshDaemonRuntimePinMigration(process.env);
 
   const daemonRuntimeRaw = opts.daemonRuntime ?? DEFAULT_GATEWAY_DAEMON_RUNTIME;
-  let daemonInstallStatus: Parameters<typeof logNonInteractiveOnboardingJson>[0]["daemonInstall"];
+  let daemonInstallStatus: Parameters<
+    typeof logNonInteractiveOnboardingFailure
+  >[0]["daemonInstall"];
   let gatewayNotRunning = false;
   if (opts.installDaemon) {
     const { installGatewayDaemonNonInteractive } = await import("./local/daemon-install.js");
@@ -294,8 +510,6 @@ export async function runNonInteractiveLocalSetup(params: {
       ...(!daemonInstall.installed ? { skippedReason: daemonInstall.skippedReason } : {}),
     };
     if (!daemonInstall.installed) {
-      // Skipping the health probe must not turn a requested install failure
-      // into successful onboarding.
       logNonInteractiveOnboardingFailure({
         opts,
         runtime,
@@ -343,7 +557,7 @@ export async function runNonInteractiveLocalSetup(params: {
     const startupTiming = opts.installDaemon
       ? resolveGatewayStartupTiming()
       : { deadlineMs: 15_000 };
-    const probeAuth = await resolveGatewayHealthProbeToken(nextConfig);
+    const probeAuth = await resolveGatewayHealthProbeAuth(nextConfig);
     const probeParams = {
       url: links.wsUrl,
       token: probeAuth.token,
@@ -354,8 +568,6 @@ export async function runNonInteractiveLocalSetup(params: {
         ? await probeGatewayReachable(probeParams)
         : await waitForGatewayReachable({ ...probeParams, ...startupTiming });
     if (!probe.ok) {
-      // Non-daemon setup attaches to an existing gateway, so collect expensive
-      // daemon diagnostics only when this run was responsible for installing it.
       const detail =
         [probe.detail, probeAuth.unresolvedRefReason].filter(Boolean).join("\n") || undefined;
       const diagnostics = opts.installDaemon
@@ -393,8 +605,6 @@ export async function runNonInteractiveLocalSetup(params: {
       }
       gatewayNotRunning = true;
     } else {
-      // In --json mode healthCommand's human text must stay off stdout; capture
-      // it so a failure still surfaces the printed diagnostic in the payload.
       const capturedHealthLines: string[] = [];
       const healthRuntime: RuntimeEnv = opts.json
         ? {
@@ -410,14 +620,13 @@ export async function runNonInteractiveLocalSetup(params: {
             json: false,
             timeoutMs: opts.installDaemon && process.platform === "win32" ? 90_000 : 10_000,
             config: nextConfig,
+            localPortOverride: gatewayResult.port,
             token: probeAuth.token,
             password: probeAuth.password,
           },
           healthRuntime,
         );
       } catch (err) {
-        // Route health failures through the flow's failure owner so the JSON
-        // contract emits a structured payload instead of dying mid-command.
         const detail =
           err instanceof ExitError
             ? capturedHealthLines.join("\n") || undefined
@@ -434,27 +643,32 @@ export async function runNonInteractiveLocalSetup(params: {
     }
   }
 
-  logNonInteractiveOnboardingJson({
-    opts,
-    runtime,
-    mode,
-    workspaceDir: finalTarget.workspaceDir,
-    authChoice,
-    gateway: {
-      port: gatewayResult.port,
-      bind: gatewayResult.bind,
-      authMode: gatewayResult.authMode,
-      tailscaleMode: gatewayResult.tailscaleMode,
-      ...(gatewayNotRunning ? { reachable: false } : {}),
-    },
-    installDaemon: Boolean(opts.installDaemon),
-    daemonInstall: daemonInstallStatus,
-    daemonRuntime: opts.installDaemon ? daemonRuntimeRaw : undefined,
-    skipSkills: Boolean(opts.skipSkills),
-    skipHealth: Boolean(opts.skipHealth),
-  });
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      ok: true,
+      mode,
+      workspace: finalTarget.workspaceDir,
+      authChoice,
+      gateway: {
+        port: gatewayResult.port,
+        bind: gatewayResult.bind,
+        authMode: gatewayResult.authMode,
+        tailscaleMode: gatewayResult.tailscaleMode,
+        ...(gatewayNotRunning ? { reachable: false } : {}),
+      },
+      installDaemon: Boolean(opts.installDaemon),
+      daemonInstall: daemonInstallStatus,
+      daemonRuntime: opts.installDaemon ? daemonRuntimeRaw : undefined,
+      skipSkills: Boolean(opts.skipSkills),
+      skipHealth: Boolean(opts.skipHealth),
+    });
+  }
 
   if (!opts.json) {
+    const toolProfileLine = describeSetupToolProfile(nextConfig, finalTarget.agentId);
+    if (toolProfileLine) {
+      runtime.log(toolProfileLine);
+    }
     runtime.log(
       `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,
     );

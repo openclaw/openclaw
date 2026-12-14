@@ -1,14 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { Compile, type Validator } from "typebox/schema";
 import {
-  SessionParticipantIdentitySchema,
+  isSessionParticipantIdentity,
   type SessionParticipantIdentity,
 } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 
 export type { SessionParticipantIdentity };
-
-// Compile only decoded own-property records; raw sender objects have different inherited-key semantics.
-let identityValidator: Validator<typeof SessionParticipantIdentitySchema> | undefined;
 
 export function participantIdentityNamespace(identity: SessionParticipantIdentity): string {
   if (identity.type === "profile" || identity.type === "agent") {
@@ -41,7 +37,7 @@ export function readParticipantIdentity(namespace: string, id: string): SessionP
   const parsed: unknown = JSON.parse(namespace);
   if (isRecord(parsed)) {
     const identity = { ...parsed, id };
-    if ((identityValidator ??= Compile(SessionParticipantIdentitySchema)).Check(identity)) {
+    if (isSessionParticipantIdentity(identity)) {
       return identity;
     }
   }
@@ -54,7 +50,6 @@ type ParticipantAggregate = {
   last_prompted_at: number | null;
 };
 
-/** Inputs/aliases sum; retried cross-store copies retain the largest recorded aggregate. */
 export function mergeParticipantAggregate(
   current: ParticipantAggregate | undefined,
   incoming: ParticipantAggregate,
@@ -68,7 +63,6 @@ export function mergeParticipantAggregate(
       mode === "sum"
         ? current.contribution_count + incoming.contribution_count
         : Math.max(current.contribution_count, incoming.contribution_count),
-    // A new observation cannot establish the first input of an ambiguous old history.
     first_prompted_at:
       current.first_prompted_at === null || incoming.first_prompted_at === null
         ? null

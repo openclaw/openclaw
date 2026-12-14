@@ -23,17 +23,14 @@ export function releaseCompletionCustody(holder: {
   holder.completionCustody = undefined;
 }
 
-/** Own retained assignment authority while native evidence waits for its exact parent turn. */
 export class CodexNativeSubagentAdmissionCustody {
-  // Notifications can precede turn/start's response. Binding selects the parent;
-  // custody must remain with that evidence until it is consumed or discarded.
   private readonly pending = new Map<string, NativeChildAdmissionEvidence[]>();
 
   constructor(
     private readonly dependencies: {
-      parentState: (id: string) => ParentState | undefined;
-      knownChild: (id: string) => KnownChild | undefined;
-      childState: (runId: string) => ChildState | undefined;
+      parentStates: ReadonlyMap<string, ParentState>;
+      knownChildren: ReadonlyMap<string, KnownChild>;
+      childStates: ReadonlyMap<string, ChildState>;
       runtime: NativeSubagentMonitorRuntime;
     },
   ) {}
@@ -51,10 +48,8 @@ export class CodexNativeSubagentAdmissionCustody {
     }
     const pending = this.pending.get(turnId) ?? [];
     if (evidence.kind === "interaction" && !evidence.nativeTurnId) {
-      // Interrupted continuations leave the receipt queue before their
-      // interaction can arrive. Keep pairing against the observed starts.
       const nativeTurn = [
-        ...(this.dependencies.knownChild(evidence.childThreadId)?.observedTurns ?? []),
+        ...(this.dependencies.knownChildren.get(evidence.childThreadId)?.observedTurns ?? []),
       ].find(
         ([nativeTurnId, observed]) =>
           observed.awaitingInteraction &&
@@ -97,19 +92,19 @@ export class CodexNativeSubagentAdmissionCustody {
         evidence.completionCustody ??= (
           evidence.owner ?? evidence.modelOwner
         )?.completionCustody?.retain();
-      }
-      if (evidence.kind === "interaction" && !evidence.modelSourceConsumed) {
-        const owner = evidence.modelOwner ?? evidence.owner;
-        if (owner?.unqualifiedModelExecution && !owner.nativeInputConfiguration) {
-          evidence.modelSourceRequiresInference = evidence.modelSourceTurnId ? undefined : true;
-          evidence.modelSource = retainNativeModelExecution(
-            owner,
-            undefined,
-            evidence.childThreadId,
-            evidence.completionCustody,
-          );
-        } else {
-          evidence.modelSource = retainNativeModelSource(owner);
+        if (!evidence.modelSourceConsumed) {
+          const owner = evidence.modelOwner ?? evidence.owner;
+          if (owner?.unqualifiedModelExecution && !owner.nativeInputConfiguration) {
+            evidence.modelSourceRequiresInference = evidence.modelSourceTurnId ? undefined : true;
+            evidence.modelSource = retainNativeModelExecution(
+              owner,
+              undefined,
+              evidence.childThreadId,
+              evidence.completionCustody,
+            );
+          } else {
+            evidence.modelSource = retainNativeModelSource(owner);
+          }
         }
       }
     } catch (error) {
@@ -124,7 +119,7 @@ export class CodexNativeSubagentAdmissionCustody {
   }
 
   hasUnboundParentOwner(parentThreadId: string): boolean {
-    const owners = this.dependencies.parentState(parentThreadId)?.owners.values() ?? [];
+    const owners = this.dependencies.parentStates.get(parentThreadId)?.owners.values() ?? [];
     return [...owners].some((owner) => owner.turnId === undefined);
   }
 
@@ -155,19 +150,16 @@ export class CodexNativeSubagentAdmissionCustody {
 
   prune(isRetired: (state: ParentState) => boolean): void {
     this.retainOnly((evidence) => {
-      const known = this.dependencies.knownChild(evidence.childThreadId);
+      const known = this.dependencies.knownChildren.get(evidence.childThreadId);
       if (known && known.parent.parentThreadId !== evidence.parentThreadId) {
         return false;
       }
-      const state = this.dependencies.parentState(evidence.parentThreadId);
+      const state = this.dependencies.parentStates.get(evidence.parentThreadId);
       if (evidence.kind === "interaction" && (evidence.owner || evidence.modelSource)) {
-        if (evidence.modelSource && state && !isRetired(state)) {
-          return true;
-        }
-        if (state && evidence.owner && [...state.owners.values()].includes(evidence.owner)) {
-          return true;
-        }
-        return false;
+        return Boolean(
+          (evidence.modelSource && state && !isRetired(state)) ||
+          (state && evidence.owner && [...state.owners.values()].includes(evidence.owner)),
+        );
       }
       return this.hasUnboundParentOwner(evidence.parentThreadId);
     });
@@ -194,14 +186,14 @@ export class CodexNativeSubagentAdmissionCustody {
       admitNativeChildModelExecution(
         childState,
         owner,
-        this.dependencies.knownChild(childState.childThreadId),
+        this.dependencies.knownChildren.get(childState.childThreadId),
       );
     }
     return childState;
   }
 
   bindEventSink(child: ChildState): void {
-    const parent = this.dependencies.parentState(child.parentThreadId);
+    const parent = this.dependencies.parentStates.get(child.parentThreadId);
     if (!child.completionCustody || !parent?.completionScope || child.emitEvent) {
       return;
     }
@@ -210,8 +202,8 @@ export class CodexNativeSubagentAdmissionCustody {
       completionCustody: child.completionCustody,
       runId: child.runId,
       isSourceCurrent: () =>
-        this.dependencies.childState(child.runId) === child &&
-        this.dependencies.parentState(child.parentThreadId) === parent,
+        this.dependencies.childStates.get(child.runId) === child &&
+        this.dependencies.parentStates.get(child.parentThreadId) === parent,
     });
   }
 
@@ -219,7 +211,7 @@ export class CodexNativeSubagentAdmissionCustody {
     child: ChildState,
     event: Pick<Parameters<typeof emitAgentEvent>[0], "stream" | "data">,
   ): void {
-    if (this.dependencies.childState(child.runId) !== child) {
+    if (this.dependencies.childStates.get(child.runId) !== child) {
       return;
     }
     if (child.emitEvent) {

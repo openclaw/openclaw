@@ -1,0 +1,714 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createRequesterSettleBatchCompletion } from "../../agents/subagents/announce/subagent-announce.requester-settle-state.js";
+import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
+import {
+  resolveMessageActionTurnCapability,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
+import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
+import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environments/placement-record.js";
+import { localPlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  sessionControllerMailboxes,
+  submitSessionControllerTask,
+  submitSessionControllerInput,
+  retireSessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
+import { mintReplyMessageActionTurnCapability } from "./agent-runner-utils.js";
+import {
+  deliverGoalCommandResult,
+  enqueueTurnSuccessor,
+  isAutomaticSuccessorCurrent,
+  isGoalContinuationPlacementCurrent,
+  readGoalStarter,
+  recordGoalCommandSettlement,
+  resumeParkedGoal,
+} from "./goal-continuation.js";
+import { entry, fixture, identity, normal, operations } from "./goal-continuation.test-support.js";
+import { enqueueFollowupRun } from "./queue/enqueue.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
+
+const children = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+// mock-isolation: Child custody is supplied without restoring the process registry.
+vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
+  listUnsettledRequesterChildren: children,
+}));
+
+// mock-isolation: This owner test controls worker publications without opening a database.
+vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
+  readSessionEntryReadOnlyInWorker: vi.fn(),
+}));
+// mock-isolation: Queue insertion is observed here; real draining is covered by server.chat-goal.
+vi.mock("./queue/enqueue.js", () => ({
+  enqueueFollowupRun: vi.fn(() => true),
+}));
+
+const workerPlacement = vi.hoisted(() => ({
+  current: vi.fn<() => WorkerSessionPlacementRecord | undefined>(),
+  supported: true,
+}));
+// mock-isolation: The live Gateway owner supplies placement facts; RPC proof uses SQLite.
+vi.mock("../../plugins/runtime/gateway-request-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/runtime/gateway-request-scope.js")>()),
+  getInProcessGatewayRequestContext: () => ({
+    workerSessionPlacementService: {
+      prepareSessionPlacement: async () => ({
+        prepareRead: () => undefined,
+        current: workerPlacement.current,
+        release: () => {},
+      }),
+    },
+  }),
+}));
+// mock-isolation: Only the installed harness's remote-exec support is variable here.
+vi.mock("../../agents/harness/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/harness/registry.js")>()),
+  getRegisteredAgentHarness: () =>
+    workerPlacement.supported
+      ? {
+          harness: {
+            id: "codex",
+            label: "Codex",
+            cloudPlacement: { mode: "remote-exec" },
+            supports: () => ({ supported: true }),
+            runAttempt: async () => normal,
+          },
+        }
+      : undefined,
+}));
+
+const cliCompletion = { finishReason: "stop", stopReason: "completed" };
+const cliSuccess = { meta: { durationMs: 0, completion: { ...cliCompletion, refusal: false } } };
+beforeEach(() => {
+  vi.useFakeTimers();
+  children.mockResolvedValue([]);
+  workerPlacement.supported = true;
+  workerPlacement.current.mockReset();
+  vi.mocked(enqueueFollowupRun).mockClear();
+  vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(entry());
+});
+afterEach(async () => {
+  for (const mailbox of sessionControllerMailboxes()) {
+    if (mailbox.key === "agent:main:goal") {
+      const inputs = [...mailbox.entries];
+      inputs.forEach(retireSessionControllerInput);
+      await Promise.all(inputs.map((input) => input.settlement.promise));
+    }
+  }
+  try {
+    for (const operation of operations) {
+      operation.complete();
+    }
+    await Promise.all([...operations].map((operation) => operation.ownerSettlement));
+  } finally {
+    operations.clear();
+    vi.useRealTimers();
+  }
+});
+
+describe("Goal continuation eligibility", () => {
+  it.each([
+    [true, "remote-exec", "workerGoal"],
+    [true, "local", "localCodexGoal"],
+    [true, "local-no-authority", "localCodexGoal"],
+    [true, "worker-turn", undefined],
+    [true, "wrong-session", undefined],
+    [true, "unsupported", undefined],
+    [true, "no-authority", undefined],
+    [false, "local", "localCodexGoal"],
+    [false, "worker-required", undefined],
+    [false, "no-authority", "localCodexGoal"],
+  ] as const)("checks Codex Goal admission (placed=%s, %s)", async (placed, mode, marker) => {
+    const f = fixture();
+    const codexSession = { ...entry(), agentHarnessId: "codex" };
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(codexSession);
+    workerPlacement.supported = mode !== "unsupported";
+    if (placed) {
+      workerPlacement.current.mockReturnValue({
+        ...localPlacement(identity.sessionId),
+        sessionKey: mode === "wrong-session" ? "other" : f.params.sessionKey,
+        state: mode === "local" || mode === "local-no-authority" ? "local" : "requested",
+        executionMode: mode === "worker-turn" ? "worker-turn" : "remote-exec",
+      });
+    }
+    if (mode !== "no-authority" && mode !== "local-no-authority") {
+      f.params.base.operatorAuthority = createTestOperatorAuthority({
+        profileId: "operator",
+        scopes: ["operator.admin"],
+      });
+    }
+    if (mode === "worker-required") {
+      f.params.base.run.config = { cloudWorkers: { requiredProfile: "worker" } };
+    }
+    expect(await enqueueTurnSuccessor(f.params)).toBe(Boolean(marker));
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(marker ? 1 : 0);
+    if (marker) {
+      const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+      expect(queued.goalContinuation).toEqual({ ...identity, [marker]: true });
+      const input = submitSessionControllerInput(f.params.queueKey, queued, f.params.settings, {
+        storePath: f.params.storePath,
+      });
+      expect(input.sourceAdapter?.initiatingPersonalOperator).toBe(f.params.base.operatorAuthority);
+    }
+  });
+  it.each([
+    ["localCodexGoal", "local", false, true, true],
+    ["localCodexGoal", "local", false, false, true],
+    ["localCodexGoal", "worker", false, true, false],
+    ["localCodexGoal", "worker", false, false, false],
+    ["workerGoal", "local", false, true, false],
+    ["workerGoal", "worker", false, true, true],
+    ["workerGoal", "worker", false, false, false],
+    ["localCodexGoal", "local", true, true, false],
+    ["localCodexGoal", "local", true, false, false],
+  ] as const)(
+    "checks %s Codex placement against %s (requires worker=%s, operator=%s)",
+    async (marker, current, requiresWorker, hasOperatorAuthority, expected) => {
+      workerPlacement.current.mockReturnValue({
+        ...localPlacement(identity.sessionId),
+        sessionKey: "agent:main:goal",
+        state: current === "local" ? "local" : "requested",
+        executionMode: "remote-exec",
+      });
+      await expect(
+        isGoalContinuationPlacementCurrent({
+          continuation: { ...identity, [marker]: true },
+          agentId: "main",
+          sessionKey: "agent:main:goal",
+          hasOperatorAuthority,
+          requiresWorker,
+        }),
+      ).resolves.toBe(expected);
+    },
+  );
+  it("checks current Goal, stop and runtime facts before continuing", () => {
+    const current = entry();
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, undefined)).toBe(false);
+    for (const [patch, expected, continuation] of [
+      [{}, true],
+      [{ goal: undefined }, false],
+      [{ goal: { ...current.goal!, status: "paused" } }, false],
+      [{ sessionId: "replacement" }, true],
+      [{ lifecycleRevision: "revision-3" }, true],
+      [{ abortedLastRun: true }, false],
+      [{ agentHarnessId: "codex" }, false],
+      [{ agentHarnessId: "codex" }, true, { localCodexGoal: true }],
+      [{ agentHarnessId: "external" }, false],
+      [{ goal: { ...current.goal!, id: "new-goal" } }, false],
+      [{ goal: { ...current.goal!, updatedAt: 3000 } }, true],
+    ] satisfies Array<[Partial<SessionEntry>, boolean, { localCodexGoal: true }?]>) {
+      expect(
+        isAutomaticSuccessorCurrent(
+          { goalContinuation: { ...identity, ...continuation } },
+          { ...current, ...patch },
+        ),
+        JSON.stringify(patch),
+      ).toBe(expected);
+    }
+  });
+  it("does not turn a scheduled CLI result into an automatic Goal turn", async () => {
+    const f = fixture();
+    f.params.base.run.scheduledAutomation = { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) };
+    f.params.result = cliSuccess;
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+  });
+  it("observes fresh token exhaustion before scheduling another turn", () => {
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    current.totalTokens = 50;
+    current.totalTokensFresh = true;
+    current.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
+    expect(current.goal!.status).toBe("active");
+  });
+  it.each([
+    { meta: { aborted: true } },
+    { meta: { yielded: true } },
+    { meta: { continuationPending: true as const } },
+    { meta: { timeoutPhase: "provider" as const } },
+    { meta: { error: { kind: "hook_block" as const, message: "Blocked" } } },
+    { meta: { pendingToolCalls: [{ id: "tool-1", name: "exec", arguments: "{}" }] } },
+    { meta: { stopReason: "refusal", completion: cliCompletion } },
+    { meta: { completion: { refusal: true } } },
+    { didSendDeterministicApprovalPrompt: true },
+    {
+      acceptedSessionSpawns: [
+        {
+          runId: "child",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: true,
+        },
+      ],
+    },
+    { payloads: [{ text: "failed", isError: true }] },
+  ])("preserves an existing continuation, failure or approval owner: %j", async (result) => {
+    const f = fixture();
+    f.params.result = { ...normal, ...result, meta: { ...normal.meta, ...result.meta } };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+});
+
+describe("Goal queue custody", () => {
+  it.each(["direct", "completion"] as const)(
+    "leaves the next turn of a scheduled occurrence to the scheduler (%s)",
+    async (source) => {
+      const f = fixture();
+      if (source === "direct") {
+        f.params.base.run.scheduledAutomation = { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) };
+      } else {
+        f.params.base.run.internalEventExecution = { onStarted: vi.fn(), onTerminal: vi.fn() };
+        f.params.base.operatorAuthority = createTestOperatorAuthority({
+          profileId: "operator",
+          scopes: ["operator.write"],
+          originStartGrant: "operator.cron",
+        });
+      }
+
+      expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { calls: undefined, queued: false },
+    { calls: 0, queued: false },
+    { calls: 2, queued: true },
+  ])("continues after an automatic turn only when it called tools ($calls)", async (row) => {
+    const f = fixture();
+    f.params.base.goalContinuation = identity;
+    if (row.calls !== undefined) {
+      f.params.result.meta.toolSummary = { calls: row.calls, tools: [] };
+    }
+    expect(await enqueueTurnSuccessor(f.params)).toBe(row.queued);
+  });
+
+  it("queues hidden individual work without cloning the source turn's identity or lifecycle", async () => {
+    const f = fixture();
+    f.params.base.sourceTurnId = "accepted-source";
+    f.params.base.turnAdoptionLifecycle = { onAdopted: () => {} };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+    expect(queued.prompt).toContain("Advance");
+    expect(queued.goalContinuation).toEqual(identity);
+    expect(queued.sourceTurnId).toBeUndefined();
+    expect(queued.turnAdoptionLifecycle).toBeUndefined();
+    expect(queued.disableCollectBatching).toBe(true);
+    expect(queued.run.suppressNextUserMessagePersistence).toBe(true);
+    expect(queued.run.inputProvenance?.sourceTool).toBe("session_goal_continue");
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]!.slice(3, 6)).toEqual([
+      "message-id",
+      f.params.runFollowup,
+      false,
+    ]);
+    f.operation.complete();
+    expect(queued.abortSignal?.aborted).toBe(false);
+  });
+  it.each([
+    { source: "a user turn", event: undefined },
+    { source: "a background completion", event: {} },
+    { source: "a silent completion", event: { deliver: false } },
+  ] as const)("binds channel-turn authority only for successors of $source", async ({ event }) => {
+    const f = fixture();
+    const { base } = f.params;
+    Object.assign(base.run, { messageProvider: "discord", agentAccountId: "default" });
+    Object.assign(base, { originatingChannel: "discord", originatingTo: "channel:123" });
+    if (event) {
+      base.run.internalEventExecution = { ...event, onStarted: vi.fn(), onTerminal: vi.fn() };
+    }
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+    const runId = "goal-successor";
+    const sessionCtx = { Provider: "discord", To: "channel:123", AccountId: "default" };
+    const token = mintReplyMessageActionTurnCapability(
+      { followupRun: queued, sessionCtx, opts: { runId } },
+      runId,
+    );
+    try {
+      const lookup = { token, agentId: "main", runId, sessionKey: "agent:main:goal" };
+      Object.assign(lookup, { sessionId: identity.sessionId });
+      if (event) {
+        expect(token).toBeUndefined();
+        expect(queued.run.internalEventExecution).toBeUndefined();
+        expect(queued.run.sessionEventOrigin).toEqual(event);
+      } else {
+        expect(resolveMessageActionTurnCapability(lookup)).toMatchObject({
+          toolContext: { currentChannelProvider: "discord", currentChannelId: "channel:123" },
+        });
+        const otherSession = { ...lookup, sessionKey: "agent:main:other" };
+        expect(resolveMessageActionTurnCapability(otherSession)).toBeUndefined();
+        revokeMessageActionTurnCapability(token);
+        expect(resolveMessageActionTurnCapability(lookup)).toBeUndefined();
+      }
+    } finally {
+      revokeMessageActionTurnCapability(token);
+    }
+  });
+  it("leaves announcing children from earlier turns with their continuation owner", async () => {
+    const f = fixture();
+    children.mockResolvedValue([{ runId: "earlier-child" }]);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+  it("allocates each successor before settling the previous one-shot delivery", async () => {
+    const delivered = vi.fn(async () => ({ kind: "delivered" as const }));
+    const source = createChatSendLateFollowupDisposition({
+      runId: "source",
+      originatingChannel: "webchat",
+      logGateway: createSubsystemLogger("goal-test"),
+      deliver: delivered,
+    });
+    const first = fixture();
+    first.params.base.originatingChannel = "webchat";
+    first.params.base.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source.deliver };
+    await enqueueTurnSuccessor(first.params);
+    let current = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
+    first.operation.complete();
+    for (let index = 0; index < 3; index++) {
+      const f = fixture();
+      f.params.base = current;
+      f.params.sourceRunId = "continuation-" + index;
+      expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+      const next = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
+      if (current.queuedFollowupReplyDisposition?.kind !== "deliver") {
+        throw new Error("Missing delivery owner");
+      }
+      await current.queuedFollowupReplyDisposition.deliver({
+        kind: "queued-followup",
+        runId: f.params.sourceRunId,
+        originatingChannel: "webchat",
+        payloads: [{ text: "Progress" }],
+        completion: { kind: "completed" },
+      });
+      f.operation.complete();
+      current = next;
+    }
+    expect(delivered).toHaveBeenCalledTimes(3);
+  });
+  it.each(["stop", "goal paused"])("rechecks %s after the worker read yields", async (change) => {
+    const f = fixture();
+    const read = createDeferred<SessionEntry | undefined>();
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockReturnValue(read.promise);
+    const pending = enqueueTurnSuccessor(f.params);
+    const current = entry();
+    if (change === "stop") {
+      f.controller.abort();
+    } else {
+      current.goal!.status = "paused";
+    }
+    read.resolve(current);
+    expect(await pending).toBe(false);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+  it("continues the Goal that is active when the turn settles", async () => {
+    const f = fixture();
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+      ...entry(),
+      goal: { ...entry().goal!, id: "created-by-this-turn" },
+    });
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]![1].goalContinuation).toEqual({
+      ...identity,
+      goalId: "created-by-this-turn",
+    });
+  });
+  it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
+    const f = fixture();
+    const upkeep = submitSessionControllerTask(f.params.queueKey, {
+      target: captureSessionTarget({
+        storeScope: f.params.storePath,
+        sessionKey: f.params.sessionKey,
+        agentId: f.params.base.run.agentId,
+        incarnation: f.params.expectedSession.sessionId,
+      }),
+      projectSessionActive: false,
+      start: () => {},
+    });
+    upkeep.catch(() => {});
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    f.reserveInput();
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+  });
+  it("invalidates an enqueued nudge when source delivery subsequently fails", async () => {
+    const f = fixture();
+    await enqueueTurnSuccessor(f.params);
+    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+    f.operation.fail("run_failed", new Error("delivery failed"));
+    f.operation.complete();
+    expect(queued.abortSignal?.aborted).toBe(true);
+  });
+});
+
+describe("Goal parked behind a command turn", () => {
+  const yielded = { ...normal, meta: { ...normal.meta, yielded: true } };
+  const parked = () => {
+    const f = fixture();
+    f.params.result = yielded;
+    return f;
+  };
+  const settleCommand = (
+    sessionKey: string,
+    succeeded = true,
+    result = normal,
+    runId = "settle-run",
+  ) =>
+    deliverGoalCommandResult({ sessionKey, runId }, async () =>
+      recordGoalCommandSettlement({ runId, sessionKey, result, succeeded }),
+    );
+
+  it("continues after the child-result turn with the waiting turn's route and authority", async () => {
+    const f = parked();
+    const { base } = f.params;
+    let holds = 1;
+    const source = createTestOperatorAuthority({
+      profileId: "goal-owner",
+      scopes: ["operator.write"],
+      retain() {
+        holds++;
+        return () => {
+          holds--;
+        };
+      },
+    });
+    base.operatorAuthority = source;
+    const released = vi.fn();
+    base[replyCallbackCustody] = { retain: () => released };
+    base.originatingThreadId = "original-thread";
+    base.originatingChannel = "webchat";
+    const delivered = vi.fn(async () => ({ kind: "delivered" as const }));
+    const sourceReply = createChatSendLateFollowupDisposition({
+      runId: "source",
+      originatingChannel: "webchat",
+      logGateway: createSubsystemLogger("goal-park-test"),
+      deliver: delivered,
+    });
+    sourceReply.recordQueued();
+    base.queuedFollowupReplyDisposition = { kind: "deliver", deliver: sourceReply.deliver };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    await sourceReply.deliver({
+      kind: "queued-followup",
+      runId: "source",
+      originatingChannel: "webchat",
+      payloads: [],
+      completion: { kind: "completed" },
+    });
+    f.operation.complete();
+    holds--;
+    expect(holds).toBe(1);
+    expect(released).not.toHaveBeenCalled();
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1];
+    expect(queued?.originatingThreadId).toBe("original-thread");
+    expect(queued?.operatorAuthority).toBe(source);
+    expect(queued?.goalContinuation).toEqual(identity);
+    expect(queued?.messageId).toBe(`goal:${identity.sessionId}:${identity.goalId}:settle-run`);
+    if (queued?.queuedFollowupReplyDisposition?.kind !== "deliver") {
+      throw new Error("Goal lost its original reply route");
+    }
+    await queued.queuedFollowupReplyDisposition.deliver({
+      kind: "queued-followup",
+      runId: "goal-nudge",
+      originatingChannel: "webchat",
+      payloads: [{ text: "Checklist work continued" }],
+      completion: { kind: "completed" },
+    });
+    expect(delivered).toHaveBeenCalledTimes(2);
+    expect(holds).toBe(0);
+    expect(released).toHaveBeenCalledOnce();
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+  });
+
+  it("applies no stall check to the child-result turn of an automatic Goal turn", async () => {
+    const f = parked();
+    f.params.base.goalContinuation = identity;
+    f.params.result = {
+      ...yielded,
+      meta: { ...yielded.meta, toolSummary: { calls: 1, tools: [] } },
+    };
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+  });
+
+  it("waits through a failed child-result turn and continues after the next one", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    await settleCommand(f.params.sessionKey, false);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    await settleCommand(f.params.sessionKey, true, {
+      ...normal,
+      meta: { ...normal.meta, timeoutPhase: "provider" as const },
+    });
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the starter of a Goal to its creation, not to a turn that parks it", async () => {
+    const f = parked();
+    const alice = createTestOperatorAuthority({ profileId: "alice", scopes: ["operator.write"] });
+    f.params.base.operatorAuthority = alice;
+    f.params.base.controllerInput = submitSessionControllerInput(
+      f.params.queueKey,
+      f.params.base,
+      f.params.settings,
+      { storePath: f.params.storePath },
+    );
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(readGoalStarter({ sessionKey: f.params.sessionKey, goalId: identity.goalId })).toBe(
+      undefined,
+    );
+  });
+
+  it("continues only after the command run that delivered the child result", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    await settleCommand(f.params.sessionKey);
+    await settleCommand(f.params.sessionKey, false, normal, "unrelated-run");
+    await resumeParkedGoal(f.params.sessionKey, "other-run");
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+      `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
+    );
+  });
+
+  it.each([false, true])(
+    "uses the last result settlement of a committed batch (failed=%s)",
+    async (failed) => {
+      const f = parked();
+      await enqueueTurnSuccessor(f.params);
+      f.operation.complete();
+      await settleCommand(f.params.sessionKey, true, failed ? normal : yielded, "first-result");
+      await settleCommand(f.params.sessionKey, !failed, normal, "last-result");
+      const batch = ["first-result", "last-result", "first-result"].map(
+        (runId, index): SubagentRunRecord => ({
+          runId: `child-${index}`,
+          childSessionKey: `agent:main:subagent:${index}`,
+          requesterSessionKey: f.params.sessionKey,
+          requesterDisplayKey: "main",
+          task: "find the next item",
+          cleanup: "keep",
+          createdAt: 0,
+          execution: { status: "terminal", endedAt: 1 },
+          delivery: { status: "delivered", requesterDelivery: { state: "consumed", runId, at: 1 } },
+        }),
+      );
+      const commit = createDeferred();
+      const complete = createRequesterSettleBatchCompletion({
+        requesterSessionKey: f.params.sessionKey,
+        pause: false,
+        completeBatch: async (_batch, _generation, _delivery, onCommitted) => {
+          await commit.promise;
+          await onCommitted?.();
+        },
+      });
+      const state = { status: "pending" as const, attemptCount: 0 };
+      const delivery = { delivered: true, path: "direct" as const };
+      const completion = complete(batch, state, delivery);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      commit.resolve();
+      await completion;
+      if (failed) {
+        expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      } else {
+        expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+          `goal:${identity.sessionId}:${identity.goalId}:last-result`,
+        );
+      }
+      await complete(batch, state, delivery);
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(failed ? 0 : 1);
+    },
+  );
+
+  it("saves no settlement from a command run that delivered no child result", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    recordGoalCommandSettlement({
+      runId: "unrelated-run",
+      sessionKey: f.params.sessionKey,
+      result: normal,
+      succeeded: true,
+    });
+    await resumeParkedGoal(f.params.sessionKey, "unrelated-run");
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+
+  it("does not continue a different Goal than the one that was parked", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+      ...entry(),
+      goal: { ...entry().goal!, id: "replacement-goal" },
+    });
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+
+  it("releases the parked turn's holds when its source is stopped", async () => {
+    const f = parked();
+    let holds = 0;
+    f.params.base.operatorAuthority = createTestOperatorAuthority({
+      profileId: "goal-owner",
+      scopes: ["operator.write"],
+      retain() {
+        holds++;
+        return () => {
+          holds--;
+        };
+      },
+    });
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    expect(holds).toBe(1);
+    f.controller.abort();
+    expect(holds).toBe(0);
+  });
+
+  it.each(["queued turn settled", "Stop", "unsettled sibling", "goal paused", "not settled"])(
+    "does not continue the parked Goal after %s",
+    async (change) => {
+      const f = parked();
+      await enqueueTurnSuccessor(f.params);
+      f.operation.complete();
+      if (change === "queued turn settled") {
+        const next = fixture();
+        next.params.goalActive = false;
+        await enqueueTurnSuccessor(next.params);
+      } else if (change === "Stop") {
+        f.controller.abort();
+      } else if (change === "unsettled sibling") {
+        children.mockResolvedValue([{ runId: "sibling" }]);
+      } else if (change === "goal paused") {
+        vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+          ...entry(),
+          goal: { ...entry().goal!, status: "paused" },
+        });
+      }
+      if (change !== "not settled") {
+        await settleCommand(f.params.sessionKey);
+      }
+      await resumeParkedGoal(f.params.sessionKey, "settle-run");
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    },
+  );
+});

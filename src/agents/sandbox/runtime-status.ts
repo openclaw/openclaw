@@ -1,38 +1,62 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatCliCommand } from "../../cli/command-format.js";
 import {
   canonicalizeMainSessionAlias,
   resolveAgentMainSessionKey,
 } from "../../config/sessions/main-session.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import {
-  resolveSessionStorePathCore,
-  resolveSessionStorePathWithContext,
-} from "../../config/sessions/paths.js";
+  captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
+} from "../../config/sessions/session-actor-storage-binding.js";
+import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
 import {
-  loadExactSessionEntryCandidatesReadOnlyBatch,
-  resolveSessionEntry,
-} from "../../config/sessions/session-accessor.sqlite-exact-read.js";
-import {
-  sessionCreatorProfileId,
+  sessionIsolationProfileId,
   type SessionCreatedActor,
 } from "../../config/sessions/session-entry-provenance.js";
-import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { SessionEntryChangedDuringReadError } from "../../config/sessions/session-entry-read-errors.js";
+import { isNativeSessionEntryRead } from "../../config/sessions/session-entry-read-request.js";
+import {
+  readSessionEntriesFromStoreInWorker,
+  withSessionEntryReadOnlyInWorker,
+  withSessionEntriesFromStoreInWorker,
+  withSessionEntriesFromStoresInWorker,
+} from "../../config/sessions/session-entry-read-runtime.js";
+import type {
+  PreparedSessionEntryWorkerRead,
+  SessionEntryCohortReader,
+  SessionEntryWorkerRead,
+} from "../../config/sessions/session-entry-read-runtime.types.js";
+import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
+import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
+import {
+  collectSessionEntryLookupKeys,
+  normalizeStoreSessionKey,
+  resolveSessionEntryCandidates,
+} from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { shellEscapeBackslash as shellEscapeSingleArg } from "../../shared/shell-quote.js";
+import { readAgentConfigEntry } from "../agent-scope-config.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { auditSandboxToolPolicyBlock, escapeControlCharsVisible } from "../tool-policy-audit.js";
-import { resolveSandboxConfigForAgent } from "./config.js";
+import { resolveSandboxRuntimeSettings } from "./config.js";
 import {
   classifyToolAgainstSandboxToolPolicy,
   resolveSandboxToolPolicyForAgent,
 } from "./tool-policy.js";
-import type {
-  SandboxConfig,
-  SandboxIsolationSubject,
-  SandboxToolPolicyResolved,
-  SandboxWorkspaceAccess,
+import {
+  SANDBOX_DEFAULT_TOOL_ALLOW,
+  type SandboxConfig,
+  type SandboxIsolationSubject,
+  type SandboxToolPolicyResolved,
+  type SandboxWorkspaceAccess,
 } from "./types.js";
 
 type SandboxRuntimeIsolation =
@@ -49,67 +73,140 @@ type SandboxRuntimeIsolation =
       workspaceAccess: SandboxWorkspaceAccess;
     };
 
-function shouldSandboxSession(
-  cfg: SandboxConfig,
-  sessionKey: string,
-  mainSessionKey: string,
-  sandboxRequired: boolean,
-  sandboxMode?: SessionEntry["sandboxMode"],
-) {
-  if (sandboxRequired) {
-    return true;
-  }
-  if (sandboxMode === "off" || cfg.mode === "off") {
-    return false;
-  }
-  if (cfg.mode === "all") {
-    return true;
-  }
-  return sessionKey.trim() !== mainSessionKey.trim();
-}
+export type SandboxExecutionGrant = Extract<SandboxRuntimeIsolation, { sandboxRequired: true }>;
 
-function resolveMainSessionKeyForSandbox(params: {
-  cfg?: OpenClawConfig;
-  agentId: string;
-}): string {
-  if (params.cfg?.session?.scope === "global") {
-    return "global";
-  }
-  return resolveAgentMainSessionKey({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
-}
-
-type SandboxRuntimeStatusParams = {
+export type SandboxRuntimeStatusParams = {
   cfg?: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
-  /** Independent execution identity used for sandbox mode and policy classification. */
   classificationSessionKey?: string;
   classificationAgentId?: string;
-  /** Trusted canonical candidate for the classification identity; null means no stored entry. */
   preparedSessionEntry?: Pick<SessionEntry, "sandbox" | "sandboxMode" | "createdActor"> | null;
+  grant?: SandboxExecutionGrant;
 };
 
-export function resolveSandboxRuntimeStatus(params: SandboxRuntimeStatusParams) {
-  return resolveSandboxRuntimeStatusWithRead(params, resolveSessionEntry);
+type SandboxSessionEntry = NonNullable<SandboxRuntimeStatusParams["preparedSessionEntry"]>;
+type SandboxSessionRead = { agentId: string; sessionKey: string; storePath: string };
+const legacySandboxReader = new AsyncLocalStorage<
+  (scope: SandboxSessionRead) => SandboxSessionEntry | undefined
+>();
+
+export function withLegacySandboxRuntimeStatusReader<T>(
+  reader: (scope: SandboxSessionRead) => SandboxSessionEntry | undefined,
+  read: () => T,
+): T {
+  return legacySandboxReader.run(reader, read);
 }
 
-/** Keep the classification read's captured owner alive through one asynchronous policy preparation. */
-export async function withSandboxRuntimeStatusInWorker<T>(
-  params: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
+export function resolveSandboxRuntimeStatus(params: SandboxRuntimeStatusParams) {
+  return resolveSandboxRuntimeStatusForClassification(params);
+}
+
+export function resolvePreparedSandboxRuntimeStatus(
+  params: SandboxRuntimeStatusParams & { preparedSessionEntry: SandboxSessionEntry | null },
+) {
+  return resolveSandboxRuntimeStatusForClassification(params);
+}
+
+function sandboxGrantOf(status: SandboxRuntimeIsolation): SandboxExecutionGrant | undefined {
+  return status.sandboxRequired
+    ? {
+        sandboxRequired: true,
+        isolationSubject: status.isolationSubject,
+        createdActor: status.createdActor,
+        workspaceAccess: status.workspaceAccess,
+      }
+    : undefined;
+}
+
+export function resolveSessionSandboxGrant(params: {
+  cfg?: OpenClawConfig;
+  agentId?: string;
+  sessionKey: string;
+  entry: SandboxSessionEntry | undefined;
+}): SandboxExecutionGrant | undefined {
+  return sandboxGrantOf(
+    resolveSandboxRuntimeStatusForClassification({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      preparedSessionEntry: params.entry ?? null,
+    }),
+  );
+}
+
+export function isOwnedSessionSandboxed(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  sessionKey: string;
+  preparedSessionEntry: SandboxSessionEntry;
+}) {
+  return isSandboxed(
+    resolveOwnedSandboxClassification({
+      ...params,
+      classificationAgentId: params.agentId,
+      classificationSessionKey: params.sessionKey,
+    }),
+    params.preparedSessionEntry,
+  );
+}
+
+export function resolveSandboxRuntimeStatusAsync(params: SandboxRuntimeStatusParams) {
+  if (params.preparedSessionEntry !== undefined) {
+    return Promise.resolve(resolveSandboxRuntimeStatus(params));
+  }
+  return withSandboxRuntimeStatusInWorker(
+    params,
+    { env: process.env, cwd: process.cwd(), assertCurrent() {} },
+    async (status) => status,
+  );
+}
+
+export async function resolveRunSessionSandboxGrant(
+  request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
   source: { env: NodeJS.ProcessEnv; cwd: string; assertCurrent: () => void },
+): Promise<SandboxExecutionGrant | undefined> {
+  const ownSessionKey = request.sessionKey?.trim();
+  const classificationSessionKey = request.classificationSessionKey?.trim();
+  if (request.grant || !ownSessionKey || !classificationSessionKey) {
+    return request.grant;
+  }
+  return classificationSessionKey === ownSessionKey
+    ? undefined
+    : withSandboxRuntimeStatusInWorker(
+        { cfg: request.cfg, agentId: request.agentId, sessionKey: ownSessionKey },
+        source,
+        async (own) => sandboxGrantOf(own),
+      );
+}
+
+export async function withSandboxRuntimeStatusInWorker<T>(
+  request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
+  source: {
+    env: NodeJS.ProcessEnv;
+    cwd: string;
+    assertCurrent: () => void;
+    readSource?: CapturedSessionEntryReadSource;
+    assertEntryCurrent?: (entry: SessionEntry | undefined) => void;
+    reader?: SessionEntryCohortReader;
+    prepareEntryConsumer?: (result: T) => ((entry: SessionEntry | undefined) => void) | undefined;
+  },
   consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
 ): Promise<T> {
   source.assertCurrent();
+  const grant = await resolveRunSessionSandboxGrant(request, {
+    env: source.env,
+    cwd: source.cwd,
+    assertCurrent: source.assertCurrent,
+  });
+  const params = grant ? { ...request, grant } : request;
   const classification = resolveSandboxClassification(params);
   const prepare = (entry: SessionEntry | undefined) => {
     source.assertCurrent();
+    source.assertEntryCurrent?.(entry);
     return consume(
-      resolveSandboxRuntimeStatusWithRead(
+      resolveSandboxRuntimeStatusForClassification(
         { ...params, preparedSessionEntry: entry ?? null },
-        resolveSessionEntry,
         classification,
       ),
     );
@@ -119,68 +216,285 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     source.assertCurrent();
     return result;
   }
-  return withSessionEntryReadOnlyInWorker(
-    {
-      agentId: classification.classificationAgentId,
-      sessionKey: classification.comparableSessionKey,
-      storePath: resolveSessionStorePathWithContext(
-        params.cfg?.session?.store,
-        {
-          agentId: classification.classificationAgentId,
-          env: source.env,
+  const assertCurrent = () => {
+    source.assertCurrent();
+    if (source.readSource && typeof source.readSource.databaseIdentity === "string") {
+      assertCapturedSessionEntryReadSource(source.readSource);
+    }
+  };
+  assertCurrent();
+  const sessionKey = resolveSqliteSessionKey(
+    classification.comparableSessionKey,
+    classification.classificationAgentId,
+  );
+  const reader =
+    source.reader?.logicalAgentId === classification.classificationAgentId &&
+    source.reader.sessionKey === sessionKey
+      ? source.reader
+      : undefined;
+  const scope = {
+    agentId: classification.classificationAgentId,
+    sessionKey,
+    storePath:
+      source.readSource?.path ??
+      (reader && !params.cfg?.session?.store?.trim()
+        ? reader.database.path
+        : resolveSessionStorePathCore(params.cfg?.session?.store, {
+            agentId: classification.classificationAgentId,
+            env: source.env,
+          })),
+    env: source.env,
+  };
+  const memory = captureSessionActorStorageOwner(scope, {
+    assertCurrent,
+    authorize() {},
+  });
+  if (memory) {
+    const entry = readCapturedSessionActorEntry(memory, sessionKey);
+    source.assertEntryCurrent?.(entry);
+    const sandbox = resolveSandboxRuntimeStatusForClassification(
+      { ...params, preparedSessionEntry: entry ?? null },
+      classification,
+    );
+    const result = await consume(sandbox);
+    assertCurrent();
+    const currentEntry = readCapturedSessionActorEntry(memory, sessionKey);
+    source.assertEntryCurrent?.(currentEntry);
+    const current = resolveSandboxRuntimeStatusForClassification(
+      { ...params, preparedSessionEntry: currentEntry ?? null },
+      classification,
+    );
+    if (!isDeepStrictEqual(current, sandbox)) {
+      throw new SessionEntryChangedDuringReadError();
+    }
+    source.prepareEntryConsumer?.(result)?.(currentEntry);
+    return result;
+  }
+  if (reader) {
+    const key = assertSessionEntryCohortScope(reader, scope);
+    const withClassification = <R>(
+      consumeCurrent: (
+        sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
+        entry: SessionEntry | undefined,
+      ) => R,
+      includeSnapshots = false,
+    ) =>
+      reader.withRead(
+        { sessionKeys: [key], snapshotFields: includeSnapshots ? undefined : [] },
+        assertCurrent,
+        (read, assertPrepared) => {
+          assertPrepared();
+          const entry = read.entries.find((row) => row.sessionKey === key)?.entry;
+          source.assertEntryCurrent?.(entry);
+          return consumeCurrent(
+            resolveSandboxRuntimeStatusForClassification(
+              { ...params, preparedSessionEntry: entry ?? null },
+              classification,
+            ),
+            entry,
+          );
         },
-        { cwd: source.cwd },
-      ),
-      env: source.env,
-    },
-    source.assertCurrent,
-    async (read) => {
+      );
+    const sandbox = await withClassification((current) => current);
+    assertCurrent();
+    reader.assertCurrent();
+    const result = await consume(sandbox);
+    const consumeEntry = source.prepareEntryConsumer?.(result);
+    return withClassification((current, entry) => {
+      if (!isDeepStrictEqual(current, sandbox)) {
+        throw new SessionEntryChangedDuringReadError();
+      }
+      consumeEntry?.(entry);
+      return result;
+    }, consumeEntry !== undefined);
+  }
+  if (isNativeSessionEntryRead(scope, scope.agentId)) {
+    return withSessionEntryReadOnlyInWorker(scope, assertCurrent, async (read) => {
       if (!read.ok) {
         throw read.error;
       }
       return prepare(read.value);
+    });
+  }
+  return withSessionEntriesFromStoreInWorker(
+    {
+      ...scope,
+      sessionKeys: [
+        normalizeStoreSessionKey(scope.sessionKey),
+        ...collectSessionEntryLookupKeys(scope.sessionKey),
+      ],
+      projection: "exact",
+    },
+    async (read) => {
+      assertCurrent();
+      const result = await prepare(
+        resolveSessionEntryCandidates({
+          entries: read.result.entries,
+          sessionKey: scope.sessionKey,
+          canonicalKeys: true,
+        }).existing?.entry,
+      );
+      assertCurrent();
+      read.assertCurrent();
+      return result;
     },
   );
 }
 
-/** Classifies durable canonical keys without admitting the same store once per session. */
-export function resolveSandboxRuntimeStatusesForPersistedSessions(
+export function readSandboxRuntimeStatusesForDelivery(
+  requests: readonly Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">[],
+  env: NodeJS.ProcessEnv,
+  assertCurrent: () => void,
+) {
+  assertCurrent();
+  const inputs: Array<SessionEntryWorkerRead & { sessionKeys: string[] }> = [];
+  const selectRow = (classification: ReturnType<typeof resolveSandboxClassification>) => {
+    const { cfg, classificationAgentId: agentId, comparableSessionKey } = classification;
+    const sessionKey = resolveSqliteSessionKey(comparableSessionKey, agentId);
+    const storePath = resolveSessionStorePathCore(cfg?.session?.store, { agentId, env });
+    const memory = captureSessionActorStorageOwner(
+      { agentId, sessionKey, storePath, env },
+      { assertCurrent, authorize() {} },
+    );
+    if (memory) {
+      return () => ({
+        entry: readCapturedSessionActorEntry(memory, sessionKey),
+        owner: ["memory", memory.path, agentId, sessionKey],
+      });
+    }
+    let index = inputs.findIndex(
+      (input) => input.agentId === agentId && input.storePath === storePath,
+    );
+    if (index === -1) {
+      index =
+        inputs.push({
+          agentId,
+          storePath,
+          env,
+          sessionKeys: [],
+          projection: "exact",
+          snapshotFields: [],
+        }) - 1;
+    }
+    inputs[index]!.sessionKeys.push(
+      normalizeStoreSessionKey(sessionKey),
+      ...collectSessionEntryLookupKeys(sessionKey),
+    );
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      const read = reads[index]!;
+      return {
+        entry: resolveSessionEntryCandidates({
+          entries: read.result.entries,
+          sessionKey,
+          canonicalKeys: true,
+        }).existing?.entry,
+        owner: [
+          "durable",
+          read.result.source?.databaseIdentity ?? read.database.path,
+          agentId,
+          sessionKey,
+        ],
+      };
+    };
+  };
+  const project = requests.map((params) => {
+    const classification = resolveSandboxClassification(params);
+    const { cfg, agentId, sessionKey, classificationSessionKey } = classification;
+    const own =
+      !params.grant && sessionKey && sessionKey !== classificationSessionKey
+        ? selectRow(resolveSandboxClassification({ cfg, agentId, sessionKey }))
+        : undefined;
+    const policy = classificationSessionKey ? selectRow(classification) : undefined;
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      const runRow = own?.(reads);
+      const policyRow = policy?.(reads);
+      const status = resolveSandboxRuntimeStatusForClassification(
+        {
+          ...params,
+          grant: runRow
+            ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: runRow.entry })
+            : params.grant,
+          preparedSessionEntry: policyRow?.entry ?? null,
+        },
+        classification,
+      );
+      const toolPolicy = status.toolPolicy;
+      return {
+        ...status,
+        deliveryPolicyKey: [
+          runRow?.owner ?? policyRow?.owner,
+          policyRow?.owner,
+          status.mode,
+          status.sandboxed,
+          status.sandboxRequired,
+          status.sandboxed
+            ? [
+                classification.sandboxCfg.workspaceAccess,
+                status.workspaceAccess,
+                toolPolicy.allow.toSorted(),
+                toolPolicy.deny.toSorted(),
+                toolPolicy[SANDBOX_DEFAULT_TOOL_ALLOW] === toolPolicy.allow,
+                toolPolicy.sources.deny.source === "default",
+              ]
+            : null,
+        ],
+      };
+    };
+  });
+  const classify = (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+    assertCurrent();
+    return project.map((select) => select(reads));
+  };
+  return inputs.length
+    ? withSessionEntriesFromStoresInWorker(inputs, classify, { ordered: true })
+    : Promise.resolve(classify([]));
+}
+
+export type PersistedSandboxSession = { sessionKey: string; entry: SandboxSessionEntry };
+
+export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   requests: readonly {
     cfg: OpenClawConfig;
     agentId: string;
     sessionKeys: readonly string[];
     env: NodeJS.ProcessEnv;
+    entries?: readonly PersistedSandboxSession[];
   }[],
 ) {
-  const results = loadExactSessionEntryCandidatesReadOnlyBatch(
-    requests.map((params) => ({
-      agentId: params.agentId,
-      env: params.env,
-      storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+  const results = await Promise.all(
+    requests.map(async (params) => {
+      if (params.entries || params.sessionKeys.length === 0) {
+        return params.entries ?? [];
+      }
+      const { entries } = await readSessionEntriesFromStoreInWorker({
         agentId: params.agentId,
         env: params.env,
-      }),
-      projection: "list" as const,
-      sessionKeys: params.sessionKeys.map((sessionKey) =>
-        canonicalizeMainSessionAlias({ ...params, sessionKey }),
-      ),
-    })),
+        storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+          agentId: params.agentId,
+          env: params.env,
+        }),
+        projection: "list",
+        sessionKeys: params.sessionKeys.map((sessionKey) =>
+          canonicalizeMainSessionAlias({ ...params, sessionKey }),
+        ),
+      });
+      return entries;
+    }),
   );
   return requests.map((params, index) => {
-    const result = expectDefined(results[index], "sandbox session read result");
-    if (!result.ok) {
-      throw result.error;
-    }
-    const byKey = new Map(result.value.map(({ sessionKey, entry }) => [sessionKey, entry]));
-    const readSession: typeof resolveSessionEntry = ({ sessionKey }) => ({
-      existing: byKey.get(sessionKey),
-      normalizedKey: sessionKey,
-      legacyKeys: [],
+    const entries = expectDefined(results[index], "sandbox session read result");
+    const byKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    return params.sessionKeys.map((sessionKey) => {
+      const classification = resolveSandboxClassification({ ...params, sessionKey });
+      return resolveSandboxRuntimeStatusForClassification(
+        {
+          ...params,
+          sessionKey,
+          preparedSessionEntry: byKey.get(classification.comparableSessionKey) ?? null,
+        },
+        classification,
+      );
     });
-    // Retained or removed entries still need the configured mode classification.
-    return params.sessionKeys.map((sessionKey) =>
-      resolveSandboxRuntimeStatusWithRead({ ...params, sessionKey }, readSession),
-    );
   });
 }
 
@@ -196,16 +510,35 @@ function resolveSandboxClassification(params: SandboxRuntimeStatusParams) {
     sessionKey: classificationSessionKey,
     config: params.cfg,
     agentId: params.classificationAgentId,
-    // Reuse the owner only for this session; independent targets still need their own identity.
     fallbackAgentId: classificationSessionKey === sessionKey ? agentId : undefined,
   });
-  const cfg = params.cfg;
-  const sandboxCfg = resolveSandboxConfigForAgent(cfg, classificationAgentId);
-  const mainSessionKey = resolveMainSessionKeyForSandbox({ cfg, agentId: classificationAgentId });
+  return resolveOwnedSandboxClassification({
+    cfg: params.cfg,
+    sessionKey,
+    agentId,
+    classificationSessionKey,
+    classificationAgentId,
+  });
+}
+
+function resolveOwnedSandboxClassification(params: {
+  cfg?: OpenClawConfig;
+  sessionKey: string;
+  agentId: string;
+  classificationSessionKey: string;
+  classificationAgentId: string;
+}) {
+  const { cfg, sessionKey, agentId, classificationSessionKey, classificationAgentId } = params;
+  const agentSandbox = cfg ? readAgentConfigEntry(cfg, classificationAgentId)?.sandbox : undefined;
+  const sandboxCfg = resolveSandboxRuntimeSettings(cfg?.agents?.defaults?.sandbox, agentSandbox);
+  const mainSessionKey =
+    cfg?.session?.scope === "global"
+      ? "global"
+      : resolveAgentMainSessionKey({ cfg, agentId: classificationAgentId });
   const comparableSessionKey = canonicalizeMainSessionAlias({
     cfg,
     agentId: classificationAgentId,
-    sessionKey: classificationSessionKey,
+    sessionKey: resolveSqliteSessionKey(classificationSessionKey, classificationAgentId),
   });
   return {
     sessionKey,
@@ -214,14 +547,24 @@ function resolveSandboxClassification(params: SandboxRuntimeStatusParams) {
     classificationAgentId,
     cfg,
     sandboxCfg,
+    modeConfigKey: agentSandbox?.mode
+      ? `agents.entries.${classificationAgentId}.sandbox.mode`
+      : "agents.defaults.sandbox.mode",
     mainSessionKey,
     comparableSessionKey,
   };
 }
 
-function resolveSandboxRuntimeStatusWithRead(
+function readLegacySandboxSession(scope: SandboxSessionRead) {
+  const reader = legacySandboxReader.getStore();
+  if (!reader) {
+    throw new Error("Sandbox session policy requires asynchronous preparation");
+  }
+  return reader(scope);
+}
+
+function resolveSandboxRuntimeStatusForClassification(
   params: SandboxRuntimeStatusParams,
-  readSession: typeof resolveSessionEntry,
   classification = resolveSandboxClassification(params),
 ): {
   agentId: string;
@@ -230,6 +573,7 @@ function resolveSandboxRuntimeStatusWithRead(
   classificationSessionKey: string;
   mainSessionKey: string;
   mode: SandboxConfig["mode"];
+  modeConfigKey: string;
   sandboxed: boolean;
   toolPolicy: SandboxToolPolicyResolved;
 } & SandboxRuntimeIsolation {
@@ -243,44 +587,52 @@ function resolveSandboxRuntimeStatusWithRead(
     mainSessionKey,
     comparableSessionKey,
   } = classification;
-  // Creation owns this immutable requirement; current callers and agent mode cannot relax it.
-  const session =
-    params.preparedSessionEntry !== undefined
+  const privateSource =
+    params.preparedSessionEntry === undefined && classificationSessionKey
+      ? captureSessionActorStorageOwner(
+          {
+            agentId: classificationAgentId,
+            sessionKey: comparableSessionKey,
+            storePath: cfg?.session?.store
+              ? resolveSessionStorePathCore(cfg.session.store, { agentId: classificationAgentId })
+              : undefined,
+          },
+          { assertCurrent() {}, authorize() {} },
+        )
+      : undefined;
+  const session = privateSource
+    ? {
+        existing: readCapturedSessionActorEntry(privateSource, comparableSessionKey),
+        normalizedKey: comparableSessionKey,
+      }
+    : params.preparedSessionEntry !== undefined
       ? { existing: params.preparedSessionEntry ?? undefined, normalizedKey: comparableSessionKey }
       : classificationSessionKey
-        ? readSession(
-            {
+        ? {
+            existing: readLegacySandboxSession({
               agentId: classificationAgentId,
-              clone: false,
               sessionKey: comparableSessionKey,
               storePath: resolveSessionStorePathCore(cfg?.session?.store, {
                 agentId: classificationAgentId,
               }),
-            },
-            { readOnly: true },
-          )
+            }),
+            normalizedKey: comparableSessionKey,
+          }
         : undefined;
   const sandboxRequired = session?.existing?.sandbox === "required";
-  const profileId = sessionCreatorProfileId(session?.existing?.createdActor)?.trim();
-  const isolation: SandboxRuntimeIsolation = sandboxRequired
-    ? {
-        sandboxRequired: true,
-        createdActor: session.existing?.createdActor,
-        isolationSubject: profileId
-          ? { kind: "profile", profileId }
-          : { kind: "session", sessionKey: session.normalizedKey },
-        workspaceAccess: sandboxCfg.workspaceAccess === "rw" ? "ro" : sandboxCfg.workspaceAccess,
-      }
-    : { sandboxRequired: false };
-  const sandboxed = classificationSessionKey
-    ? shouldSandboxSession(
-        sandboxCfg,
-        comparableSessionKey,
-        mainSessionKey,
-        sandboxRequired,
-        session?.existing?.sandboxMode,
-      )
-    : false;
+  const profileId = sessionIsolationProfileId(session?.existing?.createdActor)?.trim();
+  const isolation: SandboxRuntimeIsolation = params.grant
+    ? params.grant
+    : sandboxRequired
+      ? {
+          sandboxRequired: true,
+          createdActor: session.existing?.createdActor,
+          isolationSubject: profileId
+            ? { kind: "profile", profileId }
+            : { kind: "session", sessionKey: session.normalizedKey },
+          workspaceAccess: sandboxCfg.workspaceAccess === "rw" ? "ro" : sandboxCfg.workspaceAccess,
+        }
+      : { sandboxRequired: false };
   return {
     agentId,
     sessionKey,
@@ -288,17 +640,29 @@ function resolveSandboxRuntimeStatusWithRead(
     classificationSessionKey,
     mainSessionKey,
     mode: sandboxCfg.mode,
+    modeConfigKey: classification.modeConfigKey,
     ...isolation,
-    sandboxed,
+    sandboxed: params.grant !== undefined || isSandboxed(classification, session?.existing),
     toolPolicy: resolveSandboxToolPolicyForAgent(cfg, classificationAgentId),
   };
 }
 
-function hasUnsafeControlChars(value: string): boolean {
-  return Array.from(value).some((char) => {
-    const codePoint = char.codePointAt(0) ?? 0;
-    return codePoint < 0x20 || codePoint === 0x7f;
-  });
+function isSandboxed(
+  {
+    classificationSessionKey,
+    comparableSessionKey,
+    mainSessionKey,
+    sandboxCfg,
+  }: ReturnType<typeof resolveSandboxClassification>,
+  entry: SandboxSessionEntry | undefined,
+): boolean {
+  return (
+    Boolean(classificationSessionKey) &&
+    (entry?.sandbox === "required" ||
+      (entry?.sandboxMode !== "off" &&
+        sandboxCfg.mode !== "off" &&
+        (sandboxCfg.mode === "all" || comparableSessionKey.trim() !== mainSessionKey.trim())))
+  );
 }
 
 function redactSessionKey(value: string): string {
@@ -312,27 +676,20 @@ function redactSessionKey(value: string): string {
   return `${escapeControlCharsVisible(truncateUtf16Safe(trimmed, 6))}…${escapeControlCharsVisible(sliceUtf16Safe(trimmed, -6))}`;
 }
 
-function shellEscapeSingleArg(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
 export function formatSandboxToolPolicyBlockedMessage(params: {
   cfg?: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
   toolName: string;
   audit?: boolean;
+  preparedRuntimeStatus: ReturnType<typeof resolveSandboxRuntimeStatus>;
 }): string | undefined {
   const tool = normalizeOptionalLowercaseString(params.toolName);
   if (!tool) {
     return undefined;
   }
 
-  const runtime = resolveSandboxRuntimeStatus({
-    cfg: params.cfg,
-    sessionKey: params.sessionKey,
-    agentId: params.agentId,
-  });
+  const runtime = params.preparedRuntimeStatus;
   if (!runtime.sandboxed) {
     return undefined;
   }
@@ -349,7 +706,6 @@ export function formatSandboxToolPolicyBlockedMessage(params: {
     ? runtime.toolPolicy.sources.deny
     : runtime.toolPolicy.sources.allow;
   if (params.audit === true) {
-    // Audit only on actual enforcement paths; explain/status calls can format without side effects.
     auditSandboxToolPolicyBlock({
       toolName: tool,
       ruleType: blockedByDeny ? "deny" : "allow",
@@ -378,19 +734,20 @@ export function formatSandboxToolPolicyBlockedMessage(params: {
   lines.push(`Session: ${redactSessionKey(runtime.sessionKey)}`);
   lines.push(`Reason: ${reasons.join(" + ")}`);
   lines.push("Fix:");
-  lines.push(
-    runtime.sandboxRequired
-      ? "- This session requires a sandbox; create a new session under an authorized role."
-      : "- agents.defaults.sandbox.mode=off (disable sandbox)",
-  );
+  if (runtime.sandboxRequired) {
+    lines.push("- This session requires a sandbox; create a new session under an authorized role.");
+  }
   for (const fix of fixes) {
     lines.push(`- ${fix}`);
+  }
+  if (!runtime.sandboxRequired) {
+    lines.push(`- ${runtime.modeConfigKey}=off (disable sandbox)`);
   }
   if (runtime.mode === "non-main" && !runtime.sandboxRequired) {
     lines.push("- Use the agent main session instead of a non-main session.");
   }
   const explainCommand =
-    runtime.sessionKey && !hasUnsafeControlChars(runtime.sessionKey)
+    runtime.sessionKey && !containsAsciiControlCharacter(runtime.sessionKey)
       ? `openclaw sandbox explain --session ${shellEscapeSingleArg(runtime.sessionKey)} --agent ${runtime.agentId}`
       : `openclaw sandbox explain --agent ${runtime.agentId}`;
   lines.push(`- See: ${formatCliCommand(explainCommand)}`);

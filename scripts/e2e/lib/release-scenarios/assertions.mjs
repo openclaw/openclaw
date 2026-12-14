@@ -1,4 +1,3 @@
-// Assertions for release scenario E2E packages and plugin state.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -115,10 +114,6 @@ function sessionMemoryHookConfigProjection(cfg) {
 function assertSessionMemoryHookEnabled() {
   const cfg = readJson(configPath());
   if (cfg?.hooks?.internal?.entries?.["session-memory"]?.enabled === true) {
-    return;
-  }
-  if (process.env.OPENCLAW_FROZEN_TARGET_ONBOARD_SESSION_MEMORY_HOOK_MODE === "interactive") {
-    process.stdout.write("session-memory hook unavailable in selected interactive onboarding\n");
     return;
   }
   throw new Error(

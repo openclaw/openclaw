@@ -1,3 +1,4 @@
+import { resolveEmbeddingInputFormatVersion } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   hashText,
   MEMORY_CHUNKING_VERSION,
@@ -22,6 +23,7 @@ export type MemoryIndexMeta = {
   chunkTokens: number;
   chunkOverlap: number;
   chunkingVersion?: number;
+  embeddingInputFormatVersion?: number;
   vectorDims?: number;
   ftsTokenizer?: string;
   provenanceVersion?: number;
@@ -35,10 +37,48 @@ export type MemoryIndexProviderIdentity = {
   providerKey: string;
 };
 
+export function canUpgradeMemoryIndexProviderKey(
+  state: MemoryIndexIdentityState,
+  meta: MemoryIndexMeta,
+  identities: MemoryIndexProviderIdentity[],
+): boolean {
+  const [canonical, ...aliases] = identities;
+  if (
+    !canonical ||
+    meta.provider !== canonical.provider ||
+    meta.model !== canonical.model ||
+    !meta.providerKey ||
+    meta.providerKey === canonical.providerKey ||
+    !aliases.some(
+      (alias) =>
+        alias.provider === meta.provider &&
+        alias.model === meta.model &&
+        alias.providerKey === meta.providerKey,
+    )
+  ) {
+    return false;
+  }
+  return (
+    state.status === "valid" ||
+    (state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.code === "chunking_version" &&
+      state.versionOrder === "older" &&
+      state.chunkingVersionOnly === true &&
+      (meta.embeddingInputFormatVersion ?? 0) ===
+        resolveEmbeddingInputFormatVersion(canonical.model))
+  );
+}
+
+export function matchesPublishedSettings(key: string, published?: string): boolean {
+  return published === key || published?.startsWith(`${key}:`) === true;
+}
+
 export function resolveMemoryIndexProviderIdentities(params: {
-  provider: { id: string; model: string } | null;
+  provider: { id: string; model: string; weightsSha256?: string } | null;
   cacheKeyData?: Record<string, unknown>;
   aliases?: Array<{ model: string; cacheKeyData: Record<string, unknown> }>;
+  documentPrefix?: string;
 }): MemoryIndexProviderIdentity[] {
   const provider = params.provider ?? { id: "none", model: "fts-only" };
   const candidates = [
@@ -48,10 +88,23 @@ export function resolveMemoryIndexProviderIdentities(params: {
     },
     ...(params.provider ? (params.aliases ?? []) : []),
   ];
+  const embeddingInputFormatVersion = resolveEmbeddingInputFormatVersion(provider.model);
+  const documentPrefix = params.provider ? params.documentPrefix : undefined;
   const seen = new Set<string>();
   const identities: MemoryIndexProviderIdentity[] = [];
   for (const [index, candidate] of candidates.entries()) {
-    const providerKey = hashText(JSON.stringify(candidate.cacheKeyData));
+    const cacheKeyData =
+      embeddingInputFormatVersion || documentPrefix !== undefined
+        ? {
+            provider: candidate.cacheKeyData,
+            embeddingInputFormatVersion,
+            ...(documentPrefix !== undefined ? { documentPrefix } : {}),
+          }
+        : candidate.cacheKeyData;
+    const settingsKey = hashText(JSON.stringify(cacheKeyData));
+    const providerKey = params.provider?.weightsSha256
+      ? `${settingsKey}:${params.provider.weightsSha256}`
+      : settingsKey;
     const key = `${candidate.model}\u0000${providerKey}`;
     if ((index > 0 && !candidate.model) || seen.has(key)) {
       continue;
@@ -74,7 +127,6 @@ export function resolveConfiguredSourcesForMeta(sources: Iterable<MemorySource>)
 }
 
 function normalizeMetaSources(meta: MemoryIndexMeta): MemorySource[] {
-  // Older indexes without sources retain the same default as empty configuration.
   return resolveConfiguredSourcesForMeta(new Set(Array.isArray(meta.sources) ? meta.sources : []));
 }
 
@@ -90,10 +142,10 @@ function configuredMetaSourcesDiffer(params: {
 }
 
 function openClawIndexMismatch(
-  code: "provenance_version" | "chunking_version",
+  code: Extract<MemoryIndexIdentityState, { owner: "openclaw"; status: "mismatched" }>["code"],
   reason: string,
   versionOrder: "older" | "newer",
-): MemoryIndexIdentityState {
+): Extract<MemoryIndexIdentityState, { owner: "openclaw"; status: "mismatched" }> {
   return { status: "mismatched", reason, code, owner: "openclaw", versionOrder };
 }
 
@@ -115,6 +167,7 @@ function configuredIndexMismatch(
 export function resolveConfiguredScopeHash(params: {
   workspaceDir: string;
   extraPaths?: MemoryExtraPath[];
+  excludePaths?: readonly string[];
   multimodal: {
     enabled: boolean;
     modalities: string[];
@@ -126,10 +179,17 @@ export function resolveConfiguredScopeHash(params: {
       const path = entry.path.replaceAll("\\", "/");
       return entry.pattern ? { path, pattern: entry.pattern } : path;
     })
-    .toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    .toSorted((left, right) => {
+      const leftKey = JSON.stringify(left);
+      const rightKey = JSON.stringify(right);
+      return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+    });
   return hashText(
     JSON.stringify({
       extraPaths,
+      ...(params.excludePaths?.length
+        ? { excludePaths: [...new Set(params.excludePaths)].toSorted() }
+        : {}),
       multimodal: {
         enabled: params.multimodal.enabled,
         modalities: [...params.multimodal.modalities].toSorted(),
@@ -184,6 +244,17 @@ function resolveConfigurationIndexIdentityState(
     params.providerKeyKnown !== false &&
     !matchingModelIdentities.some((identity) => identity.providerKey === meta.providerKey)
   ) {
+    const [settingsKey, weights] = params.providerKey?.split(":") ?? [];
+    if (
+      settingsKey &&
+      matchesPublishedSettings(settingsKey, meta.providerKey) &&
+      (weights || /^[0-9a-f]{64}:[0-9a-f]{64}$/u.test(meta.providerKey ?? ""))
+    ) {
+      return {
+        ...openClawIndexMismatch("embedding_weights", "embedding model weights changed", "older"),
+        lexicalCompatible: resolveContentScopeIdentityState(params, meta).status === "valid",
+      };
+    }
     return configuredIndexMismatch("provider_settings", "index provider settings changed");
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta);
@@ -196,10 +267,6 @@ function resolveConfigurationIndexIdentityState(
   return { status: "valid" };
 }
 
-// The constraints that decide whether stored keyword rows still describe the
-// configured corpus. Embedding identity is deliberately absent: keyword reads
-// never consume embeddings, so a changed model or an unavailable provider must
-// not lock the last published keyword index away.
 function resolveContentScopeIdentityState(
   params: Omit<MemoryIndexIdentityParams, "meta">,
   meta: MemoryIndexMeta,
@@ -231,15 +298,23 @@ export function resolveMemoryIndexIdentityState(
       owner: "openclaw",
     };
   }
-  // A newer dimension wins over an older one: a rollback cannot rewrite that index.
-  if (
-    (meta.provenanceVersion ?? 0) > MEMORY_INDEX_PROVENANCE_VERSION ||
-    (meta.chunkingVersion ?? 0) > MEMORY_CHUNKING_VERSION
-  ) {
+  const indexedModel =
+    meta.provider === params.provider?.id &&
+    params.providerAliases?.some(({ model }) => model === meta.model)
+      ? (params.provider?.model ?? meta.model)
+      : meta.model;
+  const embeddingInputFormatVersion = resolveEmbeddingInputFormatVersion(indexedModel);
+  const newerVersion =
+    (meta.provenanceVersion ?? 0) > MEMORY_INDEX_PROVENANCE_VERSION
+      ? "provenance_version"
+      : (meta.chunkingVersion ?? 0) > MEMORY_CHUNKING_VERSION
+        ? "chunking_version"
+        : (meta.embeddingInputFormatVersion ?? 0) > embeddingInputFormatVersion
+          ? "embedding_input_format"
+          : undefined;
+  if (newerVersion) {
     return openClawIndexMismatch(
-      (meta.provenanceVersion ?? 0) > MEMORY_INDEX_PROVENANCE_VERSION
-        ? "provenance_version"
-        : "chunking_version",
+      newerVersion,
       "the index was written by a newer OpenClaw version; upgrade OpenClaw or reindex explicitly",
       "newer",
     );
@@ -251,17 +326,25 @@ export function resolveMemoryIndexIdentityState(
       "older",
     );
   }
-  if ((meta.chunkingVersion ?? 0) < MEMORY_CHUNKING_VERSION) {
-    // Only an older chunker may use the last published lexical corpus. Embedding
-    // identities do not authorize lexical reads; source/scope identity does.
+  const olderFormat =
+    (meta.chunkingVersion ?? 0) < MEMORY_CHUNKING_VERSION
+      ? "chunking_version"
+      : (meta.embeddingInputFormatVersion ?? 0) < embeddingInputFormatVersion
+        ? "embedding_input_format"
+        : undefined;
+  if (olderFormat) {
     return {
       ...openClawIndexMismatch(
-        "chunking_version",
-        "index chunking implementation changed",
+        olderFormat,
+        olderFormat === "chunking_version"
+          ? "index chunking implementation changed"
+          : "index embedding input format changed",
         "older",
       ),
       ...(resolveContentScopeIdentityState(params, meta).status === "valid"
-        ? { chunkingVersionOnly: true }
+        ? olderFormat === "chunking_version"
+          ? { chunkingVersionOnly: true }
+          : { lexicalCompatible: true }
         : {}),
     };
   }

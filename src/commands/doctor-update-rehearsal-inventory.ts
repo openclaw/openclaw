@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveUserPath } from "../infra/home-dir.js";
 import type { UpdateCandidatePluginCodeLink } from "../infra/update-candidate-plugin-code-links.js";
+import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
 import type { PluginDoctorMigrationBackupWarning } from "../plugins/doctor-contract-module.js";
 import {
   createRehearsalPathInspector,
@@ -27,7 +28,6 @@ function assertConfigLayout(config: unknown, stateDir: string): void {
   const expected: Record<string, unknown> = {
     "agents.defaults.workspace": workspace,
     "agents.defaults.cwd": workspace,
-    "agents.defaults.heartbeat.every": "0m",
     "logging.file": path.join(stateDir, "canary.log"),
     "gateway.mode": "local",
     "gateway.bind": "loopback",
@@ -74,7 +74,6 @@ function assertConfigLayout(config: unknown, stateDir: string): void {
       !within(workspace, agentWorkspace) ||
       valueAt(agent, "workspace") !== agentWorkspace ||
       valueAt(agent, "cwd") !== agentWorkspace ||
-      valueAt(agent, "heartbeat.every") !== "0m" ||
       typeof agentDir !== "string" ||
       !path.isAbsolute(agentDir) ||
       !within(stateDir, agentDir)
@@ -96,10 +95,6 @@ function assertConfigLayout(config: unknown, stateDir: string): void {
   }
 }
 
-/** Inspect an already prepared physical disposable copy, never live recovery coverage.
- * The caller owns the original updater/parent and rechecks this admission directly
- * before launching Doctor. Inventory does not run plugin detection or migration.
- */
 export async function inspectPreparedDoctorRehearsal(params: {
   stateDir: string;
   env: NodeJS.ProcessEnv;
@@ -131,29 +126,8 @@ export async function inspectPreparedDoctorRehearsal(params: {
     OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR: "0",
     OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION: "0",
     OPENCLAW_SERVICE_REPAIR_POLICY: "external",
-    HOME: stateDir,
-    USERPROFILE: stateDir,
-    OPENCLAW_HOME: stateDir,
-    OPENCLAW_STATE_DIR: stateDir,
-    TMPDIR: stateDir,
-    TMP: stateDir,
-    TEMP: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    ...buildUpdateRehearsalPathEnv(stateDir),
     OPENCLAW_OAUTH_DIR: env.OPENCLAW_OAUTH_DIR,
-    OPENCLAW_WORKSPACE_DIR: path.join(stateDir, "workspace"),
-    XDG_CONFIG_HOME: path.join(stateDir, "config"),
-    XDG_CACHE_HOME: path.join(stateDir, "cache"),
-    XDG_DATA_HOME: path.join(stateDir, "data"),
-    XDG_STATE_HOME: path.join(stateDir, "state"),
-    OPENCLAW_SKIP_CHANNELS: "1",
-    OPENCLAW_SKIP_PROVIDERS: "1",
-    OPENCLAW_SKIP_CRON: "1",
-    OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-    OPENCLAW_SKIP_CANVAS_HOST: "1",
-    OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-    OPENCLAW_SKIP_STARTUP_MODEL_PREWARM: "1",
-    OPENCLAW_NO_AUTO_UPDATE: "1",
-    NODE_DISABLE_COMPILE_CACHE: "1",
   };
   const cleared = [
     ...markers.SUPERVISOR_HINT_ENV_VARS,
@@ -204,9 +178,8 @@ export async function inspectPreparedDoctorRehearsal(params: {
     path.resolve(stateDir) !== stateDir ||
     realpathSync(stateDir) !== stateDir
   ) {
-    refuse("the rehearsal root is not a private canonical directory");
+    refuse("the rehearsal root is not a private directory at its resolved path");
   }
-  // Revalidate producer bindings before plugin inventory can import copied code.
   for (const fact of params.pluginCodeLinks ?? []) {
     if (!inspectPath(fact.path, false, true)) {
       refuse(`copied plugin code link disappeared: ${fact.path}`);
@@ -220,9 +193,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
   inspectPath(configPath, true);
   const parsed: unknown = JSON.parse(raw);
   assertConfigLayout(parsed, stateDir);
-  // Missing recovery declarations are advisory, not proof of copy locality.
-  // These shipped legacy selectors can redirect migrations outside stateDir.
-  // Mirror their precedence before any copied database or maintenance admission.
   const legacyCanvasHost = valueAt(parsed, "canvasHost");
   const pluginCanvasHost = valueAt(parsed, "plugins.entries.canvas.config.host");
   const canvasRoot = {
@@ -236,12 +206,9 @@ export async function inspectPreparedDoctorRehearsal(params: {
   const wikiPath = valueAt(parsed, "plugins.entries.memory-wiki.config.vault.path");
   const reefPath = valueAt(parsed, "channels.reef.stateDir");
   for (const locator of [canvasRoot, voiceStore, lanceDbPath, wikiPath, reefPath]) {
-    // A raw in-copy spelling is not evidence about its later environment-
-    // substituted target. This legacy copy has no receipt binding that expansion.
     if (typeof locator === "string" && locator.includes("${")) {
       refuse("migration locator retains an unresolved environment template");
     }
-    // Check before home expansion/path.resolve can erase a link/.. traversal.
     if (typeof locator === "string" && locator.trim().split(/[\\/]/u).includes("..")) {
       refuse("migration locator retains parent traversal");
     }
@@ -252,8 +219,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
     (lanceDbPath.includes("://") ||
       (!path.isAbsolute(lanceDbPath.trim()) && !/^~(?:$|[\\/])/u.test(lanceDbPath.trim())))
   ) {
-    // Relative LanceDB paths are plugin-install-relative, not copy-relative;
-    // remote stores are never part of a disposable filesystem rehearsal.
     refuse("LanceDB migration requires an absolute copied path");
   }
   const configuredMigrationRoots: Array<{ pluginId: string; path: string }> = (
@@ -268,8 +233,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
       ? [{ pluginId, path: path.resolve(resolveUserPath(value, env)) }]
       : [],
   );
-  // Match Wiki's own expandHomePath exactly: no whitespace trimming or ~\
-  // expansion. Even an explicit empty path is a cwd locator, not its default.
   if (typeof wikiPath === "string") {
     const expandedWikiPath =
       wikiPath === "~"
@@ -304,9 +267,7 @@ export async function inspectPreparedDoctorRehearsal(params: {
     import("../config/paths.js"),
   ]);
   const { preparePluginDoctorMigrationBackupResources } =
-    await import("../plugins/doctor-contract-registry.js");
-  const { collectDoctorSkillWorkshopBackupResources } =
-    await import("./doctor-update-rehearsal-workshop.js");
+    await import("../plugins/doctor-contract-preparation.js");
   const { isSqliteSnapshotFile } = await import("../infra/sqlite-file-header.js");
   const shared = paths.resolveOpenClawStateSqlitePath(env);
   if (!inspectPath(shared)?.isFile()) {
@@ -355,33 +316,20 @@ export async function inspectPreparedDoctorRehearsal(params: {
       registeredDatabases: registered,
     }),
   ];
-  const resourceWarnings: PluginDoctorMigrationBackupWarning[] = [];
-  const inventories = await Promise.allSettled([
-    preparePluginDoctorMigrationBackupResources({
-      config,
-      env,
-      stateDir,
-      warnings: resourceWarnings,
-      requireLocalResources: true,
-    }),
-    collectDoctorSkillWorkshopBackupResources({ config, env }),
-  ]);
-  // Every native reader must settle before the caller can remove a rejected copy.
-  const [pluginInventory, workshopInventory] = inventories;
-  if (pluginInventory.status === "rejected") {
-    if (workshopInventory.status === "rejected") {
-      throw new AggregateError(
-        [pluginInventory.reason, workshopInventory.reason],
-        "Migration resource inventories failed.",
-      );
+  for (const root of configuredMigrationRoots) {
+    if (within(stateDir, root.path)) {
+      inspectPath(root.path);
     }
-    throw pluginInventory.reason;
   }
-  if (workshopInventory.status === "rejected") {
-    throw workshopInventory.reason;
-  }
-  const pluginScope = pluginInventory.value;
-  const resources = [...pluginScope.resources, ...workshopInventory.value];
+  const resourceWarnings: PluginDoctorMigrationBackupWarning[] = [];
+  const pluginScope = await preparePluginDoctorMigrationBackupResources({
+    config,
+    env,
+    stateDir,
+    warnings: resourceWarnings,
+    requireLocalResources: true,
+  });
+  const resources = pluginScope.resources;
   const selectedMigrationRoots = configuredMigrationRoots
     .filter(({ pluginId }) => !pluginScope.deferredPluginIds.has(pluginId))
     .map((root) => root.path);
@@ -410,8 +358,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
         : [resource.path],
     ),
   ];
-  // Explicit data roots stay strict even when also reached by the whole-copy
-  // code walk. Unowned default data aliases still fail in that broader walk.
   const pending = [
     { filename: stateDir, code: true },
     ...pendingPaths.map((companion) => ({ filename: companion, code: false })),
@@ -435,7 +381,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
         })),
       );
     } else if (stat?.isFile() && (await isSqliteSnapshotFile(filename))) {
-      // Absent companions must still be rechecked after maintenance opens the copy.
       pending.push(
         ...sqliteFiles
           .resolveSqliteDatabaseFilePaths(filename)

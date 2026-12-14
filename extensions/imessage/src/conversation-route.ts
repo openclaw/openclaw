@@ -6,7 +6,6 @@ import {
   type ConfiguredBindingRouteResult,
 } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
-import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveIMessageInboundConversationId } from "./conversation-id.js";
 
 export async function resolveIMessageConversationRoute(params: {
@@ -71,19 +70,10 @@ export async function resolveIMessageConversationRoute(params: {
     },
   });
   if (runtimeRoute.bindingRecord) {
-    // Keep the captured selection through this await. The reply owner must reject a
-    // revoked/reassigned binding, rather than silently dispatching under another owner.
     await service.touchAsync(
       runtimeRoute.bindingRecord.bindingId,
       undefined,
       runtimeRoute.bindingRecord.conversation,
-    );
-  }
-  if (runtimeRoute.bindingRecord && !runtimeRoute.boundSessionKey) {
-    logVerbose(`imessage: plugin-bound conversation ${conversationId}`);
-  } else if (runtimeRoute.boundSessionKey) {
-    logVerbose(
-      `imessage: routed via bound conversation ${conversationId} -> ${runtimeRoute.boundSessionKey}`,
     );
   }
   return {

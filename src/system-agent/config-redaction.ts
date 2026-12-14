@@ -1,4 +1,3 @@
-// System-agent config redaction keeps model-visible reads and plans aligned with config UI hints.
 import {
   hasSensitiveUrlHintTag,
   isSensitiveUrlConfigPath,
@@ -28,6 +27,7 @@ import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
+import { mapNestedStrings } from "../shared/map-nested-strings.js";
 
 type SystemAgentConfigRedactionSource = {
   config?: OpenClawConfig;
@@ -43,7 +43,6 @@ type SystemAgentConfigRedactionMetadata = {
   channelIds: ReadonlySet<string>;
 };
 
-// These sensitive fields are maps whose child keys are operator labels, not secrets.
 const SENSITIVE_CONFIG_CONTAINER_KEYS = new Set(["env", "headers"]);
 function collectUiHintPaths(
   uiHints: ConfigUiHints,
@@ -65,7 +64,6 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
   if (baseConfigRedactionMetadata) {
     return baseConfigRedactionMetadata;
   }
-  // Chat initialization does not need config inspection metadata.
   const schema = buildConfigSchemaCore();
   baseConfigRedactionMetadata = {
     schema,
@@ -80,8 +78,6 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
   };
   return baseConfigRedactionMetadata;
 }
-// Inventory survives config reloads; the selected channel schemas do not.
-// Bind cached redaction to both snapshots so path classification follows the current owner.
 const metadataConfigRedaction = new WeakMap<
   PluginMetadataSnapshot,
   WeakMap<object, SystemAgentConfigRedactionMetadata>
@@ -148,8 +144,6 @@ function resolveSystemAgentConfigRedactionMetadata(
     });
     return snapshot ? resolveMetadataConfigRedaction(snapshot) : getBaseConfigRedactionMetadata();
   }
-  // Gateway lifecycle owns this process-stable snapshot. A mismatch is unknown
-  // metadata, never a reason to rediscover plugins from a model-visible hot path.
   const snapshot = getCurrentPluginMetadataSnapshot({
     config,
     env: process.env,
@@ -160,14 +154,11 @@ function resolveSystemAgentConfigRedactionMetadata(
     : getBaseConfigRedactionMetadata();
 }
 
-/** The same active schema owns both setting help and sensitive-value classification. */
 export function resolveSystemAgentConfigSchema(): ConfigSchemaResponse {
   return resolveSystemAgentConfigRedactionMetadata().schema;
 }
 
 function splitConfigHintPath(path: string): string[] {
-  // Schema hint paths use `[]` as an array wildcard; config writes spell the
-  // same segment as `[*]`.
   return parseConfigSetPath(path.replace(/\[\]/g, "[*]"));
 }
 
@@ -177,18 +168,14 @@ function resolveConfigUiHint(
   includeAncestors = false,
   acceptHint?: (hint: ConfigUiHint) => boolean,
 ): ConfigUiHint | undefined {
-  return (
-    findWildcardHintMatch({
-      uiHints,
-      path: path.join("."),
-      // Config path segments can themselves contain dots. Preserve the
-      // writer-parsed boundaries instead of reparsing a lossy joined path.
-      targetParts: path,
-      splitPath: splitConfigHintPath,
-      includeAncestors,
-      acceptHint,
-    })?.hint ?? undefined
-  );
+  return findWildcardHintMatch({
+    uiHints,
+    path: path.join("."),
+    targetParts: path,
+    splitPath: splitConfigHintPath,
+    includeAncestors,
+    acceptHint,
+  })?.hint;
 }
 
 function isUnknownDynamicOwnerPath(
@@ -227,13 +214,9 @@ function isSchemaDynamicSegment(
   index: number,
   metadata: SystemAgentConfigRedactionMetadata,
 ): boolean {
-  // The UI schema intentionally strips kernel channel fields. Preserve the
-  // two record-key levels owned by the canonical modelByChannel schema here.
   if (path[0] === "channels" && path[1] === "modelByChannel" && (index === 2 || index === 3)) {
     return true;
   }
-  // Zod passthrough/catchall objects become untyped in the public form schema.
-  // These exact core containers still own arbitrary entry ids and child keys.
   if (isKernelPassthroughSegment(path, index)) {
     return !hasSensitiveSegmentPrefix(path, index, metadata, true);
   }
@@ -253,8 +236,6 @@ function isSchemaDynamicSegment(
   ) {
     return false;
   }
-  // Some plugin UI schemas intentionally describe only their security-owned
-  // leaves. A later fixed hint still proves the wildcard container boundary.
   return metadata.wildcardHintPaths.some(
     (hintParts) =>
       hintParts[index] === "*" &&
@@ -280,22 +261,12 @@ function hasSensitiveConfigValue(
   if (isUnknownDynamicOwnerPath(path, metadata)) {
     return true;
   }
-  const { uiHints } = metadata;
-  const canonicalPath = path.join(".");
-  const sensitiveHint = resolveConfigUiHint(
-    path,
-    uiHints,
-    true,
-    (candidate) => candidate.sensitive !== undefined,
-  );
-  if (sensitiveHint?.sensitive === true || isSensitiveConfigPath(canonicalPath)) {
-    return true;
-  }
-  const hint = resolveConfigUiHint(path, uiHints);
+  const sensitivity = classifyConfigPath(path, metadata);
   if (
-    typeof value === "string" &&
-    (hasSensitiveUrlHintTag(hint) || isSensitiveUrlConfigPath(canonicalPath)) &&
-    redactSensitiveUrlLikeString(value) !== value
+    sensitivity === "always" ||
+    (sensitivity === "url" &&
+      typeof value === "string" &&
+      redactSensitiveUrlLikeString(value) !== value)
   ) {
     return true;
   }
@@ -312,15 +283,11 @@ function hasSensitiveConfigValue(
   return false;
 }
 
-/** Return whether a config value must stay out of model-visible command text. */
 export function isSystemAgentSensitiveConfigValue(path: string, value: unknown): boolean {
   let parsedPath: string[];
   try {
     parsedPath = parseConfigSetPath(path);
   } catch {
-    // The command parser accepts a broader path surface than config writes do.
-    // Keep malformed paths out of model-visible text instead of guessing how a
-    // future writer or normalizer might interpret them.
     return true;
   }
   const parsedValue = typeof value === "string" ? parseConfigSetValue(value, false) : value;
@@ -331,24 +298,25 @@ export function isSystemAgentSensitiveConfigValue(path: string, value: unknown):
   );
 }
 
-function isSensitiveConfigPathParts(
+function classifyConfigPath(
   path: string[],
   metadata: SystemAgentConfigRedactionMetadata,
-  includeAncestors = true,
-): boolean {
+): "always" | "url" | undefined {
   const { uiHints } = metadata;
   const canonicalPath = path.join(".");
   const sensitiveHint = resolveConfigUiHint(
     path,
     uiHints,
-    includeAncestors,
+    true,
     (candidate) => candidate.sensitive !== undefined,
   );
   if (sensitiveHint?.sensitive === true || isSensitiveConfigPath(canonicalPath)) {
-    return true;
+    return "always";
   }
   const hint = resolveConfigUiHint(path, uiHints);
-  return hasSensitiveUrlHintTag(hint) || isSensitiveUrlConfigPath(canonicalPath);
+  return hasSensitiveUrlHintTag(hint) || isSensitiveUrlConfigPath(canonicalPath)
+    ? "url"
+    : undefined;
 }
 
 function hasSensitiveSegmentPrefix(
@@ -367,7 +335,11 @@ function hasSensitiveSegmentPrefix(
     if (
       (!hintsOnly &&
         (isSensitiveConfigPath(canonicalPath) || isSensitiveUrlConfigPath(canonicalPath))) ||
-      metadata.sensitiveHintPaths.some((hintPath) => matchesHintPath(hintPath, prefixPath))
+      metadata.sensitiveHintPaths.some(
+        (hintPath) =>
+          matchesHintPath(hintPath, prefixPath) &&
+          !(hintsOnly && hintPath[index] === "*" && !segment.includes("=")),
+      )
     ) {
       return true;
     }
@@ -382,7 +354,6 @@ function hasSensitiveContainerAssignment(path: readonly string[], index: number)
   );
 }
 
-/** Redact unknown-owner paths and data appended after a sensitive key. */
 export function redactSystemAgentConfigPath(path: string): string {
   try {
     const parsedPath = parseConfigSetPath(path);
@@ -397,7 +368,7 @@ export function redactSystemAgentConfigPath(path: string): string {
               hasSensitiveSegmentPrefix(parsedPath, index, metadata)))) ||
         (index > 0 &&
           !SENSITIVE_CONFIG_CONTAINER_KEYS.has(parsedPath[index - 1] ?? "") &&
-          isSensitiveConfigPathParts(parsedPath.slice(0, index), metadata)),
+          classifyConfigPath(parsedPath.slice(0, index), metadata) !== undefined),
     );
     return isUnknownDynamicOwnerPath(parsedPath, metadata) || hasSensitivePathData
       ? "<redacted path>"
@@ -407,7 +378,6 @@ export function redactSystemAgentConfigPath(path: string): string {
   }
 }
 
-/** Return whether a path segment embeds data after a sensitive config key. */
 export function isSystemAgentSensitiveConfigPathEmbedding(path: string): boolean {
   let parsedPath: string[];
   try {
@@ -520,31 +490,16 @@ function redactInvalidKernelChannelConfig(key: string, value: unknown): unknown 
   );
 }
 
-function replaceRedactionSentinels(value: unknown): unknown {
-  if (value === REDACTED_SENTINEL) {
-    return "<redacted>";
-  }
-  if (Array.isArray(value)) {
-    return value.map(replaceRedactionSentinels);
-  }
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, replaceRedactionSentinels(entry)]),
-    );
-  }
-  return value;
-}
-
-/** Redact a config object before any subtree is projected into a model-visible result. */
 export function redactSystemAgentConfig(
   value: unknown,
   source?: SystemAgentConfigRedactionSource,
 ): unknown {
   const metadata = resolveSystemAgentConfigRedactionMetadata(source);
-  return replaceRedactionSentinels(
+  return mapNestedStrings(
     redactConfigObject(
       redactUnknownDynamicOwners(value, metadata, source?.valid === false),
       metadata.uiHints,
     ),
+    (text) => (text === REDACTED_SENTINEL ? "<redacted>" : text),
   );
 }

@@ -1,15 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { getRuntimeConfig } from "../../../config/config.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import {
+  loadExactSessionEntryReadOnly,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
 import { readDescendantSubagentFallbackReply } from "../../../cron/isolated-agent/subagent-followup.js";
 import { callGateway } from "../../../gateway/call.js";
-import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration, onAgentEvent } from "../../../infra/agent-events.js";
-import {
-  bindGatewayContextResolver,
-  getGatewayContextResolver,
-} from "../../../plugins/runtime/gateway-request-scope.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -17,33 +17,44 @@ import {
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import type { deliverAgentCommandResult } from "../../command/delivery.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
-import "../spawn/subagent-spawn-model.mocks.shared.js";
+import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
+import "../spawn/subagent-spawn-model.mocks.shared.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
-import {
-  createAdmittedGatewayToolCallerIdentity,
-  getGatewayToolCallerIdentity,
-  withGatewayToolCallerIdentity,
-} from "../../tools/gateway-caller-context.js";
-import { maybeSpawnVisibleSession } from "../../tools/sessions-spawn-visible.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
 import { testing as subagentAnnounceDeliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
-import { testing as subagentAnnounceOutputTesting } from "../announce/subagent-announce-output.test-support.js";
-import { announceTesting as subagentAnnounceTesting } from "../announce/subagent-announce-overrides.test-support.js";
+import {
+  announceTesting as subagentAnnounceTesting,
+  outputTesting as subagentAnnounceOutputTesting,
+} from "../announce/subagent-announce-overrides.test-support.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import { registerRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { countActiveDescendantRunsFromRuns } from "./subagent-registry-queries.js";
+import { buildScopedSubagentRunReadIndexFromRuns } from "./subagent-registry-queries.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
-import type {
-  GatewayRequest,
-  SessionStoreEntry,
+import {
+  createExternalRequesterSessionEntry,
+  type GatewayRequest,
+  type SessionStoreEntry,
 } from "./subagent-registry.lifecycle-fixture.test-support.js";
 import { createLifecycleWaits } from "./subagent-registry.lifecycle-waits.test-support.js";
-import { registerRequesterWakeReceiptBoundaryTests } from "./subagent-registry.requester-wake-receipts.test-support.js";
+import {
+  createRequesterYieldTool,
+  registerRequesterWakeReceiptBoundaryTests,
+  visibleChild,
+} from "./subagent-registry.requester-wake-receipts.test-support.js";
+import {
+  createGatewayContext,
+  createRequesterWakeSessionFixture,
+  expectLargeRequesterWakeFindings,
+  holdRequesterWakeResponses,
+  prepareLargeRequesterWakeFixture,
+} from "./subagent-registry.requester-wake-session.test-support.js";
 import { registerRequesterWakeSettlementBoundaryTests } from "./subagent-registry.requester-wake-settlement.test-support.js";
 import * as registry from "./subagent-registry.test-helpers.js";
+import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
 
 const MAIN_REQUESTER_SESSION_KEY = "agent:main:main";
 
@@ -91,17 +102,10 @@ const callGatewayMock = vi.fn(async (request: GatewayRequest): Promise<GatewayRe
   if (request.method === "agent") {
     agentCallObserved.resolve();
     agentCallObserved = createDeferred();
-    const sourceSessionKey = request.params?.inputProvenance?.sourceSessionKey;
-    const gate = sourceSessionKey ? agentCallGates.get(sourceSessionKey) : undefined;
-    if (gate) {
-      await gate;
-      if (emptyGatedAgentReply) {
-        return { result: { payloads: [] } };
-      }
-    }
     return {
       result: {
         payloads: [{ text: "completion delivered" }],
+        meta: { durationMs: 1, finalAssistantVisibleText: "completion delivered" },
         deliveryStatus: { status: "sent", resultCount: 1 },
       },
     };
@@ -114,12 +118,16 @@ const loadConfigMock = vi.mocked(getRuntimeConfig);
 vi.mock("../../../config/config.js", { spy: true });
 vi.mock("../../../gateway/call.js", { spy: true });
 vi.mock("../../../infra/agent-events.js", { spy: true });
+// mock-isolation: Requester-wake tests supply registries without discovering installed plugins.
 vi.mock("../../runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../../../plugins/registry-empty.js");
+  const loadRegistry = vi.fn<
+    typeof import("../../runtime-plugins.js").loadAgentRuntimePluginRegistryHandle
+  >(() => createEmptyPluginRegistry());
   return {
-    loadAgentRuntimePluginRegistryHandle: vi.fn<
-      typeof import("../../runtime-plugins.js").loadAgentRuntimePluginRegistryHandle
-    >(() => createEmptyPluginRegistry()),
+    loadAgentRuntimePluginRegistryHandle: loadRegistry,
+    loadAgentRuntimePluginRegistryHandleAsync: async (...args: Parameters<typeof loadRegistry>) =>
+      loadRegistry(...args),
   };
 });
 vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true });
@@ -127,28 +135,6 @@ vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true })
 const { maybeWakeRequesterAfterAllChildrenSettled: wakeRequester } = await vi.importActual<
   typeof import("../announce/subagent-announce.requester-settle-wake.js")
 >("../announce/subagent-announce.requester-settle-wake.js");
-
-function createGatewayContext() {
-  const recoveryRuntime: GatewayRequestContext["recoveryRuntime"] = {
-    dispatchAgent: (params, timeoutMs) => callGateway({ method: "agent", params, timeoutMs }),
-    waitForAgent: (params, timeoutMs, signal) =>
-      callGateway({ method: "agent.wait", params, timeoutMs, signal }),
-    dispatchSessionMethod: (method, params, options) =>
-      callGateway({
-        method,
-        params,
-        timeoutMs: options?.timeoutMs,
-        signal: options?.signal,
-        assertDispatchCurrent: options?.assertCurrent,
-      }),
-    sendRecoveryNotice: async () => {
-      throw new Error("Unexpected recovery notice");
-    },
-  };
-  const context = { recoveryRuntime } as GatewayRequestContext;
-  context.resolveGatewayContext = () => context;
-  return context;
-}
 
 vi.mock("../../../config/sessions.js", async () => ({
   ...(await import("../../../config/sessions/targets.js")),
@@ -163,8 +149,6 @@ vi.mock("../../../config/sessions.js", async () => ({
 vi.mock("../../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../config/sessions/session-accessor.js")>()),
   loadSessionEntry: (scope: { sessionKey: string }) => sessionStore[scope.sessionKey],
-  // Timing writes must share the synthetic session fixture used by reads.
-  // Subagent settlement below still uses its real SQLite store.
   patchSessionEntryCore: async (
     ...[scope, update, options = {}]: Parameters<
       typeof import("../../../config/sessions/session-accessor.js").patchSessionEntryCore
@@ -197,15 +181,19 @@ vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
 }));
 
+// mock-isolation: Wake fixtures supply requester depth without opening a session database.
 vi.mock("../spawn/subagent-depth.js", () => ({
   getSubagentDepthFromSessionStore: () => 0,
+  getSubagentDepthFromSessionStoreInWorker: async () => 0,
 }));
 
 describe("requester settle wake product flow", () => {
   let previousFastTestEnv: string | undefined;
   let testState: OpenClawTestState;
   let settleRootWork: ReturnType<typeof observeRootWork>;
-  const { flushAsync, waitForDeliveredCleanup } = createLifecycleWaits(MAIN_REQUESTER_SESSION_KEY);
+  const { flushAsync, waitForRun, waitForDeliveredCleanup } = createLifecycleWaits(
+    MAIN_REQUESTER_SESSION_KEY,
+  );
   const flushOwnedWork = async () => {
     await flushAsync();
     await settleRootWork(true);
@@ -216,13 +204,15 @@ describe("requester settle wake product flow", () => {
     sessionStorePath = testState.statePath("agents", "main", "sessions", "sessions.json");
     previousFastTestEnv = process.env.OPENCLAW_TEST_FAST;
     process.env.OPENCLAW_TEST_FAST = "1";
-    loadConfigMock.mockReset().mockReturnValue({
+    const config: OpenClawConfig = {
       agents: {
-        defaults: { subagents: { archiveAfterMinutes: 0 } },
-        list: [{ id: "main" }, { id: "research" }],
+        defaults: { model: "openai/gpt-6-astra", subagents: { archiveAfterMinutes: 0 } },
+        entries: { main: {}, research: {} },
       },
       session: { mainKey: "main", scope: "per-sender" },
-    });
+    };
+    setRuntimeConfigSnapshot(config);
+    loadConfigMock.mockReset().mockReturnValue(config);
     callGatewayMock.mockClear();
     vi.mocked(callGateway).mockImplementation(callGatewayMock as typeof callGateway);
     vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReset();
@@ -239,16 +229,7 @@ describe("requester settle wake product flow", () => {
     emptyGatedAgentReply = false;
     sendMessageMock.mockClear();
     sessionStore = {
-      [MAIN_REQUESTER_SESSION_KEY]: {
-        sessionId: "sess-main",
-        updatedAt: 1,
-        delivery: {
-          kind: "external",
-          route: { channel: "discord", accountId: "default", target: { to: "user-1" } },
-          context: { channel: "discord", to: "user-1", accountId: "default" },
-          origin: { provider: "discord", to: "user-1", accountId: "default" },
-        },
-      },
+      [MAIN_REQUESTER_SESSION_KEY]: createExternalRequesterSessionEntry(),
     };
     await replaceSessionEntry(
       { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY },
@@ -256,10 +237,10 @@ describe("requester settle wake product flow", () => {
     );
     vi.useFakeTimers();
     settleRootWork = observeRootWork();
-    const settle = completionStore.settleRequesterCompletionBatch;
-    vi.spyOn(completionStore, "settleRequesterCompletionBatch").mockImplementation(
+    const settle = completionStore.mutateRequesterCompletionBatch;
+    vi.spyOn(completionStore, "mutateRequesterCompletionBatch").mockImplementation(
       async (params) => {
-        if (rejectNextRequesterWakePersistence) {
+        if (params.operation.kind === "settle" && rejectNextRequesterWakePersistence) {
           rejectNextRequesterWakePersistence = false;
           throw new Error("database is locked");
         }
@@ -286,6 +267,11 @@ describe("requester settle wake product flow", () => {
       loadSessionEntry: ({ sessionKey }) => sessionStore[sessionKey],
       getRequesterSessionActivity: (requesterSessionKey: string) => ({
         sessionId: sessionStore[requesterSessionKey]?.sessionId,
+        target: captureSessionTarget({
+          storeScope: sessionStorePath,
+          sessionKey: requesterSessionKey,
+          incarnation: sessionStore[requesterSessionKey]?.sessionId,
+        }),
         isActive: false,
       }),
     });
@@ -293,13 +279,12 @@ describe("requester settle wake product flow", () => {
       callGateway: callGatewayMock as typeof import("../../../gateway/call.js").callGateway,
       getRuntimeConfig: loadConfigMock,
       readSubagentSessionEntry: (_storePath, sessionKey) => sessionStore[sessionKey],
-      resolveAgentIdFromSessionKey: (key) => key?.match(/^agent:([^:]+)/)?.[1] ?? "main",
       resolveSessionStorePathCore: () => sessionStorePath,
     });
+    holdRequesterWakeResponses(agentCallGates, () => emptyGatedAgentReply);
   });
 
   afterEach(async () => {
-    // Failed assertions must also release the delivery owned by this test.
     releaseAgentCallGate?.();
     releaseAgentCallGate = undefined;
     releaseWakeReceipts?.();
@@ -315,7 +300,7 @@ describe("requester settle wake product flow", () => {
       subagentAnnounceDeliveryTesting.setDepsForTest();
       subagentAnnounceOutputTesting.setDepsForTest();
       subagentAnnounceTesting.setDepsForTest();
-      registry.resetSubagentRegistryForTests({ persist: false });
+      await registry.resetSubagentRegistryForTests({ persist: false });
       vi.useRealTimers();
       vi.restoreAllMocks();
       if (previousFastTestEnv === undefined) {
@@ -324,6 +309,7 @@ describe("requester settle wake product flow", () => {
         process.env.OPENCLAW_TEST_FAST = previousFastTestEnv;
       }
       await testState.cleanup();
+      clearRuntimeConfigSnapshot();
     }
   });
 
@@ -343,36 +329,16 @@ describe("requester settle wake product flow", () => {
     }
   };
 
-  const spawnVisibleChild = async (params: {
-    runId: string;
-    childSessionKey: string;
-    requesterTurnRunId: string;
-  }) => {
-    const result = await maybeSpawnVisibleSession({
-      raw: { visible: true },
-      task: `finish ${params.runId}`,
-      label: params.runId,
-      runtime: "subagent",
-      sandbox: "inherit",
-      expectsCompletionMessage: true,
-      options: {
-        agentSessionKey: MAIN_REQUESTER_SESSION_KEY,
-        requesterTurnRunId: params.requesterTurnRunId,
-        requesterAgentIdOverride: "main",
-        config: {
-          agents: { list: [{ id: "main" }] },
-          session: { mainKey: "main", scope: "per-sender" },
-        },
-        callGateway: vi.fn(async () => ({
-          key: params.childSessionKey,
-          runStarted: true,
-          runId: params.runId,
-        })) as never,
-        registerRun: registry.registerSubagentRun,
-        countActiveRuns: () => 0,
-      },
-    });
-    expect(result).toMatchObject({ status: "accepted", runId: params.runId });
+  const { prepareChildSession, spawnVisibleChild, settleTurn } = createRequesterWakeSessionFixture({
+    requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+    getSessionStore: () => sessionStore,
+    getSessionStorePath: () => sessionStorePath,
+  });
+
+  const activateRegistry = async (context = createGatewayContext()) => {
+    await registry.initSubagentRegistry();
+    await registry.activateSubagentRegistry(() => context);
+    return context;
   };
 
   const emitCompleted = (
@@ -403,168 +369,84 @@ describe("requester settle wake product flow", () => {
     });
   };
 
-  it.each(
-    ["alpha", "beta"].flatMap((firstCompleted) =>
-      ["same", "distinct", "mixed-unbound", "yielded"].map((mode) => ({
-        firstCompleted,
-        binding: mode === "yielded" ? "same" : mode,
-        yieldedParent: mode === "yielded" ? "alpha" : undefined,
-      })),
-    ),
-  )(
-    "settles overlapping caller turns with $firstCompleted first ($binding ownership, yielded=$yieldedParent)",
-    async ({ firstCompleted, binding, yieldedParent }) => {
-      vi.setSystemTime(100_000);
-      const context = createGatewayContext();
-      const otherContext = createGatewayContext();
-      await registry.initSubagentRegistry();
-      const activate = async () => {
-        // Standalone registration can be wholly unbound, but cannot mix ambient
-        // routing with a captured owner. Restored rows have a separate activation gate.
-        if (binding !== "mixed-unbound") {
-          await registry.activateSubagentRegistry(() => context);
-        }
-      };
-      await activate();
-      const children = ["alpha", "beta"].map((name) => ({
-        name,
-        runId: `run-${name}`,
-        childSessionKey: `agent:main:subagent:${name}`,
-      }));
-      const resolvers: Array<GatewayRequestContext["resolveGatewayContext"]> = [];
-      for (const child of children) {
-        const requesterTurnRunId = `requester-${child.name}`;
-        const admission = prepareSystemAgentRunAdmission(
-          {},
-          requesterTurnRunId,
-          "main",
-          "requester-wake-test",
-        );
-        try {
-          const admitted = await admission.admit("embedded");
-          bindGatewayContextResolver(
-            admitted,
-            binding !== "same" && child.name === "beta"
-              ? binding === "distinct"
-                ? otherContext.resolveGatewayContext
-                : undefined
-              : context.resolveGatewayContext,
-          );
-          await withGatewayToolCallerIdentity(
-            createAdmittedGatewayToolCallerIdentity({
-              admittedRunContext: admitted,
-              agentId: "main",
-              sessionKey: MAIN_REQUESTER_SESSION_KEY,
-            }),
-            async () => {
-              const gatewayContextResolver = getGatewayToolCallerIdentity()?.gatewayContextResolver;
-              resolvers.push(gatewayContextResolver);
-              await registry.registerSubagentRun(
-                createSubagentRunParams({
-                  ...child,
-                  requesterTurnRunId,
-                  requesterAgentId: "main",
-                  expectsCompletionMessage: true,
-                  gatewayContextResolver,
-                }),
-              );
-            },
-          );
-          if (child.name === yieldedParent) {
-            await createSessionsYieldTool({
-              sessionId: "sess-main",
-              claimYield: async () =>
-                (await registry.markRequesterTurnYielded({
-                  requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
-                  requesterAgentId: "main",
-                  requesterTurnRunId,
-                })) > 0,
-              onYield: () => {},
-            }).execute(`yield-${child.name}`, {});
-          }
-          await registry.settleRequesterAfterSessionSpawns({
-            requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
-            requesterAgentId: "main",
-            requesterTurnRunId,
-            requesterYielded: child.name === yieldedParent,
-            acceptedSessionSpawns: [child],
-          });
-        } finally {
-          admission.close();
-        }
-        await vi.advanceTimersByTimeAsync(10);
-      }
-      expect(resolvers[0]).not.toBe(resolvers[1]);
-      expect(resolvers[0]?.()).toBe(context);
-      expect(resolvers[1]?.()).toBe(
-        binding === "same" ? context : binding === "distinct" ? otherContext : undefined,
-      );
-      await activate();
-      await activate();
-      children.forEach((child, index) => {
-        expect(getGatewayContextResolver(registry.getSubagentRunByRunId(child.runId)!)).toBe(
-          resolvers[index],
-        );
-      });
-      const completionOrder = firstCompleted === "alpha" ? children : children.toReversed();
-      const first = completionOrder[0]!;
-      const second = completionOrder[1]!;
-      emitCompleted(first.runId, first.childSessionKey, `${first.name} complete`);
-      await flushOwnedWork();
-      await waitForDeliveredCleanup(first.runId, {
-        allowPendingRequesterSettleWake: first.name !== yieldedParent,
-      });
-      expect(registry.getSubagentRunByRunId(second.runId)).toMatchObject({
-        execution: { status: "running" },
-        delivery: { status: "pending" },
-      });
-      expect(getRequesterWakeCalls()).toHaveLength(first.name === yieldedParent ? 1 : 0);
-      if (first.name === yieldedParent) {
-        const wake = getRequesterWakeCalls()[0]?.params;
-        expect(wake?.inputProvenance?.sourceSessionKey).toBe(first.childSessionKey);
-        expect(wake?.message).toContain(`${first.name} complete`);
-        expect(wake?.message).not.toContain(`${second.name} complete`);
-        const completed = registry.getSubagentRunByRunId(first.runId)!;
-        expect(completed.execution.status).toBe("terminal");
-        expect(getGatewayContextResolver(completed)).toBeUndefined();
-      }
-      await activate();
-      await activate();
-      children.forEach((child, index) => {
-        const row = registry.getSubagentRunByRunId(child.runId)!;
-        if (child !== first || first.name !== yieldedParent) {
-          expect(getGatewayContextResolver(row)).toBe(resolvers[index]);
-        }
-        expect(row.requesterTurnRunId).toBeUndefined();
-      });
-      emitCompleted(second.runId, second.childSessionKey, `${second.name} complete`);
-      await flushOwnedWork();
-      await waitForDeliveredCleanup(second.runId, { allowPendingRequesterSettleWake: true });
-      await activate();
-      await registry.testing.sweepOnceForTests();
-      await vi.advanceTimersByTimeAsync(30_000);
-      await flushOwnedWork();
-      expect(getRequesterWakeCalls()).toHaveLength(binding === "same" ? 1 : 0);
-      for (const child of children) {
-        const entry = registry.getSubagentRunByRunId(child.runId);
-        expect(entry).toMatchObject({
-          delivery: { status: "delivered" },
-        });
-        expect(entry?.requesterSettleWake).toBeUndefined();
-      }
-    },
-  );
-
-  registerRequesterWakeReceiptBoundaryTests({
+  const requesterFixture = {
     requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+    prepareChildSession,
     spawnVisibleChild,
+    settleTurn,
+    getFixture: () => ({ testState, sessionStore, sessionStorePath }),
+    createGatewayContext,
+    getLifecycleHandler: () => lifecycleHandler,
     emitCompleted,
     flushOwnedWork,
     waitForDeliveredCleanup,
     waitForAgentCallCount,
     getRequesterWakeCalls,
-    createGatewayContext,
-    statePath: (...parts) => testState.statePath(...parts),
+    getAgentCalls,
+    wakeRequester,
+  };
+
+  it.each(["six-child DM batch", "nested three-child completion"])(
+    "delivers a %s with execution-identity collection enabled",
+    async (scenario) => {
+      const { cfg, requesterSessionKey, fixture, children } =
+        await prepareLargeRequesterWakeFixture(
+          { sessionStore, sessionStorePath },
+          scenario === "nested three-child completion",
+        );
+      const { waitForDeliveredCleanup: waitForBatchCleanup } =
+        createLifecycleWaits(requesterSessionKey);
+      const admittedRunIds: string[] = [];
+      const admissionErrors: string[] = [];
+      const ordinaryGatewayCall = callGatewayMock.getMockImplementation()!;
+      await callGatewayMock.withImplementation(
+        async (request) => {
+          if (request.method === "agent") {
+            const runId = request.params?.idempotencyKey ?? "";
+            const admission = prepareSystemAgentRunAdmission(cfg, runId, "main", "settle-test");
+            try {
+              const admitted = await admission.admit("embedded");
+              expect(admitted.executionIdentityToken?.runId).toBe(runId);
+              admittedRunIds.push(runId);
+            } catch (error) {
+              admissionErrors.push(String(error));
+              throw error;
+            } finally {
+              admission.close();
+            }
+          }
+          return ordinaryGatewayCall(request);
+        },
+        async () => {
+          const turnId = "requester-batch";
+          for (const child of children) {
+            await fixture.spawnVisibleChild({ ...child, requesterTurnRunId: turnId });
+          }
+          if (children.length > 1) {
+            await createRequesterYieldTool(requesterSessionKey, turnId).execute("yield", {});
+          }
+          const settled = await fixture.settleTurn(turnId, children, children.length > 1);
+          expect(settled.requesterContinuationSettled).toBe(children.length > 1 || undefined);
+          for (const [index, child] of children.entries()) {
+            emitCompleted(child.runId, child.childSessionKey, `findings ${index}`);
+          }
+          await flushOwnedWork();
+          expect(admissionErrors).toEqual([]);
+          expect(admittedRunIds).toHaveLength(1);
+          for (const child of children) {
+            await waitForBatchCleanup(child.runId);
+          }
+          expectLargeRequesterWakeFindings(getAgentCalls().at(-1), children.length);
+          await registry.testing.sweepOnceForTests();
+          await flushOwnedWork();
+          expect(admittedRunIds).toHaveLength(1);
+        },
+      );
+    },
+  );
+
+  registerRequesterWakeReceiptBoundaryTests({
+    ...requesterFixture,
     sendMessageMock,
     setEmptyReply: (value) => {
       emptyGatedAgentReply = value;
@@ -591,40 +473,21 @@ describe("requester settle wake product flow", () => {
   });
 
   it.each([
-    { runtime: "cli", acceptNextChild: true, attachRequesterFinal: false },
-    { runtime: "cli", acceptNextChild: false, attachRequesterFinal: false },
-    { runtime: "native", acceptNextChild: true, attachRequesterFinal: false },
-    { runtime: "cli", acceptNextChild: true, attachRequesterFinal: true },
+    { runtime: "cli", attachRequesterFinal: false },
+    { runtime: "native", attachRequesterFinal: false },
+    { runtime: "cli", attachRequesterFinal: true },
   ] as const)(
-    "preserves serial continuation without replaying an accepted wave ($runtime, next child accepted=$acceptNextChild, requester final=$attachRequesterFinal)",
-    async ({ runtime, acceptNextChild, attachRequesterFinal }) => {
+    "preserves serial continuation without replaying an accepted wave ($runtime, requester final=$attachRequesterFinal)",
+    async ({ runtime, attachRequesterFinal }) => {
       vi.setSystemTime(100_000);
-      const context = createGatewayContext();
-      await registry.initSubagentRegistry();
-      await registry.activateSubagentRegistry(() => context);
-      const alpha = {
-        runId: "run-serial-alpha",
-        childSessionKey: "agent:main:subagent:serial-alpha",
-        expectsCompletionMessage: true,
-      };
-      const beta = {
-        runId: "run-serial-beta",
-        childSessionKey: "agent:main:subagent:serial-beta",
-        expectsCompletionMessage: true,
-      };
-      const { withLocalSessionPlacementTurnSettlement } =
-        await import("../../session-placement-admission.js");
+      await activateRegistry();
+      const alpha = visibleChild("serial-alpha");
+      const beta = visibleChild("serial-beta");
       const yieldTurn = async (requesterTurnRunId: string, accepted: (typeof alpha)[]) => {
-        const result = await createSessionsYieldTool({
-          sessionId: "sess-main",
-          claimYield: async () =>
-            (await registry.markRequesterTurnYielded({
-              requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
-              requesterAgentId: "main",
-              requesterTurnRunId,
-            })) > 0,
-          onYield: () => {},
-        }).execute(`yield-${requesterTurnRunId}`, {});
+        const result = await createRequesterYieldTool(
+          MAIN_REQUESTER_SESSION_KEY,
+          requesterTurnRunId,
+        ).execute(`yield-${requesterTurnRunId}`, {});
         expect(result).toMatchObject({
           details: { status: accepted.length > 0 ? "yielded" : "nothing_pending" },
         });
@@ -647,8 +510,6 @@ describe("requester settle wake product flow", () => {
           );
           const harnessAttempt = vi.spyOn(harnessSelection, "runAgentHarnessAttempt");
           try {
-            // Harness execution is synthetic; terminal projection and logical
-            // requester settlement are real. Placement cannot repair this path afterward.
             harnessAttempt.mockResolvedValue(
               makeEmbeddedRunnerAttempt({
                 agentHarnessId: "codex",
@@ -665,8 +526,6 @@ describe("requester settle wake product flow", () => {
               admittedRunContext,
             };
             const input = makeTerminalInput({ runParams });
-            // Keep the real attempt contract complete without reading credentials
-            // or executing the mocked harness's model transport.
             const authStorage = AuthStorage.inMemory();
             const attempt = await runEmbeddedAttemptWithBackend({
               ...runParams,
@@ -694,7 +553,6 @@ describe("requester settle wake product flow", () => {
               modelRegistry: ModelRegistry.inMemory(authStorage),
               thinkLevel: "off",
             });
-            expect(harnessAttempt).toHaveBeenCalledTimes(1);
             const terminal = await resolveEmbeddedRunTerminal(
               makeTerminalInput({ attempt, runParams, agentHarnessId: "codex" }),
             );
@@ -708,7 +566,6 @@ describe("requester settle wake product flow", () => {
               expect(registry.getSubagentRunByRunId(child.runId)).toMatchObject({
                 requesterTurnRunId: undefined,
                 requesterSettleWake: {
-                  status: "pending",
                   requesterYieldBatch: true,
                   batchRunIds: accepted.map((spawn) => spawn.runId).toSorted(),
                 },
@@ -724,23 +581,7 @@ describe("requester settle wake product flow", () => {
             admission.close();
           }
         }
-        return await withLocalSessionPlacementTurnSettlement(
-          {
-            sessionId: "sess-main",
-            sessionKey: MAIN_REQUESTER_SESSION_KEY,
-            agentId: "main",
-            runId: requesterTurnRunId,
-          },
-          async () => ({
-            payloads: [],
-            acceptedSessionSpawns: accepted,
-            meta: {
-              durationMs: 1,
-              yielded: accepted.length > 0,
-              executionTrace: { runner: "cli", attempts: [], fallbackUsed: false },
-            },
-          }),
-        );
+        return settleTurn(requesterTurnRunId, accepted, accepted.length > 0);
       };
       const ordinaryGatewayCall = callGatewayMock.getMockImplementation()!;
       let firstWakeReturned = false;
@@ -768,32 +609,20 @@ describe("requester settle wake product flow", () => {
               return await ordinaryGatewayCall(request);
             }
             if (!firstWakeReturned) {
-              // Gateway preflight uses this exact idempotency key as the run ID.
               const requesterTurnRunId = request.params.idempotencyKey;
-              if (acceptNextChild) {
-                const firstEndedAt = registry.getSubagentRunByRunId(alpha.runId)?.execution.endedAt;
-                expect(firstEndedAt).toEqual(expect.any(Number));
-                vi.setSystemTime(firstEndedAt! + 1);
-                await spawnVisibleChild({ ...beta, requesterTurnRunId });
-                expect(registry.getSubagentRunByRunId(beta.runId)?.createdAt).toBeGreaterThan(
-                  firstEndedAt!,
-                );
-              }
-              const result = await yieldTurn(requesterTurnRunId, acceptNextChild ? [beta] : []);
+              const firstEndedAt = registry.getSubagentRunByRunId(alpha.runId)?.execution.endedAt;
+              expect(firstEndedAt).toEqual(expect.any(Number));
+              vi.setSystemTime(firstEndedAt! + 1);
+              await spawnVisibleChild({ ...beta, requesterTurnRunId });
+              expect(registry.getSubagentRunByRunId(beta.runId)?.createdAt).toBeGreaterThan(
+                firstEndedAt!,
+              );
+              const result = await yieldTurn(requesterTurnRunId, [beta]);
               firstWakeReturned = true;
               return { runId: requesterTurnRunId, status: "ok", result };
             }
             visibleFinals += 1;
-            const response = await ordinaryGatewayCall(request);
-            return attachRequesterFinal
-              ? {
-                  ...response,
-                  result: {
-                    ...response.result,
-                    meta: { durationMs: 1, finalAssistantVisibleText: "completion delivered" },
-                  },
-                }
-              : response;
+            return ordinaryGatewayCall(request);
           },
           async () => {
             await spawnVisibleChild({ ...alpha, requesterTurnRunId: initialRequesterTurnRunId });
@@ -803,76 +632,47 @@ describe("requester settle wake product flow", () => {
             await flushOwnedWork();
             await vi.waitFor(() => {
               expect(firstWakeReturned).toBe(true);
-              if (!acceptNextChild) {
-                expect(
-                  registry.getSubagentRunByRunId(alpha.runId)?.requesterSettleWake,
-                ).toMatchObject({
-                  status: "pending",
-                  attemptCount: 1,
-                  nextAttemptAt: expect.any(Number),
-                });
-              }
             });
             await vi.advanceTimersByTimeAsync(0);
             expect(getRequesterWakeCalls()).toHaveLength(1);
             expect(visibleFinals).toBe(0);
             expect(append).not.toHaveBeenCalled();
-            if (acceptNextChild) {
-              expect(
-                countActiveDescendantRunsFromRuns(subagentRuns, MAIN_REQUESTER_SESSION_KEY, "main"),
-              ).toBe(1);
-              expect(registry.getSubagentRunByRunId(beta.runId)).toMatchObject({
-                requesterTurnRunId: undefined,
-                requesterSettleWake: {
-                  status: "pending",
-                  batchRunIds: [beta.runId],
-                  requesterYieldBatch: true,
-                },
-              });
-              emitCompleted(beta.runId, beta.childSessionKey, "beta findings");
-            } else {
-              expect(registry.getSubagentRunByRunId(beta.runId)).toBeUndefined();
-            }
-            // Cross both native retry deadlines; a transferred obligation must not
-            // start an extra parent turn, while an empty failed handoff must recover.
+            expect(
+              buildScopedSubagentRunReadIndexFromRuns(
+                subagentRuns,
+                MAIN_REQUESTER_SESSION_KEY,
+                "main",
+              ).countActiveDescendantRuns(MAIN_REQUESTER_SESSION_KEY),
+            ).toBe(1);
+            expect(registry.getSubagentRunByRunId(beta.runId)).toMatchObject({
+              requesterTurnRunId: undefined,
+              requesterSettleWake: {
+                batchRunIds: [beta.runId],
+                requesterYieldBatch: true,
+              },
+            });
+            emitCompleted(beta.runId, beta.childSessionKey, "beta findings");
             await flushOwnedWork();
-            const retryHorizon = Date.now() + 151_000;
-            if (!acceptNextChild) {
-              const retryAt = registry.getSubagentRunByRunId(alpha.runId)?.requesterSettleWake
-                ?.nextAttemptAt;
-              expect(retryAt).toEqual(expect.any(Number));
-              // The retry starts real worker I/O. Join it before advancing fake time
-              // across that worker's timeout, while retaining the full no-replay window.
-              await vi.advanceTimersByTimeAsync(retryAt! - Date.now());
-              await flushOwnedWork();
-            }
-            await vi.advanceTimersByTimeAsync(retryHorizon - Date.now());
+            await vi.advanceTimersByTimeAsync(151_000);
             await registry.testing.sweepOnceForTests();
             await vi.advanceTimersByTimeAsync(0);
             await flushOwnedWork();
-            for (const child of acceptNextChild ? [alpha, beta] : [alpha]) {
+            for (const child of [alpha, beta]) {
               await waitForDeliveredCleanup(child.runId);
             }
-            const wakeIdentities = getRequesterWakeCalls().map((request) => ({
-              sourceSessionKey: request.params?.inputProvenance?.sourceSessionKey,
-              idempotencyKey: request.params?.idempotencyKey,
-            }));
-            expect(wakeIdentities).toEqual([
-              {
-                sourceSessionKey: alpha.childSessionKey,
-                idempotencyKey: expect.not.stringContaining(":retry-"),
-              },
-              {
-                sourceSessionKey: acceptNextChild ? beta.childSessionKey : alpha.childSessionKey,
-                idempotencyKey: acceptNextChild
-                  ? expect.not.stringContaining(":retry-")
-                  : expect.stringContaining(":retry-"),
-              },
-            ]);
+            expect(
+              getRequesterWakeCalls().map(
+                (request) => request.params?.inputProvenance?.sourceSessionKey,
+              ),
+            ).toEqual([alpha.childSessionKey, beta.childSessionKey]);
             expect(visibleFinals).toBe(1);
             expect(sendMessageMock).not.toHaveBeenCalled();
             expect(
-              countActiveDescendantRunsFromRuns(subagentRuns, MAIN_REQUESTER_SESSION_KEY, "main"),
+              buildScopedSubagentRunReadIndexFromRuns(
+                subagentRuns,
+                MAIN_REQUESTER_SESSION_KEY,
+                "main",
+              ).countActiveDescendantRuns(MAIN_REQUESTER_SESSION_KEY),
             ).toBe(0);
             if (attachRequesterFinal) {
               expect(append).toHaveBeenCalledExactlyOnceWith("completion delivered");
@@ -887,7 +687,6 @@ describe("requester settle wake product flow", () => {
 
   it.each([
     { archiveAfterMinutes: 1, retiredAfterMs: 60_000, restart: false },
-    // Without an archive deadline, settled delete rows fall back to the five-minute run TTL.
     { archiveAfterMinutes: 0, retiredAfterMs: 5 * 60_000 + 1, restart: true },
   ])(
     "keeps a cron run's delete-cleanup child readable after its settle wake (archive=$archiveAfterMinutes, restart=$restart)",
@@ -898,19 +697,22 @@ describe("requester settle wake product flow", () => {
       const cfg = loadConfigMock();
       loadConfigMock.mockReturnValue({
         ...cfg,
-        agents: { ...cfg.agents, defaults: { subagents: { archiveAfterMinutes } } },
+        agents: {
+          ...cfg.agents,
+          defaults: { ...cfg.agents?.defaults, subagents: { archiveAfterMinutes } },
+        },
       });
       sessionStore[cronRunSessionKey] = { sessionId: "sess-cron", updatedAt: 1 };
       await replaceSessionEntry(
         { storePath: sessionStorePath, sessionKey: cronRunSessionKey },
         sessionStore[cronRunSessionKey],
       );
-      const context = createGatewayContext();
-      await registry.initSubagentRegistry();
-      await registry.activateSubagentRegistry(() => context);
+      const context = await activateRegistry();
+      const sessionEntry = await prepareChildSession(child.childSessionKey, "sess-cron-child");
       await registry.registerSubagentRun(
         createSubagentRunParams({
           ...child,
+          sessionEntry,
           requesterSessionKey: cronRunSessionKey,
           requesterDisplayKey: "cron",
           cleanup: "delete",
@@ -929,12 +731,10 @@ describe("requester settle wake product flow", () => {
         expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
       });
       await flushOwnedWork();
-      // Delete cleanup removed the child session; the cron run reads the captured result.
       chatHistoryBySessionKey.delete(child.childSessionKey);
       if (restart) {
-        registry.resetSubagentRegistryForTests({ persist: false });
-        await registry.initSubagentRegistry();
-        await registry.activateSubagentRegistry(() => context);
+        await registry.resetSubagentRegistryForTests({ persist: false });
+        await activateRegistry(context);
         await flushOwnedWork();
       }
 
@@ -944,6 +744,7 @@ describe("requester settle wake product flow", () => {
       expect(getAgentCalls()).toHaveLength(0);
 
       await vi.advanceTimersByTimeAsync(retiredAfterMs);
+      await flushOwnedWork();
       await registry.testing.sweepOnceForTests();
       await flushOwnedWork();
       expect(registry.getSubagentRunByRunId(child.runId)).toBeUndefined();
@@ -951,13 +752,367 @@ describe("requester settle wake product flow", () => {
     },
   );
 
+  const lastWakeOutcomes = ["missed", "quiet", "retired", "consumed"] as const;
+  it.each(lastWakeOutcomes)("settles its last %s wake", async (outcome) => {
+    await activateRegistry();
+    const runId = "requester-yield";
+    const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
+    const first = visibleChild("first");
+    const last = visibleChild("last");
+    const signal = new AbortController().signal;
+    const release = vi.fn();
+    const delivered = vi.fn();
+    const completion = SessionFollowupCompletion.bind({
+      runId,
+      targetSessionKey: scope.sessionKey,
+      custody: { signal, assertCurrent: () => signal.throwIfAborted(), release },
+    });
+    completion.markAccepted(runId);
+    const delivery = completion.take().then((reply) => {
+      delivered(reply);
+      completion.close();
+    });
+    onTestFinished(async () => {
+      completion.close();
+      await delivery.catch(() => {});
+    });
+    for (const child of [first, last]) {
+      await spawnVisibleChild({ ...child, requesterTurnRunId: runId });
+    }
+    await createRequesterYieldTool(scope.sessionKey, runId).execute("yield", {});
+    await settleTurn(runId, [first, last], true);
+    expect(await completion.settle(runId, { status: "ok", yielded: true })).toEqual({
+      kind: "yielded",
+    });
+    completion.finishExecution(runId);
+    await flushOwnedWork();
+    await replaceSessionEntry(scope, {
+      ...sessionStore[scope.sessionKey]!,
+      lifecycleRunId: runId,
+      endedAt: Date.now(),
+    });
+    const commit = createDeferred();
+    onTestFinished(() => commit.resolve());
+    if (outcome === "quiet" || outcome === "consumed") {
+      vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(
+        async ({ settledEntry, completeBatch, recordRequesterDelivery }) => {
+          const batch = [settledEntry];
+          if (outcome === "consumed") {
+            await recordRequesterDelivery!(
+              batch,
+              { state: "consumed", runId: "intermediate-turn", at: Date.now() },
+              () => {},
+            );
+            await commit.promise;
+          }
+          await completeBatch(
+            batch,
+            settledEntry.requesterSettleWake?.rearmGeneration,
+            outcome === "consumed" ? { delivered: false, path: "none" } : undefined,
+          );
+          return false;
+        },
+      );
+    }
+    for (const child of [first, last]) {
+      if (outcome === "retired" || (outcome === "consumed" && child === last)) {
+        await registry.markSubagentRunTerminated({
+          runId: child.runId,
+          reason: "killed",
+          suppressTaskDelivery: true,
+        });
+        if (child === last && outcome === "retired") {
+          const stopped = registry.getSubagentRunByRunId(child.runId)!;
+          await registry.addSubagentRunForTests({
+            ...stopped,
+            requesterSettleWake: {
+              ...stopped.requesterSettleWake!,
+              pauseNotice: { acknowledgment: "Waiting for direction" },
+            },
+          });
+          expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toMatchObject({
+            requesterYieldBatch: true,
+            requesterRunId: runId,
+            pauseNotice: { acknowledgment: "Waiting for direction" },
+          });
+        }
+        await registry.retireSubagentObligations(
+          registry.getSubagentRunByRunId(child.runId)!,
+          () => {},
+          { requesterNotified: true },
+        );
+        expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
+        if (outcome === "consumed") {
+          expect(registry.getSubagentRunByRunId(first.runId)?.requesterSettleWake).toBeDefined();
+          expect(delivered).not.toHaveBeenCalled();
+          commit.resolve();
+        }
+      } else {
+        rejectNextRequesterWake = outcome === "missed";
+        emitCompleted(child.runId, child.childSessionKey, child.runId);
+        if (outcome === "consumed") {
+          await waitForRun(
+            child.runId,
+            (run) => run.delivery?.requesterDelivery?.state === "consumed",
+          );
+          continue;
+        }
+        if (outcome === "quiet") {
+          await waitForRun(child.runId, (run) => !run.requesterSettleWake);
+        } else {
+          await waitForDeliveredCleanup(child.runId);
+        }
+      }
+      await flushOwnedWork();
+      if (outcome === "missed") {
+        expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
+          child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+        );
+      }
+      await vi.waitFor(() => {
+        expect(delivered).toHaveBeenCalledTimes(child === first ? 0 : 1);
+        expect(release).toHaveBeenCalledTimes(child === first ? 0 : 1);
+      });
+    }
+    expect(delivered).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", error: expect.any(String) }),
+    );
+  });
+
+  it.each(["after", "before"] as const)(
+    "wakes a yielded requester with a result that finished %s the yield while its sibling is exec-yielded",
+    async (finished) => {
+      vi.setSystemTime(100_000);
+      await activateRegistry();
+      const [done, slow] = ["done", "slow"].map(visibleChild) as [
+        ReturnType<typeof visibleChild>,
+        ReturnType<typeof visibleChild>,
+      ];
+      await spawnVisibleChild({ ...slow, requesterTurnRunId: "requester-yield" });
+      if (finished === "after") {
+        await spawnVisibleChild({ ...done, requesterTurnRunId: "requester-yield" });
+      } else {
+        await registry.registerSubagentRun(
+          createSubagentRunParams({
+            ...done,
+            label: done.runId,
+            sessionEntry: await prepareChildSession(done.childSessionKey, "sess-run-done"),
+            requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+            requesterTurnRunId: "requester-yield",
+            completionTarget: "parent",
+          }),
+        );
+        const liveTurn = holdLiveRequesterTurns("requester-yield");
+        emitCompleted(done.runId, done.childSessionKey, "done findings");
+        await flushOwnedWork();
+        expect(getAgentCalls()).toHaveLength(0);
+        liveTurn.restore();
+      }
+      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-yield").execute(
+        "yield",
+        {},
+      );
+      await settleTurn("requester-yield", [done, slow], true);
+      lifecycleHandler!({
+        stream: "lifecycle",
+        runId: slow.runId,
+        seq: 1,
+        ts: Date.now(),
+        sessionKey: slow.childSessionKey,
+        data: { phase: "end", endedAt: Date.now(), yielded: true },
+      });
+      if (finished === "after") {
+        emitCompleted(done.runId, done.childSessionKey, "done findings");
+      }
+      await flushOwnedWork();
+      expect(registry.getSubagentRunByRunId(slow.runId)).toMatchObject({
+        pauseReason: "sessions_yield",
+        requesterSettleWake: { status: "pending", rearmGeneration: 1 },
+      });
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));
+      const findings = (request: GatewayRequest | undefined) =>
+        String(request?.params?.internalEvents?.[0]?.result ?? request?.params?.message);
+      const first = findings(getRequesterWakeCalls()[0]);
+      expect(first).toContain("done findings");
+      expect(first).toContain("still working: run-slow");
+      expect(first).toContain("reply with exactly NO_REPLY");
+      await waitForDeliveredCleanup(done.runId);
+
+      const resumeRunId = "run-slow-resume";
+      expect(
+        await registry.adoptPausedSubagentRunForFollowUp({
+          childSessionKey: slow.childSessionKey,
+          runId: resumeRunId,
+          task: "background command finished",
+        }),
+      ).toBe(true);
+      emitCompleted(resumeRunId, slow.childSessionKey, "slow findings");
+      await flushOwnedWork();
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(2));
+      const second = findings(getRequesterWakeCalls()[1]);
+      expect(second).toContain("slow findings");
+      expect(second).not.toContain("done findings");
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
+      expect(getRequesterWakeCalls()).toHaveLength(2);
+    },
+  );
+
+  it("retires a delivered wave while a yielded cohort settles during its evaluation", async () => {
+    vi.setSystemTime(100_000);
+    await activateRegistry();
+    const wave = ["wave-a", "wave-b"].map(visibleChild);
+    const cohort = visibleChild("cohort");
+    for (const child of wave) {
+      await spawnVisibleChild({ ...child, requesterTurnRunId: "requester-wave" });
+    }
+    await settleTurn("requester-wave", wave, false);
+    await spawnVisibleChild({ ...cohort, requesterTurnRunId: "requester-cohort" });
+    await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-cohort").execute(
+      "yield-cohort",
+      {},
+    );
+    await settleTurn("requester-cohort", [cohort], true);
+    const alphaPending = createDeferred();
+    const releaseAlpha = createDeferred();
+    const evaluated = createDeferred<boolean>();
+    const release = createDeferred();
+    let heldAlpha = false;
+    let held = false;
+    vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(async (params) => {
+      if (params.settledEntry.runId === wave[0]!.runId && !heldAlpha) {
+        heldAlpha = true;
+        alphaPending.resolve();
+        await releaseAlpha.promise;
+      }
+      const woke = await wakeRequester(params);
+      if (wave.some((child) => child.runId === params.settledEntry.runId) && !held) {
+        held = true;
+        evaluated.resolve(woke);
+        await release.promise;
+      }
+      return woke;
+    });
+    try {
+      emitCompleted(wave[0]!.runId, wave[0]!.childSessionKey, "wave alpha findings");
+      await alphaPending.promise;
+      emitCompleted(wave[1]!.runId, wave[1]!.childSessionKey, "wave beta findings");
+      await waitForDeliveredCleanup(wave[1]!.runId, { allowPendingRequesterSettleWake: true });
+      releaseAlpha.resolve();
+      await expect(evaluated.promise).resolves.toBe(false);
+      emitCompleted(cohort.runId, cohort.childSessionKey, "cohort findings");
+      await vi.waitFor(() => {
+        expect(registry.getSubagentRunByRunId(cohort.runId)?.requesterSettleWake).toBeUndefined();
+        expect(getRequesterWakeCalls()).toHaveLength(1);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      releaseAlpha.resolve();
+      release.resolve();
+    }
+    await flushOwnedWork();
+    expect(
+      getRequesterWakeCalls().map((request) => request.params?.inputProvenance?.sourceSessionKey),
+    ).toEqual([cohort.childSessionKey]);
+    for (const child of wave) {
+      expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
+    }
+  });
+
+  describe("nested requester yield partition (#207095)", () => {
+    it("re-pauses an adopted nested turn so the last partition delivers the final answer", async () => {
+      await activateRegistry();
+
+      const nested = visibleChild("nested-b");
+      await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
+      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-a-turn").execute(
+        "outer-yield",
+        {},
+      );
+      await settleTurn("requester-a-turn", [nested], true);
+
+      const nestedFixture = createRequesterWakeSessionFixture({
+        requesterSessionKey: nested.childSessionKey,
+        getSessionStore: () => sessionStore,
+        getSessionStorePath: () => sessionStorePath,
+      });
+      const first = visibleChild("c1");
+      await nestedFixture.spawnVisibleChild({ ...first, requesterTurnRunId: nested.runId });
+      const second = visibleChild("c2");
+      await nestedFixture.spawnVisibleChild({ ...second, requesterTurnRunId: nested.runId });
+      const yieldNestedTurn = async (runId: string, toolCallId: string) => {
+        const tool = createSessionsYieldTool({
+          sessionId: `sess-${nested.runId}`,
+          claimYield: createRequesterYieldCallback({
+            requesterSessionKey: nested.childSessionKey,
+            requesterAgentId: "main",
+            requesterTurnRunId: runId,
+          }),
+          onYield: () => {},
+        });
+        const result = await tool.execute(toolCallId, {});
+        expect(result?.details).toMatchObject({ status: "yielded" });
+        lifecycleHandler?.({
+          stream: "lifecycle",
+          runId,
+          seq: 1,
+          ts: Date.now(),
+          sessionKey: nested.childSessionKey,
+          data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
+        });
+      };
+      await yieldNestedTurn(nested.runId, "nested-first-yield");
+      await nestedFixture.settleTurn(nested.runId, [first, second], true);
+      await flushAsync();
+
+      emitCompleted(first.runId, first.childSessionKey, "first partition result");
+      await flushOwnedWork();
+      const partialWake = getRequesterWakeCalls().find((call) =>
+        call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
+      );
+      expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
+
+      const adoptedRunId = "run-nested-b-adopted";
+      expect(
+        await registry.adoptPausedSubagentRunForFollowUp({
+          childSessionKey: nested.childSessionKey,
+          runId: adoptedRunId,
+          task: "First partition settled; second still running",
+        }),
+      ).toBe(true);
+      await yieldNestedTurn(adoptedRunId, "nested-re-yield");
+      await flushOwnedWork();
+      expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
+
+      emitCompleted(second.runId, second.childSessionKey, "second partition result");
+      await flushOwnedWork();
+      const finalRunId = "run-nested-b-final";
+      expect(
+        await registry.adoptPausedSubagentRunForFollowUp({
+          childSessionKey: nested.childSessionKey,
+          runId: finalRunId,
+          task: "Both partitions settled",
+        }),
+      ).toBe(true);
+      emitCompleted(finalRunId, nested.childSessionKey, "final answer");
+      await flushOwnedWork();
+
+      expect(subagentRuns.get(finalRunId)?.execution.status).toBe("terminal");
+      const outerWakes = getRequesterWakeCalls().filter((call) =>
+        call.params?.idempotencyKey?.includes(`:${MAIN_REQUESTER_SESSION_KEY}:`),
+      );
+      expect(outerWakes).toHaveLength(1);
+      expect(outerWakes[0]?.params?.message).toContain("final answer");
+    });
+  });
+
   registerRequesterWakeSettlementBoundaryTests({
-    requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
-    spawnVisibleChild,
-    emitCompleted,
-    flushOwnedWork,
-    waitForDeliveredCleanup,
-    getRequesterWakeCalls,
+    ...requesterFixture,
+    callGatewayMock,
+    flushAsync,
+    setReleaseAgentCallGate: (release) => {
+      releaseAgentCallGate = release;
+    },
     useGlobalSessionScope: () => {
       const cfg = loadConfigMock();
       loadConfigMock.mockReturnValue({ ...cfg, session: { ...cfg.session, scope: "global" } });

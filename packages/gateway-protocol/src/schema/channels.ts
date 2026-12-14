@@ -1,16 +1,20 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
+import {
+  TALK_CAPTURE_SCOPED_EVENT_TYPES,
+  TALK_EVENT_TYPES,
+  TALK_TURN_SCOPED_EVENT_TYPES,
+} from "../talk-event-vocabulary.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString, SecretInputSchema } from "./primitives.js";
 import { GatewayEventLoopHealthSchema } from "./runtime-vitals.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
-// Browser clients, Gateway relays, and channel adapters share this Talk vocabulary.
 export const TalkModeParamsSchema = closedObject({
   enabled: Type.Boolean(),
   phase: Type.Optional(Type.String()),
 });
 
-/** Reads Talk configuration; secrets are included only for trusted callers. */
 export const TalkConfigParamsSchema = closedObject({
   includeSecrets: Type.Optional(Type.Boolean()),
 });
@@ -32,107 +36,30 @@ export const TalkSpeakParamsSchema = closedObject({
   latencyTier: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
-/**
- * One-shot text-to-speech request rendered with the configured TTS provider
- * chain (unlike `talk.speak`, which pins the Talk-mode provider).
- */
 export const TtsSpeakParamsSchema = closedObject({
   text: NonEmptyString,
 });
 
-const TalkModeSchema = Type.Union([
-  Type.Literal("realtime"),
-  Type.Literal("stt-tts"),
-  Type.Literal("transcription"),
+const TalkModeSchema = stringLiteralUnion(["realtime", "stt-tts", "transcription"]);
+
+const TalkTransportSchema = stringLiteralUnion([
+  "webrtc",
+  "provider-websocket",
+  "gateway-relay",
+  "managed-room",
 ]);
 
-/** Transport families; browser clients branch on this value to choose setup flow. */
-const TalkTransportSchema = Type.Union([
-  Type.Literal("webrtc"),
-  Type.Literal("provider-websocket"),
-  Type.Literal("gateway-relay"),
-  Type.Literal("managed-room"),
-]);
+const TalkBrainSchema = stringLiteralUnion(["agent-consult", "direct-tools", "none"]);
 
-const TalkBrainSchema = Type.Union([
-  Type.Literal("agent-consult"),
-  Type.Literal("direct-tools"),
-  Type.Literal("none"),
-]);
+const TalkAgentControlModeSchema = stringLiteralUnion(["status", "steer", "cancel", "followup"]);
 
-const TalkAgentControlModeSchema = Type.Union([
-  Type.Literal("status"),
-  Type.Literal("steer"),
-  Type.Literal("cancel"),
-  Type.Literal("followup"),
-]);
+const TalkEventTypeSchema = stringLiteralUnion(TALK_EVENT_TYPES);
 
-const TalkEventTypeSchema = Type.Union([
-  Type.Literal("session.started"),
-  Type.Literal("session.ready"),
-  Type.Literal("session.closed"),
-  Type.Literal("session.error"),
-  Type.Literal("session.replaced"),
-  Type.Literal("turn.started"),
-  Type.Literal("turn.ended"),
-  Type.Literal("turn.cancelled"),
-  Type.Literal("capture.started"),
-  Type.Literal("capture.stopped"),
-  Type.Literal("capture.cancelled"),
-  Type.Literal("capture.once"),
-  Type.Literal("input.audio.delta"),
-  Type.Literal("input.audio.committed"),
-  Type.Literal("transcript.delta"),
-  Type.Literal("transcript.done"),
-  Type.Literal("output.text.delta"),
-  Type.Literal("output.text.done"),
-  Type.Literal("output.audio.started"),
-  Type.Literal("output.audio.delta"),
-  Type.Literal("output.audio.done"),
-  Type.Literal("tool.call"),
-  Type.Literal("tool.progress"),
-  Type.Literal("tool.result"),
-  Type.Literal("tool.error"),
-  Type.Literal("usage.metrics"),
-  Type.Literal("latency.metrics"),
-  Type.Literal("health.changed"),
-]);
-
-/** Event types that must carry a turn id for client-side stream correlation. */
-const TURN_SCOPED_TALK_EVENT_TYPES = [
-  "turn.started",
-  "turn.ended",
-  "turn.cancelled",
-  "input.audio.delta",
-  "input.audio.committed",
-  "transcript.delta",
-  "transcript.done",
-  "output.text.delta",
-  "output.text.done",
-  "output.audio.started",
-  "output.audio.delta",
-  "output.audio.done",
-  "tool.call",
-  "tool.progress",
-  "tool.result",
-  "tool.error",
-];
-
-/** Capture lifecycle events must include capture id to avoid cross-turn ambiguity. */
-const CAPTURE_SCOPED_TALK_EVENT_TYPES = [
-  "capture.started",
-  "capture.stopped",
-  "capture.cancelled",
-  "capture.once",
-];
-
-/** Builds JSON Schema conditional requirements while avoiding reserved word syntax. */
 function requireJsonSchemaProperties(properties: string[]): Record<string, { required: string[] }> {
   const conditionalRequirementKey = ["th", "en"].join("");
   return Object.fromEntries([[conditionalRequirementKey, { required: properties }]]);
 }
 
-/** Canonical Talk event envelope emitted to browser, relay, and channel consumers. */
 export const TalkEventSchema = Type.Object(
   {
     id: NonEmptyString,
@@ -157,14 +84,14 @@ export const TalkEventSchema = Type.Object(
     allOf: [
       {
         if: {
-          properties: { type: { enum: TURN_SCOPED_TALK_EVENT_TYPES } },
+          properties: { type: { enum: TALK_TURN_SCOPED_EVENT_TYPES } },
           required: ["type"],
         },
         ...requireJsonSchemaProperties(["turnId"]),
       },
       {
         if: {
-          properties: { type: { enum: CAPTURE_SCOPED_TALK_EVENT_TYPES } },
+          properties: { type: { enum: TALK_CAPTURE_SCOPED_EVENT_TYPES } },
           required: ["type"],
         },
         ...requireJsonSchemaProperties(["captureId"]),
@@ -173,8 +100,6 @@ export const TalkEventSchema = Type.Object(
   },
 );
 
-// Voice ids compose into transcript idempotency keys (`voice:<id>:<entry>`), so the
-// charset excludes the `:` delimiter to keep distinct id pairs collision-free.
 const VoiceIdString = Type.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" });
 
 export const TalkClientCreateParamsSchema = closedObject({
@@ -193,11 +118,11 @@ export const TalkClientCreateParamsSchema = closedObject({
   brain: Type.Optional(TalkBrainSchema),
   capabilities: Type.Optional(
     Type.Array(
-      Type.Union([
-        Type.Literal("camera-frame"),
-        Type.Literal("voice-transcript"),
-        Type.Literal("gateway-control-v1"),
-        Type.Literal("voice-selection"),
+      stringLiteralUnion([
+        "camera-frame",
+        "voice-transcript",
+        "gateway-control-v1",
+        "voice-selection",
       ]),
       { uniqueItems: true },
     ),
@@ -213,12 +138,11 @@ export const TalkClientToolCallParamsSchema = closedObject({
   relaySessionId: Type.Optional(NonEmptyString),
 });
 
-/** One finalized transcript item from a client-owned Talk session. */
 export const TalkClientTranscriptParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   voiceSessionId: VoiceIdString,
   entryId: VoiceIdString,
-  role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
+  role: stringLiteralUnion(["user", "assistant"]),
   text: NonEmptyString,
   timestamp: Type.Optional(Type.Number()),
 });
@@ -228,7 +152,6 @@ export const TalkClientCloseParamsSchema = closedObject({
   voiceSessionId: VoiceIdString,
 });
 
-/** Result for client-owned transcript and close mutations. */
 export const TalkClientMutationResultSchema = closedObject({
   ok: Type.Literal(true),
 });
@@ -238,6 +161,12 @@ export const TalkClientToolCallResultSchema = closedObject({
   idempotencyKey: NonEmptyString,
   agentId: NonEmptyString,
   agentSessionKey: NonEmptyString,
+});
+
+export const TalkClientSayParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  voiceSessionId: VoiceIdString,
+  text: Type.String({ minLength: 1, maxLength: 1024 }),
 });
 
 export const TalkClientSteerParamsSchema = closedObject({
@@ -254,7 +183,7 @@ export const TalkAgentControlResultSchema = closedObject({
   active: Type.Boolean(),
   queued: Type.Optional(Type.Boolean()),
   aborted: Type.Optional(Type.Boolean()),
-  target: Type.Optional(Type.Union([Type.Literal("embedded_run"), Type.Literal("reply_run")])),
+  target: Type.Optional(stringLiteralUnion(["embedded_run", "reply_run"])),
   reason: Type.Optional(Type.String()),
   message: Type.String(),
   speak: Type.Boolean(),
@@ -272,6 +201,7 @@ export const TalkAgentControlResultSchema = closedObject({
 
 export const TalkSessionCreateParamsSchema = closedObject({
   sessionKey: Type.Optional(Type.String()),
+  recoverDraft: Type.Optional(Type.Literal(true)),
   voiceChangeId: Type.Optional(NonEmptyString),
   capabilities: Type.Optional(Type.Array(Type.Literal("voice-selection"), { uniqueItems: true })),
   spawnedBy: Type.Optional(NonEmptyString),
@@ -295,19 +225,15 @@ export const TalkSessionAppendAudioParamsSchema = closedObject({
   timestamp: Type.Optional(Type.Number()),
 });
 
-/** Cancels currently streaming Talk output without necessarily ending the turn. */
 export const TalkSessionCancelOutputParamsSchema = closedObject({
   sessionId: NonEmptyString,
   turnId: Type.Optional(Type.String()),
   reason: Type.Optional(Type.String()),
 });
 
-/** Reports whether a Talk output cancellation applied to the requested turn. */
 export const TalkSessionCancelOutputResultSchema = closedObject({
   ok: Type.Literal(true),
-  status: Type.Optional(
-    Type.Union([Type.Literal("applied"), Type.Literal("stale"), Type.Literal("idle")]),
-  ),
+  status: Type.Optional(stringLiteralUnion(["applied", "stale", "idle"])),
   turnId: Type.Optional(NonEmptyString),
 });
 
@@ -332,15 +258,18 @@ export const TalkSessionSteerParamsSchema = closedObject({
 
 export const TalkSessionCloseParamsSchema = closedObject({
   sessionId: NonEmptyString,
+  disposition: Type.Optional(stringLiteralUnion(["abort", "detach"])),
+  discard: Type.Optional(Type.Boolean()),
 });
 
 export const TalkCatalogParamsSchema = closedObject({
   provider: Type.Optional(NonEmptyString),
   model: Type.Optional(NonEmptyString),
+  sessionKey: Type.Optional(NonEmptyString),
 });
 
 const TalkCatalogAudioFormatProperties = {
-  encoding: Type.Union([Type.Literal("pcm16"), Type.Literal("g711_ulaw")]),
+  encoding: stringLiteralUnion(["pcm16", "g711_ulaw"]),
   sampleRateHz: Type.Integer({ minimum: 1 }),
   channels: Type.Integer({ minimum: 1 }),
 };
@@ -349,12 +278,27 @@ const TalkCatalogProviderSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
   configured: Type.Boolean(),
+  apiKeyRequired: Type.Optional(Type.Literal(true)),
+  authRoute: Type.Optional(stringLiteralUnion(["api-key", "chatgpt-sign-in"])),
   aliases: Type.Optional(Type.Array(NonEmptyString)),
   models: Type.Optional(Type.Array(Type.String())),
   voices: Type.Optional(Type.Array(Type.String())),
   activeVoices: Type.Optional(Type.Array(Type.String())),
   activeVoiceSelectionPolicy: Type.Optional(Type.Literal("allowlist-default")),
   voicesByModel: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()))),
+  modelFamilySettings: Type.Optional(
+    closedObject({
+      family: NonEmptyString,
+      unlistedModelVoices: Type.Literal("active"),
+      unsupportedTransports: Type.Array(TalkTransportSchema),
+      gatewayRelayHandlesAgentConsult: Type.Boolean(),
+      hint: closedObject({
+        titleKey: NonEmptyString,
+        descriptionKey: NonEmptyString,
+        readyKey: NonEmptyString,
+      }),
+    }),
+  ),
   defaultModel: Type.Optional(Type.String()),
   modes: Type.Optional(Type.Array(TalkModeSchema)),
   transports: Type.Optional(Type.Array(TalkTransportSchema)),
@@ -368,10 +312,27 @@ const TalkCatalogProviderSchema = closedObject({
   supportsSessionResumption: Type.Optional(Type.Boolean()),
 });
 
-const TalkCatalogProviderGroupSchema = closedObject({
+const TalkCatalogProviderGroupProperties = {
   ready: Type.Optional(Type.Boolean()),
   activeProvider: Type.Optional(Type.String()),
   providers: Type.Array(TalkCatalogProviderSchema),
+};
+
+const TalkCatalogProviderGroupSchema = closedObject(TalkCatalogProviderGroupProperties);
+
+const TalkCatalogTranscriptionGroupSchema = closedObject({
+  ...TalkCatalogProviderGroupProperties,
+  source: Type.Optional(
+    stringLiteralUnion([
+      "talk",
+      "streaming",
+      "streaming-auto",
+      "voice-model",
+      "media-understanding",
+    ]),
+  ),
+  mediaProviders: Type.Optional(Type.Array(TalkCatalogProviderSchema)),
+  streamingProviders: Type.Optional(Type.Array(TalkCatalogProviderSchema)),
 });
 
 export const TalkCatalogResultSchema = closedObject({
@@ -379,14 +340,14 @@ export const TalkCatalogResultSchema = closedObject({
   transports: Type.Array(TalkTransportSchema),
   brains: Type.Array(TalkBrainSchema),
   speech: TalkCatalogProviderGroupSchema,
-  transcription: TalkCatalogProviderGroupSchema,
+  transcription: TalkCatalogTranscriptionGroupSchema,
   realtime: TalkCatalogProviderGroupSchema,
 });
 
 const BrowserRealtimeAudioContractSchema = closedObject({
-  inputEncoding: Type.Union([Type.Literal("pcm16"), Type.Literal("g711_ulaw")]),
+  inputEncoding: stringLiteralUnion(["pcm16", "g711_ulaw"]),
   inputSampleRateHz: Type.Integer({ minimum: 1 }),
-  outputEncoding: Type.Union([Type.Literal("pcm16"), Type.Literal("g711_ulaw")]),
+  outputEncoding: stringLiteralUnion(["pcm16", "g711_ulaw"]),
   outputSampleRateHz: Type.Integer({ minimum: 1 }),
 });
 
@@ -398,6 +359,7 @@ export const TalkSessionCreateResultSchema = closedObject({
   brain: TalkBrainSchema,
   relaySessionId: Type.Optional(NonEmptyString),
   transcriptionSessionId: Type.Optional(NonEmptyString),
+  recoverDraft: Type.Optional(Type.Literal(true)),
   handoffId: Type.Optional(NonEmptyString),
   roomId: Type.Optional(NonEmptyString),
   roomUrl: Type.Optional(NonEmptyString),
@@ -408,7 +370,17 @@ export const TalkSessionCreateResultSchema = closedObject({
   expiresAt: Type.Optional(Type.Number()),
 });
 
-/** Generic success result for Talk session lifecycle calls. */
+export const TalkDictationRecoveryParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  recordingId: Type.String({ minLength: 1, maxLength: 128, pattern: "^\\S+$" }),
+});
+
+export const TalkDictationRecoveryResultSchema = Type.Union([
+  closedObject({ status: Type.Literal("pending") }),
+  closedObject({ status: Type.Literal("ready"), text: NonEmptyString }),
+  closedObject({ status: Type.Literal("unavailable") }),
+]);
+
 export const TalkSessionOkResultSchema = closedObject({
   ok: Type.Boolean(),
 });
@@ -443,7 +415,6 @@ const BrowserRealtimeJsonPcmWebSocketSessionSchema = closedObject({
 const BrowserRealtimeGatewayRelaySessionSchema = closedObject({
   provider: NonEmptyString,
   transport: Type.Literal("gateway-relay"),
-  // Server-owned: older gateways omit it and clients derive it from relaySessionId.
   voiceSessionId: Type.Optional(NonEmptyString),
   relaySessionId: NonEmptyString,
   audio: BrowserRealtimeAudioContractSchema,
@@ -455,7 +426,6 @@ const BrowserRealtimeGatewayRelaySessionSchema = closedObject({
 const BrowserRealtimeManagedRoomSessionSchema = closedObject({
   provider: NonEmptyString,
   transport: Type.Literal("managed-room"),
-  // Server-owned rooms carry no client voice bookkeeping yet.
   voiceSessionId: Type.Optional(NonEmptyString),
   roomUrl: NonEmptyString,
   token: Type.Optional(Type.String()),
@@ -471,7 +441,6 @@ export const TalkClientCreateResultSchema = Type.Union([
   BrowserRealtimeManagedRoomSessionSchema,
 ]);
 
-/** Secret-bearing provider fields; extra provider options remain provider-owned. */
 const TalkProviderConfigSchema = Type.Object(
   { apiKey: Type.Optional(SecretInputSchema) },
   { additionalProperties: true },
@@ -492,9 +461,7 @@ const TalkRealtimeConfigSchema = closedObject({
   prefixPaddingMs: Type.Optional(Type.Integer({ minimum: 0 })),
   reasoningEffort: Type.Optional(Type.String({ minLength: 1 })),
   brain: Type.Optional(TalkBrainSchema),
-  consultRouting: Type.Optional(
-    Type.Union([Type.Literal("provider-direct"), Type.Literal("force-agent-consult")]),
-  ),
+  consultRouting: Type.Optional(stringLiteralUnion(["provider-direct", "force-agent-consult"])),
 });
 
 const ResolvedTalkConfigSchema = closedObject({
@@ -563,12 +530,6 @@ export const ChannelsStatusParamsSchema = closedObject({
   channel: Type.Optional(NonEmptyString),
 });
 
-/**
- * Per-account channel status snapshot.
- *
- * This is intentionally schema-light so new channel-specific metadata can ship
- * without a gateway protocol update; known fields stay documented for UI use.
- */
 const ChannelAccountSnapshotSchema = Type.Object(
   {
     accountId: NonEmptyString,
@@ -645,13 +606,7 @@ export const ChannelsStatusResultSchema = closedObject({
       closedObject({
         channel: NonEmptyString,
         accountId: NonEmptyString,
-        kind: Type.Union([
-          Type.Literal("intent"),
-          Type.Literal("permissions"),
-          Type.Literal("config"),
-          Type.Literal("auth"),
-          Type.Literal("runtime"),
-        ]),
+        kind: stringLiteralUnion(["intent", "permissions", "config", "auth", "runtime"]),
         message: Type.String(),
         fix: Type.Optional(Type.String()),
       }),
@@ -682,7 +637,6 @@ const QrDataUrlSchema = Type.String({
   pattern: "^data:image/png;base64,",
 });
 
-/** Waits for web login completion or the next QR code. */
 export const WebLoginWaitParamsSchema = closedObject({
   channel: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -691,8 +645,6 @@ export const WebLoginWaitParamsSchema = closedObject({
   currentQrDataUrl: Type.Optional(QrDataUrlSchema),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type TalkEvent = Static<typeof TalkEventSchema>;
 export type TalkModeParams = Static<typeof TalkModeParamsSchema>;
 export type TalkCatalogParams = Static<typeof TalkCatalogParamsSchema>;
@@ -701,6 +653,7 @@ export type TalkConfigParams = Static<typeof TalkConfigParamsSchema>;
 export type TalkConfigResult = Static<typeof TalkConfigResultSchema>;
 export type TalkClientCreateParams = Static<typeof TalkClientCreateParamsSchema>;
 export type TalkClientCreateResult = Static<typeof TalkClientCreateResultSchema>;
+export type TalkClientSayParams = Static<typeof TalkClientSayParamsSchema>;
 export type TalkClientSteerParams = Static<typeof TalkClientSteerParamsSchema>;
 export type TalkAgentControlResult = Static<typeof TalkAgentControlResultSchema>;
 export type TalkClientToolCallParams = Static<typeof TalkClientToolCallParamsSchema>;
@@ -710,6 +663,7 @@ export type TalkClientCloseParams = Static<typeof TalkClientCloseParamsSchema>;
 export type TalkClientMutationResult = Static<typeof TalkClientMutationResultSchema>;
 export type TalkSessionCreateParams = Static<typeof TalkSessionCreateParamsSchema>;
 export type TalkSessionCreateResult = Static<typeof TalkSessionCreateResultSchema>;
+export type TalkDictationRecoveryResult = Static<typeof TalkDictationRecoveryResultSchema>;
 export type TalkSessionAppendAudioParams = Static<typeof TalkSessionAppendAudioParamsSchema>;
 export type TalkSessionCancelOutputParams = Static<typeof TalkSessionCancelOutputParamsSchema>;
 export type TalkSessionCancelOutputResult = Static<typeof TalkSessionCancelOutputResultSchema>;

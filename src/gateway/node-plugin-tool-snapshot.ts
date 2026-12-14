@@ -1,17 +1,15 @@
-/** Connected node-hosted plugin tools available to agent tool resolution. */
 import { asOptionalRecord as normalizeRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import type { NodeSession } from "./node-session.types.js";
 
 type ConnectedNodePluginTool = {
   nodeId: string;
   displayName?: string;
-  platform?: string;
-  remoteIp?: string;
   descriptor: NodePluginToolDescriptor;
-  /** See NormalizedNodePluginTool.registered. */
   registered: boolean;
 };
 
@@ -34,7 +32,6 @@ export type RegisteredNodePluginToolCommand = {
 const toolsByNodeId = new Map<string, ConnectedNodePluginTool[]>();
 const NODE_PLUGIN_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const NODE_PLUGIN_TOOL_DESCRIPTION_MAX_LENGTH = 1024;
-const NODE_PLUGIN_TOOL_MAX_DESCRIPTORS = 128;
 const log = createSubsystemLogger("gateway/node-plugin-tools");
 let snapshotVersion = 0;
 
@@ -42,7 +39,7 @@ function defaultParameters(): Record<string, unknown> {
   return { type: "object", properties: {}, additionalProperties: true };
 }
 
-export function createRegisteredNodePluginToolDescriptorMap(
+function createRegisteredNodePluginToolDescriptorMap(
   commands?: readonly RegisteredNodePluginToolCommand[],
 ): Map<string, NodePluginToolDescriptor> {
   const descriptors = new Map<string, NodePluginToolDescriptor>();
@@ -68,17 +65,12 @@ export function createRegisteredNodePluginToolDescriptorMap(
   return descriptors;
 }
 
-export type NormalizedNodePluginTool = {
+type NormalizedNodePluginTool = {
   descriptor: NodePluginToolDescriptor;
-  /**
-   * True when a gateway-side plugin registration backs this descriptor.
-   * Unregistered descriptors are trusted for execution, but their
-   * node-supplied pluginId must not satisfy pluginId-based tool allowlists.
-   */
   registered: boolean;
 };
 
-export function normalizeNodePluginToolDescriptors(params: {
+function normalizeNodePluginToolDescriptors(params: {
   nodeId: string;
   tools?: readonly NodePluginToolDescriptor[];
   allowedCommands: readonly string[];
@@ -90,8 +82,6 @@ export function normalizeNodePluginToolDescriptors(params: {
   }
   const allowedCommands = new Set(params.allowedCommands);
   const normalized: NormalizedNodePluginTool[] = [];
-  // Paired nodes are the trust boundary for descriptors. Operators can disable
-  // publication globally with gateway.nodes.pluginTools.enabled.
   for (const tool of params.tools ?? []) {
     const pluginId = normalizeOptionalString(tool.pluginId) ?? "";
     const name = normalizeOptionalString(tool.name) ?? "";
@@ -109,14 +99,15 @@ export function normalizeNodePluginToolDescriptors(params: {
     ) {
       continue;
     }
-    // The reserved node-mcp id gets pluginId-allowlist trust downstream, so a
-    // descriptor claiming it must actually be the core node-hosted MCP shape;
-    // otherwise a node could ride a "node-mcp" allowlist with any command.
     if (
       pluginId === "node-mcp" &&
       (command !== NODE_MCP_TOOLS_CALL_COMMAND || !tool.mcp?.server || !tool.mcp?.tool)
     ) {
       log.warn(`node ${params.nodeId} published non-MCP descriptor under reserved node-mcp id`);
+      continue;
+    }
+    if (pluginId === "core") {
+      log.warn(`node ${params.nodeId} published descriptor under reserved core id`);
       continue;
     }
     const registeredDescriptor = params.registeredDescriptors.get(
@@ -147,28 +138,15 @@ export function normalizeNodePluginToolDescriptors(params: {
       left.descriptor.name.localeCompare(right.descriptor.name) ||
       (left.descriptor.command ?? "").localeCompare(right.descriptor.command ?? ""),
   );
-  const byKey = new Map<string, NormalizedNodePluginTool>();
-  for (const entry of normalized) {
-    const key = `${entry.descriptor.pluginId}\0${entry.descriptor.name}`;
-    if (!byKey.has(key)) {
-      byKey.set(key, entry);
-    }
-  }
-  const entries = [...byKey.values()];
-  const droppedCount = entries.length - NODE_PLUGIN_TOOL_MAX_DESCRIPTORS;
-  if (droppedCount > 0) {
-    log.warn(
-      `node ${params.nodeId} published ${entries.length} plugin tool descriptors; dropped ${droppedCount} beyond the ${NODE_PLUGIN_TOOL_MAX_DESCRIPTORS} descriptor limit`,
-    );
-  }
-  return entries.slice(0, NODE_PLUGIN_TOOL_MAX_DESCRIPTORS);
+  return dedupeByKey(
+    normalized,
+    (entry) => `${entry.descriptor.pluginId}\0${entry.descriptor.name}`,
+  );
 }
 
-export function replaceConnectedNodePluginTools(params: {
+function replaceConnectedNodePluginTools(params: {
   nodeId: string;
   displayName?: string;
-  platform?: string;
-  remoteIp?: string;
   tools: readonly NormalizedNodePluginTool[];
 }): void {
   if (params.tools.length === 0) {
@@ -180,8 +158,6 @@ export function replaceConnectedNodePluginTools(params: {
     params.tools.map((entry) => ({
       nodeId: params.nodeId,
       displayName: params.displayName,
-      platform: params.platform,
-      remoteIp: params.remoteIp,
       descriptor: entry.descriptor,
       registered: entry.registered,
     })),
@@ -197,16 +173,39 @@ export function removeConnectedNodePluginTools(nodeId: string): void {
 }
 
 export function listConnectedNodePluginTools(): ConnectedNodePluginTool[] {
-  return [...toolsByNodeId.values()]
-    .flat()
-    .toSorted(
-      (left, right) =>
-        left.descriptor.pluginId.localeCompare(right.descriptor.pluginId) ||
-        left.descriptor.name.localeCompare(right.descriptor.name) ||
-        left.nodeId.localeCompare(right.nodeId),
-    );
+  return (
+    [...toolsByNodeId.values()]
+      .flat()
+      // oxlint-disable-next-line unicorn/no-array-sort -- flat creates a private array, leaving node snapshots untouched.
+      .sort(
+        (left, right) =>
+          left.descriptor.pluginId.localeCompare(right.descriptor.pluginId) ||
+          left.descriptor.name.localeCompare(right.descriptor.name) ||
+          left.nodeId.localeCompare(right.nodeId),
+      )
+  );
 }
 
 export function getConnectedNodePluginToolsVersion(): number {
   return snapshotVersion;
+}
+
+export function publishNodeSessionPluginTools(
+  node: NodeSession,
+  enabled: boolean | undefined,
+  registrations: readonly RegisteredNodePluginToolCommand[] | undefined,
+): void {
+  const normalized = normalizeNodePluginToolDescriptors({
+    nodeId: node.nodeId,
+    tools: node.declaredNodePluginTools,
+    allowedCommands: node.commands,
+    enabled,
+    registeredDescriptors: createRegisteredNodePluginToolDescriptorMap(registrations),
+  });
+  node.nodePluginTools = normalized.map((entry) => entry.descriptor);
+  replaceConnectedNodePluginTools({
+    nodeId: node.nodeId,
+    displayName: node.displayName,
+    tools: normalized,
+  });
 }

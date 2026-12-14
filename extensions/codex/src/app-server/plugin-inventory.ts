@@ -9,7 +9,6 @@ import type {
 import {
   CODEX_PLUGINS_MARKETPLACE_NAME,
   CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME,
-  resolveCodexPluginsPolicy,
   type CodexPluginMarketplaceName,
   type ResolvedCodexPluginPolicy,
   type ResolvedCodexPluginsPolicy,
@@ -21,13 +20,20 @@ import type {
 import type { CodexAppServerRequestResult, v2 } from "./protocol.js";
 
 const CODEX_PLUGINS_REMOTE_MARKETPLACE_NAME = `${CODEX_PLUGINS_MARKETPLACE_NAME}-remote`;
-// Codex serves the curated catalog under this wire name for API-key/Bedrock
-// accounts (codex-rs/core-plugins is_openai_curated_marketplace_name). It is
-// the same logical catalog, so configured `openai-curated` plugins resolve
-// from it and marketplace refs normalize back to CODEX_PLUGINS_MARKETPLACE_NAME.
 const CODEX_PLUGINS_API_MARKETPLACE_NAME = "openai-api-curated";
 
 export type CodexPluginRuntimeRequest = (method: string, params?: unknown) => Promise<unknown>;
+
+export function createCodexAppInventoryRequest(params: {
+  request: CodexPluginRuntimeRequest;
+  threadId?: string;
+}): CodexAppInventoryRequest {
+  return async (method, requestParams) =>
+    (await params.request(
+      method,
+      params.threadId ? { ...requestParams, threadId: params.threadId } : requestParams,
+    )) as CodexAppServerRequestResult<typeof method>;
+}
 
 type CodexPluginMarketplaceResponse = v2.PluginInstalledResponse | v2.PluginListResponse;
 
@@ -38,7 +44,6 @@ export type CodexPluginMarketplaceRef = {
 };
 
 type CodexPluginInventoryDiagnosticCode =
-  | "disabled"
   | "marketplace_missing"
   | "plugin_missing"
   | "plugin_disabled"
@@ -57,9 +62,7 @@ export type CodexPluginOwnedApp = {
   id: string;
   name: string;
   accessible: boolean;
-  enabled: boolean;
-  needsAuth: boolean;
-  /** Current non-read-only tool keys; absent when Codex omits tool metadata. */
+  toolSummaries?: CodexAppInventorySnapshot["apps"][number]["toolSummaries"];
   approvalOverrideToolConfigKeys?: readonly string[];
 };
 
@@ -68,7 +71,6 @@ type CodexPluginInventoryRecord = {
   summary: v2.PluginSummary;
   detail?: v2.PluginDetail;
   activationRequired: boolean;
-  authRequired: boolean;
   appOwnership: "proven" | "ambiguous" | "none";
   ownedAppIds: string[];
   apps: CodexPluginOwnedApp[];
@@ -82,13 +84,13 @@ export type CodexPluginInventory = {
 };
 
 type ReadCodexPluginInventoryParams = {
-  pluginConfig?: unknown;
-  policy?: ResolvedCodexPluginsPolicy;
+  policy: ResolvedCodexPluginsPolicy;
   request: CodexPluginRuntimeRequest;
   appCache?: CodexAppInventoryCache;
   appCacheKey?: string;
   appInventoryCacheKey?: string;
   configCwd?: string;
+  threadId?: string;
   metadataCache?: CodexPluginMetadataCache;
   nowMs?: number;
   suppressAppInventoryRefresh?: boolean;
@@ -97,23 +99,10 @@ type ReadCodexPluginInventoryParams = {
 export async function readCodexPluginInventory(
   params: ReadCodexPluginInventoryParams,
 ): Promise<CodexPluginInventory> {
-  const policy = params.policy ?? resolveCodexPluginsPolicy(params.pluginConfig);
-  if (!policy.enabled) {
-    return {
-      policy,
-      records: [],
-      diagnostics: [
-        {
-          code: "disabled",
-          message: "Native Codex plugin support is disabled.",
-        },
-      ],
-    };
-  }
-
+  const { policy } = params;
   const appInventory = readCachedAppInventory(params);
-  const installedPlugins = await readInstalledCodexPluginMetadata({ ...params, policy });
-  const pluginCatalogs = new Map<string, Promise<v2.PluginListResponse>>();
+  const installedPlugins = await readInstalledCodexPluginMetadata(params);
+  const pluginCatalogs = new Map<string | undefined, v2.PluginListResponse>();
 
   const diagnostics: CodexPluginInventoryDiagnostic[] = [];
   const records: CodexPluginInventoryRecord[] = [];
@@ -140,20 +129,13 @@ export async function readCodexPluginInventory(
       pluginPolicy.enabled &&
       pluginPolicy.marketplaceName !== CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME
     ) {
-      // Installed snapshots exclude uninstalled plugins. Read only the
-      // explicitly configured marketplace; non-curated packages still require
-      // an owner-issued install command before they can be activated.
-      const requestParams = buildPluginCatalogRequestParams(params, pluginPolicy.marketplaceName);
-      const catalogKey = JSON.stringify([
-        requestParams,
-        pluginMetadataCatalogScope(pluginPolicy.marketplaceName),
-      ]);
+      const catalogKey = pluginMetadataCatalogScope(pluginPolicy.marketplaceName);
       let catalog = pluginCatalogs.get(catalogKey);
       if (!catalog) {
-        catalog = listCodexPluginMetadata(params, pluginPolicy.marketplaceName);
+        catalog = await listCodexPluginMetadata(params, pluginPolicy.marketplaceName);
         pluginCatalogs.set(catalogKey, catalog);
       }
-      listed = await catalog;
+      listed = catalog;
       resolvedPlugin = findConfiguredMarketplacePlugin(listed, pluginPolicy);
     }
     const hasMarketplace = listed.marketplaces.some((marketplace) =>
@@ -199,11 +181,7 @@ export async function readCodexPluginInventory(
       summary,
       diagnostics,
     );
-    const ownedAppIds =
-      detail?.apps
-        .map((app) => app.id)
-        .filter(Boolean)
-        .toSorted() ?? [];
+    const ownedAppIds = detail?.apps.map((app) => app.id).filter(Boolean) ?? [];
     const appOwnership = detail?.apps.length
       ? "proven"
       : appInventory?.snapshot?.apps.some((app) => app.pluginDisplayNames.includes(summary.name))
@@ -236,14 +214,12 @@ export async function readCodexPluginInventory(
       activationRequired:
         pluginPolicy.enabled &&
         (unavailableByMarketplacePolicy || !summary.installed || !summary.enabled),
-      authRequired: apps.some((app) => app.needsAuth || !app.accessible),
       appOwnership,
       ownedAppIds: Array.from(new Set([...ownedAppIds, ...apps.map((app) => app.id)])).toSorted(),
       apps,
     });
   }
 
-  // Saved configuration is a discovery request, not proof of a runtime plugin.
   const missingKeys = new Set<string>();
   for (const diagnostic of diagnostics) {
     if (diagnostic.code === "plugin_missing" || diagnostic.code === "marketplace_missing") {
@@ -264,7 +240,6 @@ export async function readCodexPluginInventory(
   };
 }
 
-/** Finds a configured plugin only in its authorized marketplace identity. */
 export function findCodexMarketplacePluginSummary(
   listed: CodexPluginMarketplaceResponse,
   marketplaceName: CodexPluginMarketplaceName,
@@ -279,7 +254,6 @@ export function findCodexMarketplacePluginSummary(
     : undefined;
 }
 
-/** Builds plugin/read or plugin/install params from a marketplace reference. */
 export function pluginReadParams(
   marketplace: CodexPluginMarketplaceRef,
   pluginName: string,
@@ -302,13 +276,7 @@ export function resolveRecoverableCodexPluginConfigKeys(params: {
   return params.policy.pluginPolicies
     .filter(
       (pluginPolicy) =>
-        pluginPolicy.enabled &&
-        !isSettledMissingPluginPolicy({
-          pluginPolicy,
-          metadataCache: params.metadataCache,
-          appCacheKey: params.appCacheKey,
-          configCwd: params.configCwd,
-        }),
+        pluginPolicy.enabled && !isSettledMissingPluginPolicy({ ...params, pluginPolicy }),
     )
     .map((pluginPolicy) => pluginPolicy.configKey)
     .toSorted();
@@ -329,25 +297,22 @@ export async function listCodexPluginMetadata(
   if (!params.metadataCache || !params.appCacheKey) {
     return (await params.request("plugin/list", requestParams)) as v2.PluginListResponse;
   }
-  const snapshot = await params.metadataCache.load({
+  return await params.metadataCache.load({
     appCacheKey: params.appCacheKey,
     queryKind: "curated-global",
     requestParams,
     catalogScope: pluginMetadataCatalogScope(marketplaceName),
     request: async (method, listedParams) =>
       (await params.request(method, listedParams)) as v2.PluginListResponse,
-    // Upstream can fail open to local-only results when fetching remote
-    // catalogs. Never settle a negative without the requested marketplace.
     cacheable: (response: v2.PluginListResponse) =>
       response.marketplaces.some((marketplace) =>
         marketplaceMatchesConfiguredName(marketplace, marketplaceName),
       ),
   });
-  return snapshot.response;
 }
 
 async function readInstalledCodexPluginMetadata(
-  params: ReadCodexPluginInventoryParams & { policy: ResolvedCodexPluginsPolicy },
+  params: ReadCodexPluginInventoryParams,
 ): Promise<v2.PluginInstalledResponse> {
   const requestParams = (
     params.configCwd ? { cwds: [params.configCwd] } : {}
@@ -355,14 +320,12 @@ async function readInstalledCodexPluginMetadata(
   if (!params.metadataCache || !params.appCacheKey) {
     return (await params.request("plugin/installed", requestParams)) as v2.PluginInstalledResponse;
   }
-  const snapshot = await params.metadataCache.load({
+  return await params.metadataCache.load({
     appCacheKey: params.appCacheKey,
     queryKind: "installed",
     requestParams,
     request: async (method, installedParams) =>
       (await params.request(method, installedParams)) as v2.PluginInstalledResponse,
-    // Codex can fail open to local-only marketplaces when its remote installed
-    // fetch fails. Never settle a snapshot that cannot prove a configured owner.
     cacheable: (response) =>
       params.policy.pluginPolicies.every((pluginPolicy) => {
         if (!pluginPolicy.enabled && !params.policy.allowAllPlugins) {
@@ -371,7 +334,6 @@ async function readInstalledCodexPluginMetadata(
         return Boolean(findConfiguredMarketplacePlugin(response, pluginPolicy));
       }),
   });
-  return snapshot.response;
 }
 
 function isSettledMissingPluginPolicy(params: {
@@ -397,7 +359,7 @@ function isSettledMissingPluginPolicy(params: {
     queryKind === "curated-global"
       ? pluginMetadataCatalogScope(params.pluginPolicy.marketplaceName)
       : undefined,
-  )?.response;
+  );
   if (!listed) {
     return false;
   }
@@ -432,11 +394,9 @@ function readCachedAppInventory(
   if (!params.appCache || !params.appCacheKey) {
     return undefined;
   }
-  const request: CodexAppInventoryRequest = async (method, requestParams) =>
-    (await params.request(method, requestParams)) as CodexAppServerRequestResult<typeof method>;
   return params.appCache.read({
     key: params.appInventoryCacheKey ?? params.appCacheKey,
-    request,
+    request: createCodexAppInventoryRequest(params),
     nowMs: params.nowMs,
     suppressRefresh: params.suppressAppInventoryRefresh,
   });
@@ -449,13 +409,16 @@ async function readPluginDetail(
   summary: v2.PluginSummary,
   diagnostics: CodexPluginInventoryDiagnostic[],
 ): Promise<v2.PluginDetail | undefined> {
-  if (marketplace.remoteMarketplaceName && !summary.remotePluginId) {
+  const unavailable = (message: () => string) => {
     diagnostics.push({
       code: "plugin_detail_unavailable",
       plugin: pluginPolicy,
-      message: `${pluginPolicy.pluginName} detail unavailable: Codex did not return a remote plugin id.`,
+      message: `${pluginPolicy.pluginName} detail unavailable: ${message()}`,
     });
     return undefined;
+  };
+  if (marketplace.remoteMarketplaceName && !summary.remotePluginId) {
+    return unavailable(() => "Codex did not return a remote plugin id.");
   }
   try {
     const response = (await params.request(
@@ -469,14 +432,7 @@ async function readPluginDetail(
     )) as v2.PluginReadResponse;
     return response.plugin;
   } catch (error) {
-    diagnostics.push({
-      code: "plugin_detail_unavailable",
-      plugin: pluginPolicy,
-      message: `${pluginPolicy.pluginName} detail unavailable: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    });
-    return undefined;
+    return unavailable(() => (error instanceof Error ? error.message : String(error)));
   }
 }
 
@@ -498,7 +454,6 @@ function resolveOwnedApps(params: {
     return [];
   }
   const appInfos = params.appInventory?.snapshot?.apps ?? [];
-  const installedApps = params.appInventory?.snapshot?.installedApps ?? [];
   return detailApps
     .map((app) => {
       const info = findCodexAppById(appInfos, app.id);
@@ -507,35 +462,27 @@ function resolveOwnedApps(params: {
           id: app.id,
           name: app.name,
           accessible: false,
-          enabled: false,
-          needsAuth: true,
         };
       }
-      return Object.assign(
-        toCodexPluginOwnedAccountApp(info, findCodexAppById(installedApps, info.id)),
-        { name: app.name },
-      );
+      const ownedApp = toCodexPluginOwnedAccountApp(info);
+      ownedApp.name = app.name;
+      return ownedApp;
     })
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
 export function toCodexPluginOwnedAccountApp(
   app: CodexAppInventorySnapshot["apps"][number],
-  installedApp: v2.InstalledApp | undefined,
 ): CodexPluginOwnedApp {
   return {
     id: app.id,
     name: app.name,
     accessible: true,
-    enabled: installedApp?.enabled ?? false,
-    // Modern plugin summaries carry no auth bit; account-authorized
-    // app/read metadata is the canonical connector access proof.
-    needsAuth: false,
+    ...(app.toolSummaries ? { toolSummaries: app.toolSummaries } : {}),
     ...resolveOwnedAppApprovalOverrideKeys(app),
   };
 }
 
-/** Returns current tool keys whose overrides could bypass the requested reviewer. */
 function resolveOwnedAppApprovalOverrideKeys(
   app: Pick<CodexAppServerRequestResult<"app/read">["apps"][number], "name" | "toolSummaries">,
 ): Pick<CodexPluginOwnedApp, "approvalOverrideToolConfigKeys"> {
@@ -544,9 +491,6 @@ function resolveOwnedAppApprovalOverrideKeys(
   }
   const appName = app.name.trim();
   const prefixes = [...new Set([appName, appName.toLowerCase()])].filter(Boolean);
-  // Agents: app/read includes disabled tools. Keep every non-read-only alias,
-  // including collisions with read-only titles; retired names cannot authorize
-  // a current tool and must not prevent the entire app from being admitted.
   const keys = new Set<string>();
   for (const tool of app.toolSummaries) {
     if (tool.isReadOnly) {
@@ -586,7 +530,6 @@ function findConfiguredMarketplacePlugin(
   plugin: Pick<ResolvedCodexPluginPolicy, "marketplaceName" | "pluginName">,
 ): { marketplace: v2.PluginMarketplaceEntry; summary: v2.PluginSummary } | undefined {
   if (plugin.marketplaceName === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME) {
-    // Workspace display names are not unique; use the exact configured catalog id.
     const marketplace = listed.marketplaces.find(
       (entry) => entry.name === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME,
     );

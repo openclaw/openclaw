@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Cron scratch CLI: private per-job prompt context reads and compare-and-swap writes.
 import type { Command } from "commander";
 import type {
   CronScratchGetResult,
@@ -11,17 +10,6 @@ import { CronCliError } from "./cron-cli-error.js";
 import { createCronOutputCommand } from "./output-mode.js";
 import { handleCronCliError, printCronJson, requireCronJobId } from "./shared.js";
 import { readCronScratchContent } from "./trigger-options.js";
-
-function parseExpectedRevision(value: string | undefined): number | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const revision = parseStrictNonNegativeInteger(value);
-  if (revision === undefined) {
-    throw new CronCliError("--expected-revision must be a non-negative integer");
-  }
-  return revision;
-}
 
 export function registerCronScratchCommand(cron: Command) {
   addGatewayClientOptions(
@@ -43,8 +31,6 @@ export function registerCronScratchCommand(cron: Command) {
           if (mutations > 1) {
             throw new CronCliError("choose only one of --set, --file, or --unset");
           }
-          // Inline writes with a valid explicit revision already have their CAS input.
-          // Keep the initial read before file/stdin consumption and input errors.
           let expectedRevision =
             mutations === 1 &&
             opts.expectedRevision !== undefined &&
@@ -65,8 +51,11 @@ export function registerCronScratchCommand(cron: Command) {
               }
               return;
             }
-            expectedRevision =
-              parseExpectedRevision(opts.expectedRevision) ?? current.currentRevision;
+            const explicitRevision = parseStrictNonNegativeInteger(opts.expectedRevision);
+            if (opts.expectedRevision !== undefined && explicitRevision === undefined) {
+              throw new CronCliError("--expected-revision must be a non-negative integer");
+            }
+            expectedRevision = explicitRevision ?? current.currentRevision;
           }
 
           const content = opts.unset

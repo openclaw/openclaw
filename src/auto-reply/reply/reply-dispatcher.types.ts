@@ -1,7 +1,18 @@
-import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
+import type {
+  ProgressContinuationCapability,
+  ProgressContinuationReceipt,
+} from "../../channels/progress-continuation.js";
+import type { TypingCallbacks } from "../../channels/typing.js";
+import type { HumanDelayConfig } from "../../config/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
+import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import type { ReplyPayload } from "../types.js";
-import type { NormalizeReplyOutcome } from "./normalize-reply-skip-reason.js";
+import type {
+  NormalizeReplyOutcome,
+  NormalizeReplySkipReason,
+} from "./normalize-reply-skip-reason.js";
+import type { ResponsePrefixContext } from "./response-prefix-template.js";
 
 export type ReplyDispatchKind = "tool" | "block" | "final";
 
@@ -20,28 +31,24 @@ export type ReplyDispatchSettledCounts = {
 export type ReplyDispatchReceipt = {
   counts: Record<ReplyDispatchKind, ReplyDispatchSettledCounts>;
   anyVisibleDelivered: boolean;
-  /** Delivery is queued or ambiguous; another send could duplicate it. */
   hasPendingDelivery?: true;
 };
 
-export function mapReplyDispatchCounts<T>(
+export function mapReplyDispatchCounts<T, R>(
   counts: Record<ReplyDispatchKind, T>,
-  select: (counts: T) => number,
-): Record<ReplyDispatchKind, number> {
+  select: (counts: T) => R,
+): Record<ReplyDispatchKind, R> {
   return { tool: select(counts.tool), block: select(counts.block), final: select(counts.final) };
 }
 
 export type ReplyFollowupAdmissionBarrierTimeoutPolicy = {
-  /** Absolute failsafe for owner activity that never settles. */
   maxTimeoutMs: number;
-  /** Extend by another default settle interval while bounded owner work remains active. */
   shouldExtend: () => boolean;
 };
 
 export type ReplyDispatchRuntimeInfo = {
   kind: ReplyDispatchKind;
   assistantMessageIndex?: number;
-  /** Display identity for replies in a configured multi-agent group. */
   participant?: { agentId: string; name: string };
   /** @internal Claim direct-send custody immediately before recipient-visible platform I/O. */
   onPlatformSendDispatch?: () => Promise<void>;
@@ -49,8 +56,17 @@ export type ReplyDispatchRuntimeInfo = {
   assertPlatformSendAuthorized?: () => void;
   /** @internal Bind this delivery's host-owned completion to a transformed payload. */
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
-  /** @internal Transfer this waiting reply's existing progress card to its current task owner. */
-  adoptProgressContinuation?: ProgressContinuationCapability["adopt"];
+  /** @internal Hand this waiting reply's live progress draft to the children it waits on. */
+  adoptProgressDraft?: ProgressContinuationCapability["adopt"];
+  /**
+   * @deprecated The 2026.9.8 receipt handoff. The host never offers it, so adapters
+   * that check for it keep ordinary waiting-reply delivery. Use `adoptProgressDraft`;
+   * removal requires an announced ordinary stable release window.
+   */
+  adoptProgressContinuation?: (
+    this: void,
+    receipt: ProgressContinuationReceipt,
+  ) => Promise<boolean>;
 };
 
 export type ReplyDispatchBeforeDeliver = (
@@ -58,10 +74,53 @@ export type ReplyDispatchBeforeDeliver = (
   info: ReplyDispatchRuntimeInfo,
 ) => Promise<ReplyPayload | null> | ReplyPayload | null;
 
-/** An owner-declared settlement budget for one before-delivery callback. */
 export type ReplyDispatchBeforeDeliverOptions = {
-  /** Positive finite per-callback deadline in milliseconds; omit for the dispatcher default. */
   timeoutMs?: number;
+};
+
+export type ReplyDispatcherOptions = {
+  deliver: (payload: ReplyPayload, info: ReplyDispatchRuntimeInfo) => Promise<unknown>;
+  deliverPrepared?: (plan: OutboundPayloadPlan, info: ReplyDispatchRuntimeInfo) => Promise<unknown>;
+  pendingFinalDeliveryAdmission?: "deliver";
+  silentReplyContext?: {
+    cfg?: OpenClawConfig;
+    sessionKey?: string;
+    surface?: string;
+    conversationType?: SilentReplyConversationType;
+  };
+  responsePrefix?: string;
+  transformReplyPayload?: (payload: ReplyPayload) => ReplyPayload | null;
+  responsePrefixContext?: ResponsePrefixContext;
+  responsePrefixContextProvider?: () => ResponsePrefixContext;
+  onHeartbeatStrip?: () => void;
+  onIdle?: () => Promise<void> | void;
+  onError?: (err: unknown, info: ReplyDispatchRuntimeInfo) => Promise<void> | void;
+  propagateRetryableNoSendFailure?: boolean;
+  onSkip?: (
+    payload: ReplyPayload,
+    info: ReplyDispatchRuntimeInfo & { reason: NormalizeReplySkipReason },
+  ) => void;
+  humanDelay?: HumanDelayConfig;
+  beforeDeliver?: ReplyDispatchBeforeDeliver;
+  beforeDeliverOptions?: ReplyDispatchBeforeDeliverOptions;
+  onBeforeDeliverCancelled?: (
+    payload: ReplyPayload,
+    info: ReplyDispatchRuntimeInfo,
+  ) => Promise<void> | void;
+  onDeliverySettled?: (info: ReplyDispatchRuntimeInfo) => void;
+  resolveFollowupAdmissionBarrierTimeoutPolicy?: (context: {
+    queuedCounts: Readonly<Record<ReplyDispatchKind, number>>;
+    humanDelayBudgetMs: number;
+  }) => ReplyFollowupAdmissionBarrierTimeoutPolicy | undefined;
+};
+
+export type ReplyDispatcherWithTypingOptions = Omit<ReplyDispatcherOptions, "onIdle"> & {
+  typingCallbacks?: TypingCallbacks;
+  onReplyStart?: () => Promise<void> | void;
+  onIdle?: () => Promise<void> | void;
+  onSettled?: () => unknown;
+  onFreshSettledDelivery?: () => unknown;
+  onCleanup?: () => void;
 };
 
 export type ReplyDispatcher = {
@@ -73,7 +132,6 @@ export type ReplyDispatcher = {
   sendToolResult: (payload: ReplyPayload) => boolean;
   sendBlockReply: (payload: ReplyPayload) => boolean;
   sendFinalReply: (payload: ReplyPayload) => boolean;
-  /** Preserve prepared text and fields through dispatch without raw directive parsing. */
   sendPreparedReply?: (kind: ReplyDispatchKind, plan: OutboundPayloadPlan) => boolean;
   appendBeforeDeliver?: (
     hook: ReplyDispatchBeforeDeliver,
@@ -81,14 +139,13 @@ export type ReplyDispatcher = {
   ) => void;
   supportsSettledReceipt?: true;
   waitForIdle: () => Promise<void | ReplyDispatchReceipt>;
-  /** @deprecated Remove in the next Plugin SDK major; retains admission-time counts. */
+  /** @deprecated Use settled delivery receipts; this retains admission-time counts. */
   getQueuedCounts: () => Record<ReplyDispatchKind, number>;
-  /** @deprecated Remove in the next Plugin SDK major; derived from settled receipts. */
+  /** @deprecated Read cancellation counts from settled delivery receipts. */
   getCancelledCounts?: () => Record<ReplyDispatchKind, number>;
-  /** @deprecated Remove in the next Plugin SDK major; derived from settled receipts. */
+  /** @deprecated Read failure counts from settled delivery receipts. */
   getFailedCounts: () => Record<ReplyDispatchKind, number>;
   markComplete: () => void;
-  /** Owner-declared deadline for holding queued follow-ups behind all queued deliveries. */
   resolveFollowupAdmissionBarrierTimeoutPolicy?: () =>
     | ReplyFollowupAdmissionBarrierTimeoutPolicy
     | undefined;

@@ -21,10 +21,7 @@ import {
   assertExecApprovalMutationPersistenceCurrent,
   type ExecApprovalMutationPersistence,
 } from "./exec-approval-recovery.js";
-import {
-  prepareExecApprovalSettlement,
-  prepareExecApprovalStorageFailure,
-} from "./exec-approval-results.js";
+import { prepareExecApprovalSettlement } from "./exec-approval-results.js";
 import type {
   OperatorApprovalRecord,
   OperatorApprovalKind,
@@ -34,10 +31,8 @@ import type {
 } from "./operator-approval-store.js";
 import { getOperatorApprovalResolutionKey } from "./operator-approval-store.rows.js";
 
-// Node ask-fallback replay uses the same grace anchor as manager binding retention.
 export const EXEC_APPROVAL_RESOLVED_ENTRY_GRACE_MS = 15_000;
 
-/** Observer retirement is not an approval verdict or a durable expiry. */
 export class ApprovalObserverClosedError extends Error {
   constructor() {
     super("Gateway approval observer closed");
@@ -80,7 +75,6 @@ export type PendingEntry<TPayload> = {
   >;
 };
 
-/** Owns local observations and genuine decision effects, never durable decision policy. */
 export abstract class ExecApprovalLifecycle<TPayload> {
   protected readonly pending = new Map<string, PendingEntry<TPayload>>();
   protected retired = false;
@@ -104,12 +98,21 @@ export abstract class ExecApprovalLifecycle<TPayload> {
 
   protected emitLifecycle(event: OperatorApprovalLifecycleEvent): void {
     try {
-      this.recordLifecyclePublication(event, this.options.onLifecycle !== undefined);
+      const { record } = event;
+      const entry = this.pending.get(record.id);
+      if (this.options.onLifecycle !== undefined && event.phase === "terminal" && entry) {
+        entry.terminalPublication = {
+          kind: record.kind,
+          runtimeEpoch: record.runtimeEpoch,
+          status: record.status,
+          decision: record.decision,
+          terminalReason: record.terminalReason,
+          resolvedAtMs: record.resolvedAtMs,
+          updatedAtMs: record.updatedAtMs,
+        };
+      }
       this.options.onLifecycle?.(event);
-    } catch {
-      // Stream fanout is observational. It must never change approval truth or
-      // prevent the durable first-answer transition from releasing its waiter.
-    }
+    } catch {}
   }
 
   protected retainUncertainVerdict(
@@ -118,7 +121,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
   ): void {
     const entry = record ? this.pending.get(record.id) : undefined;
     if (entry && entry.record === record && record.resolvedAtMs === undefined) {
-      // Retries retain the original owner and cannot erase possible auto-review provenance.
       entry.uncertainVerdict ??= uncertainty;
       if (uncertainty.autoReview && !entry.uncertainVerdict.autoReview?.committedResolutionKey) {
         entry.uncertainVerdict.autoReview = uncertainty.autoReview;
@@ -142,7 +144,16 @@ export abstract class ExecApprovalLifecycle<TPayload> {
   }
 
   protected settleLocalStorageFailure(recordId: string): void {
-    this.settleLocalEntry(prepareExecApprovalStorageFailure(recordId, Date.now()));
+    this.settleLocalEntry({
+      recordId,
+      decision: "deny",
+      resolvedAtMs: Date.now(),
+      resolvedBy: "storage-error",
+      resolverKind: "system",
+      status: "denied",
+      terminalReason: "storage-corrupt",
+      retainForManagerLifetime: true,
+    });
   }
 
   protected settleLocalFromStore(
@@ -155,20 +166,18 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     const liveRecord = entry?.record;
     const uncertainty = entry?.uncertainVerdict;
     let observedSource: ExecApprovalResolutionSource = "operator";
-    if (localResolutionSource === undefined && uncertainty) {
+    if (
+      localResolutionSource === undefined &&
+      uncertainty?.autoReview &&
+      record.status === "allowed" &&
+      record.decision === "allow-once"
+    ) {
       if (
-        uncertainty.autoReview &&
-        record.status === "allowed" &&
-        record.decision === "allow-once"
+        uncertainty.autoReview.committedResolutionKey === getOperatorApprovalResolutionKey(record)
       ) {
-        if (
-          uncertainty.autoReview.committedResolutionKey === getOperatorApprovalResolutionKey(record)
-        ) {
-          observedSource = "auto-review";
-        } else if (record.resolver?.kind === "runtime") {
-          // Runtime IDs are shared by operator and auto-review callers, including null IDs.
-          return false;
-        }
+        observedSource = "auto-review";
+      } else if (record.resolver?.kind === "runtime") {
+        return false;
       }
     }
     const settlement = prepareExecApprovalSettlement({
@@ -196,11 +205,20 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return settled;
   }
 
-  /** Settle one durable terminal transition and report whether this manager published it. */
   async reconcileDurableTerminal(record: OperatorApprovalRecord): Promise<boolean> {
     await this.waitForMutations(record.id);
     this.settleLocalFromStore(record);
-    return this.wasTerminalPublished(record);
+    const published = this.pending.get(record.id)?.terminalPublication;
+    return (
+      published !== undefined &&
+      published.kind === record.kind &&
+      published.runtimeEpoch === record.runtimeEpoch &&
+      published.status === record.status &&
+      published.decision === record.decision &&
+      published.terminalReason === record.terminalReason &&
+      published.resolvedAtMs === record.resolvedAtMs &&
+      published.updatedAtMs === record.updatedAtMs
+    );
   }
 
   protected reportError(
@@ -212,9 +230,7 @@ export abstract class ExecApprovalLifecycle<TPayload> {
         ...context,
         approvalKind: this.approvalKind,
       });
-    } catch {
-      // Reporting is observational; the lifecycle owner keeps the original outcome.
-    }
+    } catch {}
   }
 
   beginClose(): void {
@@ -242,8 +258,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
           handoff.cancel();
         }
       }
-      // Recorded handoffs still need their binding for projection and allow-once consumption.
-      // Unanswered authority promises are discarded locally, never resolved as a decision.
       if (entry.handoffRetainCount === 0 && !this.work.hasPendingWork) {
         this.pending.delete(id);
       }
@@ -268,7 +282,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return this.work.track(() => runWithRetainedGatewayRootWork(run));
   }
 
-  /** Accepted mutations retain their result and any committed handoff through retirement. */
   protected trackMutation<T>(run: () => Promise<T>, recordId?: string): Promise<T> {
     const entry = recordId === undefined ? undefined : this.pending.get(recordId);
     const previous = entry?.mutation;
@@ -290,7 +303,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return result;
   }
 
-  /** Native readers cannot publish ahead of the accepted winner's process-local provenance. */
   protected async waitForMutations(recordId: string): Promise<boolean> {
     let waited = false;
     for (
@@ -302,41 +314,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
       await mutation;
     }
     return waited;
-  }
-
-  /** Keep publication identity with the waiter, including durable storage-repair outcomes. */
-  protected recordLifecyclePublication(
-    event: OperatorApprovalLifecycleEvent,
-    hasPublisher: boolean,
-  ): void {
-    const entry = this.pending.get(event.record.id);
-    if (!hasPublisher || event.phase !== "terminal" || !entry) {
-      return;
-    }
-    const record = event.record;
-    entry.terminalPublication = {
-      kind: record.kind,
-      runtimeEpoch: record.runtimeEpoch,
-      status: record.status,
-      decision: record.decision,
-      terminalReason: record.terminalReason,
-      resolvedAtMs: record.resolvedAtMs,
-      updatedAtMs: record.updatedAtMs,
-    };
-  }
-
-  protected wasTerminalPublished(record: OperatorApprovalRecord): boolean {
-    const published = this.pending.get(record.id)?.terminalPublication;
-    return (
-      published !== undefined &&
-      published.kind === record.kind &&
-      published.runtimeEpoch === record.runtimeEpoch &&
-      published.status === record.status &&
-      published.decision === record.decision &&
-      published.terminalReason === record.terminalReason &&
-      published.resolvedAtMs === record.resolvedAtMs &&
-      published.updatedAtMs === record.updatedAtMs
-    );
   }
 
   protected canUseRetainedBinding(): boolean {
@@ -370,7 +347,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return decision.promise;
   }
 
-  /** Registers the real effect before an observer can leave or a synchronous verdict can win. */
   registerDecisionHandoff(
     recordId: string,
     run: (decision: ExecApprovalDecision | null) => Promise<void>,
@@ -384,11 +360,9 @@ export abstract class ExecApprovalLifecycle<TPayload> {
         if (!entry.handoffs.delete(handoff)) {
           return;
         }
-        // Pending approvals stay idle; only a real transition retains its current root.
         const active = this.work.track(() =>
           runWithRetainedGatewayRootWork(async () => {
             try {
-              // Register now, but preserve the original post-settlement callback ordering.
               await Promise.resolve();
               await run(decision);
             } finally {
@@ -415,18 +389,14 @@ export abstract class ExecApprovalLifecycle<TPayload> {
   protected observeEntry<T>(entry: PendingEntry<TPayload>, completion: Promise<T>): Promise<T> {
     const signal = getAsyncWorkSignal();
     return new Promise<T>((resolve, reject) => {
-      let settled = false;
       const finish = (settle: () => void) => {
-        if (settled) {
+        if (!this.observers.delete(onClose)) {
           return;
         }
-        settled = true;
-        this.observers.delete(onClose);
         signal?.removeEventListener("abort", onClose);
         settle();
       };
       const onClose = () => {
-        // The recorded fact wins even when close precedes its promise continuation.
         if (entry.record.resolvedAtMs === undefined) {
           finish(() => reject(new ApprovalObserverClosedError()));
         }
@@ -475,7 +445,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
       delete pending.record.decision;
     } else {
       pending.record.decision = params.decision;
-      // Only explicit decisions carry a source; expiry cannot authorize auto-review replay.
       pending.record.resolutionSource = params.resolutionSource ?? "operator";
     }
     pending.record.resolvedBy = params.resolvedBy;
@@ -528,7 +497,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
       : (entry.handoffReleasedAtMs ?? entry.record.resolvedAtMs);
   }
 
-  /** Final release starts a fresh grace only while the manager still owns its lifecycle. */
   retainForHandoff(recordId: string): (() => void) | null {
     const entry = this.pending.get(recordId);
     if (!entry) {
@@ -585,7 +553,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return this.getLocalSnapshot(recordId);
   }
 
-  /** Pure binding lookup for synchronous resource authorization; never grants a decision. */
   getLocalSnapshot(recordId: string): ExecApprovalRecord<TPayload> | null {
     const entry = this.pending.get(recordId);
     if (!entry) {
@@ -604,7 +571,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return entry.record;
   }
 
-  /** Reads a live local binding without entering durable storage or mutating expiry. */
   getLiveSnapshot(recordId: string): ExecApprovalRecord<TPayload> | null {
     const entry = this.pending.get(recordId);
     if (!entry) {
@@ -620,13 +586,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
       : null;
   }
 
-  /**
-   * One-shot ask-fallback re-admission for a timed-out approval. This is
-   * pre-gate policy on the process-local record only: the durable row stays
-   * `expired` and no execution authority is minted here. The shipped askFallback
-   * policy (docs/tools/exec-approvals.md) still applies; system.run replay
-   * uses this flag to keep re-admission single-use.
-   */
   consumeAskFallback(recordId: string): boolean {
     const entry = this.pending.get(recordId);
     if (!entry) {
@@ -638,9 +597,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
       record.decision !== undefined ||
       record.consumedDecision !== undefined ||
       record.askFallbackConsumed === true ||
-      // Only unanswered approvals (timeout or no delivery route) are
-      // re-admissible. Cancelled/fenced records also end decision-less, but
-      // their authority closed deliberately — never replay through them.
       (record.status !== "expired" && record.terminalReason !== "no-route")
     ) {
       return false;
@@ -649,7 +605,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return true;
   }
 
-  /** Re-enters only the pending approval's exact original root. */
   runPendingContinuation<T>(recordId: string, run: () => Promise<T>): Promise<T> | null {
     const entry = this.pending.get(recordId);
     if (
@@ -680,7 +635,6 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     return this.listLocalPendingRecords();
   }
 
-  /** Closure callbacks revoke these bindings synchronously before awaiting persistence. */
   listLocalPendingRecords(): ExecApprovalRecord<TPayload>[] {
     if (this.retired) {
       return [];
@@ -695,11 +649,33 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     opts: {
       includeResolved?: boolean;
       authority?: ExecApprovalReadAuthority;
-      filter?: (record: ExecApprovalRecord<TPayload>) => boolean;
+      filter?: (record: ExecApprovalRecord<TPayload>) => boolean | Promise<boolean>;
     } = {},
   ): Promise<ExecApprovalIdLookupResult> {
     await this.listPendingRecords(opts.authority);
-    return this.lookupLocalApprovalId(input, opts);
+    const filter = opts.filter;
+    if (!filter) {
+      return this.lookupLocalApprovalId(input, { includeResolved: opts.includeResolved });
+    }
+    const exact = this.getLocalSnapshot(input) ?? this.getLocalSnapshot(input.trim());
+    const prefix = normalizeLowercaseStringOrEmpty(input.trim());
+    const candidates = exact
+      ? [exact]
+      : Array.from(this.pending.values(), ({ record }) => record).filter(
+          (record) => prefix && normalizeLowercaseStringOrEmpty(record.id).startsWith(prefix),
+        );
+    const allowed = await Promise.all(
+      candidates.map(async (record) =>
+        (opts.includeResolved || record.resolvedAtMs === undefined) && (await filter(record))
+          ? record
+          : undefined,
+      ),
+    );
+    opts.authority?.assertCurrent();
+    return this.lookupLocalApprovalId(input, {
+      includeResolved: opts.includeResolved,
+      filter: (record) => allowed.includes(record),
+    });
   }
 
   lookupLocalApprovalId(
@@ -710,22 +686,16 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     } = {},
   ): ExecApprovalIdLookupResult {
     const rawExact = this.getLocalSnapshot(input);
-    if (rawExact) {
-      return (opts.includeResolved || rawExact.resolvedAtMs === undefined) &&
-        (opts.filter?.(rawExact) ?? true)
-        ? { kind: "exact", id: input }
-        : { kind: "none" };
-    }
-    const normalized = input.trim();
-    if (!normalized) {
-      return { kind: "none" };
-    }
-    const exact = this.getLocalSnapshot(normalized);
+    const normalized = rawExact ? input : input.trim();
+    const exact = rawExact ?? (normalized ? this.getLocalSnapshot(normalized) : null);
     if (exact) {
       return (opts.includeResolved || exact.resolvedAtMs === undefined) &&
         (opts.filter?.(exact) ?? true)
         ? { kind: "exact", id: normalized }
         : { kind: "none" };
+    }
+    if (!normalized) {
+      return { kind: "none" };
     }
     const lowerPrefix = normalizeLowercaseStringOrEmpty(normalized);
     const candidates = new Map(
@@ -734,14 +704,13 @@ export abstract class ExecApprovalLifecycle<TPayload> {
     const matches: string[] = [];
     for (const [id, record] of candidates) {
       if (
+        !normalizeLowercaseStringOrEmpty(id).startsWith(lowerPrefix) ||
         (!opts.includeResolved && record.resolvedAtMs !== undefined) ||
         opts.filter?.(record) === false
       ) {
         continue;
       }
-      if (normalizeLowercaseStringOrEmpty(id).startsWith(lowerPrefix)) {
-        matches.push(id);
-      }
+      matches.push(id);
     }
     return matches.length === 1
       ? { kind: "prefix", id: expectDefined(matches[0], "approval prefix match") }

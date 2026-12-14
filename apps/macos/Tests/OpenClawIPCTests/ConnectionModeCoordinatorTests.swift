@@ -6,6 +6,18 @@ import Testing
 @Suite(.testWaitLimit)
 @MainActor
 struct ConnectionModeCoordinatorTests {
+    @Test func `connection setup preserves chat opened during launch`() async {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        // Compile the real owner against headless service doubles so this ordering
+        // regression does not need windows, live services, or operator state.
+        let result = await ShellExecutor.runDetailed(
+            command: ["/bin/bash", tests.appendingPathComponent("Fixtures/ConnectionModeCoordinator/run.sh").path],
+            cwd: nil,
+            env: ProcessInfo.processInfo.environment,
+            timeout: 60)
+        #expect(result.success, "\(result.stdout)\n\(result.stderr)\n\(result.errorMessage ?? "")")
+    }
+
     @Test(arguments: [
         (AppState.ConnectionMode.unconfigured, AppState.ConnectionMode.local),
         (AppState.ConnectionMode.remote, AppState.ConnectionMode.local),
@@ -46,7 +58,9 @@ struct ConnectionModeCoordinatorTests {
         const fs = require('node:fs');
         const server = require('node:net').createServer(socket => socket.end());
         server.listen(0, '127.0.0.1', () => {
-          fs.writeFileSync(process.argv[1], String(server.address().port), {mode: 0o600});
+          const ready = process.argv[1];
+          fs.writeFileSync(ready + '.tmp', String(server.address().port), {mode: 0o600});
+          fs.renameSync(ready + '.tmp', ready);
         });
         process.stdin.resume();
         process.stdin.on('end', () => server.close());

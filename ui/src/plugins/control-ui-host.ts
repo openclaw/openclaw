@@ -1,18 +1,32 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ControlUiDisposer,
   ControlUiHost,
   ControlUiPageNavigationOptions,
   ControlUiPageTarget,
+  ControlUiSession,
 } from "../../../src/plugin-sdk/control-ui.js";
-import { isRouteId, pathForRoute, pluginTabLocation } from "../app-route-paths.ts";
+import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
+import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
+import {
+  PLUGIN_PANEL_TOGGLE_EVENT,
+  type PluginPanelToggleDetail,
+} from "../components/panel-toggle-contract.ts";
+import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import { i18n } from "../i18n/index.ts";
-import { redactToolPayloadText } from "../lib/browser-redact.ts";
+import { redactToolDetail } from "../lib/browser-redact.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
-import { normalizeSessionKeyForUiComparison } from "../lib/sessions/session-key.ts";
+import {
+  normalizeSessionKeyForUiComparison,
+  parseAgentSessionKey,
+} from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
+import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
+import { pluginPageLocation } from "./page-location.ts";
 
 export function createControlUiPluginHost(
   getContext: () => ApplicationContext,
@@ -46,38 +60,17 @@ export function createControlUiPluginHost(
     options?: Pick<ControlUiPageNavigationOptions, "preserveSearch">,
   ) => {
     const context = current();
-    const tab = context.gateway.snapshot.hello?.controlUiTabs?.find(
-      (candidate) => candidate.pluginId === owner.descriptor.pluginId && candidate.id === target.id,
-    );
-    const route = tab?.placement?.startsWith("route:")
-      ? tab.placement.slice("route:".length)
-      : null;
-    const nativeRoute = route && isRouteId(route) ? route : null;
-    const tabLocation = pluginTabLocation(
-      tab ?? { pluginId: owner.descriptor.pluginId, id: target.id },
+    return pluginPageLocation(
+      context.gateway.snapshot.hello?.controlUiTabs,
+      owner.descriptor.pluginId,
+      target,
       context.basePath,
+      options?.preserveSearch ? window.location.search : "",
     );
-    const path = nativeRoute ? pathForRoute(nativeRoute, context.basePath) : tabLocation.pathname;
-    const suffix = nativeRoute ? target.path?.map(encodeURIComponent).join("/") : undefined;
-    const search = new URLSearchParams(options?.preserveSearch ? window.location.search : "");
-    if (!nativeRoute) {
-      search.delete("plugin");
-      search.delete("id");
-      for (const [key, value] of new URLSearchParams(tabLocation.search)) {
-        search.set(key, value);
-      }
-    }
-    for (const [key, value] of Object.entries(target.params ?? {})) {
-      search.set(`p.${key}`, value);
-    }
-    return {
-      route: nativeRoute ?? ("plugin" as const),
-      pathname: suffix ? `${path}/${suffix}` : path,
-      search: search.size ? `?${search}` : "",
-    };
   };
   const dock = getContext().assistantDock;
-  // Only an activation that actually docked a conversation owns a close-on-dispose.
+  let rosterSource: readonly ControlUiSession[] | undefined;
+  let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
   let dockCloseRetained = false;
   return {
     apiVersion: 1,
@@ -89,7 +82,7 @@ export function createControlUiPluginHost(
     get locale() {
       return i18n.getLocale();
     },
-    redact: redactToolPayloadText,
+    redact: redactToolDetail,
     components: createControlUiComponents({
       current,
       signal: owner.abort.signal,
@@ -107,14 +100,31 @@ export function createControlUiPluginHost(
         assistantAgentId: snapshot.assistantAgentId,
       };
     },
+    get recoveryStorage() {
+      return createPluginRecoveryStorage(
+        current().gateway,
+        owner.client,
+        owner.descriptor.pluginId,
+        () => {
+          current();
+        },
+      );
+    },
     request: (method, params = {}) => call(() => owner.client.request(method, params)),
     onEvent(event, listener) {
       return retain(
-        current().gateway.subscribeEvents((frame) => {
-          if (runtime.isCurrent(owner) && frame.event === event) {
-            listener(frame.payload);
-          }
-        }),
+        current().gateway.subscribeEvents(
+          (frame) => {
+            if (
+              runtime.isCurrent(owner) &&
+              frame.event === event &&
+              (event !== "session.message" || asOptionalRecord(frame.payload)?.message != null)
+            ) {
+              listener(frame.payload);
+            }
+          },
+          { includeMessageBodies: event === "session.message" },
+        ),
       );
     },
     subscribe(listener) {
@@ -125,19 +135,34 @@ export function createControlUiPluginHost(
         }
       };
       const stops = [
-        context.gateway.subscribe(notify),
-        context.sessions.subscribe(notify),
-        context.agents.subscribe(notify),
-        context.agentSelection.subscribe(notify),
-        context.theme.subscribe(notify),
-        i18n.subscribe(notify),
-        ...(dock ? [dock.subscribe(notify)] : []),
-      ];
+        context.gateway,
+        context.sessions,
+        context.agents,
+        context.agentSelection,
+        context.theme,
+        i18n,
+        ...(dock ? [dock] : []),
+      ].map((source) => source.subscribe(notify));
       return retain(() => stops.forEach((stop) => stop()));
     },
     sessions: {
       get rows() {
-        return structuredClone(current().sessions.state.result?.sessions ?? []);
+        const rows = current().sessions.state.result?.sessions;
+        if (rows !== rosterSource) {
+          const snapshot = structuredClone(rows ?? []);
+          const pending: object[] = [snapshot];
+          while (pending.length) {
+            const value = Object.freeze(pending.pop()!);
+            for (const child of Object.values(value)) {
+              if (child && typeof child === "object" && !Object.isFrozen(child)) {
+                pending.push(child);
+              }
+            }
+          }
+          rosterSource = rows;
+          rosterSnapshot = snapshot;
+        }
+        return rosterSnapshot;
       },
       get selectedKey() {
         return current().gateway.snapshot.sessionKey;
@@ -194,11 +219,10 @@ export function createControlUiPluginHost(
       open({ sessionKey, agentId }) {
         openPreferredApplicationSession(current(), sessionKey, agentId);
       },
-      create: (params) => call((context) => context.sessions.create(params)),
+      create: (params) =>
+        call((context) => context.sessions.create(params, { signal: owner.abort.signal })),
       patch: ({ sessionKey, agentId }, patch) =>
         call(async (context) => {
-          // A plugin query may target another global owner. Its mutation does not
-          // own the primary roster's optimistic model or remembered list scope.
           const result = await context.sessions.patch(sessionKey, patch, {
             agentId,
             ownsModelOverride: () => false,
@@ -274,13 +298,89 @@ export function createControlUiPluginHost(
       },
     },
     ui: {
+      showToast({ message, severity, placement, signal }) {
+        current();
+        showToast({
+          message,
+          severity,
+          placement: placement === "background" ? "top-right" : "top-center",
+          signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
+        });
+      },
       invalidate: () => runtime.invalidate(owner),
       registerPage: (value) => runtime.register(owner, "pages", value),
       registerNavigation: (value) => runtime.register(owner, "navigation", value),
+      pinNavigation(id) {
+        const context = current();
+        if (!owner.contributions.navigation.has(id)) {
+          return;
+        }
+        const entry = serializeSidebarEntry({
+          type: "plugin",
+          key: `${owner.descriptor.pluginId}/${id}`,
+        });
+        const entries = context.navigation.snapshot.sidebarEntries;
+        if (!entries.includes(entry)) {
+          context.navigation.update({ sidebarEntries: [...entries, entry] });
+        }
+      },
+      unpinNavigation(id) {
+        const context = current();
+        const entry = serializeSidebarEntry({
+          type: "plugin",
+          key: `${owner.descriptor.pluginId}/${id}`,
+        });
+        const entries = context.navigation.snapshot.sidebarEntries;
+        if (entries.includes(entry)) {
+          context.navigation.update({ sidebarEntries: entries.filter((value) => value !== entry) });
+        }
+      },
+      isNavigationPinned(id) {
+        return current().navigation.snapshot.sidebarEntries.includes(
+          serializeSidebarEntry({ type: "plugin", key: `${owner.descriptor.pluginId}/${id}` }),
+        );
+      },
       registerPanel: (value) => runtime.register(owner, "panels", value),
+      openPanel(id, session) {
+        const context = current();
+        if (!owner.contributions.panels.has(id)) {
+          throw new Error("A plugin can open only its own registered panel.");
+        }
+        const sessionKey = session?.sessionKey ?? context.gateway.snapshot.sessionKey;
+        if (!sessionKey) {
+          throw new Error("Select a session before opening a plugin panel.");
+        }
+        const detail: PluginPanelToggleDetail = {
+          pluginId: owner.descriptor.pluginId,
+          panelId: id,
+          sessionKey,
+          agentId:
+            session?.agentId ??
+            parseAgentSessionKey(sessionKey)?.agentId ??
+            context.agentSelection.state.selectedId ??
+            undefined,
+          open: true,
+        };
+        const event = new CustomEvent(PLUGIN_PANEL_TOGGLE_EVENT, { detail });
+        rememberSessionPanelToggle(`plugin:${detail.pluginId}/${id}`, event);
+        openPreferredApplicationSession(context, sessionKey, session?.agentId);
+        window.dispatchEvent(event);
+      },
       registerAction: (value) => runtime.register(owner, "actions", value),
       registerAccessory: (value) => runtime.register(owner, "accessories", value),
       registerWidget: (value) => runtime.register(owner, "widgets", value),
+      registerInlineView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Inline view version must be an integer from 1 to 65535.");
+        }
+        return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
+      },
+      registerNoticeView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Invalid plugin notice view version.");
+        }
+        return runtime.register(owner, "noticeViews", value, value.id + "@" + value.version);
+      },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {
         current();

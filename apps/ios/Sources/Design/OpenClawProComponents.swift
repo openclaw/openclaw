@@ -6,18 +6,12 @@ enum OpenClawProMetric {
     static let cardRadius: CGFloat = 16
     static let controlRadius: CGFloat = 12
     static let compactControlSize: CGFloat = 36
+    // periphery:ignore - DESIGN.md specifies this shared inset for clearance above persistent navigation.
     static let bottomScrollInset: CGFloat = 96
-}
-
-enum OpenClawSpacing {
-    static let space1: CGFloat = 4
-    static let space2: CGFloat = 8
 }
 
 enum OpenClawRadius {
     static let xs: CGFloat = 8
-    static let sm: CGFloat = 10
-    static let md: CGFloat = 12
 }
 
 enum OpenClawTextValue: ExpressibleByStringLiteral {
@@ -44,7 +38,7 @@ enum OpenClawTextValue: ExpressibleByStringLiteral {
 
 struct OpenClawProBackground: View {
     var body: some View {
-        Color(uiColor: .systemGroupedBackground)
+        OpenClawBrand.canvas
             .ignoresSafeArea()
     }
 }
@@ -67,52 +61,27 @@ struct ProCard<Content: View>: View {
     }
 }
 
-private struct OpenClawGlassButtonModifier: ViewModifier {
-    let prominent: Bool
-    let tint: Color?
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            if self.prominent {
-                content
-                    .font(OpenClawType.subheadSemiBold)
-                    .buttonStyle(.glassProminent)
-                    .tint(self.tint ?? OpenClawBrand.accent)
-            } else {
-                content
-                    .font(OpenClawType.subheadSemiBold)
-                    .buttonStyle(.glass)
-                    .tint(self.tint)
-            }
-        } else if self.prominent {
-            content
-                .font(OpenClawType.subheadSemiBold)
-                .buttonStyle(.borderedProminent)
-                .tint(self.tint ?? OpenClawBrand.accent)
-        } else {
-            content
-                .font(OpenClawType.subheadSemiBold)
-                .buttonStyle(.bordered)
-                .tint(self.tint)
-        }
-    }
-}
-
-private struct OpenClawGlassSurfaceModifier: ViewModifier {
-    let radius: CGFloat
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: self.radius))
-        } else {
-            content.background(
-                .regularMaterial,
-                in: RoundedRectangle(cornerRadius: self.radius, style: .continuous))
-        }
-    }
-}
-
 extension View {
+    @ViewBuilder
+    func openClawToolbarGlyphScale() -> some View {
+        if #available(iOS 27.1, *) {
+            self.modifier(OpenClawVerticalToolbarGlyphScale())
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func openClawToolbarHitTarget(preservesIntrinsicWidth: Bool = false) -> some View {
+        if #available(iOS 27.1, *) {
+            self.modifier(OpenClawToolbarHitTarget(preservesIntrinsicWidth: preservesIntrinsicWidth))
+        } else if preservesIntrinsicWidth {
+            self.frame(minHeight: 44)
+        } else {
+            self.frame(width: 44, height: 44)
+        }
+    }
+
     func proPanelSurface(
         tint: Color? = nil,
         radius: CGFloat = OpenClawProMetric.cardRadius,
@@ -124,12 +93,48 @@ extension View {
             isProminent: isProminent))
     }
 
+    @ViewBuilder
     func openClawGlassButton(prominent: Bool = false, tint: Color? = nil) -> some View {
-        modifier(OpenClawGlassButtonModifier(prominent: prominent, tint: tint))
+        if prominent {
+            self
+                .font(OpenClawType.subheadSemiBold)
+                .buttonStyle(.glassProminent)
+                .tint(tint ?? OpenClawBrand.prominentFill)
+                .foregroundStyle(OpenClawBrand.prominentForeground)
+        } else {
+            self
+                .font(OpenClawType.subheadSemiBold)
+                .buttonStyle(.glass)
+                .tint(tint)
+        }
     }
+}
 
-    func openClawGlassSurface(radius: CGFloat = OpenClawProMetric.controlRadius) -> some View {
-        modifier(OpenClawGlassSurfaceModifier(radius: radius))
+@available(iOS 27.1, *)
+private struct OpenClawVerticalToolbarGlyphScale: ViewModifier {
+    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+
+    func body(content: Content) -> some View {
+        // Enlarge only the artwork inside its matching 52pt target. Follow
+        // the system bar's actual axis instead of guessing from screen width.
+        content.scaleEffect(
+            self.verticalEdge != nil && UIDevice.current.userInterfaceIdiom == .phone ? 1.3 : 1)
+    }
+}
+
+@available(iOS 27.1, *)
+private struct OpenClawToolbarHitTarget: ViewModifier {
+    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    let preservesIntrinsicWidth: Bool
+
+    func body(content: Content) -> some View {
+        let isSideToolbar = self.verticalEdge != nil && UIDevice.current.userInterfaceIdiom == .phone
+        let size: CGFloat = isSideToolbar ? 52 : 44
+        content.frame(
+            minWidth: isSideToolbar || !self.preservesIntrinsicWidth ? size : nil,
+            maxWidth: isSideToolbar || !self.preservesIntrinsicWidth ? size : nil,
+            minHeight: size,
+            maxHeight: self.preservesIntrinsicWidth && !isSideToolbar ? nil : size)
     }
 }
 
@@ -144,7 +149,7 @@ private struct ProPanelSurfaceModifier: ViewModifier {
             .background {
                 let shape = RoundedRectangle(cornerRadius: self.radius, style: .continuous)
                 shape
-                    .fill(Color(uiColor: self.isProminent ? .systemBackground : .secondarySystemGroupedBackground))
+                    .fill(OpenClawBrand.surfaceRaised)
                     .overlay {
                         shape.strokeBorder(self.borderStyle, lineWidth: 1)
                     }
@@ -161,7 +166,7 @@ private struct ProPanelSurfaceModifier: ViewModifier {
         if let tint {
             return tint.opacity(self.isProminent ? 0.18 : 0.10)
         }
-        return Color(uiColor: .separator).opacity(self.colorScheme == .dark ? 0.22 : 0.12)
+        return OpenClawBrand.border
     }
 }
 
@@ -185,41 +190,108 @@ struct OpenClawSidebarHeaderAction {
     let systemName: String
     let accessibilityLabel: OpenClawTextValue
     var accessibilityIdentifier: String?
+    /// The drawer's reveal control stays in its toolbar slot while the drawer covers it.
+    /// Only the button observes this presentation.
+    var drawerPresentation: RootSidebarPresentation?
+    var hasApprovalAttention = false
     let action: () -> Void
+
+    /// Read only in the button to avoid rebuilding the destination or its toolbar.
+    var isShown: Bool {
+        self.drawerPresentation?.isPresented != true
+    }
 }
 
-struct OpenClawSidebarControlButton: View {
-    let headerAction: OpenClawSidebarHeaderAction
+/// Builds `content` for a destination that owns the sidebar reveal control.
+struct OpenClawSidebarRevealContent<Content: View>: View {
+    let action: OpenClawSidebarHeaderAction?
+    @ViewBuilder let content: (OpenClawSidebarHeaderAction) -> Content
 
-    init(action: OpenClawSidebarHeaderAction) {
-        self.headerAction = action
+    var body: some View {
+        if let action = self.action {
+            self.content(action)
+        }
+    }
+}
+
+/// Keeps navigation bar visibility tied to the destination's header configuration.
+struct OpenClawSidebarRevealToolbarVisibility: ViewModifier {
+    let action: OpenClawSidebarHeaderAction?
+    let visibility: (_ hasRevealControl: Bool) -> Visibility
+
+    func body(content: Content) -> some View {
+        content.toolbar(self.visibility(self.action != nil), for: .navigationBar)
+    }
+}
+
+struct OpenClawRoundNavigationButton<Glyph: View>: View {
+    let action: () -> Void
+    @ViewBuilder let glyph: () -> Glyph
+
+    var body: some View {
+        Button(action: self.action) {
+            self.glyph().openClawToolbarHitTarget().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+    }
+}
+
+/// Every destination draws the sidebar control as the same interactive glass circle.
+struct OpenClawSidebarControlButton: View {
+    let action: OpenClawSidebarHeaderAction
+
+    private static let chatMenuGlyph = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { _ in
+        UIColor.black.setFill()
+        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 16, height: 2), cornerRadius: 1).fill()
+        UIBezierPath(roundedRect: CGRect(x: 0, y: 6, width: 10, height: 2), cornerRadius: 1).fill()
     }
 
     var body: some View {
         self.identified(self.button.buttonStyle(.plain))
+            .glassEffect(.regular.interactive(), in: Circle())
+            .opacity(self.action.isShown ? 1 : 0)
     }
 
     private var button: some View {
-        Button(action: self.headerAction.action) {
-            self.icon
+        Button(action: self.action.action) {
+            Label {
+                self.action.accessibilityLabel.text
+                    .font(OpenClawType.body)
+            } icon: {
+                self.icon
+            }
+            .labelStyle(.iconOnly)
         }
-        .frame(width: 44, height: 44)
+        .openClawToolbarHitTarget()
         .contentShape(Rectangle())
-        .accessibilityLabel(self.headerAction.accessibilityLabel.text)
+        .accessibilityLabel(self.action.accessibilityLabel.text)
+        .accessibilityValue(self.action.hasApprovalAttention
+            ? String(localized: "Needs approval")
+            : "")
     }
 
     private var icon: some View {
-        Image(systemName: self.headerAction.systemName)
-            .font(OpenClawType.subheadSemiBold)
-            .foregroundStyle(OpenClawBrand.accent)
-            .frame(
-                width: OpenClawProMetric.compactControlSize,
-                height: OpenClawProMetric.compactControlSize)
+        Image(uiImage: Self.chatMenuGlyph)
+            .renderingMode(.template)
+            .foregroundStyle(Color(uiColor: .label))
+            .openClawToolbarGlyphScale()
+            .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
+            .overlay(alignment: .topTrailing) {
+                if self.action.hasApprovalAttention {
+                    Circle()
+                        .fill(OpenClawBrand.warn)
+                        .frame(width: 7, height: 7)
+                        .padding(7)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 
     @ViewBuilder
     private func identified(_ button: some View) -> some View {
-        if let accessibilityIdentifier = headerAction.accessibilityIdentifier {
+        if let accessibilityIdentifier = self.action.accessibilityIdentifier {
             button.accessibilityIdentifier(accessibilityIdentifier)
         } else {
             button
@@ -233,18 +305,19 @@ struct OpenClawSidebarToolbarItem: ToolbarContent {
 
     @ToolbarContentBuilder
     var body: some ToolbarContent {
-        if #available(iOS 26.0, *) {
-            ToolbarItem(placement: self.placement) {
-                OpenClawSidebarControlButton(action: self.action)
-            }
-            // Sidebar reveal is intentionally background-free in every host;
-            // suppress the toolbar's automatic glass so it cannot reappear.
-            .sharedBackgroundVisibility(.hidden)
+        if #available(iOS 27.1, *) {
+            self.item.axisBehavior(.verticalPreferred).visibilityPriority(.high)
         } else {
-            ToolbarItem(placement: self.placement) {
-                OpenClawSidebarControlButton(action: self.action)
-            }
+            self.item
         }
+    }
+
+    private var item: some ToolbarContent {
+        ToolbarItem(placement: self.placement) {
+            OpenClawSidebarControlButton(action: self.action)
+        }
+        // The button owns its background; do not add a second one in the toolbar.
+        .sharedBackgroundVisibility(.hidden)
     }
 }
 
@@ -252,11 +325,7 @@ struct OpenClawGlassControlGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                self.content
-            }
-        } else {
+        GlassEffectContainer(spacing: 8) {
             self.content
         }
     }
@@ -428,13 +497,15 @@ struct OpenClawToggleIndicator: View {
     let isOn: Bool
 
     var body: some View {
+        // The native switch's footprint (63x28 on iOS 26), so a Settings row with this indicator
+        // is as tall as one with a system Toggle.
         Capsule()
-            .fill(self.isOn ? OpenClawBrand.accent : Color.secondary.opacity(0.35))
-            .frame(width: 52, height: 32)
+            .fill(self.isOn ? OpenClawBrand.switchOn : Color.secondary.opacity(0.35))
+            .frame(width: 63, height: 28)
             .overlay(alignment: self.isOn ? .trailing : .leading) {
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 24, height: 24)
                     .padding(2)
                     .shadow(color: Color.black.opacity(0.14), radius: 1, x: 0, y: 1)
             }
@@ -463,7 +534,7 @@ struct OpenClawStatusBadge: View {
     let tone: OpenClawStatusTone
 
     var body: some View {
-        HStack(spacing: OpenClawSpacing.space1 + 2) {
+        HStack(spacing: 6) {
             Circle()
                 .fill(self.tone.color)
                 .frame(width: 7, height: 7)
@@ -472,7 +543,7 @@ struct OpenClawStatusBadge: View {
                 .font(OpenClawType.caption2SemiBold)
                 .foregroundStyle(self.tone.color)
         }
-        .padding(.horizontal, OpenClawSpacing.space2)
+        .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background {
             Capsule()
@@ -493,43 +564,5 @@ struct OpenClawProMark: View {
             .frame(width: self.size, height: self.size)
             .shadow(color: OpenClawBrand.accent.opacity(0.18), radius: self.shadowRadius, y: self.shadowRadius / 3)
             .accessibilityLabel("OpenClaw")
-    }
-}
-
-struct OpenClawGatewayCompactPill: View {
-    @Environment(NodeAppModel.self) private var appModel
-
-    var body: some View {
-        OpenClawStatusBadge(label: .verbatim(self.title), tone: self.tone)
-            .accessibilityLabel(
-                String(
-                    format: String(localized: "Gateway %@"),
-                    self.title))
-    }
-
-    private var title: String {
-        switch GatewayStatusBuilder.build(appModel: self.appModel) {
-        case .connected:
-            String(localized: "Online")
-        case .connecting:
-            String(localized: "Connecting")
-        case .error:
-            String(localized: "Attention")
-        case .disconnected:
-            String(localized: "Offline")
-        }
-    }
-
-    private var tone: OpenClawStatusTone {
-        switch GatewayStatusBuilder.build(appModel: self.appModel) {
-        case .connected:
-            .ok
-        case .connecting:
-            .accent
-        case .error:
-            .warn
-        case .disconnected:
-            .muted
-        }
     }
 }

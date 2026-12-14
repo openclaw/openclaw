@@ -1,13 +1,23 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatUpdateDoctorConfigChange } from "./update-doctor-config.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
-import { summarizeUpdateStepFailure, type UpdateRunStep } from "./update-run-record.js";
+import {
+  summarizeUpdateStepFailure,
+  type UpdateRunRecord,
+  type UpdateRunStep,
+} from "./update-run-record.js";
 import type { UpdateRunResult } from "./update-run-result.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 type ResultStep = Omit<UpdateStepResult, "command" | "cwd" | "durationMs" | "recoverySteps">;
 
-/** Preserve the failed outcome without attaching command or working-directory metadata. */
+function diagnosticStepKey(kind: string, name: string, index: number): string {
+  return truncateUtf16Safe(
+    `${kind}:${name}${index === 0 ? "" : `:${index + 1}`}`,
+    UPDATE_RUN_TEXT_LIMIT,
+  );
+}
+
 export function createUpdateStepFailureError(step: ResultStep): Error {
   return new Error(summarizeUpdateStepFailure(step), {
     cause: {
@@ -23,7 +33,6 @@ export function createUpdateStepFailureError(step: ResultStep): Error {
   });
 }
 
-/** Physical process success does not erase a failed inspection or incomplete termination. */
 export function isFailedUpdateStep(
   step: Pick<
     UpdateStepResult,
@@ -48,7 +57,14 @@ export function isUpdateGatewayReadinessPending(result: UpdateRunResult): boolea
   return step?.termination === "timeout" && step.advisory?.kind === "recoverable-maintenance";
 }
 
-/** Preserve producer-classified diagnostics without turning successful inventory into warnings. */
+export function isUpdatePostInstallVerificationDeferred(step: ResultStep): boolean {
+  return (
+    step.name === "post-install-verify" &&
+    step.exitCode === null &&
+    step.advisory?.kind === "recoverable-maintenance"
+  );
+}
+
 export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] {
   const text = (value: string) => truncateUtf16Safe(value, UPDATE_RUN_TEXT_LIMIT);
   const failed = isFailedUpdateStep(step);
@@ -80,17 +96,20 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
           : null,
       }
     : undefined;
-  const warnings = step.warnings?.length
-    ? step.warnings
-    : step.advisory
-      ? [step.advisory.message]
-      : [];
+  const warnings = step.warnings ?? (step.advisory ? [step.advisory.message] : []);
   return [
     {
       step: text(step.name),
       status: failed ? "failed" : "completed",
       exitCode: step.exitCode,
-      // A completed retry replaces diagnostics from the previous attempt with the same ID.
+      termination: step.termination,
+      signal: step.signal,
+      stderrTail:
+        failed &&
+        (step.termination === "signal" || step.name === "candidate-state-snapshot") &&
+        step.stderrTail
+          ? truncateUtf16Safe(step.stderrTail, 8192)
+          : undefined,
       failureFacts:
         step.failureFacts?.length && !step.advisory ? step.failureFacts.slice(0, 5) : undefined,
       configWriteRefusal,
@@ -114,7 +133,7 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
       { kind: "diagnostic", messages: step.diagnostics ?? [] },
     ].flatMap(({ kind, messages }) =>
       messages.slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT).map((detail, index) => ({
-        step: text(`${kind}:${step.name}${index === 0 ? "" : `:${index + 1}`}`),
+        step: diagnosticStepKey(kind, step.name, index),
         status: "completed" as const,
         detail: text(detail),
       })),
@@ -134,35 +153,48 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
   ];
 }
 
-export function updateRunWarningMessages(
-  steps: readonly UpdateRunStep[],
-  maxMessages?: number,
-): string[] {
-  const messages = steps.flatMap((step) =>
-    (step.step === "reconcile:settle" ||
-      (step.status === "completed" && step.step.startsWith("warning:"))) &&
-    step.detail
-      ? [step.detail]
-      : [],
-  );
-  if (maxMessages === undefined) {
-    return messages;
+export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "steps">>(
+  record: T,
+  additionalSteps: readonly UpdateStepResult[],
+): T {
+  if (additionalSteps.length === 0) {
+    return record;
   }
-  // The operator's restart command must survive later advisory Doctor warnings.
-  const serviceWarning = steps.findLast(
-    (step) => step.step === "warning:managed-service-reconciliation" && step.status === "completed",
-  )?.detail;
-  return (
-    serviceWarning
-      ? [
-          serviceWarning,
-          ...messages.filter((message) => message !== serviceWarning).slice(1 - maxMessages),
-        ]
-      : messages.slice(-maxMessages)
-  ).slice(0, maxMessages);
+  const steps = new Map(record.steps.map((step) => [step.step, step]));
+  for (const step of additionalSteps) {
+    if (step.warnings !== undefined) {
+      for (let index = 0; index < UPDATE_RUN_DIAGNOSTIC_LIMIT; index++) {
+        steps.delete(diagnosticStepKey("warning", step.name, index));
+      }
+    }
+    for (const projected of updateRunStepsFromResultStep(step)) {
+      steps.set(projected.step, projected);
+    }
+  }
+  return {
+    ...record,
+    steps: [...steps.values()],
+  };
 }
 
-/** Shared bounded receipt for history and rollback-readable diagnostics. */
+export function updateRunWarningMessages(steps: readonly UpdateRunStep[]): string[] {
+  const modelRetirementCompleted = steps.some(
+    (step) => step.step === "finalize:doctor:model-retirement" && step.status === "completed",
+  );
+  return [
+    ...new Set(
+      steps.flatMap((step) =>
+        (step.step === "reconcile:settle" ||
+          (step.status === "completed" && step.step.startsWith("warning:"))) &&
+        !(modelRetirementCompleted && step.step === "warning:finalize:doctor:model-retirement") &&
+        step.detail
+          ? [step.detail]
+          : [],
+      ),
+    ),
+  ];
+}
+
 export function formatUpdateDoctorLintReceipt(
   step: Pick<
     UpdateStepResult,

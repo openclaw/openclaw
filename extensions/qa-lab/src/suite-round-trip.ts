@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { QaBusInboundMessageInput } from "openclaw/plugin-sdk/qa-channel-protocol";
 import {
   summarizeLiveTransportRttSamples,
   type LiveTransportRttSample,
 } from "./live-transports/shared/live-transport-rtt.js";
 import type { QaTransportAdapter } from "./qa-transport.js";
-import type { QaBusInboundMessageInput } from "./runtime-api.js";
 
 type RoundTripInput = Omit<QaBusInboundMessageInput, "replyToId" | "text">;
 
@@ -34,7 +34,6 @@ export async function runQaSuiteRoundTripProbe(params: {
     if (startCursor === undefined) {
       throw new Error("QA round-trip scenario requires its attempt start cursor");
     }
-    // Delivery-only scenarios retain outbound observations, not an inbound message.
     const observed = snapshot.events
       .filter((event) => event.kind === "inbound-message" || event.kind === "outbound-message")
       .findLast(
@@ -68,7 +67,6 @@ export async function runQaSuiteRoundTripProbe(params: {
   const samples: LiveTransportRttSample[] = [];
   let failures = 0;
   let passed = 0;
-  // A scenario can use another participant; only chain this probe's own native replies.
   let latestReplyId = fromScenario
     ? undefined
     : messages.findLast(

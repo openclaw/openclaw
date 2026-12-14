@@ -42,13 +42,12 @@ so file operands cannot be smuggled as ambiguous positionals.
 
 ### Argv validation and denied flags
 
-Validation is deterministic from argv shape only (no host filesystem existence
+Validation depends only on the argument structure (no host filesystem existence
 checks), which prevents file-existence oracle behavior from allow/deny
 differences. File-oriented options are denied for default safe bins; long
-options validate fail-closed (unknown flags and ambiguous abbreviations are
+options must be recognized (unknown flags and ambiguous abbreviations are
 rejected). Recognized read-only boolean flags of the default bins (for example
-`wc -l`, `tr -d`, `uniq -c`) are accepted, while unrecognized short flags stay
-fail-closed and fall through to the configured approval policy, including the
+`wc -l`, `tr -d`, `uniq -c`) are accepted, while unrecognized short flags are rejected by safe-bin validation and fall through to the configured approval policy, including the
 automatic reviewer in `mode=auto`.
 
 Denied flags by safe-bin profile:
@@ -86,7 +85,12 @@ Shell chaining (`&&`, `||`, `;`) is allowed when every top-level segment
 satisfies the allowlist (including safe bins or skill auto-allow). Redirections
 remain unsupported in allowlist mode. Command substitution (`$()` / backticks) is
 rejected during allowlist parsing, including inside double quotes; use single
-quotes if you need literal `$()` text.
+quotes if you need literal `$()` text. Standalone variable assignments whose
+value uses arithmetic (`$((...))`) or braced (`${...}`) expansion, or whose name
+or compound-array value has a subscript, are also rejected because bash can evaluate
+them recursively; plain `x=$HOME` and unkeyed arrays are still allowed. Leading environment assignments
+(`NAME=value cmd` and `NAME+=value cmd`) are never satisfied by the allowlist
+alone.
 
 On macOS companion-app approvals, raw shell text containing shell control or
 expansion syntax (`&&`, `||`, `;`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)`) is
@@ -102,6 +106,16 @@ inner executable path instead of the wrapper path. Shell multiplexers
 (`busybox`, `toybox`) are unwrapped for shell applets (`sh`, `ash`, etc.) the
 same way. If a wrapper or multiplexer cannot be safely unwrapped, no allowlist
 entry is persisted automatically.
+
+Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
+`yarn exec|dlx`, `bunx`) resolve commands through the project or registry. Their
+allowlist entries therefore match the package manager itself. "Always allow
+here" binds the manager's complete arguments and working directory, so repeating
+the approved command does not prompt again. An entry for `git` does not cover
+`npx git status`; existing inner-command grants require a fresh approval for
+the package-manager command. A manual path-only entry for `npx` grants broad
+access to that package manager. The existing one-shot restrictions for
+`--package`, `-C`, `--workspace`, and inline shell commands still apply.
 
 If you allowlist interpreters like `python3` or `node`, prefer
 `tools.exec.strictInlineEval=true` so inline eval still requires reviewer or
@@ -126,7 +140,8 @@ Configuration location:
 - `safeBinProfiles` comes from config (`tools.exec.safeBinProfiles` or per-agent `agents.entries.*.tools.exec.safeBinProfiles`). Per-agent profile keys override global keys.
 - allowlist entries live in the host-local approvals document under `agents.<id>.allowlist` (or via Control UI / `openclaw approvals allowlist ...`).
 - `openclaw security audit` warns with `tools.exec.safe_bins_interpreter_unprofiled` when interpreter/runtime bins appear in `safeBins` without explicit profiles.
-- `openclaw doctor --fix` can scaffold missing custom `safeBinProfiles.<bin>` entries as `{}` (review and tighten afterward). Interpreter/runtime bins are not auto-scaffolded.
+- `openclaw security audit` warns with `tools.exec.safe_bin_profiles_unbounded` when a configured custom profile has no `maxPositional`, because it can accept file operands when enabled in `safeBins`. This includes per-agent profiles and explicit overrides of built-in profiles.
+- `openclaw doctor --fix` scaffolds missing custom `safeBinProfiles.<bin>` entries as `{ maxPositional: 0 }`: stdin-only, with no positional arguments. Bins with built-in profiles and interpreter/runtime bins are not auto-scaffolded; existing explicit profiles are left unchanged.
 
 Custom profile example:
 
@@ -186,10 +201,10 @@ review behavior.
 Shell `-c` wrappers, `env` with assignments, `xcrun`, BusyBox/Toybox applets, shell
 `builtin`/`command`/`exec` dispatch, and anything else whose complete chain cannot be bound skip
 automatic review with `Exec auto-review skipped: dispatch chain cannot be bound`. When existing
-binding checks succeed, these forms take the one-shot human approval path. Plain commands and
+binding checks succeed, these forms take the human approval path. Plain commands and
 transparent `env` without assignments remain eligible when all executable identities are bound.
 A gateway reviewing a remote node command accepts a prepared pinned direct command, including
-the node's own canonical POSIX shell transport around one direct absolute executable with static
+the node's own built-in POSIX shell transport around one direct absolute executable with static
 arguments. That transport is the node's dispatcher; user-supplied shell or dispatch wrappers,
 bare executable names, and unquoted globs still require a human because the gateway cannot
 inspect the node's in-memory executable binding. Existing binding rejections remain in force.
@@ -324,7 +339,7 @@ The agent should not also echo a duplicate plain chat `/approve` command unless 
 chat approvals are unavailable or manual approval is the only remaining path.
 
 If a native approval client is configured but no native runtime is active for the originating
-channel, OpenClaw keeps the local deterministic `/approve` prompt visible. If the native runtime is
+channel, OpenClaw keeps the local `/approve` prompt visible. If the native runtime is
 active and attempts delivery but no target receives the card, OpenClaw sends a same-chat fallback
 notice with the exact `/approve <id> <decision>` command so the request can still be resolved.
 
@@ -417,7 +432,7 @@ The official iOS and Android apps can also review Gateway-owned pending exec
 approvals when an `operator.admin` connection is used, or when their paired
 `operator.approvals` device was explicitly targeted by the request. They read
 the same sanitized durable record used by the
-Control UI, submit a kind-aware decision, and display the Gateway's canonical
+Control UI, submit a kind-aware decision, and display the Gateway's stored
 first-answer result. The Apple Watch mirrors these approval prompts through
 the paired iPhone, with allow-once and deny actions. Direct Watch Gateway mode
 does not review approvals.

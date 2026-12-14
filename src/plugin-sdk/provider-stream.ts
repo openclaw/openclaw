@@ -1,13 +1,13 @@
-import { createGoogleThinkingPayloadWrapper } from "../llm/providers/stream-wrappers/google.js";
+import { resolveOpenAIResponsesPayloadPolicy } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import type { StreamFn } from "../agents/runtime/index.js";
+import { supportsOpenAIResponsesFastMode } from "../llm/providers/openai-fast-mode.js";
 import { createMinimaxFastModeWrapper } from "../llm/providers/stream-wrappers/minimax.js";
 import { resolveMoonshotThinkingKeep } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 import {
   createCodexNativeWebSearchWrapper,
   createOpenAIAttributionHeadersWrapper,
-  createOpenAIFastModeWrapper,
   createOpenAIReasoningCompatibilityWrapper,
   createOpenAIResponsesContextManagementWrapper,
-  createOpenAIServiceTierWrapper,
   createOpenAIStringContentWrapper,
   createOpenAITextVerbosityWrapper,
   createOpenAIThinkingLevelWrapper,
@@ -15,50 +15,49 @@ import {
   resolveOpenAIServiceTier,
   resolveOpenAITextVerbosity,
 } from "../llm/providers/stream-wrappers/openai.js";
+import { createOpenCodeResponsesStreamWrapper } from "../llm/providers/stream-wrappers/opencode-responses.js";
 import {
   createKilocodeWrapper,
   createOpenRouterWrapper,
   isProxyReasoningUnsupported,
 } from "../llm/providers/stream-wrappers/proxy.js";
+import { streamSimple } from "../llm/stream.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import type { ProviderWrapStreamFnContext } from "./plugin-entry.js";
 import {
+  createDeepSeekV4OpenAICompatibleThinkingWrapper,
+  createGoogleThinkingPayloadWrapper,
+  createPayloadPatchStreamWrapper,
   createMoonshotThinkingWrapper,
   createToolStreamWrapper,
   resolveMoonshotThinkingType,
+  streamWithPayloadPatch,
 } from "./provider-stream-shared.js";
+import { asOptionalObjectRecord, filterStringEntries } from "./string-coerce-runtime.js";
 export {
   applyAnthropicEphemeralCacheControlMarkers,
-  applyAnthropicPayloadPolicyToParams,
   composeProviderStreamWrappers,
   createAnthropicThinkingPrefillPayloadWrapper,
   createMoonshotThinkingWrapper,
   createPlainTextToolCallCompatWrapper,
   createToolStreamWrapper,
-  defaultToolStreamExtraParams,
-  isOpenAICompatibleThinkingEnabled,
   type ProviderStreamWrapperFactory,
-  resolveAnthropicPayloadPolicy,
-  resolveMoonshotThinkingType,
   streamWithPayloadPatch,
-  stripTrailingAnthropicAssistantPrefillWhenThinking,
 } from "./provider-stream-shared.js";
 
-/** Named stream-wrapper bundles that provider plugins can opt into without duplicating policy. */
 export type ProviderStreamFamily =
-  /** Applies Google thinking-level payload normalization. */
+  | "xai-responses-reasoning"
+  | "cohere-compatibility"
+  | "opencode-responses"
+  | "deepseek-v4-pro-thinking"
+  | "deepseek-v4-flash-thinking"
   | "google-thinking"
-  /** Applies Kilocode proxy reasoning payload normalization. */
   | "kilocode-thinking"
-  /** Applies Moonshot thinking type/keep normalization. */
   | "moonshot-thinking"
-  /** Enables MiniMax high-speed model routing when requested. */
   | "minimax-fast-mode"
-  /** Applies the default OpenAI Responses wrapper stack. */
   | "openai-responses-defaults"
-  /** Applies OpenRouter proxy reasoning payload normalization. */
+  | "openai-responses-service-tier"
   | "openrouter-thinking"
-  /** Enables tool-call event streaming unless explicitly disabled. */
   | "tool-stream-default-on";
 
 type ProviderStreamFamilyHooks = Pick<ProviderPlugin, "wrapStreamFn">;
@@ -78,14 +77,106 @@ function resolveBooleanFastMode(
   return resolved === "ultrafast" ? true : typeof resolved === "boolean" ? resolved : undefined;
 }
 
-/** Builds provider hook objects for one supported stream-wrapper family. */
+function createResponsesServiceTierStream(
+  ctx: ProviderWrapStreamFnContext,
+  routed = false,
+): StreamFn {
+  const underlying = ctx.streamFn ?? streamSimple;
+  const serviceTier = resolveOpenAIServiceTier(ctx.extraParams);
+  if (!serviceTier && !hasFastModeParam(ctx.extraParams)) {
+    return underlying;
+  }
+  return (model, context, options) => {
+    const fastMode = resolveOpenAIFastMode(ctx.extraParams);
+    const tier = fastMode
+      ? fastMode === "ultrafast"
+        ? "ultrafast"
+        : "priority"
+      : fastMode === false && serviceTier
+        ? "default"
+        : serviceTier;
+    const eligible = routed
+      ? model.api === "openai-responses"
+      : resolveOpenAIResponsesPayloadPolicy(model, { storeMode: "disable" }).allowsServiceTier &&
+        (!fastMode || supportsOpenAIResponsesFastMode(model));
+    if (!tier || !eligible) {
+      return underlying(model, context, options);
+    }
+    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
+      if (payload.service_tier === undefined) {
+        payload.service_tier = tier;
+      }
+    });
+  };
+}
+
 export function buildProviderStreamFamilyHooks(
-  /**
-   * Family key selecting the exact wrapper bundle to attach to a provider.
-   */
   family: ProviderStreamFamily,
 ): ProviderStreamFamilyHooks {
   switch (family) {
+    case "opencode-responses":
+      return { wrapStreamFn: createOpenCodeResponsesStreamWrapper };
+    case "deepseek-v4-pro-thinking":
+      return {
+        wrapStreamFn: (ctx) =>
+          createDeepSeekV4OpenAICompatibleThinkingWrapper({
+            baseStreamFn: ctx.streamFn,
+            thinkingLevel: ctx.thinkingLevel,
+            shouldPatchModel: () => true,
+          }),
+      };
+    case "deepseek-v4-flash-thinking":
+      return {
+        wrapStreamFn: (ctx) =>
+          createDeepSeekV4OpenAICompatibleThinkingWrapper({
+            baseStreamFn: ctx.streamFn,
+            thinkingLevel: ctx.thinkingLevel,
+            shouldPatchModel: () => true,
+            resolveReasoningEffort: (level) =>
+              level === "low" ? "low" : level === "max" ? "max" : "high",
+          }),
+      };
+    case "xai-responses-reasoning":
+      return {
+        wrapStreamFn: (ctx) =>
+          createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model }) => {
+            if (
+              !model.reasoning ||
+              asOptionalObjectRecord(model.compat)?.supportsReasoningEffort === false
+            ) {
+              delete payload.reasoning;
+              delete payload.reasoningEffort;
+              delete payload.reasoning_effort;
+            }
+            if (model.api !== "openai-responses" || !model.reasoning) {
+              return;
+            }
+            const include = filterStringEntries(payload.include);
+            if (!include.includes("reasoning.encrypted_content")) {
+              include.push("reasoning.encrypted_content");
+            }
+            payload.include = include;
+          }),
+      };
+    case "cohere-compatibility":
+      return {
+        wrapStreamFn: (ctx) =>
+          createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload }) => {
+            if (Array.isArray(payload.messages)) {
+              payload.messages = payload.messages.map((message) => {
+                const record = asOptionalObjectRecord(message);
+                return record?.role === "system" ? { ...record, role: "developer" } : message;
+              });
+            }
+            delete payload.tool_choice;
+            if (payload.max_tokens === undefined && payload.max_completion_tokens !== undefined) {
+              payload.max_tokens = payload.max_completion_tokens;
+            }
+            delete payload.max_completion_tokens;
+            delete payload.store;
+            delete payload.stream_options;
+          }),
+      };
     case "google-thinking":
       return {
         wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
@@ -122,22 +213,9 @@ export function buildProviderStreamFamilyHooks(
     case "openai-responses-defaults":
       return {
         wrapStreamFn: (ctx: ProviderWrapStreamFnContext) => {
-          // Wrapper order is observable: header/default params must be in place
-          // before payload-shape and context-management compatibility rewrites.
           let nextStreamFn = createOpenAIAttributionHeadersWrapper(ctx.streamFn);
 
-          const serviceTier = resolveOpenAIServiceTier(ctx.extraParams);
-          // Payload/transport tier stays authoritative, then an explicit tier, then fast's default.
-          // Skip fast for valid config so its payload hook cannot install priority first.
-          if (!serviceTier && hasFastModeParam(ctx.extraParams)) {
-            nextStreamFn = createOpenAIFastModeWrapper(nextStreamFn, () =>
-              resolveOpenAIFastMode(ctx.extraParams),
-            );
-          }
-
-          if (serviceTier) {
-            nextStreamFn = createOpenAIServiceTierWrapper(nextStreamFn, serviceTier);
-          }
+          nextStreamFn = createResponsesServiceTierStream({ ...ctx, streamFn: nextStreamFn });
 
           const textVerbosity = resolveOpenAITextVerbosity(ctx.extraParams);
           if (textVerbosity) {
@@ -155,9 +233,13 @@ export function buildProviderStreamFamilyHooks(
             createOpenAIReasoningCompatibilityWrapper(
               createOpenAIThinkingLevelWrapper(nextStreamFn, ctx.thinkingLevel),
             ),
-            ctx.extraParams,
           );
         },
+      };
+    case "openai-responses-service-tier":
+      return {
+        wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
+          createResponsesServiceTierStream(ctx, true),
       };
     case "openrouter-thinking":
       return {
@@ -175,41 +257,23 @@ export function buildProviderStreamFamilyHooks(
   throw new Error("Unsupported provider stream family");
 }
 
-/** @deprecated Google provider-owned stream hook shortcut; use local provider hooks instead. */
-export const GOOGLE_THINKING_STREAM_HOOKS = buildProviderStreamFamilyHooks("google-thinking");
-/** @deprecated Kilocode provider-owned stream hook shortcut; use local provider hooks instead. */
-export const KILOCODE_THINKING_STREAM_HOOKS = buildProviderStreamFamilyHooks("kilocode-thinking");
 /** @deprecated Moonshot provider-owned stream hook shortcut; use local provider hooks instead. */
 export const MOONSHOT_THINKING_STREAM_HOOKS = buildProviderStreamFamilyHooks("moonshot-thinking");
-/** @deprecated MiniMax provider-owned stream hook shortcut; use local provider hooks instead. */
-export const MINIMAX_FAST_MODE_STREAM_HOOKS = buildProviderStreamFamilyHooks("minimax-fast-mode");
-/** @deprecated OpenAI provider-owned stream hook shortcut; use local provider hooks instead. */
-export const OPENAI_RESPONSES_STREAM_HOOKS = buildProviderStreamFamilyHooks(
-  "openai-responses-defaults",
-);
-/** @deprecated OpenRouter provider-owned stream hook shortcut; use local provider hooks instead. */
-export const OPENROUTER_THINKING_STREAM_HOOKS =
-  buildProviderStreamFamilyHooks("openrouter-thinking");
-/** @deprecated Provider-owned stream hook shortcut; use local provider hooks instead. */
-export const TOOL_STREAM_DEFAULT_ON_HOOKS =
-  buildProviderStreamFamilyHooks("tool-stream-default-on");
-
-// Public stream-wrapper helpers for provider plugins.
 
 export {
   createAnthropicToolPayloadCompatibilityWrapper,
   createOpenAIAnthropicToolPayloadCompatibilityWrapper,
 } from "../llm/providers/stream-wrappers/anthropic-family-tool-payload-compat.js";
+export { sanitizeGoogleThinkingPayload } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 export {
-  createGoogleThinkingPayloadWrapper,
-  sanitizeGoogleThinkingPayload,
-} from "../llm/providers/stream-wrappers/google.js";
-export {
-  createKilocodeWrapper,
-  createOpenRouterSystemCacheWrapper,
   createOpenRouterWrapper,
   isProxyReasoningUnsupported,
 } from "../llm/providers/stream-wrappers/proxy.js";
+/** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
+export { createOpenRouterSystemCacheWrapper } from "../llm/providers/stream-wrappers/proxy.js";
+/** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
+export { resolveMoonshotThinkingType } from "./provider-stream-shared.js";
+/** @deprecated MiniMax retired MiniMax-M2.7; no bundled plugin uses this rewrite. */
 export { createMinimaxFastModeWrapper } from "../llm/providers/stream-wrappers/minimax.js";
 export {
   createOpenAIAttributionHeadersWrapper,

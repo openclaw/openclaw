@@ -1,14 +1,12 @@
+import { performance } from "node:perf_hooks";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import {
   asOptionalObjectRecord,
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import {
-  GATEWAY_CLIENT_IDS,
-  GATEWAY_CLIENT_MODES,
-} from "../../../../packages/gateway-protocol/src/client-info.js";
-import {
   type ConnectParams,
+  type ResponseFrame,
   ErrorCodes,
   errorShape,
   formatValidationErrors,
@@ -21,6 +19,10 @@ import {
 } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { getRuntimeConfig } from "../../../config/io.js";
 import {
+  withDevicePairingWaitObservation,
+  type DevicePairingWaitObservation,
+} from "../../../infra/device-pairing-lock.js";
+import {
   releaseNodePairingCleanupClaim,
   type NodePairingCleanupClaim,
   type RequestNodePairingResult,
@@ -30,6 +32,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { isGatewaySuspendControlAvailable } from "../../../infra/gateway-suspend-coordinator.js";
+import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { rawDataByteLength } from "../../../infra/ws.js";
 import { logRejectedLargePayload } from "../../../logging/diagnostic-payload.js";
 import {
@@ -40,8 +43,14 @@ import {
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { isWebchatClient } from "../../../utils/message-channel.js";
+import {
+  assertRemoteControlUiIngressCurrent,
+  getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
+} from "../../ingress-attribution.js";
 import { isLocalishHost, isLoopbackAddress } from "../../net.js";
 import { resolveNodePairingClientIpSource } from "../../node-pairing-auto-approve.js";
+import { broadcastRejectedNodePairing } from "../../pairing-events.js";
 import {
   MAX_PREAUTH_PAYLOAD_BYTES,
   MAX_QUEUED_GATEWAY_PREAUTH_FRAMES,
@@ -51,30 +60,25 @@ import { truncateCloseReason } from "../close-reason.js";
 import type { GatewayConnectionFrame } from "../connection-transport.js";
 import { resolveGatewayWsBrowserOrigin } from "../ws-origin-policy.js";
 import { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
-import { isStartupNodeConnect } from "./connect-admission.js";
+import { claimsWorkerConnectionIdentity, isStartupNodeConnect } from "./connect-admission.js";
 import { authenticateGatewayConnect } from "./connect-auth.js";
 import { authorizeGatewayConnectDevice } from "./connect-device-pairing.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 import { attachAuthenticatedGatewayConnect } from "./connect-session.js";
 import { resolveHandshakeBrowserSecurityContext } from "./handshake-auth-helpers.js";
 import type {
+  GatewayConnectAttachTiming,
   GatewayConnectPhaseContext,
   GatewayWsMessageHandlerParams,
 } from "./message-handler-types.js";
+import { createGatewayRpcDiagnostics, GatewayRpcDiagnostics } from "./request-diagnostics.js";
 export type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
 const GATEWAY_WORK_ADMISSION_RETRY_AFTER_MS = 1_000;
 const GATEWAY_WORK_ADMISSION_CLOSE_CODE = 1013;
-function claimsWorkerConnectionIdentity(value: unknown): boolean {
-  const connect = asOptionalObjectRecord(value);
-  if (connect?.role === "worker") {
-    return true;
-  }
-  const client = asOptionalObjectRecord(connect?.client);
-  return client?.id === GATEWAY_CLIENT_IDS.WORKER || client?.mode === GATEWAY_CLIENT_MODES.WORKER;
-}
-
 export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerParams) {
+  const remoteIngress = getRemoteControlUiIngressContext(params.upgradeReq);
+  let waitingForPairing: false | "cursor" | "resolution" = false;
   const {
     socket,
     ingressAttribution,
@@ -99,15 +103,16 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     logWsControl,
   } = params;
 
-  const sendFrame = async (obj: unknown): Promise<void> =>
-    await new Promise<void>((resolve, reject) => {
-      socket.send(JSON.stringify(obj), (err) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve();
-      });
+  const sendFrame = async (obj: unknown, uncompressed = false): Promise<number> =>
+    await new Promise<number>((resolve, reject) => {
+      const encoded = JSON.stringify(obj);
+      assertRemoteControlUiIngressCurrent(remoteIngress);
+      const sent = (err?: Error) => (err ? reject(err) : resolve(Buffer.byteLength(encoded)));
+      if (uncompressed && socket.sendUncompressed) {
+        socket.sendUncompressed(encoded, sent);
+      } else {
+        socket.send(encoded, sent);
+      }
     });
 
   const configSnapshot = getRuntimeConfig();
@@ -127,12 +132,15 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     : clientIp && !isLoopbackAddress(clientIp)
       ? clientIp
       : undefined;
-  const reportedClientIpSource = resolveNodePairingClientIpSource({
-    reportedClientIp,
-    hasProxyHeaders,
-    remoteIsTrustedProxy: hasProxyHeaders,
-    remoteIsLoopback: isLoopbackAddress(remoteAddr),
-  });
+  const reportedClientIpSource =
+    ingressAttribution.kind === "openclaw-id-tunnel"
+      ? "none"
+      : resolveNodePairingClientIpSource({
+          reportedClientIp,
+          hasProxyHeaders,
+          remoteIsTrustedProxy: hasProxyHeaders,
+          remoteIsLoopback: isLoopbackAddress(remoteAddr),
+        });
 
   if (!hostIsLocalish && isLoopbackAddress(remoteAddr) && !hasProxyHeaders) {
     logWsControl.warn(
@@ -160,8 +168,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     authRateLimiter,
   } = browserSecurity;
   const runDetachedConnectWork = (run: () => Promise<void>, onError: (error: unknown) => void) => {
-    // Connect-triggered mutations outlive hello-ok. Give each tail its own
-    // root lease so suspension cannot report ready while one is still active.
     void params.connectionWork
       .track(() =>
         runWithGatewayIndependentRootWorkAdmission(run, "ws:preauth", params.connectionWork.signal),
@@ -198,24 +204,31 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
 
-    const text = rawDataToString(data);
-    // Connect phases share cleanup ownership; the outer catch must release
-    // any claim installed before a later phase fails.
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(rawDataToString(data));
+    } catch {
+      setHandshakeState("failed");
+      setCloseCause("parse-error", { error: "invalid JSON" });
+      logGateway.error("parse error: invalid JSON");
+      logWs("out", "parse-error", { connId, error: "invalid JSON" });
+      close(1007, "invalid JSON");
+      return;
+    }
+    const parsed = decoded;
+    let helloDelivered = false;
+    let diagnostics: GatewayRpcDiagnostics | undefined;
+    let dispatchOutcome: "returned" | "threw" = "returned";
+    let writeHandshakeResponse: ((response: ResponseFrame) => Promise<void>) | undefined;
+    let rejectionWrite: Promise<void> | undefined;
+    let connectPhase: string | undefined;
+    let connectFailureCause: string | undefined;
     const pendingNodePairingCleanup: { value?: NodePairingCleanupClaim } = {};
     const broadcastNodePairingResult = (result: RequestNodePairingResult) => {
       const context = buildRequestContext();
       const resolvedAt = Date.now();
       for (const superseded of result.created ? (result.superseded ?? []) : []) {
-        context.broadcast(
-          "node.pair.resolved",
-          {
-            requestId: superseded.requestId,
-            nodeId: superseded.nodeId,
-            decision: "rejected",
-            ts: resolvedAt,
-          },
-          { dropIfSlow: true },
-        );
+        broadcastRejectedNodePairing(context.broadcast, superseded, resolvedAt);
       }
       if (result.created) {
         context.broadcast("node.pair.requested", result.request, {
@@ -239,7 +252,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     };
     const client = getClient();
     try {
-      const parsed: unknown = JSON.parse(text);
       const frameRecord = asOptionalObjectRecord(parsed);
       if (!client && claimsWorkerConnectionIdentity(frameRecord?.params)) {
         setHandshakeState("failed");
@@ -256,8 +268,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       }
 
       if (!client) {
-        // Handshake must be a normal request:
-        // { type:"req", method:"connect", params: ConnectParams }.
         const isRequestFrame = validateRequestFrame(parsed);
         if (
           !isRequestFrame ||
@@ -298,6 +308,52 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         }
 
         const frame = parsed;
+        diagnostics = createGatewayRpcDiagnostics(
+          "connect",
+          params.getMethodRegistry,
+          params.extraHandlers,
+        );
+        const startedAt = performance.now();
+        const phaseTimes: Partial<
+          Record<"auth_validated" | "session_attached" | "hello_payload_prepared", number>
+        > = {};
+        const attachTimes: Partial<Record<GatewayConnectAttachTiming, number>> = {};
+        const pairingWait: DevicePairingWaitObservation = {};
+        logWs("in", "req", { connId, id: frame.id, method: "connect" });
+        const recordHandshakeResponse = (ok: boolean, bytes?: number, sendMs?: number) => {
+          diagnostics?.response(ok ? "ok" : "error", bytes);
+          logWs("out", "res", {
+            connId,
+            id: frame.id,
+            method: "connect",
+            ok,
+            bytes,
+            sendMs,
+            ...(!ok ? { failurePhase: connectPhase, failureCause: connectFailureCause } : {}),
+            ...attachTimes,
+            pairingLockWait: pairingWait.longestWait,
+            authMs: phaseTimes.auth_validated,
+            attachMs:
+              phaseTimes.session_attached === undefined
+                ? undefined
+                : phaseTimes.session_attached - (phaseTimes.auth_validated ?? 0),
+            helloMs:
+              phaseTimes.hello_payload_prepared === undefined
+                ? undefined
+                : phaseTimes.hello_payload_prepared - (phaseTimes.session_attached ?? 0),
+          });
+        };
+        writeHandshakeResponse = async (response) => {
+          const sendStartedAt = performance.now();
+          let bytes: number;
+          try {
+            bytes = await sendFrame(response, true);
+          } catch (error) {
+            diagnostics?.response("unavailable");
+            throw error;
+          }
+          recordHandshakeResponse(response.ok, bytes, performance.now() - sendStartedAt);
+        };
         const connectParams = frame.params as ConnectParams;
         const clientLabel = connectParams.client.displayName ?? connectParams.client.id;
         const clientMeta = {
@@ -312,6 +368,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           instanceId: connectParams.client.instanceId,
         };
         const markHandshakeFailure = (cause: string, meta?: Record<string, unknown>) => {
+          connectFailureCause = cause;
           setHandshakeState("failed");
           setCloseCause(cause, { ...meta, ...clientMeta });
         };
@@ -320,16 +377,33 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           message: string,
           options?: Parameters<typeof errorShape>[2],
         ) => {
-          send({
-            type: "res",
-            id: frame.id,
-            ok: false,
-            error: errorShape(code, message, options),
-          });
+          rejectionWrite = phaseContext
+            .sendFrame({
+              type: "res",
+              id: frame.id,
+              ok: false,
+              error: errorShape(code, message, options),
+            })
+            .catch(() => {});
         };
 
         const phaseContext = {
-          handler: params,
+          handler: {
+            ...params,
+            advanceHandshakePhase: (phase) => {
+              if (
+                phase === "auth_validated" ||
+                phase === "session_attached" ||
+                phase === "hello_payload_prepared"
+              ) {
+                phaseTimes[phase] = performance.now() - startedAt;
+              }
+              params.advanceHandshakePhase(phase);
+              if (phase === "session_attached") {
+                connectPhase = "hello";
+              }
+            },
+          },
           frame,
           connectParams,
           configSnapshot,
@@ -347,6 +421,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             origin: requestOrigin,
             isLocalClient,
             enforceOriginCheckForAnyClient,
+            remoteControlUiIngress: remoteIngress,
+            openclawIdTunnel: ingressAttribution.kind === "openclaw-id-tunnel",
+            managedTailscaleServe: isManagedTailscaleServeRequest(
+              params.upgradeReq,
+              ingressAttribution,
+            ),
           }),
           browserRateLimitClientIp,
           authRateLimiter,
@@ -354,27 +434,63 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           clientMeta,
           markHandshakeFailure,
           sendHandshakeErrorResponse,
-          sendFrame,
-          onHelloDelivered: flushQueuedHandshakeFrames,
+          sendFrame: writeHandshakeResponse,
+          onHelloDelivered: () => {
+            helloDelivered = true;
+            flushQueuedHandshakeFrames();
+          },
+          recordAttachTiming: (phase, phaseStartedAt) => {
+            attachTimes[phase] = performance.now() - phaseStartedAt;
+          },
+          setConnectPhase: (phase) => {
+            connectPhase = phase;
+          },
+          onPairingWait: () => {
+            waitingForPairing = "cursor";
+            params.clearHandshakeTimer();
+          },
           isWebchatConnect,
           runDetachedConnectWork,
           pendingNodePairingCleanup,
           broadcastNodePairingResult,
           releasePendingNodePairingCleanup,
         } satisfies GatewayConnectPhaseContext;
-        const authenticated = await authenticateGatewayConnect(phaseContext);
-        if (!authenticated) {
-          return;
-        }
-        const deviceAuthorized = await authorizeGatewayConnectDevice(phaseContext, authenticated);
-        if (!deviceAuthorized) {
-          return;
-        }
-        await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
-        runDetachedConnectWork(
-          () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
-          (error) =>
-            logGateway.debug(`connection model catalog unavailable: ${formatForLog(error)}`),
+        await GatewayRpcDiagnostics.runHandler(
+          "connect",
+          () =>
+            withDevicePairingWaitObservation(pairingWait, async () => {
+              try {
+                connectPhase = "auth";
+                const authenticated = await authenticateGatewayConnect(phaseContext);
+                if (!authenticated) {
+                  return;
+                }
+                const deviceStartedAt = performance.now();
+                connectPhase = "device";
+                const deviceAuthorized = await authorizeGatewayConnectDevice(
+                  phaseContext,
+                  authenticated,
+                );
+                phaseContext.recordAttachTiming("deviceAuthorizationMs", deviceStartedAt);
+                if (!deviceAuthorized) {
+                  return;
+                }
+                connectPhase = "attach";
+                await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
+                runDetachedConnectWork(
+                  () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
+                  (error) =>
+                    logGateway.debug(
+                      `connection model catalog unavailable: ${formatForLog(error)}`,
+                    ),
+                );
+              } finally {
+                if (rejectionWrite) {
+                  await rejectionWrite;
+                }
+              }
+            }),
+          diagnostics,
         );
         return;
       }
@@ -385,13 +501,30 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         admission,
       );
     } catch (err) {
+      dispatchOutcome = "threw";
+      connectFailureCause ??= "handler-error";
       await releasePendingNodePairingCleanup();
-      logGateway.error(`parse/handle error: ${String(err)}`);
-      logWs("out", "parse-error", { connId, error: formatForLog(err) });
-      // Failed connect frames close even after registration.
-      if (!client) {
-        close();
+      logGateway.error(`frame handler failed conn=${connId}: ${formatForLog(err)}`);
+      logWs("out", "handler-error", {
+        connId,
+        failurePhase: connectPhase,
+        error: formatForLog(err),
+      });
+      if (!helloDelivered && validateRequestFrame(parsed) && !isClosed()) {
+        const response: ResponseFrame = {
+          type: "res",
+          id: parsed.id,
+          ok: false,
+          error: errorShape(ErrorCodes.UNAVAILABLE, formatForLog(err)),
+        };
+        if (writeHandshakeResponse) {
+          await writeHandshakeResponse(response).catch(() => {});
+        } else {
+          send(response);
+        }
       }
+    } finally {
+      diagnostics?.finish(dispatchOutcome);
     }
   };
 
@@ -417,57 +550,54 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     return { id: parsed.id, params: parsed.params };
   };
 
-  const isPreparedControlConnect = (data: GatewayConnectionFrame): boolean => {
-    const parsed = parsePreauthConnectFrame(data);
-    if (!parsed) {
-      return false;
-    }
-    return parsed.params.role !== "node" && !claimsWorkerConnectionIdentity(parsed.params);
-  };
-
-  const isStartupNodePreauth = (data: GatewayConnectionFrame): boolean => {
-    const parsed = parsePreauthConnectFrame(data);
-    return parsed ? isStartupNodeConnect(parsed.params) : false;
-  };
-
-  const rejectConnectForClosedAdmission = async (
-    data: GatewayConnectionFrame,
-  ): Promise<boolean> => {
-    const parsed = parsePreauthConnectFrame(data);
-    if (!parsed) {
-      return false;
-    }
-
+  const rejectConnectForClosedAdmission = async (id: string): Promise<void> => {
     const restartDraining = isGatewayRestartDraining();
     const reason = restartDraining
       ? GATEWAY_RESTART_UNAVAILABLE_REASON
       : GATEWAY_SUSPEND_UNAVAILABLE_REASON;
     const operation = restartDraining ? "restart" : "suspension";
     const phase = getGatewaySuspendAdmissionPhase();
-    setLastFrameMeta({ type: "req", method: "connect", id: parsed.id });
+    setLastFrameMeta({ type: "req", method: "connect", id });
     setHandshakeState("failed");
     setCloseCause(reason, {
       method: "connect",
       phase,
     });
-    await sendFrame({
-      type: "res",
-      id: parsed.id,
-      ok: false,
-      error: errorShape(ErrorCodes.UNAVAILABLE, `connect unavailable during gateway ${operation}`, {
-        retryable: true,
-        retryAfterMs: GATEWAY_WORK_ADMISSION_RETRY_AFTER_MS,
-        details: {
-          method: "connect",
-          reason,
-          phase,
-        },
-      }),
-    }).catch(() => {});
+    const diagnostics = createGatewayRpcDiagnostics(
+      "connect",
+      params.getMethodRegistry,
+      params.extraHandlers,
+    );
+    logWs("in", "req", { connId, id, method: "connect" });
+    try {
+      const bytes = await sendFrame({
+        type: "res",
+        id,
+        ok: false,
+        error: errorShape(
+          ErrorCodes.UNAVAILABLE,
+          `connect unavailable during gateway ${operation}`,
+          {
+            retryable: true,
+            retryAfterMs: GATEWAY_WORK_ADMISSION_RETRY_AFTER_MS,
+            details: {
+              method: "connect",
+              reason,
+              phase,
+            },
+          },
+        ),
+      });
+      diagnostics?.response("error", bytes);
+      logWs("out", "res", { connId, id, method: "connect", ok: false, bytes });
+    } catch {
+      diagnostics?.response("unavailable");
+    } finally {
+      diagnostics?.finish("rejected");
+    }
     queueMicrotask(() =>
       close(GATEWAY_WORK_ADMISSION_CLOSE_CODE, `gateway ${operation} in progress`),
     );
-    return true;
   };
 
   const handleIncomingMessage = async (
@@ -480,11 +610,13 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     }
     const admission = tryBeginGatewayRootWorkAdmission("ws:connect");
     if (!admission) {
+      const connect = parsePreauthConnectFrame(data);
       if (
+        connect &&
         isGatewayRestartDraining() &&
         getGatewaySuspendAdmissionPhase() === "accepting" &&
         params.isStartupPending?.() === true &&
-        isStartupNodePreauth(data)
+        isStartupNodeConnect(connect.params)
       ) {
         const startupAdmission = tryBeginGatewayRestartStartupRootWorkAdmission();
         if (startupAdmission) {
@@ -496,18 +628,19 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           return;
         }
       }
-      if (isGatewaySuspendControlAvailable() && isPreparedControlConnect(data)) {
-        // Suspension fences work, not authenticated owner recovery. Operators
-        // can reconnect through suspension and its drain; node and worker connects
-        // would attach presence/registry state, so they stay refused.
+      if (
+        connect &&
+        isGatewaySuspendControlAvailable() &&
+        connect.params.role !== "node" &&
+        !claimsWorkerConnectionIdentity(connect.params)
+      ) {
         await handleMessage(data);
         return;
       }
-      if (await rejectConnectForClosedAdmission(data)) {
+      if (connect) {
+        await rejectConnectForClosedAdmission(connect.id);
         return;
       }
-      // Malformed pre-auth frames still use the established validation and
-      // close path; only a validated connect can cross into mutable work.
       await handleMessage(data);
       return;
     }
@@ -519,8 +652,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
   };
 
   const dispatchIncomingMessage = (data: GatewayConnectionFrame, onSettled?: () => void) => {
-    // Capture receipt before any await: older requests keep their admitted lifetime,
-    // while shutdown frames may only settle an exact pending node owner.
     const admission = params.connectionWork.isClosing ? "continuation" : undefined;
     if (admission && getClient()?.connect.role !== "node") {
       onSettled?.();
@@ -529,7 +660,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     void params.connectionWork
       .track(() =>
         runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
-          handleIncomingMessage(data, admission),
+          runWithMainThreadTask("gateway:ws:frame", () => handleIncomingMessage(data, admission)),
         ),
       )
       .catch((error: unknown) => {
@@ -551,12 +682,39 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
   }
 
   const onMessage = (data: GatewayConnectionFrame): void => {
+    try {
+      assertRemoteControlUiIngressCurrent(remoteIngress);
+    } catch {
+      close(1008, "remote web app ingress closed");
+      return;
+    }
     if (isClosed()) {
       return;
     }
+    if (waitingForPairing) {
+      if (waitingForPairing === "cursor" && !rejectOversizedPreauthFrame(data)) {
+        let frame: unknown;
+        try {
+          frame = JSON.parse(rawDataToString(data));
+        } catch {
+          frame = undefined;
+        }
+        if (
+          validateRequestFrame(frame) &&
+          frame.method === "sessions.messages.subscribe" &&
+          typeof asOptionalObjectRecord(asOptionalObjectRecord(frame.params)?.initialHistory)
+            ?.cursor === "string"
+        ) {
+          waitingForPairing = "resolution";
+          return;
+        }
+      }
+      if (!isClosed()) {
+        close(1008, "pairing approval pending; reconnect to request again");
+      }
+      return;
+    }
     if (queuedHandshakeFrames) {
-      // Keep the preauth cap authoritative for pipelined frames until this
-      // connection actually owns an admitted client.
       if (rejectOversizedPreauthFrame(data)) {
         queuedHandshakeFrames.length = 0;
         return;
@@ -579,8 +737,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
 
-    // Reserve the first handshake only. Hello delivery retires pre-auth limits and
-    // replays queued frames; the final settlement callback remains a failure-path drain.
     queuedHandshakeFrames = [];
     dispatchIncomingMessage(data, flushQueuedHandshakeFrames);
   };

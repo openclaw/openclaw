@@ -17,7 +17,7 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 type OpenClawAgentDatabaseReader = Pick<OpenClawAgentDatabase, "agentId" | "db">;
 
 export function readSessionEntryStore(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   options: {
     allowCanonicalRepair?: boolean;
     includeArchived?: boolean;
@@ -41,8 +41,6 @@ export function readSessionEntryStore(
   );
   const store: Record<string, SessionEntry> = {};
   for (const row of rows) {
-    // Doctor lifecycle projection supplies its separately hydrated expected entry for rejected
-    // raw rows; ordinary exact reads still fail loud before a write can replace one.
     const entry = parseSessionEntryJson(row);
     if (entry) {
       store[row.session_key] = entry;
@@ -74,7 +72,6 @@ export function readSessionEntryCount(
     const totalCount = db
       .selectFrom("session_nodes")
       .select((eb) => eb.fn.countAll<number>().as("count"));
-    // Count compact indexes, then subtract unreadable rows in the same statement snapshot.
     compiled = db
       .selectNoFrom((eb) => [
         (includeArchived
@@ -97,7 +94,6 @@ export function readSessionEntryCount(
     queries.set(includeArchived, compiled);
   }
   let count = 0;
-  // Eager execution reuses the shared statement cache without retaining a reader.
   for (const row of executeSqliteQuerySync(database.db, { compile: () => compiled }).rows) {
     count +=
       row.entry_json === null
@@ -111,17 +107,13 @@ export function readSessionEntryCount(
 
 export function* iterateSessionEntryKeys(
   database: OpenClawAgentDatabaseReader,
-  options: { limit?: number } = {},
 ): IterableIterator<string> {
   const db = getSessionKysely(database.db);
   const query = db
     .selectFrom("session_nodes")
     .select([sessionEntryInventoryJson, "session_key"])
     .orderBy("session_key", "asc");
-  for (const row of iterateSqliteQuerySync(
-    database.db,
-    options.limit === undefined ? query : query.limit(options.limit),
-  )) {
+  for (const row of iterateSqliteQuerySync(database.db, query)) {
     if (row.entry_json === null || parseSessionEntryJson({ entry_json: row.entry_json })) {
       yield row.session_key;
     }

@@ -2,12 +2,12 @@ import { basename, parse, win32 } from "node:path";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveIMessageActionChatGuid } from "./actions-chat-guid.js";
 import {
   type IMessageActionTransportOptions,
   runIMessageAction,
   throwIMessageRemoteUnsupported,
 } from "./actions-transport.js";
+import { resolveIMessageChat } from "./chat-lookup.js";
 import { authorizeIMessageResourceReference } from "./message-resource.js";
 import { resolveIMessageMessageId } from "./monitor-reply-cache.js";
 import { sanitizeIMessageFinalOutboundText } from "./monitor/sanitize-outbound.js";
@@ -17,10 +17,19 @@ type IMessageBridgeSendResult = {
   messageId: string;
 };
 
-/** Option identity assigned by Messages when the poll balloon was created. */
 export type IMessagePollSentOption = {
   id: string;
   text: string;
+};
+
+type ChatActionParams = {
+  chatGuid: string;
+  options: IMessageActionTransportOptions;
+};
+
+type MessageActionParams = ChatActionParams & {
+  messageId: string;
+  partIndex?: number;
 };
 
 type TempFileInput = {
@@ -28,11 +37,6 @@ type TempFileInput = {
   filename: string;
 };
 
-/**
- * Messages mints the option UUIDs, so the send response is the only place they
- * appear before someone votes. Approval bindings key decisions off these ids
- * rather than option text, which a vote payload could otherwise spoof.
- */
 function readSentPollOptions(result: Record<string, unknown>): IMessagePollSentOption[] {
   const poll = result.poll;
   if (typeof poll !== "object" || poll === null) {
@@ -82,8 +86,6 @@ async function withTempFile<T>(
         sanitizeUntrustedFileName(originalExtension, safeExtension),
         16,
       );
-      // Each UTF-16 unit occupies at most three UTF-8 bytes, keeping 80 units below
-      // the 255-byte filesystem component limit without dropping the attachment extension.
       const filename = `${truncateUtf16Safe(name, 80 - extension.length)}${extension}`;
       const filePath = await workspace.write(filename, input.buffer);
       if (options.remoteHost) {
@@ -99,53 +101,69 @@ async function withTempFile<T>(
   );
 }
 
+async function runMessageAction(
+  params: MessageActionParams,
+  method: string,
+  command: string,
+  fields: Record<string, unknown> = {},
+  args: string[] = [],
+  trailingArgs: string[] = [],
+): Promise<void> {
+  await runIMessageAction(
+    params.options,
+    method,
+    {
+      chat_guid: params.chatGuid,
+      message_id: params.messageId,
+      part_index: params.partIndex ?? 0,
+      ...fields,
+    },
+    [
+      command,
+      "--chat",
+      params.chatGuid,
+      "--message",
+      params.messageId,
+      ...args,
+      "--part",
+      String(params.partIndex ?? 0),
+      ...trailingArgs,
+    ],
+  );
+}
+
+function participantAction(method: string, command: string) {
+  return async (params: ChatActionParams & { address: string }) => {
+    await runIMessageAction(
+      params.options,
+      method,
+      { chat_guid: params.chatGuid, address: params.address },
+      [command, "--chat", params.chatGuid, "--address", params.address],
+    );
+  };
+}
+
 export const imessageActionsRuntime = {
   resolveIMessageMessageId,
   authorizeMessageReference: authorizeIMessageResourceReference,
 
-  resolveChatGuidForTarget: resolveIMessageActionChatGuid,
+  resolveChatGuidForTarget: async (params: Parameters<typeof resolveIMessageChat>[0]) =>
+    (await resolveIMessageChat(params))?.guid ?? null,
 
-  async sendReaction(params: {
-    chatGuid: string;
-    messageId: string;
-    reaction: string;
-    remove?: boolean;
-    partIndex?: number;
-    options: IMessageActionTransportOptions;
-  }) {
-    await runIMessageAction(
-      params.options,
+  async sendReaction(params: MessageActionParams & { reaction: string; remove?: boolean }) {
+    await runMessageAction(
+      params,
       "tapback",
-      {
-        chat_guid: params.chatGuid,
-        message_id: params.messageId,
-        reaction: params.reaction,
-        part_index: params.partIndex ?? 0,
-        ...(params.remove ? { remove: true } : {}),
-      },
-      [
-        "tapback",
-        "--chat",
-        params.chatGuid,
-        "--message",
-        params.messageId,
-        "--kind",
-        params.reaction,
-        "--part",
-        String(params.partIndex ?? 0),
-        ...(params.remove ? ["--remove"] : []),
-      ],
+      "tapback",
+      { reaction: params.reaction, ...(params.remove ? { remove: true } : {}) },
+      ["--kind", params.reaction],
+      params.remove ? ["--remove"] : [],
     );
   },
 
-  async editMessage(params: {
-    chatGuid: string;
-    messageId: string;
-    text: string;
-    backwardsCompatMessage?: string;
-    partIndex?: number;
-    options: IMessageActionTransportOptions;
-  }) {
+  async editMessage(
+    params: MessageActionParams & { text: string; backwardsCompatMessage?: string },
+  ) {
     const text = sanitizeIMessageFinalOutboundText(params.text).text;
     const backwardsCompatMessage = sanitizeIMessageFinalOutboundText(
       params.backwardsCompatMessage ?? params.text,
@@ -153,56 +171,17 @@ export const imessageActionsRuntime = {
     if (!text.trim() || !backwardsCompatMessage.trim()) {
       throw new Error("iMessage edit requires non-empty text after sanitization");
     }
-    await runIMessageAction(
-      params.options,
+    await runMessageAction(
+      params,
       "message.edit",
-      {
-        chat_guid: params.chatGuid,
-        message_id: params.messageId,
-        text,
-        backwards_compatibility_message: backwardsCompatMessage,
-        part_index: params.partIndex ?? 0,
-      },
-      [
-        "edit",
-        "--chat",
-        params.chatGuid,
-        "--message",
-        params.messageId,
-        "--new-text",
-        text,
-        "--bc-text",
-        backwardsCompatMessage,
-        "--part",
-        String(params.partIndex ?? 0),
-      ],
+      "edit",
+      { text, backwards_compatibility_message: backwardsCompatMessage },
+      ["--new-text", text, "--bc-text", backwardsCompatMessage],
     );
   },
 
-  async unsendMessage(params: {
-    chatGuid: string;
-    messageId: string;
-    partIndex?: number;
-    options: IMessageActionTransportOptions;
-  }) {
-    await runIMessageAction(
-      params.options,
-      "message.unsend",
-      {
-        chat_guid: params.chatGuid,
-        message_id: params.messageId,
-        part_index: params.partIndex ?? 0,
-      },
-      [
-        "unsend",
-        "--chat",
-        params.chatGuid,
-        "--message",
-        params.messageId,
-        "--part",
-        String(params.partIndex ?? 0),
-      ],
-    );
+  async unsendMessage(params: MessageActionParams) {
+    await runMessageAction(params, "message.unsend", "unsend");
   },
 
   async sendRichMessage(params: {
@@ -211,8 +190,6 @@ export const imessageActionsRuntime = {
     effectId?: string;
     replyToMessageId?: string;
     partIndex?: number;
-    // Only accept resolver-admitted bytes: raw paths would bypass media policy.
-    // Local imsg needs send-rich --file; remote accounts use the send RPC.
     attachment?: { kind: "buffer"; buffer: Uint8Array; filename: string };
     options: IMessageActionTransportOptions;
   }): Promise<IMessageBridgeSendResult> {
@@ -273,19 +250,11 @@ export const imessageActionsRuntime = {
       return { messageId: resolveMessageId(result) };
     };
     return params.attachment
-      ? await withTempFile(
-          { buffer: params.attachment.buffer, filename: params.attachment.filename },
-          params.options,
-          send,
-        )
+      ? await withTempFile(params.attachment, params.options, send)
       : await send();
   },
 
-  async renameGroup(params: {
-    chatGuid: string;
-    displayName: string;
-    options: IMessageActionTransportOptions;
-  }) {
+  async renameGroup(params: ChatActionParams & { displayName: string }) {
     await runIMessageAction(
       params.options,
       "group.rename",
@@ -294,53 +263,21 @@ export const imessageActionsRuntime = {
     );
   },
 
-  async setGroupIcon(params: {
-    chatGuid: string;
-    buffer: Uint8Array;
-    filename: string;
-    options: IMessageActionTransportOptions;
-  }) {
-    await withTempFile(
-      { buffer: params.buffer, filename: params.filename },
-      params.options,
-      async (filePath) => {
-        await runIMessageAction(
-          params.options,
-          "group.setIcon",
-          { chat_guid: params.chatGuid, file: filePath },
-          ["chat-photo", "--chat", params.chatGuid, "--file", filePath],
-        );
-      },
-    );
+  async setGroupIcon(params: ChatActionParams & TempFileInput) {
+    await withTempFile(params, params.options, async (filePath) => {
+      await runIMessageAction(
+        params.options,
+        "group.setIcon",
+        { chat_guid: params.chatGuid, file: filePath },
+        ["chat-photo", "--chat", params.chatGuid, "--file", filePath],
+      );
+    });
   },
 
-  async addParticipant(params: {
-    chatGuid: string;
-    address: string;
-    options: IMessageActionTransportOptions;
-  }) {
-    await runIMessageAction(
-      params.options,
-      "group.addParticipant",
-      { chat_guid: params.chatGuid, address: params.address },
-      ["chat-add-member", "--chat", params.chatGuid, "--address", params.address],
-    );
-  },
+  addParticipant: participantAction("group.addParticipant", "chat-add-member"),
+  removeParticipant: participantAction("group.removeParticipant", "chat-remove-member"),
 
-  async removeParticipant(params: {
-    chatGuid: string;
-    address: string;
-    options: IMessageActionTransportOptions;
-  }) {
-    await runIMessageAction(
-      params.options,
-      "group.removeParticipant",
-      { chat_guid: params.chatGuid, address: params.address },
-      ["chat-remove-member", "--chat", params.chatGuid, "--address", params.address],
-    );
-  },
-
-  async leaveGroup(params: { chatGuid: string; options: IMessageActionTransportOptions }) {
+  async leaveGroup(params: ChatActionParams) {
     await runIMessageAction(params.options, "group.leave", { chat_guid: params.chatGuid }, [
       "chat-leave",
       "--chat",
@@ -351,8 +288,6 @@ export const imessageActionsRuntime = {
   async sendPoll(params: {
     chatGuid: string;
     question: string;
-    // Pre-validated, trimmed choices (>=2). Named `choices` so it does not
-    // shadow `options` (the CLI run options) on this params bag.
     choices: readonly string[];
     replyToMessageId?: string;
     suppressComment?: boolean;
@@ -394,7 +329,6 @@ export const imessageActionsRuntime = {
   async sendPollVote(params: {
     chatGuid: string;
     pollGuid: string;
-    // Exactly one selector; the CLI resolves index/text to the option UUID.
     optionIndex?: number;
     optionId?: string;
     optionText?: string;
@@ -423,36 +357,28 @@ export const imessageActionsRuntime = {
     return { messageId: resolveMessageId(result), ...(optionText ? { optionText } : {}) };
   },
 
-  async sendAttachment(params: {
-    chatGuid: string;
-    buffer: Uint8Array;
-    filename: string;
-    asVoice?: boolean;
-    options: IMessageActionTransportOptions;
-  }): Promise<IMessageBridgeSendResult> {
-    return await withTempFile(
-      { buffer: params.buffer, filename: params.filename },
-      params.options,
-      async (filePath) => {
-        const result = await runIMessageAction(
-          params.options,
-          "send.attachment",
-          {
-            chat_guid: params.chatGuid,
-            file: filePath,
-            ...(params.asVoice ? { audio: true } : {}),
-          },
-          [
-            "send-attachment",
-            "--chat",
-            params.chatGuid,
-            "--file",
-            filePath,
-            ...(params.asVoice ? ["--audio"] : []),
-          ],
-        );
-        return { messageId: resolveMessageId(result) };
-      },
-    );
+  async sendAttachment(
+    params: ChatActionParams & TempFileInput & { asVoice?: boolean },
+  ): Promise<IMessageBridgeSendResult> {
+    return await withTempFile(params, params.options, async (filePath) => {
+      const result = await runIMessageAction(
+        params.options,
+        "send.attachment",
+        {
+          chat_guid: params.chatGuid,
+          file: filePath,
+          ...(params.asVoice ? { audio: true } : {}),
+        },
+        [
+          "send-attachment",
+          "--chat",
+          params.chatGuid,
+          "--file",
+          filePath,
+          ...(params.asVoice ? ["--audio"] : []),
+        ],
+      );
+      return { messageId: resolveMessageId(result) };
+    });
   },
 };

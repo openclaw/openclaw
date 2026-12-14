@@ -1,4 +1,3 @@
-// Check No Extension Test Core Imports script supports OpenClaw repository automation.
 import fs from "node:fs";
 import path from "node:path";
 import { collectFilesSync, isCodeFile, relativeToCwd } from "./check-file-utils.js";
@@ -86,8 +85,6 @@ const RELATIVE_CORE_HINT =
 const ROOT_TEST_SUPPORT_LOCAL_SRC_HINT =
   "Move this helper under the extension's src/test-support tree or expose a narrow test-api/runtime-api surface instead of reaching into private src from package-root test-support.";
 
-// Tombstones for retired repo-only plugin helper bridge files. Keep this list so
-// deleted bridges fail loudly if they are recreated instead of using SDK subpaths.
 const RETIRED_EXTENSION_TEST_HELPER_BRIDGE_FILES = [
   "test/helpers/plugins/env.ts",
   "test/helpers/plugins/fetch-mock.ts",
@@ -237,9 +234,9 @@ function main() {
       isExtensionTestFile(filePath) || isExtensionTestSupportFile(filePath),
   });
   const pluginHelperFiles = collectFilesSync(pluginHelpersDir, { includeFile: isCodeFile });
-  const retiredChannelHelperFiles = fs.existsSync(retiredChannelHelpersDir)
-    ? collectFilesSync(retiredChannelHelpersDir, { includeFile: isCodeFile })
-    : [];
+  const retiredChannelHelperFiles = collectFilesSync(retiredChannelHelpersDir, {
+    includeFile: isCodeFile,
+  });
   const offenders: Offender[] = [];
 
   for (const file of retiredChannelHelperFiles) {

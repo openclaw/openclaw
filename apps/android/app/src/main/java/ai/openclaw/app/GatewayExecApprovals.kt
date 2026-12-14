@@ -4,7 +4,6 @@ import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
-import ai.openclaw.app.node.asObjectOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -26,15 +25,20 @@ enum class GatewayApprovalKind(
   SystemAgent("system-agent", "openclaw"),
 }
 
+data class GatewayApprovalScope(
+  val summary: NativeText,
+  val command: String? = null,
+)
+
 data class GatewayExecApprovalSummary(
   val id: String,
   val commandText: NativeText,
-  val commandPreview: String?,
-  val warningText: String?,
+  val commandPreview: String? = null,
+  val warningText: String? = null,
   val allowedDecisions: List<String>,
-  val host: String?,
-  val nodeId: String?,
-  val agentId: String?,
+  val host: String? = null,
+  val nodeId: String? = null,
+  val agentId: String? = null,
   val createdAtMs: Long?,
   val expiresAtMs: Long?,
   val resolvingDecision: String? = null,
@@ -44,6 +48,7 @@ data class GatewayExecApprovalSummary(
   val title: String? = null,
   val externalResolutionLabel: String? = null,
   val externalResolutionDecisions: List<String> = emptyList(),
+  val scope: GatewayApprovalScope? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -86,10 +91,26 @@ internal data class GatewayExecApprovalResolution(
     if (applied) GatewayExecApprovalResolutionAttribution.AppliedHere else GatewayExecApprovalResolutionAttribution.PriorResponse,
 )
 
-internal enum class GatewayExecApprovalResolutionAttribution {
-  AppliedHere,
-  PriorResponse,
-  Unknown,
+internal enum class GatewayExecApprovalResolutionAttribution(
+  val allowedOnce: NativeText.Resource,
+  val allowedAlways: NativeText.Resource,
+  val denied: NativeText.Resource,
+) {
+  AppliedHere(
+    nativeText("Approval allowed once."),
+    nativeText("Approval allowed and saved."),
+    nativeText("Approval denied."),
+  ),
+  PriorResponse(
+    nativeText("A prior response already allowed this command once."),
+    nativeText("A prior response already allowed this command and saved the choice."),
+    nativeText("A prior response already denied this approval."),
+  ),
+  Unknown(
+    nativeText("Gateway recorded approval once."),
+    nativeText("Gateway recorded approval and saved the choice."),
+    nativeText("Gateway recorded a denial."),
+  ),
 }
 
 private val execApprovalNoticePublications = AtomicLong()
@@ -112,14 +133,15 @@ internal fun gatewayExecApprovalResolutionNotice(
     message =
       when (resolution.approval.status) {
         GatewayApprovalTerminalStatus.Allowed -> {
-          gatewayExecApprovalAllowedMessage(
-            attribution = resolution.attribution,
-            saved = resolution.approval.decision == "allow-always",
-          )
+          if (resolution.approval.decision == "allow-always") {
+            resolution.attribution.allowedAlways.source
+          } else {
+            resolution.attribution.allowedOnce.source
+          }
         }
 
         GatewayApprovalTerminalStatus.Denied -> {
-          gatewayExecApprovalDeniedMessage(resolution.attribution)
+          resolution.attribution.denied.source
         }
 
         GatewayApprovalTerminalStatus.Expired -> {
@@ -132,29 +154,6 @@ internal fun gatewayExecApprovalResolutionNotice(
       },
     warning = resolution.approval.status != GatewayApprovalTerminalStatus.Allowed,
   )
-
-private fun gatewayExecApprovalAllowedMessage(
-  attribution: GatewayExecApprovalResolutionAttribution,
-  saved: Boolean,
-): String {
-  if (attribution == GatewayExecApprovalResolutionAttribution.AppliedHere) {
-    if (saved) return "Approval allowed and saved."
-    return "Approval allowed once."
-  }
-  if (attribution == GatewayExecApprovalResolutionAttribution.PriorResponse) {
-    if (saved) return "A prior response already allowed this command and saved the choice."
-    return "A prior response already allowed this command once."
-  }
-  if (saved) return "Gateway recorded approval and saved the choice."
-  return "Gateway recorded approval once."
-}
-
-private fun gatewayExecApprovalDeniedMessage(attribution: GatewayExecApprovalResolutionAttribution): String =
-  when (attribution) {
-    GatewayExecApprovalResolutionAttribution.AppliedHere -> "Approval denied."
-    GatewayExecApprovalResolutionAttribution.PriorResponse -> "A prior response already denied this approval."
-    GatewayExecApprovalResolutionAttribution.Unknown -> "Gateway recorded a denial."
-  }
 
 internal fun gatewayExecApprovalRemoteTerminalNotice(
   approval: GatewayExecApprovalSnapshot.Terminal,
@@ -177,13 +176,10 @@ internal fun parseGatewayExecApprovalResolvedEventTerminal(
   payloadJson: String,
   json: Json,
 ): GatewayExecApprovalSnapshot.Terminal? =
-  try {
-    val root = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return null
+  parseApprovalObject(payloadJson, json) { root ->
     val id = root.strictApprovalId("id") ?: return null
     val decision = root.strictString("decision")?.let(::normalizeGatewayExecApprovalDecision) ?: return null
     legacyGatewayExecApprovalTerminal(id, decision)
-  } catch (_: Throwable) {
-    null
   }
 
 internal enum class GatewayApprovalRpcFamily {
@@ -253,12 +249,7 @@ internal fun parseGatewayExecApprovalListEntry(
   return GatewayExecApprovalSummary(
     id = id,
     commandText = nativeText("Command request"),
-    commandPreview = null,
-    warningText = null,
     allowedDecisions = emptyList(),
-    host = null,
-    nodeId = null,
-    agentId = null,
     createdAtMs = createdAtMs,
     expiresAtMs = expiresAtMs,
     sessionKey = request?.strictNonEmptyString("sessionKey"),
@@ -267,25 +258,19 @@ internal fun parseGatewayExecApprovalListEntry(
 }
 
 private val execApprovalDisplayTexts =
-  listOf(
-    nativeText("Approval allowed and saved."),
-    nativeText("Approval allowed once."),
-    nativeText("A prior response already allowed this command and saved the choice."),
-    nativeText("A prior response already allowed this command once."),
-    nativeText("Gateway recorded approval and saved the choice."),
-    nativeText("Gateway recorded approval once."),
-    nativeText("Approval denied."),
-    nativeText("A prior response already denied this approval."),
-    nativeText("Gateway recorded a denial."),
-    nativeText("This approval expired before it could be resolved."),
-    nativeText("This approval was cancelled before it could be resolved."),
-    nativeText("A prior response already resolved this approval."),
-    nativeText("Command request"),
-    nativeText("Resolution outcome unknown. Actions stay disabled until the Gateway record is verified."),
-    nativeText("The Gateway still shows this approval as pending. Review it before trying again."),
-    nativeText("Could not load approval details. Refresh and try again."),
-    nativeText("Could not load approvals."),
-    nativeText("Could not resolve approval. Refresh and try again."),
+  (
+    GatewayExecApprovalResolutionAttribution.entries.flatMap { listOf(it.allowedOnce, it.allowedAlways, it.denied) } +
+      listOf(
+        nativeText("This approval expired before it could be resolved."),
+        nativeText("This approval was cancelled before it could be resolved."),
+        nativeText("A prior response already resolved this approval."),
+        nativeText("Command request"),
+        nativeText("Resolution outcome unknown. Actions stay disabled until the Gateway record is verified."),
+        nativeText("The Gateway still shows this approval as pending. Review it before trying again."),
+        nativeText("Could not load approval details. Refresh and try again."),
+        nativeText("Could not load approvals."),
+        nativeText("Could not resolve approval. Refresh and try again."),
+      )
   ).associateBy(NativeText.Resource::source)
 
 internal fun gatewayExecApprovalTextForDisplay(text: String): String = execApprovalDisplayTexts[text]?.resolveNativeText() ?: text
@@ -295,13 +280,10 @@ internal fun parseGatewayExecApprovalGetPayload(
   json: Json,
   expectedId: String,
 ): GatewayExecApprovalSnapshot? =
-  try {
-    val root = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return null
+  parseApprovalObject(payloadJson, json) { root ->
     if (!root.hasExactKeys(APPROVAL_GET_RESULT_KEYS)) return null
     parseGatewayExecApprovalSnapshot(root["approval"].asObjectOrNull() ?: return null)
       ?.takeIf { it.id == expectedId }
-  } catch (_: Throwable) {
-    null
   }
 
 internal fun parseGatewayExecApprovalResolvePayload(
@@ -310,8 +292,7 @@ internal fun parseGatewayExecApprovalResolvePayload(
   expectedId: String,
   expectedDecision: String,
 ): GatewayExecApprovalResolution? =
-  try {
-    val root = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return null
+  parseApprovalObject(payloadJson, json) { root ->
     if (!root.hasExactKeys(APPROVAL_RESOLVE_RESULT_KEYS)) return null
     val applied = root.strictBoolean("applied") ?: return null
     val approval =
@@ -323,8 +304,6 @@ internal fun parseGatewayExecApprovalResolvePayload(
     // ambiguous write outcome, never evidence that the attempted approval applied.
     if (applied && approval.decision != expectedDecision) return null
     GatewayExecApprovalResolution(applied = applied, approval = approval)
-  } catch (_: Throwable) {
-    null
   }
 
 /** Parses the shipped pre-unified exec reviewer projection for old Gateway v4 peers. */
@@ -334,45 +313,29 @@ internal fun parseLegacyGatewayExecApprovalGetPayload(
   expectedId: String,
   createdAtMs: Long?,
 ): GatewayExecApprovalSnapshot.Pending? =
-  try {
-    val obj = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return null
+  parseApprovalObject(payloadJson, json) { obj ->
     val id = obj.strictApprovalId("id") ?: return null
     if (id != expectedId) return null
     val normalizedCreatedAtMs = createdAtMs?.takeIf { it >= 0 } ?: return null
     val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
-    val commandText = obj.strictNonEmptyString("commandText") ?: return null
-    val commandPreview = obj.optionalString("commandPreview") ?: return null
-    val host = obj.optionalString("host") ?: return null
-    val nodeId = obj.optionalString("nodeId", requireNonEmpty = true) ?: return null
-    val agentId = obj.optionalString("agentId", requireNonEmpty = true) ?: return null
-    val allowedDecisions = parseAllowedDecisions(obj["allowedDecisions"] as? JsonArray) ?: return null
-    GatewayExecApprovalSnapshot.Pending(
-      GatewayExecApprovalSummary(
-        id = id,
-        commandText = verbatimText(commandText),
-        commandPreview = commandPreview.value?.takeIf { it != commandText },
-        warningText = null,
-        allowedDecisions = allowedDecisions,
-        host = host.value,
-        nodeId = nodeId.value,
-        agentId = agentId.value,
-        createdAtMs = normalizedCreatedAtMs,
-        expiresAtMs = expiresAtMs,
-      ),
-    )
-  } catch (_: Throwable) {
-    null
+    parseExecApprovalCommand(obj, id, normalizedCreatedAtMs, expiresAtMs, includeWarning = false)
+      ?.let(GatewayExecApprovalSnapshot::Pending)
   }
 
 internal fun parseLegacyGatewayExecApprovalResolvePayload(
   payloadJson: String,
   json: Json,
-): Boolean =
+): Boolean = parseApprovalObject(payloadJson, json) { it.strictBoolean("ok") } == true
+
+private inline fun <T> parseApprovalObject(
+  payloadJson: String,
+  json: Json,
+  parse: (JsonObject) -> T?,
+): T? =
   try {
-    val root = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return false
-    root.strictBoolean("ok") == true
+    parse(json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return null)
   } catch (_: Throwable) {
-    false
+    null
   }
 
 internal fun legacyGatewayExecApprovalTerminal(
@@ -399,14 +362,21 @@ private fun parseGatewayExecApprovalSnapshot(obj: JsonObject): GatewayExecApprov
   val createdAtMs = obj.strictNonNegativeLong("createdAtMs") ?: return null
   val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
   val presentation = obj["presentation"].asObjectOrNull() ?: return null
-  val summary =
-    (parseGatewayExecApprovalPresentation(id, createdAtMs, expiresAtMs, presentation) ?: return null)
-      .copy(sessionKey = obj.strictNonEmptyString("sourceSessionKey"))
-  if (terminalStatus == null) return GatewayExecApprovalSnapshot.Pending(summary)
-  return parseTerminalApproval(obj, id, terminalStatus)?.takeIf { terminal ->
-    terminalStatus != GatewayApprovalTerminalStatus.Allowed ||
-      terminal.decision?.let(summary.allowedDecisions::contains) == true
+  val summary = parseGatewayExecApprovalPresentation(id, createdAtMs, expiresAtMs, presentation) ?: return null
+  if (terminalStatus == null) {
+    return GatewayExecApprovalSnapshot.Pending(summary.copy(sessionKey = obj.strictNonEmptyString("sourceSessionKey")))
   }
+  obj.strictNonNegativeLong("resolvedAtMs") ?: return null
+  val reason = obj.strictString("reason") ?: return null
+  if (reason !in APPROVAL_TERMINAL_REASONS) return null
+  val decision = obj.strictString("decision")
+  if (terminalStatus.expectedDecisions == null) {
+    if (obj.containsKey("decision")) return null
+  } else if (decision !in terminalStatus.expectedDecisions) {
+    return null
+  }
+  if (terminalStatus == GatewayApprovalTerminalStatus.Allowed && decision?.let(summary.allowedDecisions::contains) != true) return null
+  return GatewayExecApprovalSnapshot.Terminal(id = id, status = terminalStatus, decision = decision)
 }
 
 private fun parseGatewayExecApprovalPresentation(
@@ -439,10 +409,7 @@ private fun parseGatewayExecApprovalPresentation(
       id = id,
       commandText = verbatimText(description),
       commandPreview = presentation.strictNonEmptyString("detail"),
-      warningText = null,
       allowedDecisions = decisions,
-      host = null,
-      nodeId = null,
       agentId = agentId.value,
       createdAtMs = createdAtMs,
       expiresAtMs = expiresAtMs,
@@ -450,14 +417,25 @@ private fun parseGatewayExecApprovalPresentation(
       title = title,
       externalResolutionLabel = external?.strictNonEmptyString("label"),
       externalResolutionDecisions = externalDecisions,
+      scope = presentation["scope"]?.let { parseGatewayApprovalScope(it) ?: return null },
     )
   }
   if (!presentation.hasOnlyKeys(EXEC_APPROVAL_PRESENTATION_KEYS)) return null
   if (!presentation.keys.containsAll(EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS)) return null
+  return parseExecApprovalCommand(presentation, id, createdAtMs, expiresAtMs, includeWarning = true)
+}
+
+private fun parseExecApprovalCommand(
+  presentation: JsonObject,
+  id: String,
+  createdAtMs: Long,
+  expiresAtMs: Long,
+  includeWarning: Boolean,
+): GatewayExecApprovalSummary? {
   val commandText = presentation.strictNonEmptyString("commandText") ?: return null
   val allowedDecisions = parseAllowedDecisions(presentation["allowedDecisions"] as? JsonArray) ?: return null
   val commandPreview = presentation.optionalString("commandPreview") ?: return null
-  val warningText = presentation.optionalString("warningText") ?: return null
+  val warningText = if (includeWarning) presentation.optionalString("warningText") ?: return null else OptionalString(null)
   val host = presentation.optionalString("host") ?: return null
   val nodeId = presentation.optionalString("nodeId", requireNonEmpty = true) ?: return null
   val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null
@@ -466,6 +444,7 @@ private fun parseGatewayExecApprovalPresentation(
     commandText = verbatimText(commandText),
     commandPreview = commandPreview.value?.takeIf { it != commandText },
     warningText = warningText.value,
+    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it, commandText) ?: return null },
     allowedDecisions = allowedDecisions,
     host = host.value,
     nodeId = nodeId.value,
@@ -475,21 +454,49 @@ private fun parseGatewayExecApprovalPresentation(
   )
 }
 
-private fun parseTerminalApproval(
-  obj: JsonObject,
-  id: String,
-  status: GatewayApprovalTerminalStatus,
-): GatewayExecApprovalSnapshot.Terminal? {
-  obj.strictNonNegativeLong("resolvedAtMs") ?: return null
-  val reason = obj.strictString("reason") ?: return null
-  if (reason !in APPROVAL_TERMINAL_REASONS) return null
-  val decision = obj.strictString("decision")
-  if (status.expectedDecisions == null) {
-    if (obj.containsKey("decision")) return null
-  } else if (decision !in status.expectedDecisions) {
-    return null
+private fun parseGatewayApprovalScope(
+  value: JsonElement,
+  execCommand: String? = null,
+): GatewayApprovalScope? {
+  val scope = value as? JsonObject ?: return null
+  return when (scope.strictString("kind")) {
+    "standing-grant" -> {
+      val automation = scope.strictNonEmptyString("automation") ?: return null
+      val command = scope.strictNonEmptyString("command") ?: return null
+      val days = scope["expiresInDays"]?.let { scope.strictNonNegativeLong("expiresInDays")?.takeIf { it in 1..3650 } ?: return null }
+      GatewayApprovalScope(
+        summary =
+          if (days == null) {
+            nativeText("Always allow runs this exact command for \"\${automation}\" without asking, until revoked (revocable)", automation)
+          } else {
+            nativeText("Always allow runs this exact command for \"\${automation}\" without asking, for \${days} days (revocable)", automation, days)
+          },
+        command = execCommand ?: command,
+      )
+    }
+
+    "message-send" -> {
+      val target = scope.strictNonEmptyString("target") ?: return null
+      val count = scope.strictNonNegativeLong("recipientCount")?.takeIf { it in 1..1_000_000 } ?: return null
+      GatewayApprovalScope(nativeText("Sends to \${count} recipient(s) via \${target}", count, target))
+    }
+
+    "payment" -> {
+      val amount = scope.strictNonEmptyString("amount") ?: return null
+      val currency = scope.strictNonEmptyString("currency") ?: return null
+      val target = scope.strictNonEmptyString("target") ?: return null
+      GatewayApprovalScope(nativeText("Pays \${amount} \${currency} to \${target}", amount, currency, target))
+    }
+
+    "external-post" -> {
+      val target = scope.strictNonEmptyString("target") ?: return null
+      GatewayApprovalScope(nativeText("Posts externally to \${target}", target))
+    }
+
+    else -> {
+      null
+    }
   }
-  return GatewayExecApprovalSnapshot.Terminal(id = id, status = status, decision = decision)
 }
 
 private fun parseAllowedDecisions(items: JsonArray?): List<String>? {
@@ -541,28 +548,10 @@ private fun JsonObject.hasExactKeys(expected: Set<String>): Boolean = keys == ex
 
 private fun JsonObject.hasOnlyKeys(allowed: Set<String>): Boolean = keys.all(allowed::contains)
 
-internal fun isWellFormedGatewayApprovalId(value: String): Boolean {
-  if (value.isEmpty() || value == "." || value == "..") return false
-  var index = 0
-  while (index < value.length) {
-    val current = value[index]
-    when {
-      Character.isHighSurrogate(current) -> {
-        if (index + 1 >= value.length || !Character.isLowSurrogate(value[index + 1])) return false
-        index += 2
-      }
-
-      Character.isLowSurrogate(current) -> {
-        return false
-      }
-
-      else -> {
-        index += 1
-      }
-    }
-  }
-  return true
-}
+internal fun isWellFormedGatewayApprovalId(value: String): Boolean =
+  value.isNotEmpty() && value != "." && value != ".." &&
+    // Valid UTF-16 pairs become supplementary code points; unmatched surrogates stay in this range.
+    value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
 private val APPROVAL_GET_RESULT_KEYS = setOf("approval")
 

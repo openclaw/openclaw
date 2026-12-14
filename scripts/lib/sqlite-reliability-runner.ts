@@ -26,7 +26,6 @@ import {
   STRESS_TABLE_SQL,
   type CliOptions,
   type CompactionPayloadProof,
-  type ReliabilityReport,
   type ReliabilityStateProof,
 } from "./sqlite-reliability-contract.js";
 import { runIndexRepairInterruptionProof } from "./sqlite-reliability-index-repair.js";
@@ -46,10 +45,8 @@ import {
 
 type TargetDatabase = ReturnType<typeof resolveTargetDatabase>;
 
-type CompactionProof = ReliabilityReport["maintenanceProof"]["compaction"];
+type CompactionProof = ReturnType<typeof assertCompactionProof>;
 
-// Keep 50% headroom above the 2 MiB staged-restore threshold without copying
-// an arbitrarily large payload through every repository and restore crash phase.
 const COMPACTION_BLOAT_ROWS = 12;
 const COMPACTION_BLOAT_PAYLOAD_BYTES = 256 * 1024;
 const VACUUM_BLOAT_ROWS = 64;
@@ -62,8 +59,6 @@ async function runProofsConcurrently<First, Second>(
   first: Promise<First>,
   second: Promise<Second>,
 ): Promise<[First, Second]> {
-  // Wait for both proofs to release their child processes before outer scratch
-  // cleanup starts, even when one proof fails.
   const [firstResult, secondResult] = await Promise.allSettled([first, second]);
   if (firstResult.status === "rejected") {
     throw firstResult.reason;
@@ -378,7 +373,7 @@ function assertCompactionProof(proof: {
   reclaimedBytes: number;
   walBytesAfter: number;
   walBytesBefore: number;
-}): CompactionProof {
+}) {
   if (proof.autoVacuumAfter !== 2) {
     throw new Error(`compaction did not enable incremental auto_vacuum: ${proof.autoVacuumAfter}`);
   }
@@ -467,7 +462,7 @@ async function runMaintenanceRoundTrip(params: {
   syncedRepository: string;
   target: TargetDatabase;
   validationRoot: string;
-}): Promise<ReliabilityReport["maintenanceProof"]> {
+}) {
   const autoVacuumBeforeKill = prepareVacuumRollbackSentinel(params.target.path);
   writeCompactionBloatRange(params.target.path, 1, COMPACTION_BLOAT_ROWS, true);
   const expectedState = verifyRestoredDatabase({
@@ -525,7 +520,7 @@ async function runMaintenanceRoundTrip(params: {
       verifyState,
     }),
   );
-  let vacuumInterruption: ReliabilityReport["maintenanceProof"]["vacuumInterruption"];
+  let vacuumInterruption: Awaited<ReturnType<typeof runVacuumInterruptionProof>>;
   try {
     writeCompactionBloatRange(params.target.path, COMPACTION_BLOAT_ROWS + 1, VACUUM_BLOAT_ROWS);
     const vacuumExpectedPayload = readCompactionPayload(params.target.path);
@@ -550,9 +545,7 @@ async function runMaintenanceRoundTrip(params: {
   } catch (error) {
     try {
       deleteCompactionBloat(params.target.path, COMPACTION_BLOAT_ROWS);
-    } catch {
-      // Preserve the proof failure; it is the actionable root cause.
-    }
+    } catch {}
     throw error;
   }
   deleteCompactionBloat(params.target.path);
@@ -625,7 +618,7 @@ async function runSnapshotRoundTrip(params: {
   };
 }
 
-export async function runReliabilityStress(options: CliOptions): Promise<ReliabilityReport> {
+export async function runReliabilityStress(options: CliOptions) {
   const profile = PROFILES[options.profile];
   const ownsStateDir = options.stateDir === null;
   const cleanupIterationArtifacts = ownsStateDir && options.repository === null;
@@ -680,9 +673,7 @@ export async function runReliabilityStress(options: CliOptions): Promise<Reliabi
         onLimitExceeded: () => {
           try {
             writer?.child.send?.({ kind: "stop" }, () => undefined);
-          } catch {
-            // The operation still fails on the recorded peak if the writer exited first.
-          }
+          } catch {}
         },
         operation: () =>
           runSnapshotRoundTrip({

@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Control UI tests cover exec approval behavior.
 import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
@@ -58,6 +58,21 @@ function createGatewayError(message: string, details?: unknown): Error {
 }
 
 describe("parseExecApprovalRequested", () => {
+  it("keeps bounded turn attribution without treating it as authority", () => {
+    const request = { command: "pwd", turnActor: { id: "profile:pat", label: "Pat", secret: "x" } };
+    const payload = { id: "exec-1", request, createdAtMs: 1000, expiresAtMs: 2000 };
+    expect(parseExecApprovalRequested(payload)?.request.turnActor).toEqual({
+      id: "profile:pat",
+      label: "Pat",
+    });
+    expect(
+      parseExecApprovalRequested({
+        ...payload,
+        request: { ...request, turnActor: { label: "Pat" } },
+      })?.request.turnActor,
+    ).toBeUndefined();
+  });
+
   it("preserves allowed approval decisions", () => {
     const result = parseExecApprovalRequested({
       id: "exec-1",
@@ -88,8 +103,6 @@ describe("parseExecApprovalRequested", () => {
 });
 
 describe("parsePluginApprovalRequested", () => {
-  // Matches the actual gateway broadcast shape: title/description/severity/pluginId
-  // are nested inside payload.request (PluginApprovalRequestPayload)
   const validPayload = {
     id: "plugin-1",
     createdAtMs: 1000,
@@ -380,10 +393,7 @@ describe("refreshPendingApprovalQueue", () => {
   });
 
   it("keeps approvals received while a refresh is in flight", async () => {
-    let resolveExecList: (value: unknown[]) => void = () => {};
-    const execApprovalList = new Promise<unknown[]>((resolve) => {
-      resolveExecList = resolve;
-    });
+    const { promise: execApprovalList, resolve: resolveExecList } = createDeferred<unknown[]>();
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "exec.approval.list") {
         return execApprovalList;
@@ -410,10 +420,7 @@ describe("refreshPendingApprovalQueue", () => {
   });
 
   it("does not requeue approvals resolved while a refresh is in flight", async () => {
-    let resolveExecList: (value: unknown[]) => void = () => {};
-    const execApprovalList = new Promise<unknown[]>((resolve) => {
-      resolveExecList = resolve;
-    });
+    const { promise: execApprovalList, resolve: resolveExecList } = createDeferred<unknown[]>();
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "exec.approval.list") {
         return execApprovalList;
@@ -435,14 +442,8 @@ describe("refreshPendingApprovalQueue", () => {
   });
 
   it("does not requeue new approvals resolved before refresh completes", async () => {
-    let resolveExecList: (value: unknown[]) => void = () => {};
-    let resolvePluginList: (value: unknown[]) => void = () => {};
-    const execApprovalList = new Promise<unknown[]>((resolve) => {
-      resolveExecList = resolve;
-    });
-    const pluginApprovalList = new Promise<unknown[]>((resolve) => {
-      resolvePluginList = resolve;
-    });
+    const { promise: execApprovalList, resolve: resolveExecList } = createDeferred<unknown[]>();
+    const { promise: pluginApprovalList, resolve: resolvePluginList } = createDeferred<unknown[]>();
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "exec.approval.list") {
         return execApprovalList;

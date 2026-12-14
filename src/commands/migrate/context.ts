@@ -1,15 +1,13 @@
-/** Migration provider context and report-directory helpers. */
 import path from "node:path";
 import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { timestampMsToIsoFileStamp } from "@openclaw/normalization-core/number-coercion";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
-import { getRuntimeConfig } from "../../config/config.js";
+import { loadConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MigrationProviderContext } from "../../plugins/types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 
-/** Builds a migration logger that keeps JSON stdout machine-readable. */
 export function createMigrationLogger(runtime: RuntimeEnv, opts: { json?: boolean } = {}) {
   const info = opts.json ? runtime.error : runtime.log;
   return {
@@ -24,7 +22,6 @@ export function createMigrationLogger(runtime: RuntimeEnv, opts: { json?: boolea
   };
 }
 
-/** Builds the timestamped directory where a provider writes migration reports. */
 export function buildMigrationReportDir(
   providerId: string,
   stateDir: string,
@@ -34,8 +31,7 @@ export function buildMigrationReportDir(
   return path.join(stateDir, "migration", providerId, stamp);
 }
 
-/** Resolves an explicit migration owner without allowing typo-created agent stores. */
-export function resolveMigrationTargetAgentId(
+function resolveMigrationTargetAgentId(
   config: OpenClawConfig,
   rawAgentId: string | undefined,
 ): string | undefined {
@@ -66,7 +62,7 @@ export function buildMigrationContext(params: {
   reportDir?: string;
   json?: boolean;
 }): MigrationProviderContext {
-  const config = params.configOverride ?? getRuntimeConfig();
+  const config = params.configOverride ?? loadConfig();
   const stateDir = resolveStateDir();
   return {
     config,

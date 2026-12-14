@@ -1,3 +1,4 @@
+import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "./transcript-display-row.js";
 import type { TranscriptReadWindow } from "./transcript-read-window.js";
 
 export type TranscriptRecentReadLimits = {
@@ -8,13 +9,12 @@ export type TranscriptRecentReadLimits = {
 
 export type TranscriptAnchorPageOptions = {
   messageId: string;
-  /** Reopen the interval before a closing reset anchor, excluding that reset marker. */
   closedResetInterval?: boolean;
-  /** Includes the anchor unless closedResetInterval excludes its closing reset; directional reads never backfill. */
   maxMessages: number;
-  /** Optional response bound enforced before a worker returns the page. */
   maxBytes?: number;
   direction?: "older" | "newer";
+  excludeAnchor?: boolean;
+  captureReadWindow?: boolean;
   expectedReadWindow?: TranscriptReadWindow;
 };
 
@@ -33,7 +33,11 @@ export function resolveTranscriptPageEnd(
 export function resolveHistoryAnchorPageRange(
   totalMessages: number,
   anchorPosition: number,
-  { maxMessages, direction }: Pick<TranscriptAnchorPageOptions, "maxMessages" | "direction">,
+  {
+    maxMessages,
+    direction,
+    excludeAnchor,
+  }: Pick<TranscriptAnchorPageOptions, "maxMessages" | "direction" | "excludeAnchor">,
 ) {
   const pageSize = Math.max(1, Math.floor(Number.isFinite(maxMessages) ? maxMessages : 1));
   if (direction) {
@@ -43,8 +47,8 @@ export function resolveHistoryAnchorPageRange(
         : Math.min(totalMessages, anchorPosition + pageSize);
     const readStart = direction === "older" ? Math.max(0, endExclusive - pageSize) : anchorPosition;
     return {
-      readStart,
-      endExclusive,
+      readStart: readStart + (excludeAnchor && direction === "newer" ? 1 : 0),
+      endExclusive: endExclusive - (excludeAnchor && direction === "older" ? 1 : 0),
       hasOverreadContext: false,
       offset: totalMessages - endExclusive,
     };
@@ -61,4 +65,42 @@ export function resolveHistoryAnchorPageRange(
     hasOverreadContext: readStart < start,
     offset: totalMessages - endExclusive,
   };
+}
+
+export function boundHistoryAnchorPageRange(
+  range: ReturnType<typeof resolveHistoryAnchorPageRange>,
+  anchorPosition: number,
+  maxBytes: number,
+  byteSize: (position: number, remainingBytes: number) => number,
+  rejectOversized = false,
+  standInAboveBytes = Number.POSITIVE_INFINITY,
+) {
+  let start = Math.min(Math.max(anchorPosition, range.readStart), range.endExclusive);
+  let endExclusive = start;
+  let bytes = 2;
+  const include = (position: number) => {
+    const size = byteSize(position, maxBytes - bytes);
+    const charged = size > standInAboveBytes ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES : size;
+    if (bytes + charged > maxBytes) {
+      if (rejectOversized && start === endExclusive) {
+        throw new Error(`Chat history message exceeds the ${maxBytes}-byte page limit`);
+      }
+      return false;
+    }
+    bytes += charged;
+    return true;
+  };
+  if (start < range.endExclusive) {
+    if (!include(start)) {
+      return { start, endExclusive };
+    }
+    endExclusive++;
+  }
+  while (start > range.readStart && include(start - 1)) {
+    start--;
+  }
+  while (endExclusive < range.endExclusive && include(endExclusive)) {
+    endExclusive++;
+  }
+  return { start, endExclusive };
 }

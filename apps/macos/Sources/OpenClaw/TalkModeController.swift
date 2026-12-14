@@ -17,24 +17,13 @@ final class TalkModeController {
         let interruptMonitor: TalkSpeechInterruptMonitor
     }
 
-    typealias OwnersProvider = @MainActor @Sendable () -> Owners
     @ObservationIgnored private let state: AppVoiceRuntime.State
-    @ObservationIgnored private let owners: OwnersProvider
+    @ObservationIgnored private let owners: Owners
     @ObservationIgnored private let publishTalk: AppVoiceRuntime.PublishTalk
 
-    static func liveOwners() -> Owners {
-        let voice = AppStateStore.shared.voiceRuntime
-        return Owners(
-            runtime: voice.talkRuntime,
-            wake: voice.wake,
-            hotkey: voice.hotkey,
-            overlay: voice.talkOverlay,
-            interruptMonitor: voice.interruptMonitor)
-    }
-
     init(
-        state: @escaping AppVoiceRuntime.State = { AppStateStore.shared },
-        owners: @escaping OwnersProvider = TalkModeController.liveOwners,
+        state: @escaping AppVoiceRuntime.State,
+        owners: Owners,
         publishTalk: @escaping AppVoiceRuntime.PublishTalk = AppVoiceRuntime.livePublishTalk)
     {
         self.state = state
@@ -42,8 +31,30 @@ final class TalkModeController {
         self.publishTalk = publishTalk
     }
 
+    @ObservationIgnored private let chimePlayer = TalkChimePlayer()
+
+    func playChime(_ cue: TalkChimeLifecycle.Cue) async {
+        await self.chimePlayer.play(cue)
+    }
+
+    func stopChime() {
+        self.chimePlayer.stop()
+    }
+
     private let logger = Logger(subsystem: "ai.openclaw", category: "talk.controller")
     private static let transcriptLimit = 20
+
+    private var activeRouteIsRealtime: Bool?
+
+    var talkReplyChimeAvailable: Bool {
+        !(self.activeRouteIsRealtime ?? self.state()?.talkRealtimeRelayEnabled ?? false)
+    }
+
+    func updateActiveRoute(isRealtime: Bool?) {
+        guard self.activeRouteIsRealtime != isRealtime else { return }
+        self.activeRouteIsRealtime = isRealtime
+        NotificationCenter.default.post(name: .openclawDeviceSettingsChanged, object: nil)
+    }
 
     private(set) var phase: TalkModePhase = .idle
     private(set) var isPaused: Bool = false
@@ -63,7 +74,7 @@ final class TalkModeController {
 
     func setEnabled(_ enabled: Bool) async {
         guard !enabled || self.state() != nil else { return }
-        let owners = self.owners()
+        let owners = self.owners
         let transitionID = UUID()
         self.transitionID = transitionID
         // Preference updates must not reopen PTT during Talk admission or audio teardown.
@@ -119,10 +130,10 @@ final class TalkModeController {
         if phase == .idle || phase == .thinking {
             self.updateLevel(0)
         }
-        self.owners().overlay.updatePhase(phase)
+        self.owners.overlay.updatePhase(phase)
 
-        if phase != previousPhase {
-            self.playPhaseSound(phase, previousPhase: previousPhase)
+        if phase == .thinking, previousPhase != .thinking {
+            self.playPhaseSound(named: "Tink")
         }
         self.publishPhase()
     }
@@ -134,22 +145,10 @@ final class TalkModeController {
         Task { [publishTalk] in await publishTalk(enabled, effectivePhase) }
     }
 
-    private func playPhaseSound(_ phase: TalkModePhase, previousPhase: TalkModePhase) {
+    private func playPhaseSound(named soundName: String) {
         guard let state = self.state() else { return }
         guard !state.isPreview, state.talkPhaseSoundsEnabled else { return }
-        let soundName: String? = switch phase {
-        case .thinking:
-            "Tink"
-        case .speaking:
-            "Pop"
-        case .listening:
-            previousPhase == .speaking ? "Bottle" : "Submarine"
-        case .idle:
-            nil
-        }
-        if let soundName {
-            NSSound(named: NSSound.Name(soundName))?.play()
-        }
+        NSSound(named: NSSound.Name(soundName))?.play()
     }
 
     func updateLevel(_ level: Double) {
@@ -160,7 +159,7 @@ final class TalkModeController {
             let response = clamped > self.level ? 0.45 : 0.18
             self.level += (clamped - self.level) * response
         }
-        self.owners().overlay.updateLevel(self.level)
+        self.owners.overlay.updateLevel(self.level)
     }
 
     /// Playback level published while agent speech plays; nil (path without
@@ -201,7 +200,7 @@ final class TalkModeController {
         guard self.isPaused != paused else { return }
         self.logger.info("talk paused=\(paused)")
         self.isPaused = paused
-        let owners = self.owners()
+        let owners = self.owners
         owners.overlay.updatePaused(paused)
         guard self.state()?.voiceRuntime.isActive == true else { return }
         self.publishPhase()
@@ -213,7 +212,7 @@ final class TalkModeController {
     }
 
     func stopSpeaking(reason: TalkStopReason = .userTap) {
-        let runtime = self.owners().runtime
+        let runtime = self.owners.runtime
         Task { await runtime.stopSpeaking(reason: reason) }
     }
 

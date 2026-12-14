@@ -1,16 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db-contract.js";
-import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
+import {
+  isSameOpenClawAgentDatabasePath,
+  resolveOpenClawAgentSqlitePath,
+} from "./openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 type AgentCreationClaimScope = {
+  kind: "host";
   agentId: string;
   statePath: string;
   isActive: () => boolean;
@@ -18,19 +23,21 @@ type AgentCreationClaimScope = {
   retryClose: () => Promise<void>;
 };
 type AgentCreationClaimResource = Pick<OpenClawAgentDatabase, "agentId" | "path">;
+export type AgentCreationClaimWitness = { agentId: string; statePath: string };
+type DelegatedAgentCreationClaim = AgentCreationClaimWitness & {
+  kind: "worker";
+  assertCurrent: () => void;
+};
 
-// Only a creation receipt may admit its identity beneath a completed tombstone.
-// Failed disposal retains handle custody, never the expired scope's write authority.
 const creationClaim = resolveGlobalSingleton(
   Symbol.for("openclaw.agentCreationClaim"),
-  () => new AsyncLocalStorage<AgentCreationClaimScope>(),
+  () => new AsyncLocalStorage<AgentCreationClaimScope | DelegatedAgentCreationClaim>(),
 );
 const creationResources = resolveGlobalSingleton(
   Symbol.for("openclaw.agentCreationClaimResources"),
   () => new Map<AgentCreationClaimResource, AgentCreationClaimScope>(),
 );
 
-/** Runs creation-owned staging that may write the recreated identity's databases. */
 export async function runWithAgentCreationClaim<T>(
   target: { agentId: string; env?: NodeJS.ProcessEnv },
   run: () => Promise<T>,
@@ -56,6 +63,7 @@ export async function runWithAgentCreationClaim<T>(
     return pendingClose;
   };
   const scope: AgentCreationClaimScope = {
+    kind: "host",
     agentId: normalizeAgentId(target.agentId),
     statePath: path.resolve(resolveOpenClawStateSqlitePath(target.env ?? process.env)),
     isActive: () => active,
@@ -69,7 +77,6 @@ export async function runWithAgentCreationClaim<T>(
       if (active) {
         throw new Error("Agent database belongs to an active agent creation claim.");
       }
-      // Join settlement before retrying; overlapping scopes must not close a successor.
       await pendingClose;
       const errors = await closeHandles();
       if (errors.length > 0) {
@@ -90,7 +97,6 @@ export async function runWithAgentCreationClaim<T>(
     } catch (error) {
       outcome = err(error);
     } finally {
-      // Revoke retained callbacks before awaiting native disposal.
       active = false;
       closeErrors.push(...(await closeHandles()));
     }
@@ -115,6 +121,7 @@ function getActiveAgentCreationClaim(
   const scope = creationClaim.getStore();
   if (
     !scope ||
+    scope.kind !== "host" ||
     !scope.isActive() ||
     scope.agentId !== normalizeAgentId(agentId) ||
     scope.statePath !== path.resolve(statePath)
@@ -124,15 +131,55 @@ function getActiveAgentCreationClaim(
   return scope;
 }
 
-/** The identity the live creation scope may admit beneath its own completed deletion record. */
 export function resolveAgentCreationClaimAgentId(
   claimAgentId: string,
   statePath: string,
 ): string | undefined {
+  const scope = creationClaim.getStore();
+  if (
+    scope &&
+    scope.kind === "worker" &&
+    scope.agentId === normalizeAgentId(claimAgentId) &&
+    scope.statePath === path.resolve(statePath)
+  ) {
+    scope.assertCurrent();
+    return scope.agentId;
+  }
   return getActiveAgentCreationClaim(claimAgentId, statePath)?.agentId;
 }
 
-/** Hold pending native custody until publication hands it to the handle, or disposal succeeds. */
+export function captureAgentCreationClaim(
+  options: OpenClawAgentDatabaseOptions,
+): { witness: AgentCreationClaimWitness; assertCurrent: () => void } | undefined {
+  const scope = getActiveAgentCreationClaim(
+    options.agentId,
+    resolveOpenClawStateSqlitePath(options.env ?? process.env),
+  );
+  if (!scope) {
+    return undefined;
+  }
+  return {
+    witness: { agentId: scope.agentId, statePath: scope.statePath },
+    assertCurrent() {
+      if (!scope.isActive() || creationClaim.getStore() !== scope) {
+        throw new Error("Agent database belongs to an active agent creation claim.");
+      }
+    },
+  };
+}
+
+export function withAgentCreationClaimWitness<T>(
+  witness: AgentCreationClaimWitness,
+  assertCurrent: () => void,
+  run: () => T,
+): T {
+  if (isMainThread) {
+    throw new Error("Agent creation witnesses require their native worker");
+  }
+  assertCurrent();
+  return creationClaim.run({ kind: "worker", ...witness, assertCurrent }, run);
+}
+
 export function reserveAgentCreationClaimAdmission(
   admission: AgentCreationClaimResource,
   options: OpenClawAgentDatabaseOptions,
@@ -150,7 +197,6 @@ export function reserveAgentCreationClaimAdmission(
     if (creationResources.get(admission) !== scope) {
       return;
     }
-    // The reservation fences new admissions until the native owner joins cleanup.
     await close();
     creationResources.delete(admission);
   });
@@ -159,7 +205,6 @@ export function reserveAgentCreationClaimAdmission(
   };
 }
 
-/** Tag a freshly opened handle as owned by the live creation scope for its identity. */
 export function registerAgentCreationClaimHandle(
   database: OpenClawAgentDatabase,
   options: OpenClawAgentDatabaseOptions,
@@ -174,7 +219,6 @@ export function registerAgentCreationClaimHandle(
   return scope;
 }
 
-/** Refuse a creation-owned handle to every caller outside that same live scope. */
 export function assertAgentCreationClaimAccess(
   database: AgentCreationClaimResource,
   options: OpenClawAgentDatabaseOptions,
@@ -193,11 +237,11 @@ export function assertAgentCreationClaimAccess(
   }
 }
 
-/** A retained admission must stop before resuming native work after settlement. */
 export function assertAgentCreationClaimCurrent(options: OpenClawAgentDatabaseOptions): void {
   const scope = creationClaim.getStore();
   if (
     scope &&
+    scope.kind === "host" &&
     !scope.isActive() &&
     scope.agentId === normalizeAgentId(options.agentId) &&
     scope.statePath === path.resolve(resolveOpenClawStateSqlitePath(options.env ?? process.env))
@@ -206,20 +250,15 @@ export function assertAgentCreationClaimCurrent(options: OpenClawAgentDatabaseOp
   }
 }
 
-/** A different spelling or state root must not borrow a creation-owned physical store. */
-export function assertAgentCreationClaimAliases(
-  options: OpenClawAgentDatabaseOptions,
-  isSamePath: (left: string, right: string) => boolean,
-): void {
+export function assertAgentCreationClaimAliases(options: OpenClawAgentDatabaseOptions): void {
   const pathname = resolveOpenClawAgentSqlitePath(options);
   for (const owned of creationResources.keys()) {
-    if (isSamePath(owned.path, pathname)) {
+    if (isSameOpenClawAgentDatabasePath(owned.path, pathname)) {
       assertAgentCreationClaimAccess(owned, options);
     }
   }
 }
 
-/** Release the tag once the native owner has closed the handle. */
 export function releaseAgentCreationClaimHandle(database: OpenClawAgentDatabase): void {
   creationResources.delete(database);
 }

@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ExecCommandAnalysis } from "./exec-command-analysis-types.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
@@ -19,14 +18,10 @@ const WINDOWS_UNSUPPORTED_TOKENS = new Set([
   "\r",
 ]);
 
-// These stay unsafe inside double quotes: newlines break parsing, cmd.exe
-// expands %VAR%, and PowerShell treats ` as an escape character.
 const WINDOWS_ALWAYS_UNSAFE_TOKENS = new Set(["\n", "\r", "%", "`"]);
 
 function findWindowsUnsupportedToken(command: string): string | null {
   let inDouble = false;
-  // cmd.exe does not recognise single quotes, so they are not treated as safe
-  // quoting for this cross-host safety check.
   for (let i = 0; i < command.length; i++) {
     const ch = command.charAt(i);
     if (ch === '"') {
@@ -56,8 +51,7 @@ function findWindowsUnsupportedToken(command: string): string | null {
 function tokenizeWindowsSegment(segment: string): string[] | null {
   const tokens: string[] = [];
   let buf = "";
-  let inDouble = false;
-  let inSingle = false;
+  let quote: '"' | "'" | undefined;
   let wasQuoted = false;
 
   const pushToken = () => {
@@ -70,33 +64,26 @@ function tokenizeWindowsSegment(segment: string): string[] | null {
 
   for (let i = 0; i < segment.length; i += 1) {
     const ch = segment.charAt(i);
-    if (ch === '"' && !inSingle) {
-      if (!inDouble) {
-        wasQuoted = true;
-      }
-      inDouble = !inDouble;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      if (inSingle && segment[i + 1] === "'") {
+    if ((ch === '"' || ch === "'") && (!quote || quote === ch)) {
+      if (quote === "'" && segment[i + 1] === "'") {
         buf += "'";
         i += 1;
         continue;
       }
-      if (!inSingle) {
+      if (!quote) {
         wasQuoted = true;
       }
-      inSingle = !inSingle;
+      quote = quote ? undefined : ch;
       continue;
     }
-    if (!inDouble && !inSingle && /\s/.test(ch)) {
+    if (!quote && /\s/.test(ch)) {
       pushToken();
       continue;
     }
     buf += ch;
   }
 
-  if (inDouble || inSingle) {
+  if (quote) {
     return null;
   }
   pushToken();
@@ -120,43 +107,32 @@ const POWERSHELL_FLAGS =
   /(?:-(?!c(?:ommand)?\b|-command\b)\w+(?:\s+(?!-)(?:"[^"]*(?:""[^"]*)*"|'[^']*(?:''[^']*)*'|\S+))?\s+)*/i
     .source;
 const POWERSHELL_INVOKE_PREFIX = `^(?:powershell|pwsh)(?:\\.exe)?\\s+${POWERSHELL_FLAGS}(?:-command|-c|--command)\\s+`;
-const POWERSHELL_DOUBLE_QUOTED = new RegExp(`${POWERSHELL_INVOKE_PREFIX}"(.+)"$`, "is");
-const POWERSHELL_SINGLE_QUOTED = new RegExp(`${POWERSHELL_INVOKE_PREFIX}'(.+)'$`, "is");
-const POWERSHELL_UNQUOTED = new RegExp(`${POWERSHELL_INVOKE_PREFIX}(.+)$`, "is");
+const POWERSHELL_INVOKE_PATTERNS = ['"', "'", ""].map((quote) => ({
+  quote,
+  pattern: new RegExp(`${POWERSHELL_INVOKE_PREFIX}${quote}(.+)${quote}$`, "is"),
+}));
 
 function stripWindowsShellWrapperOnce(command: string): string {
   const psCallMatch = command.match(/^&\s+(.+)$/s);
-  if (psCallMatch) {
-    return expectDefined(psCallMatch[1], "ps call match capture group 1");
+  if (psCallMatch?.[1]) {
+    return psCallMatch[1];
   }
 
-  const psInvokeMatch = command.match(POWERSHELL_DOUBLE_QUOTED);
-  if (psInvokeMatch) {
-    return expectDefined(psInvokeMatch[1], "ps invoke match capture group 1").replace(/""/g, '"');
+  for (const { quote, pattern } of POWERSHELL_INVOKE_PATTERNS) {
+    const match = command.match(pattern);
+    if (match?.[1]) {
+      return quote ? match[1].replaceAll(quote + quote, quote) : match[1];
+    }
   }
-  const psInvokeSingleQuote = command.match(POWERSHELL_SINGLE_QUOTED);
-  if (psInvokeSingleQuote) {
-    return expectDefined(psInvokeSingleQuote[1], "ps invoke single quote capture group 1").replace(
-      /''/g,
-      "'",
-    );
-  }
-  const psInvokeNoQuote = command.match(POWERSHELL_UNQUOTED);
-  if (psInvokeNoQuote) {
-    return expectDefined(psInvokeNoQuote[1], "ps invoke no quote capture group 1");
-  }
-
-  // `cmd /c` stays intact because PowerShell execution would change cmd.exe
-  // builtin semantics; callers need explicit trust for cmd itself.
   return command;
 }
 
-export function analyzeWindowsShellCommand(params: {
+export async function analyzeWindowsShellCommand(params: {
   command: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
-}): ExecCommandAnalysis {
+}): Promise<ExecCommandAnalysis> {
   const effective = stripWindowsShellWrapper(params.command.trim());
   const unsupported = findWindowsUnsupportedToken(effective);
   if (unsupported) {
@@ -167,7 +143,7 @@ export function analyzeWindowsShellCommand(params: {
     };
   }
   const argv = tokenizeWindowsSegment(effective);
-  if (!argv || argv.length === 0) {
+  if (!argv) {
     return { ok: false, reason: "unable to parse windows command", segments: [] };
   }
   return {
@@ -176,7 +152,7 @@ export function analyzeWindowsShellCommand(params: {
       {
         raw: params.command,
         argv,
-        resolution: resolveCommandResolutionFromArgv(
+        resolution: await resolveCommandResolutionFromArgv(
           argv,
           params.cwd,
           params.env,
@@ -192,19 +168,17 @@ export function isWindowsPlatform(platform?: string | null): boolean {
   return normalized.startsWith("win");
 }
 
-const WINDOWS_UNSAFE_CMD_META = /[%`]|\$(?=[A-Za-z_{(?$])/;
-
 export function windowsEscapeArg(value: string): { ok: true; escaped: string } | { ok: false } {
   if (value === "") {
     return { ok: true, escaped: '""' };
   }
-  if (WINDOWS_UNSAFE_CMD_META.test(value)) {
+  const escaped = value.replace(/"/g, '""');
+  if (findWindowsUnsupportedToken(`"${escaped}"`)) {
     return { ok: false };
   }
   if (/^[a-zA-Z0-9_./:~\\=-]+$/.test(value)) {
     return { ok: true, escaped: value };
   }
-  const escaped = value.replace(/"/g, '""');
   return { ok: true, escaped: `"${escaped}"` };
 }
 
@@ -233,7 +207,5 @@ export function rebuildWindowsShellCommandFromSource(params: {
   if (!rendered.ok) {
     return { ok: false, reason: rendered.reason };
   }
-  // Prefix with PowerShell call operator (&) so quoted executable paths are
-  // treated as commands, not string literals.
   return { ok: true, command: `& ${rendered.rendered}`, segmentCount: 1 };
 }

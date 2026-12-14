@@ -1,5 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type { ConversationRecord } from "./conversation-registry.js";
+import type { ConversationRecord } from "./conversation-registry.types.js";
 import {
   parseConversationRouteContext,
   type ConversationRouteContext,
@@ -21,7 +21,6 @@ type ConversationRouteFingerprintInput = Pick<
   routeContextObserved?: true;
 };
 
-/** Binds queued authority to the exact route facts admitted by the Gateway. */
 export function resolveConversationRouteFingerprint(
   route: ConversationRouteFingerprintInput,
 ): string {

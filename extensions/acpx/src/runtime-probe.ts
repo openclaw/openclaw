@@ -1,4 +1,3 @@
-/** Serialized diagnostics and health observations for one ACPX runtime generation. */
 import type { AcpxRuntime, AcpRuntimeDoctorReport } from "acpx/runtime";
 
 type AcpxRuntimeProbeParams = {
@@ -30,7 +29,6 @@ export class AcpxRuntimeProbe {
       const runtime = this.params.createRuntime(agent);
       try {
         const report = await this.params.runWithLease(agent, () => runtime.doctor());
-        this.params.assertRunning();
         this.health = { agent, ok: report.ok };
         return report;
       } finally {

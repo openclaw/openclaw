@@ -1,11 +1,13 @@
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
-// Delivery queue storage persists replayable outbound send intents and tracks
-// platform-send recovery state in the shared SQLite queue.
 import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../../state/openclaw-state-worker-error.js";
-import type { InitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.js";
+import {
+  emptyOutboundDeliveryQueueAdmission,
+  notifyOutboundDeliveryEnqueued,
+} from "../delivery-queue-cache.js";
+import type { InitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
@@ -14,9 +16,13 @@ import {
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
 import type { DeliveryQueueWorkerOperations } from "../delivery-queue.worker-contract.js";
 import { generateSecureUuid } from "../secure-random.js";
-import { createSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-admission.js";
+import { getOrLoadSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
+import {
+  createSqliteWorkerOperationAdmission,
+  observeSqliteWorkerCommittedFacts,
+} from "../sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "../sqlite-worker-operation-settlement.js";
-import { OutboundDeliveryError } from "./deliver-types.js";
+import { OutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { failPendingDelivery } from "./delivery-queue-ack.js";
 import { collectEntrySpoolPaths } from "./delivery-queue-media-spool.js";
 import {
@@ -30,6 +36,7 @@ import {
   decodeOutboundDeliverySnapshot,
   encodeOutboundDeliverySnapshot,
   projectOutboundDelivery,
+  projectQueuedDeliveryOptions,
 } from "./delivery-queue-projection.js";
 import type { StableDeliveryPreparation } from "./delivery-queue-storage.types.js";
 import type {
@@ -40,7 +47,7 @@ import type {
   QueuedDeliveryPayload,
 } from "./delivery-queue-types.js";
 import {
-  acceptedPreparedOutboundEntries,
+  preparedOutboundPayloads,
   createUnmodifiedPreparedOutboundBatch,
   projectPreparedOutboundBatchForStorage,
   type PreparedOutboundBatch,
@@ -53,23 +60,17 @@ export type {
   LegacyQueuedDeliveryPreparation,
   QueuedDelivery,
   QueuedReplyPayloadSendingHook,
-  QueuedRenderedMessageBatchPlan,
 } from "./delivery-queue-types.js";
-
-const queuedDeliveryPayloads = (entry: QueuedDelivery) =>
-  acceptedPreparedOutboundEntries(entry.preparedBatch).map((prepared) => prepared.payload);
 
 export async function findDeliveryIntentOwner(
   id: string,
   stateDir?: string,
   context?: DeliveryQueueStateContext,
 ) {
-  const [owner] = await findDeliveryIntentOwners([id], stateDir, context);
-  return owner ?? null;
+  return (await findDeliveryIntentOwners([id], stateDir, context))[0] ?? null;
 }
 
-/** Resolve one ordered batch without reopening the store for each intent. */
-export async function findDeliveryIntentOwners(
+async function findDeliveryIntentOwners(
   ids: readonly string[],
   stateDir?: string,
   context?: DeliveryQueueStateContext,
@@ -78,12 +79,10 @@ export async function findDeliveryIntentOwners(
     return [];
   }
   const captured = context ?? captureDeliveryQueueStateContext(stateDir);
-  const owners = await executeDeliveryQueueOperation(captured, stateDir, {
+  return executeDeliveryQueueOperation(captured, stateDir, {
     type: "deliveryQueue.findIntentOwners",
     input: { ids: [...ids] },
   });
-  captured.workerContext.admission.assertCurrent();
-  return owners;
 }
 
 function preparedBatchFromLowLevelInput(params: QueuedDeliveryPayload): PreparedOutboundBatch {
@@ -108,30 +107,18 @@ function createQueuedDelivery(
   return {
     id,
     enqueuedAt: Date.now(),
-    channel: params.channel,
-    to: params.to,
-    accountId: params.accountId,
+    ...projectQueuedDeliveryOptions(params),
     queuePolicy: params.queuePolicy,
     requireUnknownSendReconciliation: params.requireUnknownSendReconciliation,
+    retryAmbiguousFinalText: params.retryAmbiguousFinalText,
     ...(params.initialProducerClaim ??
       (params.requiresProducerClaim === true ? { requiresProducerClaim: true } : {})),
     preparedBatch: projectPreparedOutboundBatchForStorage(preparedBatchFromLowLevelInput(params)),
-    renderedBatchPlan: params.renderedBatchPlan,
-    threadId: params.threadId,
     reply: params.reply,
-    formatting: params.formatting,
-    identity: params.identity,
-    bestEffort: params.bestEffort,
-    gifPlayback: params.gifPlayback,
-    forceDocument: params.forceDocument,
-    silent: params.silent,
-    mirror: params.mirror,
-    session: params.session,
     sessionGeneration: params.sessionGeneration,
-    gatewayClientScopes: params.gatewayClientScopes,
-    preparedMessageId: params.preparedMessageId,
     deliveryCompletion: params.deliveryCompletion,
     completionRetention: params.completionRetention,
+    cronRunReceipt: params.cronRunReceipt,
     ...(retainOnFailure ? { retainOnFailure: true as const } : {}),
     legacyUnknownSendReconciliation: params.legacyUnknownSendReconciliation,
     legacyPreparedContentUnavailable: params.legacyPreparedContentUnavailable,
@@ -141,18 +128,16 @@ function createQueuedDelivery(
   };
 }
 
-/** Keep uncertain publication with recovery even when the broker returns a cleanup error. */
 async function enqueueQueuedDelivery(
   input: DeliveryQueueWorkerOperations["deliveryQueue.enqueue"]["input"],
-  stateDir: string | undefined,
-  context: DeliveryQueueStateContext | undefined,
+  context: DeliveryQueueStateContext,
 ) {
   let settlement: Promise<SqliteWorkerOperationSettlement> | undefined;
   let result: DeliveryQueueWorkerOperations["deliveryQueue.enqueue"]["output"];
   try {
     result = await executeDeliveryQueueOperation(
       context,
-      stateDir,
+      context.stateDir,
       {
         type: "deliveryQueue.enqueue",
         input,
@@ -160,13 +145,13 @@ async function enqueueQueuedDelivery(
       {
         createAdmission: (retained) => {
           settlement = retained.settled;
-          return {
-            nativeLocations: [],
-            // This operation observes native settlement; it grants no additional authority.
-            admission: createSqliteWorkerOperationAdmission(() => {
-              throw new Error("Delivery enqueue does not request host transaction admission");
-            }),
-          };
+          const admission = createSqliteWorkerOperationAdmission(() => {
+            throw new Error("Delivery enqueue does not request host transaction admission");
+          });
+          observeSqliteWorkerCommittedFacts(admission, () =>
+            notifyOutboundDeliveryEnqueued(context.stateDir),
+          );
+          return { nativeLocations: [], admission };
         },
       },
     );
@@ -175,7 +160,6 @@ async function enqueueQueuedDelivery(
       const error = new OutboundDeliveryError("Delivery queue publication could not be confirmed", {
         cause,
       });
-      // Even a completed rejection may follow COMMIT and coordinator cleanup.
       error.queueCustody = "held";
       throw error;
     }
@@ -184,13 +168,24 @@ async function enqueueQueuedDelivery(
   if (typeof result !== "string") {
     const error = new Error("Delivery queue publication failed");
     retainOpenClawStateWorkerErrorPayload(error, result.error);
-    // A full rollback result proves nonpublication; do not reclassify it as uncertain execution.
-    throw hydrateOpenClawStateWorkerError(error, { includeOrdinary: true });
+    const failure = new OutboundDeliveryError(
+      "Delivery queue admission rejected before publication",
+      {
+        cause: new PlatformMessageNotDispatchedError("Delivery was not queued or sent", {
+          cause: hydrateOpenClawStateWorkerError(error, { includeOrdinary: true }),
+        }),
+        stage: "queue",
+      },
+    );
+    failure.queueCustody = "released";
+    throw failure;
+  }
+  if (result === (input.kind === "prepared" ? "staging-missing" : "missing")) {
+    throw new Error(`Delivery queue media stage expired before enqueue: ${input.mediaStageId}`);
   }
   return result;
 }
 
-/** Persist a delivery entry before attempting send. Returns the entry ID. */
 export async function enqueueDelivery(
   params: QueuedDeliveryAdmissionPayload,
   stateDir?: string,
@@ -206,19 +201,14 @@ export async function enqueueDelivery(
   );
   const result = await enqueueQueuedDelivery(
     { kind: "random", entryJson: JSON.stringify(entry), mediaStageId },
-    stateDir,
     captured,
   );
-  if (result === "missing") {
-    throw new Error(`Delivery queue media stage expired before enqueue: ${mediaStageId}`);
-  }
   if (result === "existing") {
     throw new Error(`Delivery queue entry already exists: ${OUTBOUND_DELIVERY_QUEUE_NAME}/${id}`);
   }
   return id;
 }
 
-/** Inserts one stable queue id without replacing prior pending or completed ownership. */
 export async function enqueueDeliveryOnce(
   params: QueuedDeliveryAdmissionPayload,
   id: string,
@@ -234,16 +224,11 @@ export async function enqueueDeliveryOnce(
   const entry = createQueuedDelivery(params, normalizedId, true);
   const result = await enqueueQueuedDelivery(
     { kind: "stable", entryJson: JSON.stringify(entry), mediaStageId },
-    stateDir,
     captured,
   );
-  if (result === "missing") {
-    throw new Error(`Delivery queue media stage expired before enqueue: ${mediaStageId}`);
-  }
   return { id: normalizedId, created: result === "created" };
 }
 
-/** Atomically replaces a payload-free stable preparation owner with prepared custody. */
 export async function enqueuePreparedDeliveryOnce(
   params: QueuedDeliveryAdmissionPayload,
   id: string,
@@ -265,21 +250,14 @@ export async function enqueuePreparedDeliveryOnce(
       preparationJson: JSON.stringify(preparation),
       mediaStageId,
     },
-    stateDir,
     captured,
   );
-  if (result === "staging-missing") {
-    throw new Error(`Delivery queue media stage expired before enqueue: ${mediaStageId}`);
-  }
   if (result !== "moved") {
     throw new StableDeliveryPreparationLostError(normalizedId);
   }
   return { id: normalizedId, created: true };
 }
 
-export { hasActiveDeliveryOwner } from "./delivery-queue-types.js";
-
-/** Update retry evidence on the queue worker's exact namespace and claim. */
 function deliveryFailureRecorder(kind: "fail" | "fail-before-send" | "fail-after-send") {
   return async (
     id: string,
@@ -287,10 +265,11 @@ function deliveryFailureRecorder(kind: "fail" | "fail-before-send" | "fail-after
     stateDir?: string,
     expectedPlatformSendAttemptId?: string | null,
     context?: DeliveryQueueStateContext,
+    ambiguousTransportError?: true,
   ): Promise<void> => {
     await executeDeliveryQueueOperation(context, stateDir, {
       type: "deliveryQueue.mutateOutbound",
-      input: { kind, id, error, expectedPlatformSendAttemptId },
+      input: { kind, id, error, expectedPlatformSendAttemptId, ambiguousTransportError },
     });
   };
 }
@@ -314,7 +293,6 @@ export async function reserveDeliveryAttempt(
   });
 }
 
-/** Restore only the exact reserved attempt before recipient-visible dispatch. */
 export async function restoreDeliveryAttemptBeforeDispatch(
   entry: QueuedDelivery,
   reservedAttemptCount: number,
@@ -328,41 +306,34 @@ export async function restoreDeliveryAttemptBeforeDispatch(
   });
 }
 
-export async function markDeliveryPlatformSendAttemptStarted(
+function deliveryPlatformSendRecorder(kind: "start" | "dispatch") {
+  return async (
+    id: string,
+    stateDir?: string,
+    route?: { replyToId?: string | null },
+    expectedPlatformSendAttemptId?: string | null,
+    context?: DeliveryQueueStateContext,
+  ): Promise<void> => {
+    await executeDeliveryQueueOperation(context, stateDir, {
+      type: "deliveryQueue.mutateOutbound",
+      input: {
+        kind,
+        id,
+        route: route && ("replyToId" in route ? { replyToId: route.replyToId } : {}),
+        expectedPlatformSendAttemptId,
+      },
+    });
+  };
+}
+
+export const markDeliveryPlatformSendAttemptStarted: (
   id: string,
   stateDir?: string,
   route?: { replyToId?: string | null },
   producerClaimId?: string,
   context?: DeliveryQueueStateContext,
-): Promise<void> {
-  await executeDeliveryQueueOperation(context, stateDir, {
-    type: "deliveryQueue.mutateOutbound",
-    input: {
-      kind: "start",
-      id,
-      route: route && ("replyToId" in route ? { replyToId: route.replyToId } : {}),
-      expectedPlatformSendAttemptId: producerClaimId,
-    },
-  });
-}
-
-export async function markDeliveryPlatformSendDispatched(
-  id: string,
-  stateDir?: string,
-  route?: { replyToId?: string | null },
-  expectedPlatformSendAttemptId?: string | null,
-  context?: DeliveryQueueStateContext,
-): Promise<void> {
-  await executeDeliveryQueueOperation(context, stateDir, {
-    type: "deliveryQueue.mutateOutbound",
-    input: {
-      kind: "dispatch",
-      id,
-      route: route && ("replyToId" in route ? { replyToId: route.replyToId } : {}),
-      expectedPlatformSendAttemptId,
-    },
-  });
-}
+) => Promise<void> = deliveryPlatformSendRecorder("start");
+export const markDeliveryPlatformSendDispatched = deliveryPlatformSendRecorder("dispatch");
 
 export async function markDeliveryPlatformOutcomeUnknown(
   id: string,
@@ -382,6 +353,18 @@ async function readOutboundDeliveries(
   context?: DeliveryQueueStateContext,
 ): Promise<QueuedDelivery[]> {
   const captured = context ?? captureDeliveryQueueStateContext(stateDir);
+  if (
+    input.id === undefined &&
+    input.mode === "unfinished" &&
+    getOrLoadSqliteDatabaseAdmissionForPath(
+      captured.workerContext.admission.databasePath,
+      emptyOutboundDeliveryQueueAdmission,
+      () => undefined,
+    )
+  ) {
+    captured.workerContext.admission.assertCurrent();
+    return [];
+  }
   const reply = await executeExistingOpenClawStateRead(
     {
       path: captured.workerContext.admission.databasePath,
@@ -390,25 +373,24 @@ async function readOutboundDeliveries(
     { type: "deliveryQueue.outbound", ...input },
     { context: captured.workerContext, current: true },
   );
-  captured.workerContext.admission.assertCurrent();
   if (!reply) {
     return [];
-  }
-  if (!reply.ok || reply.type !== "deliveryQueue.outbound") {
-    throw new Error("Unexpected outbound queue read result");
   }
   return reply.entries.map(({ queueName, entry }) => projectOutboundDelivery(queueName, entry));
 }
 
-export async function loadPendingDelivery(
-  id: string,
-  stateDir?: string,
-  context?: DeliveryQueueStateContext,
-): Promise<QueuedDelivery | null> {
-  return (await readOutboundDeliveries({ id, mode: "pending" }, stateDir, context))[0] ?? null;
+function outboundDeliveryReader(mode: "pending" | "unfinished") {
+  return async (
+    id: string,
+    stateDir?: string,
+    context?: DeliveryQueueStateContext,
+  ): Promise<QueuedDelivery | null> =>
+    (await readOutboundDeliveries({ id, mode }, stateDir, context))[0] ?? null;
 }
 
-/** Includes unfinished settlement in FIFO order across both executable formats. */
+export const loadPendingDelivery = outboundDeliveryReader("pending");
+export const loadUnfinishedDelivery = outboundDeliveryReader("unfinished");
+
 export async function loadUnfinishedDeliveries(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
@@ -416,15 +398,6 @@ export async function loadUnfinishedDeliveries(
   return await readOutboundDeliveries({ mode: "unfinished" }, stateDir, context);
 }
 
-export async function loadUnfinishedDelivery(
-  id: string,
-  stateDir?: string,
-  context?: DeliveryQueueStateContext,
-): Promise<QueuedDelivery | null> {
-  return (await readOutboundDeliveries({ id, mode: "unfinished" }, stateDir, context))[0] ?? null;
-}
-
-/** Close send custody before awaiting completion projection; retain its restart work. */
 export async function stageDeliveryFailureSettlement(
   entry: QueuedDelivery,
   settlement: DeliveryFailureSettlement,
@@ -454,7 +427,6 @@ export async function finalizeDeliveryFailureSettlement(
   });
 }
 
-/** One-time migration inventory; normal recovery never reads the legacy namespace. */
 export function loadLegacyPendingDeliveries(stateDir?: string): LegacyQueuedDelivery[] {
   return loadDeliveryQueueEntries(
     LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -462,7 +434,6 @@ export function loadLegacyPendingDeliveries(stateDir?: string): LegacyQueuedDeli
   ) as LegacyQueuedDelivery[];
 }
 
-/** Prepared legacy rows awaiting media staging and canonical publication. */
 export function loadPendingDeliveryMigrations(stateDir?: string): QueuedDelivery[] {
   return loadDeliveryQueueEntries(
     OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
@@ -470,7 +441,6 @@ export function loadPendingDeliveryMigrations(stateDir?: string): QueuedDelivery
   ) as QueuedDelivery[];
 }
 
-/** Claimed pre-D4 rows whose modifying policy has not safely published yet. */
 export function loadPendingLegacyDeliveryPreparations(
   stateDir?: string,
 ): LegacyQueuedDeliveryPreparation[] {
@@ -480,7 +450,54 @@ export function loadPendingLegacyDeliveryPreparations(
   ) as LegacyQueuedDeliveryPreparation[];
 }
 
-/** Move a queue entry out of the pending retry set. */
+export async function failChatDeliveries(
+  chat: { agentId: string; sessionKey: string },
+  stateDir?: string,
+  context?: DeliveryQueueStateContext,
+): Promise<void> {
+  const captured = context ?? captureDeliveryQueueStateContext(stateDir);
+  const readLocation = {
+    path: captured.workerContext.admission.databasePath,
+    env: captured.workerContext.environment,
+  };
+  const idsReply = await executeExistingOpenClawStateRead(
+    readLocation,
+    {
+      type: "deliveryQueue.pendingSessionIds",
+      sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
+    },
+    { context: captured.workerContext, current: true },
+  );
+  if (!idsReply || idsReply.type !== "deliveryQueue.pendingSessionIds") {
+    return;
+  }
+  const pageSize = 8;
+  for (let offset = 0; offset < idsReply.ids.length; offset += pageSize) {
+    const pageReply = await executeExistingOpenClawStateRead(
+      readLocation,
+      {
+        type: "deliveryQueue.pendingSessionEntries",
+        sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
+        ids: idsReply.ids.slice(offset, offset + pageSize).map(({ id }) => id),
+      },
+      { context: captured.workerContext, current: true },
+    );
+    if (!pageReply || pageReply.type !== "deliveryQueue.pendingSessionEntries") {
+      continue;
+    }
+    for (const { queueName, entry: storedEntry } of pageReply.entries) {
+      const entry = projectOutboundDelivery(queueName, storedEntry);
+      if (
+        entry.recoveryState === undefined &&
+        entry.sessionGeneration?.agentId === chat.agentId &&
+        entry.sessionGeneration.sessionKey === chat.sessionKey
+      ) {
+        await failPendingDelivery({ id: entry.id, entry }, captured.stateDir, captured);
+      }
+    }
+  }
+}
+
 export async function moveToFailed(
   id: string,
   requestedStateDir?: string,
@@ -505,5 +522,5 @@ export async function moveToFailed(
   if (result.status !== "failed") {
     throw new Error(`Delivery platform claim was lost: ${id}`);
   }
-  return collectEntrySpoolPaths(queuedDeliveryPayloads(entry), stateDir);
+  return collectEntrySpoolPaths(preparedOutboundPayloads(entry.preparedBatch), stateDir);
 }

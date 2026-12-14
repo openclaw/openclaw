@@ -1,7 +1,7 @@
 import type { ToolAccessDiagnostics } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveConfiguredModelRef } from "./model-selection-shared.js";
 import { listCoreToolSections } from "./tool-catalog.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
@@ -20,7 +20,6 @@ export type { ToolAccessDiagnostics };
 type ToolAccess = ToolAccessDiagnostics["tools"][number];
 type Reason = ToolAccess["reasons"][number];
 
-/** Observe the same expanded policies that filter tools, including later blockers. */
 export function createToolAccessDiagnostics(params: {
   profiles: ToolAccessDiagnostics["profiles"];
   toolNames?: readonly string[];
@@ -84,7 +83,6 @@ export function createToolAccessDiagnostics(params: {
         checked: available ? "live-session" : "local-config",
         profiles: params.profiles,
         tools: [...candidates].map(([id, candidate]): ToolAccess => {
-          // Final presence wins: host-owned tools can intentionally survive policy filtering.
           if (available?.has(id)) {
             return { id, status: "available", reasons: [] };
           }
@@ -112,28 +110,21 @@ export function createToolAccessDiagnostics(params: {
   };
 }
 
-/** Local policy can prove exclusion; it cannot prove a live tool was constructed. */
 export function resolveConfiguredToolAccess(params: {
   config: OpenClawConfig;
   agentId: string;
   toolNames?: readonly string[];
-  modelProvider?: string;
-  modelId?: string;
 }): ToolAccessDiagnostics {
-  const model =
-    params.modelProvider && params.modelId
-      ? undefined
-      : resolveConfiguredModelRef({
-          cfg: params.config,
-          agentId: params.agentId,
-          defaultProvider: DEFAULT_PROVIDER,
-          defaultModel: DEFAULT_MODEL,
-        });
+  const model = resolveConfiguredModelRef({
+    cfg: params.config,
+    agentId: params.agentId,
+    defaultProvider: DEFAULT_PROVIDER,
+  });
   const policy = resolveEffectiveToolPolicy({
     config: params.config,
     agentId: params.agentId,
-    modelProvider: params.modelProvider ?? model?.provider,
-    modelId: params.modelId ?? model?.model,
+    modelProvider: model?.provider,
+    modelId: model?.model,
   });
   const toolNames = params.toolNames ?? ["exec", "process"];
   const diagnostics = createToolAccessDiagnostics({ profiles: policy.profiles, toolNames });

@@ -1,4 +1,4 @@
-/** Resolves the selected native harness from a run-owned plugin registry. */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRouteOverridePresence } from "../../plugin-sdk/provider-model-types.js";
 import {
@@ -77,13 +77,12 @@ function describeMissingHarnessRegistration(
     pluginRegistry?.plugins.find((plugin) => plugin.id === pluginId),
   );
   const failedOwner = owners.find((plugin) => plugin?.status === "error");
-  if (failedOwner) {
-    const phase = failedOwner.failurePhase ?? "load";
-    return `(reason=owner-plugin-degraded, ownerPluginId=${failedOwner.id}). Run "openclaw plugins inspect ${failedOwner.id} --runtime --json". Owner plugin "${failedOwner.id}" failed during ${phase}. Repair the reported plugin failure, restart the Gateway, then retry or select a model that does not require this runtime.`;
-  }
-  const loadedOwner = owners.find((plugin) => plugin?.status === "loaded");
-  if (loadedOwner) {
-    return `(reason=owner-plugin-degraded, ownerPluginId=${loadedOwner.id}). Run "openclaw plugins inspect ${loadedOwner.id} --runtime --json". Owner plugin "${loadedOwner.id}" loaded but did not register agent harness "${runtime}". Repair the reported plugin failure, restart the Gateway, then retry or select a model that does not require this runtime.`;
+  const degradedOwner = failedOwner ?? owners.find((plugin) => plugin?.status === "loaded");
+  if (degradedOwner) {
+    const detail = failedOwner
+      ? `failed during ${failedOwner.failurePhase ?? "load"}`
+      : `loaded but did not register agent harness "${runtime}"`;
+    return `(reason=owner-plugin-degraded, ownerPluginId=${degradedOwner.id}). Run "openclaw plugins inspect ${degradedOwner.id} --runtime --json". Owner plugin "${degradedOwner.id}" ${detail}. Repair the reported plugin failure, restart the Gateway, then retry or select a model that does not require this runtime.`;
   }
 
   const blockers: string[] = [];
@@ -95,7 +94,6 @@ function describeMissingHarnessRegistration(
     const plugin = context?.metadataSnapshot?.byPluginId.get(pluginId);
     const activation = resolveEffectivePluginActivationState({
       id: pluginId,
-      // Codex's fallback owner is external; global exposes policy blockers without inventing defaults.
       origin: plugin?.origin ?? "global",
       config: plugins,
       rootConfig: activationSourceConfig,
@@ -114,16 +112,11 @@ function describeMissingHarnessRegistration(
     blockers.length === ownerPluginIds.length
       ? "reason=owner-plugin-not-activatable, "
       : "reason=owner-plugin-degraded, ";
-  // Bound the rendered summary, not the owner set used to classify availability.
   const detail =
     blockers.length > 0 ? blockers.slice(0, 3).join("; ") : "The owner plugin did not register";
   return `(${reason}${ownerField}=${ownerPluginIds.slice(0, 3).join(",")}). Run "openclaw doctor --fix". ${detail}. Repair the plugin or select a model that does not require this runtime, restart the Gateway, then retry.`;
 }
 
-/**
- * Resolves whether manifest-owned harness code is loadable without importing it.
- * Callers must pass the result of a payload check performed for this invocation.
- */
 export function resolveAgentHarnessRuntimeAvailability(params: {
   runtime: string;
   provider: string;
@@ -178,7 +171,6 @@ export function resolveAgentHarnessRuntimeAvailability(params: {
   return { status: "available", ownerPluginIds };
 }
 
-/** Resolves the selected harness from the run-owned registry without loading or activating. */
 export async function ensureSelectedAgentHarnessPlugin(params: {
   provider: string;
   modelId: string;
@@ -204,8 +196,6 @@ export async function ensureSelectedAgentHarnessPlugin(params: {
   const requestedRuntime = pinnedHarnessId ?? runtimeOverride;
   const explicitRuntime = isDefaultAgentRuntimeId(requestedRuntime) ? undefined : requestedRuntime;
   const runtime = explicitRuntime ?? policy.runtime;
-  // Harness selection owns implicit preferences and their unavailable-runtime fallback.
-  // Authored policies and session pins still require their selected registration.
   if (
     (!explicitRuntime && policy.runtimeSource === "implicit") ||
     isDefaultAgentRuntimeId(runtime) ||
@@ -220,6 +210,14 @@ export async function ensureSelectedAgentHarnessPlugin(params: {
   }
 
   if (!params.pluginRegistry?.agentHarnesses.some((entry) => entry.harness.id === runtime)) {
+    const cliBackend = params.pluginRegistry?.cliBackends.find(
+      ({ backend }) => normalizeProviderId(backend.id) === runtime,
+    );
+    if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
+      throw new Error(
+        `The “${cliBackend.pluginId}” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.`,
+      );
+    }
     throw new Error(
       `Agent harness runtime "${runtime}" is unavailable. ${describeMissingHarnessRegistration(runtime, params.pluginRegistry, params.config)}`,
     );

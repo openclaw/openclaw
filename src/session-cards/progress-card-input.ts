@@ -3,8 +3,8 @@ import {
   PROGRESS_CARD_MAX_STEP_UTF8_BYTES,
   PROGRESS_CARD_MAX_STEPS,
   PROGRESS_CARD_MAX_UTF8_BYTES,
-  type ProgressCardStep,
-} from "../../packages/gateway-protocol/src/index.js";
+} from "../../packages/gateway-protocol/src/progress-card-limits.js";
+import type { ProgressCardStep } from "../../packages/gateway-protocol/src/schema/progress-card.js";
 import { stripInvisibleUnicode } from "../infra/unicode-visibility.js";
 
 const PLAN_PROGRESS_TOOL_NAMES = new Set(["progress_card", "update_plan"]);
@@ -24,7 +24,6 @@ function isProgressCardStepStatus(value: unknown): value is ProgressCardStep["st
   return value === "pending" || value === "in_progress" || value === "completed";
 }
 
-/** Validates and normalizes the replace-on-write progress-card payload. */
 export function normalizeProgressCardInput(input: {
   markdown?: unknown;
   plan?: unknown;

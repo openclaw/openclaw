@@ -1,4 +1,3 @@
-/** Runs doctor-owned SQLite file compaction for migrated session stores. */
 import fs from "node:fs";
 import { safeStatSync } from "@openclaw/fs-safe/path";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
@@ -9,9 +8,9 @@ import {
   assertOpenClawAgentDatabaseForMaintenance,
   migrateOpenClawAgentDatabaseForMaintenance,
 } from "../state/openclaw-agent-db-maintenance.js";
+import { ensureOpenClawAgentDatabasePermissions } from "../state/openclaw-agent-db-permissions.js";
 import {
   clearOpenClawAgentDatabaseOpenFailure,
-  ensureOpenClawAgentDatabasePermissions,
   isOpenClawAgentDatabaseOpen,
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
@@ -24,8 +23,8 @@ export async function compactDoctorSessionSqliteTarget(
 ): Promise<DoctorSessionSqliteCompactReport> {
   const databaseOptions = resolveTargetSqliteOptions(target, options.env);
   const sqlitePath = resolveOpenClawAgentSqlitePath(databaseOptions);
-  const beforeFileSizes = readSqliteFileSizes(sqlitePath);
-  const stat = readSessionDatabaseStat(sqlitePath);
+  const walSizeBytes = safeStatSync(`${sqlitePath}-wal`)?.size ?? 0;
+  const stat = fs.lstatSync(sqlitePath, { throwIfNoEntry: false });
   if (!stat) {
     return {
       dbSizeAfterBytes: 0,
@@ -35,8 +34,8 @@ export async function compactDoctorSessionSqliteTarget(
       pageSizeBytes: 0,
       reclaimedBytes: 0,
       skipped: true,
-      walSizeAfterBytes: beforeFileSizes.walSizeBytes,
-      walSizeBeforeBytes: beforeFileSizes.walSizeBytes,
+      walSizeAfterBytes: walSizeBytes,
+      walSizeBeforeBytes: walSizeBytes,
     };
   }
   if (!stat.isFile()) {
@@ -55,7 +54,7 @@ export async function compactDoctorSessionSqliteTarget(
     }
   };
   const compactTarget = () => {
-    invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(sqlitePath, databaseOptions.env);
+    invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(sqlitePath);
     const compact = compactDoctorSqliteFile({
       operation: options.operation,
       afterSuccess: () => {
@@ -81,7 +80,6 @@ export async function compactDoctorSessionSqliteTarget(
       walSizeBeforeBytes: compact.before.walSizeBytes,
     };
   };
-  // The maintenance lease lives in shared state; never forward the agent database path.
   return options.operation === "import-finalize"
     ? withAgentDatabaseMaintenanceLease({ env: databaseOptions.env }, async (maintenance) => {
         await migrateOpenClawAgentDatabaseForMaintenance(
@@ -93,22 +91,4 @@ export async function compactDoctorSessionSqliteTarget(
         return compactTarget();
       })
     : compactTarget();
-}
-
-function readSessionDatabaseStat(sqlitePath: string): fs.Stats | undefined {
-  try {
-    return fs.lstatSync(sqlitePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function readSqliteFileSizes(sqlitePath: string): { dbSizeBytes: number; walSizeBytes: number } {
-  return {
-    dbSizeBytes: safeStatSync(sqlitePath)?.size ?? 0,
-    walSizeBytes: safeStatSync(`${sqlitePath}-wal`)?.size ?? 0,
-  };
 }

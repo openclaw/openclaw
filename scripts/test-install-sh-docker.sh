@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -193,6 +193,18 @@ process.stdout.write(filename);
 ' "$pack_json_file"
 }
 
+read_pack_version() {
+  node -e '
+const raw = require("node:fs").readFileSync(process.argv[1], "utf8") || "[]";
+const parsed = JSON.parse(raw);
+const last = Array.isArray(parsed) ? parsed.at(-1) : null;
+if (!last || typeof last.version !== "string" || last.version.length === 0) {
+  process.exit(1);
+}
+process.stdout.write(last.version);
+' "$1"
+}
+
 SMOKE_IMAGE="${OPENCLAW_INSTALL_SMOKE_IMAGE:-openclaw-install-smoke:local}"
 NONROOT_IMAGE="${OPENCLAW_INSTALL_NONROOT_IMAGE:-openclaw-install-nonroot:local}"
 SMOKE_PLATFORM="$(docker_build_resolve_platform "${OPENCLAW_INSTALL_SMOKE_PLATFORM:-}")"
@@ -228,7 +240,7 @@ SKIP_UPDATE="${OPENCLAW_INSTALL_SMOKE_SKIP_UPDATE:-0}"
 SKIP_NPM_GLOBAL="${OPENCLAW_INSTALL_SMOKE_SKIP_NPM_GLOBAL:-0}"
 SKIP_FRESHNESS="${OPENCLAW_INSTALL_SMOKE_SKIP_FRESHNESS:-0}"
 FRESHNESS_INSTALL_URL="${OPENCLAW_INSTALL_SMOKE_FRESHNESS_INSTALL_URL:-file:///tmp/openclaw-install.sh}"
-# npm min-release-age is days; 10000 keeps the control failure independent of normal release cadence.
+
 FRESHNESS_MIN_RELEASE_AGE="${OPENCLAW_INSTALL_FRESHNESS_MIN_RELEASE_AGE:-10000}"
 FRESHNESS_NPM_VERSION="${OPENCLAW_INSTALL_FRESHNESS_NPM_VERSION:-11.19.0}"
 UPDATE_BASELINE_VERSION="${OPENCLAW_INSTALL_SMOKE_UPDATE_BASELINE:-latest}"
@@ -391,8 +403,8 @@ prepare_update_tarball() {
   baseline_pack_json_file="${UPDATE_DIR}/baseline-pack.json"
   baseline_pack_dir="${UPDATE_DIR}/baseline"
   if [[ -n "$FROZEN_PAYLOAD_DIR" ]]; then
-    # The producer already built and normalized candidate bytes inside an isolated pinned image.
-    # Privileged consumers only copy the verified artifact; they never build or import candidate code.
+
+
     echo "==> Reuse frozen candidate payload for update smoke"
     cp "$FROZEN_PAYLOAD_DIR/candidate.tgz" "${UPDATE_DIR}/candidate.tgz"
     cp "$FROZEN_PAYLOAD_DIR/candidate-pack.json" "$pack_json_file"
@@ -438,17 +450,7 @@ prepare_update_tarball() {
   fi
   print_pack_audit "update" "$pack_json_file"
   assert_pack_unpacked_size_budget "update" "$pack_json_file"
-  packed_update_version="$(
-    node -e '
-const raw = require("node:fs").readFileSync(process.argv[1], "utf8") || "[]";
-const parsed = JSON.parse(raw);
-const last = Array.isArray(parsed) ? parsed.at(-1) : null;
-if (!last || typeof last.version !== "string" || last.version.length === 0) {
-  process.exit(1);
-}
-process.stdout.write(last.version);
-' "$pack_json_file"
-  )"
+  packed_update_version="$(read_pack_version "$pack_json_file")"
   if [[ -z "$UPDATE_EXPECT_VERSION" ]]; then
     UPDATE_EXPECT_VERSION="$packed_update_version"
   elif [[ "$UPDATE_EXPECT_VERSION" != "$packed_update_version" ]]; then
@@ -457,23 +459,13 @@ process.stdout.write(last.version);
   fi
 
   echo "==> Pack baseline tgz: ${PACKAGE_NAME}@${UPDATE_BASELINE_VERSION}"
-  # The repo .npmrc dependency cooldown must not hide a days-old published baseline.
+
   mkdir -p "$baseline_pack_dir"
   quiet_npm pack "${PACKAGE_NAME}@${UPDATE_BASELINE_VERSION}" --json --min-release-age=0 --pack-destination "$baseline_pack_dir" >"$baseline_pack_json_file"
   normalize_npm_pack_json_file "$baseline_pack_json_file"
   BASELINE_TGZ_FILE="$(read_pack_tarball_filename "$baseline_pack_json_file")"
   BASELINE_TGZ_FILE="baseline/$BASELINE_TGZ_FILE"
-  UPDATE_BASELINE_VERSION="$(
-    node -e '
-const raw = require("node:fs").readFileSync(process.argv[1], "utf8") || "[]";
-const parsed = JSON.parse(raw);
-const last = Array.isArray(parsed) ? parsed.at(-1) : null;
-if (!last || typeof last.version !== "string" || last.version.length === 0) {
-  process.exit(1);
-}
-process.stdout.write(last.version);
-' "$baseline_pack_json_file"
-  )"
+  UPDATE_BASELINE_VERSION="$(read_pack_version "$baseline_pack_json_file")"
   print_pack_audit "baseline" "$baseline_pack_json_file"
   print_pack_delta_audit "$baseline_pack_json_file" "$pack_json_file"
 }

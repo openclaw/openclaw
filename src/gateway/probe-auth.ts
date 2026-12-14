@@ -1,7 +1,6 @@
-// Gateway probe auth resolver.
-// Adapts gateway credential precedence for local/remote reachability checks.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
   describeSecretResolutionOperatorDiagnostic,
   describeSecretResolutionOperatorRecovery,
@@ -31,36 +30,6 @@ type GatewayProbeCredentialParams = {
   localPrecedence?: GatewayCredentialPrecedence;
 };
 
-// Probe auth adapts normal gateway credential precedence for reachability
-// checks. Local probes must not accidentally consume remote gateway credentials
-// from config when they are only checking the embedded/local gateway.
-function buildGatewayProbeCredentialPolicy(params: GatewayProbeCredentialParams) {
-  const cfg = resolveGatewayProbeCredentialConfig(params);
-  const plan =
-    params.mode === "local" && params.localPrecedence === "env-first"
-      ? createGatewayCredentialPlan({ config: cfg, env: params.env })
-      : undefined;
-  const activeLocalRef =
-    (plan?.localTokenCanWin && plan.localToken.hasSecretRef) ||
-    ((plan?.localPasswordCanWin || plan?.authMode === undefined) &&
-      plan?.localPassword.hasSecretRef);
-  return {
-    activeLocalRef,
-    config: cfg,
-    cfg,
-    env: params.env,
-    explicitAuth: params.explicitAuth,
-    urlOverride: params.urlOverride,
-    urlOverrideSource: params.urlOverrideSource,
-    modeOverride: params.mode,
-    mode: params.mode,
-    // Env-first is historical for plaintext, but an active SecretRef is an
-    // explicit trust choice and must never be bypassed by ambient credentials.
-    localPrecedence: activeLocalRef ? ("config-first" as const) : params.localPrecedence,
-    remoteTokenFallback: "remote-only" as const,
-  };
-}
-
 export function resolveGatewayProbeCredentialConfig(params: {
   cfg: OpenClawConfig;
   mode: "local" | "remote";
@@ -71,8 +40,6 @@ export function resolveGatewayProbeCredentialConfig(params: {
     return params.cfg;
   }
 
-  // A probe may only use credentials owned by its target surface. Otherwise a
-  // healthy result can both target the wrong Gateway and disclose its peer's secret.
   const credentialsWithoutAuth = { ...credentials };
   delete credentialsWithoutAuth.token;
   delete credentialsWithoutAuth.password;
@@ -95,15 +62,16 @@ function resolveGatewayProbeWarning(error: unknown): string | undefined {
   if (!isGatewaySecretRefUnavailableError(error)) {
     throw error;
   }
-  return `${error.path} SecretRef is unresolved in this command path; probing without configured auth credentials.`;
+  return `${error.path} SecretRef is unresolved in this command path; checking without configured auth credentials.`;
 }
 
-/** Resolves synchronous probe auth, throwing when configured secrets cannot be read. */
 export function resolveGatewayProbeAuth(
   params: Omit<GatewayProbeCredentialParams, "explicitAuth" | "localPrecedence">,
 ): { token?: string; password?: string } {
-  const policy = buildGatewayProbeCredentialPolicy(params);
-  return resolveGatewayProbeCredentialsFromConfig(policy);
+  return resolveGatewayProbeCredentialsFromConfig({
+    ...params,
+    cfg: resolveGatewayProbeCredentialConfig(params),
+  });
 }
 
 async function resolveGatewayProbeAuthResolutionWithSecretInputs(
@@ -113,23 +81,28 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
   warning?: string;
   warningCode?: "SECRET_REF_REDACTED_VALUE";
 }> {
-  const policy = buildGatewayProbeCredentialPolicy(params);
+  const config = resolveGatewayProbeCredentialConfig(params);
+  const plan =
+    params.mode === "local" && params.localPrecedence === "env-first"
+      ? createGatewayCredentialPlan({ config, env: params.env })
+      : undefined;
+  const activeLocalRef =
+    (plan?.localTokenCanWin && plan.localToken.hasSecretRef) ||
+    ((plan?.localPasswordCanWin || plan?.authMode === undefined) &&
+      plan?.localPassword.hasSecretRef);
   const explicitAuth = resolveExplicitGatewayAuth(params.explicitAuth);
   if (
-    (params.mode === "remote" || policy.activeLocalRef) &&
+    (params.mode === "remote" || activeLocalRef) &&
     !hasExplicitProbeAuth(explicitAuth) &&
     !normalizeOptionalString(params.urlOverride)
   ) {
-    // Remote and SecretRef-owned local probes must share their target's
-    // credential owner so ambient auth cannot mask the configured secret.
     const resolved = await resolveGatewayProbeSurfaceAuth({
-      config: policy.config,
-      env: policy.env,
+      config,
+      env: params.env,
       surface: params.mode,
     });
     const warning = resolved.diagnostics?.join("\n");
     if (warning) {
-      // Keep a resolved sibling config credential, never ambient fallback.
       return {
         auth:
           resolved.source === "config"
@@ -144,26 +117,18 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     };
   }
   const auth = await resolveGatewayCredentialsWithSecretInputs({
-    config: policy.config,
-    env: policy.env,
-    explicitAuth: policy.explicitAuth,
-    urlOverride: policy.urlOverride,
-    urlOverrideSource: policy.urlOverrideSource,
-    modeOverride: policy.modeOverride,
-    localPrecedence: policy.localPrecedence,
-    remoteTokenFallback: policy.remoteTokenFallback,
+    config,
+    env: params.env,
+    explicitAuth: params.explicitAuth,
+    urlOverride: params.urlOverride,
+    urlOverrideSource: params.urlOverrideSource,
+    modeOverride: params.mode,
+    localPrecedence: activeLocalRef ? "config-first" : params.localPrecedence,
+    remoteTokenFallback: "remote-only",
   });
   return { auth };
 }
 
-/** Resolves probe auth with async SecretRef support. */
-export async function resolveGatewayProbeAuthWithSecretInputs(
-  params: GatewayProbeCredentialParams,
-): Promise<{ token?: string; password?: string }> {
-  return (await resolveGatewayProbeAuthResolutionWithSecretInputs(params)).auth;
-}
-
-/** Resolves probe auth without throwing for unavailable SecretRefs, returning a warning. */
 export async function resolveGatewayProbeAuthSafeWithSecretInputs(
   params: GatewayProbeCredentialParams,
 ): Promise<{
@@ -203,6 +168,10 @@ export async function resolveGatewayProbeAuthSafeWithSecretInputs(
         warningCode: error.code,
       };
     }
+    const maintenanceError = findStartupMaintenanceRequiredError(error);
+    if (maintenanceError) {
+      return { auth: {}, warning: maintenanceError.message };
+    }
     return {
       auth: {},
       warning: resolveGatewayProbeWarning(error),
@@ -210,7 +179,6 @@ export async function resolveGatewayProbeAuthSafeWithSecretInputs(
   }
 }
 
-/** Synchronous safe probe auth wrapper for config-only credential paths. */
 export function resolveGatewayProbeAuthSafe(
   params: Omit<GatewayProbeCredentialParams, "localPrecedence">,
 ): {

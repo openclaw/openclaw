@@ -22,6 +22,12 @@ function validateSettings(settings: Readonly<Record<string, unknown>>): string |
   return undefined;
 }
 
+function ignoreMissingPath(error: unknown): undefined {
+  if (!isMissingPathError(error)) {
+    throw error;
+  }
+}
+
 export const filesystemStorageProvider: StorageProvider = {
   id: "filesystem",
   label: "Filesystem",
@@ -33,7 +39,6 @@ export const filesystemStorageProvider: StorageProvider = {
       throw new Error(settingsError ?? "Filesystem storage requires a path.");
     }
     signal?.throwIfAborted();
-    // A retained pin distinguishes an unplugged disk from its now-empty mountpoint.
     const directory = await pinDirectory(settings.path, { label: "Storage root directory" });
     try {
       const files = await root(directory.receipt.realPath, {
@@ -78,7 +83,6 @@ export const filesystemStorageProvider: StorageProvider = {
           }
           await assertCurrent(opts.signal);
           const parent = await pinDirectory(parentPath, { label: "Storage object directory" });
-          // '~' cannot occur in a storage key, so staging files never enter object listings.
           const temporaryKey = path.posix.join(parentKey, `.openclaw-put-${randomUUID()}.tmp~`);
           let temporaryCreated = false;
           let sizeBytes = 0;
@@ -118,7 +122,6 @@ export const filesystemStorageProvider: StorageProvider = {
           } finally {
             try {
               if (temporaryCreated) {
-                // Never follow a replaced root or parent just to clean up a failed write.
                 await directory.assertCurrent();
                 await parent.assertCurrent();
                 await files.remove(temporaryKey, { force: true });
@@ -131,12 +134,7 @@ export const filesystemStorageProvider: StorageProvider = {
         },
         async getObject(key, opts) {
           await assertCurrent(opts?.signal);
-          const opened = await files.open(key).catch((error: unknown) => {
-            if (isMissingPathError(error)) {
-              return undefined;
-            }
-            throw error;
-          });
+          const opened = await files.open(key).catch(ignoreMissingPath);
           if (!opened) {
             return undefined;
           }
@@ -162,24 +160,14 @@ export const filesystemStorageProvider: StorageProvider = {
         },
         async statObject(key, opts) {
           await assertCurrent(opts?.signal);
-          const stat = await files.stat(key).catch((error: unknown) => {
-            if (isMissingPathError(error)) {
-              return undefined;
-            }
-            throw error;
-          });
+          const stat = await files.stat(key).catch(ignoreMissingPath);
           await assertCurrent(opts?.signal);
           return stat?.isFile ? { key, sizeBytes: stat.size, modifiedAt: stat.mtimeMs } : undefined;
         },
         async *listObjects(prefix, opts) {
           await assertCurrent(opts?.signal);
           const parentKey = prefix.slice(0, prefix.lastIndexOf("/") + 1).replace(/\/$/u, "");
-          const parentStat = await files.stat(parentKey || ".").catch((error: unknown) => {
-            if (isMissingPathError(error)) {
-              return undefined;
-            }
-            throw error;
-          });
+          const parentStat = await files.stat(parentKey || ".").catch(ignoreMissingPath);
           if (!parentStat?.isDirectory) {
             return;
           }
@@ -206,7 +194,6 @@ export const filesystemStorageProvider: StorageProvider = {
           }
         },
         async deleteObject(key, opts) {
-          await assertCurrent(opts?.signal);
           const stat = await backend.statObject(key, opts);
           if (!stat) {
             return;

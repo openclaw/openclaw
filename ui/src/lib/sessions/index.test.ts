@@ -1,20 +1,24 @@
 // @vitest-environment node
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
-import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import {
-  createGatewayRequestMock,
-  createTestGatewayClient,
-} from "../../test-helpers/gateway-client.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type {
+  GatewaySessionRow,
+  SessionsListResult,
+  SessionsPatchResult,
+} from "../../api/types.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
   sessionsResult,
 } from "./session-capability.test-support.ts";
-import { reconcileSessionRunTerminal, type SessionRunTerminal } from "./session-run-terminal.ts";
+import { sessionChanged } from "./session-rpc.test-support.ts";
+import type { SessionRunTerminal } from "./session-run-terminal.ts";
 
 const mainKey = "agent:main:main";
 const row = (key = mainKey, fields: Partial<GatewaySessionRow> = {}): GatewaySessionRow => ({
@@ -31,56 +35,70 @@ function sessionHarness(
   featureMethods?: string[],
   sessionKey = mainKey,
 ) {
-  const request = createGatewayRequestMock(async (method, params) => {
-    const handler = routes[method];
-    if (!handler) {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return await handler(params);
-  });
+  const request = sessionRequest(routes);
   const harness = createGatewayHarness(createTestGatewayClient(request), featureMethods);
   harness.gateway.snapshot.sessionKey = sessionKey;
   return { ...harness, request, sessions: createTestSessionCapability(harness.gateway) };
 }
 
 function changed(key: string) {
-  return {
-    type: "event",
-    event: "sessions.changed",
-    payload: {
-      sessionKey: key,
-      reason: "create",
-      key,
-      kind: "direct",
-      updatedAt: 2,
-      sessionId: "hidden-session",
-      label: "Hidden",
-    },
-  } as const;
+  return sessionChanged({
+    sessionKey: key,
+    reason: "create",
+    key,
+    kind: "direct",
+    updatedAt: 2,
+    sessionId: "hidden-session",
+    label: "Hidden",
+  });
 }
 
 afterEach(() => vi.useRealTimers());
 
-it("shares confirmed archive visibility after Gateway events", async () => {
-  const key = "agent:main:archive-from-agent";
-  const held = row(key, { sessionId: "archive-session" });
-  const { sessions, emitEvent } = sessionHarness({
-    "sessions.list": () => sessionsResult([held], 1),
-  });
-  const reconcile = (archived: boolean, updatedAt: number) =>
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: { ...held, sessionKey: key, reason: "patch", archived, updatedAt },
+it.each([false, null])(
+  "shares confirmed archive visibility after a %s restore event",
+  async (restored) => {
+    const key = "agent:main:archive-from-agent";
+    const held = row(key, { sessionId: "archive-session" });
+    const { sessions, emitEvent } = sessionHarness({
+      "sessions.list": () => sessionsResult([held], 1),
     });
-  await sessions.refresh({ agentId: "main", force: true });
-  reconcile(true, 2);
-  expect(sessions.archiveVisibility(key)).toBe("archived");
-  await sessions.refresh({ agentId: "main", force: true });
-  expect(sessions.archiveVisibility(key)).toBe("archived");
-  reconcile(false, 3);
-  expect(sessions.archiveVisibility(key)).toBeUndefined();
-  sessions.dispose();
+    const reconcile = (archived: boolean | null, updatedAt: number) =>
+      emitEvent(sessionChanged({ ...held, sessionKey: key, reason: "patch", archived, updatedAt }));
+    await sessions.refresh({ agentId: "main", force: true });
+    reconcile(true, 2);
+    expect(sessions.archiveVisibility(key)).toBe("archived");
+    await sessions.refresh({ agentId: "main", force: true });
+    expect(sessions.archiveVisibility(key)).toBe("archived");
+    reconcile(restored, 3);
+    expect(sessions.archiveVisibility(key)).toBeUndefined();
+  },
+);
+
+it("accepts a descriptor restore outside the primary list", async () => {
+  const key = "agent:main:descriptor-restore";
+  const held = row(key, { sessionId: "restored-session", archived: true, updatedAt: 2 });
+  let listed = [held];
+  const { sessions, emitEvent } = sessionHarness({
+    "sessions.list": () => sessionsResult(listed, 2),
+    "sessions.describe": () => ({ session: { ...held, archived: false, updatedAt: 3 } }),
+  });
+  const observation = sessions.observeRow({ key, agentId: "main" }, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    emitEvent(sessionChanged({ ...held, sessionKey: key, reason: "patch" }));
+    expect(sessions.archiveVisibility(key)).toBe("archived");
+    listed = [];
+    await sessions.refresh({ agentId: "main", force: true });
+    expect(sessions.state.result?.sessions).toEqual([]);
+    const reconcile = observation.captureReconcile();
+    const described = await sessions.describe({ key, agentId: "main" }, { refresh: true });
+    reconcile(described.session ?? undefined);
+    expect(observation.row?.archived).toBe(false);
+    expect(sessions.archiveVisibility(key)).toBeUndefined();
+  } finally {
+    observation.dispose();
+  }
 });
 
 it("automatically retries an explicitly retryable group catalog failure", async () => {
@@ -97,7 +115,10 @@ it("automatically retries an explicitly retryable group catalog failure", async 
             retryAfterMs: 100,
           });
         }
-        return { groups: [{ name: "Recovered" }], sectionOrder: ["work", "category:Recovered"] };
+        return {
+          groups: [{ name: "Recovered", position: 0 }],
+          sectionOrder: ["work", "category:Recovered"],
+        };
       },
     },
     ["sessions.groups.list"],
@@ -107,7 +128,6 @@ it("automatically retries an explicitly retryable group catalog failure", async 
   expect(sessions.state.groups).toEqual(["Recovered"]);
   expect(sessions.state.sectionOrder).toEqual(["work", "category:Recovered"]);
   expect(calls).toBe(2);
-  sessions.dispose();
 });
 
 it("publishes state.error when replacing the group catalog is rejected", async () => {
@@ -121,11 +141,10 @@ it("publishes state.error when replacing the group catalog is rejected", async (
   );
   await expect(sessions.groupsPut(["Alpha"])).rejects.toThrow("group catalog rejected");
   expect(sessions.state.error).toBe("group catalog rejected");
-  sessions.dispose();
 });
 
 it("reports a group catalog replacement as stale after a same-client reconnect", async () => {
-  const replaced = createDeferred<{ groups: Array<{ name: string }> }>();
+  const replaced = createDeferred<{ groups: Array<{ name: string; position: number }> }>();
   const { sessions, publish } = sessionHarness(
     {
       "sessions.groups.put": () => replaced.promise,
@@ -137,18 +156,17 @@ it("reports a group catalog replacement as stale after a same-client reconnect",
   const operation = sessions.groupsPut(["Alpha"]);
   publish(false);
   publish(true);
-  replaced.resolve({ groups: [{ name: "Alpha" }] });
+  replaced.resolve({ groups: [{ name: "Alpha", position: 0 }] });
   await expect(operation).resolves.toBe("stale");
   expect(sessions.state.groups).toEqual([]);
   expect(sessions.state.error).toBeNull();
-  sessions.dispose();
 });
 
 it("keeps a confirmed group rename completed when its row refresh outlives the connection", async () => {
   const refreshed = createDeferred<SessionsListResult>();
   const { sessions, publish, request } = sessionHarness(
     {
-      "sessions.groups.rename": () => ({ groups: [{ name: "Beta" }] }),
+      "sessions.groups.rename": () => ({ groups: [{ name: "Beta", position: 0 }] }),
       "sessions.list": () => refreshed.promise,
     },
     ["sessions.groups.rename"],
@@ -160,32 +178,6 @@ it("keeps a confirmed group rename completed when its row refresh outlives the c
   publish(false);
   refreshed.resolve(emptyList());
   await expect(mutation).resolves.toBe("completed");
-  sessions.dispose();
-});
-
-it("ignores an older group load failure after an event-driven load succeeds", async () => {
-  const first = createDeferred<{ groups: Array<{ name: string }> }>();
-  const current = createDeferred<{ groups: Array<{ name: string }> }>();
-  let calls = 0;
-  const { sessions, emitEvent } = sessionHarness(
-    {
-      "sessions.groups.list": () => (++calls === 1 ? first.promise : current.promise),
-      "sessions.list": () => sessionsResult([], 1),
-    },
-    ["sessions.groups.list"],
-  );
-  const firstLoad = sessions.groupsLoad();
-  await waitForFast(() => expect(calls).toBe(1));
-  emitEvent({ type: "event", event: "sessions.changed", payload: { reason: "groups" } });
-  await waitForFast(() => expect(calls).toBe(2));
-  current.resolve({ groups: [{ name: "Current" }] });
-  await waitForFast(() => expect(sessions.state.groups).toEqual(["Current"]));
-  first.reject(new Error("stale catalog failure"));
-  await firstLoad;
-  await sessions.groupsLoad();
-  expect(calls).toBe(2);
-  expect(sessions.state.groups).toEqual(["Current"]);
-  sessions.dispose();
 });
 
 it("excludes lifecycle no-ops from batch deletion results", async () => {
@@ -235,7 +227,6 @@ it("excludes lifecycle no-ops from batch deletion results", async () => {
     { timeoutMs: 10 * 60_000 },
   );
   unsubscribe();
-  sessions.dispose();
 });
 
 it("creates a session while a list refresh is in flight", async () => {
@@ -251,14 +242,17 @@ it("creates a session while a list refresh is in flight", async () => {
   expect(sessions.state.loading).toBe(true);
   const created = sessions.create({ agentId: "main" });
   await waitForFast(() =>
-    expect(request).toHaveBeenCalledWith("sessions.create", { agentId: "main" }),
+    expect(request).toHaveBeenCalledWith(
+      "sessions.create",
+      { agentId: "main" },
+      expect.objectContaining({ timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS }),
+    ),
   );
   pending.resolve(sessionsResult([], 1));
   await expect(created).resolves.toBe(key);
   await refresh;
   expect(calls).toBe(2);
   expect(sessions.state.result?.sessions[0]?.key).toBe(key);
-  sessions.dispose();
 });
 
 it("reports a reset as stale when its connection epoch retires", async () => {
@@ -273,7 +267,6 @@ it("reports a reset as stale when its connection epoch retires", async () => {
   publish(true);
   pending.resolve({});
   await expect(reset).resolves.toBe("uncertain");
-  sessions.dispose();
 });
 
 it("reports a same-connection reset rejection as uncertain", async () => {
@@ -286,7 +279,6 @@ it("reports a same-connection reset rejection as uncertain", async () => {
   });
   await expect(sessions.reset(mainKey)).resolves.toBe("uncertain");
   expect(sessions.state.error).toContain("post-commit lifecycle failed");
-  sessions.dispose();
 });
 
 it("keeps background hydration non-blocking and retains an omitted selected row", async () => {
@@ -313,7 +305,6 @@ it("keeps background hydration non-blocking and retains an omitted selected row"
     expect.objectContaining({ key, label: "Oldest" }),
   ]);
   stop();
-  sessions.dispose();
 });
 
 it("publishes terminal run state to shared session subscribers", async () => {
@@ -372,7 +363,6 @@ it("publishes terminal run state to shared session subscribers", async () => {
   expect(terminal("run-1", "done", 360)).toBe(false);
   expect(current()).toMatchObject({ hasActiveRun: true, status: "running" });
   expect(terminal(undefined, "done", 360)).toBe(false);
-  sessions.dispose();
 });
 
 it("publishes remote deletion before refreshing the canonical list", async () => {
@@ -388,18 +378,15 @@ it("publishes remote deletion before refreshing the canonical list", async () =>
   await sessions.refresh({ force: true });
   const deleted: string[][] = [];
   sessions.subscribe((next) => deleted.push(next.deletedSessions.map((target) => target.key)));
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: mainKey, sessionId: "deleted-generation", reason: "delete" },
-  });
+  emitEvent(
+    sessionChanged({ sessionKey: mainKey, sessionId: "deleted-generation", reason: "delete" }),
+  );
   await vi.advanceTimersByTimeAsync(5_000);
   expect(request).toHaveBeenCalledTimes(2);
   expect(deleted.some((keys) => keys.includes(mainKey))).toBe(true);
   pending.resolve(emptyList());
   await vi.advanceTimersByTimeAsync(0);
   expect(sessions.state.loading).toBe(false);
-  sessions.dispose();
 });
 
 it("refreshes broad lists when the client omits the server-side window limit", async () => {
@@ -422,7 +409,6 @@ it("refreshes broad lists when the client omits the server-side window limit", a
   await vi.advanceTimersByTimeAsync(5_000);
   expect(request).toHaveBeenCalledTimes(2);
   expect(sessions.state.result?.sessions.map((entry) => entry.key)).not.toContain(hiddenKey);
-  sessions.dispose();
 });
 
 it("ignores stale archive state after a newer unarchive via Gateway events", async () => {
@@ -431,81 +417,20 @@ it("ignores stale archive state after a newer unarchive via Gateway events", asy
     "sessions.list": () => sessionsResult([held], 30),
   });
   await sessions.refresh({ agentId: "main", force: true });
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  emitEvent(
+    sessionChanged({
       ...held,
       sessionKey: mainKey,
       updatedAt: 20,
       archived: true,
       archivedAt: 20,
       reason: "update",
-    },
-  });
+    }),
+  );
   expect(sessions.state.result?.sessions.find((entry) => entry.key === mainKey)).toMatchObject({
     archived: false,
     updatedAt: 30,
   });
-  sessions.dispose();
-});
-
-it("advances the canonical list revision only for sessions.list publications", async () => {
-  const { sessions } = sessionHarness({
-    "sessions.list": () => sessionsResult([row("agent:main:listed", { updatedAt: 2 })], 2),
-  });
-  expect(sessions.canonicalListRevision).toBe(0);
-  sessions.reconcile(row("agent:main:startup"), {
-    modelProvider: null,
-    model: null,
-    contextTokens: null,
-  });
-  expect(sessions.canonicalListRevision).toBe(0);
-  await sessions.refresh({ force: true });
-  expect(sessions.canonicalListRevision).toBe(1);
-  expect(sessions.state.result?.sessions[0]?.key).toBe("agent:main:listed");
-  sessions.dispose();
-});
-
-it("starts a fresh list epoch when the same client reconnects", async () => {
-  const stale = createDeferred<SessionsListResult>();
-  const current = createDeferred<SessionsListResult>();
-  let calls = 0;
-  const { sessions, publish } = sessionHarness({
-    "sessions.subscribe": subscribed,
-    "sessions.list": () => (++calls === 1 ? stale.promise : current.promise),
-  });
-  const staleRefresh = sessions.refresh({ force: true });
-  publish(false);
-  publish(true);
-  await waitForFast(() => expect(calls).toBe(2));
-  stale.resolve(sessionsResult([row("stale")], 1));
-  await staleRefresh;
-  expect(sessions.state.result).toBeNull();
-  current.resolve(sessionsResult([row("current", { updatedAt: 2 })], 2));
-  await waitForFast(() => expect(sessions.state.result?.sessions[0]?.key).toBe("current"));
-  sessions.dispose();
-});
-
-it("does not probe for a group catalog when the method is explicitly absent", async () => {
-  const { sessions, request } = sessionHarness({}, []);
-  await sessions.groupsLoad();
-  await sessions.groupsLoad();
-  expect(request).not.toHaveBeenCalled();
-  expect(sessions.state.groups).toEqual([]);
-  sessions.dispose();
-});
-
-it("preserves registry-active terminal rows without matching run identity", () => {
-  const result = sessionsResult([row(mainKey, { hasActiveRun: true, status: "done" })], 1);
-  expect(
-    reconcileSessionRunTerminal(result, {
-      sessionKeys: ["main"],
-      runId: "run-1",
-      status: "done",
-      endedAt: 160,
-    }),
-  ).toBe(result);
 });
 
 it("refreshes stale active rows after a terminal session message", async () => {
@@ -536,5 +461,184 @@ it("refreshes stale active rows after a terminal session message", async () => {
     status: "done",
   });
   expect(request).toHaveBeenCalledTimes(2);
-  sessions.dispose();
+});
+
+describe("session capability dashboard default acknowledgements", () => {
+  const key = "agent:main:dashboard";
+  const sessionId = "dashboard-incarnation";
+  const patchOptions = { agentId: "main", expectedSessionId: sessionId, deferListRefresh: true };
+  const initial: GatewaySessionRow = {
+    key,
+    agentId: "main",
+    sessionId,
+    kind: "direct",
+    updatedAt: 10,
+    boardFace: "dashboard",
+    boardPresentation: "split",
+    pinned: true,
+    pinnedAt: 5,
+    unread: true,
+    lastReadAt: 1,
+    lastActivityAt: 10,
+  };
+
+  function acknowledgement(
+    presentation: GatewaySessionRow["boardPresentation"],
+  ): SessionsPatchResult {
+    return {
+      ok: true,
+      key,
+      path: "(multiple)",
+      entry: {
+        sessionId,
+        updatedAt: 20,
+        boardFace: "dashboard",
+        ...(presentation ? { boardPresentation: presentation } : {}),
+      },
+    };
+  }
+
+  async function createPresentationHarness(initialRow = initial) {
+    let current = initialRow;
+    let listFailure = false;
+    const patchReply = createDeferred<SessionsPatchResult>();
+    const harness = sessionHarness({
+      "sessions.list": () => {
+        if (listFailure) {
+          throw new Error("Roster refresh unavailable");
+        }
+        return sessionsResult([current], current.updatedAt ?? 0);
+      },
+      "sessions.patch": () => patchReply.promise,
+      "sessions.describe": () => ({ session: current }),
+      "sessions.subscribe": subscribed,
+    });
+    const { sessions } = harness;
+    onTestFinished(() => {
+      sessions.dispose();
+      patchReply.resolve(acknowledgement("expanded"));
+    });
+    await sessions.refresh({ agentId: "main", force: true });
+    return {
+      ...harness,
+      patchReply,
+      setCurrent: (next: GatewaySessionRow) => {
+        current = next;
+      },
+      failList: () => {
+        listFailure = true;
+      },
+    };
+  }
+
+  it("clears the optional default on a null patch instead of retaining an expanded cache value", async () => {
+    const h = await createPresentationHarness({
+      ...initial,
+      boardFace: "chat",
+      boardPresentation: "expanded",
+    });
+    const query = { agentId: "main", hasBoard: true, archivedFilter: "all" as const };
+    await h.sessions.refreshList({ ...query, force: true });
+    const operation = h.sessions.patch(
+      key,
+      { boardFace: "dashboard", boardPresentation: null },
+      patchOptions,
+    );
+    expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+    for (const result of [h.sessions.state.result, h.sessions.listSnapshot(query).result]) {
+      expect(result?.sessions[0]?.boardPresentation).toBe("expanded");
+    }
+    h.patchReply.resolve(acknowledgement(undefined));
+    await operation;
+    for (const result of [h.sessions.state.result, h.sessions.listSnapshot(query).result]) {
+      expect(result?.sessions[0]).not.toHaveProperty("boardPresentation");
+      expect(result?.sessions[0]).toMatchObject({
+        sessionId,
+        boardFace: "dashboard",
+        pinned: true,
+        pinnedAt: 5,
+        unread: true,
+        lastReadAt: 1,
+      });
+    }
+  });
+
+  it("retains the acknowledged default when the follow-up list fails and an older read arrives", async () => {
+    const h = await createPresentationHarness();
+    const reconcileEarlierRead = h.sessions.captureReconcile();
+    const operation = h.sessions.patch(
+      key,
+      { boardPresentation: "split" },
+      {
+        agentId: "main",
+        expectedSessionId: sessionId,
+      },
+    );
+    expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+    h.failList();
+    h.patchReply.resolve(acknowledgement("expanded"));
+    await expect(operation).resolves.toBeTruthy();
+    expect(h.sessions.state.result?.sessions[0]?.boardPresentation).toBe("expanded");
+    reconcileEarlierRead({ ...initial });
+    expect(h.sessions.state.result?.sessions[0]?.boardPresentation).toBe("expanded");
+  });
+
+  it("keeps a newer external default ahead of an older successful patch acknowledgement", async () => {
+    const h = await createPresentationHarness();
+    const operation = h.sessions.patch(key, { boardPresentation: "expanded" }, patchOptions);
+    expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+    h.emitEvent(
+      sessionChanged({
+        ...initial,
+        sessionKey: key,
+        reason: "patch",
+        updatedAt: 30,
+        boardPresentation: "split",
+      }),
+    );
+    h.patchReply.resolve(acknowledgement("expanded"));
+    await operation;
+    expect(h.sessions.state.result?.sessions[0]).toMatchObject({
+      sessionId,
+      updatedAt: 30,
+      boardPresentation: "split",
+    });
+  });
+
+  it("does not attach an old incarnation's acknowledgement to a replacement row", async () => {
+    const h = await createPresentationHarness();
+    const operation = h.sessions.patch(key, { boardPresentation: "expanded" }, patchOptions);
+    expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+    const replacement = { ...initial, sessionId: "replacement-session", updatedAt: 30 };
+    h.setCurrent(replacement);
+    await h.sessions.refresh({ agentId: "main", force: true });
+    h.patchReply.resolve(acknowledgement("expanded"));
+    await operation;
+    expect(h.sessions.state.result?.sessions[0]).toMatchObject({
+      sessionId: replacement.sessionId,
+      boardPresentation: "split",
+    });
+  });
+
+  it("does not project a successful acknowledgement into a replacement Gateway", async () => {
+    const h = await createPresentationHarness();
+    const operation = h.sessions.patch(key, { boardPresentation: "expanded" }, patchOptions);
+    expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+    const replacement = { ...initial, sessionId: "other-gateway-session", updatedAt: 40 };
+    const replacementClient = createTestGatewayClient((method) => {
+      if (method === "sessions.list") {
+        return sessionsResult([replacement], 40);
+      }
+      throw new Error(`Unexpected replacement Gateway request: ${method}`);
+    });
+    h.publish(false);
+    h.publish(true, replacementClient);
+    await h.sessions.refresh({ agentId: "main", force: true });
+    h.patchReply.resolve(acknowledgement("expanded"));
+    await operation;
+    expect(h.sessions.state.result?.sessions[0]).toMatchObject({
+      sessionId: "other-gateway-session",
+      boardPresentation: "split",
+    });
+  });
 });

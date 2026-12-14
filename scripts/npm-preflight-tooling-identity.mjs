@@ -10,10 +10,19 @@ import {
   inspectActionsArtifactZipWithPolicy,
 } from "./lib/actions-artifact-archive.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
-import { verifyNpmBundleProducer } from "./npm-prepared-bundle.mjs";
+import {
+  retainedPublicationArtifactSource,
+  releaseEvidenceProducerTuple,
+} from "./lib/release-evidence-identity.mjs";
+import {
+  isBuildOnlyNpmPreflight,
+  SEALED_NPM_PREFLIGHT_SCHEMA,
+  verifyNpmBundleProducer,
+} from "./npm-prepared-bundle.mjs";
 import {
   runReleaseToolingGh,
   validateReleaseToolingIdentity,
+  verifyReleaseToolingIdentity,
 } from "./release-tooling-identity.mjs";
 
 const FULL_RELEASE_WORKFLOW = ".github/workflows/full-release-validation.yml";
@@ -23,6 +32,7 @@ const QUALIFIED_WORKFLOWS = new Set([FULL_RELEASE_WORKFLOW, ARTIFACT_WORKFLOW]);
 /**
  * @typedef {object} NpmPreflightProducerOptions
  * @property {unknown} manifest
+ * @property {unknown} [fastTrackRequest]
  * @property {string} repository
  * @property {string} workflowFullRef
  * @property {string} workflowSha
@@ -65,15 +75,23 @@ export function validateNpmPreflightProducer({
   fullReleaseRunId,
   fullReleaseRunAttempt,
 }) {
-  if (QUALIFIED_WORKFLOWS.has(workflowPath) && manifest?.version !== 3) {
+  if (QUALIFIED_WORKFLOWS.has(workflowPath) && ![3, 4].includes(manifest?.version)) {
     throw new Error("FRV npm preflight requires qualified version 3 producer evidence.");
   }
-  // Published v1 preflights did not record the original ref qualifier. Keep
-  // their existing recovery contract without inferring historical provenance.
   if (manifest?.version === 1 && !Object.hasOwn(manifest, "producer")) {
     return { originalWorkflowRef: null, provenance: "legacy-unrecorded" };
   }
-  if (![2, 3].includes(manifest?.version) || !isRecord(manifest.producer)) {
+  if (
+    manifest?.version === 4 &&
+    (!QUALIFIED_WORKFLOWS.has(workflowPath) ||
+      !isBuildOnlyNpmPreflight(manifest) ||
+      fullReleaseManifest?.rerunGroup !== "build-only" ||
+      fullReleaseManifest?.publicationArtifacts?.npmPreflight?.schema !==
+        SEALED_NPM_PREFLIGHT_SCHEMA)
+  ) {
+    throw new Error("Build-only npm preflight requires its exact full release artifact binding.");
+  }
+  if (![2, 3, 4].includes(manifest?.version) || !isRecord(manifest.producer)) {
     throw new Error("npm preflight producer metadata is missing or unsupported.");
   }
   if (
@@ -95,7 +113,7 @@ export function validateNpmPreflightProducer({
     workflowSha,
     runId: String(runId),
     runAttempt: String(runAttempt),
-    ...(manifest.version === 3
+    ...([3, 4].includes(manifest.version)
       ? {
           producerWorkflowPath: ".github/workflows/openclaw-npm-preflight.yml",
           jobId: manifest.producer.jobId,
@@ -104,7 +122,7 @@ export function validateNpmPreflightProducer({
       : {}),
   };
   if (
-    manifest.version === 3 &&
+    [3, 4].includes(manifest.version) &&
     (!/^[1-9][0-9]*$/u.test(manifest.producer.jobId ?? "") ||
       typeof manifest.producer.jobName !== "string" ||
       !/(?:^| \/ )Qualify prepared npm package$/u.test(manifest.producer.jobName) ||
@@ -139,14 +157,19 @@ export function validateNpmPreflightProducer({
 }
 
 /** @param {NpmPreflightProducerOptions & {manifestSha256?: string, runGh?: typeof runReleaseToolingGh}} options */
-export function verifyNpmPreflightProducer({ runGh = runReleaseToolingGh, ...options }) {
+export function verifyNpmPreflightProducer({
+  runGh = runReleaseToolingGh,
+  fastTrackRequest = process.env.FAST_TRACK_REQUEST_JSON,
+  ...options
+}) {
   const identity = validateNpmPreflightProducer(options);
-  if (options.manifest.version !== 3) {
+  if (![3, 4].includes(options.manifest.version)) {
     return identity;
   }
   const producer = options.manifest.producer;
   if (QUALIFIED_WORKFLOWS.has(options.workflowPath)) {
     const { descriptor: qualified } = resolveFullReleaseNpmPreflight({
+      fastTrackRequest,
       manifest: options.fullReleaseManifest,
       repository: options.repository,
       runId: options.fullReleaseRunId ?? options.runId,
@@ -183,21 +206,38 @@ export function validateFullReleaseNpmPreflight({
   sourceSha,
   toolingSha,
 }) {
+  const evidenceProducer = releaseEvidenceProducerTuple(manifest ?? {});
   const qualified = manifest?.publicationArtifacts?.npmPreflight;
   const producer = qualified?.producer;
   const producerRepository = repository ?? producer?.repository;
+  const retainedSource = retainedPublicationArtifactSource(manifest);
   const independentProducer =
     producer?.workflowRef ===
-    `${producerRepository}/${ARTIFACT_WORKFLOW}@${manifest?.workflowFullRef}`;
+      `${producerRepository}/${ARTIFACT_WORKFLOW}@${manifest?.workflowFullRef}` ||
+    (retainedSource !== null &&
+      producer?.workflowRef ===
+        `${producerRepository}/${ARTIFACT_WORKFLOW}@${retainedSource.workflow.ref}`);
+  const retainedParentProducer =
+    retainedSource !== null &&
+    producer?.runId === retainedSource.runId &&
+    producer?.workflowRef ===
+      `${producerRepository}/${FULL_RELEASE_WORKFLOW}@${retainedSource.workflow.ref}`;
   if (
     !/^[1-9][0-9]*$/u.test(String(runId ?? "")) ||
     !/^[1-9][0-9]*$/u.test(String(runAttempt ?? "")) ||
     manifest?.workflowName !== "Full Release Validation" ||
-    String(manifest.runId) !== String(runId) ||
-    String(manifest.runAttempt) !== String(runAttempt) ||
+    String(evidenceProducer.runId) !== String(runId) ||
+    String(evidenceProducer.runAttempt) !== String(runAttempt) ||
     manifest.targetSha !== sourceSha ||
-    manifest.workflowSha !== toolingSha ||
-    qualified?.schema !== "openclaw.qualified-npm-preflight/v1" ||
+    (manifest.workflowSha !== toolingSha &&
+      !(
+        (manifest.receiptRecovery || manifest.publicationArtifactSource) &&
+        retainedSource?.workflow.sha === toolingSha
+      )) ||
+    qualified?.schema !==
+      (manifest.rerunGroup === "build-only"
+        ? SEALED_NPM_PREFLIGHT_SCHEMA
+        : "openclaw.qualified-npm-preflight/v1") ||
     qualified.source?.sha !== sourceSha ||
     !/^[a-f0-9]{64}$/u.test(qualified.manifestSha256 ?? "") ||
     !/^[1-9][0-9]*$/u.test(qualified.artifact?.id ?? "") ||
@@ -209,34 +249,43 @@ export function validateFullReleaseNpmPreflight({
     !/^[1-9][0-9]*$/u.test(producer?.runAttempt ?? "") ||
     qualified.artifact.runId !== producer?.runId ||
     qualified.artifact.runAttempt !== producer?.runAttempt ||
-    producer?.workflowSha !== toolingSha ||
+    producer?.workflowSha !== (retainedSource?.workflow.sha ?? toolingSha) ||
     (independentProducer
       ? !/^refs\/(?:heads|tags)\/.+$/u.test(manifest.workflowFullRef ?? "")
-      : producer?.runId !== String(runId) ||
-        producer?.runAttempt !== String(runAttempt) ||
-        !producer?.workflowRef?.startsWith(`${producerRepository}/${FULL_RELEASE_WORKFLOW}@refs/`))
+      : !retainedParentProducer &&
+        (producer?.runId !== String(runId) ||
+          producer?.runAttempt !== String(runAttempt) ||
+          !producer?.workflowRef?.startsWith(
+            `${producerRepository}/${FULL_RELEASE_WORKFLOW}@refs/`,
+          )))
   ) {
     throw new Error(
-      "Full Release Validation does not bind a qualified npm preflight for this exact release and attempt; supply its historical separate preflight run when recovering an older release.",
+      "Full Release Validation does not bind a qualified npm preflight for this exact release and attempt; obtain new admitted qualification.",
     );
   }
   return qualified;
 }
 
-// The FRV run authorizes publication; its descriptor identifies the independent
-// producer whose immutable archive survives a rerun of that authorization.
-/** @param {FullReleaseNpmPreflightOptions & {repository: string, runGh?: typeof runReleaseToolingGh}} options */
-export function resolveFullReleaseNpmPreflight({ runGh = runReleaseToolingGh, ...options }) {
+/** @param {FullReleaseNpmPreflightOptions & {repository: string, fastTrackRequest?: unknown, runGh?: typeof runReleaseToolingGh}} options */
+export function resolveFullReleaseNpmPreflight({
+  runGh = runReleaseToolingGh,
+  fastTrackRequest = process.env.FAST_TRACK_REQUEST_JSON,
+  ...options
+}) {
   const descriptor = validateFullReleaseNpmPreflight(options);
   const producer = descriptor.producer;
+  const inlineException = Boolean(fastTrackRequest) && producer.runId === String(options.runId);
   const { run } = verifyNpmBundleProducer({
     producer,
     repository: options.repository,
-    toolingSha: options.toolingSha,
+    toolingSha: producer.workflowSha,
     qualified: true,
-    requireCompletedParent: true,
+    requireCompletedParent: !inlineException,
     runGh,
   });
+  if (run.status !== "completed") {
+    throw new Error("npm qualification producer must be completed.");
+  }
   const artifact = parseJson(
     runGh(["api", `repos/${options.repository}/actions/artifacts/${descriptor.artifact.id}`]),
     "qualified npm preflight artifact",
@@ -247,7 +296,7 @@ export function resolveFullReleaseNpmPreflight({ runGh = runReleaseToolingGh, ..
     artifact.digest !== `sha256:${descriptor.artifact.digest}` ||
     artifact.expired !== false ||
     String(artifact.workflow_run?.id) !== producer.runId ||
-    artifact.workflow_run?.head_sha !== options.toolingSha
+    artifact.workflow_run?.head_sha !== producer.workflowSha
   ) {
     throw new Error("Qualified npm preflight artifact identity changed.");
   }
@@ -278,7 +327,7 @@ export async function downloadFullReleaseNpmPreflight({
       artifactSizeBytes: artifact.size_in_bytes,
       artifactExpiresAt: artifact.expires_at,
       runId: Number(producer.runId),
-      workflowSha: options.toolingSha,
+      workflowSha: producer.workflowSha,
     },
   });
   const files = inspectActionsArtifactZipWithPolicy(archiveBytes, {
@@ -297,6 +346,16 @@ export async function downloadFullReleaseNpmPreflight({
   ) {
     throw new Error("Downloaded npm preflight manifest differs from its qualified descriptor.");
   }
+  const npmManifest = JSON.parse(manifestBytes.toString("utf8"));
+  if (
+    (descriptor.schema === SEALED_NPM_PREFLIGHT_SCHEMA) !== isBuildOnlyNpmPreflight(npmManifest) ||
+    (descriptor.schema === SEALED_NPM_PREFLIGHT_SCHEMA &&
+      npmManifest.npmDistTag !== options.manifest.sourceAdmission?.publicationSelection?.npmDistTag)
+  ) {
+    throw new Error(
+      "Npm preflight validation mode or exact publication channel differs from its descriptor.",
+    );
+  }
   mkdirSync(outputDir, { recursive: true });
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("Qualified npm preflight destination must be empty.");
@@ -309,8 +368,6 @@ export async function downloadFullReleaseNpmPreflight({
   return resolved;
 }
 
-// Actions exposes a short head branch for tags too; a matching branch makes
-// producer provenance ambiguous even if both refs currently point at one SHA.
 export function validateReleasePreflightTagIdentity({ branches, ...identity }) {
   if (
     !Array.isArray(branches) ||
@@ -328,6 +385,80 @@ export function validateReleasePreflightTagIdentity({ branches, ...identity }) {
     throw new Error("npm preflight producer must use a protected tag.");
   }
   return validated;
+}
+
+export function validateNpmPreflightQualification({
+  manifest,
+  repository,
+  sourceSha,
+  toolingSha,
+  producerRunId,
+  producerRunAttempt,
+}) {
+  const evidenceProducer = releaseEvidenceProducerTuple(manifest);
+  const qualified = validateFullReleaseNpmPreflight({
+    manifest,
+    repository,
+    runId: evidenceProducer.runId,
+    runAttempt: evidenceProducer.runAttempt,
+    sourceSha,
+    toolingSha,
+  });
+  if (
+    qualified.producer.runId !== String(producerRunId) ||
+    qualified.producer.runAttempt !== String(producerRunAttempt)
+  ) {
+    throw new Error("Npm producer differs from the authenticated frozen qualification");
+  }
+  return qualified;
+}
+
+/**
+ * @param {{ manifest?: unknown, repository: string, sourceSha: string, toolingSha: string,
+ *   publisherSha: string, producerRunId: string | number, producerRunAttempt: string | number,
+ *   publisherFullRef?: string, runGh?: typeof runReleaseToolingGh,
+ *   publicationAuthority?: Parameters<typeof verifyReleaseToolingIdentity>[0],
+ *   fastTrackRequest?: unknown,
+ *   evidenceClient?: Parameters<typeof import("./release-ci-summary.mjs").validateReleaseRunEvidence>[1] }} options
+ */
+export async function verifyNpmPreflightPublicationLineage({
+  manifest,
+  repository,
+  sourceSha,
+  toolingSha,
+  publisherSha,
+  producerRunId,
+  producerRunAttempt,
+  evidenceClient,
+  fastTrackRequest,
+  publisherFullRef = "refs/heads/main",
+  publicationAuthority,
+}) {
+  const { authenticateCandidateOwnedArtifact } =
+    await import("./validate-full-release-validation-evidence.mjs");
+  const authenticated = await authenticateCandidateOwnedArtifact({
+    manifest,
+    repository,
+    candidateSha: sourceSha,
+    qualificationSha: toolingSha,
+    publisherSha,
+    publisherFullRef,
+    client: evidenceClient,
+    fastTrackRequest,
+  });
+  const qualified = validateNpmPreflightQualification({
+    manifest,
+    repository,
+    sourceSha,
+    toolingSha,
+    producerRunId,
+    producerRunAttempt,
+  });
+  if (publicationAuthority) {
+    verifyReleaseToolingIdentity(publicationAuthority);
+  }
+  authenticated.revalidateAuthority();
+  return qualified;
 }
 
 export function verifyReleasePreflightToolingIdentity({
@@ -361,8 +492,6 @@ export function verifyReleasePreflightToolingIdentity({
     "npm preflight producer branches",
   );
   const validated = validateReleasePreflightTagIdentity({ ...identity, tagRef, branches });
-  // Producer evidence and current publication authority are distinct. Require
-  // the producer on both trusted main and the current publisher's ancestry.
   for (const target of ["main", targetSha]) {
     const comparison = parseJson(
       runGh([
@@ -382,7 +511,7 @@ export function verifyReleasePreflightToolingIdentity({
   return validated;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+async function main() {
   try {
     const { values } = parseArgs({
       options: {
@@ -391,6 +520,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         "workflow-full-ref": { type: "string" },
         "workflow-sha": { type: "string" },
         "publisher-sha": { type: "string" },
+        "publisher-full-ref": { type: "string" },
         manifest: { type: "string" },
         "run-id": { type: "string" },
         "run-attempt": { type: "string" },
@@ -401,6 +531,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         "resolve-full-release-manifest": { type: "string" },
         "source-sha": { type: "string" },
         "output-dir": { type: "string" },
+        "verify-publication-lineage": { type: "boolean" },
+        "verify-publication-authority": { type: "boolean" },
       },
     });
     const options = {
@@ -412,7 +544,59 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       workflowPath: values["workflow-path"],
     };
     let identity;
-    if (values["resolve-full-release-manifest"]) {
+    if (values["verify-publication-authority"]) {
+      const env = process.env;
+      const fullManifest = env.FULL_RELEASE_VALIDATION_RUN_ID
+        ? JSON.parse(
+            readFileSync("full-release-validation/full-release-validation-manifest.json", "utf8"),
+          )
+        : undefined;
+      if (
+        fullManifest &&
+        (String(fullManifest.runId) !== env.FULL_RELEASE_VALIDATION_RUN_ID ||
+          String(fullManifest.runAttempt) !== env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT)
+      ) {
+        throw new Error(
+          "Full release publication authority differs from the selected run and attempt",
+        );
+      }
+      const publicationAuthority = {
+        repository: env.GITHUB_REPOSITORY,
+        workflowRef: env.WORKFLOW_REF,
+        workflowFullRef: env.WORKFLOW_FULL_REF,
+        workflowSha: env.WORKFLOW_SHA,
+        releasePublishRunId: env.RELEASE_PUBLISH_RUN_ID,
+        releasePublishRunAttempt: env.RELEASE_PUBLISH_RUN_ATTEMPT,
+        releasePublishRef: env.RELEASE_PUBLISH_REF,
+        releasePublishFullRef: env.RELEASE_PUBLISH_FULL_REF,
+        releasePublishParentStatePolicy: env.RELEASE_PUBLISH_PARENT_STATE_POLICY,
+        allowPrevalidatedRef: true,
+      };
+      identity = await verifyNpmPreflightPublicationLineage({
+        manifest: fullManifest,
+        repository: env.GITHUB_REPOSITORY,
+        sourceSha: env.EXPECTED_RELEASE_SHA,
+        toolingSha: env.PREFLIGHT_WORKFLOW_SHA,
+        publisherSha: env.WORKFLOW_SHA,
+        publisherFullRef: env.WORKFLOW_FULL_REF,
+        producerRunId: env.PREFLIGHT_RUN_ID,
+        producerRunAttempt: env.PREFLIGHT_RUN_ATTEMPT,
+        publicationAuthority,
+      });
+    } else if (values["verify-publication-lineage"]) {
+      identity = await verifyNpmPreflightPublicationLineage({
+        manifest: values["full-release-manifest"]
+          ? JSON.parse(readFileSync(values["full-release-manifest"], "utf8"))
+          : undefined,
+        repository: values.repository,
+        sourceSha: values["source-sha"],
+        toolingSha: values["workflow-sha"],
+        publisherFullRef: values["publisher-full-ref"] ?? process.env.GITHUB_REF,
+        publisherSha: values["publisher-sha"],
+        producerRunId: values["run-id"],
+        producerRunAttempt: values["run-attempt"],
+      });
+    } else if (values["resolve-full-release-manifest"]) {
       const resolution = {
         manifest: parseJson(
           readFileSync(values["resolve-full-release-manifest"], "utf8"),
@@ -457,4 +641,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  void main();
 }

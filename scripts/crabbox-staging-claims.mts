@@ -2,6 +2,11 @@ import { isUtf8 } from "node:buffer";
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
+import {
+  captureDirectoryIdentity,
+  directoryIdentitySchema,
+  sameDirectoryIdentity,
+} from "./crabbox-staging-identity.mts";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 
 const stdoutLimit = 4 * 1024 * 1024;
@@ -19,7 +24,7 @@ export const claimNamespaceSchema = z.strictObject({
   platform: z.string(),
   cwd: pathSchema,
   directory: pathSchema,
-  anchor: z.strictObject({ path: pathSchema, dev: z.string(), ino: z.string() }),
+  anchor: directoryIdentitySchema.extend({ path: pathSchema }),
 });
 export type ClaimNamespace = z.infer<typeof claimNamespaceSchema>;
 
@@ -30,8 +35,6 @@ const inventorySchema = z.object({
     .array(
       z.object({
         leaseId: z.string().min(1).max(512),
-        // Crabbox records provider resources not yet attached to a repository
-        // with an empty root, and never clears an attached root without reclaim.
         repoRoot: z.union([z.literal(""), pathSchema]),
       }),
     )
@@ -97,8 +100,6 @@ function nativeLocation(cwd: string, env: NodeJS.ProcessEnv) {
   if (!value || value.includes("\0")) {
     throw new ClaimInventoryHold("The native claims state location is unavailable.");
   }
-  // Drive-relative paths depend on Windows' per-drive working directories, which
-  // this receipt cannot establish after the original process has gone away.
   if (process.platform === "win32" && /^[a-z]:(?:[^\\/]|$)/iu.test(value)) {
     throw new ClaimInventoryHold(
       "A drive-relative native claims location cannot be preserved safely.",
@@ -121,7 +122,7 @@ function directoryLocation(path: string) {
       }
       return {
         directory: resolve(physical, ...missing),
-        anchor: { path: physical, dev: String(stat.dev), ino: String(stat.ino) },
+        anchor: { path: physical, ...captureDirectoryIdentity(physical, stat) },
         generation: `${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
       };
     }
@@ -135,7 +136,6 @@ function directoryLocation(path: string) {
   throw new ClaimInventoryHold("The native claims directory cannot be established.");
 }
 
-/** Bind discovery to the original native child's location without creating state. */
 export function captureClaimNamespace(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -154,16 +154,23 @@ export function captureClaimNamespace(
   });
 }
 
-function inspectNamespace(namespace: ClaimNamespace, env: NodeJS.ProcessEnv) {
+function inspectNamespace(
+  namespace: ClaimNamespace,
+  env: NodeJS.ProcessEnv,
+  legacyBeforeNs?: bigint,
+) {
   if (namespace.platform !== process.platform) {
     throw new ClaimInventoryHold("The native claims namespace belongs to a different platform.");
   }
   const anchor = lstatSync(namespace.anchor.path, { bigint: true });
   if (
     !anchor.isDirectory() ||
-    String(anchor.dev) !== namespace.anchor.dev ||
-    String(anchor.ino) !== namespace.anchor.ino ||
-    realpathSync(namespace.anchor.path) !== namespace.anchor.path
+    realpathSync(namespace.anchor.path) !== namespace.anchor.path ||
+    !sameDirectoryIdentity(
+      captureDirectoryIdentity(namespace.anchor.path, anchor),
+      namespace.anchor,
+      legacyBeforeNs,
+    )
   ) {
     throw new ClaimInventoryHold("The original native claims namespace was replaced.");
   }
@@ -187,8 +194,6 @@ function childEnvironment(env: NodeJS.ProcessEnv, key: string, base: string) {
       delete result[name];
     }
   }
-  // Only normalize the selected location for this child. Relative values retain
-  // their original cwd meaning even when recovery runs from another checkout.
   result[key] = base;
   return result;
 }
@@ -198,7 +203,6 @@ function within(root: string, path: string) {
   return part === "" || (!isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep));
 }
 
-/** Read the native public inventory; absence is not a provider-liveness claim. */
 export async function verifyNoStagingClaims(params: {
   binary: string;
   cwd: string;
@@ -206,6 +210,7 @@ export async function verifyNoStagingClaims(params: {
   signal?: AbortSignal;
   namespace: ClaimNamespace;
   sourceRoot: string;
+  legacyBeforeNs?: bigint;
 }): Promise<ClaimVerification> {
   try {
     params.signal?.throwIfAborted();
@@ -215,7 +220,7 @@ export async function verifyNoStagingClaims(params: {
     }
     const namespace = parsedNamespace.data;
     const env = { ...(params.env ?? process.env) };
-    const before = inspectNamespace(namespace, env);
+    const before = inspectNamespace(namespace, env, params.legacyBeforeNs);
     if (!isAbsolute(params.sourceRoot) || params.sourceRoot.includes("\0")) {
       throw new ClaimInventoryHold("The staging source path must be absolute.");
     }
@@ -319,7 +324,7 @@ export async function verifyNoStagingClaims(params: {
         [...matches],
       );
     }
-    const after = inspectNamespace(namespace, env);
+    const after = inspectNamespace(namespace, env, params.legacyBeforeNs);
     if (JSON.stringify(after.current) !== JSON.stringify(before.current)) {
       throw new ClaimInventoryHold("The native claims namespace changed during inventory.");
     }

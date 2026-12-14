@@ -1,4 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { extractErrorCodeOrErrno } from "../infra/error-graph-internal.js";
+import { projectGatewayUrlForDiagnostics } from "./connection-details.js";
 import type { GatewayConnectionDetails } from "./connection-details.js";
 
 export type GatewayTransportErrorKind = "closed" | "timeout";
@@ -74,7 +76,6 @@ export function createGatewayCloseTransportError(params: {
   const suffix = hint ? ` ${hint}` : "";
   let message = `gateway closed (${code}${suffix}): ${reason}\n${connectionDetails.message}`;
   if (code === 1006) {
-    // A completed handshake cannot explain a close after request dispatch.
     const connectionHints = requestDispatched
       ? "- Connection dropped without a close frame (check network and gateway load)"
       : "- Connection dropped without a close frame (retry; check network and gateway load)" +
@@ -111,16 +112,56 @@ export function createGatewayTimeoutTransportError(params: {
   });
 }
 
-/** Transport uncertainty permits read recovery or an exclusively ownership-locked mutation. */
+export function isGatewayTransportTimeoutError(error: unknown): boolean {
+  return isGatewayTransportError(error)
+    ? error.kind === "timeout"
+    : error instanceof Error &&
+        error.name === "Error" &&
+        /^gateway timeout after \d+ms(?:\n[\s\S]*)?$/u.test(error.message);
+}
+
 export function isGatewayRpcUnavailableError(error: unknown): boolean {
-  if (isGatewayTransportError(error)) {
-    return error.kind === "timeout" || [undefined, 1006, 1012].includes(error.code);
+  if (isGatewayTransportTimeoutError(error)) {
+    return true;
   }
-  // Pending protocol requests still surface these exact transport failures as plain Errors.
-  return (
-    error instanceof Error &&
-    error.name === "Error" &&
-    (/^gateway closed \((?:1006|1012)\): [^\r\n]*$/u.test(error.message) ||
-      /^gateway timeout after \d+ms(?:\n[\s\S]*)?$/u.test(error.message))
-  );
+  return isGatewayTransportError(error)
+    ? [undefined, 1006, 1012].includes(error.code)
+    : error instanceof Error &&
+        error.name === "Error" &&
+        /^gateway closed \((?:1006|1012)\): [^\r\n]*$/u.test(error.message);
+}
+
+export function firstGatewayErrorLine(message: string): string {
+  return message.split("\n", 1)[0]?.trim() || message;
+}
+
+const GATEWAY_UNREACHABLE_SOCKET_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+]);
+
+export function isGatewayUnreachableSocketError(error: Error): boolean {
+  const code = extractErrorCodeOrErrno(error);
+  return code !== undefined && GATEWAY_UNREACHABLE_SOCKET_CODES.has(code);
+}
+
+export function createGatewayUnreachableTransportError(params: {
+  cause: Error;
+  connectionDetails: GatewayConnectionDetails;
+}): GatewayTransportError {
+  const code = extractErrorCodeOrErrno(params.cause);
+  return new GatewayTransportError({
+    kind: "closed",
+    reason: firstGatewayErrorLine(params.cause.message),
+    connectionDetails: params.connectionDetails,
+    message: [
+      `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,
+      "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
+      params.connectionDetails.message,
+    ].join("\n"),
+  });
 }

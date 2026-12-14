@@ -1,5 +1,3 @@
-/** Handles /new and /reset command flows, including soft reset and ACP-bound sessions. */
-import { clearBootstrapSnapshot } from "../../agents/bootstrap-cache.js";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetConfiguredBindingTargetInPlace } from "../../channels/plugins/binding-targets.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -27,11 +25,10 @@ type InternalResetCommandOptions = NonNullable<HandleCommandsParams["opts"]> & {
 
 function applyAcpResetTailContext(ctx: HandleCommandsParams["ctx"], resetTail: string): void {
   applyCommandTextToContext(ctx, resetTail);
-  // Mark the context so ACP dispatch continues with the post-reset tail, not the reset command.
   ctx.AcpDispatchTailAfterReset = true;
 }
 
-function isResetAuthorized(params: ResetCommandParams): boolean {
+async function isResetAuthorized(params: ResetCommandParams): Promise<boolean> {
   return isResetAuthorizedForContext({
     ctx: params.ctx,
     cfg: params.cfg,
@@ -39,7 +36,6 @@ function isResetAuthorized(params: ResetCommandParams): boolean {
   });
 }
 
-/** Handles reset/new commands or returns null when another command handler should continue. */
 export async function maybeHandleResetCommand(
   params: ResetCommandParams,
 ): Promise<CommandHandlerResult | null> {
@@ -47,11 +43,10 @@ export async function maybeHandleResetCommand(
   if (!resetMatch) {
     return null;
   }
-  if (!isResetAuthorized(params)) {
+  if (!(await isResetAuthorized(params))) {
     logVerbose(
       `Ignoring /${resetMatch[1]} from unauthorized sender: ${params.command.senderId || "<unknown>"}`,
     );
-    // Internal ingress can forward replies externally; keep those denials silent too.
     return isInternalMessageChannel(params.ctx.Provider || params.ctx.Surface) &&
       isInternalMessageChannel(params.command.channel)
       ? commandReply(
@@ -86,9 +81,6 @@ export async function maybeHandleResetCommand(
         params.sessionEntry.updatedAt = now;
         params.sessionEntry.lastInteractionAt = now;
       }
-      if (params.sessionKey) {
-        clearBootstrapSnapshot(params.sessionKey);
-      }
       targetSessionEntry.updatedAt = now;
       targetSessionEntry.lastInteractionAt = now;
       if (params.sessionStore && params.sessionKey) {
@@ -117,19 +109,11 @@ export async function maybeHandleResetCommand(
     }
 
     await emitResetCommandHooks({
+      ...params,
       action: "reset",
-      agentId: params.agentId,
-      ctx: params.ctx,
-      cfg: params.cfg,
-      command: params.command,
-      sessionKey: params.sessionKey,
-      storePath: params.storePath,
       sessionEntry: targetSessionEntry,
       previousSessionEntry,
-      previousSessionMemory: params.previousSessionMemory,
-      previousSessionResetMessages: params.previousSessionResetMessages,
       onObservedReplyDelivery: params.opts?.onObservedReplyDelivery,
-      workspaceDir: params.workspaceDir,
     });
     params.command.softResetTriggered = true;
     params.command.softResetTail = softReset.tail;
@@ -151,6 +135,7 @@ export async function maybeHandleResetCommand(
         (params.opts as InternalResetCommandOptions | undefined)?.onSessionPrepared?.({
           sessionKey: resetResult.sessionKey ?? boundAcpKey,
           sessionId: resetResult.sessionId,
+          lifecycleRevision: resetResult.lifecycleRevision,
           storePath: resetResult.storePath,
         });
       }
@@ -162,49 +147,30 @@ export async function maybeHandleResetCommand(
         }
         return { shouldContinue: false };
       }
-      return {
-        shouldContinue: false,
-        reply: { text: "✅ ACP session reset in place.", isStatusNotice: true },
-      };
     }
-    return {
-      shouldContinue: false,
-      reply: {
-        text: "⚠️ ACP session reset failed. Check /acp status and try again.",
-        isStatusNotice: true,
-      },
-    };
+    return commandReply({
+      text: resetResult.ok
+        ? "✅ ACP session reset in place."
+        : "⚠️ ACP session reset failed. Check /acp status and try again.",
+      isStatusNotice: true,
+    });
   }
 
   const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
 
   const hookResult = await emitResetCommandHooks({
+    ...params,
     action: commandAction,
-    agentId: params.agentId,
-    ctx: params.ctx,
-    cfg: params.cfg,
-    command: params.command,
-    sessionKey: params.sessionKey,
-    storePath: params.storePath,
     sessionEntry: targetSessionEntry,
-    previousSessionEntry: params.previousSessionEntry,
-    previousSessionMemory: params.previousSessionMemory,
-    previousSessionResetMessages: params.previousSessionResetMessages,
     onObservedReplyDelivery: params.opts?.onObservedReplyDelivery,
-    workspaceDir: params.workspaceDir,
   });
   if (!resetTail) {
-    return {
-      shouldContinue: false,
-      ...(hookResult.routedReply
-        ? {}
-        : {
-            reply: {
-              text: commandAction === "reset" ? "✅ Session reset." : "✅ New session started.",
-              isStatusNotice: true,
-            },
-          }),
-    };
+    return hookResult.routedReply
+      ? { shouldContinue: false }
+      : commandReply({
+          text: commandAction === "reset" ? "✅ Session reset." : "✅ New session started.",
+          isStatusNotice: true,
+        });
   }
   return null;
 }

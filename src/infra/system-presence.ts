@@ -1,4 +1,3 @@
-// Ephemeral connection presence and observed activity, shared by Gateway readers.
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import {
@@ -7,77 +6,48 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type { PresenceEntry } from "../../packages/gateway-protocol/src/schema/snapshot.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import { resolveMachineModelIdentifier } from "./machine-model.js";
 import { pickBestEffortPrimaryLanIPv4 } from "./network-discovery-display.js";
 import { resolveDarwinProductVersion } from "./os-summary.js";
 
-export type SystemPresence = {
-  connectionId?: string;
-  host?: string;
-  clientId?: string;
-  ip?: string;
-  version?: string;
-  platform?: string;
-  deviceFamily?: string;
-  modelIdentifier?: string;
-  timeZone?: string;
-  lastInputSeconds?: number;
-  mode?: string;
-  reason?: string;
-  deviceId?: string;
-  roles?: string[];
-  scopes?: string[];
-  instanceId?: string;
+export type SystemPresence = SchemaContract<Omit<PresenceEntry, "tags" | "text" | "user">> & {
   user?: PresenceEntry["user"];
-  watchedSessions?: string[];
-  /** Server-owned timing for the person's current continuous live interval. */
-  onlineSince?: number;
-  lastActivityAt?: number;
-  /** Latest accepted OpenClaw interaction on this connection only. */
-  connectionLastActivityAt?: number;
   text: string;
-  /** Heartbeat freshness, independent of person activity and online duration. */
-  ts: number;
 };
 
 type StoredPresence = {
   presence: SystemPresence;
-  freshness: number;
   pending: boolean;
 };
 
-// The gateway owns a private key; caller-supplied string identities remain peers.
 const SELF_KEY = Symbol("system-presence-self");
 const entries = new Map<string | symbol, StoredPresence>();
-const TTL_MS = 5 * 60 * 1000; // 5 minutes
+const presenceKeys = new WeakMap<SystemPresence, string>();
+let nextWireKey = 0;
+const TTL_MS = 5 * 60 * 1000;
 const MAX_ENTRIES = 200;
 const SELF_INSTANCE_ID = randomUUID();
-const uptimeOrigin = os.uptime() * 1000 - performance.now();
-let freshnessTime = Date.now();
-let freshnessSample = continuousTimeNow();
-
-function continuousTimeNow(): number {
-  // Uptime covers suspend on platforms where the high-resolution clock pauses.
-  return Math.max(performance.now(), os.uptime() * 1000 - uptimeOrigin);
-}
-
-function freshnessNow(): number {
-  const sample = continuousTimeNow();
-  const elapsed = Math.max(0, sample - freshnessSample);
-  freshnessSample = sample;
-  // Preserve forward-clock expiry while continuous elapsed keeps rollback and suspend moving.
-  freshnessTime = Math.max(Date.now(), freshnessTime + elapsed);
-  return freshnessTime;
-}
 
 function setPresence(
   key: string | symbol,
   presence: SystemPresence,
   pending = entries.get(key)?.pending ?? false,
 ) {
-  entries.set(key, { presence, freshness: freshnessNow(), pending });
+  const existing = entries.get(key)?.presence;
+  const wireKey = (existing && presenceKeys.get(existing)) ?? (++nextWireKey).toString(36);
+  presenceKeys.set(presence, wireKey);
+  entries.set(key, { presence, pending });
+}
+
+export function getSystemPresenceKey(presence: SystemPresence): string {
+  const key = presenceKeys.get(presence);
+  if (key === undefined) {
+    throw new Error("presence row has no owner key");
+  }
+  return key;
 }
 
 function initSelfPresence() {
@@ -114,15 +84,6 @@ function initSelfPresence() {
   setPresence(SELF_KEY, selfEntry);
 }
 
-function touchSelfPresence() {
-  const existing = entries.get(SELF_KEY)?.presence;
-  if (existing) {
-    setPresence(SELF_KEY, { ...existing, ts: Date.now() });
-  } else {
-    initSelfPresence();
-  }
-}
-
 initSelfPresence();
 
 function parsePresence(text: string): SystemPresence {
@@ -133,26 +94,15 @@ function parsePresence(text: string): SystemPresence {
   if (!match) {
     return { text: trimmed, ts: Date.now() };
   }
-  const [, host, ip, version, lastInputStr, mode, reasonRaw] = match;
-  if (
-    host === undefined ||
-    ip === undefined ||
-    version === undefined ||
-    lastInputStr === undefined ||
-    mode === undefined ||
-    reasonRaw === undefined
-  ) {
-    return { text: trimmed, ts: Date.now() };
-  }
-  const lastInputSeconds = Number.parseInt(lastInputStr, 10);
-  const reason = reasonRaw.trim();
+  const [, host, ip, version, lastInputStr, mode, reason] = match;
+  const lastInputSeconds = Number.parseInt(lastInputStr!, 10);
   return {
-    host: host.trim(),
-    ip: ip.trim(),
-    version: version.trim(),
+    host: host!.trim(),
+    ip: ip!.trim(),
+    version: version!.trim(),
     lastInputSeconds: Number.isFinite(lastInputSeconds) ? lastInputSeconds : undefined,
-    mode: mode.trim(),
-    reason,
+    mode: mode!.trim(),
+    reason: reason!.trim(),
     text: trimmed,
     ts: Date.now(),
   };
@@ -177,10 +127,19 @@ type SystemPresencePayload = {
 };
 
 function mergeStringList(...values: Array<string[] | undefined>): string[] | undefined {
-  const merged = normalizeUniqueTrimmedStringList(
-    values.flatMap((list) => (Array.isArray(list) ? list : [])),
-  );
+  const merged = normalizeUniqueTrimmedStringList(values.flat());
   return merged.length > 0 ? merged : undefined;
+}
+
+function operatorPresenceIdentity(presence: SystemPresence): string | undefined {
+  if (!presence.roles?.includes("operator") || presence.roles.includes("node")) {
+    return undefined;
+  }
+  return (
+    normalizeOptionalLowercaseString(presence.deviceId) ??
+    normalizeOptionalLowercaseString(presence.instanceId) ??
+    normalizeOptionalLowercaseString(presence.connectionId)
+  );
 }
 
 export function updateSystemPresence(payload: SystemPresencePayload) {
@@ -192,7 +151,7 @@ export function updateSystemPresence(payload: SystemPresencePayload) {
     parsed.ip ||
     truncateUtf16Safe(parsed.text, 64) ||
     normalizeLowercaseStringOrEmpty(os.hostname());
-  const existing = entries.get(key)?.presence ?? ({} as SystemPresence);
+  const existing: Partial<SystemPresence> = entries.get(key)?.presence ?? {};
   const merged: SystemPresence = {
     ...existing,
     ...parsed,
@@ -212,7 +171,7 @@ export function updateSystemPresence(payload: SystemPresencePayload) {
     roles: mergeStringList(existing.roles, payload.roles),
     scopes: mergeStringList(existing.scopes, payload.scopes),
     instanceId: payload.instanceId ?? existing.instanceId,
-    text: payload.text || parsed.text || existing.text,
+    text: payload.text,
     ts: Date.now(),
   };
   setPresence(key, merged);
@@ -248,10 +207,29 @@ export function upsertPresence(
         presence.mode ?? existing.mode ?? "unknown"
       }`,
   };
+  if (presence.reason === "connect" || presence.reason === "disconnect") {
+    const identity = operatorPresenceIdentity(merged);
+    if (identity) {
+      let hasLivePeer = false;
+      for (const [peerKey, { presence: peer }] of entries) {
+        if (peerKey === normalizedKey || operatorPresenceIdentity(peer) !== identity) {
+          continue;
+        }
+        if (peer.reason === "disconnect") {
+          entries.delete(peerKey);
+        } else {
+          hasLivePeer = true;
+        }
+      }
+      if (presence.reason === "disconnect" && hasLivePeer) {
+        entries.delete(normalizedKey);
+        return;
+      }
+    }
+  }
   setPresence(normalizedKey, merged, options?.pending);
 }
 
-/** Only the connection that staged a row may make it visible to other readers. */
 export function commitPresence(key: string, connectionId: string): void {
   const normalizedKey = normalizeOptionalLowercaseString(key);
   const entry = normalizedKey ? entries.get(normalizedKey) : undefined;
@@ -260,7 +238,6 @@ export function commitPresence(key: string, connectionId: string): void {
   }
 }
 
-/** Renews an existing connection-owned presence row without recreating expired metadata. */
 export function touchPresence(key: string): boolean {
   const normalizedKey = normalizeOptionalLowercaseString(key);
   if (!normalizedKey) {
@@ -275,30 +252,33 @@ export function touchPresence(key: string): boolean {
 }
 
 export function listSystemPresence(options?: { includeConnectionId?: string }): SystemPresence[] {
-  touchSelfPresence();
-  const now = freshnessNow();
+  setPresence(SELF_KEY, { ...entries.get(SELF_KEY)!.presence, ts: Date.now() });
+  const now = Date.now();
   for (const [key, entry] of entries) {
-    if (key !== SELF_KEY && now - entry.freshness > TTL_MS) {
+    if (key !== SELF_KEY && now - entry.presence.ts > TTL_MS) {
       entries.delete(key);
     }
   }
-  // Expiry and capacity share one freshness order even when public timestamps roll back.
   if (entries.size > MAX_ENTRIES) {
     const sorted = [...entries.entries()]
       .filter(([key]) => key !== SELF_KEY)
-      .toSorted((a, b) => a[1].freshness - b[1].freshness);
+      // oxlint-disable-next-line unicorn/no-array-sort -- filter created a private array.
+      .sort((a, b) => a[1].presence.ts - b[1].presence.ts);
     const toDrop = entries.size - MAX_ENTRIES;
     for (const [key] of sorted.slice(0, toDrop)) {
       entries.delete(key);
     }
   }
-  return [...entries.values()]
-    .filter(
-      (entry) =>
-        !entry.pending ||
-        (options?.includeConnectionId !== undefined &&
-          entry.presence.connectionId === options.includeConnectionId),
-    )
-    .map((entry) => entry.presence)
-    .toSorted((a, b) => b.ts - a.ts);
+  return (
+    [...entries.values()]
+      .filter(
+        (entry) =>
+          !entry.pending ||
+          (options?.includeConnectionId !== undefined &&
+            entry.presence.connectionId === options.includeConnectionId),
+      )
+      .map((entry) => entry.presence)
+      // oxlint-disable-next-line unicorn/no-array-sort -- map created a private array.
+      .sort((a, b) => b.ts - a.ts)
+  );
 }

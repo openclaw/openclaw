@@ -1,5 +1,5 @@
-// OpenClaw-authored rich block subset plus size accounting and the plain-text
-// projection shared by the emitter, splitter, and fallback paths.
+import type { RichTextDateTime, User } from "grammy/types";
+
 export type TelegramRichBlocksDegradationReason = "list-limit" | "table-ascii" | "nesting-limit";
 
 export type RichText =
@@ -24,9 +24,20 @@ export type RichText =
       url: string;
     }
   | {
+      type: "text_mention";
+      text: RichText;
+      user: User;
+    }
+  | {
       type: "anchor_link";
       text: RichText;
       anchor_name: string;
+    }
+  | {
+      type: "date_time";
+      text: RichText;
+      unix_time: number;
+      date_time_format: RichTextDateTime["date_time_format"];
     }
   | {
       type: "mathematical_expression";
@@ -54,32 +65,6 @@ export type InputRichBlockParagraph = {
   text: RichText;
 };
 
-type InputRichBlockHeading = {
-  type: "heading";
-  text: RichText;
-  size: 1 | 2 | 3 | 4 | 5 | 6;
-};
-
-type InputRichBlockPre = {
-  type: "pre";
-  text: string;
-  language?: string;
-};
-
-type InputRichBlockBlockquote = {
-  type: "blockquote";
-  blocks: InputRichBlock[];
-  credit?: RichText;
-};
-
-type InputRichBlockTable = {
-  type: "table";
-  cells: RichBlockTableCell[][];
-  is_bordered?: true;
-  is_striped?: true;
-  caption?: RichText;
-};
-
 export type RichBlockCaption = {
   text: RichText;
   credit?: RichText;
@@ -97,10 +82,28 @@ type InputMediaUrl<K extends string> = { type: K; media: string };
 
 export type InputRichBlock =
   | InputRichBlockParagraph
-  | InputRichBlockHeading
-  | InputRichBlockPre
-  | InputRichBlockBlockquote
-  | InputRichBlockTable
+  | {
+      type: "heading";
+      text: RichText;
+      size: 1 | 2 | 3 | 4 | 5 | 6;
+    }
+  | {
+      type: "pre";
+      text: string;
+      language?: string;
+    }
+  | {
+      type: "blockquote";
+      blocks: InputRichBlock[];
+      credit?: RichText;
+    }
+  | {
+      type: "table";
+      cells: RichBlockTableCell[][];
+      is_bordered?: true;
+      is_striped?: true;
+      caption?: RichText;
+    }
   | { type: "divider" }
   | { type: "anchor"; name: string }
   | { type: "footer"; text: RichText }
@@ -124,6 +127,15 @@ export type InputRichBlock =
       caption?: RichBlockCaption;
     };
 
+const TELEGRAM_USER_MENTION_HREF_RE = /^tg:\/\/user\?id=(\d+)$/i;
+
+export function richTextLink(text: RichText, url: string): RichText {
+  const id = Number(TELEGRAM_USER_MENTION_HREF_RE.exec(url)?.[1]);
+  return Number.isSafeInteger(id)
+    ? { type: "text_mention", text, user: { id, is_bot: false, first_name: "" } }
+    : { type: "url", text, url };
+}
+
 export function normalizeRichText(value: RichText, depth = 0): RichText {
   if (depth >= MAX_RICH_BLOCK_NESTING) {
     return richTextToPlainString(value);
@@ -135,22 +147,13 @@ export function normalizeRichText(value: RichText, depth = 0): RichText {
     const flattened: RichText[] = [];
     for (const item of value) {
       const normalized = normalizeRichText(item, depth + 1);
-      if (normalized === "") {
-        continue;
-      }
       if (Array.isArray(normalized)) {
         flattened.push(...normalized);
-      } else {
+      } else if (normalized !== "") {
         flattened.push(normalized);
       }
     }
-    if (flattened.length === 0) {
-      return "";
-    }
-    if (flattened.length === 1) {
-      return flattened[0] ?? "";
-    }
-    return flattened;
+    return flattened.length <= 1 ? (flattened[0] ?? "") : flattened;
   }
   if (value.type === "mathematical_expression" || value.type === "custom_emoji") {
     return value;
@@ -165,7 +168,6 @@ export function countRichTextChars(text: RichText): number {
 }
 
 type RichBlockMeasurement = { chars: number; blocks: number; media: number; nesting: number };
-// Telegram accepts 15 nested containers plus the leaf, but rejects 16 containers.
 export const MAX_RICH_BLOCK_NESTING = 15;
 
 function measureRichBlockText(text: RichText, size: RichBlockMeasurement, depth: number): void {
@@ -196,9 +198,7 @@ function measureRichBlockCaption(
   depth: number,
 ): void {
   if (caption) {
-    if (depth > size.nesting) {
-      size.nesting = depth;
-    }
+    size.nesting = Math.max(size.nesting, depth);
     measureRichBlockText(caption.text, size, depth);
     if (caption.credit) {
       measureRichBlockText(caption.credit, size, depth);
@@ -206,103 +206,80 @@ function measureRichBlockCaption(
   }
 }
 
-function measureRichBlockChildren(
-  children: readonly InputRichBlock[],
-  size: RichBlockMeasurement,
-  depth: number,
-  pending: Array<{ children: readonly InputRichBlock[]; depth: number }>,
-): void {
-  // Empty containers still contribute their nesting edge; plain text leaves do not add one.
-  if (depth > size.nesting) {
-    size.nesting = depth;
-  }
-  for (const block of children) {
-    size.blocks += 1;
-    switch (block.type) {
-      case "paragraph":
-      case "heading":
-      case "footer":
-        measureRichBlockText(block.text, size, depth);
-        break;
-      case "pre":
-        size.chars += block.text.length;
-        break;
-      case "mathematical_expression":
-        size.chars += block.expression.length;
-        break;
-      case "pullquote":
-        measureRichBlockText(block.text, size, depth);
-        if (block.credit) {
-          measureRichBlockText(block.credit, size, depth);
-        }
-        break;
-      case "blockquote":
-        pending.push({ children: block.blocks, depth: depth + 1 });
-        if (block.credit) {
-          measureRichBlockText(block.credit, size, depth + 1);
-        }
-        break;
-      case "details":
-        pending.push({ children: block.blocks, depth: depth + 1 });
-        measureRichBlockText(block.summary, size, depth + 1);
-        break;
-      case "collage":
-      case "slideshow":
-        pending.push({ children: block.blocks, depth: depth + 1 });
-        measureRichBlockCaption(block.caption, size, depth + 1);
-        break;
-      case "list":
-        size.blocks += block.items.length;
-        if (depth >= size.nesting) {
-          size.nesting = depth + 1;
-        }
-        for (const item of block.items) {
-          pending.push({ children: item.blocks, depth: depth + 1 });
-        }
-        break;
-      case "table":
-        size.blocks += block.cells.length;
-        if (depth >= size.nesting) {
-          size.nesting = depth + 1;
-        }
-        if (block.caption) {
-          measureRichBlockText(block.caption, size, depth + 1);
-        }
-        for (const row of block.cells) {
-          for (const cell of row) {
-            const text = cell.text;
-            if (text) {
-              measureRichBlockText(text, size, depth + 1);
-            }
-          }
-        }
-        break;
-      case "photo":
-      case "video":
-      case "audio":
-      case "animation":
-      case "voice_note":
-        size.media += 1;
-        measureRichBlockCaption(block.caption, size, depth + 1);
-        break;
-      case "map":
-        // Live-verified: maps do not consume the 50-attachment budget.
-        measureRichBlockCaption(block.caption, size, depth + 1);
-        break;
-      case "anchor":
-      case "divider":
-        break;
-    }
-  }
-}
-
-/** Bot API budgets: UTF-16 text, nested blocks/items/rows, media, and formatting edges. */
 export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
   const size = { chars: 0, blocks: 0, media: 0, nesting: 0 };
   const pending = [{ children: blocks, depth: 0 }];
   while (pending.length > 0) {
-    const frame = pending.pop()!;
-    measureRichBlockChildren(frame.children, size, frame.depth, pending);
+    const { children, depth } = pending.pop()!;
+    size.nesting = Math.max(size.nesting, depth);
+    for (const block of children) {
+      size.blocks += 1;
+      switch (block.type) {
+        case "paragraph":
+        case "heading":
+        case "footer":
+        case "pre":
+          measureRichBlockText(block.text, size, depth);
+          break;
+        case "mathematical_expression":
+          size.chars += block.expression.length;
+          break;
+        case "pullquote":
+          measureRichBlockCaption(block, size, depth);
+          break;
+        case "blockquote":
+          pending.push({ children: block.blocks, depth: depth + 1 });
+          if (block.credit) {
+            measureRichBlockText(block.credit, size, depth + 1);
+          }
+          break;
+        case "details":
+          pending.push({ children: block.blocks, depth: depth + 1 });
+          measureRichBlockText(block.summary, size, depth + 1);
+          break;
+        case "collage":
+        case "slideshow":
+          pending.push({ children: block.blocks, depth: depth + 1 });
+          measureRichBlockCaption(block.caption, size, depth + 1);
+          break;
+        case "list":
+          size.blocks += block.items.length;
+          size.nesting = Math.max(size.nesting, depth + 1);
+          for (const item of block.items) {
+            pending.push({ children: item.blocks, depth: depth + 1 });
+          }
+          break;
+        case "table":
+          size.blocks += block.cells.length;
+          size.nesting = Math.max(size.nesting, depth + 1);
+          if (block.caption) {
+            measureRichBlockText(block.caption, size, depth + 1);
+          }
+          for (const row of block.cells) {
+            for (const cell of row) {
+              const text = cell.text;
+              if (text) {
+                measureRichBlockText(text, size, depth + 1);
+              }
+            }
+          }
+          break;
+        case "photo":
+        case "video":
+        case "audio":
+        case "animation":
+        case "voice_note":
+          size.media += 1;
+          measureRichBlockCaption(block.caption, size, depth + 1);
+          break;
+        case "map":
+          measureRichBlockCaption(block.caption, size, depth + 1);
+          break;
+        case "anchor":
+        case "divider":
+          break;
+      }
+    }
   }
   return size;
 }
@@ -329,12 +306,13 @@ export function richTextToPlainString(text: RichText): string {
   return parts.join("");
 }
 
-function captionToPlainText(caption: RichBlockCaption | undefined): string {
-  if (!caption) {
-    return "";
-  }
+function richTextWithCreditToPlainText(caption: RichBlockCaption): string {
   const credit = caption.credit ? ` — ${richTextToPlainString(caption.credit)}` : "";
-  return `${richTextToPlainString(caption.text)}${credit}`.trim();
+  return `${richTextToPlainString(caption.text)}${credit}`;
+}
+
+function captionToPlainText(caption: RichBlockCaption | undefined): string {
+  return caption ? richTextWithCreditToPlainText(caption).trim() : "";
 }
 
 export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): string {
@@ -375,20 +353,14 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
       case "paragraph":
       case "heading":
       case "footer":
-        push(richTextToPlainString(block.text));
-        break;
       case "pre":
-        push(block.text);
+        push(richTextToPlainString(block.text));
         break;
       case "mathematical_expression":
         push(block.expression);
         break;
       case "pullquote":
-        push(
-          block.credit
-            ? `${richTextToPlainString(block.text)} — ${richTextToPlainString(block.credit)}`
-            : richTextToPlainString(block.text),
-        );
+        push(richTextWithCreditToPlainText(block));
         break;
       case "blockquote":
         visit(block.blocks, listDepth, (text) => {
@@ -431,8 +403,6 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
           push(row.map((cell) => richTextToPlainString(cell.text ?? "")).join(" | "));
         }
         break;
-      // Fallback text keeps BOTH caption and source so a degraded delivery
-      // still lets the user reach the media.
       case "photo":
         push(`${captionToPlainText(block.caption)} ${block.photo.media}`.trim());
         break;
@@ -461,7 +431,13 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
   return result;
 }
 
-/** Bound caller-supplied blocks before recursive splitting or wire serialization. */
+function normalizeRichCaption(caption: RichBlockCaption, depth: number): RichBlockCaption {
+  return {
+    text: normalizeRichText(caption.text, depth),
+    ...(caption.credit === undefined ? {} : { credit: normalizeRichText(caption.credit, depth) }),
+  };
+}
+
 export function normalizeInputRichBlocks(
   blocks: readonly InputRichBlock[],
   depth = 0,
@@ -477,13 +453,7 @@ export function normalizeInputRichBlocks(
       case "footer":
         return { ...block, text: normalizeRichText(block.text, textDepth) };
       case "pullquote":
-        return {
-          ...block,
-          text: normalizeRichText(block.text, textDepth),
-          ...(block.credit === undefined
-            ? {}
-            : { credit: normalizeRichText(block.credit, textDepth) }),
-        };
+        return { ...block, ...normalizeRichCaption(block, textDepth) };
       case "blockquote":
         return {
           ...block,
@@ -534,14 +504,7 @@ export function normalizeInputRichBlocks(
             : {}),
           ...(block.caption === undefined
             ? {}
-            : {
-                caption: {
-                  text: normalizeRichText(block.caption.text, textDepth),
-                  ...(block.caption.credit === undefined
-                    ? {}
-                    : { credit: normalizeRichText(block.caption.credit, textDepth) }),
-                },
-              }),
+            : { caption: normalizeRichCaption(block.caption, textDepth) }),
         };
       default:
         return block;

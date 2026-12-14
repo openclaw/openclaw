@@ -12,6 +12,7 @@ export const SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS = [
   "providerOverride",
   "modelOverride",
   "agentRuntimeOverride",
+  "agentRuntimeOverrideSource",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",
@@ -46,13 +47,6 @@ const MODEL_OVERRIDE_DEPENDENT_FIELDS = new Set<keyof SessionEntry>([
 
 const MODEL_OVERRIDE_CONFLICT_DEPENDENT_FIELDS = ["contextWindow", "thinkingLevel"] as const;
 
-const MAIN_SESSION_RECOVERY_TRANSACTION_FIELDS = [
-  "abortedLastRun",
-  "restartRecoveryRuns",
-  "restartRecoveryForceSafeTools",
-  "mainRestartRecovery",
-] as const satisfies ReadonlyArray<keyof SessionEntry>;
-
 function anySessionFieldChanged(
   before: SessionEntryRecord,
   after: SessionEntryRecord,
@@ -61,59 +55,8 @@ function anySessionFieldChanged(
   return fields.some((field) => !isDeepStrictEqual(before[field], after[field]));
 }
 
-function mainSessionRecoveryCycleChanged(before: SessionEntry, after: SessionEntry): boolean {
-  const beforeState = before.mainRestartRecovery;
-  const afterState = after.mainRestartRecovery;
-  return (
-    beforeState?.cycleId !== afterState?.cycleId ||
-    beforeState?.chargedAttempts !== afterState?.chargedAttempts ||
-    beforeState?.startedAttempt !== afterState?.startedAttempt ||
-    !isDeepStrictEqual(beforeState?.reservation, afterState?.reservation) ||
-    !isDeepStrictEqual(beforeState?.tombstone, afterState?.tombstone)
-  );
-}
-
-function mainSessionRecoveryTransactionChanged(before: SessionEntry, after: SessionEntry): boolean {
-  return (
-    before.abortedLastRun !== after.abortedLastRun ||
-    !isDeepStrictEqual(before.restartRecoveryRuns, after.restartRecoveryRuns) ||
-    before.restartRecoveryForceSafeTools !== after.restartRecoveryForceSafeTools ||
-    mainSessionRecoveryCycleChanged(before, after)
-  );
-}
-
-function mainSessionRecoveryOwnershipChanged(before: SessionEntry, after: SessionEntry): boolean {
-  return (
-    before.mainRestartRecovery?.revision !== after.mainRestartRecovery?.revision ||
-    !isDeepStrictEqual(
-      before.mainRestartRecovery?.foregroundClaims,
-      after.mainRestartRecovery?.foregroundClaims,
-    )
-  );
-}
-
-function restartRecoveryRunsOnlyConsumed(before: SessionEntry, after: SessionEntry): boolean {
-  const initialRuns = new Set(
-    (before.restartRecoveryRuns ?? []).map((run) => `${run.runId}\u0000${run.lifecycleGeneration}`),
-  );
-  return (after.restartRecoveryRuns ?? []).every((run) =>
-    initialRuns.has(`${run.runId}\u0000${run.lifecycleGeneration}`),
-  );
-}
-
-function isCanonicalMainSessionRecoveryClear(entry: SessionEntry): boolean {
-  return (
-    entry.abortedLastRun === false &&
-    entry.restartRecoveryRuns === undefined &&
-    entry.restartRecoveryForceSafeTools === undefined &&
-    entry.mainRestartRecovery === undefined
-  );
-}
-
-/** Projects run-local snapshot changes without restoring concurrently changed fields. */
 export function projectSessionSnapshotChanges(
   params: SessionSnapshotChanges & {
-    reassertAbortedLastRun?: boolean;
     reassertLiveModelSwitchPending?: boolean;
   },
 ): Partial<SessionEntry> {
@@ -144,14 +87,10 @@ export function projectSessionSnapshotChanges(
     SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS,
   );
   if (modelOverrideChanged && !modelOverrideChangedConcurrently) {
-    // Model, provenance, and auth overrides form one selection transaction.
-    // Project the whole family or none of it so concurrent switches cannot hybridize rows.
     for (const field of SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS) {
       patchRecord[field] = Object.hasOwn(params.next, field) ? next[field] : undefined;
     }
     if (modelRouteOverrideChanged) {
-      // A winning route switch invalidates any runtime facts written for the
-      // old model, including facts that appeared after this snapshot began.
       for (const field of MODEL_OVERRIDE_RUNTIME_FIELDS) {
         patchRecord[field] = Object.hasOwn(params.next, field) ? next[field] : undefined;
       }
@@ -165,8 +104,6 @@ export function projectSessionSnapshotChanges(
       }
     }
     if (params.reassertLiveModelSwitchPending) {
-      // A second explicit switch can inherit true from the first snapshot while
-      // the active runner concurrently clears it. Re-arm the winning transaction.
       patch.liveModelSwitchPending = true;
     }
   }
@@ -183,61 +120,14 @@ export function projectSessionSnapshotChanges(
     !modelOverrideChanged &&
     !modelOverrideChangedConcurrently
   ) {
-    // Runtime model metadata is one pair. A model-only patch intentionally
-    // clears provider state, so snapshot projection must emit both fields.
     patch.model = params.next.model;
     patch.modelProvider = params.next.modelProvider;
-  }
-
-  const mainRecoveryChanged = mainSessionRecoveryTransactionChanged(params.initial, params.next);
-  const mainRecoveryChangedConcurrently = mainSessionRecoveryTransactionChanged(
-    params.initial,
-    params.current,
-  );
-  const mainRecoveryOwnershipChangedConcurrently = mainSessionRecoveryOwnershipChanged(
-    params.initial,
-    params.current,
-  );
-  const initialForegroundClaims = params.initial.mainRestartRecovery?.foregroundClaims;
-  const currentForegroundClaims = params.current.mainRestartRecovery?.foregroundClaims;
-  if (
-    params.reassertAbortedLastRun &&
-    params.next.abortedLastRun === true &&
-    initialForegroundClaims &&
-    currentForegroundClaims &&
-    params.initial.mainRestartRecovery?.cycleId === params.current.mainRestartRecovery?.cycleId &&
-    initialForegroundClaims.lifecycleGeneration === currentForegroundClaims.lifecycleGeneration
-  ) {
-    // A terminal abort is authoritative even when true matches this owner's
-    // initial snapshot. Preserve the concurrently narrowed owner aggregate.
-    patch.abortedLastRun = true;
-  }
-  const currentOnlyConsumedLifecycleFences =
-    isCanonicalMainSessionRecoveryClear(params.next) &&
-    !mainRecoveryOwnershipChangedConcurrently &&
-    Boolean(initial.mainRestartRecovery && current.mainRestartRecovery) &&
-    !mainSessionRecoveryCycleChanged(initial, current) &&
-    params.initial.restartRecoveryForceSafeTools === params.current.restartRecoveryForceSafeTools &&
-    restartRecoveryRunsOnlyConsumed(params.initial, params.current);
-  if (
-    mainRecoveryChanged &&
-    !mainRecoveryOwnershipChangedConcurrently &&
-    (!mainRecoveryChangedConcurrently || currentOnlyConsumedLifecycleFences)
-  ) {
-    // Apply all four fields together. Concurrent ownership changes settle through
-    // their lifecycle/release owner, never through an older run-local snapshot.
-    for (const field of MAIN_SESSION_RECOVERY_TRANSACTION_FIELDS) {
-      patchRecord[field] = Object.hasOwn(params.next, field) ? next[field] : undefined;
-    }
   }
 
   for (const field of fields) {
     if (
       field === "model" ||
       field === "modelProvider" ||
-      MAIN_SESSION_RECOVERY_TRANSACTION_FIELDS.includes(
-        field as (typeof MAIN_SESSION_RECOVERY_TRANSACTION_FIELDS)[number],
-      ) ||
       SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS.includes(
         field as (typeof SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS)[number],
       )
@@ -257,8 +147,6 @@ export function projectSessionSnapshotChanges(
     ) {
       continue;
     }
-    // The latest row wins conflicts. This prevents a stale run snapshot from
-    // reviving policy or privacy fields cleared while the run was active.
     if (!isDeepStrictEqual(current[field], initial[field])) {
       continue;
     }
@@ -267,7 +155,6 @@ export function projectSessionSnapshotChanges(
   return patch;
 }
 
-/** Reports whether every caller-owned snapshot delta is present in the current row. */
 export function sessionSnapshotChangesApplied(
   params: SessionSnapshotChanges & {
     touchedFields?: ReadonlyArray<keyof SessionEntry>;
@@ -295,7 +182,6 @@ export function sessionSnapshotChangesApplied(
   return true;
 }
 
-/** Reports an explicit grouped-write conflict before any snapshot fields are committed. */
 export function sessionSnapshotTouchedFieldsConflict(
   params: SessionSnapshotChanges & {
     touchedFields?: ReadonlyArray<keyof SessionEntry>;
@@ -320,7 +206,6 @@ export function sessionSnapshotTouchedFieldsConflict(
   );
 }
 
-/** Replaces a caller-held snapshot with the latest persisted row in place. */
 export function adoptPersistedSessionSnapshot(target: SessionEntry, current: SessionEntry): void {
   const targetRecord: SessionEntryRecord = target;
   for (const field of Object.keys(target) as Array<keyof SessionEntry>) {
@@ -333,7 +218,6 @@ export function adoptPersistedSessionSnapshot(target: SessionEntry, current: Ses
   }
 }
 
-/** Reports whether a model/auth selection transaction is the persisted winner. */
 export function sessionModelOverrideChangesApplied(
   params: SessionSnapshotChanges & {
     reassertLiveModelSwitchPending?: boolean;
@@ -362,18 +246,15 @@ export function sessionModelOverrideChangesApplied(
   return !params.reassertLiveModelSwitchPending || params.current.liveModelSwitchPending === true;
 }
 
-/** Merges run-local snapshot changes into the latest persisted session row. */
 export function mergeSessionSnapshotChanges(
   params: Parameters<typeof projectSessionSnapshotChanges>[0],
 ): SessionEntry {
-  const merged = { ...params.current };
-  const mergedRecord: SessionEntryRecord = merged;
   const patch = projectSessionSnapshotChanges(params);
+  const merged = { ...params.current, ...patch };
+  const mergedRecord: SessionEntryRecord = merged;
   for (const field of Object.keys(patch) as Array<keyof SessionEntry>) {
     if (patch[field] === undefined) {
       delete mergedRecord[field];
-    } else {
-      mergedRecord[field] = patch[field];
     }
   }
   return merged;

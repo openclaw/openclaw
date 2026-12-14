@@ -1,54 +1,24 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import { scopeLegacySessionKeyToAgent } from "../../../routing/session-key.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
-import { recordSubagentTerminalState } from "../../../sessions/subagent-terminal-state.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { retireSessionMcpRuntimeForSessionKey } from "../../agent-bundle-mcp-tools.js";
+import { retireSessionMcpRuntime } from "../../agent-bundle-mcp-tools.js";
+import type { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
-import {
-  SUBAGENT_ENDED_REASON_KILLED,
-  type SubagentLifecycleEndedReason,
-} from "./subagent-lifecycle-events.js";
+import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import type { SubagentLifecycleEndedReason } from "./subagent-lifecycle-events.js";
 import { persistSubagentSessionTiming } from "./subagent-registry-helpers.js";
-import type {
-  SubagentLifecycleCommonContext,
-  SubagentLifecycleCompletionContext,
-} from "./subagent-registry-lifecycle-context.js";
+import type { SubagentLifecycleCompletionContext } from "./subagent-registry-lifecycle-context.js";
+import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import {
-  buildSafeLifecycleErrorMeta,
-  maskLifecycleIdentifier,
-} from "./subagent-registry-lifecycle-delivery.js";
-import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
-import {
-  SubagentRegistryWriteError,
-  waitForPendingSubagentRegistryWrites,
-} from "./subagent-registry-persistence.js";
+  commitSubagentLifecycleMutation,
+  SubagentLifecycleOwnerChangedError,
+} from "./subagent-registry-lifecycle-persistence.js";
+import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
+import { SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-
-type BrowserCleanup = typeof cleanupBrowserSessionsForLifecycleEnd;
-
-async function retireRunModeBundleMcpRuntime(
-  context: SubagentLifecycleCommonContext,
-  cleanupParams: { runId: string; entry: SubagentRunRecord; reason: string },
-): Promise<void> {
-  const params = context.options;
-  if (cleanupParams.entry.spawnMode === "session") {
-    return;
-  }
-  await retireSessionMcpRuntimeForSessionKey({
-    sessionKey: cleanupParams.entry.childSessionKey,
-    reason: cleanupParams.reason,
-    preserveActiveLeases: true,
-    onError: (error, sessionId) => {
-      params.warn("failed to retire subagent bundle MCP runtime", {
-        error: buildSafeLifecycleErrorMeta(error),
-        sessionId,
-        runId: maskLifecycleIdentifier(cleanupParams.runId, "run"),
-        childSessionKey: maskLifecycleIdentifier(cleanupParams.entry.childSessionKey, "session"),
-      });
-    },
-  });
-}
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 export async function completeTerminalEffects(
   context: SubagentLifecycleCompletionContext,
@@ -56,31 +26,41 @@ export async function completeTerminalEffects(
     completeParams: SubagentCompletionRequest;
     completionReason: SubagentLifecycleEndedReason;
     entry: SubagentRunRecord;
-    mutated: boolean;
+    effects: NonNullable<ReturnType<typeof subagentTerminalTransition.complete>>["effects"];
     sessionSuperseded: boolean;
     suppressSessionEffects: boolean;
-    terminalGeneration: number;
     stateContext: OpenClawStateWorkerContext;
     assertCurrent: () => void;
-    loadCleanupBrowserSessionsForLifecycleEnd(): Promise<BrowserCleanup>;
+    loadCleanupBrowserSessionsForLifecycleEnd(): Promise<
+      typeof cleanupBrowserSessionsForLifecycleEnd
+    >;
   },
 ): Promise<void> {
   const params = context.options;
-  const { completeParams, completionReason, entry, mutated, terminalGeneration } = args;
+  const { completeParams, completionReason, effects } = args;
+  let entry = args.entry;
+  if (resolveSubagentChildAuthority(entry).status === "mismatch") {
+    return;
+  }
   let { sessionSuperseded, suppressSessionEffects } = args;
+  const sessionEffects = context.getSessionEffects(entry);
   const isCurrentTerminalCallback = () => {
-    if (!context.isTerminalCallbackCurrent(completeParams.runId, entry, terminalGeneration)) {
+    if (
+      !context.isTerminalExecutionCurrent(entry) ||
+      context.getSessionEffects(entry) !== sessionEffects
+    ) {
       return false;
     }
     args.assertCurrent();
+    entry = getCurrentSubagentRunOwner(params.runs, entry)!;
     return true;
   };
+  const isSessionEffectsOwnerCurrent = () =>
+    isCurrentTerminalCallback() && !context.newerGenerationOwnsSession(entry);
   const isCurrentSessionEffectsOwner = () =>
-    isCurrentTerminalCallback() &&
-    !context.newerGenerationOwnsSession(entry) &&
-    context.sessionEffectsHostCurrent(entry);
-  const persistSessionEffectsSuppression = () =>
-    commitSubagentLifecycleMutation(context, {
+    isSessionEffectsOwnerCurrent() && context.sessionEffectsHostCurrent(entry);
+  const persistSessionEffectsSuppression = async () => {
+    entry = await commitSubagentLifecycleMutation(context, {
       entry,
       stateContext: args.stateContext,
       assertCurrent: () => {
@@ -88,10 +68,11 @@ export async function completeTerminalEffects(
           throw new Error("Subagent terminal effects lost their original generation");
         }
       },
-      mutate: () => {
-        entry.execution = { ...entry.execution, suppressSessionEffects: true };
+      mutate: (draft) => {
+        draft.execution = { ...draft.execution, suppressSessionEffects: true };
       },
     });
+  };
   const refreshSessionEffectsSuppression = async () => {
     const suppressed = await context.shouldSuppressSessionEffects(entry);
     if (!isCurrentTerminalCallback()) {
@@ -106,175 +87,6 @@ export async function completeTerminalEffects(
     }
     return true;
   };
-  if (!isCurrentTerminalCallback()) {
-    return;
-  }
-  const retireSupersededSession = async (currentEntry: SubagentRunRecord) => {
-    if (completionReason !== SUBAGENT_ENDED_REASON_KILLED) {
-      await params.retireSupersededRun(completeParams.runId, currentEntry);
-    }
-  };
-  sessionSuperseded ||= context.newerGenerationOwnsSession(entry);
-  if (sessionSuperseded) {
-    // This callback belongs to an older run that shared the session key.
-    // Retire the old run; the newer generation owns all session effects.
-    await retireSupersededSession(entry);
-    return;
-  }
-  if (entry.collect) {
-    releaseSwarmRun(entry.schedulerSlotId ?? entry.runId);
-  }
-  await refreshSessionEffectsSuppression();
-  if (!isCurrentTerminalCallback()) {
-    return;
-  }
-  // Record only the current, non-superseded callback with a committed outcome; the
-  // run-terminal dedupe key is first-write-wins, so a provisional/stale status here
-  // would permanently mislabel the signal-log terminal kind.
-  const terminalOutcome = entry.execution.outcome;
-  const outcomeStatus = terminalOutcome?.status;
-  if (
-    !suppressSessionEffects &&
-    entry.killReconciliation === undefined &&
-    outcomeStatus &&
-    outcomeStatus !== "unknown"
-  ) {
-    const signal = {
-      childSessionKey: entry.childSessionKey,
-      runId: entry.runId,
-      requesterSessionKey: entry.requesterSessionKey,
-      outcomeStatus,
-      sessionEntryCurrent: context.getSessionEffects(entry)?.nativeCheck,
-    };
-    const terminalEndedAt = entry.execution.endedAt;
-    const hasCurrentTerminalOutcome = () =>
-      entry.killReconciliation === undefined &&
-      entry.execution.status === "terminal" &&
-      entry.execution.outcome === terminalOutcome &&
-      entry.execution.outcome?.status === outcomeStatus &&
-      entry.execution.endedAt === terminalEndedAt &&
-      entry.runId === signal.runId &&
-      entry.childSessionKey === signal.childSessionKey &&
-      entry.requesterSessionKey === signal.requesterSessionKey;
-    await recordSubagentTerminalState(signal, () => {
-      if (!isCurrentSessionEffectsOwner() || !hasCurrentTerminalOutcome()) {
-        throw new Error("Subagent terminal signal owner changed before commit");
-      }
-    });
-    if (!isCurrentTerminalCallback()) {
-      return;
-    }
-    await refreshSessionEffectsSuppression();
-    if (!isCurrentTerminalCallback()) {
-      return;
-    }
-    if (context.newerGenerationOwnsSession(entry)) {
-      await retireSupersededSession(entry);
-      return;
-    }
-    if (!hasCurrentTerminalOutcome()) {
-      return;
-    }
-  }
-  const isProvisionalKill = entry.killReconciliation !== undefined;
-
-  if (!suppressSessionEffects) {
-    try {
-      const assertSessionEffectsOwnerCurrent = () => {
-        if (!isCurrentSessionEffectsOwner()) {
-          throw new Error("subagent session-effects owner retired before session commit");
-        }
-      };
-      await persistSubagentSessionTiming(entry, {
-        // Recheck at replacement admission so an old completion cannot commit
-        // after session ownership transfers.
-        isCurrentGeneration: isCurrentSessionEffectsOwner,
-        assertCommitAllowed: assertSessionEffectsOwnerCurrent,
-        assertCurrentEntry: context.getSessionEffects(entry)?.assertCurrentEntry,
-        sessionEntryCurrent: context.getSessionEffects(entry)?.nativeCheck,
-      });
-    } catch (err) {
-      if (hasSqliteWorkerOutcomeUnknown(err)) {
-        throw err;
-      }
-      params.warn("failed to persist subagent session timing", {
-        err,
-        runId: entry.runId,
-        childSessionKey: entry.childSessionKey,
-      });
-    }
-  }
-  await refreshSessionEffectsSuppression();
-  if (!isCurrentTerminalCallback()) {
-    return;
-  }
-  if (context.newerGenerationOwnsSession(entry)) {
-    await retireSupersededSession(entry);
-    return;
-  }
-
-  const suppressedForSteerRestart = params.suppressAnnounceForSteerRestart(entry);
-  // Recovery persists its terminal state before draining this callback, so an
-  // unchanged row still needs its first session-status and progress events.
-  const shouldPublishTerminalStatus =
-    mutated ||
-    (completeParams.recoverInterrupted === true &&
-      !isProvisionalKill &&
-      !context.progressEndedEntries.has(entry));
-  if (
-    shouldPublishTerminalStatus &&
-    !suppressedForSteerRestart &&
-    !suppressSessionEffects &&
-    isCurrentSessionEffectsOwner()
-  ) {
-    emitSessionLifecycleEvent({
-      sessionKey: entry.childSessionKey,
-      reason: "subagent-status",
-      parentSessionKey: entry.requesterSessionKey,
-      label: entry.label,
-    });
-    // The enclosing steer/session-effects guard admits only the real terminal generation.
-    if (!isProvisionalKill && !context.progressEndedEntries.has(entry)) {
-      context.progressEndedEntries.add(entry);
-      await params.emitSubagentProgressEndedForRun(entry);
-      await refreshSessionEffectsSuppression();
-      if (!isCurrentTerminalCallback()) {
-        return;
-      }
-    }
-  }
-  const shouldEmitEndedHook =
-    !suppressedForSteerRestart &&
-    !isProvisionalKill &&
-    !suppressSessionEffects &&
-    params.shouldEmitEndedHookForRun({ entry, reason: completionReason });
-  const shouldDeferEndedHook =
-    shouldEmitEndedHook && completeParams.triggerCleanup && entry.expectsCompletionMessage === true;
-  if (!shouldDeferEndedHook && shouldEmitEndedHook) {
-    await params.emitSubagentEndedHookForRun({
-      entry,
-      reason: completionReason,
-      sendFarewell: completeParams.sendFarewell,
-      accountId: completeParams.accountId,
-      isCurrent: isCurrentSessionEffectsOwner,
-      prepareCurrent: async () =>
-        !(await context.shouldSuppressSessionEffects(entry)) && isCurrentSessionEffectsOwner(),
-    });
-    await refreshSessionEffectsSuppression();
-    if (!isCurrentTerminalCallback()) {
-      return;
-    }
-    if (context.newerGenerationOwnsSession(entry)) {
-      await retireSupersededSession(entry);
-      return;
-    }
-  }
-
-  await refreshSessionEffectsSuppression();
-  // Cleanup also rejects newer session generations, but host custody is checked
-  // at each resource dispatch rather than shared with terminal-signal admission.
-  const isSessionEffectsOwnerCurrent = () =>
-    isCurrentTerminalCallback() && !context.newerGenerationOwnsSession(entry);
   const refreshCleanupSuppression = async () => {
     if (
       suppressSessionEffects ||
@@ -288,165 +100,238 @@ export async function completeTerminalEffects(
     suppressSessionEffects = true;
     return true;
   };
-  if (!completeParams.triggerCleanup || suppressedForSteerRestart) {
-    return;
-  }
-
-  await refreshCleanupSuppression();
-  if (!isCurrentTerminalCallback()) {
-    return;
-  }
-  if (context.newerGenerationOwnsSession(entry)) {
-    await retireSupersededSession(entry);
-    return;
-  }
-
-  // registerSubagentRun fires both an in-process listener and a gateway
-  // waitForSubagentCompletion RPC; both can reach this point for the same
-  // runId in embedded mode. Dedupe only the browser driver tab-close IPC
-  // with a sync check-then-set. The retire + announce tail below must still
-  // run for every caller, so a slow or held first browser cleanup cannot
-  // strand a duplicate caller's completion behind it.
-  if (!suppressSessionEffects && entry.browserCleanupDispatchedAt === undefined) {
-    let dispatchedBrowserCleanup = false;
-    let cleanupBrowserSessions: typeof cleanupBrowserSessionsForLifecycleEnd | undefined =
-      params.cleanupBrowserSessionsForLifecycleEnd;
-    try {
-      cleanupBrowserSessions ??= await args.loadCleanupBrowserSessionsForLifecycleEnd();
-    } catch (error) {
-      params.warn("failed to load browser cleanup for completed subagent", {
-        error: buildSafeLifecycleErrorMeta(error),
-        runId: maskLifecycleIdentifier(completeParams.runId, "run"),
-        childSessionKey: maskLifecycleIdentifier(entry.childSessionKey, "session"),
-      });
+  const stopTerminalEffects = (): Promise<void> | undefined => {
+    if (!isCurrentTerminalCallback()) {
+      return Promise.resolve();
     }
-    if (cleanupBrowserSessions) {
-      if (!isCurrentTerminalCallback()) {
-        return;
-      }
-      if (context.newerGenerationOwnsSession(entry)) {
-        await retireSupersededSession(entry);
-        return;
-      }
-      // Claim only when this caller is about to dispatch. A concurrent caller
-      // may have claimed while the lazy browser module was loading.
-      if (
-        !(await refreshCleanupSuppression()) &&
-        isSessionEffectsOwnerCurrent() &&
-        entry.browserCleanupDispatchedAt === undefined
-      ) {
-        while (isSessionEffectsOwnerCurrent() && entry.browserCleanupDispatchedAt === undefined) {
-          const pending = waitForPendingSubagentRegistryWrites(
-            [entry.runId],
-            args.stateContext.admission,
-          );
-          if (pending) {
-            await pending;
-            continue;
-          }
-          // Claim and admit persistence together: a follow-up must never compare
-          // an untracked cleanup marker against the exact durable source row.
-          const dispatchedAt = Date.now();
-          entry.browserCleanupDispatchedAt = dispatchedAt;
-          try {
-            await params.persistAsyncOrThrow(
-              args.stateContext,
-              {
-                assertCurrent: () => {
-                  if (!isSessionEffectsOwnerCurrent()) {
-                    throw new Error("Subagent browser cleanup lost its original owner");
-                  }
-                },
-              },
-              entry.runId,
-            );
-          } catch (error) {
-            if (
-              error instanceof SubagentRegistryWriteError &&
-              error.outcome === "not-committed" &&
-              entry.browserCleanupDispatchedAt === dispatchedAt
-            ) {
-              delete entry.browserCleanupDispatchedAt;
-            }
-            throw error;
-          }
-          if (!isSessionEffectsOwnerCurrent() || !context.sessionEffectsHostCurrent(entry)) {
-            return;
-          }
-          dispatchedBrowserCleanup = true;
-          try {
-            await cleanupBrowserSessions({
-              sessionKeys: [entry.childSessionKey],
-              isCurrent: () =>
-                isSessionEffectsOwnerCurrent() && context.sessionEffectsHostCurrent(entry),
-              prepareCurrent: async () =>
-                !(await context.shouldSuppressSessionEffects(entry)) &&
-                isSessionEffectsOwnerCurrent(),
-              sessionEntryCurrent: context.getSessionEffects(entry)?.nativeCheck,
-              onWarn: (msg) => params.warn(msg, { runId: entry.runId }),
-            });
-          } catch (error) {
-            params.warn("failed to cleanup browser sessions for completed subagent", {
-              error: buildSafeLifecycleErrorMeta(error),
-              runId: maskLifecycleIdentifier(completeParams.runId, "run"),
-              childSessionKey: maskLifecycleIdentifier(entry.childSessionKey, "session"),
-            });
-          }
-          break;
+    sessionSuperseded ||= context.newerGenerationOwnsSession(entry);
+    if (!sessionSuperseded) {
+      return undefined;
+    }
+    return effects.retireSuperseded
+      ? params.retireSupersededRun(entry.runId, entry)
+      : Promise.resolve();
+  };
+  const warnMeta = (error: unknown) => ({
+    error: buildSafeLifecycleErrorMeta(error),
+    runId: completeParams.runId,
+    childSessionKey: entry.childSessionKey,
+  });
+  let terminalStop: Promise<void> | undefined;
+
+  for (const [phase, prepare, sessionScoped] of [
+    ["release", undefined, false],
+    ["timing", refreshSessionEffectsSuppression, true],
+    ["status", refreshSessionEffectsSuppression, true],
+    ["ended-hook", refreshSessionEffectsSuppression, true],
+    ["cleanup", refreshSessionEffectsSuppression, false],
+    ["browser", refreshCleanupSuppression, true],
+    ["mcp", refreshCleanupSuppression, true],
+    ["announce", refreshCleanupSuppression, false],
+  ] as const) {
+    if (prepare) {
+      await prepare();
+    }
+    if ((terminalStop = stopTerminalEffects())) {
+      await terminalStop;
+      return;
+    }
+    if (sessionScoped && suppressSessionEffects) {
+      continue;
+    }
+    switch (phase) {
+      case "release":
+        if (effects.releaseSwarm) {
+          releaseSwarmRun(entry.schedulerSlotId ?? entry.runId);
         }
+        break;
+      case "timing": {
+        if (effects.persistTiming) {
+          try {
+            const assertSessionEffectsOwnerCurrent = () => {
+              if (!isCurrentSessionEffectsOwner()) {
+                throw new Error("subagent session-effects owner retired before session commit");
+              }
+            };
+            await persistSubagentSessionTiming(entry, {
+              isCurrentGeneration: isCurrentSessionEffectsOwner,
+              assertCommitAllowed: assertSessionEffectsOwnerCurrent,
+              assertCurrentEntry: context.getSessionEffects(entry)?.assertCurrentEntry,
+              sessionEntryCurrent: context.getSessionEffects(entry)?.nativeCheck,
+            });
+          } catch (err) {
+            if (hasSqliteWorkerOutcomeUnknown(err)) {
+              throw err;
+            }
+            params.warn("failed to persist subagent session timing", {
+              err,
+              runId: entry.runId,
+              childSessionKey: entry.childSessionKey,
+            });
+          }
+        }
+        break;
       }
-    }
-    if (dispatchedBrowserCleanup) {
-      if (!isCurrentTerminalCallback()) {
+      case "status": {
+        if (effects.publishStatus && isCurrentSessionEffectsOwner()) {
+          emitSessionLifecycleEvent({
+            sessionKey: entry.childSessionKey,
+            reason: "subagent-status",
+            parentSessionKey: entry.requesterSessionKey,
+            label: entry.label,
+          });
+          if (
+            effects.publishProgress &&
+            !context.progressEndedEntries.has(getSubagentRunRuntimeKey(entry))
+          ) {
+            context.progressEndedEntries.add(getSubagentRunRuntimeKey(entry));
+            await params.emitSubagentProgressEndedForRun(entry);
+          }
+        }
+        break;
+      }
+      case "ended-hook": {
+        const shouldEmitEndedHook =
+          effects.endedHook &&
+          params.shouldEmitEndedHookForRun({ entry, reason: completionReason });
+        if (shouldEmitEndedHook && !effects.deferEndedHook) {
+          await params.emitSubagentEndedHookForRun({
+            entry,
+            reason: completionReason,
+            sendFarewell: completeParams.sendFarewell,
+            accountId: completeParams.accountId,
+            isCurrent: isCurrentSessionEffectsOwner,
+            prepareCurrent: async () =>
+              !(await context.shouldSuppressSessionEffects(entry)) &&
+              isCurrentSessionEffectsOwner(),
+          });
+        }
+        break;
+      }
+      case "cleanup":
+        if (!effects.cleanup) {
+          return;
+        }
+        break;
+      case "browser": {
+        if (entry.browserCleanupDispatchedAt === undefined) {
+          let dispatchedBrowserCleanup = false;
+          let cleanupBrowserSessions: typeof cleanupBrowserSessionsForLifecycleEnd | undefined =
+            params.cleanupBrowserSessionsForLifecycleEnd;
+          try {
+            cleanupBrowserSessions ??= await args.loadCleanupBrowserSessionsForLifecycleEnd();
+          } catch (error) {
+            params.warn("failed to load browser cleanup for completed subagent", warnMeta(error));
+          }
+          if (cleanupBrowserSessions) {
+            if ((terminalStop = stopTerminalEffects())) {
+              await terminalStop;
+              return;
+            }
+            if (
+              !(await refreshCleanupSuppression()) &&
+              isSessionEffectsOwnerCurrent() &&
+              entry.browserCleanupDispatchedAt === undefined
+            ) {
+              const retiredOwner = new Error("Subagent browser cleanup lost its original owner");
+              try {
+                entry = await commitSubagentLifecycleMutation(context, {
+                  entry,
+                  stateContext: args.stateContext,
+                  assertCurrent: () => {
+                    if (!isSessionEffectsOwnerCurrent()) {
+                      throw retiredOwner;
+                    }
+                  },
+                  mutate: (draft) => {
+                    if (draft.browserCleanupDispatchedAt !== undefined) {
+                      return false;
+                    }
+                    draft.browserCleanupDispatchedAt = Date.now();
+                    return undefined;
+                  },
+                  onPublished: () => {
+                    dispatchedBrowserCleanup = true;
+                  },
+                });
+              } catch (error) {
+                const rejection =
+                  error instanceof SubagentRegistryWriteError && error.outcome === "not-committed"
+                    ? error.cause
+                    : error;
+                if (
+                  rejection === retiredOwner ||
+                  rejection instanceof SubagentLifecycleOwnerChangedError
+                ) {
+                  await stopTerminalEffects();
+                  return;
+                }
+                throw error;
+              }
+              if (dispatchedBrowserCleanup) {
+                if (!isCurrentSessionEffectsOwner()) {
+                  return;
+                }
+                try {
+                  await cleanupBrowserSessions({
+                    sessionKeys: [
+                      scopeLegacySessionKeyToAgent({
+                        agentId: entry.childAgentId,
+                        sessionKey: entry.childSessionKey,
+                      }) ?? "",
+                    ],
+                    isCurrent: isCurrentSessionEffectsOwner,
+                    prepareCurrent: async () =>
+                      !(await context.shouldSuppressSessionEffects(entry)) &&
+                      isSessionEffectsOwnerCurrent(),
+                    sessionEntryCurrent: context.getSessionEffects(entry)?.nativeCheck,
+                    onWarn: (msg) => params.warn(msg, { runId: entry.runId }),
+                  });
+                } catch (error) {
+                  params.warn(
+                    "failed to cleanup browser sessions for completed subagent",
+                    warnMeta(error),
+                  );
+                }
+              }
+            }
+          }
+        }
+        break;
+      }
+      case "mcp": {
+        try {
+          if (effects.retireMcp) {
+            const cleanupEntry = entry;
+            await retireSessionMcpRuntime({
+              sessionId: cleanupEntry.childSessionIdentity?.sessionId,
+              reason: "subagent-run-complete",
+              preserveActiveLeases: true,
+              onError: (error, sessionId) => {
+                params.warn("failed to retire subagent bundle MCP runtime", {
+                  error: buildSafeLifecycleErrorMeta(error),
+                  sessionId,
+                  runId: cleanupEntry.runId,
+                  childSessionKey: cleanupEntry.childSessionKey,
+                });
+              },
+            });
+          }
+        } catch (error) {
+          params.warn(
+            "failed to retire subagent bundle MCP runtime after completion",
+            warnMeta(error),
+          );
+        }
+        break;
+      }
+      case "announce":
+        if (effects.cleanupTail === "confirm-kill") {
+          params.confirmProvisionalKill(entry);
+        } else {
+          context.startSubagentAnnounceCleanupFlow(entry);
+        }
         return;
-      }
-      await refreshCleanupSuppression();
-      if (context.newerGenerationOwnsSession(entry)) {
-        await retireSupersededSession(entry);
-        return;
-      }
     }
-  }
-
-  if (!suppressSessionEffects) {
-    if (!isCurrentTerminalCallback()) {
-      return;
-    }
-    if (context.newerGenerationOwnsSession(entry)) {
-      await retireSupersededSession(entry);
-      return;
-    }
-    try {
-      await retireRunModeBundleMcpRuntime(context, {
-        runId: completeParams.runId,
-        entry,
-        reason: "subagent-run-complete",
-      });
-    } catch (error) {
-      params.warn("failed to retire subagent bundle MCP runtime after completion", {
-        error: buildSafeLifecycleErrorMeta(error),
-        runId: maskLifecycleIdentifier(completeParams.runId, "run"),
-        childSessionKey: maskLifecycleIdentifier(entry.childSessionKey, "session"),
-      });
-    }
-    if (!isCurrentTerminalCallback()) {
-      return;
-    }
-    await refreshCleanupSuppression();
-    if (context.newerGenerationOwnsSession(entry)) {
-      await retireSupersededSession(entry);
-      return;
-    }
-  }
-
-  if (isProvisionalKill) {
-    // Browser and MCP resources can close immediately, but completion delivery
-    // waits for the provider result or the killed tombstone reconciliation.
-    return;
-  }
-
-  await refreshCleanupSuppression();
-  if (isCurrentTerminalCallback()) {
-    context.startSubagentAnnounceCleanupFlow(completeParams.runId, entry);
   }
 }

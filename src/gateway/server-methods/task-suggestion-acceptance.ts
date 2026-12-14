@@ -1,11 +1,9 @@
-// Settlement and rollback for claimed task suggestions and partial sessions.
 import {
   ErrorCodes,
   errorShape,
   type TaskSuggestion,
   type TaskSuggestionsAcceptResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { loadGatewaySessionEntryReadOnly } from "../session-utils.js";
 import {
   abandonTaskSuggestionAcceptance,
   cancelTaskSuggestionAcceptance,
@@ -75,10 +73,7 @@ async function rollbackSuggestedTaskSession(params: {
         );
       },
     });
-    return (
-      deletionConfirmed &&
-      !loadGatewaySessionEntryReadOnly(params.key, { agentId: params.agentId }).entry
-    );
+    return deletionConfirmed;
   } catch {
     return false;
   }
@@ -125,8 +120,6 @@ export function restoreSuggestedTaskClaim(params: {
   options: GatewayRequestHandlerOptions;
   error: NonNullable<Parameters<RespondFn>[2]>;
 }): TaskSuggestionAcceptanceResult {
-  // Before session creation or after source-session delivery fails, only the
-  // suggestion claim can be rolled back; never delete the source session.
   const restored = cancelTaskSuggestionAcceptance(params.taskId);
   if (restored) {
     params.options.context.broadcast(

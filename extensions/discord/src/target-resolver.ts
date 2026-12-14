@@ -6,10 +6,6 @@ import { listDiscordDirectoryPeersLive } from "./directory-live.js";
 import { allowFromContainsDiscordUserId } from "./normalize.js";
 import { parseDiscordTarget, type DiscordTargetParseOptions } from "./target-parsing.js";
 
-/**
- * Resolve a Discord username to user ID using the directory lookup.
- * This enables sending DMs by username instead of requiring explicit user IDs.
- */
 export async function resolveDiscordTarget(
   raw: string,
   options: DirectoryConfigParams,
@@ -21,19 +17,25 @@ export async function resolveDiscordTarget(
   }
 
   const likelyUsername = !/^(user:|channel:|discord:|@|<@!?)|[\d]+$/.test(trimmed);
-  const shouldLookup = isExplicitUserLookup(trimmed, parseOptions) || likelyUsername;
+  const shouldLookup =
+    /^<@!?(\d+)>$/.test(trimmed) ||
+    /^(user:|discord:)/.test(trimmed) ||
+    trimmed.startsWith("@") ||
+    (/^\d+$/.test(trimmed) && parseOptions.defaultKind === "user") ||
+    likelyUsername;
 
   if (
     /^\d+$/.test(trimmed) &&
     parseOptions.defaultKind !== "user" &&
-    isConfiguredAllowedDiscordDmUser(trimmed, options)
+    allowFromContainsDiscordUserId(resolveDiscordAccountAllowFrom(options) ?? [], trimmed)
   ) {
     return buildMessagingTarget("user", trimmed, trimmed);
   }
 
-  // Parse directly if it's already a known format. Use a safe parse so ambiguous
-  // numeric targets don't throw when we still want to attempt username lookup.
-  const directParse = safeParseDiscordTarget(trimmed, parseOptions);
+  let directParse: MessagingTarget | undefined;
+  try {
+    directParse = parseDiscordTarget(trimmed, parseOptions);
+  } catch {}
   if (directParse && directParse.kind !== "channel" && !likelyUsername) {
     return directParse;
   }
@@ -52,10 +54,7 @@ export async function resolveDiscordTarget(
     const match = directoryEntries[0];
     if (match && match.kind === "user") {
       const userId = match.id.replace(/^user:/, "");
-      const resolvedAccountId = resolveDiscordAccount({
-        cfg: options.cfg,
-        accountId: options.accountId,
-      }).accountId;
+      const resolvedAccountId = resolveDiscordAccount(options).accountId;
       rememberDiscordDirectoryUser({
         accountId: resolvedAccountId,
         userId,
@@ -63,9 +62,7 @@ export async function resolveDiscordTarget(
       });
       return buildMessagingTarget("user", userId, trimmed);
     }
-  } catch {
-    // Preserve legacy fallback behavior for channel names and direct ids.
-  }
+  } catch {}
 
   return parseDiscordTarget(trimmed, parseOptions);
 }
@@ -80,33 +77,4 @@ export async function parseAndResolveDiscordTarget(
     throw new Error("Recipient is required for Discord sends");
   }
   return resolved;
-}
-
-function safeParseDiscordTarget(
-  input: string,
-  options: DiscordTargetParseOptions,
-): MessagingTarget | undefined {
-  try {
-    return parseDiscordTarget(input, options);
-  } catch {
-    return undefined;
-  }
-}
-
-function isConfiguredAllowedDiscordDmUser(input: string, options: DirectoryConfigParams): boolean {
-  const allowFrom =
-    resolveDiscordAccountAllowFrom({
-      cfg: options.cfg,
-      accountId: options.accountId,
-    }) ?? [];
-  return allowFromContainsDiscordUserId(allowFrom, input);
-}
-
-function isExplicitUserLookup(input: string, options: DiscordTargetParseOptions): boolean {
-  return (
-    /^<@!?(\d+)>$/.test(input) ||
-    /^(user:|discord:)/.test(input) ||
-    input.startsWith("@") ||
-    (/^\d+$/.test(input) && options.defaultKind === "user")
-  );
 }

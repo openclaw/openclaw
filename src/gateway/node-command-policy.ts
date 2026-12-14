@@ -1,4 +1,8 @@
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeUniqueStringEntries,
   normalizeUniqueTrimmedStringList,
@@ -16,10 +20,17 @@ import {
   NODE_WORKER_PRIVATE_COMMANDS,
   isPrivateNodeInvokeCommand,
 } from "../infra/node-commands.js";
-import { getActivePluginGatewayNodePolicyRegistry } from "../plugins/runtime-state.js";
+import {
+  getActivePluginGatewayNodePolicyRegistry,
+  getPluginRegistryVersion,
+} from "../plugins/runtime-state.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
-import { normalizeDeviceMetadataForPolicy } from "./device-metadata-normalization.js";
-import { MOBILE_NODE_COMMANDS } from "./node-command-policy-mobile.js";
+
+const MOBILE_NODE_COMMANDS = {
+  location: ["location.get"],
+  androidNotification: ["notifications.list", "notifications.actions"],
+  device: ["device.info", "device.status"],
+};
 
 const CAMERA_COMMANDS = ["camera.list"];
 const MAC_CAMERA_COMMANDS = ["camera.ptz.status"];
@@ -30,12 +41,8 @@ const SCREEN_COMMANDS = ["screen.snapshot"];
 const SCREEN_DANGEROUS_COMMANDS = ["screen.record"];
 const DESKTOP_SCREEN_COMMANDS = [...SCREEN_COMMANDS, NODE_DESKTOP_STREAM_COMMAND];
 
-// Desktop computer use is advertised only while the node-local control is
-// enabled. Pairing approval of that advertised surface is the durable grant.
 const COMPUTER_COMMANDS = ["computer.act"];
 
-// Android advertises these only while Accessibility Control is enabled. The
-// action tool adds its own model-visible confirmation contract for mutations.
 const MOBILE_UI_COMMANDS = ["mobile.ui.observe", "mobile.ui.act"];
 
 const ANDROID_DEVICE_COMMANDS = [
@@ -45,24 +52,13 @@ const ANDROID_DEVICE_COMMANDS = [
   NODE_DEVICE_APPS_COMMAND,
 ];
 
-const CONTACTS_COMMANDS = ["contacts.search"];
-const CONTACTS_DANGEROUS_COMMANDS = ["contacts.add"];
-
-const CALENDAR_COMMANDS = ["calendar.events"];
-const CALENDAR_DANGEROUS_COMMANDS = ["calendar.add"];
-
-const CALL_LOG_COMMANDS = ["callLog.search"];
-
-const REMINDERS_COMMANDS = ["reminders.list"];
-const REMINDERS_DANGEROUS_COMMANDS = ["reminders.add"];
-
-const PHOTOS_COMMANDS = ["photos.latest"];
-
-const MOTION_COMMANDS = ["motion.activity", "motion.pedometer"];
-
-const HEALTH_DANGEROUS_COMMANDS = ["health.summary"];
-
-const SMS_DANGEROUS_COMMANDS = ["sms.send", "sms.search"];
+const CONTACTS_CALENDAR_COMMANDS = ["contacts.search", "calendar.events"];
+const PERSONAL_DATA_COMMANDS = [
+  "reminders.list",
+  "photos.latest",
+  "motion.activity",
+  "motion.pedometer",
+];
 
 export const TALK_PTT_COMMANDS = [
   "talk.ptt.start",
@@ -71,12 +67,7 @@ export const TALK_PTT_COMMANDS = [
   "talk.ptt.once",
 ];
 
-// The iPhone node owns the relay to its companion Watch. Keep these commands
-// out of the direct watchOS node surface, which has a separate fixed policy.
 export const IOS_WATCH_RELAY_COMMANDS = ["watch.status", "watch.notify"];
-
-// iOS nodes don't implement system.run/which, but they do support notifications.
-const IOS_SYSTEM_COMMANDS = [NODE_SYSTEM_NOTIFY_COMMAND];
 
 const SYSTEM_COMMANDS = [
   ...NODE_SYSTEM_RUN_COMMANDS,
@@ -88,31 +79,20 @@ const SYSTEM_COMMANDS = [
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
 ];
 const DESKTOP_HOST_COMMANDS = new Set<string>([
-  ...NODE_SYSTEM_RUN_COMMANDS,
-  ...NODE_EXEC_APPROVALS_COMMANDS,
-  ...NODE_FILE_COMMANDS,
-  ...NODE_BROWSER_PROXY_COMMANDS,
-  NODE_MCP_TOOLS_CALL_COMMAND,
-  NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-  ...SCREEN_COMMANDS,
-  NODE_DESKTOP_STREAM_COMMAND,
+  ...SYSTEM_COMMANDS.filter((command) => command !== NODE_SYSTEM_NOTIFY_COMMAND),
+  ...DESKTOP_SCREEN_COMMANDS,
 ]);
-const UNKNOWN_PLATFORM_COMMANDS = [
-  ...CAMERA_COMMANDS,
-  ...MOBILE_NODE_COMMANDS.location,
-  NODE_SYSTEM_NOTIFY_COMMAND,
-];
+const DESKTOP_COMMANDS = [...SYSTEM_COMMANDS, ...DESKTOP_SCREEN_COMMANDS, ...COMPUTER_COMMANDS];
 
-// "High risk" node commands. These can be enabled by explicitly adding them to
-// `gateway.nodes.commands.allow` (and ensuring they're not blocked by commands.deny).
 export const DEFAULT_DANGEROUS_NODE_COMMANDS = [
   ...CAMERA_DANGEROUS_COMMANDS,
   ...SCREEN_DANGEROUS_COMMANDS,
-  ...CONTACTS_DANGEROUS_COMMANDS,
-  ...CALENDAR_DANGEROUS_COMMANDS,
-  ...REMINDERS_DANGEROUS_COMMANDS,
-  ...SMS_DANGEROUS_COMMANDS,
-  ...HEALTH_DANGEROUS_COMMANDS,
+  "contacts.add",
+  "calendar.add",
+  "reminders.add",
+  "sms.send",
+  "sms.search",
+  "health.summary",
 ];
 
 export const PLATFORM_DEFAULTS: Record<PlatformId, string[]> = {
@@ -120,26 +100,20 @@ export const PLATFORM_DEFAULTS: Record<PlatformId, string[]> = {
     ...CAMERA_COMMANDS,
     ...MOBILE_NODE_COMMANDS.location,
     ...MOBILE_NODE_COMMANDS.device,
-    ...CONTACTS_COMMANDS,
-    ...CALENDAR_COMMANDS,
-    ...REMINDERS_COMMANDS,
-    ...PHOTOS_COMMANDS,
-    ...MOTION_COMMANDS,
-    ...IOS_SYSTEM_COMMANDS,
+    ...CONTACTS_CALENDAR_COMMANDS,
+    ...PERSONAL_DATA_COMMANDS,
+    NODE_SYSTEM_NOTIFY_COMMAND,
   ],
-  watchos: [...MOBILE_NODE_COMMANDS.device, ...IOS_SYSTEM_COMMANDS],
+  watchos: [...MOBILE_NODE_COMMANDS.device, NODE_SYSTEM_NOTIFY_COMMAND],
   android: [
     ...CAMERA_COMMANDS,
     ...MOBILE_NODE_COMMANDS.location,
     ...MOBILE_NODE_COMMANDS.androidNotification,
     NODE_SYSTEM_NOTIFY_COMMAND,
     ...ANDROID_DEVICE_COMMANDS,
-    ...CONTACTS_COMMANDS,
-    ...CALENDAR_COMMANDS,
-    ...CALL_LOG_COMMANDS,
-    ...REMINDERS_COMMANDS,
-    ...PHOTOS_COMMANDS,
-    ...MOTION_COMMANDS,
+    ...CONTACTS_CALENDAR_COMMANDS,
+    "callLog.search",
+    ...PERSONAL_DATA_COMMANDS,
     ...MOBILE_UI_COMMANDS,
   ],
   macos: [
@@ -148,26 +122,18 @@ export const PLATFORM_DEFAULTS: Record<PlatformId, string[]> = {
     ...MOBILE_NODE_COMMANDS.location,
     ...MOBILE_NODE_COMMANDS.device,
     NODE_DEVICE_APPS_COMMAND,
-    ...CONTACTS_COMMANDS,
-    ...CALENDAR_COMMANDS,
-    ...REMINDERS_COMMANDS,
-    ...PHOTOS_COMMANDS,
-    ...MOTION_COMMANDS,
-    ...SYSTEM_COMMANDS,
-    ...DESKTOP_SCREEN_COMMANDS,
-    ...COMPUTER_COMMANDS,
+    ...CONTACTS_CALENDAR_COMMANDS,
+    ...PERSONAL_DATA_COMMANDS,
+    ...DESKTOP_COMMANDS,
   ],
-  linux: [...SYSTEM_COMMANDS, ...DESKTOP_SCREEN_COMMANDS, ...COMPUTER_COMMANDS],
+  linux: [...DESKTOP_COMMANDS],
   windows: [
     ...CAMERA_COMMANDS,
     ...MOBILE_NODE_COMMANDS.location,
     ...MOBILE_NODE_COMMANDS.device,
-    ...SYSTEM_COMMANDS,
-    ...DESKTOP_SCREEN_COMMANDS,
-    ...COMPUTER_COMMANDS,
+    ...DESKTOP_COMMANDS,
   ],
-  // Fail-safe: unknown metadata should not receive host exec defaults.
-  unknown: [...UNKNOWN_PLATFORM_COMMANDS],
+  unknown: [...CAMERA_COMMANDS, ...MOBILE_NODE_COMMANDS.location, NODE_SYSTEM_NOTIFY_COMMAND],
 };
 type PlatformId = "ios" | "watchos" | "android" | "macos" | "windows" | "linux" | "unknown";
 
@@ -203,6 +169,14 @@ const PLATFORM_RULES: ReadonlyArray<{
   { id: "linux", tokens: ["linux"] },
 ];
 
+function normalizeDeviceMetadataForPolicy(value?: string | null): string {
+  const trimmed = normalizeOptionalString(value);
+  if (!trimmed) {
+    return "";
+  }
+  return normalizeLowercaseStringOrEmpty(trimmed.normalize("NFKD").replace(/\p{M}/gu, ""));
+}
+
 function normalizePlatformId(platform?: string, deviceFamily?: string): PlatformId {
   const raw = normalizeDeviceMetadataForPolicy(platform);
   const family = normalizeDeviceMetadataForPolicy(deviceFamily);
@@ -225,53 +199,117 @@ function normalizePlatformId(platform?: string, deviceFamily?: string): Platform
   );
 }
 
-export function listDangerousPluginNodeCommands(): string[] {
-  const registry = getActivePluginGatewayNodePolicyRegistry();
-  if (!registry) {
-    return [];
-  }
-  return normalizeUniqueStringEntries([
-    ...registry.nodeHostCommands.flatMap(({ command }) =>
-      command.dangerous === true ? [command.command] : [],
-    ),
-    ...registry.nodeInvokePolicies.flatMap(({ policy }) =>
-      policy.dangerous === true ? policy.commands : [],
-    ),
-  ]);
+type PreparedPluginNodePolicy = {
+  version: number | undefined;
+  dangerous: Set<string>;
+  defaults: Map<PlatformId, string[]>;
+  foregroundRestricted: Set<string>;
+};
+const pluginPolicies = new WeakMap<
+  NonNullable<ReturnType<typeof getActivePluginGatewayNodePolicyRegistry>>,
+  PreparedPluginNodePolicy
+>();
+
+export function canInvokeNodeMcpLocally(commands: readonly string[]): boolean {
+  const policy = getNodeMcpInvokePolicy();
+  return (
+    commands.includes(NODE_MCP_TOOLS_CALL_COMMAND) &&
+    getPreparedPluginNodePolicy()?.dangerous.has(NODE_MCP_TOOLS_CALL_COMMAND) !== true &&
+    (!policy || typeof policy.policy.allowLocalMcpTool === "function")
+  );
 }
 
-function listDefaultPluginNodeCommands(platformId: PlatformId): string[] {
-  // The direct watch transport has a fixed, minimal command surface. Do not let
-  // generic plugin defaults silently expand it when plugins are installed.
-  if (platformId === "watchos") {
-    return [];
+function getNodeMcpInvokePolicy() {
+  return getActivePluginGatewayNodePolicyRegistry()?.nodeInvokePolicies.find((entry) =>
+    entry.policy.commands.includes(NODE_MCP_TOOLS_CALL_COMMAND),
+  );
+}
+
+export function canInvokeNodeMcpToolLocally(subject: {
+  nodeId: string;
+  server: string;
+  tool: string;
+}): boolean {
+  if (getPreparedPluginNodePolicy()?.dangerous.has(NODE_MCP_TOOLS_CALL_COMMAND)) {
+    return false;
   }
+  const entry = getNodeMcpInvokePolicy();
+  if (!entry) {
+    return true;
+  }
+  try {
+    return (
+      entry.policy.allowLocalMcpTool?.({ ...subject, pluginConfig: entry.pluginConfig }) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getPreparedPluginNodePolicy(): PreparedPluginNodePolicy | undefined {
   const registry = getActivePluginGatewayNodePolicyRegistry();
   if (!registry) {
-    return [];
+    return undefined;
   }
-  return normalizeUniqueStringEntries([
-    ...registry.nodeInvokePolicies.flatMap(({ policy }) =>
-      policy.dangerous !== true && policy.defaultPlatforms?.includes(platformId)
-        ? policy.commands
+  const version = getPluginRegistryVersion(registry);
+  const existing = pluginPolicies.get(registry);
+  if (existing && existing.version === version) {
+    return existing;
+  }
+  const dangerous = new Set(
+    normalizeUniqueStringEntries([
+      ...registry.nodeHostCommands.flatMap(({ command }) =>
+        command.dangerous === true ? [command.command] : [],
+      ),
+      ...registry.nodeInvokePolicies.flatMap(({ policy }) =>
+        policy.dangerous === true ? policy.commands : [],
+      ),
+    ]),
+  );
+  const defaults = new Map<PlatformId, string[]>();
+  const platforms: PlatformId[] = ["unknown", ...PLATFORM_RULES.map(({ id }) => id)];
+  for (const platformId of platforms) {
+    if (platformId === "watchos") {
+      continue;
+    }
+    defaults.set(
+      platformId,
+      normalizeUniqueStringEntries([
+        ...registry.nodeInvokePolicies.flatMap(({ policy }) =>
+          policy.dangerous !== true && policy.defaultPlatforms?.includes(platformId)
+            ? policy.commands
+            : [],
+        ),
+        ...registry.nodeHostCommands.flatMap(
+          ({ command: { dangerous: isDangerous, agentTool, command } }) =>
+            isDangerous !== true && agentTool?.defaultPlatforms?.includes(platformId)
+              ? [command]
+              : [],
+        ),
+      ]),
+    );
+  }
+  const foregroundRestricted = new Set(
+    registry.nodeInvokePolicies.flatMap(({ policy }) =>
+      policy.foregroundRestrictedOnIos === true
+        ? policy.commands.map((command) => command.trim())
         : [],
     ),
-    ...registry.nodeHostCommands.flatMap(({ command: { dangerous, agentTool, command } }) =>
-      dangerous !== true && agentTool?.defaultPlatforms?.includes(platformId) ? [command] : [],
-    ),
-  ]);
+  );
+  const prepared = { version, dangerous, defaults, foregroundRestricted };
+  pluginPolicies.set(registry, prepared);
+  return prepared;
+}
+
+export function listDangerousPluginNodeCommands(): string[] {
+  return [...(getPreparedPluginNodePolicy()?.dangerous ?? [])];
 }
 
 export function isForegroundRestrictedPluginNodeCommand(command: string): boolean {
-  const registry = getActivePluginGatewayNodePolicyRegistry();
   const normalized = command.trim();
-  if (!registry || !normalized) {
-    return false;
-  }
-  return registry.nodeInvokePolicies.some(
-    (entry) =>
-      entry.policy.foregroundRestrictedOnIos === true &&
-      entry.policy.commands.some((policyCommand) => policyCommand.trim() === normalized),
+  return (
+    normalized !== "" &&
+    (getPreparedPluginNodePolicy()?.foregroundRestricted.has(normalized) ?? false)
   );
 }
 type NodeCommandPolicyNode = {
@@ -307,23 +345,20 @@ function hasTalkSurface(node?: NodeCommandPolicyNode): boolean {
 function resolveNodeCommandAllowlistInternal(
   cfg: OpenClawConfig,
   node?: NodeCommandPolicyNode,
-  options?: { includeDesktopHostCommands?: boolean; includeDangerousDefaults?: boolean },
+  pairing = false,
 ): Set<string> {
   const platformId = normalizePlatformId(node?.platform, node?.deviceFamily);
   const desktop = platformId === "macos" || platformId === "windows" || platformId === "linux";
   const base = PLATFORM_DEFAULTS[platformId].filter(
-    (command) =>
-      options?.includeDesktopHostCommands === true ||
-      !desktop ||
-      !DESKTOP_HOST_COMMANDS.has(command),
+    (command) => pairing || !desktop || !DESKTOP_HOST_COMMANDS.has(command),
   );
   const watchRelayCommands =
     platformId === "ios" && normalizeDeviceMetadataForPolicy(node?.deviceFamily) === "iphone"
       ? IOS_WATCH_RELAY_COMMANDS
       : [];
   const talkCommands = hasTalkSurface(node) ? TALK_PTT_COMMANDS : [];
-  const pluginDefaults = listDefaultPluginNodeCommands(platformId);
-  // Desktop host commands need pairing approval instead of ordinary session defaults.
+  const pluginPolicy = getPreparedPluginNodePolicy();
+  const pluginDefaults = pluginPolicy?.defaults.get(platformId) ?? [];
   const approved = desktop
     ? (node?.approvedCommands ?? (isLiveNodeSession(node) ? (node?.commands ?? []) : [])).filter(
         (command) => DESKTOP_HOST_COMMANDS.has(command.trim()),
@@ -331,29 +366,15 @@ function resolveNodeCommandAllowlistInternal(
     : [];
   const extra = cfg.gateway?.nodes?.commands?.allow ?? [];
   const deny = new Set(cfg.gateway?.nodes?.commands?.deny ?? []);
-  // A plugin `dangerous` flag governs the surface that plugin contributes
-  // (listDefaultPluginNodeCommands) and forces a registered invoke policy. It is
-  // not authority to revoke a command core itself declares in PLATFORM_DEFAULTS,
-  // whose grant chain is node-local enablement plus pairing approval. Letting it
-  // do so disabled desktop `computer.act` on every Gateway that auto-starts a
-  // bundled computer-use provider plugin.
-  const baseCommands = new Set(base);
-  const dangerousPluginCommands = new Set(
-    listDangerousPluginNodeCommands().filter((command) => !baseCommands.has(command)),
-  );
-  // Dangerous built-ins that also appear in PLATFORM_DEFAULTS stay declarable
-  // at pairing but do not enter the runtime allowlist by default.
-  const dangerousBuiltinCommands =
-    options?.includeDangerousDefaults === true
-      ? new Set<string>()
-      : new Set(DEFAULT_DANGEROUS_NODE_COMMANDS);
-  // Dangerous plugin commands are excluded from plugin defaults. Explicit
-  // gateway.nodes.commands.allow below can still opt them in for operators.
+  const dangerousBuiltinCommands = new Set(DEFAULT_DANGEROUS_NODE_COMMANDS);
   const allow = new Set(
     [...base, ...watchRelayCommands, ...talkCommands, ...pluginDefaults, ...approved, ...extra]
       .map((cmd) => cmd.trim())
       .filter(
-        (cmd) => cmd && !dangerousPluginCommands.has(cmd) && !dangerousBuiltinCommands.has(cmd),
+        (cmd) =>
+          cmd &&
+          (!pluginPolicy?.dangerous.has(cmd) || base.includes(cmd)) &&
+          (pairing || !dangerousBuiltinCommands.has(cmd)),
       ),
   );
   for (const cmd of extra) {
@@ -365,16 +386,9 @@ function resolveNodeCommandAllowlistInternal(
   if (cfg.wizard?.appRecommendations === false) {
     allow.delete(NODE_DEVICE_APPS_COMMAND);
   }
-  // In pairing mode, denylisted dangerous defaults stay declarable so an
-  // explicit persistent allow can authorize them without another pairing.
-  // Invoke-time policy still honors deny in full.
-  const denyExemptDeclarable =
-    options?.includeDangerousDefaults === true
-      ? new Set(DEFAULT_DANGEROUS_NODE_COMMANDS)
-      : new Set<string>();
   for (const blocked of deny) {
     const trimmed = blocked.trim();
-    if (trimmed && !denyExemptDeclarable.has(trimmed)) {
+    if (trimmed && (!pairing || !dangerousBuiltinCommands.has(trimmed))) {
       allow.delete(trimmed);
     }
   }
@@ -395,10 +409,7 @@ export function resolveNodePairingCommandAllowlist(
   cfg: OpenClawConfig,
   node?: NodeCommandPolicyNode,
 ): Set<string> {
-  return resolveNodeCommandAllowlistInternal(cfg, node, {
-    includeDesktopHostCommands: true,
-    includeDangerousDefaults: true,
-  });
+  return resolveNodeCommandAllowlistInternal(cfg, node, true);
 }
 
 export function normalizeDeclaredNodeCommands(params: {
@@ -410,10 +421,6 @@ export function normalizeDeclaredNodeCommands(params: {
   );
 }
 
-// Capability and command are one advertisement: a node offers `computer` because
-// it can run `computer.act`. Keeping the capability after policy withheld every
-// command that fulfills it yields a surface that reads as available and then
-// rejects every invoke. Families core does not own here stay untouched.
 const CAPABILITY_COMMAND_FAMILIES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["camera", new Set([...CAMERA_COMMANDS, ...MAC_CAMERA_COMMANDS, ...CAMERA_DANGEROUS_COMMANDS])],
   ["computer", new Set(COMPUTER_COMMANDS)],
@@ -421,7 +428,6 @@ const CAPABILITY_COMMAND_FAMILIES: ReadonlyMap<string, ReadonlySet<string>> = ne
   ["screen", new Set([...DESKTOP_SCREEN_COMMANDS, ...SCREEN_DANGEROUS_COMMANDS])],
 ]);
 
-/** Drops capabilities whose commands policy withheld without admitting a sibling. */
 export function retainFulfilledNodeCapabilities(params: {
   caps: readonly string[];
   admittedCommands: readonly string[];
@@ -465,7 +471,6 @@ export type RequiredNodeCommandAuthority = { command: string } & (
   | { state: UnavailableNodeCommandState; message: string }
 );
 
-/** Present the failed authority layer without suggesting that another layer can grant it. */
 function formatRequiredNodeCommandUnavailable(
   command: string,
   state: UnavailableNodeCommandState,
@@ -476,8 +481,11 @@ function formatRequiredNodeCommandUnavailable(
     const pluginId = getActivePluginGatewayNodePolicyRegistry()?.nodeHostCommands.find(
       (entry) => entry.command.command === command,
     )?.pluginId;
+    if (pluginId === "codex") {
+      return "This model uses the Codex harness, which is unavailable on this device. Install it on that node (openclaw plugins install @openclaw/codex), or enable an existing install (openclaw plugins enable codex). Then restart the node (openclaw node restart) and approve its updated command surface, or choose a model using the OpenClaw harness.";
+    }
     const enable = pluginId
-      ? `${pluginId === "codex" ? "install the codex plugin on that node if missing (openclaw plugins install @openclaw/codex), then " : ""}enable the ${pluginId} plugin on that node (openclaw plugins enable ${pluginId})`
+      ? `enable the ${pluginId} plugin on that node (openclaw plugins enable ${pluginId})`
       : "enable the plugin or node capability that provides this command on that node";
     return `${prefix} is not advertised by node ${nodeId}; ${enable}, then restart the node (openclaw node restart) and approve its updated command surface`;
   }
@@ -487,10 +495,6 @@ function formatRequiredNodeCommandUnavailable(
   return `${prefix} is blocked by Gateway policy for node ${nodeId}; allow it in gateway.nodes.commands.allow and remove any matching gateway.nodes.commands.deny entry`;
 }
 
-/**
- * Resolves declaration, pairing, and runtime policy once at their Gateway owner.
- * Clients receive one closed state instead of rebuilding authority from partial lists.
- */
 export function resolveRequiredNodeCommandAuthority(params: {
   nodeId: string;
   requiredCommands: readonly string[];
@@ -501,7 +505,6 @@ export function resolveRequiredNodeCommandAuthority(params: {
 }): RequiredNodeCommandAuthority | undefined {
   const declaredCommands = new Set(params.declaredCommands);
   const effectiveCommands = new Set(params.effectiveCommands);
-  // A denial anywhere in the required set takes precedence over pairing approval.
   const denied = params.requiredCommands.find((cmd) => params.withheldCommands.includes(cmd));
   const command =
     denied ||

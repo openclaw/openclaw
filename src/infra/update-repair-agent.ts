@@ -1,8 +1,13 @@
 import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
 import { renderTriagePrompt } from "../commands/triage-prompt.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import {
+  monotonicDeadlineAfter,
+  monotonicNow,
+  remainingMonotonicMs,
+} from "../shared/monotonic-time.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
+import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import {
   updateRepairBudgetSchema,
   updateRepairValidationSchema,
@@ -46,42 +51,26 @@ function repairPrompt(params: UpdateRepairParams, validation: UpdateRepairValida
     .slice(0, 20)
     .map((line) => clean(line, 200))
     .join("\n");
-  // This repair-only prompt needs failure context plus the complete scope contract.
-  // Cap at 8 KiB (~2K tokens); reserve the contract before truncating observations.
   const remaining = 8 * 1024 - Buffer.byteLength(contract);
   return contract + truncateUtf8Prefix(`${evidence}\nSymptoms:\n${symptoms}`, remaining);
 }
 
-/** Bound caller-owned read-only diagnostics outside temporary process paths. Late answers are ignored. */
 async function validateRepair(
   params: UpdateRepairParams,
   signal: AbortSignal,
 ): Promise<UpdateRepairValidation> {
   signal.throwIfAborted();
-  const pending = params.validate(signal);
-  const cancelled = createDeferredCore<never>();
-  const abort = () =>
-    cancelled.reject(
-      signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)),
-    );
-  try {
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) {
-      abort();
-    }
-    const value = await Promise.race([pending, cancelled.promise]);
-    const parsed = updateRepairValidationSchema.parse(value);
-    return { ...parsed, summary: repairSummary(parsed.summary, params.target) };
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
+  const value = await racePromiseWithAbortSignal(
+    () => params.validate(signal),
+    signal,
+    () => (signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason))),
+  );
+  const parsed = updateRepairValidationSchema.parse(value);
+  return { ...parsed, summary: repairSummary(parsed.summary, params.target) };
 }
 
-// agent exec temporarily binds process-global config/paths. Reject an
-// overlapping repair slot rather than let one installation inherit another's env.
 let repairActive = false;
 
-/** The caller retains activation, service lifecycle, snapshots, and rollback ownership. */
 export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<UpdateRepairResult> {
   const attempts: RepairAttempt[] = [];
   let finalValidation: UpdateRepairValidation = {
@@ -103,7 +92,7 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     return stop("aborted", "Invalid repair budget.");
   }
   const budget = parsedBudget.data;
-  const deadline = Date.now() + budget.wallClockMs;
+  const deadline = monotonicDeadlineAfter(budget.wallClockMs);
   const wall = new AbortController();
   const timer = setTimeout(() => wall.abort(new Error("wall-clock-budget")), budget.wallClockMs);
   const signal = params.signal ? AbortSignal.any([wall.signal, params.signal]) : wall.signal;
@@ -133,7 +122,7 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     assertCurrent();
     const baselineScore = finalValidation.score;
     const selected = await runtime.withUpdateRepairEnvironment(params.target, () =>
-      runtime.prepareUpdateRepairInference(signal, Math.max(1, deadline - Date.now())),
+      runtime.prepareUpdateRepairInference(signal, Math.max(1, remainingMonotonicMs(deadline))),
     );
     assertCurrent();
     if (!selected.ok) {
@@ -142,8 +131,8 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     const { route, modelFallbacks } = selected;
     params.onEvent?.({ type: "route-selected", model: route.model, provider: route.provider });
     assertCurrent();
-    const started = Date.now();
-    const timeoutMs = Math.min(budget.perTurnMs, deadline - started);
+    const started = monotonicNow();
+    const timeoutMs = Math.min(budget.perTurnMs, Math.floor(remainingMonotonicMs(deadline)));
     if (timeoutMs <= 0) {
       return stop("aborted", "wall-clock-budget");
     }
@@ -186,7 +175,7 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
       turn: 1,
       model: outcome.model,
       provider: outcome.provider,
-      durationMs: Date.now() - started,
+      durationMs: monotonicNow() - started,
       toolCalls: outcome.toolCalls,
       summary: outcome.summary,
       validation: {
@@ -197,8 +186,6 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     };
     attempts.push(attempt);
     finalValidation = attempt.validation;
-    // Even failed/timed-out turns may have changed files. Validate after the
-    // runner has drained; never infer repair from its self-reported result.
     try {
       assertCurrent();
       if (cleanup.outcome === "uncertain") {
@@ -249,7 +236,6 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     );
   } finally {
     clearTimeout(timer);
-    // Failed cleanup retains the process-local owner; Doctor cannot prove resource closure.
     repairActive = cleanup.outcome === "uncertain";
   }
 }

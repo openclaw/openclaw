@@ -1,4 +1,3 @@
-// Parallels macOS Discord tests cover host-side Discord API requests.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -53,7 +52,7 @@ describe("Parallels macOS Discord smoke", () => {
       expect(args?.at(-1)).toBe(
         "https://discord.com/api/v10/channels/channel-id/messages/message-id",
       );
-      expect(options).toEqual({ quiet: true, timeoutMs: 45_000 });
+      expect(options).toEqual({ timeoutMs: 45_000 });
     } finally {
       await rm(runDir, { force: true, recursive: true });
     }

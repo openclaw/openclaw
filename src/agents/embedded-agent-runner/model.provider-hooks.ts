@@ -1,8 +1,5 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
-import {
-  asFiniteNumber,
-  finiteSecondsToTimerSafeMilliseconds,
-} from "@openclaw/normalization-core/number-coercion";
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Model } from "../../llm/types.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
@@ -18,6 +15,7 @@ import {
   runProviderDynamicModel,
   shouldPreferProviderRuntimeResolvedModel,
 } from "../../plugins/provider-runtime.js";
+import { resolveVendorModelFacts } from "../bundled-model-identity-facts.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { canonicalizeOpenAIModelId } from "../openai-routing.js";
 import { inheritModelProviderRequestRouteFacts } from "../provider-request-config.js";
@@ -51,7 +49,6 @@ export function resolveRuntimeHooks(params?: {
   if (params?.runtimeHooks) {
     return params.runtimeHooks;
   }
-  // Bind provider hooks only when model resolution requests them.
   targetProviderRuntimeHooks ??= {
     resolveToolSearchMode: (context) => {
       const metadataSnapshot = getCurrentPluginMetadataSnapshot({
@@ -73,8 +70,6 @@ export function resolveRuntimeHooks(params?: {
     runProviderDynamicModel,
     shouldPreferProviderRuntimeResolvedModel,
     normalizeProviderResolvedModelWithPlugin,
-    // Target-provider resolution keeps owner hooks, but avoids broad
-    // cross-provider hooks that can load unrelated bundled provider runtimes.
     applyProviderResolvedTransportWithPlugin: () => undefined,
     normalizeProviderTransportWithPlugin: () => undefined,
   };
@@ -88,55 +83,20 @@ export function resolveRuntimeHooks(params?: {
   });
 }
 
-function canonicalizeLegacyResolvedModel(params: { provider: string; model: Model }): Model {
-  const canonicalModelId = canonicalizeOpenAIModelId(params.provider, params.model.id);
-  if (canonicalModelId === params.model.id) {
-    return params.model;
+function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T): T {
+  if (
+    typeof model.id !== "string" ||
+    model.compat?.requiresReasoningContentOnAssistantMessages !== undefined
+  ) {
+    return model;
   }
-  return {
-    ...params.model,
-    id: canonicalModelId,
-    name:
-      canonicalizeOpenAIModelId(params.provider, params.model.name) === canonicalModelId
-        ? canonicalModelId
-        : params.model.name,
-  };
-}
-
-function applyResolvedTransportFallback(params: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  workspaceDir?: string;
-  runtimeHooks: ProviderRuntimeHooks;
-  model: Model;
-}): Model | undefined {
-  const normalized = params.runtimeHooks.normalizeProviderTransportWithPlugin({
-    provider: params.provider,
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
-    modelId: params.model.id,
-    context: {
-      config: params.cfg,
-      workspaceDir: params.workspaceDir,
-      provider: params.provider,
-      modelId: params.model.id,
-      api: params.model.api,
-      baseUrl: params.model.baseUrl,
-    },
-  }) as { api?: Api | null; baseUrl?: string } | undefined;
-  if (!normalized) {
-    return undefined;
-  }
-  const nextApi = normalizeResolvedTransportApi(normalized.api) ?? params.model.api;
-  const nextBaseUrl = normalized.baseUrl ?? params.model.baseUrl;
-  if (nextApi === params.model.api && nextBaseUrl === params.model.baseUrl) {
-    return undefined;
-  }
-  return {
-    ...params.model,
-    api: nextApi,
-    baseUrl: nextBaseUrl,
-  };
+  const replay = resolveVendorModelFacts(model)?.requiresReasoningContentOnAssistantMessages;
+  return replay === undefined
+    ? model
+    : {
+        ...model,
+        compat: { ...model.compat, requiresReasoningContentOnAssistantMessages: replay },
+      };
 }
 
 export function normalizeResolvedModel(params: {
@@ -152,19 +112,17 @@ export function normalizeResolvedModel(params: {
       return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     }
     const record = cost as Partial<Model["cost"]>;
-    const input = asFiniteNumber(record.input) ?? 0;
-    const output = asFiniteNumber(record.output) ?? 0;
-    const cacheRead = asFiniteNumber(record.cacheRead) ?? 0;
-    const cacheWrite = asFiniteNumber(record.cacheWrite) ?? 0;
-    if (
-      input === record.input &&
-      output === record.output &&
-      cacheRead === record.cacheRead &&
-      cacheWrite === record.cacheWrite
-    ) {
-      return record as Model["cost"];
-    }
-    return { ...cost, input, output, cacheRead, cacheWrite };
+    const normalized = {
+      input: asFiniteNumber(record.input) ?? 0,
+      output: asFiniteNumber(record.output) ?? 0,
+      cacheRead: asFiniteNumber(record.cacheRead) ?? 0,
+      cacheWrite: asFiniteNumber(record.cacheWrite) ?? 0,
+    };
+    return (["input", "output", "cacheRead", "cacheWrite"] as const).every(
+      (key) => normalized[key] === record[key],
+    )
+      ? (record as Model["cost"])
+      : { ...cost, ...normalized };
   };
 
   const normalizedInputModel = {
@@ -178,46 +136,50 @@ export function normalizeResolvedModel(params: {
     cost: normalizeModelCost(params.model.cost),
   } as Model & ProviderRuntimeModel;
   const runtimeHooks = params.runtimeHooks ?? resolveRuntimeHooks();
+  const hookParams = {
+    provider: params.provider,
+    config: params.cfg,
+    workspaceDir: params.workspaceDir,
+  };
+  const modelContext = {
+    ...hookParams,
+    agentDir: params.agentDir,
+    modelId: normalizedInputModel.id,
+    model: normalizedInputModel,
+  };
   const pluginNormalized = runtimeHooks.normalizeProviderResolvedModelWithPlugin({
-    provider: params.provider,
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
+    ...hookParams,
+    context: { ...modelContext },
+  }) as Model | undefined;
+  const pluginModel = pluginNormalized ?? normalizedInputModel;
+  let transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({
+    ...hookParams,
     context: {
-      config: params.cfg,
-      agentDir: params.agentDir,
-      workspaceDir: params.workspaceDir,
-      provider: params.provider,
+      ...modelContext,
       modelId: normalizedInputModel.id,
-      model: normalizedInputModel,
+      model: pluginModel as never,
     },
   }) as Model | undefined;
-  const transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({
-    provider: params.provider,
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
-    context: {
-      config: params.cfg,
-      agentDir: params.agentDir,
-      workspaceDir: params.workspaceDir,
-      provider: params.provider,
-      modelId: normalizedInputModel.id,
-      model: (pluginNormalized ?? normalizedInputModel) as never,
-    },
-  }) as Model | undefined;
-  const fallbackTransportNormalized =
-    transportNormalized ??
-    applyResolvedTransportFallback({
-      provider: params.provider,
-      cfg: params.cfg,
-      workspaceDir: params.workspaceDir,
-      runtimeHooks,
-      model: pluginNormalized ?? normalizedInputModel,
-    });
-  const normalizedModel = normalizeModelCompat(
-    fallbackTransportNormalized ?? pluginNormalized ?? normalizedInputModel,
-  ) as Model & ProviderRuntimeModel;
-  // Rebuilding provider hooks may drop the host-prepared timeout. Restore it
-  // only when the final model does not declare a provider-owned override.
+  if (transportNormalized == null) {
+    const normalized = runtimeHooks.normalizeProviderTransportWithPlugin({
+      ...hookParams,
+      modelId: pluginModel.id,
+      context: {
+        ...hookParams,
+        modelId: pluginModel.id,
+        api: pluginModel.api,
+        baseUrl: pluginModel.baseUrl,
+      },
+    }) as { api?: Api | null; baseUrl?: string } | undefined;
+    const api = normalizeResolvedTransportApi(normalized?.api) ?? pluginModel.api;
+    const baseUrl = normalized?.baseUrl ?? pluginModel.baseUrl;
+    if (api !== pluginModel.api || baseUrl !== pluginModel.baseUrl) {
+      transportNormalized = { ...pluginModel, api, baseUrl };
+    }
+  }
+  const normalizedModel = withVendorModelFacts(
+    normalizeModelCompat(transportNormalized ?? pluginModel) as Model & ProviderRuntimeModel,
+  );
   const modelWithProviderTimeout =
     normalizedModel.requestTimeoutMs === undefined &&
     normalizedInputModel.requestTimeoutMs !== undefined
@@ -241,17 +203,24 @@ export function normalizeResolvedModel(params: {
     )
       ? "tools"
       : undefined);
-  // Capture the final route's preference once; tool construction must not reload provider policy.
-  const modelWithToolSearch = { ...modelWithProviderTimeout, toolSearchMode };
+  const modelWithToolSearch = {
+    ...modelWithProviderTimeout,
+    toolSearchMode,
+    ...(providerConfig?.remote ? { remote: true as const } : {}),
+  };
+  const canonicalModelId = canonicalizeOpenAIModelId(params.provider, modelWithToolSearch.id);
   return inheritModelProviderRequestRouteFacts(
     params.model,
-    canonicalizeLegacyResolvedModel({
-      provider: params.provider,
-      model: modelWithToolSearch,
-    }),
+    canonicalModelId === modelWithToolSearch.id
+      ? modelWithToolSearch
+      : {
+          ...modelWithToolSearch,
+          id: canonicalModelId,
+          name:
+            canonicalizeOpenAIModelId(params.provider, modelWithToolSearch.name) ===
+            canonicalModelId
+              ? canonicalModelId
+              : modelWithToolSearch.name,
+        },
   );
-}
-
-export function resolveProviderRequestTimeoutMs(timeoutSeconds: unknown): number | undefined {
-  return finiteSecondsToTimerSafeMilliseconds(timeoutSeconds, { floorSeconds: true });
 }

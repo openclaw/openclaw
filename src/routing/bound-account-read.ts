@@ -12,19 +12,10 @@ import {
 import { peerKindMatches } from "./peer-kind-match.js";
 import { normalizeAgentId } from "./session-key.js";
 
-function resolveNormalizedBoundAccountMatch(binding: AgentRouteBinding): {
-  agentId: string;
-  accountId: string;
-  channelId: string;
-  peerId?: string;
-  peerKind?: ChatType;
-  guildId?: string | null;
-  teamId?: string | null;
-  roles?: string[] | null;
-} | null {
+function resolveNormalizedBoundAccountMatch(binding: AgentRouteBinding) {
   const baseMatch = resolveNormalizedRouteBindingMatch(binding);
   const match = binding.match;
-  if (!baseMatch || !match || typeof match !== "object") {
+  if (!baseMatch) {
     return null;
   }
   const peerId = match.peer && typeof match.peer.id === "string" ? match.peer.id.trim() : undefined;
@@ -32,22 +23,11 @@ function resolveNormalizedBoundAccountMatch(binding: AgentRouteBinding): {
   return {
     ...baseMatch,
     peerId: peerId || undefined,
-    peerKind: peerKind ?? undefined,
+    peerKind,
     guildId: normalizeRouteBindingId(match.guildId) || null,
     teamId: normalizeRouteBindingId(match.teamId) || null,
     roles: normalizeRouteBindingRoles(match.roles),
   };
-}
-
-function buildExactPeerIdSet(params: {
-  peerId?: string;
-  exactPeerIdAliases?: string[];
-}): Set<string> {
-  return new Set(
-    [params.peerId ?? "", ...(params.exactPeerIdAliases ?? [])]
-      .map((peerId) => peerId.trim())
-      .filter(Boolean),
-  );
 }
 
 export function resolveFirstBoundAccountId(params: {
@@ -65,13 +45,16 @@ export function resolveFirstBoundAccountId(params: {
     return undefined;
   }
   const normalizedAgentId = normalizeAgentId(params.agentId);
-  const exactPeerIds = buildExactPeerIdSet(params);
+  const exactPeerIds = new Set(
+    [params.peerId ?? "", ...(params.exactPeerIdAliases ?? [])]
+      .map((peerId) => peerId.trim())
+      .filter(Boolean),
+  );
   const hasPeerContext = exactPeerIds.size > 0;
-  const normalizedPeerKind = normalizeChatType(params.peerKind) ?? undefined;
+  const normalizedPeerKind = normalizeChatType(params.peerKind);
   let memberRoleIds: Set<string> | undefined;
   const scope = {
     groupSpace: params.groupSpace,
-    // Keep role preparation behind guild/team checks and share it only within this call.
     get memberRoleIds() {
       return params.memberRoleIds ? (memberRoleIds ??= new Set(params.memberRoleIds)) : undefined;
     },
@@ -94,13 +77,9 @@ export function resolveFirstBoundAccountId(params: {
       continue;
     }
     if (!hasPeerContext) {
-      // Cron and other peerless callers historically used the first matching
-      // agent/channel binding. Keep that fallback order unless the caller has
-      // enough peer context for the stricter exact/wildcard routing below.
       return resolved.accountId;
     }
     if (resolved.peerId === "*") {
-      // Wildcards require both kinds; otherwise direct/* could select a channel identity.
       if (
         !resolved.peerKind ||
         !normalizedPeerKind ||
@@ -110,7 +89,6 @@ export function resolveFirstBoundAccountId(params: {
       }
       wildcardPeerMatch ??= resolved.accountId;
     } else if (resolved.peerId) {
-      // Exact ids suffice unless both kinds are present and disagree.
       if (
         resolved.peerKind &&
         normalizedPeerKind &&

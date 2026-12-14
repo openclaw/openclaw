@@ -1,7 +1,5 @@
-// Plugin Lifecycle Probe tests cover QA Lab plugin lifecycle evidence.
 import { spawn, spawnSync } from "node:child_process";
 /* oxlint-disable eslint/no-shadow, eslint/prefer-const, typescript/restrict-template-expressions, typescript/no-base-to-string -- QA probe intentionally validates loosely typed external JSON and mirrors child-process callback shapes. */
-import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +8,6 @@ import { readPluginInstallRecords } from "../../../../scripts/e2e/lib/plugin-ind
 import { isExplicitPluginDisableMarker } from "../../../../scripts/e2e/lib/plugin-uninstall-assertions.mjs";
 import { resolveWindowsTaskkillPath } from "../../../../scripts/lib/windows-taskkill.mjs";
 
-// The Docker entrypoint runs without Vitest installed, so keep cleanup local to this runtime probe.
 const tempDirs = (() => {
   const dirs = new Set<string>();
   return {
@@ -295,7 +292,6 @@ function createMatrixStateEnv(resourceDir: string): MatrixEnv {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH: configFile,
     OPENCLAW_TEST_WORKSPACE_DIR: workspaceDir,
-    OPENCLAW_AUTH_PROFILE_SECRET_KEY: randomBytes(32).toString("hex"),
   };
 }
 
@@ -344,9 +340,7 @@ async function runCommand(command: string, args: readonly string[], options: Com
           try {
             process.kill(-child.pid, signal);
             return;
-          } catch {
-            // The process group may already be gone; fall back to the direct child.
-          }
+          } catch {}
         }
         if (!useProcessGroup && child.pid) {
           const runTaskkill = options.taskkillImpl ?? spawnSync;
