@@ -190,6 +190,7 @@ export function normalizeWebSearchOutput(params: {
   result: Record<string, unknown>;
   provider: string;
   query: string;
+  maxChars?: number;
 }): WebSearchOutput {
   const { provider } = params;
   const result = snapshotProviderResult(params.result);
@@ -204,7 +205,7 @@ export function normalizeWebSearchOutput(params: {
   const tookMs = readFiniteNumber(result.tookMs);
   const cached = result.cached === true ? true : undefined;
   const budget: WebSearchOutputBudget = {
-    remaining: WEB_SEARCH_OUTPUT_MAX_CHARS,
+    remaining: params.maxChars ?? WEB_SEARCH_OUTPUT_MAX_CHARS,
     truncated: result.truncated === true,
   };
   const query = params.query;

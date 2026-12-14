@@ -32,6 +32,63 @@ describe("web search Codex native config validation", () => {
     expect(result.success).toBe(true);
   });
 
+  it.each([5_000, 1])("accepts tools.web.outputBudget.maxChars of %i", (maxChars) => {
+    const result = validateConfigObjectRaw({
+      tools: { web: { outputBudget: { maxChars } } },
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.config.tools?.web?.outputBudget?.maxChars).toBe(maxChars);
+    }
+  });
+
+  it.each([0, -1, 1.5])("rejects tools.web.outputBudget.maxChars of %s", (maxChars) => {
+    const result = validateConfigObjectRaw({
+      tools: { web: { outputBudget: { maxChars } } },
+    });
+
+    expect(result.ok).toBe(false);
+  });
+
+  it("keeps unknown tools.web.outputBudget keys out of the config", () => {
+    const result = validateConfigObjectRaw({
+      tools: { web: { outputBudget: { budgetHint: "small" } } },
+    });
+
+    expect(result.ok).toBe(false);
+  });
+
+  it.each([1, 0, "custom", { source: "custom" }])(
+    "keeps a previously stored tools.web.search.outputMaxChars of %s loadable and inert",
+    (stored) => {
+      const result = validateConfigObjectRaw({
+        tools: { web: { search: { outputMaxChars: stored } } },
+      });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.config.tools?.web?.search?.outputMaxChars).toEqual(stored);
+        expect(result.config.tools?.web?.outputBudget?.maxChars).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([1, { source: "custom" }])(
+    "keeps a previously stored tools.web.search.normalizedOutputMaxChars of %s loadable and inert",
+    (stored) => {
+      const result = validateConfigObjectRaw({
+        tools: { web: { search: { normalizedOutputMaxChars: stored } } },
+      });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.config.tools?.web?.search?.normalizedOutputMaxChars).toEqual(stored);
+        expect(result.config.tools?.web?.outputBudget?.maxChars).toBeUndefined();
+      }
+    },
+  );
+
   it("preserves extension-owned tools.web.search entries", () => {
     const result = validateConfigObjectRaw({
       tools: {

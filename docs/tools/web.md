@@ -418,6 +418,7 @@ proxy owns those ranges.
 {
   tools: {
     web: {
+      outputBudget: { maxChars: 20000 }, // default: 20000
       search: {
         enabled: true, // default: true
         provider: "brave", // or omit for auto-detection
@@ -430,15 +431,41 @@ proxy owns those ranges.
 }
 ```
 
-| Key                                | Default     | Description                                                                                                                |
-| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                                                |
-| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos such as `"brvae"` fail validation. |
-| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses reads and writes; a longer TTL does not extend existing entries.                          |
+| Key                                | Default     | Description                                                                                                                                        |
+| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                                                                        |
+| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos such as `"brvae"` fail validation.                         |
+| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses reads and writes; a longer TTL does not extend existing entries.                                                  |
+| `tools.web.outputBudget.maxChars`  | `20000`     | Character budget shared by structured `web_search` results and answers. Results are trimmed one by one; `truncated: true` reports dropped content. |
 
 If a configured provider's plugin was uninstalled but its
 `plugins.entries.<plugin>` block remains, startup continues with a warning;
 reinstall the plugin or run `openclaw doctor --fix`.
+
+`tools.web.outputBudget.maxChars` is the character budget for the structured
+`web_search` results and answers returned to the model (default `20000`). Result
+URLs and sanitized prose share it, results are trimmed one by one, and the
+payload reports `truncated: true` when the budget drops content. Lower it when
+long search pages crowd out the conversation window; raise it when you want more
+snippet text at a higher token cost.
+
+The setting covers structured results and answers. Code Mode reads the same
+budgeted payload, so the structured value it sees is trimmed by this budget too.
+The setting does not bound the compatibility path used when a provider returns
+an unrecognized shape, which keeps its own separate `20000`-character cap on the
+serialized text before wrapping.
+
+`tools.web` is a strict object, so `outputBudget` is a core-owned namespace that
+never fell through the `tools.web.search` catchall. Nothing saved under
+`tools.web.search` changes meaning: an `outputMaxChars` or
+`normalizedOutputMaxChars` value written by an earlier release, including a
+positive integer such as `1` or an extension record, keeps loading unchanged and
+stays inert.
+
+`tools.web.search.cacheTtlMinutes` controls OpenClaw's local search-result
+caches. Set it to `0` to bypass reads and writes, even for previously cached
+queries. A shorter positive TTL limits reuse by entry age; a longer TTL does
+not extend an entry's original expiry. Provider-side caching is separate.
 
 Provider-specific config (API keys, base URLs, modes) lives under
 `plugins.entries.<plugin>.config.webSearch.*`. Gemini uses its search API key,

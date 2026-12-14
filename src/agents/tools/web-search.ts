@@ -138,6 +138,7 @@ export function createWebSearchTool(options?: {
         result: result.result,
         provider: result.provider,
         query: typeof toolArgs.query === "string" ? toolArgs.query : "",
+        maxChars: config?.tools?.web?.outputBudget?.maxChars,
       });
       if (normalized.kind !== "raw") {
         return jsonResult(normalized);
