@@ -716,9 +716,6 @@ function scheduleSweeper() {
   const now = Date.now();
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
-    if (session.runWaitsForExit) {
-      continue;
-    }
     if (session.expiresAt <= now) {
       deleteFinishedSession(id);
     } else {

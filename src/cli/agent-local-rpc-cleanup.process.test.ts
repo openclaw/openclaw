@@ -97,7 +97,7 @@ it(
           clearInterval(timer);
           setTimeout(() => {
             fs.writeFileSync(${JSON.stringify(finishedAfterReply)}, "done");
-            console.log("UNPOLLED_JOB_DONE");
+            console.log(["UNPOLLED", "JOB", "DONE", 6 * 7].join("_"));
           }, 15000);
         }
       }, 100);`);
@@ -178,7 +178,9 @@ it(
           );
         } else if (parentRequests > 4) {
           escrowed = JSON.stringify(body.input);
-          reply(escrowed.includes("UNPOLLED_JOB_DONE") ? "parent complete" : "job result missing");
+          reply(
+            escrowed.includes("UNPOLLED_JOB_DONE_42") ? "parent complete" : "job result missing",
+          );
         } else {
           lastToolOutputs = Array.isArray(body.input)
             ? body.input
@@ -236,7 +238,7 @@ it(
       expect(running?.followUp).not.toContain("Its exit wakes this conversation");
       expect(parentRequests).toBe(5);
       expect(escrowed).toContain("finished before this run ended");
-      expect(escrowed).toContain("UNPOLLED_JOB_DONE");
+      expect(escrowed).toContain("UNPOLLED_JOB_DONE_42");
       const pid = Number(await fs.readFile(daemonPid, "utf8"));
       expect(() => process.kill(pid, 0)).not.toThrow();
       expect(result.stderr).toContain("Left running after this run");
