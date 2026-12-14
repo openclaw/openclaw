@@ -101,7 +101,7 @@ function combineModelCooldowns(existing: ProfileUsageStats, now: number, incomin
   const previous = active.find((entry) => entry.model === incoming.model);
   const next = active.filter((entry) => entry.model !== incoming.model);
   if (previous && incoming.reason !== "rate_limit") {
-    next.push(previous);
+    next.push({ ...previous, reason: incoming.reason });
   } else if (previous && incoming.reason === "rate_limit") {
     next.push({ ...incoming, at: Math.max(previous.at, incoming.at) });
   } else {
