@@ -333,15 +333,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       } catch (error) {
         const ownsView = current();
         if (close && !close.confirmed) {
-          if (
-            panel.closeRecovery ||
-            !pendingCloses.includes(close) ||
-            !operations.isLive(operations.epoch, client)
-          ) {
+          if (!pendingCloses.includes(close) || !operations.isLive(operations.epoch, client)) {
             return false;
           }
-          panel.setState("errorText", t("browser.errors.closeUnconfirmed"));
           actionError = close;
+          panel.errorRetry = null;
+          panel.errorText = t("browser.errors.closeUnconfirmed");
+          notify();
         } else {
           if (!ownsView || (passive && actionError)) {
             return false;

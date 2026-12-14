@@ -430,6 +430,25 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
+  it("keeps the second close warning when a refresh started between failures", async () => {
+    const closing = createDeferred();
+    const list = createDeferred<unknown>();
+    const lists = [both, list.promise];
+    const { controller } = setupFailedClose(({ path }) =>
+      path === "/tabs/tab-a" ? closing.promise : path === "/tabs" ? lists.shift() : undefined,
+    );
+    await start(controller);
+    const first = controller.closeTab("tab-b");
+    const second = controller.closeTab("tab-a");
+    await first;
+    const refresh = controller.retryEmptyError();
+    closing.reject(new Error("Close unconfirmed"));
+    await second;
+    list.resolve(both);
+    await refresh;
+    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+  });
+
   it.each(["survivor", "second pending", "first pending"])(
     "keeps overlapping closes recoverable (%s)",
     async (order) => {
