@@ -332,6 +332,7 @@ function observeProviderStage(observation: ImdsAttemptObservation, first: unknow
     first === "@aws-sdk/credential-provider-node - remoteProvider::fromHttp/fromContainerMetadata"
   ) {
     enterProviderStage(observation, "remoteProvider:container");
+    observation.outcomes.length = 0;
     return true;
   }
   return false;

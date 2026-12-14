@@ -1381,8 +1381,8 @@ it("does not carry profile metadata evidence into the container provider", async
       return;
     }
     roleRequests += 1;
-    res.writeHead(404, { "content-type": "text/plain" });
-    res.end("not found");
+    res.writeHead(503, { "content-type": "text/plain" });
+    res.end("metadata unavailable");
   };
   let containerRequests = 0;
   const container: RequestListener = (_req, res) => {
