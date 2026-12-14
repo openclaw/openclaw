@@ -112,6 +112,9 @@ describe("mailbox reader callbacks", () => {
             return new Response(null, { status: available ? 204 : 503 });
           }
           if (url.searchParams.has("after")) {
+            if (url.searchParams.get("wait") === "0") {
+              return Response.json({ messages: [], cursor: "2" });
+            }
             saved.resolve();
             return new Promise<Response>(() => {});
           }
@@ -173,15 +176,102 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
-  it.each(["refusal", "effect"])("retries after a stop in the %s callback", async (stopAt) => {
+  it.each(["other@example.test", null])(
+    "delivers the intended redemption while the preceding ACK fails (email: %s)",
+    async (email) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const claw = await linkedClaw();
+      const invite = await ownerInvite(claw, { email: "invited@example.test", expiresIn: 10 });
+      await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+      const mail = async (accountId: string) => {
+        const { message } = await redemptionMail({
+          ...invite,
+          clawId: claw.clawId,
+          accountId,
+          email: `${accountId}@example.test`,
+        });
+        return { ...message, message_id: crypto.randomUUID().replaceAll("-", "") };
+      };
+      const other: MailboxMessage = await mail("other");
+      other.from.email = email;
+      const intended = await mail("invited");
+      let failed = Promise.withResolvers<void>();
+      const saved = Promise.withResolvers<void>();
+      const ackMail = vi.fn().mockRejectedValue(new Error("unavailable"));
+      const onEffects = vi.fn();
+      const onRefused = vi.fn(async () => {});
+      reader = startMailboxReader({
+        clawId: claw.clawId,
+        cursor: null,
+        sink: createMailboxSink(claw.authority, claw.clawId),
+        client: {
+          ...createDiscoveryClient({
+            baseUrl: "https://discovery.example.test",
+            signer: claw.device,
+          }),
+          receiveMail: async (_, after, wait) => {
+            if (!after) {
+              return { messages: [other], cursor: "1" };
+            }
+            if (wait !== 0) {
+              saved.resolve();
+              return new Promise<never>(() => {});
+            }
+            if (after === "1") {
+              return { messages: [intended], cursor: "2" };
+            }
+            throw new Error("read failed");
+          },
+          ackMail,
+        },
+        onEffects,
+        onRefused,
+        log: {
+          info: vi.fn(),
+          warn: (line) => {
+            if (line.includes("unavailable")) {
+              failed.resolve();
+            }
+          },
+        },
+      });
+      await failed.promise;
+      failed = Promise.withResolvers<void>();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await failed.promise;
+      expect(
+        claw.authority.current()?.authority?.invites[invite.inviteId]?.pending?.account_id,
+      ).toBe("invited");
+      expect(claw.authority.current()?.discovery.mailbox_cursor).toBeNull();
+      const ids = email ? [other.message_id] : [];
+      expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, "2", ids);
+      ackMail.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await saved.promise;
+      expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("2");
+      expect(onRefused).toHaveBeenCalledTimes(1);
+      expect(onEffects).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  const stops = ["refusal", "effect", "extended effect"];
+  it.each(stops)("retries after a stop in the %s callback", async (stopAt) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();
     const messages: MailboxMessage[] = [];
     const finalRefusal = stopAt === "refusal";
+    const extended = stopAt === "extended effect";
+    const prior = { id: "a".repeat(32), expiresAt: Math.floor(Date.now() / 1000) + 300 };
+    if (extended) {
+      await createMailboxSink(claw.authority, claw.clawId).saveCursor(null, {
+        cursor: "1",
+        incorrectEmail: [prior],
+      });
+    }
     for (const accountId of finalRefusal ? ["other"] : ["other", "invited"]) {
       const invite = await ownerInvite(claw, {
         email: "invited@example.test",
-        expiresIn: accountId === "other" ? 2 : 60,
+        expiresIn: accountId === "other" ? (extended ? 7 : 2) : 60,
       });
       await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
       const { message } = await redemptionMail({
@@ -194,6 +284,8 @@ describe("mailbox reader callbacks", () => {
     }
     const failed = Promise.withResolvers<void>();
     const ack = Promise.withResolvers<string[]>();
+    const outage = Promise.withResolvers<void>();
+    const recovered: string[] = [];
     const refusals: string[] = [];
     const run = (owner: typeof claw.authority) =>
       startMailboxReader({
@@ -205,11 +297,24 @@ describe("mailbox reader callbacks", () => {
           signer: claw.device,
           fetchImpl: async (input, init) => {
             const req = new Request(input, init);
+            const url = new URL(req.url);
             if (req.method === "POST") {
-              ack.resolve(new URL(req.url).searchParams.getAll("incorrect_email"));
+              const ids = url.searchParams.getAll("incorrect_email");
+              if ((await req.json()).cursor === "1") {
+                if (owner === claw.authority) {
+                  return new Response(null, { status: 503 });
+                }
+                recovered.push(...ids);
+              } else {
+                ack.resolve(ids);
+              }
               return new Response(null, { status: 204 });
             }
-            return Response.json({ messages, cursor: "2" });
+            const cursor = extended ? "3" : "2";
+            return Response.json({
+              messages: url.searchParams.get("after") === cursor ? [] : messages,
+              cursor,
+            });
           },
         }),
         onEffects: async () => {
@@ -223,20 +328,34 @@ describe("mailbox reader callbacks", () => {
             failed.resolve();
           }
         },
-        log: { info: vi.fn(), warn: vi.fn() },
+        log: {
+          info: vi.fn(),
+          warn: (line) => {
+            if (line.includes("503")) {
+              outage.resolve();
+            }
+          },
+        },
       });
     reader = run(claw.authority);
+    if (extended) {
+      await outage.promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
     await failed.promise;
     reader.stop();
     vi.setSystemTime(Date.now() + 3_000);
     const restored = createOpenClawIdAuthority(claw.store);
     const { message_id: id, expires_at: expiresAt } = messages[0]!;
     expect((await restored.load())!.discovery.pending_mailbox_ack).toEqual({
-      cursor: finalRefusal ? "2" : null,
-      incorrectEmail: [{ id, expiresAt }],
+      cursor: finalRefusal ? "2" : extended ? "1" : null,
+      incorrectEmail: [...(extended ? [prior] : []), { id, expiresAt }],
     });
     reader = run(restored);
     expect(await ack.promise).toEqual([id]);
+    if (extended) {
+      expect(recovered).toEqual([prior.id, id]);
+    }
     expect(refusals).toEqual(
       finalRefusal ? ["incorrect_email"] : ["incorrect_email", "invite_used"],
     );
