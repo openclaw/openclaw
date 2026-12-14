@@ -26,6 +26,7 @@ import type { WebchatReplyMediaRequesterContext } from "./chat-reply-media.js";
 import { createChatSendLateFollowupDisposition } from "./chat-send-late-followup.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { createChatSendLateReplyFinalizer } from "./chat-send-source-finalization.js";
+import type { BoundCommittedMediaSettlement } from "./chat-transcript-media-enrichment.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export function createChatSendTurnAdoptionLifecycle(params: {
@@ -52,6 +53,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   armOperatorRunCancellation?: () => void;
   retireOperatorRunCancellation?: () => void;
   recordQueuedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
+  settleCommittedMedia?: BoundCommittedMediaSettlement;
 }): {
   lifecycle: TurnAdoptionLifecycle;
   isEnqueued: () => boolean;
@@ -157,6 +159,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         accountId: params.accountId,
         context: params.context,
         session: params.session,
+        settleCommittedMedia: params.settleCommittedMedia,
       });
   const lateFollowup = createChatSendLateFollowupDisposition({
     runId: params.runId,

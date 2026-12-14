@@ -344,8 +344,6 @@ async function runEmbeddedAgentForSession(
               return admitRuntime(configuredGeneration);
             })
             .catch((error: unknown) => {
-              // A refreshed generation may already have executed tools. Only the first
-              // acquisition can prove that this candidate never entered execution.
               if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
                 if (error.admissionBlocked) {
                   params.releaseUnstartedProbe?.();
@@ -477,6 +475,8 @@ async function runEmbeddedAgentForSession(
                   notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
                 onDeclined: () =>
                   notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
+                onProgress: noteLaneTaskProgress,
+                watchdog: params.replyOperation?.watchdog,
               });
               if (hookResult?.handled) {
                 return {
