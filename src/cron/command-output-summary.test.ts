@@ -66,6 +66,14 @@ describe("cron command output summaries", () => {
     );
   });
 
+  it("redacts an entire action URL token containing angle brackets", () => {
+    const summary = "Visit https://example.com/device?state=opaque<part>fixture-suffix to continue";
+
+    expect(redactCronCommandSummaryForExternalDelivery(summary)).toBe(
+      "Visit [redacted-url] to continue",
+    );
+  });
+
   it("masks token assignments on action-required lines before external delivery", () => {
     const summary =
       "action-required output preserved:\nLog in with token=opaque-secret-value\n\nLog in with token=opaque-secret-value";

@@ -1,4 +1,6 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
+import { applyMarkdownTextEdits } from "../../packages/markdown-core/src/ir-spans.js";
+import { scanReasoningTags } from "../../packages/markdown-core/src/reasoning-tags-batch.js";
 import {
   prepareAgentRunReplyText,
   prepareAgentRunTerminalReply,
@@ -10,6 +12,7 @@ import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { escapeHtml } from "../shared/html-escape.js";
+import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import { isScheduledBackupCommand } from "./backup-command.js";
 import {
   buildCronCommandSummary,
@@ -98,6 +101,25 @@ function buildDiagnostics(params: {
   };
 }
 
+function escapeCommandReasoningTags(text: string | undefined): string | undefined {
+  if (!text?.includes("<")) {
+    return text;
+  }
+  const { tags } = scanReasoningTags(text);
+  if (tags.length === 0) {
+    return text;
+  }
+  const code = findCodeRegions(text);
+  const edits = tags
+    .filter(({ index }) => !isInsideCode(index, code))
+    .map(({ index, text: tag }) => ({
+      start: index,
+      end: index + tag.length,
+      text: escapeHtml(tag),
+    }));
+  return applyMarkdownTextEdits(text, edits).text;
+}
+
 function prepareCronCommandOutput(
   result: SpawnResult,
   status: CronRunStatus,
@@ -125,9 +147,8 @@ function prepareCronCommandOutput(
     return {
       summary: buildCronCommandSummary(streams),
       // Keep diagnostics that resemble markup visible through the channel renderer.
-      announcementText: redactCronCommandSummaryForExternalDelivery(announcement)?.replace(
-        /<\/?[a-z][^<>\r\n]*>/gi,
-        escapeHtml,
+      announcementText: escapeCommandReasoningTags(
+        redactCronCommandSummaryForExternalDelivery(announcement),
       ),
     };
   }

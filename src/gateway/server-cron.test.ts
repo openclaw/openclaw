@@ -1677,8 +1677,13 @@ describe("buildGatewayCronService", () => {
     },
     {
       output: "<think>Visit https://example.com/device</think>",
-      text: "&lt;think&gt;Visit [redacted-url]&lt;/think&gt;",
-      historyOutput: "<think>Visit [redacted-url]</think>",
+      text: "&lt;think&gt;Visit [redacted-url]",
+      historyOutput: "<think>Visit [redacted-url]",
+    },
+    {
+      output: "Expected `<item>` and `<think>`",
+      text: "Expected `<item>` and `<think>`",
+      historyOutput: "Expected `<item>` and `<think>`",
     },
   ])(
     "keeps failed command diagnostics visible in chat: %#",

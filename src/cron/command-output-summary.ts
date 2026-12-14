@@ -13,7 +13,7 @@ const ACTION_LINE_PATTERNS = [
   /\bauth(?:enticate|orize)\s+(?:at|with|using)\b/i,
   /\bhttps?:\/\/[^\s]+\/(?:device|activate|login|oauth|authorize|auth)\b/i,
 ];
-const URL_PATTERN = /\b(?:https?:\/\/|www\.)[^\s<>]+/gi;
+const URL_PATTERN = /\b(?:https?:\/\/|www\.)\S+/gi;
 const CODE_PATTERN = /\b[A-Z0-9]{4}(?:[- ][A-Z0-9]{3,8}){1,4}\b/g;
 const UNSEPARATED_CODE_PATTERN = /\b[A-Z0-9]{6,12}\b/g;
 const SECRET_ASSIGNMENT_PATTERN =
