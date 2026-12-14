@@ -46,6 +46,7 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
@@ -526,7 +527,7 @@ async function notifyOnExit(
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
           ).finally(() => {
-            delete session.notifyOnExitRemoval;
+            settleNotifyOnExit(session);
             release?.();
           });
         }),

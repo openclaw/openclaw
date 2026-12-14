@@ -147,6 +147,7 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
+const pendingYieldWakes = new Set<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
@@ -265,7 +266,10 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
 }
 
 export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
-  for (const session of listExecSessionsForCancellation()) {
+  for (const session of [
+    ...Array.from(activeExecSessions.values(), (active) => active.session),
+    ...pendingYieldWakes,
+  ]) {
     if (
       session.yieldWaiterRunId !== runId ||
       !matchesProcessOwner(session, { agentId, sessionKey })
@@ -585,6 +589,14 @@ export function recordNotifyOnExitRemoval(
     return;
   }
   session.notifyOnExitRemoval = remove;
+  if (session.yieldWaiterRunId) {
+    pendingYieldWakes.add(session);
+  }
+}
+
+export function settleNotifyOnExit(session: ProcessSession) {
+  pendingYieldWakes.delete(session);
+  delete session.notifyOnExitRemoval;
 }
 
 function matchesProcessOwner(
@@ -733,6 +745,7 @@ function resetProcessRegistryForTests() {
     active.settled?.resolve();
   }
   activeExecSessions.clear();
+  pendingYieldWakes.clear();
   observeDurableProcesses = undefined;
   stopSweeper();
 }

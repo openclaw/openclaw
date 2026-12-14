@@ -66,7 +66,9 @@ export async function prepareAdoptedDurableProcessNotification(
         session.notifyOnExit = false;
         return;
       }
-      markProcessAwaitedByYield(session, run.runId);
+      if (session.resumesYieldedRun === undefined) {
+        markProcessAwaitedByYield(session, run.runId);
+      }
     }
     session.notifySessionTarget = target;
   } catch {

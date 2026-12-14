@@ -24,6 +24,7 @@ import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   addSession,
+  deleteSession,
   hasExecYieldWake,
   markExited,
   recordNotifyOnExitRemoval,
@@ -745,6 +746,7 @@ describe("requester yield ownership", () => {
         markExited(service, 0, null, "completed");
         recordNotifyOnExitRemoval(service, cancel);
         delete service.sessionKey;
+        deleteSession(service.id);
       }
       expect(await markSubagentRunTerminated({ runId, reason: "killed" })).toBe(1);
       expect(hasExecYieldWake(chat)).toBe(false);
