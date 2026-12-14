@@ -83,8 +83,6 @@ it.for(["before-ready", "success", "failure"] as const)(
             await observed;
             if (expectedDisposalFailure) {
               await expect(acquiredOwner.dispose()).rejects.toBe(failure);
-              // No process or preparation existed. Remove only this exact
-              // empty generation retained for the rejected borrower.
               expect(child.pid).toBeUndefined();
               const directory = acquiredOwner.descriptor.directory;
               expect(await fs.promises.readdir(directory)).toEqual(["package.json"]);
@@ -135,7 +133,6 @@ it.for(["before-ready", "success", "failure"] as const)(
         command.resolve(value);
       }
 
-      // Only native Promise continuations remain; drain them before close.
       await nextEventLoopTurn();
       expect(events).toEqual(["attached"]);
       expect(child.listenerCount("message")).toBe(initialMessages + 1);

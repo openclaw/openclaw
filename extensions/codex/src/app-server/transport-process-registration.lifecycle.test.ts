@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { setImmediate } from "node:timers/promises";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
@@ -138,6 +140,26 @@ it("keeps startup pending until the durable registration commits", async (ctx) =
   expect(state.rows.size).toBe(1);
   exit(spawned);
   await closeCodexAppServerTransportAndWait(spawned);
+  expect(state.rows.size).toBe(0);
+});
+
+it("releases the launch scope while the child registration remains live", async (ctx) => {
+  const spawned = createRegistrationChild(ctx);
+  const context = new AsyncLocalStorage<object>();
+  async function registerInTurn() {
+    const turn = {};
+    const { registered } = await context.run(turn, () => startRegistration(spawned));
+    await registered;
+    return new WeakRef(turn);
+  }
+  try {
+    await expectCollected(await registerInTurn());
+    expect(state.rows.size).toBe(1);
+    expect(spawned.exitCode).toBeNull();
+  } finally {
+    exit(spawned);
+    await closeCodexAppServerTransportAndWait(spawned);
+  }
   expect(state.rows.size).toBe(0);
 });
 

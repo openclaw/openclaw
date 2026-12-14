@@ -332,12 +332,15 @@ async function runPreparedCliAgentOwned(
       ],
     });
 
-  const finishAgentEndHook = (
+  const finishAgentEndHook = async (
     messages: unknown[],
     error?: string,
     completedTurn?: AgentHarnessHookContext["completedTurn"],
-  ) =>
-    runCliAgentEndHook(params, {
+  ) => {
+    if (params.beforePrompt && hookRunner?.hasHooks("agent_end")) {
+      await params.beforePrompt();
+    }
+    return runCliAgentEndHook(params, {
       event: {
         messages,
         success: error === undefined,
@@ -347,6 +350,7 @@ async function runPreparedCliAgentOwned(
       ctx: { ...hookContext, completedTurn },
       hookRunner,
     });
+  };
   const finishFailedAgentEndHook = (error: unknown) =>
     finishAgentEndHook(buildAgentEndMessages(), formatErrorMessage(error));
 
@@ -677,6 +681,8 @@ async function runPreparedCliAgentOwned(
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
+          // Only a request that sent the reseed records its view; a resumed session saw none.
+          contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
@@ -777,6 +783,9 @@ async function runPreparedCliAgentOwned(
     const gateImages = inspectedForkImages?.length
       ? [...inspectedForkImages, ...(promptImages ?? [])]
       : promptImages;
+    if (params.beforePrompt && hookRunner?.hasHooks("before_agent_run")) {
+      await params.beforePrompt();
+    }
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {
@@ -796,6 +805,9 @@ async function runPreparedCliAgentOwned(
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
+      await params.beforePrompt();
+    }
     runAgentHarnessLlmInputHook({
       event: {
         runId: params.runId,

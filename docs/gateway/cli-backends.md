@@ -62,6 +62,8 @@ Deprecated catalog models are not added at sign-in; an existing entry for one is
 
 When the same native CLI session resumes, its next turn includes bounded conversation updates committed by OpenClaw since its previous input. These include cron results, Talk utterances and consult replies, and completion announcements. The updates prefix that turn's message; the system prompt and stored user text stay unchanged. A new or replacement native session still follows the [history account boundary](#history-account-boundaries).
 
+When a switch or fallback into Claude CLI starts a fresh native session, its recovered history is the bounded view described in [History after a switch](/concepts/model-failover#history-after-a-switch) instead of the newest messages. The history account boundary below still applies.
+
 When an account change starts a fresh native Claude session in an existing chat, its first turn receives the same kind of note about earlier messages in the chat. Claude can read that history on demand through `sessions_history` when tool policy allows it; OpenClaw never automatically replays raw transcript content or durable context to a different account than the one recorded for the session. A brand-new chat has no earlier-message note.
 
 The gateway service must have the CLI on its `PATH`. If a deployment needs a
@@ -696,7 +698,7 @@ imageMode: "repeat"
 
 For path-based input, OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths.
 
-On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. If the child starts without a compatible native checkpoint, its first turn can still receive images from the spawning message and from steering the parent accepted during that turn. If a child delegates again during its first turn, the next child can receive the requester images it actually received, whether the first child resumed a checkpoint or started fresh. The child’s own images take priority. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
+On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. If the child starts without a compatible native checkpoint, its first turn can still receive images from the spawning message and from steering the parent accepted during that turn. If a child delegates again during its first turn, the next child can receive the requester images it actually received, whether the first child resumed a checkpoint or started fresh. The child’s own images take priority. Numbered captions identify which requester images belong to each message, and the handoff lists the images actually attached so a missing image cannot shift a later correction. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
 

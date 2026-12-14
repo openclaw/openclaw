@@ -195,12 +195,12 @@ Selecting a cloud profile or paired device is available only to Gateway-side vis
 
 `agents.defaults.subagents.delegationMode` controls prompt guidance only; it does not change tool policy or enforce delegation. With no explicit setting, OpenClaw uses `prefer` in each agent's main session and `suggest` in every other session.
 
-- `suggest`: keep the standard prompt nudge to use sub-agents for larger or slower work.
-- `prefer`: tell the agent to stay responsive and delegate anything more involved than a direct reply through `sessions_spawn`.
+- `suggest`: keep the standard prompt nudge: work directly, and use sub-agents only when asked or for independent parallel work.
+- `prefer`: add a **Delegation** section that tells the agent to stay responsive, delegate through `sessions_spawn` when asked or for independent parallel work, and run its own builds and tests, collecting long ones in the parent.
 
 An explicit default or per-agent setting always wins, including `suggest` in a main session and `prefer` elsewhere. Per-agent overrides use `agents.entries.*.subagents.delegationMode`.
 
-In either mode, delegated work is work that can run in parallel with the parent or would keep its turn busy for long; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
+In either mode, delegated work is work the user asked to delegate or that can run in parallel with the parent; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work, runs its own builds and tests (collecting long ones itself), and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
 
 ```json5
 {
@@ -392,14 +392,26 @@ appears in the transcript.
 
 Use the optional `message` field for private context that the resumed turn
 should receive. This does not send a message to another session; use
-`sessions_send` when available for inter-session communication. OpenClaw sends
-a waiting reply when an interactive turn would otherwise end silently;
-`acknowledgment` supplies its text.
-This waiting reply is not sent to the user from sub-agent, heartbeat, or silent
-turns, and it does not replace a reply or
-message already delivered during the turn. This host-owned waiting status
-bypasses message-tool-only source suppression; ordinary model replies remain
-private unless the model sends them through the message tool.
+`sessions_send` when available for inter-session communication. When an
+interactive turn yields with an `acknowledgment`, OpenClaw sends that text as a
+waiting reply. A yield without one stays quiet, unless a user message was
+steered into the running turn and has no visible reply yet:
+
+- The first `sessions_yield` call without `acknowledgment` returns
+  `acknowledgment_required`. This is guidance, not an error, and the turn stays
+  active. Reply with the message tool, or call `sessions_yield` again with a
+  short `acknowledgment`. Finished command results and no-wait outcomes are
+  returned normally, without this extra step.
+- If the turn still ends waiting with no reply to that message, OpenClaw sends
+  one generic waiting status so the user knows the work continues.
+
+Sub-agent and cron turns never get this check. Waiting replies are not sent from
+silent turns, or from heartbeat turns that no user message was steered into,
+and they do not replace a reply or message already delivered during the turn
+(for a steered message, delivered after it arrived). Progress-card edits and
+progress-only (`final: false`) sends do not count as a reply. This host-owned waiting status bypasses
+message-tool-only source suppression; ordinary model replies remain private
+unless the model sends them through the message tool.
 
 On native Codex harness turns, `wait_agent` keeps the current turn active and
 is reserved for an intentional same-turn wait when the immediate next step is

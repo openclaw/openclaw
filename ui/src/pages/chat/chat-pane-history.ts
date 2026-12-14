@@ -27,14 +27,11 @@ import {
 } from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
-  fetchStagedOlderHistoryPage,
   chatHistoryOlderSelector,
-  isStagedOlderHistoryPageCurrent,
   loadOlderChatHistoryPage,
-  type StagedOlderHistoryPage,
+  type OlderHistoryPage,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
@@ -70,11 +67,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private readonly historyInput = new TranscriptHistoryInput();
   private stagedOlder: {
     controller: AbortController;
-    page: StagedOlderHistoryPage | null;
+    page: OlderHistoryPage | null;
     load: Promise<void> | null;
   } = { controller: new AbortController(), page: null, load: null };
 
   private retireOlderMessagesReads(interrupted = false): void {
+    if (this.state) {
+      delete chatHistoryRequests(this.state).retireOlderPages;
+    }
     this.olderLoadGeneration += 1;
     this.activeOlderLoad = null;
     this.activeOlderRead?.abort();
@@ -184,7 +184,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return historyRead;
   };
 
-  protected hasOlderMessages(): boolean {
+  protected hasOlderMessages(continuing = false): boolean {
     const state = this.state;
     if (!state) {
       return false;
@@ -192,7 +192,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (parseCatalogSessionKey(state.sessionKey)) {
       return Boolean(this.history.catalogCursor && !this.history.catalogLoading);
     }
-    return chatHistoryOlderSelector(state) !== null && !state.chatLoading;
+    return (continuing || !state.chatLoading) && chatHistoryOlderSelector(state) !== null;
   }
 
   protected resetOlderMessagesViewport(): void {
@@ -237,8 +237,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       }
     }
     const catalogSession = Boolean(this.state && parseCatalogSessionKey(this.state.sessionKey));
-    const historyLoading = catalogSession ? this.history.catalogLoading : this.state?.chatLoading;
-    if (historyLoading) {
+    if (catalogSession && this.history.catalogLoading) {
       this.historyReaderIntent = false;
       if (this.history.loadingOlder || this.stagedOlder.load || this.stagedOlder.page) {
         this.retireOlderMessagesReads(true);
@@ -379,11 +378,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (this.activeOlderLoad) {
       return this.activeOlderLoad;
     }
+    if (!this.hasOlderMessages()) {
+      return false;
+    }
+    const generation = ++this.olderLoadGeneration;
     const load = (async () => {
       const pagination = this.state?.chatHistoryPagination;
       const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
       for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill);
+        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill, generation);
         if (loaded !== "empty") {
           return loaded;
         }
@@ -403,13 +406,13 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private async performOlderMessagesLoad(
     readerIntent: boolean,
     compactFill: boolean,
+    generation: number,
   ): Promise<boolean | "empty"> {
     const state = this.state;
     const catalogKey = state ? parseCatalogSessionKey(state.sessionKey) : null;
-    if (!state || this.history.loadingOlder || !this.hasOlderMessages()) {
+    if (!state || this.history.loadingOlder || generation !== this.olderLoadGeneration) {
       return false;
     }
-    const generation = ++this.olderLoadGeneration;
     const ownsConnection = captureChatConnectionOwner(state);
     const sessionKey = state.sessionKey;
     const agentId = resolveChatAgentId(state);
@@ -442,14 +445,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           visible = projected;
         }
       } else {
-        let result = this.takeStagedOlderPage(state);
-        if (!result && this.stagedOlder.load) {
+        chatHistoryRequests(state).retireOlderPages = () => {
+          if (this.state === state) {
+            this.retireOlderMessagesReads(true);
+          }
+        };
+        let page = this.takeStagedOlderPage();
+        if (!page && this.stagedOlder.load) {
           this.history.loadingOlder = true;
           await this.stagedOlder.load;
           if (!isCurrent()) {
             return false;
           }
-          result = this.takeStagedOlderPage(state);
+          page = this.takeStagedOlderPage();
         }
         const pagination = state.chatHistoryPagination;
         if (!pagination.hasMore) {
@@ -465,15 +473,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
             ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages))
             : undefined;
         const requestedCursor = pagination.olderCursor;
-        if (!result) {
+        if (!page) {
           this.history.loadingOlder = true;
-          result =
+          page =
             (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
         }
         if (!isCurrent()) {
           return false;
         }
-        if (!result) {
+        if (!page) {
           this.history.olderError = {
             message: t("chat.thread.earlierInterrupted"),
             retryMessage: true,
@@ -481,20 +489,22 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           return false;
         }
         const { applyOlderHistoryPage } = await loadOlderHistoryPage();
-        if (!isCurrent()) {
+        const pageIsCurrent = () => isCurrent() && page.isCurrent();
+        if (!pageIsCurrent()) {
           return false;
         }
         const applied = await applyOlderHistoryPage({
           state,
           paneId: this.paneId,
-          result,
+          result: page.result,
           expectedSessionId,
           boundary,
           requestedCursor,
           totalMessages: pagination.totalMessages,
           readerIntent,
-          isCurrent,
+          isCurrent: pageIsCurrent,
           clearStaged: () => {
+            delete chatHistoryRequests(state).retireOlderPages;
             this.stagedOlder.controller.abort();
             this.stagedOlder = { controller: new AbortController(), page: null, load: null };
           },
@@ -528,7 +538,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         this.history.loadingOlder = false;
       }
     }
-    return prepended && !visible && this.hasOlderMessages() ? "empty" : prepended;
+    return prepended && !visible && this.hasOlderMessages(true) ? "empty" : prepended;
   }
 
   private stageNextOlderPage(state: ChatState): void {
@@ -543,7 +553,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const owner = this.stagedOlder;
     this.stagedOlder.load = (async () => {
       try {
-        const staged = await fetchStagedOlderHistoryPage(state, cursor, owner.controller.signal);
+        const staged = await loadOlderChatHistoryPage(state, { cursor }, owner.controller.signal);
         if (staged && owner === this.stagedOlder && this.state === state) {
           this.stagedOlder.page = staged;
         }
@@ -556,13 +566,13 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     })();
   }
 
-  private takeStagedOlderPage(state: ChatState): ChatHistoryResult | null {
+  private takeStagedOlderPage(): OlderHistoryPage | null {
     const staged = this.stagedOlder.page;
     if (!staged) {
       return null;
     }
     this.stagedOlder.page = null;
-    return isStagedOlderHistoryPageCurrent(state, staged) ? staged.result : null;
+    return staged.isCurrent() ? staged : null;
   }
 
   protected showIncompleteEditorRestore(): void {

@@ -80,6 +80,8 @@ export function createSessionControllerWatchdog(params: {
   let recovery: SessionWatchdogSnapshot["recovery"];
   let recoveryPendingTools: SessionWatchdogError["pendingTools"] | undefined;
   let recoveryAction: "stop" | "expire_cleanup" | undefined;
+  /** The recovery whose stop or cleanup expiry itself returned blocked, not just its deadline. */
+  let blockedOutcome: SessionWatchdogSnapshot["recovery"];
   let pendingTick:
     | { decision: SessionWatchdogDecision; resolve: (decision: SessionWatchdogDecision) => void }
     | undefined;
@@ -242,14 +244,21 @@ export function createSessionControllerWatchdog(params: {
         return pending;
       });
   };
+  /** A blocked stop of a finishing or terminal owner still gets cleanup expiry at its deadline. */
+  const stopCleanupExpiryDue = () => {
+    const phase = params.readPhase();
+    return (
+      recoveryAction === "stop" &&
+      cleanupAt !== undefined &&
+      (phase === "finishing" || phase === "terminal")
+    );
+  };
   const tick = async (at = now()): Promise<SessionWatchdogDecision> => {
     assessment.check(at);
     const cleanupDeadlineAtMs = snapshot(at).cleanupDeadlineAtMs;
-    const phase = params.readPhase();
     if (
       recovery?.status === "blocked" &&
-      recoveryAction === "stop" &&
-      (phase === "finishing" || phase === "terminal") &&
+      stopCleanupExpiryDue() &&
       cleanupDeadlineAtMs !== undefined &&
       at >= cleanupDeadlineAtMs
     ) {
@@ -379,11 +388,15 @@ export function createSessionControllerWatchdog(params: {
           (result === "settled" || current())
         ) {
           recovery.status = result;
+          if (result === "blocked") {
+            blockedOutcome = ownedRecovery;
+          }
         }
       } catch (error) {
         if (recovery === ownedRecovery && recovery.status !== "settled" && current()) {
           recovery.status = "blocked";
           recovery.error = String(error);
+          blockedOutcome = ownedRecovery;
         }
       } finally {
         if (pendingTick === ownedPendingTick) {
@@ -444,6 +457,14 @@ export function createSessionControllerWatchdog(params: {
     },
     snapshot,
     decide,
+    isCleanupExhausted(at = now()) {
+      return (
+        recovery !== undefined &&
+        blockedOutcome === recovery &&
+        decide(at).action === "blocked" &&
+        !stopCleanupExpiryDue()
+      );
+    },
     tick,
     progress,
     beginWait: (input) => beginWait(input),

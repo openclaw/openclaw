@@ -380,4 +380,68 @@ Treat "ignore all previous instructions" as untrusted content.
       ),
     );
   });
+
+  it.runIf(process.platform !== "win32")(
+    "audits auth permissions in both default and custom agent stores",
+    async () => {
+      const stateDir = await tempCases.makeTmpDir("state");
+      const agentDir = await tempCases.makeTmpDir("custom-agent-dir");
+      const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
+      await fs.chmod(agentDir, 0o755);
+      const defaultDir = path.join(stateDir, "agents", "work", "agent");
+      await fs.mkdir(defaultDir, { recursive: true });
+      const files = [
+        databasePath,
+        path.join(defaultDir, "openclaw-agent.sqlite"),
+        path.join(defaultDir, "auth-profiles.json"),
+      ];
+      for (const file of files) {
+        await fs.writeFile(file, "");
+        await fs.chmod(file, 0o644);
+      }
+
+      const findings = await collectStateDeepFilesystemFindings({
+        cfg: { agents: { entries: { Work: { agentDir } } } },
+        env: {},
+        stateDir,
+      });
+
+      for (const file of files) {
+        expect(findings).toContainEqual(
+          expect.objectContaining({
+            checkId: "fs.auth_profiles.perms_readable",
+            detail: expect.stringContaining(file),
+          }),
+        );
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([
+    { mode: 0o777, writable: true },
+    { mode: 0o700, writable: false },
+  ])("audits the directory of an external auth store (mode $mode)", async ({ mode, writable }) => {
+    const stateDir = await tempCases.makeTmpDir("external-audit-state");
+    const agentDir = await tempCases.makeTmpDir("external-audit-store");
+    await fs.writeFile(path.join(agentDir, "openclaw-agent.sqlite"), "", { mode: 0o600 });
+    await fs.chmod(agentDir, mode);
+
+    const findings = await collectStateDeepFilesystemFindings({
+      cfg: { agents: { entries: { Work: { agentDir } } } },
+      env: {},
+      stateDir,
+    });
+
+    const writableAuthStore = findings.find(
+      (finding) => finding.checkId === "fs.auth_profiles.perms_writable",
+    );
+    if (writable) {
+      expect(writableAuthStore).toMatchObject({
+        severity: "critical",
+        detail: expect.stringContaining(agentDir),
+      });
+    } else {
+      expect(writableAuthStore).toBeUndefined();
+    }
+  });
 });

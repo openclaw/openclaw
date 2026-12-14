@@ -30,6 +30,10 @@ import {
 import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/postgres-index-ordering.ts";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
 import { AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL } from "../src/state/openclaw-agent-search-schema.ts";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../src/state/openclaw-schema-versions.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
   TASK_RUN_INDEX_RETIREMENT_V24_SQL,
@@ -44,6 +48,7 @@ import {
   WORKSPACE_CAS_TABLES,
 } from "../src/state/openclaw-state-db-schema-v35-workspace-cas.ts";
 import { listOpenClawStateFeatureSchemas } from "../src/state/openclaw-state-feature-schema.ts";
+import { withLegacySubagentMaintenanceProtected } from "../src/state/openclaw-state-schema-runtime.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { formatGeneratedModule } from "./lib/format-generated-module.mts";
 import { checkAgentPostgresBehavior } from "./lib/postgres-agent-conformance.mts";
@@ -249,7 +254,18 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(fs.readFileSync(path.join(root, `src/state/openclaw-${name}-schema.sql`), "utf8"));
+      // SQLite permits same-version additive columns/indexes; PostgreSQL v42 seals exact catalogs.
+      // Adopt subagent_runs.maintenance_protected and its partial index with the next state migration.
+      const rawSchemaSql = fs.readFileSync(
+        path.join(root, `src/state/openclaw-${name}-schema.sql`),
+        "utf8",
+      );
+      const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
+      db.exec(
+        name === "state" && stateSchemaVersion === 42
+          ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
+          : rawSchemaSql,
+      );
       if (name === "state") {
         for (const fragment of fragments) {
           db.exec(fragment.sql());
@@ -262,6 +278,22 @@ export async function generatePostgresSchemas(
     }
     const data = catalogs[name]!;
     if (name === "agent") {
+      // SQLite permits extra indexes on downgrade; PostgreSQL v48 seals exact catalogs.
+      // Adopt this index with the next natural agent migration, preserving v48 DDL.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION === 48) {
+        for (const item of data.objects) {
+          if (
+            item.kind === "index" &&
+            item.name === "idx_agent_session_nodes_optional_references"
+          ) {
+            item.sql = null;
+            item.category = "same-version SQLite index";
+            item.reason =
+              "Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+            data.tables.find((table) => table.name === item.table)!.indexes--;
+          }
+        }
+      }
       translatePostgresTriggers(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
       if (sources) {
@@ -290,6 +322,7 @@ export async function generatePostgresSchemas(
         } else if (
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
+          item.category !== "same-version SQLite index" &&
           [
             "table",
             "column",

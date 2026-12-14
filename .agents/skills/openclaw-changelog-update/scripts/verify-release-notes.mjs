@@ -134,7 +134,8 @@ Options:
                         Ignore an existing exact-range snapshot and rebuild it.
   --main-ref <ref>      Canonical mainline used to replace backport PRs.
   --release-branch <ref>
-                        Ref whose history must contain the generation target.
+                        Canonical branch whose history must contain the generation target.
+                        Unqualified names accept local or origin/<ref> history.
   --source-ref <ref>    Read initial notes from an immutable Git commit; read-only.
   --seed-ref <ref>      Use an existing release section as editorial input.
   --shipped-ref <tag>   Exclude PRs already recorded by this shipped tag; repeatable.
@@ -2064,6 +2065,64 @@ function completeRelationship(node, name) {
     : undefined;
 }
 
+// GitHub no longer resolves #217632. PR #222289 records the authenticated closure
+// and timeline corroborating this historical record, not a live GitHub identity.
+export function recoverIssue217632({ nodes, notFound }, source) {
+  const number = 217632;
+  const pullRequest = 217674;
+  const mergeCommit = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
+  const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
+  if (nodes.has(number) || !notFound.has(number)) {
+    return;
+  }
+  const covered = source.activeCommits.find(
+    (commit) =>
+      (commit.hash === mergeCommit || commit.hash === carrier) &&
+      commit.pullRequests.includes(pullRequest),
+  );
+  if (!covered) {
+    return;
+  }
+  const pr = nodes.get(pullRequest);
+  const exactMergeTarget = source.target === mergeCommit;
+  if (
+    pr?.__typename !== "PullRequest" ||
+    pr.mergeCommit?.oid !== mergeCommit ||
+    pr.mergedAt !== "2026-12-10T19:56:05Z" ||
+    (!exactMergeTarget && !mergedByTarget("2026-12-10T19:56:07Z", source.targetTimestamp)) ||
+    [...nodes.values()].some(
+      (node) =>
+        node.__typename === "PullRequest" &&
+        node.number !== pullRequest &&
+        node.closingIssuesReferences?.nodes.some((issue) => issue.number === number),
+    )
+  ) {
+    fail("could not verify the in-range closing PR #217674 for #217632");
+  }
+
+  const login = "RizulChauhan";
+  return {
+    __typename: "Issue",
+    number,
+    title:
+      "tsdown-memory-admission: error suggests OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB, but readHeapOverride() only reads OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB",
+    recordedThanks: [login],
+    closedByPullRequestsReferences: { nodes: [{ number: pullRequest }] },
+    historicalProvenance: {
+      number,
+      historicalIdentity: { __typename: "User", login },
+      githubEvent: {
+        id: 38935547974,
+        url: "https://api.github.com/repos/openclaw/openclaw/issues/events/38935547974",
+        timeline: "https://api.github.com/repos/openclaw/openclaw/issues/217632/timeline",
+      },
+      pullRequest,
+      mergeCommit,
+      coveredCommit: covered.hash,
+    },
+  };
+}
+
 export function recoverUnavailableIssues({
   numbers,
   nodes,
@@ -3283,11 +3342,26 @@ function main() {
     gitMergeBase(options.base, options.target);
   }
   const rootDir = process.cwd();
-  if (options.releaseBranch && !gitIsAncestor(options.target, options.releaseBranch)) {
-    fail(
-      `release notes target ${options.target} is not reachable from canonical release branch ${options.releaseBranch}; generate notes from that branch's frozen tip`,
-    );
+  if (options.releaseBranch) {
+    const releaseBranches = [options.releaseBranch];
+    if (
+      !options.releaseBranch.startsWith("refs/") &&
+      !options.releaseBranch.startsWith("origin/")
+    ) {
+      releaseBranches.push(`refs/remotes/origin/${options.releaseBranch}`);
+    }
+    if (
+      !releaseBranches.some((ref) => {
+        const commit = gitCommit(ref);
+        return commit ? gitIsAncestor(options.target, commit) : false;
+      })
+    ) {
+      fail(
+        `release notes target ${options.target} is not reachable from canonical release branch ${options.releaseBranch}; generate notes from that branch's frozen tip`,
+      );
+    }
   }
+
   if (options.historicalIssueSnapshotPath) {
     const input = realpathSync(options.historicalIssueSnapshotPath);
     const base = git(["rev-parse", options.base + "^{commit}"]);
@@ -3508,6 +3582,13 @@ function main() {
       recordBase: historicalRecordBase,
       source,
     });
+    if (!historicalEvidence && parseReleaseVersion(options.version)?.channel === "stable") {
+      const historicalIssue = recoverIssue217632(resolution, source);
+      if (historicalIssue) {
+        resolution.nodes.set(historicalIssue.number, historicalIssue);
+        source.recoveredIssues.push(historicalIssue.historicalProvenance);
+      }
+    }
     return resolution;
   };
   let { nodes } = resolveWithRecovery(references);

@@ -74,7 +74,6 @@ printf '%s\\n' "$body" | jq -cr "\${2:-.}"
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 5000,
-      // Only CLI fixtures and command lookup cross this boundary; no live auth/config.
       env: {
         PATH: `${dir}:${process.env.PATH ?? ""}`,
         HOME: dir,
