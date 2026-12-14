@@ -249,7 +249,7 @@ export function createRealtimeCallPlayback(params: {
         }
       },
       onResponseDone(error?: Error) {
-        if (error) {
+        if (error && pending?.checkIn) {
           finish(error);
           return;
         }

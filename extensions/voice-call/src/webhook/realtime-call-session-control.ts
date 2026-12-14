@@ -263,7 +263,7 @@ export function createRealtimeCallActivityController(params: {
           delivery,
         )
         .catch((error: unknown) => {
-          if (closed) {
+          if (closed || checkIn.state.checkIn !== delivery) {
             return;
           }
           if (consultsInFlight > 0) {

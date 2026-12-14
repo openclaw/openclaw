@@ -380,6 +380,7 @@ it("resumes speech idle when ordinary host speech fails without audio", async ()
   });
   request.onTranscript?.("assistant", "Connected", true);
   const result = handler.playVoicemail("call-1", "Leave the requested message")?.catch(String);
+  request.onResponseDone?.({ status: "incomplete", message: "Response interrupted" });
   await keepSilent(ws, 45);
   expect(await result).toContain("45 seconds");
   expect(endCall).not.toHaveBeenCalled();
@@ -418,7 +419,9 @@ it("keeps an answering caller connected and asks again at every later silence", 
     await vi.advanceTimersByTimeAsync(700);
     await sendFrames(ws, 1);
     expect(sendAudio).toHaveBeenCalled();
-    request.onResponseDone?.({ status: "cancelled" });
+    request.onResponseDone?.(
+      round === 0 ? { status: "failed", message: "Response interrupted" } : { status: "cancelled" },
+    );
     request.onTranscript?.("user", "Yes, I am still here", true);
     expect(endCall).not.toHaveBeenCalled();
   }
