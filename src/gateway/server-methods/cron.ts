@@ -494,7 +494,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             "name" in patch ||
             "description" in patch ||
             "displayName" in patch);
-      requiresRenewal = Boolean(authenticatedSave && needsReview);
+      requiresRenewal = Boolean(
+        (authenticatedSave && needsReview) ||
+        (sealed && replacesToolCap && (currentJob.runtimeAuthority || runtimeAuthority)),
+      );
       if (
         !authenticatedSave &&
         !takingOwnership &&

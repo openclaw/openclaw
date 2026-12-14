@@ -520,6 +520,7 @@ it.each(
         "resend-trigger",
         "change-trigger",
         "replace-tools",
+        "other-requester-tools",
       ] as const
     ).map((control) => ({ surface, control })),
   ),
@@ -559,7 +560,7 @@ it.each(
               }
             : control === "change-trigger"
               ? { trigger: { script: "return {fire:true};" } }
-              : control === "replace-tools"
+              : control === "replace-tools" || control === "other-requester-tools"
                 ? { payload: { kind: "agentTurn", toolsAllow: ["calendar_search"] } }
                 : { description: "Timing control metadata" };
     const changesAuthority = control === "change-trigger" || control === "replace-tools";
@@ -613,11 +614,20 @@ it.each(
         };
         const response = await callCron(context, "cron.update", { id: job.id, patch }, { client });
         const [ok, , error] = expectDefined(response.mock.calls[0], "control response");
-        expect(ok, error?.message).toBe(true);
+        if (control === "other-requester-tools") {
+          expect(ok).toBe(false);
+          expect(error?.details).toMatchObject({ code: "automation-edit-sign-in" });
+        } else {
+          expect(ok, error?.message).toBe(true);
+        }
       },
       { origin: { kind: "local" } },
     );
     const saved = expectDefined(await service.readJob(job.id), "saved control");
+    if (control === "other-requester-tools") {
+      expect(saved).toEqual(job);
+      return;
+    }
     expect(saved).toMatchObject(patch);
     expect(saved.runtimeAuthority).toEqual(changesAuthority ? replacement : runtimeAuthority);
     if (!changesAuthority) {
