@@ -118,14 +118,19 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-export function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string): void {
+export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+  const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    markProcessAwaitedByYield(session, runId);
+    const write = markProcessAwaitedByYield(session, runId);
+    if (write) {
+      writes.push(write);
+    }
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  await Promise.all(writes);
 }
 
 export function openExecYieldResume(chat: ExecChat) {

@@ -288,6 +288,7 @@ class SubagentRunManager extends SubagentLaunchManager {
       let updated = 0;
       const entriesByChildSessionKey = new Map<string, SubagentRunRecord>();
       const queuedCollectorRunIds: string[] = [];
+      const retiredWakes: Promise<void>[] = [];
       const publishTermination = () =>
         mutateSubagentRuns(
           [...runIds],
@@ -332,7 +333,9 @@ class SubagentRunManager extends SubagentLaunchManager {
             onPublished: (postimages) => {
               for (const [runId, entry] of postimages) {
                 if (entry) {
-                  retireExecYieldWake(runId, entry.childSessionKey, entry.childAgentId);
+                  retiredWakes.push(
+                    ...retireExecYieldWake(runId, entry.childSessionKey, entry.childAgentId),
+                  );
                   clearPublishedSwarmCollectorOutput(entry);
                 }
                 this.options.clearPendingLifecycleError(runId);
@@ -350,6 +353,7 @@ class SubagentRunManager extends SubagentLaunchManager {
         return 0;
       }
       releaseTerminalState();
+      await Promise.all(retiredWakes);
       for (const runId of queuedCollectorRunIds) {
         assertCurrent();
         if (markParams.runId === runId && markParams.withdrawQueuedReservation) {

@@ -67,7 +67,7 @@ export interface ProcessSession {
   agentId?: string;
   durable?: {
     observe: () => Promise<void>;
-    retireWake?: () => void;
+    setWakeRetired?: (retired: boolean) => Promise<void>;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
     finalize: () => Promise<void>;
@@ -200,7 +200,12 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
     return [];
   }
   return listChatRunningSessions(chat).filter(
-    (session) => !session.cancellationRequested && hasExitWake(session),
+    (session) =>
+      !session.cancellationRequested &&
+      (hasExitWake(session) ||
+        (session.resumesYieldedRun !== undefined &&
+          session.notifyOnExit === true &&
+          session.notifySessionTarget !== undefined)),
   );
 }
 
@@ -260,13 +265,16 @@ function queueProcessChange(session: ProcessSession) {
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
   session.yieldWaiterRunId = runId;
+  const rearm = session.resumesYieldedRun === false;
   if (!session.resumesYieldedRun) {
     session.resumesYieldedRun = true;
     queueProcessChange(session);
   }
+  return rearm ? session.durable?.setWakeRetired?.(false) : undefined;
 }
 
 export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  const writes: Promise<void>[] = [];
   for (const session of [
     ...Array.from(activeExecSessions.values(), (active) => active.session),
     ...pendingYieldWakes,
@@ -279,10 +287,14 @@ export function retireExecYieldWake(runId: string, sessionKey: string, agentId?:
     }
     delete session.yieldWaiterRunId;
     session.resumesYieldedRun = false;
-    session.durable?.retireWake?.();
+    const write = session.durable?.setWakeRetired?.(true);
+    if (write) {
+      writes.push(write);
+    }
     removeNotifyOnExit(session);
     queueProcessChange(session);
   }
+  return writes;
 }
 
 export function isProcessSessionIdTaken(id: string): boolean {

@@ -481,16 +481,23 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.doesNotMatch(JSON.stringify(log), /synthetic-env-secret/);
     const write = await tool.execute("write", { action: "write", sessionId: id, data: "input" });
     assert.match(JSON.stringify(write), /no interactive input/);
-    const adopted = getSession(id)!;
+    let adopted = getSession(id)!;
     assert.equal(adopted.independentService, true);
     assert.equal(hasExitWake(adopted), true);
     const chat = { agentId: "main", sessionKey };
-    markProcessAwaitedByYield(adopted, "restored-wait");
+    await markProcessAwaitedByYield(adopted, "restored-wait");
     assert.equal(hasExecYieldWake(chat), true);
-    retireExecYieldWake("restored-wait", sessionKey, chat.agentId);
+    await Promise.all(retireExecYieldWake("restored-wait", sessionKey, chat.agentId));
     assert.equal(hasExecYieldWake(chat), false);
     assert.equal(getSession(id), adopted);
-    markProcessAwaitedByYield(adopted, "new-wait");
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    adopted = getSession(id)!;
+    assert.equal(adopted.independentService, true);
+    assert.equal(hasExecYieldWake(chat), false);
+    await markProcessAwaitedByYield(adopted, "new-wait");
+    assert.equal((await store.list())[0]?.notificationSettled, false);
     assert.equal(hasExecYieldWake(chat), true);
     const running = await runWithSpawnBroker(undefined, () =>
       tool.execute("running", { action: "poll", sessionId: id }),

@@ -56,6 +56,7 @@ export async function prepareAdoptedDurableProcessNotification(
       return;
     }
     if (
+      session.resumesYieldedRun !== false &&
       isSubagentEnvelopeSession(sessionKey, { entry }) &&
       !isVisibleSpawnedSession(sessionKey, { entry })
     ) {
@@ -72,7 +73,7 @@ export async function prepareAdoptedDurableProcessNotification(
         return;
       }
       if (session.resumesYieldedRun === undefined) {
-        markProcessAwaitedByYield(session, run.runId);
+        await markProcessAwaitedByYield(session, run.runId);
       }
     }
     session.notifySessionTarget = target;
