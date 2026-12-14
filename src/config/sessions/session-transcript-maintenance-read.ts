@@ -91,13 +91,20 @@ export function readSessionTranscriptMaintenance(
         }
         const incremental = events !== undefined;
         if (!events) {
+          const candidates = new Set<number>();
           const navigation = readTranscriptReportNavigation(
             database,
             target.sessionId,
             fence?.beforeRawSeq,
+            {
+              type: customType,
+              candidates,
+            },
           );
           events = navigation.readCustomBranch(request.leafEntryId, customType, (seq) =>
-            readTranscriptReportEvent(database, target.sessionId, seq),
+            candidates.has(seq)
+              ? readTranscriptReportEvent(database, target.sessionId, seq)
+              : undefined,
           );
         }
         return {
