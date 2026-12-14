@@ -25,6 +25,7 @@ export type MailboxSink = {
   ) => Promise<AuthorityAccepted | AuthorityRefusal>;
   redeemNode: (redemption: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   memberBrowserRequest?: (message: MailboxMessage) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  canRedeemWithoutReceipt?(inviteId: string, email: string): boolean;
   pendingAck?: MailboxAck;
   saveCursor: (cursor: string | null, pendingAck?: MailboxAck) => Promise<void>;
 };
@@ -36,6 +37,14 @@ export function createMailboxSink(owner: OpenClawIdAuthority, clawId: string): M
     get pendingAck() {
       const current = owner.current();
       return current?.claw_id === clawId ? current.discovery.pending_mailbox_ack : undefined;
+    },
+    canRedeemWithoutReceipt(inviteId, email) {
+      const current = owner.current();
+      if (current?.claw_id !== clawId || !isRandomId(inviteId)) {
+        return false;
+      }
+      const audience = current.authority?.invites[inviteId]?.cap.audience;
+      return audience !== undefined && (audience.kind !== "email" || audience.value === email);
     },
     submit: (statement) => owner.submit(statement, "mailbox"),
     redeem: (redemption, sender) => owner.redeem(redemption, sender),
@@ -181,12 +190,7 @@ export function startMailboxReader(params: {
           }
         }
         let batch: ReceiveMailResponse | undefined;
-        if (
-          retry &&
-          pendingAck &&
-          pendingAck.cursor !== null &&
-          pendingAck.incorrectEmail.length < MAILBOX_PAGE_SIZE
-        ) {
+        if (retry && pendingAck && pendingAck.cursor !== null) {
           retry = false;
           const next = await read(pendingAck.cursor, 0).catch((error: unknown) => {
             params.log.warn(`openclaw-id: mailbox retry read failed: ${String(error)}`);
@@ -256,7 +260,13 @@ export function startMailboxReader(params: {
           }
           if (
             message.payload.kind === "invite_redemption" &&
-            incorrectEmail.length === MAILBOX_PAGE_SIZE
+            incorrectEmail.length === MAILBOX_PAGE_SIZE &&
+            message.from.account_id !== null &&
+            message.from.email !== null &&
+            !params.sink.canRedeemWithoutReceipt?.(
+              message.payload.redemption?.body?.invite_id,
+              message.from.email,
+            )
           ) {
             continue nextBatch;
           }
@@ -269,6 +279,9 @@ export function startMailboxReader(params: {
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
                 ) {
+                  if (incorrectEmail.length === MAILBOX_PAGE_SIZE) {
+                    throw new Error("Mailbox receipt batch is full");
+                  }
                   incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
                   complete = message === batch.messages.at(-1);
                   pendingAck = {

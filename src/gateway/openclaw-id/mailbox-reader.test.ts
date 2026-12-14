@@ -176,7 +176,7 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
-  it.each(["wrong email", "missing email", "restart near capacity"])(
+  it.each(["wrong email", "missing email", "restart near capacity", "last receipt"])(
     "delivers the intended redemption while the preceding ACK fails: %s",
     async (scenario) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -207,12 +207,16 @@ describe("mailbox reader callbacks", () => {
           { cap: second.cap, proofKey: second.proofKey },
           "tunnel",
         );
-        later.unshift(other);
         later.push(await mail("second", second));
-        ids.unshift(...Array.from({ length: 98 }, (_, i) => i.toString(16).padStart(32, "0")));
+      }
+      if (restart || scenario === "last receipt") {
+        later.unshift(other);
+        ids.unshift(
+          ...Array.from({ length: restart ? 98 : 99 }, (_, i) => i.toString(16).padStart(32, "0")),
+        );
         await sink.saveCursor(null, {
           cursor: "1",
-          incorrectEmail: ids.map((id) => ({ id, expiresAt: other.expires_at })),
+          incorrectEmail: ids.slice(0, 99).map((id) => ({ id, expiresAt: other.expires_at })),
         });
       }
       let failed = Promise.withResolvers<void>();
