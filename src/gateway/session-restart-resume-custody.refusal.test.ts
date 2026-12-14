@@ -10,6 +10,7 @@ import { createSubagentRegistrationRecord } from "../agents/subagents/registry/s
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import { initSubagentRegistry } from "../agents/subagents/registry/subagent-registry.js";
+import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -673,9 +674,15 @@ it.for([
       saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
       restore.mockRejectedValue(refusal("grant-revoked"));
 
-      await restartRecovery();
+      const warnings = await restartRecovery();
+      expect(
+        warnings.some((line) =>
+          line.includes("because the original requester incarnation could not be proven"),
+        ),
+      ).toBe(true);
+      expect(warnings.some((line) => line.includes("older than 7 days"))).toBe(false);
 
-      // Fresh-process SQLite readback confirms no debit, no receipt, and visibly held cohort.
+      // Fresh-process SQLite readback confirms no debit, no receipt, and visibly held cohort with all recorded fields.
       const freshReadRaw = execFileSync(
         "node",
         [
@@ -688,7 +695,12 @@ it.for([
            const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
            const entry = loadSessionEntry({ sessionKey: ${JSON.stringify(chat.sessionKey)}, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
            const db = new DatabaseSync(path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"), { readOnly: true });
-           const cohorts = db.prepare("SELECT state, target_session_id FROM continuation_fold_cohorts WHERE owner_session_key = ?").all(${JSON.stringify(chat.sessionKey)});
+           const cohorts = db.prepare(\`
+             SELECT c.state, c.payer, c.target_session_id, c.target_chain_id, t.target_lifecycle_revision, t.target_agent_id
+               FROM continuation_fold_cohorts c
+               LEFT JOIN continuation_fold_cohort_targets t ON t.cohort_id = c.cohort_id
+              WHERE c.owner_session_key = ?
+           \`).all(${JSON.stringify(chat.sessionKey)});
            db.close();
            console.log("FRESH_BIND_READ=" + JSON.stringify({ tokens: entry?.continuationChainTokens, receipts: entry?.continuationChainFoldReceipts ?? [], cohorts }));
            process.exit(0);`,
@@ -700,13 +712,27 @@ it.for([
       const fresh = JSON.parse(freshLine!.slice("FRESH_BIND_READ=".length)) as {
         tokens: number;
         receipts: string[];
-        cohorts: Array<{ state: string; target_session_id: string | null }>;
+        cohorts: Array<{
+          state: string;
+          payer: string | null;
+          target_session_id: string | null;
+          target_chain_id: string | null;
+          target_lifecycle_revision: string | null;
+          target_agent_id: string | null;
+        }>;
       };
       expect(fresh.tokens).toBe(200);
       expect(fresh.receipts).toEqual([]);
       expect(await notices(liveChat)).toEqual([]);
       expect(fresh.cohorts).toHaveLength(1);
-      expect(fresh.cohorts[0]?.state).toBe("held");
+      expect(fresh.cohorts[0]).toMatchObject({
+        state: "held",
+        payer: "requester-incarnation-unproven",
+        target_session_id: recordedSessionId ?? null,
+        target_chain_id: recordedChainId ?? null,
+        target_lifecycle_revision: recordedRevision ?? null,
+        target_agent_id: "main",
+      });
     }),
 );
 
@@ -849,11 +875,11 @@ it("pays a real-registered named requester once (1000->1500) and preserves true 
     restore.mockRejectedValue(refusal("grant-revoked"));
 
     // Cold reload via initSubagentRegistry + recovery twice.
-    subagentRuns.clear();
+    await resetSubagentRegistryForTests({ persist: false });
     clearSubagentRunsReadCacheForTest();
     await initSubagentRegistry();
     await restartRecovery();
-    subagentRuns.clear();
+    await resetSubagentRegistryForTests({ persist: false });
     clearSubagentRunsReadCacheForTest();
     await initSubagentRegistry();
     await restartRecovery();
@@ -949,39 +975,63 @@ it("pays a real-registered named requester once (1000->1500) and preserves true 
         continuationChainTokens: 200,
       },
     );
-    await restartRecovery();
+    const heldWarnings = await restartRecovery();
+    expect(
+      heldWarnings.some((line) =>
+        line.includes("because the original requester incarnation could not be proven"),
+      ),
+    ).toBe(true);
+    expect(heldWarnings.some((line) => line.includes("older than 7 days"))).toBe(false);
 
-    const replAfter = loadSessionEntry({
-      sessionKey: heldChat.sessionKey,
-      storePath: target().storePath,
-      readConsistency: "latest",
-      hydrateSkillPromptRefs: false,
-    });
-    expect(replAfter?.continuationChainTokens).toBe(200);
-    expect(replAfter?.continuationChainFoldReceipts ?? []).toEqual([]);
-
-    const stateDbPath = join(process.env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite");
-    const db = new DatabaseSync(stateDbPath, { readOnly: true });
-    try {
-      const heldCohorts = db
-        .prepare(
-          "SELECT state, target_session_id, target_chain_id FROM continuation_fold_cohorts WHERE owner_session_key = ?",
-        )
-        .all(heldChat.sessionKey) as Array<{
-        state: string;
-        target_session_id: string | null;
-        target_chain_id: string | null;
-      }>;
-      expect(heldCohorts).toEqual([
+    // Aged (>7d) held-row witness (no live delegate): advance upkeep clock 8 days, run cold boot + upkeep
+    // in a fresh process -> held debt + full original identity (session id, revision, chain, agent) survive.
+    const agedRaw = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
+         const { maintainContinuationCustody, runContinuationCustodyBoot } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const future = Date.now() + 8 * 24 * 60 * 60 * 1000;
+         await runContinuationCustodyBoot({ armedAt: future, whenSubagentRegistryActivated: async () => {} });
+         await maintainContinuationCustody({ aliveSince: future, now: future });
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+         const repl = loadSessionEntry({ sessionKey: ${JSON.stringify(heldChat.sessionKey)}, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+         const db = new DatabaseSync(path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"), { readOnly: true });
+         const rows = db.prepare(\`
+           SELECT c.state, c.payer, c.amount, c.target_session_id, c.target_chain_id, t.target_lifecycle_revision, t.target_agent_id
+             FROM continuation_fold_cohorts c
+             LEFT JOIN continuation_fold_cohort_targets t ON t.cohort_id = c.cohort_id
+            WHERE c.owner_session_key = ?
+         \`).all(${JSON.stringify(heldChat.sessionKey)});
+         db.close();
+         console.log("AGED_HOLD_RESULT=" + JSON.stringify({ replTokens: repl?.continuationChainTokens, replReceipts: repl?.continuationChainFoldReceipts ?? [], rows }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const agedLine = agedRaw.split("\n").find((l) => l.startsWith("AGED_HOLD_RESULT="));
+    expect(agedLine).toBeDefined();
+    expect(JSON.parse(agedLine!.slice("AGED_HOLD_RESULT=".length))).toEqual({
+      replTokens: 200,
+      replReceipts: [],
+      rows: [
         {
           state: "held",
+          payer: "requester-incarnation-unproven",
+          amount: 500,
           target_session_id: heldChat.sessionId,
           target_chain_id: "true-original-chain",
+          target_lifecycle_revision: heldChat.lifecycleRevision,
+          target_agent_id: "main",
         },
-      ]);
-    } finally {
-      db.close();
-    }
+      ],
+    });
   }));
 
 it("never debits an unnamed root replacement or posts old refusal notices to a replacement across cold starts", () =>

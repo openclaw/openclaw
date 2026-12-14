@@ -138,7 +138,8 @@ export async function prepareRestartCompletionCustody(
   };
   assertCurrent();
   const recovered: SubagentRunRecord[] = [];
-  let settledWithoutNotice = 0;
+  let settledStaleWithoutNotice = 0;
+  let settledIdentityUnprovenWithoutNotice = 0;
   for (const { sessionKey, entry } of entries) {
     // A completion wakes parent work; work from another restart resume scope never regains it.
     if (isRestartResumeEntryOutOfScope(entry)) {
@@ -155,15 +156,21 @@ export async function prepareRestartCompletionCustody(
         log,
       });
       recovered.push(...outcome.recovered);
-      settledWithoutNotice += outcome.settledWithoutNotice;
+      settledStaleWithoutNotice += outcome.settledStaleWithoutNotice;
+      settledIdentityUnprovenWithoutNotice += outcome.settledIdentityUnprovenWithoutNotice;
     } catch (error) {
       signal.throwIfAborted();
       log.warn(`Restart completion recovery failed for ${sessionKey}: ${String(error)}`);
     }
   }
-  if (settledWithoutNotice > 0) {
+  if (settledStaleWithoutNotice > 0) {
     log.warn(
-      `Restart completion recovery settled ${settledWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
+      `Restart completion recovery settled ${settledStaleWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
+    );
+  }
+  if (settledIdentityUnprovenWithoutNotice > 0) {
+    log.warn(
+      `Restart completion recovery settled ${settledIdentityUnprovenWithoutNotice} refused results without a chat notice because the original requester incarnation could not be proven; their results remain in the subagent run records.`,
     );
   }
   return {
@@ -554,10 +561,18 @@ async function recoverRequesterCompletionCustody(params: {
   >;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
-}): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
+}): Promise<{
+  recovered: SubagentRunRecord[];
+  settledStaleWithoutNotice: number;
+  settledIdentityUnprovenWithoutNotice: number;
+}> {
   const { context, entry, agentId, sessionKey, storePath, assertCurrent, log } = params;
   if (entry.archivedAt !== undefined) {
-    return { recovered: [], settledWithoutNotice: 0 };
+    return {
+      recovered: [],
+      settledStaleWithoutNotice: 0,
+      settledIdentityUnprovenWithoutNotice: 0,
+    };
   }
   const continuationEnabled =
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
@@ -572,7 +587,11 @@ async function recoverRequesterCompletionCustody(params: {
   }
   const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
   if (!pending.length) {
-    return { recovered: [], settledWithoutNotice: 0 };
+    return {
+      recovered: [],
+      settledStaleWithoutNotice: 0,
+      settledIdentityUnprovenWithoutNotice: 0,
+    };
   }
   const recovered: SubagentRunRecord[] = [];
   const refused: SubagentRunRecord[] = [];
@@ -657,7 +676,8 @@ async function recoverRequesterCompletionCustody(params: {
         authority?.release();
       }
     }
-    let settledWithoutNotice = 0;
+    let settledStaleWithoutNotice = 0;
+    let settledIdentityUnprovenWithoutNotice = 0;
     const assertLeaseCurrent = () => {
       assertCurrent();
       requester.assertCurrent();
@@ -681,7 +701,7 @@ async function recoverRequesterCompletionCustody(params: {
         continue;
       }
       try {
-        settledWithoutNotice += await settleRefusedRestartCompletions({
+        const settled = await settleRefusedRestartCompletions({
           chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
           expectedRequesterTarget,
           refused: group.rows,
@@ -689,13 +709,15 @@ async function recoverRequesterCompletionCustody(params: {
           assertCurrent: assertLeaseCurrent,
           log,
         });
+        settledStaleWithoutNotice += settled.staleWithoutNotice;
+        settledIdentityUnprovenWithoutNotice += settled.identityUnprovenWithoutNotice;
       } catch (error) {
         // Recovered siblings keep their custody; the refused rows stay pending for the next restart.
         assertCurrent();
         log.warn(`Restart completion refusal settlement failed in ${sessionKey}: ${String(error)}`);
       }
     }
-    return { recovered, settledWithoutNotice };
+    return { recovered, settledStaleWithoutNotice, settledIdentityUnprovenWithoutNotice };
   } finally {
     target?.release();
   }
@@ -769,7 +791,7 @@ async function settleRefusedRestartCompletions(params: {
   notice: string;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
-}): Promise<number> {
+}): Promise<{ staleWithoutNotice: number; identityUnprovenWithoutNotice: number }> {
   const { chat, expectedRequesterTarget, refused, notice, assertCurrent, log } = params;
   // Decouple continuation fold accounting from delivery refusal per member:
   // one failing fold stays pending alone without blocking debt-free siblings.
@@ -778,11 +800,16 @@ async function settleRefusedRestartCompletions(params: {
   for (const child of refused) {
     assertCurrent();
     const isOriginalOccupant = matchesOriginalRequesterIncarnation(child, expectedRequesterTarget);
+    // Preserve every recorded requester evidence field on unproven holds (even when sessionId is absent).
     const childExpectedRequesterTarget = isOriginalOccupant
       ? expectedRequesterTarget
-      : child.completionRequesterSessionId
+      : child.completionRequesterSessionId ||
+          child.completionRequesterContinuationChainId ||
+          child.completionRequesterLifecycleRevision
         ? {
-            sessionId: child.completionRequesterSessionId,
+            ...(child.completionRequesterSessionId
+              ? { sessionId: child.completionRequesterSessionId }
+              : {}),
             ...(child.completionRequesterContinuationChainId
               ? { chainId: child.completionRequesterContinuationChainId }
               : {}),
@@ -828,14 +855,17 @@ async function settleRefusedRestartCompletions(params: {
     }
   }
   if (!settleable.length) {
-    return 0;
+    return { staleWithoutNotice: 0, identityUnprovenWithoutNotice: 0 };
   }
   const now = Date.now();
-  const recent = settleable.filter(
-    (child) =>
-      matchesOriginalRequesterIncarnation(child, expectedRequesterTarget) &&
-      now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
+  const identityProven = settleable.filter((child) =>
+    matchesOriginalRequesterIncarnation(child, expectedRequesterTarget),
   );
+  const identityUnprovenWithoutNotice = settleable.length - identityProven.length;
+  const recent = identityProven.filter(
+    (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
+  );
+  const staleWithoutNotice = identityProven.length - recent.length;
   if (recent.length) {
     const notifiedRunIdDigests = new Set<string>();
     const notifiedResultsKeys = new Set<string>();
@@ -939,5 +969,5 @@ async function settleRefusedRestartCompletions(params: {
     },
     { assertCurrent },
   );
-  return settleable.length - recent.length;
+  return { staleWithoutNotice, identityUnprovenWithoutNotice };
 }

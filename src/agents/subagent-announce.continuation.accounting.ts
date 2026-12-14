@@ -115,7 +115,7 @@ export async function prepareSubagentContinuationAccounting(params: {
   requesterAgentId?: string;
   /** Pinned requester incarnation (from a leased recovery admission) so accounting never debits a replacement. */
   expectedRequesterTarget?: {
-    sessionId: string;
+    sessionId?: string;
     chainId?: string;
     lifecycleRevision?: string;
   };
@@ -247,7 +247,7 @@ export async function prepareSubagentContinuationAccounting(params: {
       // get a durable paired requester settlement record committed atomically with the child cohort.
       const requesterTarget = params.requesterIdentityUnproven
         ? undefined
-        : params.expectedRequesterTarget
+        : params.expectedRequesterTarget?.sessionId
           ? {
               sessionId: params.expectedRequesterTarget.sessionId,
               chainId: params.expectedRequesterTarget.chainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
