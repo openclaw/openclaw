@@ -213,7 +213,7 @@ async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySys
 
 function legacySystemdOwnershipError(unitName: string): Error {
   return new Error(
-    `Legacy service ${unitName} is still running or its ownership could not be verified. Inspect \`systemctl --user cat ${unitName}\`, resolve its ownership or pending configuration changes, and retry uninstall before deleting Gateway data.`,
+    `Service ${unitName} is still running or its ownership could not be verified. Inspect \`systemctl --user cat ${unitName}\`, resolve its ownership or pending configuration changes, and retry uninstall before deleting Gateway data.`,
   );
 }
 
@@ -287,7 +287,7 @@ function isLegacySystemdRuntimeQuiescent(state: Record<string, string>): boolean
   );
 }
 
-async function assertLegacySystemdRuntimeQuiescent(
+export async function assertSystemdUserUnitRuntimeQuiescent(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<void> {
@@ -333,7 +333,7 @@ async function assertLegacySystemdProcessOwnership(
 ): Promise<void> {
   const state = await readLegacySystemdUnitState(env, unitName);
   if (isLegacySystemdRuntimeQuiescent(state)) {
-    await assertLegacySystemdRuntimeQuiescent(env, unitName);
+    await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
     return;
   }
   const pid = Number(state.mainpid);
@@ -693,7 +693,7 @@ async function removeLegacySystemdUnits(
         ),
       );
     if (!preliminaryOwned) {
-      await assertLegacySystemdRuntimeQuiescent(env, unitName);
+      await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
       continue;
     }
     if (!(await isSystemdUserUnitMutationPath(env, unit.unitPath))) {
@@ -722,7 +722,7 @@ async function removeLegacySystemdUnits(
       ) {
         throw legacySystemdOwnershipError(unitName);
       }
-      await assertLegacySystemdRuntimeQuiescent(env, unitName);
+      await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
       const backupPath = `${unit.unitPath}.bak`;
       await fs.unlink(backupPath);
       stdout.write(`${formatLine("Removed legacy systemd service backup", backupPath)}\n`);
@@ -749,7 +749,7 @@ async function removeLegacySystemdUnits(
         env,
       ))
     ) {
-      await assertLegacySystemdRuntimeQuiescent(env, unitName);
+      await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
       continue;
     }
     const backupPath = `${unit.unitPath}.bak`;
@@ -760,7 +760,7 @@ async function removeLegacySystemdUnits(
     await assertLegacySystemdMutationScope(env, unit, command);
     await assertLegacySystemdProcessOwnership(env, unitName, command);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName, true);
-    await assertLegacySystemdRuntimeQuiescent(env, unitName);
+    await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
 
     try {
       await fs.unlink(unit.unitPath);

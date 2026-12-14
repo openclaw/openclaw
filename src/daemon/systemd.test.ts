@@ -1808,8 +1808,8 @@ describe("systemd service install and uninstall", () => {
         await writeUnit(unitPath, "[Service]\n");
       }
       execFileMock.mockImplementation(async (_command, args) =>
-        !current && args[1] === "disable" && args.includes(GATEWAY_SERVICE)
-          ? failure(`Failed to disable unit: Unit ${GATEWAY_SERVICE} does not exist.`)
+        !current && args.includes("GetUnit") && args.at(-1) === GATEWAY_SERVICE
+          ? failure(`Call failed: Unit ${GATEWAY_SERVICE} not loaded.`)
           : nativeExit(),
       );
 
@@ -1892,26 +1892,72 @@ describe("systemd service install and uninstall", () => {
     await expect(fs.readFile(`${template}.bak`, "utf8")).resolves.toBe("previous shared template");
   });
 
-  it.each(["user", "node"] as const)(
-    "does not suppress an unconfirmed bare missing-unit error for %s",
-    async (kind) => {
-      const { env, unitPath } = await fixture(kind);
-      const unitName = kind === "node" ? NODE_SERVICE : GATEWAY_SERVICE;
-      const backup = legacyGatewayUnit("2026.6.35");
-      await writeUnit(`${unitPath}.bak`, backup);
-      execFileMock.mockImplementation(async (_command, args) =>
-        args.includes("disable")
-          ? failure(`Failed to disable unit: Unit ${unitName} does not exist.`)
-          : args[1] === "stop"
-            ? failure("stop job failed")
-            : nativeExit(),
-      );
+  it("does not suppress an unconfirmed bare missing-unit error for node", async () => {
+    const { env, unitPath } = await fixture("node");
+    const unitName = NODE_SERVICE;
+    const backup = legacyGatewayUnit("2026.6.35");
+    await writeUnit(`${unitPath}.bak`, backup);
+    execFileMock.mockImplementation(async (_command, args) =>
+      args.includes("disable")
+        ? failure(`Failed to disable unit: Unit ${unitName} does not exist.`)
+        : args[1] === "stop"
+          ? failure("stop job failed")
+          : nativeExit(),
+    );
 
-      await expect(
-        uninstallSystemdService({ env, stdout: captureOutput().stdout }),
-      ).rejects.toThrow(kind === "node" ? "systemctl disable failed:" : "systemctl stop failed:");
-      await expectFiles({ [`${unitPath}.bak`]: backup });
-      expect(execFileMock.mock.calls.some(([, args]) => args[1] === "stop")).toBe(kind === "user");
+    await expect(uninstallSystemdService({ env, stdout: captureOutput().stdout })).rejects.toThrow(
+      "systemctl disable failed:",
+    );
+    await expectFiles({ [`${unitPath}.bak`]: backup });
+    expect(execFileMock.mock.calls.some(([, args]) => args[1] === "stop")).toBe(false);
+  });
+
+  it.each(["absent", "quiescent", "active", "pending-job", "lingering-process", "unavailable"])(
+    "preserves a missing default unit and its backup when manager state is %s",
+    async (state) => {
+      const { env, unitPath } = await fixture("user");
+      const backup = "unverified previous definition";
+      await writeUnit(`${unitPath}.bak`, backup);
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (args.includes("GetUnit") && args.at(-1) === GATEWAY_SERVICE) {
+          return state === "absent"
+            ? failure(`Call failed: Unit ${GATEWAY_SERVICE} not loaded.`)
+            : state === "unavailable"
+              ? failure("Access denied")
+              : nativeExit(
+                  JSON.stringify({
+                    type: "o",
+                    data: ["/org/freedesktop/systemd1/unit/openclaw_2dgateway_2eservice"],
+                  }),
+                );
+        }
+        if (args.includes("--property=LoadState,ActiveState,MainPID,Job")) {
+          return nativeExit(
+            `LoadState=not-found\nActiveState=${state === "active" ? "active" : "inactive"}\nMainPID=${state === "active" ? "123" : "0"}\nJob=${state === "pending-job" ? "7" : ""}\n`,
+          );
+        }
+        if (args.includes("GetUnitProcesses")) {
+          return nativeExit(
+            JSON.stringify({
+              type: "a(sus)",
+              data: [state === "lingering-process" ? [["/fixture", 321, "worker"]] : []],
+            }),
+          );
+        }
+        return nativeExit();
+      });
+      const removal = uninstallSystemdService({ env, stdout: captureOutput().stdout });
+      if (state === "absent" || state === "quiescent") {
+        await expect(removal).resolves.toBeUndefined();
+      } else {
+        await expect(removal).rejects.toThrow();
+      }
+      await expectFiles({ [unitPath]: null, [`${unitPath}.bak`]: backup });
+      expect(
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
+      ).toBe(false);
     },
   );
 

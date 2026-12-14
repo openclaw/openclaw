@@ -45,7 +45,6 @@ import {
 } from "./systemd-environment-files.js";
 import {
   assertSystemdAvailable,
-  disableAndStopSystemdUserUnitForRemoval,
   disableSystemdUserUnitForRemoval,
   execSystemctlUser,
   isSystemdUnitActive,
@@ -55,7 +54,10 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
+import {
+  assertSystemdUserUnitRuntimeQuiescent,
+  uninstallLegacySystemdUnits,
+} from "./systemd-lifecycle.js";
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
@@ -681,10 +683,11 @@ export async function uninstallSystemdService({
       ? fragmentPath
       : (installed?.unitPath ?? resolveSystemdUnitPath(env));
   if (cleanupLegacy && !(await fs.lstat(unitPath).catch(ignoreMissingPath))) {
-    await disableAndStopSystemdUserUnitForRemoval(env, unitName);
-  } else {
-    await disableSystemdUserUnitForRemoval(env, unitName);
+    await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
+    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    return;
   }
+  await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
   try {
