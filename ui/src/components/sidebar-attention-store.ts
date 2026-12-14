@@ -325,6 +325,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
       signature: id,
     }));
+    const { items: mentions, dismissing } = this.mentions.snapshot;
+    const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
@@ -334,9 +336,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ...(this.#healthAttention?.items(now) ?? []),
       ],
       outbox,
-      mentions: this.mentions.snapshot.items.filter(
-        (item) => !this.mentions.snapshot.dismissing.includes(item.id),
-      ),
+      mentions: pending ? mentions.filter((item) => !pending.has(item.id)) : mentions,
       update,
     });
   }
