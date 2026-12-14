@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { startMemoryFlushStallGuard } from "./preflight-stall.js";
 
 afterEach(() => {
@@ -8,7 +9,9 @@ afterEach(() => {
 it("aborts a silent flush after the compaction window, measured from its last output", () => {
   vi.useFakeTimers();
   const progress = vi.fn();
-  const replyOperation = { watchdog: { progress } };
+  const replyOperation = {
+    watchdog: { progress, beginWait: vi.fn(() => ({ close: vi.fn(), updateDeadline: vi.fn() })) },
+  };
   const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 5 } } } };
   expect(startMemoryFlushStallGuard({ cfg }, {}, undefined)).toBeUndefined();
   const guard = startMemoryFlushStallGuard(
@@ -30,3 +33,48 @@ it("aborts a silent flush after the compaction window, measured from its last ou
   );
   guard.stop();
 });
+
+it.each(["stalls", "completes"] as const)(
+  "bounds the parent watchdog wait when memory maintenance %s",
+  (exit) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: 0,
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => "blocked",
+      expireCleanup: () => "blocked",
+    });
+    const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 600 } } } };
+    const guard = startMemoryFlushStallGuard({ cfg, replyOperation: { watchdog } }, {}, undefined)!;
+    try {
+      expect(watchdog.snapshot().waits).toEqual([
+        expect.objectContaining({ kind: "deferred_maintenance", deadlineAtMs: 630_000 }),
+      ]);
+      vi.advanceTimersByTime(10_000);
+      guard.progress(guard.signal);
+      expect(watchdog.snapshot().waits).toEqual([
+        expect.objectContaining({ deadlineAtMs: 640_000 }),
+      ]);
+      vi.advanceTimersByTime(361_000);
+      expect(watchdog.decide().action).not.toBe("stop");
+      if (exit === "stalls") {
+        vi.advanceTimersByTime(239_000);
+        expect(guard.signal.aborted).toBe(true);
+        guard.stop();
+        expect(watchdog.decide().action).toBe("observe");
+        vi.advanceTimersByTime(30_001);
+        expect(watchdog.decide()).toMatchObject({ action: "stop", reason: "semantic_stall" });
+      } else {
+        guard.stop();
+        expect(watchdog.snapshot().waits).toEqual([]);
+        expect(watchdog.snapshot().lastProgressReason).toBe("memory_flush:exited");
+        expect(watchdog.decide().action).not.toBe("stop");
+      }
+    } finally {
+      guard.stop();
+      watchdog.close();
+    }
+  },
+);
