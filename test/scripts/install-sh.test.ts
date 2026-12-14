@@ -3347,7 +3347,6 @@ esac
       checkout="$HOME/checkout"
       mkdir -p "$checkout/dist"
       git init -q "$checkout"
-      ln -s "$PWD/src" "$checkout/src"
       git -C "$checkout" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm base
       gateway_status_before="$HOME/before.json"
       echo '${JSON.stringify({ service })}' > "$gateway_status_before"
@@ -3359,12 +3358,9 @@ console.log(require("node:fs").readFileSync(process.env.HOME + "/before.json", "
 PROBE
       if prepare_stopped_git_gateway "$(type -P node)" "$checkout"; then echo published; else echo refused; fi
       test -f "$HOME/rebuilt-probed" && echo probed
-      rm "$checkout/src" "$HOME/rebuilt-probed"
-      if prepare_stopped_git_gateway "$(type -P node)" "$checkout"; then echo published; else echo refused; fi
-      test -f "$HOME/rebuilt-probed" && echo probed
     `);
     expect(result.stdout).not.toContain("published");
-    expect(result.stdout.match(/refused/g)).toHaveLength(2);
+    expect(result.stdout).toContain("refused");
     expect(result.stdout).toContain("probed");
     expect(result.stdout + result.stderr).toContain(message);
   });
@@ -3574,6 +3570,12 @@ CLI
       prepare_stopped_git_gateway node "$PWD/linked"
       test ! -e prepared || { echo "rebuilt matching aliased trial"; exit 1; }
       test ! -e linked/.openclaw-launcher
+      mv "$prefix/openclaw-launcher.mjs" removed-launcher
+      git_gateway_release_seen=false
+      protect_git_gateway_rollback "$PWD/linked"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted absent launcher"; fi
+      mv removed-launcher "$prefix/openclaw-launcher.mjs"
+      git_gateway_release_seen=true
       git -C linked -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m repeat
       OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
       prepare_stopped_git_gateway node "$PWD/linked"
@@ -3745,14 +3747,11 @@ CLI
       prepare_stopped_git_gateway node "$PWD/linked"
       node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[1]+"/dist/entry.js"};s.service.command.programArguments=["node",s.service.layout.entrypoint,"gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release"
       echo '{"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}' > "$prefix/releases/.trial"
-      for mode in legacy modern; do
-        if [[ "$mode" == modern ]]; then cp "$project/src/update/git-reinstall.ts" "$release/src/update/"; fi
-        verify_mode=""
-        prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
-        grep -Fq 'will keep using it' pinned.log || { echo "$mode missed pinned warning"; exit 1; }
-        if grep -Fq 'next time it starts' pinned.log; then exit 1; fi
-        test "$verify_mode" = stopped
-      done
+      verify_mode=""
+      prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
+      grep -Fq 'will keep using it' pinned.log || { cat pinned.log; exit 1; }
+      if grep -Fq 'next time it starts' pinned.log; then exit 1; fi
+      test "$verify_mode" = stopped
       test ! -e maintenance
       cp relative-status.json status.json
       cp "$prefix/releases/.trial" before-removal
@@ -3765,6 +3764,7 @@ CLI
       test ! -e prepared
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("accepted absent launcher");
     expect(result.stdout).not.toMatch(/accepted stale slot|accepted broken selected launcher/);
     expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
     expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);

@@ -3099,7 +3099,7 @@ protect_git_gateway_rollback() {
         esac
         [[ "$prefix" != "$previous_prefix" ]] || continue
         previous_prefix="$prefix"
-        if [[ -f "$prefix/openclaw-launcher.mjs" ]]; then git_gateway_release_seen=true; fi
+        git_gateway_release_seen=true
         slot="$prefix/openclaw"
         [[ -e "$slot" ]] || slot="$prefix/lib/node_modules/openclaw"
         fallback=""
