@@ -109,6 +109,8 @@ it("recognizes config paths that may embed URL secrets", () => {
   expect(isSensitiveUrlConfigPath("nodeHost.mcp.servers.remote.url")).toBe(true);
   expect(isSensitiveUrlConfigPath("browser.cdpUrl")).toBe(true);
   expect(isSensitiveUrlConfigPath("browser.profiles.remote.cdpUrl")).toBe(true);
+  expect(isSensitiveUrlConfigPath("channels.telegram.accounts.*.proxy")).toBe(true);
+  expect(isSensitiveUrlConfigPath("tts.providers.microsoft.proxy")).toBe(true);
   expect(isSensitiveUrlConfigPath("gateway.remote.url")).toBe(false);
 });
 

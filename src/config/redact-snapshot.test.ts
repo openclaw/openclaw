@@ -223,6 +223,50 @@ describe("generated redaction hints", () => {
     expect(restored.channels.matrix.accounts.work.password).toEqual(password);
   });
 
+  it("masks every proxy URL field and the Buzz authTag, then restores them on write-back", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const proxy = (name: string) => `http://${name}-user:${name}-pass@proxy.example.test:3128`;
+    const proxied = (name: string) => ({
+      proxy: proxy(name),
+      accounts: { work: { proxy: proxy(`${name}-work`) } },
+    });
+    const authTag = '["auth","synthetic-pubkey","","synthetic-auth-signature"]';
+    const config = {
+      channels: {
+        telegram: proxied("telegram"),
+        discord: proxied("discord"),
+        matrix: proxied("matrix"),
+        zalo: proxied("zalo"),
+        buzz: {
+          authTag,
+          accounts: { work: { authTag: { source: "env", provider: "default", id: "BUZZ_TAG" } } },
+        },
+      },
+      tts: { providers: { microsoft: { proxy: proxy("tts") } } },
+    };
+    const masked = { proxy: REDACTED_SENTINEL, accounts: { work: { proxy: REDACTED_SENTINEL } } };
+    const result = redactConfigSnapshot(makeSnapshot(config), hints);
+    expectProjections(result, {
+      channels: {
+        telegram: masked,
+        discord: masked,
+        matrix: masked,
+        zalo: masked,
+        buzz: {
+          authTag: REDACTED_SENTINEL,
+          accounts: {
+            work: { authTag: { source: "env", provider: "default", id: REDACTED_SENTINEL } },
+          },
+        },
+      },
+      tts: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } },
+    });
+    for (const secret of ["-pass@", "synthetic-auth-signature", "BUZZ_TAG"]) {
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+    expect(restoreRedactedValues(result.config, config, hints)).toEqual(config);
+  });
+
   it("normalizes authored URL tags and protects custom plugin endpoints", () => {
     const hints = buildConfigSchemaCore({
       plugins: [
