@@ -146,21 +146,28 @@ async function scanLaunchdDir(params: {
 
 export async function findSystemGatewayServices(
   includeEntry?: (entry: string) => boolean,
+  requiredDirs?: readonly string[],
 ): Promise<ExtraGatewayService[]> {
   if (process.platform !== "linux") {
     return [];
   }
 
   const results: ExtraGatewayService[] = [];
+  const errors: ServiceFileInspectionError[] = [];
   try {
-    for (const dir of DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS) {
-      const services = await scanSystemdDir({ dir, scope: "system", includeEntry });
+    for (const dir of requiredDirs ?? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS) {
+      const services = await scanSystemdDir({ dir, scope: "system", includeEntry, errors });
       results.push(...services.map(projectService));
     }
-  } catch {
+  } catch (error) {
+    if (requiredDirs) {
+      throw error;
+    }
     return [];
   }
-
+  if (requiredDirs && errors[0]) {
+    throw new Error(errors[0].message);
+  }
   return results;
 }
 

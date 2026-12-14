@@ -674,6 +674,7 @@ async function findMarkerOwnedSystemSystemdUnit(
   options: SystemdDiscoveryOptions | undefined,
   candidates: string[],
   accept?: SystemdPeerCheck,
+  requiredDirs?: readonly string[],
 ): Promise<SystemdServiceReadTarget | null> {
   const now = getServiceInspectionClock();
   const deadline =
@@ -687,7 +688,12 @@ async function findMarkerOwnedSystemSystemdUnit(
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
-  const services = await findSystemGatewayServices(allowCustom ? undefined : matchesIdentity);
+  const services = await findSystemGatewayServices(
+    allowCustom ? undefined : matchesIdentity,
+    requiredDirs,
+  ).catch(() => {
+    throw unverifiedGatewayState();
+  });
   for (const svc of services) {
     if (
       svc.platform !== "linux" ||
@@ -752,15 +758,14 @@ export async function findSystemdGatewayScope(
 ): Promise<SystemdServiceReadTarget | null> {
   const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
-  const strictPeer = accept && options?.requireExclusiveState;
+  const requiredDirs =
+    accept && options?.requireExclusiveState
+      ? resolveSystemdUnitLoadPaths(env, resolveDaemonHomeDir(env)).systemRoots.map((root) =>
+          path.posix.join(root, "systemd/system"),
+        )
+      : undefined;
   const directories =
-    scope === "user"
-      ? [undefined]
-      : strictPeer
-        ? resolveSystemdUnitLoadPaths(env, resolveDaemonHomeDir(env)).systemRoots.map((root) =>
-            path.posix.join(root, "systemd/system"),
-          )
-        : DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS;
+    scope === "user" ? [undefined] : (requiredDirs ?? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS);
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
@@ -772,7 +777,7 @@ export async function findSystemdGatewayScope(
         await fs.access(unitPath);
       } catch (error) {
         if (!hasErrnoCode(error, "ENOENT")) {
-          if (strictPeer) {
+          if (requiredDirs) {
             throw unverifiedGatewayState();
           }
           throw error;
@@ -802,7 +807,7 @@ export async function findSystemdGatewayScope(
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return null;
   }
-  return await findMarkerOwnedSystemSystemdUnit(env, options, candidates, accept);
+  return await findMarkerOwnedSystemSystemdUnit(env, options, candidates, accept, requiredDirs);
 }
 
 async function findCompetingSystemGateway(
