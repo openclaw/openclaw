@@ -162,7 +162,7 @@ it("dates only the cited event when importing a Memory note", async () => {
   const renewal = "Dr. Chen renewed the permit in 2025-06.";
   const due = "File the income and expense report or request an extension by 2026-12-15.";
   const submit = "Submit the forms on 2026-12-16.";
-  const invoice = "The invoice is due on 2026-12-16.";
+  const report = "The annual report is due on 2026-12-16.";
   const discussion =
     "We discussed the report due on 2026-12-15 and agreed to file the extension next Friday.";
   const agreement = "On 2026-12-15 we agreed to file next Friday.";
@@ -176,7 +176,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     renewal,
     due,
     submit,
-    invoice,
+    report,
     discussion,
     agreement,
     founded,
@@ -201,7 +201,7 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "event", text: renewal, occurred_at: "2025-06" },
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
-      { kind: "commitment", text: invoice, due_at: "2026-12-16" },
+      { kind: "commitment", text: report, due_at: "2026-12-16" },
       { kind: "commitment", text: discussion, due_at: "2026-12-15" },
       { kind: "commitment", text: agreement, occurred_at: "2026-12-15", due_at: "2026-12-15" },
       { kind: "fact", text: founded, occurred_at: "2022" },
@@ -236,7 +236,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     [renewal]: { event: "2025-06" },
     [due]: { due: "2026-12-15" },
     [submit]: { due: "2026-12-16" },
-    [invoice]: { due: "2026-12-16" },
+    [report]: { due: "2026-12-16" },
     [discussion]: {},
     [agreement]: { event: "2026-12-15" },
     [founded]: { event: "2022" },
@@ -251,7 +251,7 @@ it.each([true, false])(
   "recovers a partial Memory save across a change in workspace access (initially available: %s)",
   async (available) => {
     const text = "The gallery opened on 2025-04-01.";
-    const { f, file, workspace } = await openImport(text);
+    const { f, file, workspace } = await openImport("Summary: " + text + "\n" + text);
     const save = () =>
       f.tool(progress, {
         operation: "save",
@@ -304,6 +304,11 @@ it.each([
     text: "Submit the report we discussed on 2026-12-16.",
     kind: "commitment",
     due_at: "2026-12-16",
+  },
+  {
+    text: "The pass may expire on 2026-01-01T00:00:00Z.",
+    kind: "fact",
+    expires_at: "2026-01-01T00:00:00Z",
   },
   {
     text: "Processing of the permit was paused until 2025-01-01T00:00:00Z.",
@@ -441,7 +446,7 @@ it.each([false, true])(
     const guest = path.join(workspace, "admitted");
     const note = "memory/2026-12-11.md";
     const fact = "The gallery opened on 2025-04-01.";
-    const source = `Daily bench check.\r\n${fact}\r\n`;
+    const source = `Summary: ${fact}\r\n${fact}\r\n`;
     const file = { path: note, sha256: createHash("sha256").update(source).digest("hex") };
     await mkdir(path.join(guest, "memory"), { recursive: true });
     await writeFile(path.join(guest, note), source);

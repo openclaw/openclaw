@@ -52,7 +52,10 @@ function dateRole(
     // The task itself must be due. An embedded noun can have its own deadline.
     const subject = prefix.slice(0, label.index);
     const direct =
-      !subject || /^(?:(?:the|our|your|my) )?[\p{L}\p{N}_-]+ (?:is )?$/iu.test(subject);
+      !subject ||
+      /^[\p{L}\p{N}_-]+ $/iu.test(subject) ||
+      (/^[\p{L}\p{N}_ -]+ (?:is|are) $/iu.test(subject) &&
+        !/\b(?:and|but|that|which|who|whose|while|then|whereas)\b/iu.test(subject));
     return !suffix && direct ? "due_at" : undefined;
   }
   if (
@@ -89,9 +92,11 @@ function statedDates(text: string, kind: RememberItem["kind"]) {
       return undefined;
     }
     if (
-      /\b(?:before|after|around|approximately|maybe|of)\s+$/iu.test(prefix) ||
-      /^\s*\?/u.test(suffix) ||
-      /\b(?:not|never)\b[^.;!?\n]*$/iu.test(prefix)
+      /\b(?:before|after|around|approximately|of)\s+$/iu.test(prefix) ||
+      /^\s*\?|\b(?:if|unless|whether)\b/iu.test(suffix) ||
+      /\b(?:not|never|might|could|possibly|perhaps|maybe|if|unless|whether|may(?=\s+\p{L}))\b[^.;!?\n]*$/iu.test(
+        prefix,
+      )
     ) {
       continue;
     }

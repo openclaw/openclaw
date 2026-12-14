@@ -109,8 +109,10 @@ sha256sum < "$1"
   { window = tail $0 "\\n"
     if (index(window, quote)) {
       lines = (FNR == 1 ? "\\n" : "") window
-      if (index(lines, "\\n" quote "\\n") || index(lines, "\\n" quote "\\r\\n")) print "line"
-      found = 1; exit
+      found = 1
+      if (index(lines, "\\n" quote "\\n") || index(lines, "\\n" quote "\\r\\n")) {
+        print "line"; exit
+      }
     }
     tail = substr(window, length(window) - length(quote)) }
   END { exit !found }' - "$1"`,
@@ -161,32 +163,31 @@ sha256sum < "$1"
   }
   const hash = createHash("sha256");
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
+  const line = excerpt === undefined ? undefined : Buffer.from("\n" + excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let matched = !needle;
   let wholeLine = false;
-  let endedAtChunk = false;
+  let atEnd = false;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
-    if (endedAtChunk) {
-      wholeLine = bytes[0] === 10 || bytes[0] === 13;
-      endedAtChunk = false;
-    }
-    if (needle && !matched) {
+    if (needle && line && !wholeLine) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      const start = window.indexOf(needle);
-      if (start < 0) {
-        tail = window.subarray(-needle.length);
-        continue;
+      matched ||= window.includes(needle);
+      // Search line starts separately so a partial match cannot mask a complete one.
+      const lines = tail.length ? window : Buffer.concat([Buffer.from("\n"), window]);
+      atEnd = false;
+      for (let start = lines.indexOf(line); start >= 0; start = lines.indexOf(line, start + 1)) {
+        const end = start + line.length;
+        if (line.at(-1) === 10 || lines[end] === 10 || lines[end] === 13) {
+          wholeLine = true;
+          break;
+        }
+        atEnd = end === lines.length;
       }
-      matched = true;
-      const end = start + needle.length;
-      if (start === 0 ? !tail.length : window[start - 1] === 10) {
-        endedAtChunk = end === window.length && needle.at(-1) !== 10;
-        wholeLine =
-          end === window.length || needle.at(-1) === 10 || window[end] === 10 || window[end] === 13;
-      }
+      tail = window.subarray(-line.length);
     }
   }
+  wholeLine ||= atEnd;
   if (!matched) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
