@@ -1325,8 +1325,14 @@ openclaw-activity-page {
     flex-basis: 100%;
   }
 
+  .activity-profile__toolbar {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: var(--space-1);
+  }
+
   .activity-profile__toolbar .activity-feed__search {
-    flex: 1 1 auto;
+    flex: 1 0 100%;
   }
 
   .activity-profile__feedback:empty {

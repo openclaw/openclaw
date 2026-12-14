@@ -435,6 +435,54 @@ it("coalesces cold sidebar selection across row slices only for the same princip
     });
   }));
 
+it("filters Activity by session origin before paging and counting profile sessions", () =>
+  withListReader("activity-origin", async ({ context, client }) => {
+    const involvingProfileId = client.authenticatedUserProfile!.profileId;
+    for (const [id, createdVia, updatedAt] of [
+      ["discussion", "operator", 3],
+      ["daily", "cron", 2],
+      ["cron:weekly", undefined, 1],
+    ] as const) {
+      writeListEntry(`agent:main:${id}`, {
+        sessionId: id,
+        updatedAt,
+        label: id === "discussion" ? "Automation: report" : "Report",
+        createdActor: profileActor(involvingProfileId),
+        createdVia,
+        visibility: "shared",
+      });
+    }
+    using _ = retainList(context);
+    const request = {
+      source: "activity",
+      sortBy: "activity",
+      involvingProfileId,
+      includePeople: true,
+      limit: 1,
+    } as const;
+    const chats = await readList(context, client, { ...request, automationOrigin: false });
+    expect(chats).toMatchObject({
+      totalCount: 1,
+      peopleSessionCount: 1,
+      sessions: [{ sessionId: "discussion" }],
+    });
+    const jobs = await readList(context, client, { ...request, automationOrigin: true });
+    expect(jobs).toMatchObject({
+      totalCount: 2,
+      peopleSessionCount: 2,
+      hasMore: true,
+      sessions: [{ sessionId: "daily" }],
+    });
+    const next = await readList(context, client, {
+      ...request,
+      automationOrigin: true,
+      offset: 1,
+      search: "report",
+    });
+    expect(next.sessions.map((row) => row.sessionId)).toEqual(["cron:weekly"]);
+    expect((await readList(context, client, request)).totalCount).toBe(3);
+  }));
+
 it("resolves archived-only profile references before filtering active sessions", () =>
   withListReader("archive-profile-reader", async ({ context, client }) => {
     const visible = ensureProfileForEmail("archive-profile-visible@example.test").id;

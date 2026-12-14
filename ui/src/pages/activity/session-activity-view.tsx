@@ -26,6 +26,7 @@ import { createTimeout } from "../../lib/reactive/timers.ts";
 import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import {
   PeriodMenu,
+  SessionTypeMenu,
   PersonProfileHeader,
   PersonUsageBlock,
   PersonProfileSkeleton,
@@ -196,9 +197,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       { key: "recent", sessions: recent },
     ].filter((group) => group.sessions.length > 0);
   });
-  const scope = createMemo(() =>
-    JSON.stringify([props.filters.personId, props.filters.query, props.filters.time]),
-  );
+  const scope = createMemo(() => JSON.stringify(props.filters));
   const [readingScope, setReadingScope] = createSignal<string>();
   let main!: HTMLDivElement;
   let page: Element | null;
@@ -503,6 +502,10 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
               <div class="activity-feed__feedback activity-profile__feedback">
                 {feedbackRegion()}
               </div>
+              <SessionTypeMenu
+                value={props.filters.sessionType ?? "chats"}
+                onChange={(sessionType) => changeFilters({ sessionType })}
+              />
               <PeriodMenu time={props.filters.time} onChange={selectTime} />
             </div>
           </Show>

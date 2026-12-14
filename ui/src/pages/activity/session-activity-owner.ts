@@ -493,6 +493,9 @@ export function createSessionActivity(notify: () => void) {
       includeActivitySummary: true,
       sortBy: "activity",
       ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
+      ...(filters.personId && filters.sessionType !== "all"
+        ? { automationOrigin: filters.sessionType === "automations" }
+        : {}),
       ...(filters.query ? { search: filters.query } : {}),
       activeMinutes: timeFilterDays(filters.time) * 1440,
     } as const;

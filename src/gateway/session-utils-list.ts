@@ -91,6 +91,7 @@ const activityFacetOptions: ReadonlySet<string> = new Set<keyof SessionsListPara
   "includeActivitySummary",
   "includePeople",
   "excludeCron",
+  "automationOrigin",
   "excludeDock",
   "excludeSubagents",
   "excludeSystem",

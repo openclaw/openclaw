@@ -425,7 +425,11 @@ Open a person's recent sessions with a readable Activity link:
 ```text
 /activity/ada-12345678abcd
 /activity/ada-12345678abcd?time=30d&q=release
+/activity/ada-12345678abcd?type=automations
 ```
+
+Profiles show chats by default. Add `?type=automations` for automation sessions
+or `?type=all` for both. This filter applies only to the profile's session list.
 
 New links use the person's display-name slug and the first 12 lowercase
 hexadecimal characters of their profile UUID, with UUID dashes omitted. The
