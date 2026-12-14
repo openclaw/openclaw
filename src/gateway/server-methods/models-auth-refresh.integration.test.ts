@@ -550,6 +550,25 @@ it("reports unavailable and changes nothing when the agent's auth store ownershi
   expect(local.held()).toBe(true);
 });
 
+it("clears a saved cooldown when the agent store is the shared store", async () => {
+  await using gateway = await startGateway("models-auth-refresh-legacy-main");
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "solo:key": { type: "token", provider: "solo", token: "solo-tok" } },
+    usageStats: { "solo:key": rateLimited() },
+  });
+  await gateway.publish();
+  const live = limit("solo", "solo-tok");
+
+  await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
+
+  expect(
+    loadPersistedAuthProfileStore(gateway.state.agentDir())?.usageStats?.["solo:key"]
+      ?.cooldownReason,
+  ).toBeUndefined();
+  expect(live.held()).toBe(false);
+});
+
 it("publishes saved credentials and persisted removals before acknowledging an administrator", async () => {
   await using state = await createModelsTestState("models-auth-refresh");
   const token = "auth-refresh-integration-token";

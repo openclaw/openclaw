@@ -434,6 +434,73 @@ it.each([
 });
 
 describe("clearTransientCooldowns", () => {
+  it("clears only the rate-limit windows and keeps other model restrictions", () => {
+    const later = Date.now() + 120_000;
+    const sooner = Date.now() + 60_000;
+    const rateLimit = (model: string, at: number) => ({
+      model,
+      at,
+      reason: "rate_limit" as const,
+      reset: { at, model },
+    });
+    const notFound = (model: string, at: number) => ({
+      model,
+      at,
+      reason: "model_not_found" as const,
+    });
+    const window = (
+      first: ReturnType<typeof rateLimit | typeof notFound>,
+      second: typeof first,
+    ) => ({
+      cooldownModel: first.model,
+      cooldownUntil: first.at,
+      cooldownReason: first.reason,
+      rateLimitReset: "reset" in first ? first.reset : undefined,
+      otherModelCooldowns: [second],
+      errorCount: 2,
+    });
+    const store = makeStore({
+      limitedFirst: window(rateLimit("a", later), notFound("b", sooner)),
+      limitedSecond: window(notFound("b", later), rateLimit("a", sooner)),
+    });
+
+    expect(clearTransientCooldowns(store, new Set(["limitedFirst", "limitedSecond"]))).toBe(true);
+    for (const [id, at] of [
+      ["limitedFirst", sooner],
+      ["limitedSecond", later],
+    ] as const) {
+      expect(store.usageStats?.[id]).toMatchObject({
+        cooldownModel: "b",
+        cooldownReason: "model_not_found",
+        cooldownUntil: at,
+        errorCount: 2,
+      });
+      expect(store.usageStats?.[id]?.rateLimitReset).toBeUndefined();
+      expect(store.usageStats?.[id]?.otherModelCooldowns).toBeUndefined();
+    }
+  });
+
+  it("keeps a profile whose model-scoped limit carries an active shared floor", () => {
+    const at = Date.now() + 120_000;
+    const floored = { at, model: "a", sharedUntil: Date.now() + 60_000 };
+    const primary = {
+      cooldownModel: "a",
+      cooldownUntil: at,
+      cooldownReason: "rate_limit" as const,
+      rateLimitReset: floored,
+    };
+    const secondary = {
+      cooldownModel: "b",
+      cooldownUntil: at,
+      cooldownReason: "model_not_found" as const,
+      otherModelCooldowns: [{ model: "a", at, reason: "rate_limit" as const, reset: floored }],
+    };
+    const store = makeStore({ primary, secondary });
+
+    expect(clearTransientCooldowns(store, new Set(["primary", "secondary"]))).toBe(false);
+    expect(store.usageStats).toEqual({ primary, secondary });
+  });
+
   it("clears active rate_limit and overloaded cooldowns while preserving billing and auth", () => {
     const store = makeStore({
       rl: {
