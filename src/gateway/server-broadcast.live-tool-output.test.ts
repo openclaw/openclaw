@@ -154,8 +154,6 @@ it.each(
     expect(h.broadcastToConnIds).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
 
-    // The exact-session subscription alone admits a mid-run viewer; broad
-    // session-roster interest is neither required nor sufficient for stdout.
     h.sessionMessageSubscribers.subscribe("late-inline", key, {
       includeLiveToolOutput: true,
     });

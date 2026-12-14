@@ -1,5 +1,4 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-// The queue supplies `drainLane` so capacity policy never imports the queue runtime.
 import {
   compareQueueEntries,
   getQueueState,
@@ -14,37 +13,16 @@ import { CommandLane, SUBAGENT_LANE_PREFIX } from "./lanes.js";
 type BoundedDrainLaneFn = (lane: string, maxStarts?: number) => number | void;
 
 export type CommandLaneGroupSpec = {
-  /** Hard aggregate cap across all members. */
   budget: number;
   members: readonly string[];
-  /**
-   * Slots a member may always claim, non-borrowable by siblings.
-   *
-   * Not validated against the member's own `maxConcurrent`, because lane widths
-   * and group definitions are published together and the width may not be
-   * applied yet at validation time. A reservation larger than the lane's width
-   * is therefore accepted but partly unusable: the excess is withheld from
-   * siblings while its owner cannot claim it.
-   */
   reservations?: Readonly<Record<string, number>>;
 };
 
-/** Shared across fresh module instances so one group cannot re-enter its arbiter. */
 const DRAINING_GROUPS = resolveGlobalSingleton(
   Symbol.for("openclaw.commandQueueDrainingGroups"),
   () => new WeakSet<LaneGroupState>(),
 );
 
-/**
- * Lanes that must never join a group, because a group member can be made to
- * wait for a sibling and these lanes can be synchronously awaited by other
- * lanes — which would turn a wait into a deadlock.
- *
- * Known wait edges at this base: outer `cron` -> `cron-nested`
- * (`server-cron.ts` passes lane "cron"; `agents/lanes.ts` remaps inner work),
- * `main` -> `system-agent` -> `system-agent-inference` (delegated expert
- * inference), and setup probes -> their embedded-agent global lane.
- */
 const GROUP_INELIGIBLE_LANES: ReadonlySet<string> = new Set<string>([
   CommandLane.Cron,
   CommandLane.Main,
@@ -81,18 +59,12 @@ export function getLaneGroup(lane: string): LaneGroupState | undefined {
   return groupId ? groups.get(groupId) : undefined;
 }
 
-/**
- * Active task count for a group member WITHOUT creating the lane. Creating it
- * here would resurrect lanes that `retireIdleScopedCommandLane` just removed.
- */
 function getMemberActiveCount(lane: string): number {
   return getQueueState().lanes.get(lane)?.activeTasks.size ?? 0;
 }
 
 type GroupCapacity = { active: number; reserved: number };
 
-// Derive capacity from active task IDs so timeout, reset, and stale completion
-// handling share the queue's existing ownership accounting.
 function readGroupCapacity(group: LaneGroupState): GroupCapacity {
   let active = 0;
   let reserved = 0;
@@ -115,12 +87,9 @@ function resolveGroupBlockReason(
   if (getMemberActiveCount(lane) < (group.reservations.get(lane) ?? 0)) {
     return null;
   }
-  // The lane's own reservation is filled, so every unused reservation belongs
-  // to a sibling and must remain unavailable for borrowing.
   return capacity.active + capacity.reserved < group.budget ? null : "sibling-reservation";
 }
 
-/** Fill a fresh snapshot from one synchronous group-capacity observation. */
 export function applyCommandLaneCapacity(snapshot: CommandLaneSnapshot): void {
   const group = getLaneGroup(snapshot.lane);
   const capacity = group ? readGroupCapacity(group) : undefined;
@@ -143,12 +112,6 @@ export function canAdmitInGroup(lane: string): boolean {
   return !group || resolveGroupBlockReason(group, lane, readGroupCapacity(group)) === null;
 }
 
-/**
- * Membership is held here, keyed by lane name, and deliberately NOT inside
- * `LaneState`: `setCommandLaneConcurrency` must not be able to detach a lane
- * from its group, or session suspend/resume would silently restore a member to
- * ungoverned concurrency.
- */
 export function validateCommandLaneGroupSpec(
   group: string,
   spec: CommandLaneGroupSpec,
@@ -170,8 +133,6 @@ export function validateCommandLaneGroupSpec(
   }
   const budget = Math.max(0, Math.floor(spec.budget));
   if (reservedTotal > budget) {
-    // Silent starvation otherwise: reservations that cannot all be honoured
-    // would permanently withhold capacity no member is able to claim.
     throw new Error(
       `command lane group "${group}" reserves ${reservedTotal} slots but its budget is ${budget}`,
     );
@@ -179,7 +140,6 @@ export function validateCommandLaneGroupSpec(
   return { group, budget, members, reservations };
 }
 
-/** Install a validated group, detaching its members from any previous owner. */
 export function installCommandLaneGroup(next: LaneGroupState): void {
   const { laneGroups: groups, laneGroupByLane: groupByLane } = getQueueState();
   const previous = groups.get(next.group);
@@ -189,9 +149,6 @@ export function installCommandLaneGroup(next: LaneGroupState): void {
     }
   }
   for (const member of next.members) {
-    // A lane may belong to at most one group. Without this, the old owner's
-    // `members` would still contain the lane and would keep counting its active
-    // tasks toward a budget it no longer participates in.
     const owner = groupByLane.get(member);
     if (owner && owner !== next.group) {
       groups.get(owner)?.members.delete(member);
@@ -203,9 +160,6 @@ export function installCommandLaneGroup(next: LaneGroupState): void {
   }
 }
 
-/**
- * Select the earliest eligible head under the queue's bounded priority order.
- */
 function resolveNextGroupLane(group: LaneGroupState): string | undefined {
   let selected:
     | {
@@ -220,8 +174,6 @@ function resolveNextGroupLane(group: LaneGroupState): string | undefined {
     if (!state || !head || state.draining || state.activeTasks.size >= state.maxConcurrent) {
       continue;
     }
-    // No callbacks run during selection. Recompute on the next selection after
-    // drainLane commits a slot or re-enters publication/reset through onWait.
     capacity ??= readGroupCapacity(group);
     if (resolveGroupBlockReason(group, lane, capacity) !== null) {
       continue;
@@ -233,13 +185,6 @@ function resolveNextGroupLane(group: LaneGroupState): string | undefined {
   return selected?.lane;
 }
 
-/**
- * Drain a capacity group one admission at a time.
- *
- * Per-lane queues already apply bounded priority and global sequence. The
- * group applies the same order across member queue heads so a completing lane
- * cannot synchronously reclaim shared capacity ahead of an older sibling.
- */
 export function drainCommandLaneGroup(lane: string, drainLane: BoundedDrainLaneFn): void {
   const group = getLaneGroup(lane);
   if (!group || DRAINING_GROUPS.has(group)) {

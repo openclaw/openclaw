@@ -566,8 +566,6 @@ describe("processDiscordMessage draft streaming progress", () => {
     expect(getDeliveredFinalTexts()).toEqual(["first answer", "second answer"]);
   });
 
-  // A message queued behind an active turn runs after its own dispatch has
-  // returned, and its final is routed outside deliverDiscordPayload.
   it("cleans up a late queued turn's progress draft after settlement", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();
@@ -619,7 +617,6 @@ describe("processDiscordMessage queued thread replies", () => {
       const reply = (threadId = "thread-queued") =>
         notifyDiscordActiveTurnThreadReplyDelivered({ sessionKey, accountId: "default", threadId });
       try {
-        // Creating a thread alone or answering another thread is not a source reply.
         expect(reply()).toBe(false);
         await notifyDiscordActiveTurnThreadCreated({
           sessionKey,

@@ -17,10 +17,8 @@ function usedMemoryBytes() {
   return used_heap_size + external_memory;
 }
 
-// Each case owns its VM; collection cannot charge another test's strings.
 const beforeVm = usedMemoryBytes();
 const actual = canonicalizeBase64(input);
 const vmDelta = usedMemoryBytes() - beforeVm;
-// Equality and serialization can flatten strings, so keep them outside the samples.
 assert.equal(actual, encoded);
 process.stdout.write(JSON.stringify({ vmDelta }));

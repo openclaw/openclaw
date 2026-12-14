@@ -94,7 +94,6 @@ const reply =
 function captureSocket(port: number) {
   const socket = connect({ host: "127.0.0.1", port });
   const deadline = setTimeout(() => socket.destroy(new Error("client deadline")), 3000);
-  // Consuming to EOF proves graceful delivery; resets and the deadline reject the read.
   const response = text(socket).finally(() => clearTimeout(deadline));
   return { socket, response };
 }

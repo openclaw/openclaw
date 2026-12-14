@@ -13,7 +13,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isSessionVisibilityAllowed } from "../../../gateway/session-sharing-policy.js";
 import { captureSpawnParentLineage } from "./spawn-parent-lineage.js";
 
-/** Capture creator and parent facts while keeping fresh-row policy live through commit. */
 export function prepareAcpSpawnCreation(params: {
   cfg: OpenClawConfig;
   parentEntry?: SessionEntry;

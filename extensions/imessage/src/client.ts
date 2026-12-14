@@ -21,8 +21,6 @@ import {
   normalizeIMessageFullDiskAccessError,
 } from "./process-diagnostics.js";
 
-// Match only the documented Contacts reconciliation diagnostic; other Apple
-// framework messages must keep their error level.
 const IMSG_APPLE_FRAMEWORK_STDERR_PATTERN =
   /^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ imsg\[\d+:\d+\] )?Could not fetch group for change type \d+ with identifier [^:]+:ABGroup, making it a delete change type\.$/u;
 
@@ -65,11 +63,6 @@ export class IMessageRpcRequestError extends Error {
   }
 }
 
-// Only imsg's helper wait errors prove a bridge stall; our client timeout can
-// also mean a slow wrapper and must not evict a healthy capability cache.
-// imsg reports legacy waits as "Timed out waiting for response to '<action>'",
-// but bridge_v2 mutations (send-message) return structured delivery data whose
-// detail starts with the deadline sentence below.
 function isIMessageBridgeStall(error: unknown): boolean {
   if (error instanceof IMessageRpcRequestError && isRecord(error.data)) {
     const { transport, detail } = error.data;
@@ -88,8 +81,6 @@ const BRIDGE_STALL_GUIDANCE =
   "The imsg private API bridge stopped responding. Run `imsg launch` to re-inject the dylib, " +
   "then `openclaw channels status --probe` to refresh capability detection.";
 
-// Direct sends bypass the capability cache. Preserve the original error prefix,
-// class, code, and data so recovery guidance does not break send reconciliation.
 function describeIMessageBridgeStall(error: unknown): unknown {
   if (error instanceof IMessageRpcRequestError) {
     return new IMessageRpcRequestError(
@@ -150,10 +141,6 @@ function createLfLineFramer(onLine: (line: string) => void): {
 
 export class IMessageRpcClient {
   private readonly cliPath: string;
-  // The private-API cache is keyed by the *configured* cliPath (see
-  // actions.ts, which passes `account.config.cliPath` to both the probe and
-  // this client), so invalidation has to use the same unexpanded string. Using
-  // the expanded one silently misses for any `~`-relative cliPath.
   private readonly configuredCliPath: string;
   private readonly dbPath?: string;
   private readonly remoteHost?: string;
@@ -176,8 +163,6 @@ export class IMessageRpcClient {
     this.cliPath = expandIMessageUserPath(this.configuredCliPath);
     const dbPath = opts.dbPath?.trim();
     this.remoteHost = opts.remoteHost?.trim();
-    // An explicitly remote database belongs to the Messages Mac. Only local
-    // database paths are relative to the Gateway user's home directory.
     this.dbPath = dbPath ? (this.remoteHost ? dbPath : resolveUserPath(dbPath)) : undefined;
     this.runtime = opts.runtime;
     this.onNotification = opts.onNotification;
@@ -216,15 +201,11 @@ export class IMessageRpcClient {
       });
     }
 
-    // Every process/stdio error is terminal for this RPC transport. Settle the
-    // client once and terminate a helper whose pipe failed; otherwise the
-    // monitor can wait forever on an unusable child.
     const failFromProcessError = (err: unknown) => this.failTransport(err, child);
     child.on("error", failFromProcessError);
     for (const stream of [child.stdin, child.stdout, child.stderr]) {
       stream.on("error", failFromProcessError);
       stream.once("close", () => {
-        // Bun can close an errored stdio stream without emitting its error event.
         const error = stream.errored;
         if (error) {
           failFromProcessError(error);
@@ -234,8 +215,6 @@ export class IMessageRpcClient {
 
     child.on("close", (code, signal) => {
       if (this.child === child) {
-        // Complete both byte streams before selecting the terminal error so a
-        // final split diagnostic can still provide its public recovery guidance.
         this.stdoutFramer.flush();
         this.stderrFramer.flush();
         this.child = null;
@@ -315,8 +294,6 @@ export class IMessageRpcClient {
           })
         : pendingResponse;
 
-    // Reject the specific pending request on write error (e.g. EPIPE)
-    // instead of letting it hang until timeout.
     try {
       this.child.stdin.write(line, (err) => {
         if (err) {
@@ -329,8 +306,6 @@ export class IMessageRpcClient {
     try {
       return await response;
     } catch (err) {
-      // Successful capability probes have no TTL; invalidate before recovery
-      // so later actions cannot reuse the stalled bridge's available verdict.
       if (isIMessageBridgeStall(err)) {
         invalidateCachedIMessagePrivateApiStatus(this.configuredCliPath);
         try {
@@ -380,9 +355,7 @@ export class IMessageRpcClient {
   private signalChild(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
     try {
       child.kill(signal);
-    } catch {
-      // The helper may have exited between the grace timer and the signal.
-    }
+    } catch {}
   }
 
   private failTransport(err: unknown, child: ChildProcessWithoutNullStreams | null): void {
@@ -407,8 +380,6 @@ export class IMessageRpcClient {
     if (!trimmed) {
       return;
     }
-    // The Full Disk Access promotion below must still see every line, including
-    // the benign ones, so record before choosing the log level.
     this.recordProcessDiagnostic(trimmed);
     if (IMSG_APPLE_FRAMEWORK_STDERR_PATTERN.test(trimmed)) {
       return;

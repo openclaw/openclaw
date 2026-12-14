@@ -123,7 +123,9 @@ this requirement.
 `.deb` installs stay owned by the system package manager; installing the download
 does not add an APT repository. AppImages use the signed in-app updater.
 After replacing an existing app with a different runtime build, choose
-**Use bundled runtime…** in the tray to activate it for the local Gateway.
+**Use bundled runtime…** in the tray or in **Gateways → Manage Gateways…** to
+activate it for the local Gateway. GNOME shows the tray only with an
+AppIndicator extension.
 Updating the app alone does not replace an existing Gateway service. A successful
 activation retains the previous runtime for recovery and keeps any runtime
 still used by a running process.
@@ -205,7 +207,7 @@ be absent. A service that appears during setup blocks that installation. The app
 runtime marker is informational and never authorizes automatic service changes.
 
 For any existing Gateway that uses another runtime, choose **Use bundled
-runtime…** in the tray menu. This includes Node, an older bundled Bun after an
+runtime…** in the tray menu or in **Manage Gateways**. This includes Node, an older bundled Bun after an
 app update, and an operator-selected runtime. The confirmation shows the current
 runtime. The CLI install checks that the service definition and runtime pin still
 match what you confirmed before switching to the app's bundled runtime. If either
@@ -531,8 +533,10 @@ If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
-partial text. When Quick Chat reconnects to the same Gateway, it checks the saved
-conversation for the complete reply. A saved or newly delivered answer replaces
+partial text. When Quick Chat reconnects to the same Gateway, it checks the completed
+run result and the saved conversation for the complete reply. Side answers are
+recovered while the Gateway still retains their result, without saving the side
+exchange in conversation history. A recovered or newly delivered answer replaces
 the partial text without resending your message or changing your next draft. If
 Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
 If the reply is still streaming, a complete snapshot clears the interruption and
@@ -803,8 +807,33 @@ shutdown-policy refreshes do not opt the unit in. For a custom unit,
 add the two directives above and reload/restart it through its service owner.
 Doctor and Gateway status name the controllers missing from a running Gateway.
 If the user manager itself lacks a required controller (`cpu`, `io`, or `memory`),
-a Gateway service drop-in cannot supply it. Without isolation, disk-heavy agent
-commands can still compete with the Gateway; shared sampled memory protection remains. If
+a Gateway service drop-in cannot supply it. First check that the host supports
+the controller and that no enclosing slice disables it. On stock Ubuntu,
+`/usr/lib/systemd/system/user@.service` delegates only `pids memory cpu`, so the
+user manager needs a system-level drop-in:
+
+```ini
+# /etc/systemd/system/user@<uid>.service.d/override.conf
+[Service]
+Delegate=pids memory cpu io
+```
+
+Keep the packaged controller list and add the missing controllers. After editing
+the drop-in, run `sudo systemctl daemon-reload` and recheck the user manager's
+`cgroup.controllers`.
+If the running user manager now lists the newly delegated controller, you can
+try `systemctl --user daemon-reexec` and then restart the Gateway instead. This
+worked on systemd 252, 255, and 259; on Debian 13 with systemd 257 the user
+manager still lacked the controller after the reload. If host support and the
+new policy are in place but the controller is still absent, schedule a reboot.
+
+If you haven't changed delegation, or the Gateway still lacks the controller,
+inspect the Gateway unit and its enclosing slices. For example,
+`DisableControllers=io` on `app.slice` prevents the Gateway from receiving
+`io` even if the user manager lists it. A restart won't change that policy.
+
+Without isolation, disk-heavy agent commands can still compete with the
+Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
 reason. Upgrade the host or adjust its delegation policy to enable it.

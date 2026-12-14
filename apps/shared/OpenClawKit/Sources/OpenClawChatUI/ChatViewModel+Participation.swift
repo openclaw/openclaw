@@ -89,7 +89,9 @@ extension OpenClawChatViewModel {
         let session = self.currentSessionSnapshot()
         self.sessionParticipation.suggestionsTask = Task { [weak self] in
             guard let self, let lease = await self.transport.acquireCollaborationRouteLease(),
-                  lease.supports("session.suggestions.list") else { return }
+                  lease.supports("session.suggestions.list"), !Task.isCancelled,
+                  self.sessionParticipation.suggestions.target == target else { return }
+            if lease.supports("session.suggestions.add") { self.sessionParticipation.suggestions.addLease = lease }
             var params = ["sessionKey": AnyCodable(session.key)]
             if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
             let request = OpenClawChatGatewayRequest(
@@ -132,8 +134,7 @@ extension OpenClawChatViewModel {
         do {
             guard let lease = await self.transport.acquireCollaborationRouteLease(),
                   lease.supports("session.suggestions.resolve") else { throw CancellationError() }
-            struct Resolved: Decodable { let suggestion: OpenClawSessionSuggestion }
-            let resolved = try await lease.request(request, as: Resolved.self)
+            let resolved = try await lease.request(request, as: OpenClawSessionSuggestionResult.self)
             guard self.sessionParticipation.suggestions.target == target else { return false }
             self.sessionParticipation.suggestions.apply(resolved.suggestion)
             if resolution == "edit" { self.input = suggestion.text }
@@ -142,6 +143,56 @@ extension OpenClawChatViewModel {
             guard self.sessionParticipation.suggestions.target == target else { return false }
             self.errorText = String(localized: "Couldn’t update the suggestion. Try again.")
             return false
+        }
+    }
+
+    var usesSuggestionComposer: Bool {
+        self.activeSessionEntry()?.usesSuggestionComposer == true && !self.usesWebConversation
+    }
+
+    var canSubmitSuggestion: Bool {
+        let state = self.sessionParticipation.suggestions
+        guard self.healthOK, !self.isTransportDetached, !self.isSwitchingSessionBranch,
+              let row = self.activeSessionEntry(), row.usesSuggestionComposer, !row.isArchived,
+              state.target == self.currentSessionTarget, let lease = state.addLease, !state.isAdding,
+              row.invitedAccess == .suggest || (lease.hasMultiplePeople == true && lease.hasOperatorWriteAccess)
+        else { return false }
+        return !self.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            self.composerAttachments.isEmpty && self.composerPreparingAttachments.isEmpty &&
+            self.composerMentionPicks.isEmpty && self.replyTarget == nil
+    }
+
+    func submitSuggestion() -> Task<Void, Never>? {
+        guard self.canSubmitSuggestion, let lease = self.sessionParticipation.suggestions.addLease else { return nil }
+        let session = self.currentSessionSnapshot()
+        let text = self.input
+        let key = self.visibleComposerKey
+        let revision = self.composerRevision(for: session.key)
+        let stored = self.composerDraftKey == key
+        let recalled = self.inputHistoriesBySession[key]?.isRecalling == true
+        self.sessionParticipation.suggestions.isAdding = true
+        self.errorText = nil
+        return Task {
+            var params = ["sessionKey": AnyCodable(session.key), "text": AnyCodable(text)]
+            if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
+            let request = OpenClawChatGatewayRequest(
+                method: "session.suggestions.add",
+                params: params,
+                timeoutMs: 15000)
+            let isCurrent = {
+                self.isCurrentSession(session) && self.sessionParticipation.suggestions.addLease?.routeID == lease
+                    .routeID
+            }
+            defer { if isCurrent() { self.sessionParticipation.suggestions.isAdding = false } }
+            do {
+                let result = try await lease.request(request, as: OpenClawSessionSuggestionResult.self)
+                if isCurrent() { self.sessionParticipation.suggestions.apply(result.suggestion) }
+                await self.retireSubmittedSuggestionDraft(
+                    text, key: key, revision: revision, stored: stored, recalled: recalled)
+            } catch {
+                guard isCurrent() else { return }
+                self.errorText = String(localized: "Couldn’t send the suggestion. Try again.")
+            }
         }
     }
 

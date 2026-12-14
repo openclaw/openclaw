@@ -350,7 +350,6 @@ describe("disk recovery through the private node cleanup transport", () => {
       });
       const prohibited = ["destroy", "reclaim", "startTunnel", "createWithRequest"] as const;
       const prohibitedCalls = prohibited.map((method) => vi.spyOn(service, method));
-      // Observe real database effects without supplying their decisions or results.
       const accept = placements.acceptWorkspaceResult.bind(placements);
       vi.spyOn(placements, "acceptWorkspaceResult").mockImplementation(async (...args) => {
         await accept(...args);
@@ -370,8 +369,6 @@ describe("disk recovery through the private node cleanup transport", () => {
           loadSessionRuntime: loadWorkerPlacementSessionRuntimeModule,
           getConfig: () => support.testState.config,
         }),
-        // No publication is configured. These observers establish whether recovery
-        // reaches the production publication boundary, not remote GitHub success.
         prepareAcceptedWorkspacePublication: async () => {
           events.push("prepare-publication");
         },
@@ -384,8 +381,6 @@ describe("disk recovery through the private node cleanup transport", () => {
       await placements.handoffWorkspaceResultRecovery(claim);
       const pending = await placements.listPendingWorkspaceResultsAsync();
       if (condition === "other-session") {
-        // A nearest-neighbor durable fault, not a legal reattachment (which advances
-        // the epoch): change only the session through the existing fixture writer.
         writePlacementEnvironmentFixture(database, {
           ...store.get(environmentId)!,
           attachedSessionIds: ["session-2"],
@@ -531,8 +526,6 @@ describe("disk recovery through the private node cleanup transport", () => {
         await foreground.catch(() => undefined);
         await recovery;
         await receipts.close();
-        // Close the service while its exact endpoint still exists. Test teardown
-        // may repeat retained native cleanup; it is outside the recovery evidence.
         await service.stop();
         support.testState.service = undefined;
       }

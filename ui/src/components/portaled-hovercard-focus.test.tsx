@@ -44,7 +44,6 @@ it("follows committed row order and excludes controls outside the active tab seq
   expect(labels()).toEqual(["first", "second"]);
   const first = view.getByRole("button", { name: "first" });
   const second = view.getByRole("button", { name: "second" });
-  // A native control can also appear in an island source; keep one tab stop.
   onTestFinished(controls.registerSource(() => [first]));
   setItems(["second", "first"]);
   flush();
@@ -106,7 +105,6 @@ it("registers session participant inspection and native facepile links through t
   expect(controls.read()).toContain(rileyAvatar);
 
   view.unmount();
-  // Reconnecting the old controls distinguishes release from disconnected-node filtering.
   container.append(name, trigger, miraDetail, rileyDetail, miraAvatar, rileyAvatar);
   expect(controls.read()).toEqual([]);
 });
@@ -139,7 +137,6 @@ it.each(["copy", "markdown"] as const)("retires replaced %s controls and their o
   const replacement = findControl("New");
   if (kind === "copy") {
     expect(replacement).not.toBe(original);
-    // Reattach retired nodes so disconnected-node filtering cannot hide leaked registrations.
     container.append(original);
   }
   expect(controls.read()).toEqual([replacement]);

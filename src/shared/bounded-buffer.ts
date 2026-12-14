@@ -35,7 +35,6 @@ export class BoundedBuffer<T> {
     }
     this.values.push(value);
     this.size += valueSize;
-    // Leave the newest value for fitting; preserve the > comparison for NaN capacities.
     while (this.size > this.capacity && this.head < this.values.length - 1) {
       // SAFETY: head points to a pushed T; only slots before head have been cleared.
       const oldest = this.values[this.head] as T;
@@ -49,7 +48,6 @@ export class BoundedBuffer<T> {
       this.head = 0;
       this.size = fitted === undefined ? 0 : this.measure(fitted);
     } else if (this.head * 2 >= this.values.length) {
-      // Amortize compaction across evictions instead of shifting every retained value per push.
       this.values = this.values.slice(this.head);
       this.head = 0;
     }

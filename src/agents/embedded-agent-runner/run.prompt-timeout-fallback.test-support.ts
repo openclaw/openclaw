@@ -155,8 +155,6 @@ describe("runEmbeddedAgent prompt timeout fallback handoff", () => {
         if (restriction) {
           continue;
         }
-        // The shared gate consumes this exact dispatched capability; it cannot
-        // restore a tool removed by ordinary authorization before this stage.
         const authorizedTools = ["sessions_send", "sessions_spawn"].map(
           (name) => ({ name }) as AnyAgentTool,
         );
@@ -182,14 +180,11 @@ describe("runEmbeddedAgent prompt timeout fallback handoff", () => {
         if (!native) {
           throw new Error("Missing fixture harness");
         }
-        // Match extensions/codex/harness.ts while replacing only native model I/O.
         registerAgentHarness({ ...native.harness, conversationToolPolicySupport: "exact" });
       }
       const config = {
         session: { store: state.statePath("agents", "main", "sessions", "sessions.json") },
       };
-      // The shared harness resets modules before loading the runner. Use its
-      // current session/config owners rather than a pre-reset static accessor.
       const { replaceSessionEntry } = await import("../../config/sessions/session-accessor.js");
       const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
       setRuntimeConfigSnapshot(config);
@@ -264,7 +259,6 @@ describe("runEmbeddedAgent prompt timeout fallback handoff", () => {
           }
           expect(restricted.threadStartParams.dynamicTools).toEqual(dynamicTools);
           expect(restricted.developerInstructions).not.toContain("spawn_agent");
-          // A permissive ordinary turn keeps Codex's native delegation: no other gate masks this proof.
           const ordinary = await render("full");
           expect(ordinary.threadStartParams.config).not.toHaveProperty(["agents.enabled"]);
         }

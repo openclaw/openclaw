@@ -30,7 +30,6 @@ import {
 import { inspectCurrentStateStartupSchema } from "./openclaw-state-schema-inspection.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 
-/** Compare one explicit SQLite file with this release's canonical shared-state schema. */
 export async function preflightOpenClawStateDatabasePath(
   databasePath: string,
 ): Promise<OpenClawStateSchemaPreflightResult> {
@@ -87,9 +86,7 @@ export async function preflightOpenClawStateDatabasePath(
     if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
       try {
         ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-      } catch {
-        // A newer release can own a newer metadata contract; the numeric refusal remains decisive.
-      }
+      } catch {}
       return result("incompatible", {
         reason: createNewerSqliteSchemaVersionError(
           "OpenClaw state database",

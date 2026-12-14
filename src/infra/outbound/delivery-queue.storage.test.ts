@@ -131,7 +131,6 @@ describe("delivery-queue storage", () => {
     assert(unclaimedSnapshot, "test invariant: the unclaimed bounded row must be readable");
     const firstAttemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
     assert(firstAttemptId, "test invariant: first platform owner must claim the durable row");
-    // Unclaimed snapshots cannot settle a subsequently claimed row.
     await rejectLostClaims(id, [
       () => ackDelivery(id, stateDir, { expectedPlatformSendAttemptId: null }),
       () => moveToFailed(id, stateDir, null),
@@ -153,7 +152,6 @@ describe("delivery-queue storage", () => {
     assert(secondAttemptId, "test invariant: reconciled replacement must claim the durable row");
     await markDeliveryPlatformSendAttemptStarted(id, stateDir, routing, secondAttemptId);
     const fixtureDatabase = openDb();
-    // Preserve a same-millisecond collision across independent worker attempts.
     updateDeliveryQueueEntryInDatabase(
       fixtureDatabase,
       OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -212,8 +210,7 @@ describe("delivery-queue storage", () => {
           : null,
     );
     try {
-      // Count the native kernel's reads; the public ACK now runs in a separate worker.
-      const spoolPaths = runOpenClawStateWriteTransaction(
+      const { spoolPaths } = runOpenClawStateWriteTransaction(
         (database) =>
           ackDeliveryInDatabase(database, id, stateDir, {
             expectedPlatformSendAttemptId: secondAttemptId,
@@ -224,7 +221,6 @@ describe("delivery-queue storage", () => {
       expect(reads.rowCounts.queue).toBeGreaterThan(0);
       expect(reads.textBytes.queue).toBeGreaterThan(0);
       expect.soft(reads.counts.queue).toBeLessThanOrEqual(3);
-      // One full pending row plus the existing compact receipt ownership reads.
       expect.soft(reads.textBytes.queue).toBeLessThan(entryTextBytes + 4096);
     } finally {
       reads.restore();
@@ -512,7 +508,6 @@ describe("delivery-queue storage", () => {
         env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
         database,
       });
-      // One pending payload and the two compact custody/receipt reads.
       expect(reads.counts.queue).toBeLessThanOrEqual(3);
     } finally {
       reads.restore();
@@ -564,7 +559,6 @@ describe("delivery-queue storage", () => {
     await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
     await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
     await markDeliveryPlatformSendDispatched(id, tmpDir());
-    // Downgrading this marker would replay an already-dispatched payload.
     expect(readQueuedEntry(tmpDir(), id).recoveryState).toBe("unknown_after_send");
   });
 

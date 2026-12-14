@@ -105,6 +105,12 @@ configuration boundary and does not lazily fetch missing Git objects. If the
 source is incomplete, fetch its objects through the trusted host workflow and
 retry preparation. Git still owns the registered worktree,
 index, HEAD, and snapshot refs; ordinary trusted maintainer checkouts are unchanged.
+Host-side comparisons inspect submodule commit IDs without running Git inside
+populated submodules. When complete nested-content verification is required,
+OpenClaw retains the local branch or rebuilds a fresh source checkout instead
+of reusing an unverified template. Source-only host staging cannot preserve
+submodule worktrees; stage and publish those changes inside the sandbox or from
+a trusted local checkout.
 The guest’s Git commands operate on private metadata. Initial non-ignored source
 paths are admitted before guest execution and retained in the projection binding.
 Later host-created paths enter an existing projection only after the host stages

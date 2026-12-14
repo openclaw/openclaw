@@ -1,4 +1,3 @@
-// Looks up installed plugin index records by normalized scope.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { normalizeLowercaseStringSet } from "../shared/normalized-string-set.js";
@@ -19,7 +18,6 @@ const PROVIDER_CONTRIBUTION_CONTRACTS = [
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",
-  // Retain legacy installed indexes until their next normal manifest rebuild.
   "meetingNotesSourceProviders",
   "imageGenerationProviders",
   "videoGenerationProviders",
@@ -37,7 +35,6 @@ type ModelSupportOwner = {
   patterns: readonly RegExp[];
 };
 
-/** A private ownership index shares normalization and duplicate handling across scope kinds. */
 function createOwnerLookup() {
   const owners = new Map<string, Set<string>>();
   const resolve = (id: string) => owners.get(normalizeOptionalLowercaseString(id) ?? "");
@@ -162,7 +159,6 @@ export function createInstalledPluginIndexScopeLookup(
     normalizePluginId: normalizeInstalledPluginId,
   };
   if (facts) {
-    // Callers own their method object; immutable maps remain private to these closures.
     facts.scopeLookup = { ...lookup };
   }
   return lookup;

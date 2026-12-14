@@ -1,5 +1,5 @@
 {
-  "commit": "d62c5728597f6dd708ac856b25befb3f62b1fca1",
+  "commit": "0f68edcaed4adacaf1ce2df4d887bf603949b664",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -54,11 +54,13 @@
     "agent-harness": [
       "AgentHarness",
       "AgentHarnessV2",
+      "AgentHarnessV3",
       "AgentToolResultMiddleware",
       "AgentToolResultMiddlewareEvent",
       "AnyAgentTool",
       "EmbeddedRunAttemptParams",
       "EmbeddedRunAttemptParamsV2",
+      "EmbeddedRunAttemptParamsV3",
       "OpenClawAgentToolResult",
       "abortAgentHarnessRun",
       "abortAndDrainAgentHarnessRun",
@@ -80,6 +82,7 @@
       "AgentHarness",
       "AgentHarnessAttemptParams",
       "AgentHarnessAttemptParamsV2",
+      "AgentHarnessAttemptParamsV3",
       "AgentHarnessAttemptResult",
       "AgentHarnessAuthBindingFingerprintParams",
       "AgentHarnessCompactParams",
@@ -117,6 +120,7 @@
       "AgentHarnessUserInputPromptOptions",
       "AgentHarnessUserInputQuestion",
       "AgentHarnessV2",
+      "AgentHarnessV3",
       "AgentMessage",
       "AgentToolResultMiddleware",
       "AgentToolResultMiddlewareContext",
@@ -144,6 +148,7 @@
       "EmbeddedForegroundPromptContext",
       "EmbeddedRunAttemptParams",
       "EmbeddedRunAttemptParamsV2",
+      "EmbeddedRunAttemptParamsV3",
       "EmbeddedRunAttemptResult",
       "ExecApprovalDecision",
       "ExecAutoReviewDecision",
@@ -340,6 +345,7 @@
       "resolveSessionAgentIds",
       "resolveSessionWriteLockAcquireTimeoutMs",
       "resolveSessionWriteLockOptions",
+      "resolveSubagentCapabilities",
       "resolveToolExecutionErrorKind",
       "resolveToolResultFailureKind",
       "resolveUserPath",
@@ -773,6 +779,7 @@
       "buildAccountScopedDmSecurityPolicy",
       "canBypassConfigWritePolicy",
       "clearAccountFieldsFromConfigSection",
+      "collectAccountCommandOwnerWarnings",
       "createHybridChannelConfigAdapter",
       "createHybridChannelConfigBase",
       "createScopedAccountConfigAccessors",
@@ -791,6 +798,7 @@
       "resolveChannelDmAccess",
       "resolveChannelDmAllowFrom",
       "resolveChannelDmPolicy",
+      "resolveCommandOwnerEntries",
       "resolveOptionalConfigString",
       "setCanonicalDmAllowFrom"
     ],
@@ -3010,6 +3018,8 @@
       "ProviderDeferSyntheticProfileAuthContext",
       "ProviderFailoverErrorContext",
       "ProviderFetchUsageSnapshotContext",
+      "ProviderModelProfileClassesContext",
+      "ProviderModelProfileExtraParamsContext",
       "ProviderModernModelPolicyContext",
       "ProviderNormalizeConfigContext",
       "ProviderNormalizeModelIdContext",
@@ -3719,6 +3729,7 @@
       "isValidAgentHarnessSessionStoreEntry",
       "listSessionEntries",
       "listSessionEntriesAsync",
+      "listSessionEntriesByKeyAsync",
       "loadTranscriptEvents",
       "loadTranscriptEventsSync",
       "normalizeSessionDeliveryState",
@@ -4224,6 +4235,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.8",
+  "release": "v2026.12.10",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

@@ -1,4 +1,3 @@
-// Augments plugin npm package manifests with generated runtime/package metadata.
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -146,7 +145,6 @@ function assertPluginNpmRuntimeBuildExists(plan: PluginNpmRuntimeBuildPlan) {
   assertPackageFilesDoNotExcludeRequiredRuntimeArtifacts(plan);
 }
 
-/** Map channel probes to the selected build outputs relative to the emitted package.json. */
 export function resolvePluginRuntimeChannelMetadata(
   channel: unknown,
   params: { pluginDir: string; runtimeBuildOutputs: string[]; runtimeRoot: "." | "dist" },
@@ -158,7 +156,6 @@ export function resolvePluginRuntimeChannelMetadata(
   const packagedChannel: JsonRecord = { ...channel };
   for (const metadataKey of ["configuredState", "persistedAuthState"]) {
     const metadata = channel[metadataKey];
-    // Incomplete pairs may be env-backed; only module-backed probes need outputs.
     if (
       !Object.hasOwn(channel, metadataKey) ||
       !isRecord(metadata) ||
@@ -184,8 +181,6 @@ export function resolvePluginRuntimeChannelMetadata(
         `channel ${metadataKey} specifier '${metadata.specifier}' has no runtime output for ${params.pluginDir}`,
       );
     }
-    // Native Node resolution does not infer .cjs from a stem. Both checkout and
-    // standalone metadata must name the exact sidecar selected by their build.
     packagedChannel[metadataKey] = { ...metadata, specifier: runtimeSpecifier };
   }
   return packagedChannel;
@@ -247,8 +242,6 @@ export function runPluginNpmCiWithRetry(
 
   let result: SpawnResult | undefined;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    // On Linux, npm can wait for a blocked fetch after SIGTERM and keep spawnSync stuck.
-    // Enforce the existing deadline; the timed-out attempt's staging tree is removed below.
     result = spawn(args, {
       ...options,
       timeout: timeoutMs,
@@ -261,9 +254,6 @@ export function runPluginNpmCiWithRetry(
       return result;
     }
 
-    // A timed-out npm process can leave a partial tree that makes the next
-    // package attempt nondeterministic. Restore the staging invariant even
-    // when the retry budget is exhausted.
     cleanupAttempt();
     if (attempt === attempts) {
       return result;
@@ -502,7 +492,6 @@ function isolatedPnpmPackageDirectory(
   if (typeof maxLength !== "number" || !Number.isSafeInteger(maxLength) || maxLength < 1) {
     throw new Error("frozen pnpm install has an invalid virtualStoreDirMaxLength");
   }
-  // pnpm 12's PkgNameVerPeer::to_virtual_store_name and shorten_virtual_store_name.
   let filename = dependencyPath.replace(/[\\/:*?"<>|#]/gu, "+");
   if (filename.includes("(")) {
     filename = filename.replace(/\)$/u, "").replaceAll(")(", "_").replace(/[()]/gu, "_");
@@ -534,7 +523,6 @@ function collectWorkspacePatchedDependencies(
     return [];
   }
   const names = new Set(listPackageRuntimeDependencyNames(packageJson));
-  // check-package-patches owns the allowlist and permits only exact-version selectors.
   let selected = Object.entries(declared).flatMap(([selector, patchPath]) => {
     const parsed = parsePnpmPackageKey(selector);
     return parsed && names.has(parsed.name) ? [{ ...parsed, selector, patchPath }] : [];
@@ -574,8 +562,6 @@ function collectWorkspacePatchedDependencies(
     ? installedLock.importers[importerKey]
     : undefined;
   const require = createRequire(path.join(packageDir, "package.json"));
-  // A root declaration alone does not prove the installed bytes were patched.
-  // Bind the patch hash, importer and actual installed package before packing it.
   return selected.map(({ name, version, selector, patchPath }) => {
     const patchHash =
       typeof patchPath === "string"
@@ -656,7 +642,6 @@ function packPatchedDependencies(packageDir: string, dependencies: WorkspacePatc
   try {
     const artifacts: NpmLocalPackageArtifact[] = dependencies.map(
       ({ name, version, packageDir: source }) => {
-        // npm's tar writer cannot pack duplicate inodes from pnpm's hardlink store.
         const packSource = path.join(outputDir, name);
         fs.cpSync(source, packSource, { recursive: true });
         const result = spawnNpmSync(
@@ -731,7 +716,6 @@ function shouldBundleDependencies(
     ) {
       throw new Error("patched runtime dependencies conflict with bundleRuntimeDependencies=false");
     }
-    // Explicit patch names may ship without opting native-heavy packages into the full closure.
     return patchedDependencies.length > 0;
   }
   return patchedDependencies.length > 0 || value === true || value === "1" || value === "true";
@@ -776,8 +760,6 @@ function installPackageLocalBundledDependencies(params: PluginPackageContext) {
   );
   const installPackageJsonText = `${JSON.stringify(installPackageJson, null, 2)}\n`;
   if (installPackageJsonText !== packedPackageJsonText) {
-    // npm validates peer edges against the package lock during ci even when peers are omitted.
-    // The peer metadata belongs in the packed plugin, not in this temporary dependency install.
     fs.writeFileSync(packageJsonPath, installPackageJsonText, "utf8");
   }
   try {
@@ -916,7 +898,6 @@ export function resolveAugmentedPluginNpmPackageJson(params: PluginPackageParams
   };
 }
 
-/** Read generated bundled channel config metadata keyed by plugin id. */
 export function readGeneratedBundledChannelConfigs(repoRoot: string) {
   const metadataPath = path.join(repoRoot, GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA_PATH);
   if (!fs.existsSync(metadataPath)) {
@@ -987,7 +968,6 @@ function readGeneratedBundledChannelConfigEntries(source: string): unknown {
   }
 }
 
-/** Merge generated channel config schemas into a plugin manifest without clobbering labels. */
 export function mergeGeneratedChannelConfigs(
   manifest: JsonRecord,
   generatedChannelConfigs: GeneratedChannelConfigs | undefined,
@@ -1066,16 +1046,12 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
     if (!result.ok || result.categories?.length !== 1) {
       throw new Error("ClawHub metadata must declare exactly one supported plugin category");
     }
-    // The published 2026.9.4 reader rejects the renamed agent-runtimes slug.
-    // Remove this pack-only encoding when recovery no longer packs 2026.9.4.
     if (sourcePackage.version === "2026.9.4" && result.categories[0] === "agent-runtimes") {
       if (!Array.isArray(manifest.categories) || !manifest.categories.includes("runtime")) {
         throw new Error("ClawHub 2026.9.4 metadata requires the candidate to declare runtime");
       }
       result.categories = ["runtime"];
     }
-    // Tooling owns reviewed catalog metadata; the candidate owns every runtime
-    // field and version. These revisions intentionally need not share a version.
     publicationManifest = { ...manifest, categories: result.categories };
   }
   const pluginId =
@@ -1088,7 +1064,6 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
   ) {
     throw new Error("QA Channel fixtures require the canonical generated channel config metadata.");
   }
-  // Manifest-only overlays have no package runtime to rewrite.
   const runtimePlan =
     (manifest.providerCatalogEntry || manifest.capabilityCatalogEntry) &&
     fs.existsSync(path.join(packageDir, "package.json"))
@@ -1168,9 +1143,6 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
     return withPluginNpmManifestOverlay(resolvedParams, bundleDependencies, callback);
   }
 
-  // pnpm owns the source install. npm bundling needs a separate tree so its
-  // production-only install and cleanup cannot replace source versions or links.
-  // ClawHub metadata overlays likewise never write into the frozen candidate.
   const stagingRoot = fs.mkdtempSync(path.join(tmpdir(), "openclaw-plugin-npm-pack-"));
   const stagedPackageDir = path.join(stagingRoot, path.basename(packageDir));
   try {
@@ -1316,8 +1288,6 @@ function main(argv: string[] = process.argv.slice(2)) {
     ({ packageDir: cwd }) => {
       const commandArgs = [...args];
       if (command === "npm" && args[0] === "pack" && cwd !== path.resolve(packageDir)) {
-        // Pack output outlives the temporary dependency tree. Preserve npm's
-        // source-relative destination, including its default current directory.
         const destinationIndex = args.findLastIndex(
           (arg) => arg === "--pack-destination" || arg.startsWith("--pack-destination="),
         );

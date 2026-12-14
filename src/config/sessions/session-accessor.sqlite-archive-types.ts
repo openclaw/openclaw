@@ -35,7 +35,10 @@ type SessionColdOversized = {
 };
 export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
 export type SessionColdBatchInput = {
+  detachBeforeMs?: number;
+  detachCursor?: import("./session-cold-storage-selection.js").SessionDetachmentCursor;
   cleanupCursor?: SessionColdCleanupCursor;
+  cleanupIdleFingerprint?: string;
   databaseOptions: OpenClawAgentDatabaseOptions & { path: string };
   admissionIdentities: string[];
   liveSessionKeys: string[];
@@ -45,7 +48,10 @@ export type SessionColdBatchInput = {
   maxBytes: number;
 };
 export type SessionColdBatchPrepared = {
+  detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
   cleanupCursor?: SessionColdCleanupCursor;
+  cleanupFingerprint?: string;
+  cleanupSkipped?: boolean;
   freePages: number;
   cleanupSessionIds: string[];
   needsReconcile: boolean;
@@ -178,7 +184,11 @@ export type TranscriptArchivePageResult = {
 };
 
 export type SqliteArchiveOperation =
-  | { operation: "cold-prepare"; input: SessionColdBatchInput & { source: SessionColdSource } }
+  | {
+      operation: "cold-prepare";
+      input: SessionColdBatchInput & { source: SessionColdSource };
+      commitGate: SharedArrayBuffer;
+    }
   | { operation: "materialize"; plans: readonly TranscriptArchiveWorkerPlan[] }
   | { operation: "publish"; plans: readonly TranscriptArchivePublishPlan[] }
   | { operation: "read-page"; plans: readonly TranscriptArchivePagePlan[] }

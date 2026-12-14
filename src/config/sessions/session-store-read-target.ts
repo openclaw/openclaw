@@ -16,7 +16,6 @@ import {
 } from "./session-store-read-candidates.js";
 import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
 
-/** Prepare the original candidate identities before binding the selected physical database. */
 export async function captureSessionStoreReadTarget(
   scope: SessionAccessScope,
   changedMessage: string,
@@ -108,7 +107,6 @@ export async function captureSessionStoreReadTarget(
         },
         assertCurrent: () => {
           assertReadCurrent();
-          // Privileged consumers retain direct identity checks before write admission.
           if (prepared) {
             assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
           }

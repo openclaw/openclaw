@@ -169,6 +169,70 @@ function seedLease(
 describe("AcpxRuntime fresh reset wrapper", () => {
   beforeEach(() => vi.restoreAllMocks());
 
+  it.each([
+    [undefined, undefined, undefined],
+    ["earlier", "earlier-request", undefined],
+    ["current", "   ", null],
+    ["current", " request ", "request"],
+  ] as const)(
+    "only exposes an observed cursor for backend %s (%j)",
+    async (backendId, cursor, expected) => {
+      const record =
+        backendId &&
+        savedSession({ acpxRecordId: sessionKey, acpSessionId: backendId, lastRequestId: cursor });
+      const { runtime, delegate } = makeRuntime(sessionStore(record));
+      vi.spyOn(delegate, "ensureSession").mockResolvedValue({
+        ...testHandle,
+        acpxRecordId: sessionKey,
+        backendSessionId: "current",
+      });
+      const handle = await runtime.ensureSession(ensureInput);
+      if (expected === undefined) {
+        expect(handle).not.toHaveProperty("lastRequestId");
+      } else {
+        expect(handle.lastRequestId).toBe(expected);
+      }
+    },
+  );
+
+  it.each([
+    [true, "turn", "recovered"],
+    [true, "other-turn", "initial"],
+    [false, "turn", "initial"],
+  ] as const)(
+    "follows cloned checkpoints only for a prepared turn (prepared=%s, request=%s)",
+    async (prepared, lastRequestId, expected) => {
+      const record = savedSession({
+        acpxRecordId: sessionKey,
+        acpSessionId: "initial",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+      const handle = {
+        ...testHandle,
+        lastRequestId: "observed",
+        acpxRecordId: sessionKey,
+        backendSessionId: "initial",
+      };
+      const { runtime, delegate, wrappedStore } = makeRuntime(sessionStore(record));
+      vi.spyOn(delegate, "startTurn").mockImplementation((input) =>
+        makeTurn(input, {
+          result: (async () => {
+            if (prepared) {
+              await wrappedStore.save({ ...record, lastRequestId: "foreign-preparation" });
+            }
+            await wrappedStore.save({ ...record, acpSessionId: "recovered", lastRequestId });
+            return { status: "completed" as const };
+          })(),
+        }),
+      );
+      await expect(runtime.startTurn({ ...turnInput, handle }).result).resolves.toMatchObject({
+        status: "completed",
+      });
+      expect(handle.backendSessionId).toBe(expected);
+      expect(handle.lastRequestId).toBe(expected === "recovered" ? "turn" : "observed");
+    },
+  );
+
   it("rejects unsupported runtime session modes (issue #73071)", async () => {
     const { runtime, ensure } = makeAgentRuntime("codex", CODEX_ACP_COMMAND);
     await expect(

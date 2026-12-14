@@ -18,7 +18,6 @@ import {
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 
-/** Preserve typed refusals while allowing each surface's existing error message. */
 export function errorShapeFromError(
   code: Parameters<typeof errorShape>[0],
   error: unknown,
@@ -81,8 +80,6 @@ export function errorShapeFromError(
   if (outcomeUnknown) {
     shape.retryable = false;
   }
-  // Native in-process callers need the original typed failure; it must never
-  // become part of the wire response or serialized dedupe payload.
   if (error instanceof Error) {
     Object.defineProperty(shape, "cause", { value: error });
   }
