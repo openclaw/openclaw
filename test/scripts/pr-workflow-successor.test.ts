@@ -696,6 +696,7 @@ exec '${process.execPath}' "$@"
 describePosix("ordinary READY workflow succession", () => {
   it("upgrades the READY workflow across an owner profile-name change without rewriting evidence", () => {
     const f = readyFixture();
+    mkdirSync(join(f.repo, ".local"), { recursive: true });
     writeFileSync(
       join(f.repo, ".local", "live.json"),
       JSON.stringify({
