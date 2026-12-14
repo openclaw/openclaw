@@ -143,6 +143,7 @@ export type UsageCostWorkerResult =
   | {
       kind: "sessions";
       summaries: Array<SessionCostSummary | null>;
+      omittedUntimestampedUsage?: true;
       cacheStatus: UsageCacheStatus;
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];

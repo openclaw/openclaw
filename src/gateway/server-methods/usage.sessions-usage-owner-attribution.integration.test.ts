@@ -24,6 +24,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import * as transcriptEvents from "../../config/sessions/session-transcript-events.js";
 import {
   historyLane,
@@ -488,6 +489,46 @@ it("filters current-instance turns by displayed day before sampling the timeline
       expect(points.at(-1)?.cumulativeTokens ?? 0).toBe(tokens);
       expect(points.at(-1)?.cumulativeCost ?? 0).toBe(cost);
     }
+  });
+});
+
+it("marks moved usage as a lower bound when a charge has no timestamp", async () => {
+  await withUsageState(async (state) => {
+    const key = "agent:main:dashboard:undated";
+    const scope = sessionScope(state, "main", key);
+    const sessionId = "undated";
+    const endedAt = Date.now() - 60_000;
+    const runId = "stock";
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: endedAt,
+      $backgroundTurn: { runId, endedAt },
+    });
+    await replaceTranscriptEvents({ ...scope, sessionId }, [
+      { type: "session", version: 3, id: sessionId, cwd: state.workspaceDir },
+      {
+        type: "message",
+        id: "first",
+        parentId: null,
+        message: { ...usageMessage(1_000, endedAt, 10), timestamp: undefined },
+      },
+      {
+        type: "message",
+        id: "second",
+        parentId: "first",
+        timestamp: new Date(endedAt).toISOString(),
+        message: usageMessage(30, endedAt, 3),
+      },
+    ]);
+    await warmTarget(scope, sessionId);
+    const query = { key, range: "all", groupBy: "instance" };
+    const full = await readUsage(query);
+    expect(full.totals).toMatchObject({ input: 1_030, totalCost: 13 });
+    expect(full.partial).toBeUndefined();
+    const moved = await readUsage({ ...query, throughMovedRunId: runId });
+    expect(moved.totals).toMatchObject({ input: 30, totalCost: 3 });
+    expect(moved.sessions[0]?.computing).toBeFalsy();
+    expect(moved.partial?.reason).toBe("aggregate-boundary");
   });
 });
 

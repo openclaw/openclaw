@@ -121,6 +121,7 @@ export async function loadUsageSessionSummaries(params: {
     dayBucket,
   } = params;
   let cacheStatus: UsageCacheStatus | undefined;
+  let omittedUntimestampedUsage = false;
   const usageByEntryIndex: Array<SessionCostSummary | null> = Array.from(
     { length: mergedEntries.length },
     () => null,
@@ -176,6 +177,7 @@ export async function loadUsageSessionSummaries(params: {
           }),
         );
         reportBudgetBytes = loaded.remainingReportBytes;
+        omittedUntimestampedUsage ||= Boolean(loaded.omittedUntimestampedUsage);
         cacheStatus = mergeUsageCacheStatus(cacheStatus, loaded.cacheStatus);
         for (const [index, summary] of loaded.summaries.entries()) {
           const session = expectDefined(batch[index], "usage batch entry");
@@ -205,7 +207,7 @@ export async function loadUsageSessionSummaries(params: {
     }),
   );
 
-  return { summaries: usageByEntryIndex, computing, cacheStatus };
+  return { summaries: usageByEntryIndex, computing, cacheStatus, omittedUntimestampedUsage };
 }
 
 export async function loadUsageOverviewSummaries(params: {

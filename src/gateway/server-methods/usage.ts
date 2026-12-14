@@ -537,6 +537,16 @@ export const usageHandlers: GatewayRequestHandlers = {
                 }
               : undefined;
 
+          const partial: SessionsUsageResult["partial"] =
+            throughMovedRunId &&
+            "omittedUntimestampedUsage" in loadedSummaries &&
+            loadedSummaries.omittedUntimestampedUsage
+              ? {
+                  reason: "aggregate-boundary",
+                  message: "This total excludes charges with no recorded time.",
+                }
+              : summarizing;
+
           const usageByEntry = new Map(
             mergedEntries.map((entry, index) => [
               entry,
@@ -602,8 +612,8 @@ export const usageHandlers: GatewayRequestHandlers = {
                 : cacheStatus,
             ...(budget.exhausted()
               ? { partial: { reason: "time-budget" as const, message: budget.hint } }
-              : summarizing
-                ? { partial: summarizing }
+              : partial
+                ? { partial }
                 : {}),
             sources: visibleEntries,
             throughMs: endMs,
