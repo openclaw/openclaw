@@ -283,15 +283,15 @@ function normalizeStopSequences(value: unknown): string[] | undefined {
 
 function createStreamFnWithExtraParams(
   baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
+  inputExtraParams: Record<string, unknown> | undefined,
   provider: string,
   cachePreference?: AgentRuntimePlan["transport"]["cachePreference"],
   model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
-  if ((!extraParams || Object.keys(extraParams).length === 0) && !cachePreference) {
+  if ((!inputExtraParams || Object.keys(inputExtraParams).length === 0) && !cachePreference) {
     return undefined;
   }
-  extraParams ??= {};
+  const extraParams = inputExtraParams ?? {};
   const selectedRoute = model
     ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
     : undefined;
