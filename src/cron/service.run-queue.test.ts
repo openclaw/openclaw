@@ -847,14 +847,6 @@ it("waits for a concurrently admitted manual run before admitting runOnExit", as
       signal: abort.signal,
       commitGuard: () => {},
       onReserved: () => {},
-      event: {
-        exitCode: 0,
-        signal: null,
-        pid: 12345,
-        command: "build",
-        startedAtMs: NOW - 1_000,
-        exitedAtMs: NOW,
-      },
     });
     await withinTest(firstRunStarted.promise, signal);
     releaseFirstRun.resolve();
@@ -893,14 +885,6 @@ it("returns already-running without spinning when runOnExit sees a stale running
         signal: abort.signal,
         commitGuard: () => {},
         onReserved: () => {},
-        event: {
-          exitCode: 0,
-          signal: null,
-          pid: 12345,
-          command: "build",
-          startedAtMs: NOW - 1_000,
-          exitedAtMs: NOW,
-        },
       }),
       signal,
     );
