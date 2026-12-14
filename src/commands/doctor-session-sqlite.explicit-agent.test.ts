@@ -43,27 +43,41 @@ describe("doctor session sqlite explicit store owner", () => {
           resolveDoctorSessionSqliteTargets({ mode, agent: invalidAgent, cfg, env }),
         ).toThrow(`Unknown agent id "${invalidAgent}"`);
       }
+
+      for (const emptyAgent of ["", "   "] as const) {
+        expect(() =>
+          resolveDoctorSessionSqliteTargets({ mode, agent: emptyAgent, cfg, env }),
+        ).toThrow(
+          "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
+        );
+      }
     },
   );
 
-  it("does not synthesize a main entry when --store is paired with an unrepresentable --agent", () => {
+  it("does not synthesize a main entry when --store is paired with an empty or unrepresentable --agent", () => {
     const root = tempDirs.make("openclaw-doctor-store-invalid-");
     const store = path.join(root, "sessions.json");
-    const cfg = resolveDoctorSessionSqliteConfig({
-      mode: "import",
-      store,
-      agent: "客服",
-    });
-    expect(cfg.agents?.entries).toEqual({});
-    expect(() =>
-      resolveDoctorSessionSqliteTargets({
+    for (const badAgent of ["", "   ", "客服"] as const) {
+      const cfg = resolveDoctorSessionSqliteConfig({
         mode: "import",
         store,
-        agent: "客服",
-        cfg,
-        env: { ...process.env, OPENCLAW_STATE_DIR: root },
-      }),
-    ).toThrow('Unknown agent id "客服"');
+        agent: badAgent,
+      });
+      expect(cfg.agents?.entries).toEqual({});
+      expect(() =>
+        resolveDoctorSessionSqliteTargets({
+          mode: "import",
+          store,
+          agent: badAgent,
+          cfg,
+          env: { ...process.env, OPENCLAW_STATE_DIR: root },
+        }),
+      ).toThrow(
+        badAgent.trim()
+          ? `Unknown agent id "${badAgent.trim()}"`
+          : "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
+      );
+    }
   });
 
   it("normalizes valid mixed-case ASCII --agent ids in restore mode", () => {

@@ -89,7 +89,7 @@ export function assertDoctorSessionSqliteTargetsNotAliased(
     `session SQLite ${params.mode}`,
     resolveDoctorSessionSqliteMaintenancePaths(params.targets),
     resolveDoctorSessionSqliteMaintenanceRoots(params.targets, params.env),
-    params.allAgents && !params.agent && !params.store && params.knownTargets
+    params.allAgents && params.agent === undefined && !params.store && params.knownTargets
       ? {
           paths: resolveDoctorSessionSqliteMaintenancePaths(params.knownTargets),
           ownershipRoots: resolveDoctorSessionSqliteMaintenanceRoots(
@@ -111,6 +111,27 @@ export function createMigrationTargetInput(
   };
 }
 
+export function resolveStrictDoctorSessionSqliteAgentId(
+  agent: string | undefined,
+): string | undefined {
+  if (agent === undefined) {
+    return undefined;
+  }
+  const trimmed = agent.trim();
+  if (!trimmed) {
+    throw new Error(
+      "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
+    );
+  }
+  const normalized = normalizeAgentIdStrict(trimmed);
+  if (!normalized.ok) {
+    throw new Error(
+      `Unknown agent id "${trimmed}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+    );
+  }
+  return normalized.value;
+}
+
 export function resolveDoctorSessionSqliteConfig(
   options: DoctorSessionSqliteOptions,
 ): OpenClawConfig {
@@ -123,7 +144,7 @@ export function resolveDoctorSessionSqliteConfig(
   if (options.agent === undefined) {
     return { agents: { entries: { [LEGACY_IMPLICIT_AGENT_ID]: {} } } };
   }
-  const normalized = normalizeAgentIdStrict(options.agent);
+  const normalized = normalizeAgentIdStrict(options.agent.trim());
   return normalized.ok
     ? { agents: { entries: { [normalized.value]: {} } } }
     : { agents: { entries: {} } };
@@ -182,20 +203,7 @@ export function resolveDoctorSessionSqliteTargets(params: {
   mode: DoctorSessionSqliteMode;
   store?: string;
 }): { targets: SessionStoreTarget[]; knownTargets?: SessionStoreTarget[] } {
-  let strictAgentId: string | undefined;
-  if (params.agent !== undefined) {
-    const trimmed = params.agent.trim();
-    if (!trimmed) {
-      throw new Error("--agent must not be blank");
-    }
-    const normalized = normalizeAgentIdStrict(trimmed);
-    if (!normalized.ok) {
-      throw new Error(
-        `Unknown agent id "${trimmed}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
-      );
-    }
-    strictAgentId = normalized.value;
-  }
+  const strictAgentId = resolveStrictDoctorSessionSqliteAgentId(params.agent);
   if (params.store) {
     return {
       targets: resolveSessionStoreTargets(
@@ -226,9 +234,9 @@ export function resolveDoctorSessionSqliteTargets(params: {
       knownTargets: candidates,
     };
   }
-  if (params.agent) {
+  if (strictAgentId !== undefined) {
     return {
-      targets: resolveAgentSessionStoreTargetsSync(params.cfg, params.agent, { env: params.env }),
+      targets: resolveAgentSessionStoreTargetsSync(params.cfg, strictAgentId, { env: params.env }),
     };
   }
   if (params.allAgents) {
