@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -182,7 +183,7 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
       }),
     };
     const { cleanup, settleRegistration } = runInDetachedAsyncContext(() => {
-      const { promise: registrationSettled, resolve: settle } = Promise.withResolvers<void>();
+      const { promise: registrationSettled, resolve: settle } = createDeferred<void>();
       const retire = (async () => {
         await new Promise<void>((resolve) => {
           child.once("exit", () => resolve());
