@@ -85,11 +85,15 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
-  options?: { includeObservedSeqs?: boolean },
+  options?: { includeObservedSeqs?: boolean; throughEntryId?: string },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      if (projection.hasUnindexedPrefix) {
+      if (
+        projection.hasUnindexedPrefix ||
+        (options?.throughEntryId !== undefined &&
+          projection.state.leafEventId !== options.throughEntryId)
+      ) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");

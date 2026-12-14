@@ -37,7 +37,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
-  progressCardRefreshRunProjection,
+  internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
@@ -160,7 +160,10 @@ async function executeAgentTurnInternalLoop(
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
-      ...progressCardRefreshRunProjection(params.followupRun.run.inputProvenance),
+      ...internalTurnRunProjection(
+        params.followupRun.run.inputProvenance,
+        shouldSurfaceToControlUi,
+      ),
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
         preserveSessionActivity: true,
       }),
@@ -557,10 +560,14 @@ async function executeAgentTurnInternalLoop(
           })
         : undefined;
     if (formattedErrorCandidate) {
+      const failure = runResult.payloads?.find(
+        (payload) => payload.isError && payload.failure?.failoverReason === candidateReason,
+      )?.failure;
       runResult.payloads = [
         markAgentRunFailureReplyPayload({
           text: formattedErrorCandidate,
           isError: true,
+          ...(failure ? { failure } : {}),
         }),
       ];
     }
