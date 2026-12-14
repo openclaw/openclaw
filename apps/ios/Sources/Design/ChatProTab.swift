@@ -6,7 +6,6 @@ import SwiftUI
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -60,7 +59,6 @@ struct ChatProTab: View {
             branch: checkout.branch)
     }
 
-    @State private var showsNewSessionOptions = false
     @State private var speech: OpenClawChatSpeechController?
     var childKey: String?
     var childName: String?
@@ -218,18 +216,6 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
-            }
-            .sheet(isPresented: self.$showsNewSessionOptions) {
-                if let viewModel {
-                    ScrollView {
-                        ChatNewSessionOptionsPopover(viewModel: viewModel) {
-                            self.showsNewSessionOptions = false
-                        }
-                    }
-                    .disabled(self.isGatewayTransitionPending)
-                    .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-                    .presentationDragIndicator(.visible)
-                }
             }
     }
 
@@ -424,9 +410,6 @@ struct ChatProTab: View {
                             agentName: self.agentDisplayName)
                             .id(viewModel.sessionKey)))
                 .environment(\.openClawChatShowsDisconnectNotice, self.startFirstGatewaySetup != nil)
-                .environment(
-                    \.openClawChatNewSessionOptionsPresented,
-                    self.areSessionActionsDisabled ? nil : self.$showsNewSessionOptions)
                 // A pending connection disables the transcript and composer, while the sidebar
                 // stays usable so the person can get to Gateway settings.
                 .environment(\.openClawChatInteractionsDisabled, self.isGatewayTransitionPending)

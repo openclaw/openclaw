@@ -49,6 +49,7 @@ suite.define(() => {
             payload: { kind: "agentTurn", message: "Review the planting notes." },
           });
           const warning = "The selected delivery target is unavailable.";
+          await page.clock.setFixedTime(startedAt + 60_000);
           const gateway = await installMockGateway(page, {
             featureMethods: cronSidebarFeatureMethods,
             methodResponses: {
@@ -63,7 +64,9 @@ suite.define(() => {
           const notice = page.getByRole("status").filter({ hasText: warning });
           await notice.waitFor({ state: "visible" });
           if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-            const frame = await takeControlUiScreenshotFrame(page, notice, [notice]);
+            const frame = await takeControlUiScreenshotFrame(page, notice, [notice], {
+              animations: "disabled",
+            });
             writeFileSync(suite.artifactDir + `/saved-${name}.png`, frame.png);
           }
           expect(await notice.textContent()).toContain(recoveryLabel);
@@ -95,6 +98,7 @@ suite.define(() => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport, colorScheme: "light" },
         async ({ page }) => {
+          await page.clock.setFixedTime(startedAt + 60_000);
           const gateway = await installMockGateway(page, {
             featureMethods: cronSidebarFeatureMethods,
             methodResponses: singleJobRunHistoryResponses(job, [], "garden-before"),
@@ -129,7 +133,10 @@ suite.define(() => {
           expect(await header.textContent()).toContain("No next run scheduled");
           const afterReload = (await recovery.count()) ? await recovery.textContent() : "";
           if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-            const frame = await takeControlUiScreenshotFrame(page, header, [header, history]);
+            const surface = afterReload ? recovery : header;
+            const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
+              animations: "disabled",
+            });
             writeFileSync(suite.artifactDir + `/ended-one-shot-${name}.png`, frame.png);
           }
           expect(
@@ -143,7 +150,9 @@ suite.define(() => {
           const row = await automationRow(page, job.id);
           const sidebarLabel = await row.textContent();
           if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-            const frame = await takeControlUiScreenshotFrame(page, row, [row]);
+            const frame = await takeControlUiScreenshotFrame(page, row, [row], {
+              animations: "disabled",
+            });
             writeFileSync(suite.artifactDir + `/sidebar-${name}.png`, frame.png);
           }
           expect(beforeRun).toContain(recoveryInstruction);
