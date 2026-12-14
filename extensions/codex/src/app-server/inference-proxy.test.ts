@@ -648,6 +648,7 @@ describe("private inference WebSocket relay", () => {
         ['{"type":"delta","delta":"response.failed"}', false],
         ['{"type":"response.completed.extra","response":{"id":"synthetic"}}', false],
         ['{"type":"response.f"}', false],
+        ['{"type":"response.fa', false],
         ['{"type":"response.', false],
         ['{"ty\\u0070e":"response.fa\\u0069led"}', true],
         ['{"type":"response.completed","response":{"id":"\\u0061"}}', true],

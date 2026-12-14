@@ -460,7 +460,6 @@ export async function readProxyBody(
 
 const RESPONSE_PREFIX = Buffer.from('"response.');
 const DOT = ".".charCodeAt(0);
-const BACKSLASH = "\\".charCodeAt(0);
 const UNICODE_ESCAPE = Buffer.from("\\u");
 const TERMINAL_TYPES_BY_SECOND_BYTE = new Map(
   ["completed", "failed", "incomplete"].map((suffix) => [
@@ -470,15 +469,20 @@ const TERMINAL_TYPES_BY_SECOND_BYTE = new Map(
 );
 
 export function isTerminalResponse(bytes: Buffer): boolean {
-  if (!Uint8Array.prototype.includes.call(bytes, BACKSLASH) || !bytes.includes(UNICODE_ESCAPE)) {
-    let dot = Uint8Array.prototype.indexOf.call(bytes, DOT);
+  if (!bytes.includes(UNICODE_ESCAPE)) {
+    let dot = bytes.indexOf(DOT);
     if (dot === -1) {
       return false;
     }
     for (;;) {
       const type = TERMINAL_TYPES_BY_SECOND_BYTE.get(bytes[dot + 2] ?? -1);
       const start = dot + 1 - RESPONSE_PREFIX.length;
-      if (type && start >= 0 && bytes.subarray(start, start + type.length).equals(type)) {
+      if (
+        type &&
+        start >= 0 &&
+        start + type.length <= bytes.length &&
+        type.compare(bytes, start, start + type.length) === 0
+      ) {
         break;
       }
       const index = bytes.indexOf(RESPONSE_PREFIX, dot + 1);
