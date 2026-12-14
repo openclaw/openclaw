@@ -257,12 +257,6 @@ function sendGroupEdit(
   });
 }
 
-async function settle() {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 25);
-  });
-}
-
 async function restartAndRecover(
   cfg: OpenClawConfig,
   queue: WhatsAppDurableInboundQueue,
@@ -498,8 +492,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       );
       await sendNote(first, "msg-vis-note-3", "Latest allowed note", 1_700_000_012);
       sendQuestion(first, "msg-vis-q-1", "@123 Summarize?", 1_700_000_013);
-      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
       expect(seen).toEqual([["Older allowed note", "Revoked sender note", "Latest allowed note"]]);
     } finally {
       await first.listener.close();
@@ -551,8 +544,8 @@ describe("WhatsApp queued followup group context across restart", () => {
     try {
       await sendNote(first, "msg-bcast-note-1", "Delivery note: Thursday", 1_700_000_030);
       sendQuestion(first, "msg-bcast-q-1", "@123 When is the delivery?", 1_700_000_031);
-      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(seen).toHaveLength(1);
     } finally {
       await first.listener.close();
     }
@@ -586,11 +579,12 @@ describe("WhatsApp queued followup group context across restart", () => {
     try {
       await sendNote(first, "msg-batch-note-1", "Delivery: Thursday", 1_700_000_040);
       sendQuestion(first, "msg-batch-q-a", "@123 When is delivery?", 1_700_000_041);
-      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+      expect(seen).toHaveLength(1);
       await sendNote(first, "msg-batch-note-2", "Gate code: 4821", 1_700_000_042);
       sendQuestion(first, "msg-batch-q-b", "@123 What is the code?", 1_700_000_043);
-      await vi.waitFor(() => expect(seen).toHaveLength(2), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(seen).toHaveLength(2);
     } finally {
       await first.listener.close();
     }
@@ -993,8 +987,8 @@ describe("WhatsApp queued followup group context across restart", () => {
     try {
       await sendNote(first, "msg-edit-note-1", "Delivery: Thursday", 1_700_000_045);
       sendQuestion(first, "msg-edit-q-1", "@123 When is delivery?", 1_700_000_046);
-      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(seen).toHaveLength(1);
 
       sendQuietEdit(first, "msg-edit-note-1", SENDER_JID);
       await waitForInboundWorkDrained();
@@ -1041,8 +1035,7 @@ describe("WhatsApp queued followup group context across restart", () => {
           await waitForClaims(queue, 1);
         }
         sendQuestion(first, questionId, "@123 When is delivery?", 1_700_000_050);
-        await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
-        await settle();
+        await waitForInboundWorkDrained();
       } finally {
         await first.listener.close();
       }
@@ -1108,8 +1101,8 @@ describe("WhatsApp queued followup group context across restart", () => {
       await sendNote(first, "msg-dup-note-1", "Delivery: Thursday", 1_700_000_055);
       sendQuestion(first, "msg-dup-q-1", "@123 First question?", 1_700_000_056);
       sendQuestion(first, "msg-dup-q-2", "@123 Second question?", 1_700_000_057);
-      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(seen).toHaveLength(1);
     } finally {
       await first.listener.close();
     }
@@ -1167,24 +1160,20 @@ describe("WhatsApp queued followup group context across restart", () => {
       try {
         await sendNote(first, "msg-quiet", "Delivery: Thursday", 1_700_000_080);
         sendQuestion(first, "msg-a", "@123 Question A?", 1_700_000_081);
-        await vi.waitFor(
-          async () =>
-            expect((await queue.listClaims())[0]?.metadata?.admittedGroupHistory).toHaveLength(1),
-          { timeout: 5_000 },
-        );
+        await waitForInboundWorkDrained();
+        expect((await queue.listClaims())[0]?.metadata?.admittedGroupHistory).toHaveLength(1);
         sendQuestion(first, "msg-b", "@123 Question B?", 1_700_000_082);
-        await vi.waitFor(() => expect(windows.length).toBe(2), { timeout: 5_000 });
+        await waitForInboundWorkDrained();
+        expect(windows).toHaveLength(2);
         if (target === "waiting") {
           sendQuestion(first, "msg-c", "@123 Question C?", 1_700_000_083);
+          await waitForInboundWorkDrained();
         }
-        await vi.waitFor(async () => expect(await queue.listFailed?.()).toHaveLength(1), {
-          timeout: 5_000,
-        });
-        await settle();
       } finally {
         await first.listener.close();
       }
       const failed = await queue.listFailed?.();
+      expect(failed).toHaveLength(1);
       expect(failed?.[0]?.reason).toBe("queue-cap-old");
       expect(failed?.[0]?.metadata).toBeUndefined();
       const { pending, recovered } = await restartAndRecover(cfg, queue, dispatches);
@@ -1267,7 +1256,8 @@ describe("WhatsApp queued followup group context across restart", () => {
         if (replay === "split") {
           sendQuestion(first, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_062);
         }
-        await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+        await waitForInboundWorkDrained();
+        expect(seen).toHaveLength(1);
         if (replay === "independent" || replay === "same second") {
           await sendNote(
             first,
@@ -1276,9 +1266,9 @@ describe("WhatsApp queued followup group context across restart", () => {
             replay === "same second" ? 1_700_000_060 : 1_700_000_062,
           );
           sendQuestion(first, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_063);
-          await vi.waitFor(() => expect(seen).toHaveLength(2), { timeout: 5_000 });
+          await waitForInboundWorkDrained();
+          expect(seen).toHaveLength(2);
         }
-        await settle();
       } finally {
         await first.listener.close();
       }
@@ -1306,7 +1296,7 @@ describe("WhatsApp queued followup group context across restart", () => {
           sendQuestion(second, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_062);
         }
         await vi.waitFor(() => expect(recovered).toHaveLength(2), { timeout: 5_000 });
-        await settle();
+        await waitForInboundWorkDrained();
       } finally {
         await second.listener.close();
       }
@@ -1331,8 +1321,8 @@ describe("WhatsApp queued followup group context across restart", () => {
       await sendNote(monA, "msg-rg-note-a", "Note A", 1_700_000_070);
       sendQuestion(monA, "msg-rg-qa-1", "@123 Batch A1?", 1_700_000_071);
       sendQuestion(monA, "msg-rg-qa-2", "@123 Batch A2?", 1_700_000_072);
-      await vi.waitFor(() => expect(seenA).toHaveLength(1), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(seenA).toHaveLength(1);
     } finally {
       await monA.listener.close();
     }
@@ -1344,8 +1334,8 @@ describe("WhatsApp queued followup group context across restart", () => {
       await sendNote(monB, "msg-rg-note-b", "Note B", 1_700_000_075);
       sendQuestion(monB, "msg-rg-qb-1", "@123 Batch B1?", 1_700_000_076);
       sendQuestion(monB, "msg-rg-qb-2", "@123 Batch B2?", 1_700_000_077);
-      await vi.waitFor(() => expect(seenB).toHaveLength(1), { timeout: 5_000 });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(seenB).toHaveLength(1);
     } finally {
       await monB.listener.close();
     }
