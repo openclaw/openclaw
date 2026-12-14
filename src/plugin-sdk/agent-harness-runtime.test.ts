@@ -430,6 +430,8 @@ describe("agent harness runtime SDK facade", () => {
       ((reason?: string) => void) | undefined
     >();
     expectTypeOf(queue).returns.toEqualTypeOf<boolean>();
+    type QueueContext = NonNullable<NonNullable<QueueOptions>["currentInboundContext"]>;
+    expectTypeOf<QueueContext>().not.toHaveProperty("consumeForSubmission");
     type GuardedInjection = NonNullable<Handle["messageInjectionV2"]>;
     expectTypeOf<Parameters<GuardedInjection["queueMessage"]>[2]>().toEqualTypeOf<() => void>();
     expectTypeOf<Parameters<GuardedInjection["queueMessage"]>[3]>().toEqualTypeOf<
@@ -554,6 +556,13 @@ describe("agent harness active-run SDK controls", () => {
     const effect = await aliasEffect("sdk-detached");
     try {
       register("sdk-detached", handle);
+      if (kind !== "V2") {
+        const currentInboundContext = {
+          text: "Thursday",
+          consumeForSubmission: () => ({ text: "Friday" }),
+        };
+        expect(queue("sdk-detached", "steer", { currentInboundContext })).toBe(false);
+      }
       expect(queue("sdk-detached", "steer")).toBe(true);
       await vi.waitFor(() => expect(queueMessage).toHaveBeenCalledOnce());
       expect(queueMessage.mock.calls[0]?.[0]).toBe("steer");

@@ -1,5 +1,8 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { SteeringInboundContext } from "../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  SteeringInboundContext,
+} from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -37,7 +40,7 @@ export type {
 } from "../auto-reply/reply/message-injection-authority.js";
 
 export type ReplyBackendQueueMessageOptions = {
-  currentInboundContext?: SteeringInboundContext;
+  currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
@@ -61,7 +64,11 @@ export type ReplyBackendQueueMessageOptions = {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };
 
-export type ReplyMessageInjectionOptions = ReplyBackendQueueMessageOptions & {
+type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
+  currentInboundContext?: SteeringInboundContext;
+};
+
+export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
@@ -199,13 +206,13 @@ export type ReplyBackendMessageInjectionV2 = {
   /** @deprecated Use queueMessageAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   queueMessage(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
   queueMessageAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;

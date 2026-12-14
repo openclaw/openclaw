@@ -31,7 +31,7 @@ import {
   buildHandledBeforeAgentReplyPayloads,
   runBeforeAgentReplyForTurn,
 } from "../../plugins/before-agent-reply.js";
-import type { ReplyBackendQueueMessageOptions } from "../../sessions/session-controller.contracts.js";
+import type { ReplyMessageInjectionOptions } from "../../sessions/session-controller.contracts.js";
 import {
   createReplyOperation,
   type ReplyOperation,
@@ -1518,7 +1518,7 @@ describe("runReplyAgent active steering", () => {
     });
     let submitted: string | undefined;
     state.backendQueueMessageMock.mockImplementationOnce(
-      (_session, _prompt, options: ReplyBackendQueueMessageOptions) => {
+      (_session, _prompt, options: ReplyMessageInjectionOptions) => {
         for (const row of pending()) {
           row.body = "Friday";
         }

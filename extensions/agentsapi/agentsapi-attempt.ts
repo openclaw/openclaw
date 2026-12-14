@@ -205,12 +205,8 @@ export async function runAgentsApiAttempt(
       if (options?.images?.length || options?.media?.length) {
         throw new Error("Agents API attachments require a separate turn");
       }
-      const context = options?.currentInboundContext;
       await native.queueMessage(
-        buildCurrentInboundPrompt({
-          context: context?.consumeForSubmission?.() ?? context,
-          prompt: text,
-        }),
+        buildCurrentInboundPrompt({ context: options?.currentInboundContext, prompt: text }),
         async () => {
           await options?.userTurnTranscriptRecorder?.persistApproved();
         },

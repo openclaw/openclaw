@@ -549,6 +549,10 @@ describe("Codex active-run steering media", () => {
       const context = "x".repeat(
         CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - fixture.message.content.length - note.length - 4,
       );
+      const currentInboundContext = {
+        text: "draft",
+        consumeForSubmission: () => ({ text: context }),
+      };
       const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
         async (_turn, assertCurrent) => {
           assertCurrent();
@@ -563,10 +567,7 @@ describe("Codex active-run steering media", () => {
           expect(
             queueAgentHarnessMessage(fixture.params.sessionId, fixture.message.content, {
               ...fixture.options,
-              currentInboundContext: {
-                text: "draft",
-                consumeForSubmission: () => ({ text: context }),
-              },
+              currentInboundContext,
               onQueueAccepted: accepted,
             }),
           ).toBe(true);

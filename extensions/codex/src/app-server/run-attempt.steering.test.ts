@@ -840,13 +840,18 @@ it("fits whole local notes for surviving steers after a final authority refusal"
     );
     const rejection = expect(refused).rejects.toThrow("steer withdrawn");
     const delivered = Promise.all([
-      handle.queueMessage(question, {
-        ...options,
-        currentInboundContext: {
-          text: "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - question.length - 2),
-          consumeForSubmission: () => ({ text: updated }),
+      handle.messageInjectionV2!.queueMessage(
+        question,
+        {
+          ...options,
+          currentInboundContext: {
+            text: "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - question.length - 2),
+            consumeForSubmission: () => ({ text: updated }),
+          },
         },
-      }),
+        () => {},
+        "source-bound",
+      ),
       handle.queueMessage(second, options),
     ]);
     await gate.entered;
