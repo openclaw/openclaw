@@ -83,6 +83,7 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
       warn: (message: string) => void;
     };
   };
+  reportProgress?: (detail?: string) => void;
 };
 
 const MEMORY_WRITE_LOCK_OPTIONS = {
@@ -368,6 +369,7 @@ export async function applyShortTermPromotions(
             : rehydrated.path,
       });
     }
+    options.reportProgress?.("dreaming:deep:rehydrate");
   }
 
   if (rehydratedSelected.length === 0) {
@@ -412,8 +414,11 @@ export async function applyShortTermPromotions(
     0,
     Math.min(1, options.maxPriorEntryLossFraction ?? 0.25),
   );
+  const shouldConsolidate = Boolean(
+    options.agentId && options.consolidation?.subagent && toAppend.length > 0,
+  );
   const consolidationPlan =
-    options.agentId && options.consolidation?.subagent && toAppend.length > 0
+    shouldConsolidate && options.agentId && options.consolidation?.subagent
       ? await consolidateMemory({
           agentId: options.agentId,
           subagent: options.consolidation.subagent,
@@ -432,6 +437,9 @@ export async function applyShortTermPromotions(
           logger: options.consolidation.logger,
         })
       : null;
+  if (shouldConsolidate) {
+    options.reportProgress?.("dreaming:deep:consolidate");
+  }
   let consolidationResult: Awaited<ReturnType<typeof applyMemoryConsolidationPlan>> = null;
   let committedCandidates: PromotionCandidate[] = [];
   let committedMemoryContent: string | undefined;

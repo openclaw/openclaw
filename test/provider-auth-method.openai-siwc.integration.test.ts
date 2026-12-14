@@ -35,7 +35,6 @@ it("releases the SIWC callback port when OAuth expires before the wizard note is
   if (!method) {
     throw new Error("OpenAI did not register its SIWC method");
   }
-  // Retain ownership across the close/rebind gap; a leaked listener must still fail.
   const portClaim = await acquireTestPortBlock({ offsets: [0] });
   loopback.port = portClaim.port;
   loopback.boundPorts = [];
@@ -62,9 +61,7 @@ it("releases the SIWC callback port when OAuth expires before the wizard note is
       externalUrl: expect.stringContaining("/api/accounts/authorize?"),
     });
     expect(timeoutSignal).toHaveBeenCalledWith(5 * 60_000);
-    // Expire OAuth while the longer-lived wizard still awaits acknowledgement.
     timeout.abort(new DOMException("Sign-in timed out", "TimeoutError"));
-    // Retry only after the expired runner has released its callback listener.
     await session.whenSettled();
     expect(await session.next()).toMatchObject({
       done: true,
@@ -73,7 +70,6 @@ it("releases the SIWC callback port when OAuth expires before the wizard note is
     });
 
     retry = start();
-    // SIWC publishes this note only after its callback listener has bound successfully.
     const retried = await retry.next();
     expect(retried, retry.getError()).toMatchObject({
       done: false,

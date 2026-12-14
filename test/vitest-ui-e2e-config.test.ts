@@ -238,9 +238,6 @@ function probeOwnership(
     export default instrument(config);
   `,
   );
-  // Native discovery/setup owns selection; stub only the expensive resource and admission calls.
-  // The admission owner's separate tests exercise real freshness checks and teardown fingerprints.
-  // No browser tests run; selected specifications still decide which projects acquire resources.
   const result = spawnNodeEvalSync(
     `
     import fs from "node:fs";
@@ -325,8 +322,6 @@ function probeOwnership(
       timeout: DEFAULT_VITEST_TEST_TIMEOUT_MS,
       env: {
         ...process.env,
-        // Discovery runs no tests; keep scheduling stable across subprocesses
-        // instead of comparing different snapshots of the host's current load.
         CI: "1",
         OPENCLAW_VITEST_INCLUDE_FILE: "",
         OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: options.skipRealGateway ? "1" : "",
@@ -426,7 +421,6 @@ describe("Control UI E2E resource ownership", () => {
     expect(result.files).toContainEqual(
       expect.objectContaining({ file: "ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts", phase: 1 }),
     );
-    // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
       "extensions/team-reports/browser/avatar.e2e.test.ts",
       "extensions/team-reports/browser/navigation.e2e.test.ts",
