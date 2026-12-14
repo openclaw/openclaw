@@ -299,7 +299,6 @@ describe("A2A HTTP agent discovery", () => {
       const response = await harness.get(endpoint);
       const card: unknown = await response.json();
       expect(response.status).toBe(200);
-      // Exact shape also excludes retired 0.3 fields and stateTransitionHistory.
       expect(card).toEqual({
         name: "Writing assistant",
         description: expect.any(String),
@@ -321,7 +320,6 @@ describe("A2A HTTP agent discovery", () => {
           description: `OpenClaw agent ${id}.`,
         })),
       });
-      // Unauthenticated discovery must not publish any operator-authored description.
       expect(JSON.stringify(card)).not.toContain(hiddenDescription);
       expect(JSON.stringify(card)).not.toContain("x".repeat(50));
     }
@@ -447,7 +445,6 @@ describe("A2A HTTP authentication and request limits", () => {
       await withServer(
         (req, res) => {
           void harness.handler(req, res);
-          // Observe after the body reader is installed; Bun's socket wrapper omits raw data events.
           if (partial) {
             req.once("data", () => requestReceived.resolve());
           }
@@ -457,7 +454,6 @@ describe("A2A HTTP authentication and request limits", () => {
             vi.useFakeTimers();
           }
           try {
-            // The oversized body is declared and sent in one write, reproducing the flush race.
             const resultPromise = postRawWebhook({
               url: `${baseUrl}/a2a/v1`,
               body: partial ? "{" : "x".repeat(1024 * 1024 + 1),
@@ -696,8 +692,6 @@ describe("A2A JSON-RPC protocol boundary", () => {
     const harness = await startHttpHarness({ onDispatch: async () => {} });
     const id = await workingTask(harness);
 
-    // A dispatched agent run has no plugin-facing abort seam, so acknowledging
-    // cancellation would report a terminal state while the run kept going.
     await expectReply(harness.post(taskRequest(id, "cancel", "tasks/cancel")), rpcError(-32004));
     await expectReply(harness.post(taskRequest(id, "after")), {
       result: { status: { state: "TASK_STATE_WORKING" } },
@@ -806,10 +800,8 @@ describe("A2A HTTP authentication with unresolved token references", () => {
           OPENCLAW_A2A_HTTP_TEST_UNSET: undefined,
           OPENCLAW_A2A_HTTP_TEST_SET: "kept-secret-value",
         },
-        // Each case needs a fresh load; the default read pins the first snapshot.
         () => getRuntimeConfig({ pin: false }),
       );
-      // The loader keeps the literal text: this is the value a caller could replay.
       expect(cfg.channels?.a2a?.peers?.lost?.token).toBe(PLACEHOLDER);
 
       const dispatched: string[] = [];
@@ -831,7 +823,6 @@ describe("A2A HTTP authentication with unresolved token references", () => {
         harness.post(sendRequest({ returnImmediately: true }), "kept-secret-value"),
         taskResult({ status: { state: "TASK_STATE_WORKING" } }),
       );
-      // Only the resolved peer reached the agent; the forged request created no task.
       expect(dispatched).toEqual(["kept"]);
     });
   });

@@ -62,7 +62,6 @@ it("keeps palette keyboard editing and catalog work scoped across result navigat
     createContext(harness.gateway, async () => null),
   );
   onTestFinished(() => provider.remove());
-  // One native edit keeps a deterministic undo target.
   palette.openPalette({
     value: "needl",
     selectionStart: 5,
@@ -72,11 +71,9 @@ it("keeps palette keyboard editing and catalog work scoped across result navigat
   await palette.updateComplete;
   const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
   input.focus();
-  // Move to the end of this word with the platform's native editing shortcut.
   await userEvent.keyboard("{ControlOrMeta>}{ArrowRight}{/ControlOrMeta}e");
   expect(input.value).toBe("needle");
   await expect.poll(() => palette.textContent).toContain("Needle 0 model 000");
-  // Rows can be stale during debounce; wait for keyboard navigation admission.
   await expect.poll(() => input.getAttribute("aria-activedescendant")).toBeTruthy();
   await palette.updateComplete;
   const rows = [...palette.querySelectorAll('[role="option"]')];

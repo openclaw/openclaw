@@ -1,8 +1,3 @@
-/**
- * Generic ingress retry backoff and dead-letter decisions.
- *
- * Channel-specific non-retryable classification stays out of core; pass it in.
- */
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { PreparedModelRuntimeRecoveryError } from "../../agents/prepared-model-runtime-admission-errors.js";
 import { InboundDedupePendingError } from "../../auto-reply/reply/inbound-dedupe-error.js";
@@ -14,7 +9,6 @@ export const DEFAULT_INGRESS_RETRY_DEAD_LETTER_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_INGRESS_RETRY_BASE_MS = 1_000;
 export const DEFAULT_INGRESS_RETRY_MAX_MS = 3 * 60_000;
 const MAX_RECOVERY_RETRIES = 4_096;
-// Allow normal queue waits beyond the five-minute stall timeout, but never hide a stuck lane forever.
 const MAX_PENDING_CUSTODY_MS = 30 * 60_000;
 
 type IngressRecoveryRetry = {
@@ -23,7 +17,6 @@ type IngressRecoveryRetry = {
   pendingSince?: number;
   pendingDelayMs?: number;
 };
-// Budgets reset on process restart because runtime owners re-publish on startup.
 const recoveryRetries = new WeakMap<object, Map<string, IngressRecoveryRetry>>();
 
 export type IngressRetryPolicyConfig = {
@@ -61,7 +54,6 @@ type IngressFailureDisposition =
       retry?: IngressRecoveryRetry;
     };
 
-/** Remaining backoff delay before a released event may be claimed again. */
 export function resolveIngressRetryDelayMs(
   event: IngressRetryEventFacts,
   config?: IngressRetryPolicyConfig,
@@ -84,10 +76,6 @@ export function resolveIngressRetryDelayMs(
   return Math.max(0, event.lastAttemptAt + delayMs - now);
 }
 
-/**
- * Dead-letter requires BOTH attempt floor and minimum age.
- * Over-limit events keep retrying at the capped delay until age is met.
- */
 export function shouldDeadLetterRetryableIngressEvent(
   event: IngressRetryEventFacts,
   attempt: number,
@@ -100,7 +88,6 @@ export function shouldDeadLetterRetryableIngressEvent(
   return attempt >= maxAttempts && now - event.receivedAt >= deadLetterMinAgeMs;
 }
 
-/** Resolve release vs fail for a dispatch error using optional non-retryable hook. */
 export function resolveIngressFailureDisposition(params: {
   err: unknown;
   event: IngressRetryEventFacts;
@@ -176,7 +163,6 @@ export function resolveIngressFailureDisposition(params: {
       };
 }
 
-/** Keep recovery facts with the live queue owner, outside durable error text. */
 export function createIngressRetryPolicy(owner: object) {
   const retries = recoveryRetries.get(owner) ?? new Map<string, IngressRecoveryRetry>();
   recoveryRetries.set(owner, retries);

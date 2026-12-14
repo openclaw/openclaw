@@ -1,4 +1,3 @@
-// Benchmark-only observation: never loaded by the normal Gateway launcher.
 import { appendFileSync, existsSync, mkdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -46,8 +45,6 @@ if (baselineOwners) {
   });
 }
 
-// Retained workers launch through another worker. Carry this private preload
-// through that owner too; do not modify production worker factories or limits.
 const NativeWorker = workerThreads.Worker;
 workerThreads.Worker = class extends NativeWorker {
   constructor(
@@ -56,7 +53,6 @@ workerThreads.Worker = class extends NativeWorker {
   ) {
     super(filename, {
       ...options,
-      // Native inheritance includes this preload and permits V8 flags rejected in explicit argv.
       execArgv:
         options.execArgv === undefined
           ? undefined
@@ -122,7 +118,6 @@ if (
   let observedFirstTask = false;
   const diagnosticStarted = Date.now();
   if (process.env.OPENCLAW_BENCH_WORKER_SNAPSHOTS === "1") {
-    // Heap snapshots force GC and block the isolate; never use this pass for latency gates.
     setInterval(() => {
       if (Date.now() - diagnosticStarted < 90_000 || active || !lastKind) {
         return;
@@ -139,7 +134,6 @@ if (
       if (existsSync(receipt)) {
         return;
       }
-      // Serialize captures across isolates so synthetic proof does not burst disk writes.
       const lock = path.join(output, ".snapshot-lock");
       try {
         mkdirSync(lock);
@@ -223,7 +217,6 @@ if (
       }
       if (!observedFirstTask) {
         observedFirstTask = true;
-        // Direct-parent pools have no ready reply; first dispatch proves the entry loaded.
         write({
           kind: "startup",
           startupElapsedMs: Date.now() - Number(process.env.OPENCLAW_BENCH_WORKER_STARTED_AT),
@@ -279,8 +272,6 @@ if (
       return Reflect.apply(post, undefined, args);
     };
   };
-  // Observe the startup port before the worker entry attaches its listener, then
-  // follow the task port it transfers. Each native method keeps its own receiver.
   if (parentPort) {
     observePort(parentPort);
     parentPort.on("message", (message: unknown) => {

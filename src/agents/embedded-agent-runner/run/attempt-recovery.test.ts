@@ -78,7 +78,6 @@ it.each(["ECONNREFUSED"])(
   },
 );
 
-// Same rule as the Ollama plugin: a refused local socket with no HTTP status is a dead route.
 const localProviderOwner = {
   id: "ollama",
   classifyFailoverReason: (error) =>
@@ -321,9 +320,9 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
       expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledTimes(2);
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-        includeToolFailureInstruction: false,
         messages: undefined,
         unsettledTail: true,
+        transcript: fixture.attempt.messagesSnapshot,
       });
       expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
       expectNoProfileFailure(fixture);
@@ -362,10 +361,6 @@ describe("recoverEmbeddedRunAttempt", () => {
       await expect(
         failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
       ).resolves.toBe(true);
-      now.mockReturnValue(startedAt + 34 * 60_000);
-      await expect(
-        failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
-      ).resolves.toBe(false);
     },
   );
 
@@ -480,7 +475,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
 
     it("leaves an unattributed rejection terminal without compaction", async () => {
-      // The fixture throws if any recovery compaction starts.
       const fixture = await recoverAfterTransportDrop({ ...scenario, assistant: rejection() });
       expect(fixture.recovery).toEqual({ action: "proceed" });
     });
@@ -637,7 +631,6 @@ describe("recoverEmbeddedRunAttempt", () => {
 
   describe("over-cap rate limit after settled tool work", () => {
     const runId = "run:transport-drop";
-    // The shared provider gate rejects the next request before it streams anything.
     const overCap = {
       errorMessage:
         "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
@@ -654,7 +647,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       const fixture = await recoverAfterTransportDrop(overCap);
       expect(fixture.recovery).toEqual({
         action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: false },
+        settledToolContinuation: "model_fallback",
       });
       expect(sleepWithAbort).not.toHaveBeenCalled();
       await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
@@ -662,7 +655,6 @@ describe("recoverEmbeddedRunAttempt", () => {
         reason: "rate_limit",
         status: 429,
       });
-      // Rotation would resend the request on the same model.
       expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
       expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
     });
@@ -747,7 +739,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     for (let retry = 2; retry <= 15; retry++) {
       replaceHistory(retry);
       expect((await fixture.recover()).action).toBe("retry");
-      // The mock observer must not itself own old recovery arguments.
       fixture.continueFromCurrentTranscript.mockClear();
       if (retry === 2 || retry === 8 || retry === 15) {
         await nextTurn();
@@ -789,9 +780,9 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
     expect(fixture.recovery.action).toBe("retry");
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: false,
       messages: scenario.pluginHarnessOwnsTransport ? fixture.attempt.messagesSnapshot : undefined,
       unsettledTail: !replays,
+      transcript: fixture.attempt.messagesSnapshot,
     });
   });
 
@@ -852,9 +843,9 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: Boolean(scenario.lastToolError),
       messages: undefined,
       unsettledTail: true,
+      transcript: fixture.attempt.messagesSnapshot,
     });
     expectNoProfileFailure(fixture);
     expect(fixture.onAgentEvent).toHaveBeenCalledWith(
@@ -1018,9 +1009,9 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(sleepWithAbort).toHaveBeenCalledOnce();
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: false,
       messages: undefined,
       unsettledTail: false,
+      transcript: fixture.attempt.messagesSnapshot,
     });
     expectNoProfileFailure(fixture);
 

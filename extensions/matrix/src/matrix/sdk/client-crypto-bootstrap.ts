@@ -28,8 +28,6 @@ export async function bootstrapMatrixClientCrypto(params: {
         "Cross-signing/bootstrap is incomplete for an already owner-signed device; skipping automatic reset and preserving the current identity. Restore the recovery key or run an explicit verification bootstrap if repair is needed.",
       );
     } else {
-      // Forced reset validates the active SSSS recovery key before rotating local keys.
-      // Missing or stale recovery material fails without mutating crypto state.
       try {
         const repaired = await bootstrapper.bootstrap(
           crypto,

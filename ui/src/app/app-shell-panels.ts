@@ -49,8 +49,6 @@ export class ShellPanelOwner {
       return;
     }
     const desktopAvailable = isDesktopPanelAvailable(gatewaySnapshot);
-    // Only restored open docks load automatically. Explicit actions use the
-    // shell's lazy request/replay owner; closed capabilities stay unloaded.
     const sessionRoute = isSessionRouteId(host.routeState.routeId);
     const terminalAvailable = isTerminalAvailable(
       gatewaySnapshot,
@@ -70,8 +68,6 @@ export class ShellPanelOwner {
         continue;
       }
       const restored = !this.restoredPanels.has(element) && layout.load().open;
-      // Consume the attempt even if its import fails: dismissing the error must
-      // survive unrelated updates until the context or document lifecycle resets.
       this.restoredPanels.add(element);
       if (restored) {
         this.requestComponent(element);
@@ -167,14 +163,12 @@ export class ShellPanelOwner {
     if (shellComponentElement(host, "link-reader")) {
       return;
     }
-    // Acceptance belongs to the shell until the lazy panel can consume the replay.
     event.preventDefault();
     this.requestComponent("link-reader", lazyShellEvent(LINK_READER_PANEL_TOGGLE_EVENT, event));
   };
 
   readonly handleDeferredDesktopToggle = (event: Event): void => {
     const host = this.host;
-    // Systems owns its embedded viewer; never materialize a second shell dock.
     if (host.routeState.routeId === "systems") {
       return;
     }

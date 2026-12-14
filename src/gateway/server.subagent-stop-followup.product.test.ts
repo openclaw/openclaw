@@ -1,4 +1,3 @@
-// Prove Stop, deletion, and yield of kept children through real Gateway tools.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
@@ -57,7 +56,6 @@ type ModelHandler = (
   sequence: number,
 ) => Promise<boolean>;
 
-/** Serves one scripted parent plus its children; unscripted turns answer NO_REPLY. */
 async function startScriptedModel(handle: ModelHandler) {
   let responseSequence = 0;
   const server = await startOpenAiResponsesModelServer({
@@ -67,7 +65,6 @@ async function startScriptedModel(handle: ModelHandler) {
       try {
         const body = await readRequestText(request);
         responseSequence += 1;
-        // A completion check after a final reply is not a new delivery; nothing advances.
         if (
           isCompletionCheckRequest(body) ||
           !(await handle(body, request, response, responseSequence))
@@ -89,7 +86,6 @@ async function startScriptedModel(handle: ModelHandler) {
   return { url: `${server.baseUrl}/v1`, close: server.close };
 }
 
-/** A child that holds its model call until cancellation, then attempts a late result. */
 async function holdUntilStopped(
   request: IncomingMessage,
   response: ServerResponse,
@@ -117,7 +113,6 @@ function modelActions(response: ServerResponse, sequence: number) {
     spawn: (task: string, extras: Record<string, unknown> = {}) =>
       tool("sessions_spawn", { task, context: "isolated", cleanup: "keep", ...extras }),
     pause: () => tool("sessions_yield", { waitFor: "message" }),
-    // Requester continuations answer visibly so delivery records a visible final.
     reply: (text: string, id?: string) => {
       writeOpenAiResponsesText(response, {
         text,
@@ -131,7 +126,6 @@ function modelActions(response: ServerResponse, sequence: number) {
 
 type ChildReceipt = { runId: string; sessionKey: string };
 
-/** Stop/follow-up and sibling retirement share transport and delivery, not turn ordering. */
 function startRetirementModel(kind: "active" | "paused" | "delete" | "stop") {
   const followup = kind === "active" || kind === "paused";
   const active = kind === "active" || kind === "stop";
@@ -172,7 +166,6 @@ function startRetirementModel(kind: "active" | "paused" | "delete" | "stop") {
         started.resolve();
         return body.includes("function_call_output") ? false : pause();
       }
-      // Stale notices/late output cannot reach the requester; success uses a new delivery turn.
       if (body.includes(stoppedResult) || body.includes(pauseNotice)) {
         counts.retired += 1;
         return false;
@@ -234,7 +227,6 @@ function startRetirementModel(kind: "active" | "paused" | "delete" | "stop") {
         successor.resolve({ runId: accepted.runId as string });
         await yieldParent.promise;
       }
-      // Sibling Stop yields immediately, while the retired child is still settling.
       return turn === 4 && (followup || active) ? pause() : false;
     },
   };
@@ -245,7 +237,6 @@ const resolvedCohortMarker = "ended without a result";
 
 const awaitedChildTask = "Hold the awaited child of a finished parent turn until it is stopped.";
 
-/** One or more held/paused children, followed by a yielding or idle requester. */
 function startChildModel(
   tasks: readonly string[],
   parentYields = true,
@@ -315,7 +306,6 @@ type ProofClient = Awaited<
   ReturnType<Awaited<ReturnType<typeof createSubagentStopFixture>>["start"]>
 >["client"];
 async function startParentTurn(client: ProofClient, runId: string) {
-  // Sidecar readiness precedes chat recovery; preserve the receipt while awaiting admission.
   await vi.waitFor(
     () =>
       expect(
@@ -330,7 +320,6 @@ async function startParentTurn(client: ProofClient, runId: string) {
   );
 }
 
-/** Wait on registry publication, optionally accepting removal of the row. */
 async function waitForRun(
   runId: string,
   matches: (row: SubagentRunRecord) => boolean,
@@ -355,7 +344,6 @@ async function waitForRun(
 const waitForRunOrRemoval = (runId: string, matches: (row: SubagentRunRecord) => boolean) =>
   waitForRun(runId, matches, true);
 
-/** Drive fallback confirmation without rewriting a live kill owner's row. */
 async function sweepPastKillReconciliation() {
   const sweepAt = Date.now() + PROVISIONAL_KILL_RECONCILIATION_MS;
   const clock = vi.spyOn(Date, "now").mockReturnValue(sweepAt);
@@ -384,10 +372,11 @@ async function withProof(
   script: { handle: ModelHandler; release?: () => void },
   label: string,
   run: (client: ProofClient) => Promise<void>,
+  onEvent?: Parameters<Awaited<ReturnType<typeof createSubagentStopFixture>>["start"]>[0],
 ) {
   const model = await startScriptedModel(script.handle);
   const { state, start } = await createSubagentStopFixture(label, model.url);
-  const gateway = await start();
+  const gateway = await start(onEvent);
   await gateway.server.startupSettled;
   try {
     await run(gateway.client);
@@ -400,7 +389,6 @@ async function withProof(
   }
 }
 
-/** Controller inputs that a run still owes its requester, by stable reservation identity. */
 function owedControllerInputs(runId: string) {
   return [...sessionControllerMailboxes()].flatMap((mailbox) =>
     mailbox.entries.filter(
@@ -411,6 +399,78 @@ function owedControllerInputs(runId: string) {
 
 afterEach(async () => {
   await resetSubagentRegistryForTests({ persist: false });
+});
+
+it.each([
+  { kind: "duplicate", finding: "The shipment arrives Friday.", expected: undefined },
+  {
+    kind: "correction",
+    finding: "The carrier corrected the arrival date to Monday.",
+    expected: "Correction: The shipment arrives Monday.",
+  },
+])("handles a late successful child with a $kind", async ({ kind, finding, expected }) => {
+  const task = "Hold the original carrier check until the parent has answered.";
+  const initialAnswer = "The shipment arrives Friday.";
+  const release = createDeferred();
+  const spawned = createDeferred<ChildReceipt>();
+  const finalMessages: string[] = [];
+  let parentRequests = 0;
+  const label = `subagent-late-success-${kind}`;
+  const parentRunId = `${label}-parent`;
+  const sessionKey = `agent:main:${parentRunId}`;
+  const handle: ModelHandler = async (body, _request, response, sequence) => {
+    const { spawn, reply } = modelActions(response, sequence);
+    if (!body.includes(parentPrompt)) {
+      if (!body.includes(task)) {
+        return false;
+      }
+      await release.promise;
+      return reply(finding);
+    }
+    if (body.includes("A completed subagent task is ready for parent review.")) {
+      expect(body).toContain(initialAnswer);
+      expect(body).toContain(finding);
+      const offersSilence = body.includes("this result changes nothing they need to know");
+      return reply(expected ?? (offersSilence ? "NO_REPLY" : "The original check also finished."));
+    }
+    if (++parentRequests === 1) {
+      return spawn(task);
+    }
+    const [child] = spawnReceipts(body);
+    if (!child) {
+      throw new Error("Parent did not retain the original child spawn receipt");
+    }
+    spawned.resolve(child);
+    return reply(initialAnswer);
+  };
+
+  await withProof(
+    { handle, release: release.resolve },
+    label,
+    async (client) => {
+      await startParentTurn(client, parentRunId);
+      const child = await spawned.promise;
+      await waitForAgent(client, parentRunId);
+      await vi.waitFor(() => expect(finalMessages).toEqual([initialAnswer]));
+      release.resolve();
+      await waitForAgent(client, child.runId);
+      await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+      expect(finalMessages).toEqual(expected ? [initialAnswer, expected] : [initialAnswer]);
+    },
+    (event) => {
+      if (event.event !== "chat") {
+        return;
+      }
+      const payload = event.payload as {
+        sessionKey?: string;
+        state?: string;
+        message?: { content?: Array<{ text?: string }> };
+      };
+      if (payload.sessionKey === sessionKey && payload.state === "final" && payload.message) {
+        finalMessages.push(payload.message.content?.map((part) => part.text ?? "").join("") ?? "");
+      }
+    },
+  );
 });
 
 it.each(["active", "paused", "delete", "stop"] as const)(
@@ -459,8 +519,6 @@ it.each([
 ] as const)(
   "resolves a yielded parent's only child after $ending with $continuations continuation",
   async ({ ending, continuations }) => {
-    // Stop reaches a dormant child through its registry row. Stop of an active child is
-    // confirmed when its controller operation settles, with no reconciliation delay.
     const script = startChildModel(
       [onlyChildTask],
       true,
@@ -487,12 +545,10 @@ it.each([
       } else {
         await client.request("sessions.abort", { key: parentSessionKey });
       }
-      // The cohort resolves when its last member's wake is settled or retired.
       await waitForRunOrRemoval(
         child.runId,
         (row) => row.execution.status === "terminal" && row.requesterSettleWake === undefined,
       );
-      // The continuation is a later requester turn; the resolved wake only reserves it.
       if (continuations > 0) {
         await script.continued;
       }
@@ -528,16 +584,12 @@ it.each([
       if (stopped === "child") {
         await abortChild(client, child);
         await script.continued;
-        // A killed child has no further output: its notice is sent without polling for any.
         expect(outputPolls).not.toHaveBeenCalled();
       } else {
-        // A requester-wide Stop: the parent already knows, so its children report nothing.
         await client.request("sessions.abort", { key: parentSessionKey });
-        // Wait for published termination, not the provisional kill that live settlement clears.
         await waitForRunOrRemoval(child.runId, (row) => row.execution.status === "terminal");
         await sweepPastKillReconciliation();
       }
-      // Settled means the kill is confirmed and its cleanup finished, not just published.
       await waitForRunOrRemoval(
         child.runId,
         (row) =>
@@ -587,8 +639,6 @@ it("confirms a stopped child's kill without losing either of two overlapping con
           (row) => row.requesterSettleWake?.requesterYieldBatch === true,
         );
       }
-      // Hold the first confirmation of one stopped child inside its completion read, as a slow
-      // session read does, so a second confirmation of the same kill overlaps it.
       const [held] = children;
       const readHeld = createDeferred();
       const releaseRead = createDeferred();
@@ -611,11 +661,8 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         }
         return await actualRead(params);
       });
-      // A requester-wide Stop kills both children; each kill confirms once its owner settles.
       await client.request("sessions.abort", { key: parentSessionKey, clearQueued: true });
       await readHeld.promise;
-      // The sweeper confirms the same kill once it ages past the reconciliation window. Sweep
-      // at that later time rather than rewriting the kill record the held confirmation owns.
       await sweepPastKillReconciliation();
       releaseRead.resolve();
       for (const child of children) {
@@ -632,7 +679,6 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         confirmations.mock.settledResults.filter((result) => result.type === "rejected"),
         "an overlapping confirmation never loses the kill it confirms",
       ).toEqual([]);
-      // Kill bookkeeping can publish before the cancelled mailbox inputs finish retiring.
       await Promise.all(
         children.flatMap((child) =>
           owedControllerInputs(child.runId).map((input) => input.settlement.promise),
@@ -641,7 +687,6 @@ it("confirms a stopped child's kill without losing either of two overlapping con
       for (const child of children) {
         expect(owedControllerInputs(child.runId), "the stopped child owes nothing").toEqual([]);
       }
-      // The requester stopped its own children, so it already knows.
       expect(script.continuations()).toEqual([]);
     } finally {
       confirmations.mockImplementation(actualConfirm);

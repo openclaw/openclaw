@@ -2,12 +2,14 @@ import { writeFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { cronListResponseFixture, createCronRunsResult } from "../test-helpers/cron.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 import {
+  automationRow,
   cronJob,
   cronList,
   cronSidebarFeatureMethods,
@@ -26,114 +28,156 @@ const diagnostic =
   "providertrace".repeat(24);
 const desktop = { width: 1280, height: 900 };
 
-suite.define(() => {
-  it("shows creator recovery when saving an automation alongside the gateway warning", async () => {
-    await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: desktop },
-      async ({ page }) => {
-        const job = cronJob("planting-notes", "Review the planting notes", {
-          reauthorizationRequired: true,
-          sessionTarget: "isolated",
-          payload: { kind: "agentTurn", message: "Review the planting notes." },
-        });
-        const warning = "The selected delivery target is unavailable.";
-        const gateway = await installMockGateway(page, {
-          featureMethods: cronSidebarFeatureMethods,
-          methodResponses: {
-            ...singleJobRunHistoryResponses(job, [], "planting-notes"),
-            "cron.add": { ...job, warning },
-          },
-        });
-        await page.goto(suite.server.baseUrl + "cron?new");
-        await page.locator("#cron-payload-text").fill("Review the planting notes.");
-        await page.locator('[data-test-id="cron-submit"]').click();
-        await gateway.waitForRequest("cron.add");
-        const notice = page.getByRole("status").filter({ hasText: warning });
-        await notice.waitFor();
-        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-          const frame = await takeControlUiScreenshotFrame(page, notice, [notice], {
-            animations: "disabled",
-          });
-          writeFileSync(suite.artifactDir + "/saved.png", frame.png);
-        }
-        expect(await notice.textContent()).toContain("Reauthorization required");
-      },
-    );
-  });
+const proofWidths = [
+  { name: "wide", viewport: desktop },
+  { name: "narrow", viewport: { width: 400, height: 900 } },
+] as const;
+const recoveryLabel = "Reauthorization required";
+const recoveryInstruction = "creator’s authenticated turn in the original conversation";
+const failureReason = "The automation has no recorded creator channel.";
 
-  it("keeps creator recovery and the failed one-shot visible when an automation is reopened", async () => {
-    const job = cronJob("garden-reminder", "Check the garden", {
-      configRevision: "garden-blocked",
-      enabled: false,
-      reauthorizationRequired: true,
-      schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-      sessionTarget: "isolated",
-      payload: { kind: "agentTurn", message: "Check the seed inventory." },
-      state: { oneShotEnded: true, lastRunAtMs: startedAt, lastRunStatus: "error" },
-    });
-    await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: desktop },
-      async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          featureMethods: cronSidebarFeatureMethods,
-          methodResponses: singleJobRunHistoryResponses(
-            job,
+suite.define(() => {
+  it.each(proofWidths)(
+    "shows creator recovery when saving alongside the Gateway warning at $name width",
+    async ({ name, viewport }) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport, colorScheme: "light" },
+        async ({ page }) => {
+          const job = cronJob("planting-notes", "Review the planting notes", {
+            reauthorizationRequired: true,
+            sessionTarget: "isolated",
+            payload: { kind: "agentTurn", message: "Review the planting notes." },
+          });
+          const warning = "The selected delivery target is unavailable.";
+          const gateway = await installMockGateway(page, {
+            featureMethods: cronSidebarFeatureMethods,
+            methodResponses: {
+              ...singleJobRunHistoryResponses(job, [], "planting-notes"),
+              "cron.add": { ...job, warning },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "cron?new");
+          await page.locator("#cron-payload-text").fill("Review the planting notes.");
+          await page.locator('[data-test-id="cron-submit"]').click();
+          await gateway.waitForRequest("cron.add");
+          const notice = page.getByRole("status").filter({ hasText: warning });
+          await notice.waitFor({ state: "visible" });
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            const frame = await takeControlUiScreenshotFrame(page, notice, [notice]);
+            writeFileSync(suite.artifactDir + `/saved-${name}.png`, frame.png);
+          }
+          expect(await notice.textContent()).toContain(recoveryLabel);
+          expect(await notice.textContent()).toContain(recoveryInstruction);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(viewport.width);
+        },
+      );
+    },
+  );
+
+  it.each(proofWidths)(
+    "tracks creator recovery before a run, on reload, and after inventory refresh at $name width",
+    async ({ name, viewport }) => {
+      const job = cronJob("garden-reminder", "Check the garden", {
+        configRevision: "garden-blocked",
+        reauthorizationRequired: true,
+        schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "Check the seed inventory." },
+      });
+      const ended = {
+        ...job,
+        enabled: false,
+        configRevision: "garden-ended",
+        state: { oneShotEnded: true, lastRunAtMs: startedAt, lastRunStatus: "error" as const },
+      };
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport, colorScheme: "light" },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, {
+            featureMethods: cronSidebarFeatureMethods,
+            methodResponses: singleJobRunHistoryResponses(job, [], "garden-before"),
+          });
+          await page.goto(suite.server.baseUrl + "cron?job=" + job.id);
+          const header = page.locator(".cron-detail-header");
+          const recovery = page.getByRole("status").filter({ hasText: recoveryLabel });
+          await expect.poll(() => header.textContent()).toContain(job.name);
+          const beforeRun = (await recovery.count()) ? await recovery.textContent() : "";
+          expect(await page.locator(".cron-run-entry").count()).toBe(0);
+
+          const endedResponses = singleJobRunHistoryResponses(
+            ended,
             [
               {
                 jobId: job.id,
                 ts: startedAt,
                 action: "finished",
                 status: "error",
-                error: "The automation has no recorded creator channel.",
+                error: failureReason,
                 deliveryStatus: "not-requested",
               },
             ],
             "garden-history",
-          ),
-        });
-        await page.goto(suite.server.baseUrl + "cron?job=" + job.id);
-        const header = page.locator(".cron-detail-header");
-        await header.waitFor();
-        await page.reload();
-        const history = page.locator(".cron-run-entry").first();
-        await history.waitFor();
-        const sidebar = page.locator(".sidebar-automations");
-        await sidebar.getByRole("button", { name: "History", exact: true }).click();
-        const row = sidebar.locator(".sidebar-automations__row").filter({ hasText: job.name });
-        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-          const frame = await takeControlUiScreenshotFrame(page, header, [header, row], {
-            animations: "disabled",
-          });
-          writeFileSync(suite.artifactDir + "/ended-one-shot.png", frame.png);
-        }
-        expect(await header.textContent()).toContain("No next run scheduled");
-        expect(await history.textContent()).toContain(
-          "The automation has no recorded creator channel.",
-        );
-        expect(await row.textContent()).toContain("Reauthorization required");
-        const recovery = page.getByRole("status").filter({ hasText: "Reauthorization required" });
-        expect(await recovery.textContent()).toContain(
-          "save this automation’s tool permissions again",
-        );
-        const recovered = {
-          ...job,
-          configRevision: "garden-authorized",
-          reauthorizationRequired: false,
-        };
-        await gateway.setMethodResponse("cron.get", recovered);
-        await gateway.setMethodResponse(
-          "cron.list",
-          cronListResponseFixture(cronList([recovered], "garden-recovered")),
-        );
-        await gateway.emitGatewayEvent("cron.inventory.changed", undefined);
-        await expect.poll(() => recovery.count()).toBe(0);
-        await expect.poll(() => row.textContent()).not.toContain("Reauthorization required");
-        expect(await history.textContent()).toContain(
-          "The automation has no recorded creator channel.",
-        );
-      },
-    );
-  });
+          );
+          for (const [method, response] of Object.entries(endedResponses)) {
+            await gateway.setMethodResponse(method, response);
+          }
+          await page.reload();
+          const history = page.locator(".cron-run-entry").first();
+          await expect.poll(() => history.textContent()).toContain(failureReason);
+          expect(await header.textContent()).toContain("No next run scheduled");
+          const afterReload = (await recovery.count()) ? await recovery.textContent() : "";
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            const frame = await takeControlUiScreenshotFrame(page, header, [header, history]);
+            writeFileSync(suite.artifactDir + `/ended-one-shot-${name}.png`, frame.png);
+          }
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(viewport.width);
+
+          const sidebar = page.locator(".sidebar-automations");
+          if (name === "narrow" && !(await sidebar.isVisible())) {
+            await navigationDrawerToggle(page).click();
+          }
+          const row = await automationRow(page, job.id);
+          const sidebarLabel = await row.textContent();
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            const frame = await takeControlUiScreenshotFrame(page, row, [row]);
+            writeFileSync(suite.artifactDir + `/sidebar-${name}.png`, frame.png);
+          }
+          expect(beforeRun).toContain(recoveryInstruction);
+          expect(afterReload).toContain(recoveryInstruction);
+          expect(sidebarLabel).toContain(recoveryLabel);
+
+          const recovered = {
+            ...ended,
+            configRevision: "garden-authorized",
+            reauthorizationRequired: false,
+          };
+          const detailReads = (await gateway.getRequests("cron.get")).length;
+          const inventoryReads = (await gateway.getRequests("cron.list")).length;
+          await gateway.setMethodResponse("cron.get", recovered);
+          await gateway.setMethodResponse(
+            "cron.list",
+            cronListResponseFixture(cronList([recovered], "garden-recovered")),
+          );
+          await gateway.emitGatewayEvent("cron.inventory.changed", undefined);
+          await expect
+            .poll(async () => (await gateway.getRequests("cron.get")).length)
+            .toBeGreaterThan(detailReads);
+          await expect
+            .poll(async () => (await gateway.getRequests("cron.list")).length)
+            .toBeGreaterThan(inventoryReads);
+          await expect.poll(() => recovery.count()).toBe(0);
+          await expect.poll(() => row.textContent()).not.toContain(recoveryLabel);
+          expect(await history.textContent()).toContain(failureReason);
+          expect(await gateway.getRequests("cron.run")).toHaveLength(0);
+          expect(await gateway.getRequests("cron.update")).toHaveLength(0);
+        },
+      );
+    },
+  );
 
   it.each([
     { name: "desktop", viewport: desktop, colorScheme: "light" as const, maxHeight: 96 },
@@ -199,9 +243,7 @@ suite.define(() => {
               ),
             },
           });
-          // Same job-only deep link used by the session Details attention row.
           await page.goto(suite.server.baseUrl + "cron?job=" + job.id);
-          // A failed automation opens on its prompt; the notice sits under it, above the history.
           const attention = page.locator(".cron-failure-details");
           await attention.waitFor();
           expect(await page.locator("[data-test-id=cron-edit]").count()).toBe(1);
@@ -210,7 +252,6 @@ suite.define(() => {
           const cause = attention.locator(".cron-error-details__text");
           const fitsViewport = () =>
             page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-          // The raw cause stays collapsed until the reader asks for it.
           expect(await toggle.getAttribute("aria-expanded")).toBe("false");
           expect(await cause.count()).toBe(0);
           expect((await attention.boundingBox())?.height).toBeLessThan(maxHeight);
@@ -225,7 +266,6 @@ suite.define(() => {
           expect(await page.locator(".cron-detail-header").textContent()).not.toContain("Paused");
           await review.click();
           if (name === "phone") {
-            // The run is no longer retained; the notice still carries the saved cause.
             expect(await page.locator(".cron-run-entry").count()).toBe(0);
           } else {
             expect(await page.locator(".cron-run-entry").first().textContent()).toContain(failure);

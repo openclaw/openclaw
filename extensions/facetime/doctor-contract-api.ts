@@ -1,4 +1,3 @@
-// FaceTime doctor contract repairs retired prototype config before strict validation.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asObjectRecord } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -37,10 +36,6 @@ export const legacyConfigRules: LegacyConfigRule[] = [
   },
 ];
 
-/**
- * Moves or removes retired prototype keys so runtime sees only the canonical config shape. The
- * legacy caller keys made every caller the owner; an explicit selective owner list takes priority.
- */
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];

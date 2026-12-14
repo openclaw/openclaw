@@ -121,7 +121,6 @@ describe("runMessageAction gateway dispatch", () => {
       expect(call).toMatchObject({ method: "message.action" });
       expect(rpc).toMatchObject({ channel, action, idempotencyKey: "idem-gateway-action" });
       if (action === "send") {
-        // The Gateway marks controls where they leave core, so the hop forwards them unmarked.
         expect(readRecordField(rpc, "params", "action params").presentation).toEqual(agentButtons);
       }
       expect(handleAction).not.toHaveBeenCalled();

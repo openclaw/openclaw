@@ -64,7 +64,6 @@ function sendMessage(response: ServerResponse, id: string, text: string) {
 }
 
 afterEach(async () => {
-  // Minimal Gateway startup omits cleanup for watchers created by real agent turns.
   const { closeSkillsWatchers } = await import("../../src/skills/runtime/refresh.js");
   await closeSkillsWatchers(true);
 });
@@ -117,21 +116,17 @@ it("fences late Discord STT through the model-selected plugin instance", async (
   const selectedGatewayPort = () => ports?.gateway ?? Number(process.env.OPENCLAW_GATEWAY_PORT);
   // oxlint-disable-next-line typescript/unbound-method
   const originalConnect = Socket.prototype.connect;
-  // Reject unexpected Node HTTP(S), WS and fetch destinations. This guard does
-  // not isolate native transports or child processes; the manual OS fence does.
   const socketFence = vi.spyOn(Socket.prototype, "connect").mockImplementation(function (
     this: Socket,
     ...args: unknown[]
   ) {
     const normalized = Array.isArray(args[0]) ? args[0] : args;
     const options = asOptionalRecord(normalized[0]);
-    // Node normalizes net.connect(path) to { path }; local broker IPC is not network egress.
     if (typeof options?.path === "string" && options.path.length > 0) {
       return Reflect.apply(originalConnect, this, args);
     }
     const host = options?.host ?? normalized[1];
     const port = Number(options?.port ?? normalized[0]);
-    // startGatewayWithClient publishes its allocated port before opening its WS client.
     const gatewayPort = selectedGatewayPort();
     if (
       host !== "127.0.0.1" ||
@@ -152,7 +147,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
     void (async () => {
       const body = asOptionalRecord(JSON.parse(await readRequestText(request)));
       requests++;
-      // Unscripted conversation calls fail visibly, including recording-only scan regressions.
       expect(currentCall, "unexpected model request outside an admitted tool turn").toBeDefined();
       const call = currentCall!;
       if (awaitingOutput && call.args.action === "stop" && !body?.tools) {
@@ -197,8 +191,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
     });
   });
   try {
-    // Production settings retain the source host's SDK graph for fixture and plugin loads.
-    // VITEST and the explicit minimal flag retain test lifecycle isolation.
     setTestEnvValue("NODE_ENV", "production");
     for (const key of clearedFlags) {
       deleteTestEnvValue(key);
@@ -239,7 +231,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
       throw new Error("Unexpected transcript fixture provider address");
     }
     providerPort = address.port;
-    // Negative controls keep both the host and unexpected TCP port checks exercised.
     const deniedPort = [1, 2, 3].find(
       (port) => port !== providerPort && port !== selectedGatewayPort(),
     )!;
@@ -266,8 +257,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
       import("../../src/plugins/dev-source-root.js"),
     ]);
     const devSourceRoot = resolveOpenClawDevSourceRoot();
-    // Use the runtime entry's loader graph so the fixture manager and model-selected
-    // provider share Discord's lifecycle state. Vitest owns only the injected test utilities.
     const loadDiscordModule = createPluginModuleLoader({
       devSourceRoot,
       loaderFilename: path.join(discordPluginDir, "index.ts"),
@@ -369,7 +358,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
       ],
       channels: {
         discord: {
-          // Minimal startup skips login; the health monitor must not start it later.
           healthMonitor: { enabled: false },
           accounts: {
             [captureTarget.accountId]: {
@@ -384,7 +372,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
       plugins: {
         allow: ["discord"],
         entries: { discord: { enabled: true } },
-        // Keep source proof on the same explicit plugin entry even when dist exists.
         load: { paths: [discordPluginDir] },
         slots: { memory: "none" },
       },
@@ -420,8 +407,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
       enabled: true,
       configSchema: true,
     });
-    // Match the loader's artifact identity so publication retains this registration
-    // instead of loading another Discord provider behind the edge spies.
     const artifactBinding = bindPluginRuntimeArtifactSelection(record, {
       ...manifest,
       runtimeEntry,
@@ -437,8 +422,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
     );
     pluginInstance.run(() => fixture!.register(api));
     artifactBinding.runtimeRegistrationComplete = true;
-    // Minimal startup retains this real registration; it skips monitor login/sidecars only.
-    // This does not prove full plugin discovery or Discord monitor startup.
     runtimeState.setActivePluginRegistry(registration.registry);
     gateway = await startGatewayWithClient({
       port: ports?.gateway,
@@ -451,7 +434,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
     const metadata = loadContext.getPluginRuntimeLoadContext(
       registration.registry,
     )?.metadataSnapshot;
-    // Minimal startup skips model publication; use its production owner.
     runtimeState.setActivePluginRegistry(
       registration.registry,
       undefined,
@@ -543,7 +525,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
     expect(errors).toEqual([]);
     expect(deniedConnections).toEqual([]);
   } finally {
-    // Keep the actual runtime and edge spies alive until sources, streams and Gateway settle.
     await runQaGatewayFixture(
       async () => {
         fixtureScheduler?.beginClose();

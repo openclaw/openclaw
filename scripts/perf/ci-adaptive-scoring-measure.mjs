@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Measure the committed scorer: node scripts/perf/ci-adaptive-scoring-measure.mjs
 import { createHash } from "node:crypto";
 import { captureAdaptiveModelRanking } from "../lib/ci-adaptive-model.mts";
 import { collectTestObservations } from "../lib/ci-test-observations.mjs";

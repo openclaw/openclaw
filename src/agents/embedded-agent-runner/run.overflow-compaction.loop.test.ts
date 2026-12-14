@@ -60,7 +60,6 @@ vi.mock("../model-auth.js", async () => ({
     .createRuntimeProviderAuthLookup,
   applyAuthHeaderOverride: vi.fn((model: unknown) => model),
   applyLocalNoAuthHeaderOverride: vi.fn((model: unknown) => model),
-  // Catalog construction also probes media providers; this fixture has no credentials.
   getCustomProviderApiKey: vi.fn(() => undefined),
   resolveEnvApiKey: vi.fn(() => undefined),
 }));

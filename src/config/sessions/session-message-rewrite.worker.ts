@@ -149,7 +149,6 @@ export type SessionMessageRewriteOperations = {
   };
 };
 
-/** Borrow the canonical executor connection without extending the released command union. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,

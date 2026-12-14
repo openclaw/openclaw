@@ -15,6 +15,7 @@ import {
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import {
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
@@ -30,6 +31,16 @@ import {
   resolveFinalAssistantRawText,
   resolveReportedModelRef,
 } from "../../agents/embedded-agent-runner/run/helpers.js";
+import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
+  OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+} from "../../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
+import {
+  createCutOffSummaryNotice,
+  createTruncatedReplyNotice,
+} from "../../agents/embedded-agent-runner/run/terminal-notices.js";
+import { createToolFailureWarningPayload } from "../../agents/embedded-agent-runner/run/tool-error-warning.js";
+import { resolveEmbeddedToolResultFormat } from "../../agents/embedded-agent-runner/tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
   createUsageAccumulator,
@@ -43,6 +54,12 @@ import {
 } from "../../agents/harness/context-engine-lifecycle.js";
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
 import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
+import {
+  createMissingReplyNotice,
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+  shouldDeliverMissingReplyNotice,
+} from "../../agents/reply-completion.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -53,6 +70,7 @@ import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { capturePresenceToolAuthority } from "../../agents/tools/presence-tool-authority.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
@@ -114,7 +132,6 @@ type PrepareWorkerAgentRuntimeIdentityParams = {
   assertSourceCurrent: () => void;
 };
 
-/** Keep input admission ordered before placement and transcript source checks. */
 export function captureWorkerTurnInputAuthority(params: {
   transcriptTarget: BoundAgentRunSessionTarget;
   recorder: SessionPlacementTurnParams["userTurnTranscriptRecorder"];
@@ -177,8 +194,6 @@ export async function prepareWorkerAgentRuntimeIdentity(
     delegatedAuthority: getAdmittedRunDelegatedAuthority(admittedRunContext),
     assertCurrent: assertActive,
   });
-  // Stop closes the operational run before its placement claim finishes draining.
-  // Worker tools must retain both owners even when audit collection is disabled.
   const { capability, takeFinishingOutcome } = await bindWorkerTurnOwner(
     params.placements,
     params.turnClaim,
@@ -193,8 +208,6 @@ export async function prepareWorkerAgentRuntimeIdentity(
     requesterOrigin,
   );
   capability.receiptAuthority();
-  // Worker-local process keys isolate ephemeral state only. The signed caller
-  // identity retains the host-owned session and route used by approvals.
   const runtimeIdentity = await capability.run((owner) => {
     const { turn } = params;
     return {
@@ -273,7 +286,6 @@ type WorkerLaunchFit =
       limitBytes: number;
     };
 
-/** Fits replay context before minting the exact worker-bound identity bearer. */
 export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   build: (identityToken: string, messages: WorkerTranscriptMessage[]) => WorkerLaunchPlan;
   messages: WorkerTranscriptMessage[];
@@ -337,8 +349,6 @@ function fitLaunchDescriptor(
     const nextTurn = initialMessages.findIndex(
       (message, index) => index > 0 && message.role === "user",
     );
-    // A replay owner is a valid context start because its checkpoint replaces
-    // the discarded prefix; never advance past it to reach a later user turn.
     const nextStart =
       replayIndex > 0 && (nextTurn < 0 || nextTurn > replayIndex) ? replayIndex : nextTurn;
     if (nextStart < 0) {
@@ -353,7 +363,6 @@ function parseWorkerTurnProcessResult(processResult: WorkerTurnProcessResult) {
     throw processResult.nodeLoss;
   }
   if (processResult.code !== 0 || processResult.signal !== null || processResult.killed) {
-    // Boxes are destroyed on failure, so the redacted stderr tail is the only forensics.
     const detail = truncateUtf16Safe(
       redactSensitiveText(processResult.stderr, { mode: "tools" }).replace(/\s+/gu, " ").trim(),
       400,
@@ -380,7 +389,6 @@ function parseWorkerTurnProcessResult(processResult: WorkerTurnProcessResult) {
   return result;
 }
 
-/** Delivers the committed reply while its result owner continues workspace settlement. */
 export async function finalizeWorkerTurnResult(
   params: Parameters<typeof reconcileWorkspaceAfterTurn>[0] & {
     turn: SessionPlacementTurnParams;
@@ -400,11 +408,9 @@ export async function finalizeWorkerTurnResult(
 ) {
   const { turn, placement, transcriptTarget, promptContext } = params;
   const runtimeResult = parseWorkerTurnProcessResult(params.processResult);
-  // Report launch failures before enforcing admission for transcript-backed results.
   params.assertInputAdmitted();
   const workerTurnFailed = runtimeResult.status === "failed";
 
-  // A terminal result settles under its pending-result owner, even after execution ends.
   const completed = await withSessionTranscriptHydrationCaller("worker-result", () =>
     SessionManager.openAsync(transcriptTarget),
   );
@@ -433,14 +439,12 @@ export async function finalizeWorkerTurnResult(
   if (!terminal || terminal.type !== "message" || terminal.message.role !== "assistant") {
     throw new Error("Cloud worker completed without a terminal assistant transcript message");
   }
-  // The turn's rows, including any prompt delta on its user row, are committed: advance the series.
   if (promptContext.commitSystemPrompt) {
     await promptContext.commitSystemPrompt(completed, (run) =>
       withSessionTranscriptWriteAssertion(resultTarget, assertResultCurrent, run),
     );
     assertResultCurrent();
   }
-  // Reply accounting needs the admitted writer even when this turn did not compact.
   if (transcriptTarget.expectedWriterRunId !== undefined) {
     turn.onCompactionAccounting?.({
       kind: "durable",
@@ -470,12 +474,51 @@ export async function finalizeWorkerTurnResult(
     .getBranch()
     .slice(baseIndex + 1)
     .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-  // Consume and mark before reconciliation releases the exact finishing-ACK owner.
   const finishing = workerTurnFailed ? params.takeFinishingOutcome() : undefined;
-  const workerFailure = workerTurnFailed
-    ? new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
-    : undefined;
-  if (workerFailure && finishing?.replayInvalid) {
+  const toolResults = workerMessages.filter(
+    (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
+      message.role === "toolResult",
+  );
+  const missingAnswer =
+    runtimeResult.status === "failed" &&
+    runtimeResult.reason === "turn-failed" &&
+    !runtimeResult.toolFailure &&
+    !finishing?.replayInvalid &&
+    !params.signal.aborted
+      ? runtimeResult.missingAnswer
+      : undefined;
+  const missingAnswerText =
+    missingAnswer === "missing-after-side-effects"
+      ? MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+      : missingAnswer === "missing"
+        ? MISSING_REPLY_NOTICE_TEXT
+        : missingAnswer === "output-limit"
+          ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT
+          : undefined;
+  // An unanswered tool failure reads like the Gateway host's own warning, without replay.
+  // Silent completions keep it only on scheduled turns, as on the Gateway host.
+  const toolFailureWarningPayload =
+    (runtimeResult.status === "failed" ||
+      (runtimeResult.status === "completed" && turn.trigger === "cron")) &&
+    runtimeResult.toolFailure
+      ? createToolFailureWarningPayload({
+          lastToolError: runtimeResult.toolFailure,
+          hasUserFacingReply: false,
+          runId: turn.runId,
+          verboseLevel: turn.verboseLevel,
+          useMarkdown: resolveEmbeddedToolResultFormat(turn) === "markdown",
+        })
+      : undefined;
+  const toolFailureWarning = workerTurnFailed ? toolFailureWarningPayload?.text : undefined;
+  const workerFailure =
+    workerTurnFailed && !missingAnswerText
+      ? toolFailureWarning
+        ? new WorkerTurnExecutionError(toolFailureWarning, {
+            cause: new AgentRunTerminalNoticeError(toolFailureWarning),
+          })
+        : new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
+      : undefined;
+  if (workerFailure && (finishing?.replayInvalid || toolFailureWarning)) {
     recordModelFallbackStop(workerFailure);
   }
   const reply = workerFailure
@@ -488,6 +531,11 @@ export async function finalizeWorkerTurnResult(
         ...(parsedReply.replyToCurrent ? { replyToCurrent: true } : {}),
         ...(parsedReply.replyToTag ? { replyToTag: true } : {}),
       });
+  if (!workerFailure && parsedReply.mediaUrls?.length) {
+    setReplyPayloadMetadata(reply, {
+      assistantTranscriptSource: { committedMessageId: terminal.id },
+    });
+  }
   const aborted = params.signal.aborted;
   const finalizeContext = async () => {
     const finalizationManager = turn.onContextEngineTurnCandidate
@@ -538,7 +586,6 @@ export async function finalizeWorkerTurnResult(
   if (turn.onContextEngineTurnCandidate) {
     await finalizeContext();
   }
-  // The exact result claim owns these writes after the caller closes its reply writer.
   const settleWorkspace = () =>
     runWithoutOwnedSessionTranscriptWrites(() =>
       reconcileWorkspaceAfterTurn({
@@ -583,8 +630,31 @@ export async function finalizeWorkerTurnResult(
     ...params.modelRef,
     assistant: lastAssistant,
   });
+  const cutoffOutcome =
+    runtimeResult.status === "completed" ? runtimeResult.cutoffOutcome : undefined;
+  const replyPayloads = reply.text || reply.mediaUrl || reply.mediaUrls?.length ? [reply] : [];
+  const cutoffNotice =
+    replyPayloads.length && preparedReply.terminalReply.disposition !== "silent"
+      ? cutoffOutcome === "summary"
+        ? createCutOffSummaryNotice()
+        : cutoffOutcome === "partial"
+          ? createTruncatedReplyNotice(turn)
+          : undefined
+      : undefined;
+  // A replay-safe output-limit stop is an error reply that configured fallback may retry.
+  const payloads = missingAnswerText
+    ? missingAnswer === "output-limit"
+      ? [{ text: missingAnswerText, isError: true }]
+      : shouldDeliverMissingReplyNotice(turn)
+        ? [createMissingReplyNotice(missingAnswerText)]
+        : []
+    : cutoffNotice
+      ? [...replyPayloads, cutoffNotice]
+      : !workerTurnFailed && toolFailureWarningPayload
+        ? [...replyPayloads, toolFailureWarningPayload]
+        : replyPayloads;
   const result: EmbeddedAgentRunResult = {
-    ...(reply.text || reply.mediaUrl || reply.mediaUrls?.length ? { payloads: [reply] } : {}),
+    ...(payloads.length ? { payloads } : {}),
     meta: {
       durationMs,
       systemPromptReport: promptContext.systemPromptReport,
@@ -595,14 +665,40 @@ export async function finalizeWorkerTurnResult(
         model: reportedModelRef.model,
         ...usageMeta,
       },
-      stopReason: terminal.message.stopReason,
-      finalAssistantVisibleText: rawText === undefined ? undefined : text,
-      finalAssistantRawText: rawText,
-      terminalReply: preparedReply.terminalReply,
+      stopReason: cutoffOutcome === "summary" ? "length" : terminal.message.stopReason,
+      ...(missingAnswerText
+        ? {
+            ...(missingAnswer === "missing-after-side-effects" ? { replayInvalid: true } : {}),
+            error: {
+              kind: "incomplete_turn" as const,
+              message: missingAnswerText,
+              fallbackSafe: missingAnswer === "output-limit",
+            },
+          }
+        : cutoffOutcome === "summary"
+          ? {
+              error: {
+                kind: "incomplete_turn" as const,
+                message: CUT_OFF_SUMMARY_NOTICE_TEXT,
+                fallbackSafe: false,
+                terminalPresentation: false,
+              },
+            }
+          : {}),
+      finalAssistantVisibleText: rawText === undefined || missingAnswerText ? undefined : text,
+      finalAssistantRawText: missingAnswerText ? undefined : rawText,
+      terminalReply: missingAnswerText ? { disposition: "empty" } : preparedReply.terminalReply,
+      ...(toolResults.length
+        ? {
+            toolSummary: {
+              calls: toolResults.length,
+              tools: [...new Set(toolResults.map((message) => message.toolName))],
+            },
+          }
+        : {}),
     },
   };
   assertResultCurrent();
-  // The terminal reply is committed; retained workspace cleanup still owns settlement.
   turn.replyOperation?.freezeAbort();
   params.onReply(result);
   await settleWorkspace();
@@ -643,7 +739,6 @@ export function assertSupportedTurn(params: SessionPlacementTurnParams) {
   return modelRef;
 }
 
-/** Carry the prepared execution posture and source facts required by the remote process owner. */
 export function prepareWorkerExecutionAssignment(params: {
   operator: ReturnType<typeof readAdmittedRunOperatorAuthority>;
   protocolFeatures: readonly string[];

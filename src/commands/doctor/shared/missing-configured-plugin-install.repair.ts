@@ -82,20 +82,13 @@ type PluginInstallRepairWarning = {
 
 type RepairMissingPluginInstallsResult = {
   changes: string[];
-  /** User-facing notices from successful repairs that still need operator review. */
   notices?: string[];
   warnings: string[];
-  /** Unresolved consent errors, kept typed for update finalization. */
   outcomes?: PluginUpdateOutcome[];
   repairedPluginIds?: string[];
-  /** Successful install-record or package repairs that invalidate retained metadata. */
   pluginInventoryChanged?: true;
-  /** User-facing details for repairs explicitly deferred until post-core convergence. */
   deferredRepairDetails?: string[];
-  /** Plugin ids whose install repair failed and should be preserved from cleanup passes. */
   failedPluginIds?: string[];
-  /** Complete post-repair records, including baseline mutations. Subsequent
-   * index writes must use this map instead of the caller's stale snapshot. */
   records: Record<string, PluginInstallRecord>;
 };
 
@@ -107,8 +100,6 @@ type PluginInstallRepairOptions = {
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   onWarning?: (warning: PluginInstallRepairWarning) => void;
   beforePersistentEffect?: () => void | Promise<void>;
-  /** Earlier post-core sync/npm records replace the disk snapshot so their
-   * pending changes survive this repair's merged index write. */
   baselineRecords?: Record<string, PluginInstallRecord>;
 };
 
@@ -149,10 +140,6 @@ type MissingPluginInstallPlanParams = PluginInstallRepairOptions & {
   repairVersionDrift?: boolean;
 };
 
-/**
- * Read-only: the result `repairMissingPluginInstalls` returns without taking its lease when
- * there is no package or install-record repair, or undefined when it would take the lease.
- */
 async function planMissingPluginInstallNoOp(
   params: MissingPluginInstallPlanParams,
 ): Promise<RepairMissingPluginInstallsResult | undefined> {
@@ -209,7 +196,6 @@ async function planMissingPluginInstallNoOp(
   }
 }
 
-/** Read-only: whether repairing these configured ids would change any package or record. */
 export async function isMissingPluginInstallRepairNoOpForIds(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -231,18 +217,12 @@ export async function isMissingPluginInstallRepairNoOpForIds(params: {
 async function repairMissingPluginInstalls(
   params: MissingPluginInstallPlanParams,
 ): Promise<RepairMissingPluginInstallsResult> {
-  // Planning is read-only. A durable lease itself changes SQLite bytes even
-  // when it is immediately released; healthy Doctor must not acquire one just
-  // to discover there is no package or install-record repair to perform.
   if (!params.baselineRecords) {
     const noOp = await planMissingPluginInstallNoOp(params);
     if (noOp) {
       return noOp;
     }
   }
-  // Rebuild the plan under the lease before any effect: pre-lease observations
-  // authorize only returning without writes, never package or record publication.
-  // Baseline, awaited review, package publication, and the index write share one generation.
   return await withPluginLifecycleLeaseAsync({ env: params.env }, (lease) =>
     withPluginInstallTransactions(params, lease, async (owned, assertCurrent, prepareEffect) => {
       const dependencyRepairMarkers = new Map<string, string>();
@@ -259,7 +239,6 @@ async function repairMissingPluginInstalls(
       } catch (error) {
         failure = error;
       }
-      // Markers belong to this repair only; never remove pre-existing retention.
       const cleanupErrors: unknown[] = [];
       for (const [pluginId, packageDir] of dependencyRepairMarkers) {
         if (result?.repairedPluginIds?.includes(pluginId)) {
@@ -268,7 +247,6 @@ async function repairMissingPluginInstalls(
         try {
           await clearRetainedManagedNpmInstallMarker(packageDir, prepareEffect);
         } catch (error) {
-          // Revoked authority preserves retention and remains the operation's failure.
           assertCurrent();
           cleanupErrors.push(error);
         }
@@ -318,6 +296,7 @@ async function repairMissingPluginInstallsWithLease(
     installedPluginIdsWithRepairablePackageDiagnostics,
     installedPluginIdsWithStaleVersionBoundRuntimePackages,
     installedPluginMissingRequiredDependencies,
+    sourceCheckoutReplacements,
   } = installContext;
   const {
     changes,
@@ -344,9 +323,9 @@ async function repairMissingPluginInstallsWithLease(
   let nextRecords = plannedRecords;
   const normalizedPluginConfig = normalizePluginsConfig(params.cfg.plugins);
   const recordFailure = (pluginId: string, messages: string[], code?: string) => {
-    // A later failed attempt does not resolve an earlier consent refusal.
     let outcome = failedPlugins.get(pluginId);
     const retainedEnabledInstall =
+      !sourceCheckoutReplacements.has(pluginId) &&
       (code === PLUGIN_CAPABILITY_CONSENT_REQUIRED ||
         code === PLUGIN_INSTALL_ERROR_CODE.NPM_METADATA_FAILURE) &&
       knownIds.has(pluginId) &&
@@ -360,7 +339,6 @@ async function repairMissingPluginInstallsWithLease(
         config: normalizedPluginConfig,
         rootConfig: params.cfg,
       }).enabled;
-    // Deferred replacements leave the installed artifact for the caller's payload smoke check.
     if (retainedEnabledInstall) {
       notices.push(
         `Kept installed plugin "${pluginId}"; replacement deferred. ${messages.join(" ")}`,
@@ -398,7 +376,6 @@ async function repairMissingPluginInstallsWithLease(
   const missingRecordedPluginIds = missingRecordedPlugins.map(([pluginId]) => pluginId);
 
   if (missingRecordedPluginIds.length > 0) {
-    // Dropping resolved fields forces an installer attempt, not a record mutation.
     const repairRecords = { ...nextRecords };
     for (const [pluginId, record] of missingRecordedPlugins) {
       const missingDependencies = installedPluginMissingRequiredDependencies.get(pluginId);
@@ -416,7 +393,6 @@ async function repairMissingPluginInstallsWithLease(
         await params.beforePersistentEffect?.();
         assertCurrent();
         if (!hasRetainedManagedNpmInstallMarker(missingDependencies.rootDir)) {
-          // Track before writing so partial marker writes are recovered by this owner.
           dependencyRepairMarkers.set(pluginId, missingDependencies.rootDir);
           await markRetainedManagedNpmInstall({
             packageDir: missingDependencies.rootDir,
@@ -544,8 +520,6 @@ async function repairMissingPluginInstallsWithLease(
           env,
         })
       : null;
-    // Capture the old payload before replacement planning yields. Its pathname
-    // can be reused before the index commits; cleanup must never adopt that replacement.
     const assertRemovalPath = removalPath ? capturePathRemovalGuard(removalPath) : undefined;
     const removalParent = removalPath ? path.dirname(removalPath) : undefined;
     const assertRemovalParent =
@@ -586,8 +560,6 @@ async function repairMissingPluginInstallsWithLease(
       ) {
         const assertRetirementOwned = retainMutationAuthority(() => {
           assertCurrent();
-          // Operators may link the extensions root. Keep both that alias and
-          // its canonical directory pinned so retirement cannot adopt a replacement.
           assertRemovalParent();
           if (realpathSync(removalParent) !== removalParentReal) {
             throw new FsSafeError("path-mismatch", "plugin retirement parent changed");
@@ -599,8 +571,6 @@ async function repairMissingPluginInstallsWithLease(
           });
           assertRemovalPath();
         });
-        // The old path is outside the replacement transaction. Retire it only
-        // after the index commits, so a failed write can roll back to the old payload.
         retainPluginInstallTransaction(
           params,
           attachPluginInstallTransaction(
@@ -608,7 +578,6 @@ async function repairMissingPluginInstallsWithLease(
             {
               commit: async () => {
                 await params.beforePersistentEffect?.();
-                // Planning may yield; authority refusal must not become a cleanup warning.
                 assertRetirementOwned();
                 try {
                   await removePathWithinRoot({
@@ -646,7 +615,17 @@ async function repairMissingPluginInstallsWithLease(
       repairedPluginIds.add(candidate.pluginId);
       failedPlugins.delete(candidate.pluginId);
     }
-    if (installed.failedPluginId) {
+    const sourceCheckoutDir = sourceCheckoutReplacements.get(candidate.pluginId);
+    if (installed.failedPluginId && sourceCheckoutDir) {
+      recordFailure(
+        installed.failedPluginId,
+        [
+          ...installed.warnings,
+          `Plugin "${candidate.pluginId}" still uses the OpenClaw source-checkout copy at ${sourceCheckoutDir}. Run ${formatCliCommand(`openclaw plugins install ${candidate.npmSpec ?? candidate.clawhubSpec} --force`, env)} to replace it.`,
+        ],
+        installed.code,
+      );
+    } else if (installed.failedPluginId) {
       recordFailure(installed.failedPluginId, installed.warnings, installed.code);
     } else {
       for (const message of installed.warnings) {
@@ -655,9 +634,6 @@ async function repairMissingPluginInstallsWithLease(
     }
   }
 
-  // An explicit baseline may include earlier unpersisted sync/npm changes;
-  // ordinary Doctor commits it even when repair made no further changes. An
-  // explicit updater request publishes its matching record/config plan through the outer owner.
   if (
     resolvePluginInstallTransactionRequest(params)?.cohort?.deferRecordPublication !== true &&
     (nextRecords !== persistedRecords || params.baselineRecords)
@@ -665,8 +641,6 @@ async function repairMissingPluginInstallsWithLease(
     const persistedIndexOptions = { config: params.cfg, env, filePath: lease.databasePath, lease };
     if (params.beforePersistentEffect) {
       const persistedIndex = await readPersistedInstalledPluginIndex(persistedIndexOptions);
-      // Republishing an unchanged baseline preserves the index contract without
-      // starting a protected update or stopping a healthy Gateway.
       if (
         !persistedIndex ||
         hashStableJson(nextRecords) !== hashStableJson(persistedIndex.installRecords) ||

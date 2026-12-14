@@ -17,7 +17,6 @@ import {
 const roots: string[] = [];
 afterEach(() => cleanupTempDirs(roots));
 
-/** What the check prints when automatic recovery cannot start. */
 const refuse = (
   root: string,
   env: NodeJS.ProcessEnv,
@@ -40,11 +39,6 @@ function sqlite(file: string, version: number, setup = "") {
   db.close();
 }
 
-/**
- * State (WAL stores, closed as a stopped Gateway leaves them) and a release worktree as an
- * updater leaves them when it runs this release's check: the 2026-11-17 main layout
- * (`releases/<id>/build` beside `lib/node_modules/openclaw`) by default.
- */
 function install(params: {
   state?: number;
   agents?: number[];
@@ -95,8 +89,6 @@ function install(params: {
 
 it("refuses a schema change for the early release updater and names the rebuild for the platform", () => {
   const { root, stateDir, env } = install({});
-  // The state directory under HOME, as the early updater runs the check; its output replaces
-  // that directory with a placeholder, so the link is spelled from $HOME.
   const home = path.dirname(stateDir);
   const homeEnv = { ...env, HOME: home };
   for (const platform of ["darwin", "linux"] as const) {
@@ -111,7 +103,6 @@ it("refuses a schema change for the early release updater and names the rebuild 
     expect(lines.join("\n")).not.toContain(home);
     expect(lines.join("\n")).not.toMatch(/automatic|background|systemctl|launchctl/iu);
   }
-  // PowerShell has no `{ ...; false; }` group, so Windows gets the steps one per line.
   const windows = refuse(root, homeEnv, "win32")!.split("\n");
   expect(windows.slice(-4)).toEqual([
     "git pull --ff-only",
@@ -122,7 +113,6 @@ it("refuses a schema change for the early release updater and names the rebuild 
   expect(windows.at(-5)).toContain(
     "then remove the link git-install\\lib\\node_modules\\openclaw in the OpenClaw state directory and run `openclaw gateway install --force`",
   );
-  // A second update reads the same unchanged state and gets the same reason.
   expect(refuse(root, homeEnv, "darwin")).toBe(refuse(root, homeEnv, "darwin"));
 });
 
@@ -141,7 +131,6 @@ it.runIf(process.platform !== "win32")(
       .split("\n")
       .at(-1)!;
     const word = /rm -f ("(?:[^"\\]|\\.)*")/u.exec(line)![1];
-    // The shell the user runs the line in expands the word to the real link.
     const expanded = execFileSync("/bin/sh", ["-c", `printf %s ${word}`], {
       env: { HOME: home, PATH: process.env.PATH },
       encoding: "utf8",
@@ -158,7 +147,6 @@ it.runIf(process.platform !== "win32")(
     const line = refuse(root, { ...env, HOME: "/nonexistent-home" }, "linux")!
       .split("\n")
       .at(-1)!;
-    // Stand-ins for git, pnpm and openclaw record each step the line reaches.
     const bin = makeTempDir(roots, "openclaw-early-release-bin-");
     const log = path.join(bin, "calls.log");
     for (const tool of ["git", "pnpm", "openclaw"]) {
@@ -178,11 +166,9 @@ it.runIf(process.platform !== "win32")(
     const unset = run({});
     expect(unset.status).not.toBe(0);
     expect(unset.stderr).toContain("set it to the OpenClaw state directory");
-    // Nothing ran: the Gateway was not stopped and the link is still there.
     expect(fs.existsSync(log)).toBe(false);
     expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
 
-    // A failed service install puts the link back before starting the previous service.
     const target = fs.readlinkSync(link);
     const failed = run({ OPENCLAW_STATE_DIR: stateDir, FAIL_INSTALL: "1" });
     expect(failed.status).not.toBe(0);
@@ -208,8 +194,6 @@ it.runIf(process.platform !== "win32")(
 it("survives the early updater's redaction of its check output unchanged", () => {
   const { root, stateDir, env } = install({});
   const job = { status: "launchctl print gui/501/ai.openclaw.update-recovery", log: "tail -f x" };
-  // The early updater prints this stderr through the same redaction (unchanged since then), with
-  // its state directory and home; a state directory outside home is spelled from the variable.
   for (const home of [path.dirname(stateDir), "/nonexistent-home"]) {
     for (const recovery of [
       { started: false, reason: "no desktop login session" },
@@ -233,11 +217,9 @@ it("says the release finishes the update when the recovery started, and names no
     "Follow progress: systemctl --user status u (log: journalctl --user -u u)",
   );
   expect(started).not.toContain("git pull");
-  // A recovery another update started is still running: nothing else changes.
   const running = refuse(root, env, "linux", { started: false, running: job })!;
   expect(running).toContain("That recovery is still running and finishes the update");
   expect(running).not.toContain("git pull");
-  // When it cannot start, the reason comes before the rebuild the user runs instead.
   const lines = refuse(root, env, "linux", {
     started: false,
     reason: "pnpm is not on PATH",
@@ -247,7 +229,6 @@ it("says the release finishes the update when the recovery started, and names no
 });
 
 it("keeps stopping an early updater while an earlier recovery's release exists", () => {
-  // That recovery migrated state, so this updater would pass the schema test and strand.
   const { root, env, stateDir } = install({
     state: OPENCLAW_STATE_SCHEMA_VERSION,
     agents: [OPENCLAW_AGENT_SCHEMA_VERSION],
@@ -265,7 +246,6 @@ it("refuses when one agent store is older, registered or not", () => {
       agents: [OPENCLAW_AGENT_SCHEMA_VERSION, OPENCLAW_AGENT_SCHEMA_VERSION - 1],
       registered,
     });
-    // A store found only on disk (registered: false) must count as well as a registered one.
     expect(refuse(root, env)).toContain(
       `migrates your databases (agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION - 1} to ${OPENCLAW_AGENT_SCHEMA_VERSION}).`,
     );
@@ -286,7 +266,6 @@ it("lets the early release updater through when nothing migrates or state is unr
   }
   const newer = install({ state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agents: [] });
   expect(refuse(newer.root, newer.env)).toBeNull();
-  // A PostgreSQL-backed store's local anchor has user_version 0; the server holds the schema.
   const postgres = install({ state: 0, agents: [] });
   expect(refuse(postgres.root, postgres.env)).toBeNull();
   const unreadable = install({});
@@ -297,14 +276,12 @@ it("lets the early release updater through when nothing migrates or state is unr
 it("reads a rollback-journal store with locks, so a writer's commit is not skipped", async () => {
   const { root, env, stateDir } = install({ state: OPENCLAW_STATE_SCHEMA_VERSION });
   const file = path.join(stateDir, "agents", "a0", "agent", "openclaw-agent.sqlite");
-  // A Gateway on a network filesystem, inside the transaction that migrates this store.
   const sql = `PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE; PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};`;
   const code = `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.exec(process.argv[2]); console.log(); setTimeout(() => db.exec("COMMIT"), 300);`;
   const writer = spawn(process.execPath, ["-e", code, file, sql]);
   const exited = once(writer, "exit");
   try {
     await Promise.race([once(writer.stdout, "data"), exited]);
-    // The committed store is current, so nothing migrates and the update may pass.
     expect(refuse(root, env)).toBeNull();
   } finally {
     await exited;
@@ -320,7 +297,6 @@ it("never refuses another updater, which can finish a schema change", () => {
     const { root, env } = install(shape);
     expect(refuse(root, env)).toBeNull();
   }
-  // A `build` directory outside this state directory's releases is not the early layout.
   const { env } = install({});
   const elsewhere = path.join(makeTempDir(roots, "openclaw-early-other-"), "releases/x/build");
   fs.mkdirSync(elsewhere, { recursive: true });

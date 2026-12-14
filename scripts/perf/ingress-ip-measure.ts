@@ -1,15 +1,3 @@
-/**
- * Warm ingress IP CPU/allocation measurement with four proxy ranges and 64 clients.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/ingress-ip-measure.ts
- * Add --allocations for a separate allocation pass; its timings are not gates.
- * --source-root <path> selects a revision containing net.ts, net-policy/ip.ts and
- * normalization-core/string-coerce.ts. Exact ingress declarations are extracted
- * from net.ts to avoid loading unrelated interface-discovery dependencies; both
- * revisions use their own complete IP policy module. Requires ipaddr.js nearby.
- * --iterations defaults to 10000. Counterbalance base/candidate runs externally.
- * Acceptance: identical client IPs, fewer parses, and lower CPU/allocated bytes.
- * This isolates ingress attribution; it makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";

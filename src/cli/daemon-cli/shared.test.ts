@@ -1,4 +1,3 @@
-// Daemon shared tests cover shared daemon CLI helpers and validation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";

@@ -81,13 +81,11 @@ function sendNativeBootstrap(chromeApi, request) {
   });
 }
 
-/** Ask the native host to start the standalone relay daemon when nothing serves the relay port. */
 export async function requestRelayEnsure(relayPort) {
   const nonce = randomRelayBase64Url(crypto, 16);
   await sendNativeBootstrap(chrome, { v: 1, op: "ensure_relay", nonce, relayPort });
 }
 
-/** Own coalescing, retry policy, opt-out, and late-response revocation. */
 export function createNativeBootstrapController({ getPairing, applyPairing }) {
   const chrome = globalThis.chrome;
   let inFlight = null;
@@ -243,7 +241,6 @@ function canClearRetiredCopilotRegistry(value) {
   );
 }
 
-/** Explicitly discard every retired copilot key. */
 export async function discardRetiredCopilotState() {
   const chrome = globalThis.chrome;
   await chrome.storage.local.set({ [RETIRED_COPILOT_CUSTODY_BLOCKED_KEY]: true });
@@ -252,7 +249,6 @@ export async function discardRetiredCopilotState() {
   await chrome.storage.local.remove([RETIRED_COPILOT_CUSTODY_BLOCKED_KEY]);
 }
 
-/** Clear harmless retired state, or preserve custody and fail closed. */
 export async function prepareRetiredCopilotState() {
   const chrome = globalThis.chrome;
   let stored;
@@ -277,8 +273,6 @@ export async function prepareRetiredCopilotState() {
     return { blocked: true };
   }
   try {
-    // No custody remains, so partial cleanup is safe to retry on the next worker.
-    // Reserve the durable marker for explicit discard of potentially live custody.
     await chrome.storage.session.remove(COPILOT_SESSION_KEYS);
     await chrome.storage.local.remove(COPILOT_LOCAL_KEYS);
   } catch {

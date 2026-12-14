@@ -264,8 +264,6 @@ it.each([
   );
 });
 
-// A person who steered into an automatic run gets the card; an internal run admitted
-// result-required on its own keeps the background policy (no card).
 it.each([
   { queued: "optional", steered: true, card: true },
   { queued: "result-required", steered: true, card: true },

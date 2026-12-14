@@ -36,7 +36,6 @@ function expectNotifications(f: RepairFixture, repairs: number, alerts: number, 
 
 const oneShot = () => ({ kind: "at" as const, at: new Date(Date.now()).toISOString() });
 
-/** A finished one-shot is off because it completed; a failure records no auto-disable. */
 function expectDisabled(job: CronJob | undefined, consecutiveErrors: number) {
   expect(job).toMatchObject({ enabled: false, state: { consecutiveErrors } });
   expect(job?.state.autoDisabled).toBeUndefined();
@@ -194,12 +193,10 @@ describe("CronService failure repair", () => {
         ),
       );
 
-      // The repair did not work: the next failing run alerts the user at once.
       vi.setSystemTime(Date.now() + 60_000);
       await f.cron.run(job.id, "force");
       expectNotifications(f, 1, 1);
       expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "gmail sync" failed');
-      // Then normal alert dedupe: the same failure repeats at most daily.
       vi.setSystemTime(Date.now() + 60_000);
       await f.cron.run(job.id, "force");
       expectNotifications(f, 1, 1);
@@ -237,7 +234,6 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       expectNotifications(f, 1, 1);
       pendingRepair.reject(new Error("repair turn timed out"));
-      // A third run of the same failure is quiet; by then a stale fallback would have been sent.
       vi.setSystemTime(Date.now() + 60_000);
       await f.cron.run(job.id, "force");
       expect(f.cron.getJob(job.id)?.state.consecutiveErrors).toBe(3);
@@ -249,7 +245,6 @@ describe("CronService failure repair", () => {
     "notifies the owner for a stored 2026.10 repair marker and drops it",
     repairCase(async (f) => {
       const atMs = Date.now();
-      // Shape written by the 2026.10 scheduler; nothing reads it now.
       const legacyIncident = { scope: "run" as const, repair: { atMs, alerted: true } };
       const job = await f.addJob("legacy repair", {
         ...owned,

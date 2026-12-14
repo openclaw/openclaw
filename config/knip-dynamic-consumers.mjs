@@ -16,14 +16,8 @@ function importedNames(source, specifier) {
       importedFrom === specifier
         ? bindings
             .split(",")
-            .map(
-              (binding) =>
-                binding
-                  .trim()
-                  .replace(/^type\s+/u, "")
-                  .split(/\s+as\s+/u)[0],
-            )
-            .filter(Boolean)
+            .map((binding) => binding.trim().split(/\s+as\s+/u)[0])
+            .filter((binding) => binding && !/^type\s+/u.test(binding))
         : [],
   );
 }

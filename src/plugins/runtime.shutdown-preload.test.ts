@@ -32,7 +32,6 @@ vi.mock("./memory-runtime.js", () => ({
   prepareMemoryRuntimeReload: () => ({ close: state.closeMemory, commit() {} }),
 }));
 
-// This contract starts at cold module acquisition, before any test setup can warm it.
 vi.resetModules();
 const {
   createPluginRegistryOwner,
@@ -77,7 +76,6 @@ it.each(["legacy", "provider"] as const)(
     await prepareActivePluginRegistryShutdown();
     const preparedImports = state.imports;
     expect(preparedImports).toBeGreaterThan(0);
-    // Reject importer entry itself, even if Vitest has an incidental module cached.
     state.rotated = true;
     const refusal = new Error("synthetic memory preparation refused");
     state.closeMemory.mockRejectedValueOnce(refusal);

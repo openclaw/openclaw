@@ -78,7 +78,6 @@ it(
     await git(receiver, "fetch", "--depth=1", "origin", initial);
     await git(receiver, "checkout", "--detach", initial);
     const shallowBefore = await fs.readFile(path.join(receiver, ".git", "shallow"), "utf8");
-    // Operator fetch preferences must not widen a status check's selected upstream.
     await git(receiver, "config", "fetch.prune", "true");
     await git(receiver, "config", "fetch.pruneTags", "true");
     await git(receiver, "config", "remote.origin.tagOpt", "--tags");
@@ -301,7 +300,6 @@ it("rejects an ambiguous hexadecimal receipt prefix without interpreting it as a
       return result.stdout.trim();
     };
     const tree = await writeObject("tree", "");
-    // These two synthetic commits share seven hex digits. No collision search runs in CI.
     const commitWithNonce = (nonce: number) =>
       writeObject(
         "commit",

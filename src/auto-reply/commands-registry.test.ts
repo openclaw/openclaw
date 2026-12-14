@@ -1,4 +1,3 @@
-/** Tests command registry definitions, native specs, aliases, and argument menus. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -487,7 +486,6 @@ describe("commands registry args", () => {
       arg: { name: "level" },
       agentRuntime: "codex",
     });
-    // The default model's bundled row supplies its thinking facts.
     expect(seenChoice.catalog).toEqual([
       expect.objectContaining({ provider: seenChoice.provider, id: seenChoice.model }),
     ]);

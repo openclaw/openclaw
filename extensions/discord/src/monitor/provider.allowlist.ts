@@ -90,12 +90,10 @@ async function resolveUserAllowlist<T>(
         const target = displayName || entry.id;
         const base = !target || entry.input === target ? entry.input : `${entry.input}→${target}`;
         const formatted = formatResolutionLogDetails(base, [
-          // Repeating the id is only useful when the input was not already that id.
           displayName && entry.id && entry.id !== entry.input ? `id:${entry.id}` : undefined,
           entry.guildName ? `guild:${entry.guildName}` : undefined,
           entry.note,
         ]);
-        // An id that resolved to itself with no metadata carries no information.
         return formatted === entry.input ? null : formatted;
       },
       formatUnresolved: (entry) =>
@@ -185,7 +183,6 @@ export async function resolveDiscordAllowlistConfig(params: {
             );
             continue;
           }
-          // The first resolved alias owns the same precedence as nextGuilds below.
           if (!guildPolicyBindings.has(entry.guildId)) {
             guildPolicyBindings.set(entry.guildId, source.guildKey);
           }

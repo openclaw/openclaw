@@ -87,12 +87,15 @@ do not yield expecting one.
   succeeds but startup fails, `runError` reports the failure and the session remains
   available. Inspect that session before retrying creation.
 
-`sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
+By default, `sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
 Any turn that can start a visible spawn can create a session, including a channel
 turn from a sender without a linked operator profile. The new session records the
-requesting session as its parent. It inherits that turn's sandbox requirement, tool
-policy, and permission mode, so it is never less contained than the turn that
-created it. Agent targets, spawn depth, and child limits follow the same
+requesting session as its parent and inherits its sandbox requirement and permission
+mode. By default it also inherits the requester's tool limits. For a different
+configured agent, a [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent)
+can waive the requester's deny list. Waiving its local allowlist also requires
+`delegateToolsWithoutOwnAllowlist: true`. The worker's rules and
+all independent limits still apply. Agent targets, spawn depth, and child limits follow the same
 `subagents` admission rules. Unlike a visible spawn, the session is not registered
 as a supervised run. Its `sessions_send` reports are visible updates, not private
 subagent coordination. This distinction is recorded when the session is created;
@@ -121,6 +124,61 @@ needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
 
+### Let one agent start sessions as you
+
+**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
+Give this permission only to an agent you trust to act as you.
+
+Start the Gateway with the ID of one existing agent you trust, such as `research`.
+OpenClaw rejects agents whose creation record names another agent or a template
+as the creator. If the record is missing, OpenClaw accepts your explicit choice
+at startup. This includes agents installed with Template Add that have no such record.
+
+```sh
+openclaw gateway run --dangerously-allow-sessions-as-user research
+```
+
+As an administrator, start from a top-level chat you created with that agent.
+It must have no parent or spawning session. A chat an agent started on your
+behalf cannot grant this permission again, even if it has no parent. A new
+chat opened from another conversation can still have a parent. To create
+a chat without one, run
+this command and open the chat identified by the returned `key`.
+
+```sh
+openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
+```
+
+Ask the agent directly to start work. On eligible requests, `sessions_create`
+starts a top-level session as you by default. The worker uses its own tools,
+model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
+from the first message. The agent can include a `message` or use the returned
+`sessionKey` with `sessions_send` to send the brief later. Later sends still
+follow [session visibility](#visibility) and messaging rules. A top-level
+worker has no parent link, so `tree` visibility can leave it out of reach.
+If the coordinator cannot message the worker later, include the brief in
+`message` when creating the chat.
+
+For both top-level chats and child chats, stopping the coordinator cancels
+an opening message the worker hasn't accepted yet. A saved chat stays
+available even if it's empty. Once the worker accepts the message, stop
+the worker in its own chat to cancel the work.
+
+If your coordinator plugin relies on a parent link for follow-ups or restart
+recovery, leave the startup option off until the plugin can track workers by
+the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
+to create a child session using normal delegation rules. The child keeps a
+parent link. A named worker can still use tools the coordinator lacks if
+the host grants them.
+
+Omit `user` when acting as the owner. A coordinator running in a sandbox
+cannot start a session as you. The same applies if someone steers the
+coordinator during the turn or the request comes from another session.
+In these cases, omitting `asUser` requests a child under normal delegation
+rules. Set `asUser: true` to require a top-level session and get an error
+if the coordinator cannot create one. To turn the feature off, restart
+the Gateway without the flag.
+
 ## Listing and reading sessions
 
 `sessions_list` is a metadata inventory, not a transcript search. Rows include session key and ID, agent, kind, channel, title/label, sidebar group, current owner and original creator, stored project/workspace associations, visible parent/child links, archive/pin state, state version, model/token counts, and run status. Unknown associations remain absent; a stored worktree association does not prove that its checkout still exists.
@@ -130,6 +188,8 @@ and `running` indicate current work; `done` (success), `failed` (error),
 `timeout` (time limit), and `killed` (cancellation) describe the last run's
 outcome. A run outcome does not establish that the overall task is complete
 or that the session is unusable.
+
+A child with `subagentRunState: "paused"` still has unfinished work, even when its last turn shows `status: "done"` and no wait reason appears. Rows can also include `backgroundProcessCount`, `waitingForBackgroundProcess`, and `yieldWaitReasons` (`children`, `background-command`, or `message`). Missing fields do not prove a session is idle. The `activeOnly` filter can miss background work.
 
 A report from another conversation is context for the current request, not a new instruction.
 
@@ -330,7 +390,7 @@ Explicit tool denies still remove the tool. Standalone HTTP/RPC tool invocation 
 - `action: "patch"` changes the current session by default, or another visible session selected by `sessionKey`. It can set the label, persistent sidebar `icon`, custom sidebar `group`, pin/archive state, model, and thinking level. Root sessions, ordinary Home-linked dashboard sessions, and persistent children explicitly moved to the top level in the Control UI can be pinned; hidden subagent runs and still-nested child sessions reject pin requests. Subagent runs appear in session transcripts, outside sidebar navigation. Pass `null` or an empty string to clear `group`; assigning a new name creates the group on first use. The icon accepts one emoji grapheme, one of the named icons `braces`, `book`, `monitor`, `bot`, `kanban`, and `coins`, or custom SVG markup/an SVG data URL; pass an empty string to clear it. SVGs must be self-contained, at most 16 KiB decoded, with no scripts, embedded documents, or external references. Include `xmlns="http://www.w3.org/2000/svg"` and a `viewBox`; SVG data URLs may use percent encoding or base64. The Gateway stores a normalized SVG data URL and the Control UI renders it as an image. The Control UI custom-icon picker accepts the same inputs and shows the macOS (Control-Command-Space) or Windows (Windows-period) system emoji picker shortcut. Archiving or restoring another session requires its `sessions_list` `sessionId` as `expectedSessionId`.
 - `action: "reset"` resets another visible session selected by `sessionKey`.
 - `action: "stop"` stops another authorized session without archiving or deleting it. Include `expectedSessionId` from session discovery to reject a replacement, and optionally `runId` to stop only that exact run. Session-wide stop clears queued follow-ups by default; pass `clearQueued: false` to retain them. Exact-run stop cannot clear unrelated queued follow-ups. Once admitted, a stop still pending after five seconds returns `status: "settling"`; the Gateway retains the request and continues cancelling the selected work and descendants. This is not confirmation that cancellation or persistence has finished: check the session status before retrying. Deferred failures appear in Gateway logs. To stop the calling session, finish its current reply instead. Non-interactive Swarm collectors do not receive Stop; their existing archive and other session operations are unchanged.
-- `action: "delete"` first archives and then deletes the exact same generation of another visible session selected by `sessionKey`. By default its transcript is retained as a deleted archive; pass `deleteTranscript: false` to leave the transcript state untouched. Resetting or deleting the session currently running the tool is rejected.
+- `action: "delete"` first archives and then deletes the exact same generation of another visible session selected by `sessionKey`. By default its transcript is retained as a deleted archive. If the transcript is already in a cold file, OpenClaw leaves that file in place without creating a separate archive. Pass `deleteTranscript: false` to leave the transcript state untouched. Resetting or deleting the session currently running the tool is rejected.
 - `action: "owner_profiles"` reads canonical human owner candidates through the existing Gateway profile directory. It is available on the full owner-authorized session surface, not the restricted non-owner controls. Optional `githubAccountIds` selects verified GitHub account-to-profile mappings; no match returns an empty selection rather than guessing by name. Results omit email addresses and roles and return at most 32 profiles per page; pass the returned `nextOffset` as `offset` to continue. This reads existing identities only; it does not create channel links or grant access.
 - `action: "assign_owner"` hands session responsibility to a person or agent. Pass `ownerType` (`"human"` or `"agent"`) and `ownerId`; the target is the current session by default, or another visible session via `sessionKey`. Human owner IDs must be canonical Gateway profile IDs, preferably the trusted `requester_profile.id`, never Discord or Slack sender IDs. Agent owner IDs must name a configured agent. The assignment records who reassigned it and when, and the Control UI reflects the new owner immediately. A human assignment also selects that person’s personal instructions on later eligible turns, without changing the requester’s identity or privileges. Ownership is not access control; see [assigning an owner](/concepts/multi-user#assigning-an-owner).
 - `group_list`, `group_set`, `group_rename`, and `group_delete` manage the global ordered session-group catalog. `group_set` (`names`) declaratively replaces the catalog: array order becomes sidebar order, new names are created, and existing empty groups left out of the list are deleted — reorder by passing the complete current list in the new order, and prefer `group_delete` to remove a single group. `group_set` never moves sessions; use `action: "patch"` with `group` for selected memberships. `group_rename` updates all member categories, and `group_delete` clears them. `group_set` rejects dropping a group that still has member sessions; use `group_delete` first.
@@ -377,7 +437,7 @@ the original chat says whether the time isn’t set or couldn’t be confirmed.
 When the deadline passes, the session returns to the Active sidebar; the deadline
 does not start an agent run.
 
-Use `sessions_create` for independent sessions. For deliberately supervised child work, use `sessions_spawn` with `visible: true`. Pass `group` to place that child in a sidebar group atomically; omit `group` or pass an empty string to leave it ungrouped. The spawn path enforces the parent's tool policy, sandbox, concurrency limits, and run timeout.
+Use `sessions_create` for independent sessions. For deliberately supervised child work, use `sessions_spawn` with `visible: true`. Pass `group` to place that child in a sidebar group atomically; omit `group` or pass an empty string to leave it ungrouped. The spawn path uses the same native target grant rules and enforces the parent's sandbox, concurrency limits, and run timeout.
 
 If startup or registration fails, cleanup removes only the child created by that spawn. A session reset or replaced meanwhile is preserved. When cleanup cannot be confirmed, the error includes the child session key for inspection before retrying.
 
@@ -419,9 +479,9 @@ Supply the message body in the required `message` argument. Hidden aliases such 
 
 `sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
-Pass an optional `description` for a sender-written preview up to 280 characters.
-Write one short paragraph without line breaks; any line breaks are replaced by
-spaces. The description cannot be blank. Control UI shows the linked source above
+`description` is an optional sender-written preview for any message length.
+Write the description as one short paragraph of at most 280 characters; line breaks
+are replaced by spaces. The description cannot be blank. Control UI shows the linked source above
 the message in the same bubble as other participants' messages, collapsed the
 same way as a long message of yours: a few lines that fade out above **Show more**.
 Its time appears on hover or tap. With a description, the preview shows the
@@ -658,6 +718,8 @@ the guidance was already admitted.
 ## Status and orchestration helpers
 
 `session_status` is the lightweight `/status`-equivalent tool for the current or another visible session. It reports usage, time, model/runtime state, and linked background-task context when present. Like `/status`, it can backfill sparse token/cache counters from the latest transcript usage entry, and `model=default` clears a per-session override. Use `sessionKey="current"` for the caller's current session; visible client labels such as `openclaw-tui` are not session keys.
+
+Status reports known background commands and what the session is waiting for. It reads current-session activity locally. For another session, it uses the visible session row only when its session ID matches the one being reported.
 
 During a turn, the current session's card shows the thinking level and fast mode in use for that turn. This does not change the saved settings. Looking up another session shows that session's settings instead.
 

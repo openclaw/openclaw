@@ -8,7 +8,6 @@ import type {
   OpenClawStateReadOutcome,
 } from "./openclaw-state-read.types.js";
 
-// These awaited fixtures observe Promise settlement; they do not prove blocked-host progress.
 export function observeAsyncFixture<T>(run: () => Promise<T>): RetainedOperation<T> {
   const completion = createRetainedOperation<T>(() => undefined);
   try {
@@ -19,7 +18,6 @@ export function observeAsyncFixture<T>(run: () => Promise<T>): RetainedOperation
   return completion.operation;
 }
 
-// Preparation owns no resource beyond the separately cleaned prepared location.
 export function retainFixturePreparation<T>(preparation: RetainedOperation<T>) {
   const close = createRetainedOperation<void>(() => {
     if (preparation.read().status !== "pending") {

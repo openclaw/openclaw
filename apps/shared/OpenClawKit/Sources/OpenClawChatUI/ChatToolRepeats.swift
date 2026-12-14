@@ -22,6 +22,10 @@ struct ChatToolRepeats: Equatable {
     /// what its row names. Nil for anything that is not a visible, finished failure.
     static func key(for item: ChatToolActivityItem) -> Key? {
         guard item.isVisible, item.isError else { return nil }
+        #if os(iOS)
+        // Each refusal names its own Mac and permission, so its notice never joins another attempt.
+        guard item.permissionRequest == nil else { return nil }
+        #endif
         let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
         let tool = call.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let target = item.addressedSessionKey ??
@@ -80,7 +84,6 @@ struct ChatToolRepeats: Equatable {
 
     /// A row whose every call is drawn in another row has nothing left to show.
     func absorbsAll(of message: OpenClawChatMessage) -> Bool {
-        guard !self.absorbed.isEmpty else { return false }
         let items = ChatToolActivity.items(message: message)
         return !items.isEmpty && items.allSatisfy { self.absorbed.contains($0.id) }
     }
@@ -114,6 +117,7 @@ struct ChatTranscriptPresentation {
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
+    var activeTurnStart: (run: String, row: Int, inspectionRow: Int)?
     /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
     var replyLines: [UUID: ChatReplyLine] = [:]
 
@@ -154,7 +158,7 @@ struct ChatTranscriptPresentation {
     @MainActor
     final class History {
         private struct SettledPrefix {
-            let source: ArraySlice<ChatTranscriptRow>
+            let sourceCount: Int
             let runs: Set<String>
             let rows: [ChatTranscriptRow]
             let metadata: [UUID: ChatMessageMetadata]
@@ -165,42 +169,44 @@ struct ChatTranscriptPresentation {
         #endif
         private var prefix: SettledPrefix?
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
-        private var replies: (history: HistorySource, lines: [UUID: ChatReplyLine])?
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
+            var appended = false
             let prepared: PreparedHistory
+            var replyLines: [UUID: ChatReplyLine]?
             if let last, last.inputs.history == inputs.history {
                 if last.inputs.state == inputs.state { return last.presentation }
                 prepared = last.prepared
+                replyLines = last.presentation.replyLines
             } else if let last, let suffix = inputs.history.plainAppend(after: last.inputs.history) {
+                appended = true
                 prepared = PreparedHistory(
                     rows: last.prepared.rows + suffix.compactMap(ChatTranscriptRow.init),
-                    repeats: last.prepared.repeats)
+                    repeats: last.prepared.repeats,
+                    reusedRowCount: last.prepared.rows.count)
             } else {
                 prepared = self.prepare(inputs.history)
             }
-            var presentation = self.projectTail(inputs, prepared: prepared)
-            if let replies, replies.history.matchesForReplyAttribution(inputs.history) {
-                presentation.replyLines = replies.lines
-            } else {
-                presentation.replyLines = ChatReplyAttribution.lines(in: prepared.rows)
-                self.replies = (inputs.history, presentation.replyLines)
-            }
+            var presentation = self.projectTail(inputs, prepared: prepared, appended: appended)
+            presentation.replyLines = replyLines ?? ChatReplyAttribution.lines(in: prepared.rows)
             self.last = (inputs, prepared, presentation)
             return presentation
         }
 
         private func prepare(_ history: HistorySource) -> PreparedHistory {
             #if os(iOS)
-            if let prefix = self.preparedPrefix, let previous = self.last?.inputs.history,
-               previous.owner == history.owner, previous.session == history.session,
-               previous.sessionID == history.sessionID, previous.searchActive == history.searchActive,
-               let tail = prefix.independentTail(in: history), history.messages.starts(with: prefix.messages)
+            if let prefix = self.preparedPrefix, let last,
+               last.inputs.history.owner == history.owner, last.inputs.history.session == history.session,
+               last.inputs.history.sessionID == history.sessionID,
+               last.inputs.history.searchActive == history.searchActive,
+               let tail = prefix.independentTail(in: history),
+               history.messages.starts(with: last.inputs.history.messages.prefix(prefix.messageCount))
             {
                 let prepared = history.prepare(messages: Array(tail))
                 return PreparedHistory(
-                    rows: prefix.rows + prepared.rows,
-                    repeats: prefix.repeats.appending(prepared.repeats))
+                    rows: last.prepared.rows.prefix(prefix.rowCount) + prepared.rows,
+                    repeats: prefix.repeats.appending(prepared.repeats),
+                    reusedRowCount: prefix.rowCount)
             }
             #endif
             let full = history.prepare()
@@ -210,7 +216,11 @@ struct ChatTranscriptPresentation {
             return full
         }
 
-        private func projectTail(_ inputs: Inputs, prepared: PreparedHistory) -> ChatTranscriptPresentation {
+        private func projectTail(
+            _ inputs: Inputs,
+            prepared: PreparedHistory,
+            appended: Bool) -> ChatTranscriptPresentation
+        {
             // Bound the split at the most recent explicit user input. Consecutive user rows can
             // share a footer, and a steer or overlapping run can reclassify an earlier turn.
             guard let cut = prepared.rows.lastIndex(where: { $0.startsTurn }), cut > 0,
@@ -229,7 +239,8 @@ struct ChatTranscriptPresentation {
                                             last.inputs.history.searchActive == inputs.history.searchActive,
                                             last.inputs.state.displayOptions == inputs.state.displayOptions,
                                             last.inputs.state.collapsesWork == inputs.state.collapsesWork,
-                                            prefix.source == prior
+                                            prefix.sourceCount == cut,
+                                            cut <= prepared.reusedRowCount || last.prepared.rows.prefix(cut) == prior
             {
                 prefix
             } else {
@@ -253,8 +264,16 @@ struct ChatTranscriptPresentation {
                     runWorking: false,
                     activeRunIDs: [],
                     narratedRunID: nil)
-                let projected = inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
-                prefix = SettledPrefix(source: prior, runs: runs, rows: projected.rows, metadata: projected.metadata)
+                let projected = if appended, let last, last.prepared.rows.count == cut, last.inputs.state == settled,
+                                   !prior.dropFirst(self.prefix?.sourceCount ?? 0).contains(where: {
+                                       $0.workMessage?.isNestedToolActivity == true
+                                   })
+                {
+                    last.presentation
+                } else {
+                    inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
+                }
+                prefix = SettledPrefix(sourceCount: cut, runs: runs, rows: projected.rows, metadata: projected.metadata)
                 self.prefix = prefix
             }
             let projected = inputs.project(.init(rows: Array(tail), repeats: .none))
@@ -263,7 +282,8 @@ struct ChatTranscriptPresentation {
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
                 repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
-                narratedStretch: projected.narratedStretch)
+                narratedStretch: projected.narratedStretch,
+                activeTurnStart: inputs.state.narratedRunID.map { ($0, prefix.rows.count, cut) })
         }
     }
 
@@ -277,14 +297,12 @@ struct ChatTranscriptPresentation {
     }
 
     #if os(iOS)
-    /// The source values include both stable message identity and content. A corrected, deleted or
-    /// prepended row cannot reuse this slice. Keep only one prefix for the mounted reader.
     private struct PreparedPrefix {
-        let messages: ArraySlice<OpenClawChatMessage>
+        let messageCount: Int
         let boundary: UUID
         let latestTimestamp: Double
         let toolIDs: Set<String>
-        let rows: ArraySlice<ChatTranscriptRow>
+        let rowCount: Int
         let repeats: ChatToolRepeats
 
         init?(history: HistorySource, full: PreparedHistory) {
@@ -292,11 +310,12 @@ struct ChatTranscriptPresentation {
                   let row = full.rows.lastIndex(where: { $0.startsTurn }),
                   case let .message(input) = full.rows[row], input.id == history.messages[cut].id
             else { return nil }
-            self.messages = history.messages[..<cut]
+            let messages = history.messages[..<cut]
+            self.messageCount = cut
+            self.rowCount = row
             self.boundary = input.id
-            self.latestTimestamp = self.messages.compactMap(\.timestamp).max() ?? -.infinity
-            self.toolIDs = Set(self.messages.flatMap(Self.toolReferences))
-            self.rows = full.rows[..<row]
+            self.latestTimestamp = messages.compactMap(\.timestamp).max() ?? -.infinity
+            self.toolIDs = Set(messages.flatMap(Self.toolReferences))
             self.repeats = full.repeats.restricted(to: self.toolIDs)
             guard self.independentTail(in: history) != nil else { return nil }
         }
@@ -304,7 +323,7 @@ struct ChatTranscriptPresentation {
         /// Dispatch retirement, CLI attribution and repeated failures can reference a tool ID across
         /// turns. Also fall back if a live start would sort before the input that separates them.
         func independentTail(in source: HistorySource) -> ArraySlice<OpenClawChatMessage>? {
-            let tail = source.messages.dropFirst(self.messages.count)
+            let tail = source.messages.dropFirst(self.messageCount)
             guard let input = tail.first, input.id == self.boundary, input.role == "user",
                   input.provenance == nil, !input.isNestedToolActivity, input.steerTargetRunID == nil,
                   !input.content.isEmpty, input.content.allSatisfy({ $0.type == "text" }),
@@ -330,6 +349,7 @@ struct ChatTranscriptPresentation {
     fileprivate struct PreparedHistory {
         let rows: [ChatTranscriptRow]
         let repeats: ChatToolRepeats
+        var reusedRowCount = 0
     }
 
     /// A change in live text visibility or run ownership can reclassify existing rows without
@@ -357,31 +377,13 @@ struct ChatTranscriptPresentation {
             self.messages = messages
             self.searchActive = searchActive
             #if os(iOS)
-            self.calls = includesTools ? model.toolActivities : []
+            self.calls = includesTools ? model.transcriptTools : []
             #endif
         }
     }
 }
 
 extension ChatTranscriptPresentation.HistorySource {
-    fileprivate func matchesForReplyAttribution(_ other: Self) -> Bool {
-        #if os(iOS)
-        guard self.owner == other.owner, self.session == other.session, self.sessionID == other.sessionID,
-              self.searchActive == other.searchActive, self.calls.count == other.calls.count else { return false }
-        // A tool's diff count is shown on its row, but never enters the rows used for reply attribution.
-        // Keep the rest of the call's equality, including its identity and position.
-        guard zip(self.calls, other.calls).allSatisfy({ pair in
-            let (call, previous) = pair
-            var normalized = call
-            normalized.diffStat = previous.diffStat
-            return normalized == previous
-        }) else { return false }
-        return self.messages == other.messages
-        #else
-        return self == other
-        #endif
-    }
-
     /// An appended text message cannot supply a receipt or retire a prior dispatcher envelope.
     /// Later tools and same-ID corrections still use the full canonical projection.
     fileprivate func plainAppend(after previous: Self) -> ArraySlice<OpenClawChatMessage>? {
@@ -404,11 +406,12 @@ extension ChatTranscriptPresentation.HistorySource {
     func prepare(messages subset: [OpenClawChatMessage]? = nil) -> ChatTranscriptPresentation.PreparedHistory {
         let messages = subset ?? self.messages
         #if os(iOS)
+        let refusals = self.liveRefusals
         let messagesWithTools = self.calls.isEmpty ? messages : ChatAssistantRunGroup.orderedParts(
             messages.map(ChatTranscriptRow.message),
             tools: self.calls).compactMap { part -> OpenClawChatMessage? in
             switch part {
-            case let .row(.message(message)): return message
+            case let .row(.message(message)): return Self.attaching(refusals, to: message)
             case let .tool(call):
                 var block = OpenClawChatMessageContent(
                     type: "toolCall",
@@ -416,6 +419,8 @@ extension ChatTranscriptPresentation.HistorySource {
                     name: call.name,
                     arguments: call.args)
                 block.parentToolCallId = call.parentToolCallID
+                // A live refusal keeps its own place before history records the result.
+                block.details = refusals["\(call.runID ?? ""):\(call.id)"]
                 return OpenClawChatMessage(
                     id: call.presentationID,
                     role: "assistant",
@@ -432,6 +437,34 @@ extension ChatTranscriptPresentation.HistorySource {
         let (merged, repeats) = ChatToolRepeats.present(messagesWithTools, searchActive: self.searchActive)
         return .init(rows: ChatTranscriptRow.build(from: merged), repeats: repeats)
     }
+
+    #if os(iOS)
+    /// Live results that a paired device refused for a missing permission, by run and call.
+    private var liveRefusals: [String: AnyCodable] {
+        var refusals: [String: AnyCodable] = [:]
+        for call in self.calls {
+            guard let details = call.result?.dictionaryValue?["details"],
+                  ChatToolActivity.permissionRequest(in: details) != nil else { continue }
+            refusals["\(call.runID ?? ""):\(call.id)"] = details
+        }
+        return refusals
+    }
+
+    /// History can hold a call before its result. The live refusal then decides its place, as a saved one would.
+    private static func attaching(
+        _ refusals: [String: AnyCodable],
+        to message: OpenClawChatMessage) -> OpenClawChatMessage
+    {
+        guard !refusals.isEmpty, let runID = message.workRunID else { return message }
+        var message = message
+        for index in message.content.indices where message.content[index].isToolCall {
+            guard message.content[index].details == nil, let id = message.content[index].id,
+                  let details = refusals["\(runID):\(id)"] else { continue }
+            message.content[index].details = details
+        }
+        return message
+    }
+    #endif
 }
 
 extension ChatTranscriptPresentation.Inputs {
@@ -511,6 +544,7 @@ extension ChatToolRepeats {
         let merged = ChatTranscriptRow.retiringDispatchEnvelopes(in: ChatTranscriptRow.mergeToolResults(in: messages))
         #if os(iOS)
         let repeats = searchActive ? Self.none : Self.project(merged)
+        guard !repeats.absorbed.isEmpty else { return (merged, repeats) }
         return (merged.filter { !repeats.absorbsAll(of: $0) }, repeats)
         #else
         return (merged, .none)

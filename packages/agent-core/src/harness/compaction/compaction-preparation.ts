@@ -124,7 +124,6 @@ function collectCompactionContextUsageFact(message: AgentMessage): CompactionCon
   };
 }
 
-/** Estimate context tokens for messages using provider usage when available. */
 export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
   return estimateContextTokensFromFacts({
     length: messages.length,
@@ -142,7 +141,6 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
   });
 }
 
-/** Readers supply collected scalar facts; array callers estimate only the required tail. */
 function estimateContextTokensFromFacts(facts: {
   length: number;
   usageAt: (index: number) => CompactionContextUsageFact | undefined;
@@ -153,7 +151,6 @@ function estimateContextTokensFromFacts(facts: {
   for (let i = facts.length - 1; i >= 0; i--) {
     const fact = facts.usageAt(i);
     if (fact?.barrier) {
-      // Synthetic CLI markers invalidate older usage without supplying a replacement.
       break;
     }
     if (fact?.usageTokens !== undefined) {
@@ -174,7 +171,6 @@ function estimateContextTokensFromFacts(facts: {
   };
 }
 
-/** Internal source fact for worker rendering; never sent to extension or model inputs. */
 export type CompactionMessageProjection = (entry: SessionTreeEntry, message: AgentMessage) => void;
 
 type PreparationEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKeptEntryId"> & {
@@ -182,7 +178,6 @@ type PreparationEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKept
 };
 export type PreparationConstraints = Parameters<typeof findCutPointFromFacts>[4];
 type Preparation<M> = Omit<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages"> & {
-  /** Position in the supplied path, including any reset prefix; not the source locator. */
   firstKeptEntryIndex: number;
   messagesToSummarize: M[];
   turnPrefixMessages: M[];
@@ -205,7 +200,6 @@ type PreparationSource<T, M> = {
   observe?: (entry: T, message: M) => void;
 };
 
-/** Public arrays retain message aliases, observation timing and opaque estimator call order. */
 export function prepareCompactionEntries(
   pathEntries: SessionTreeEntry[],
   settings: CompactionSettings,
@@ -249,7 +243,6 @@ type CompactionPreparationMessageFact = {
 };
 export type CompactionPreparationEntryFact = SessionContextEntryFact &
   PreparationEntry & {
-    /** Caller-owned row locator, preserved in history/prefix selections. */
     sourceIndex: number;
     cut: CompactionCutEntryFact;
     message?: CompactionPreparationMessageFact;
@@ -258,7 +251,6 @@ export type CompactionPreparationEntryFact = SessionContextEntryFact &
     previousSummaryDetails?: CompactionDetails;
   };
 
-/** Only bounded requests, prior summaries and exact file/pairing facts survive each decoded row. */
 export function collectCompactionPreparationEntryFact(
   entry: SessionTreeEntry,
   sourceIndex: number,
@@ -306,7 +298,6 @@ export type CompactionFactPreparation = Omit<
   turnPrefixEntryIndexes: number[];
 };
 
-/** The array adapter and one-row reader share preparation policy, cut and file-operation reducers. */
 export function prepareCompactionEntryFacts<T extends CompactionPreparationEntryFact>(
   entries: readonly T[],
   settings: CompactionSettings,
@@ -377,7 +368,6 @@ function prepareCompactionSource<
     lastEntry.type === "reset" ||
     (lastEntry.type === "compaction" && lastEntry.fromHook)
   ) {
-    // Hook-owned compactions are anti-loop boundaries for the current turn.
     return ok(undefined);
   }
 
@@ -427,14 +417,11 @@ function prepareCompactionSource<
   const boundaryEnd = effectiveEntries.length;
 
   const contextMessages = source.context(pathEntries);
-  // Without an admitted ID, only the latest input belongs to this run; do not revive older work.
   const requestEntryId = constraints?.requestBoundary?.entryId;
   const admittedIndex = requestEntryId
     ? pathEntries.findIndex((entry) => entry.id === requestEntryId)
     : -1;
   const admittedEntry = pathEntries[admittedIndex];
-  // Recovery hydrates only the latest semantic window. A processed request may already
-  // be summarized there; unprocessed input must still exist verbatim.
   const requestWasCompacted = Boolean(
     requestEntryId &&
     !admittedEntry &&
@@ -490,9 +477,6 @@ function prepareCompactionSource<
     (total, message) => total + source.estimate(message),
     0,
   );
-  // Provider usage includes prompt/schema tokens omitted by estimateTokens. Normalize its trigger
-  // units to the cut walk, capped at a one-token retained tail; otherwise a small transcript
-  // can leave the cut at the first entry and free nothing.
   const triggerUnitScale =
     !constraints?.budget &&
     totalEstimatedTokens > 0 &&
@@ -507,8 +491,6 @@ function prepareCompactionSource<
     (total, message) => total + source.estimate(message),
     0,
   );
-  // The reset prelude is always part of the summarization request. Count it like
-  // other model-visible boundary context so a large kept tail moves the cut earlier.
   const keepRecentTokens = Math.min(
     Number.MAX_SAFE_INTEGER,
     settings.keepRecentTokens / triggerUnitScale + resetPreludeTokens,

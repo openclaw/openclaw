@@ -18,7 +18,6 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createVisibleActiveSessionRunCounts } from "./session-active-run-counts.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 
-/** Share the server's activity view with maintenance and the lifetime-owned exporter source. */
 export function startGatewayActiveWork(
   runtime: {
     gatewayRequestContext: GatewayRequestContext;
@@ -32,7 +31,6 @@ export function startGatewayActiveWork(
   return inspectors;
 }
 
-/** Projects existing owner facts after changes; scraping never acquires session rows. */
 export function startGatewayWorkMetrics(params: {
   context: Pick<GatewayRequestContext, "sessionRowProjectionOwner" | "resolveGatewayContext">;
   inspectors: Partial<GatewayActiveWorkInspectors>;

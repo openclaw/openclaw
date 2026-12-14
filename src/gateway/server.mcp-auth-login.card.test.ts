@@ -59,7 +59,6 @@ describe("MCP sign-in from a chat card", () => {
     expect(await terminal(failed.sessionId)).toMatchObject({ status: "error" });
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 
-    // Settings may authorize precisely the same endpoint but owns no chat target.
     const settings = await begin();
     expect((await callback(settings.state)).status).toBe(200);
     expect(await terminal(settings.sessionId)).toMatchObject({ status: "done" });
@@ -77,7 +76,6 @@ describe("MCP sign-in from a chat card", () => {
       return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
     });
     const card = await begin(owner, origin);
-    // Subscribe after opening the card, while the browser is free to view the other chat.
     const observer = await suite.connect(["operator.admin"]);
     onTestFinished(() => observer.close());
     for (const { sessionKey, agentId } of [origin, otherChat]) {

@@ -25,9 +25,11 @@ async function writeConfigFile(configPath: string, contents: string) {
 describe("clawhub client", () => {
   const originalEnv = captureEnv(["APPDATA", "HOME", "XDG_CONFIG_HOME"]);
 
-  async function searchAuthorizationHeader(): Promise<string | null> {
+  async function searchAuthorizationHeader(
+    options: ClawHubFetchOptions = {},
+  ): Promise<string | null> {
     const request = captureClawHubResponse(() => Response.json({ results: [] }));
-    await expect(search({})).resolves.toStrictEqual([]);
+    await expect(search(options)).resolves.toStrictEqual([]);
     return new Headers(request.init()?.headers).get("Authorization");
   }
 
@@ -43,6 +45,48 @@ describe("clawhub client", () => {
     delete process.env.CLAWDHUB_DISABLE_TELEMETRY;
     originalEnv.restore();
   });
+
+  it.each(["env", "legacy-env", "config"])(
+    "binds the %s sign-in to the configured registry origin",
+    async (source) => {
+      const token = "fixture-registry-token";
+      process.env.OPENCLAW_CLAWHUB_URL = "https://registry.example/clawhub";
+      delete process.env.CLAWHUB_TOKEN;
+      delete process.env.CLAWHUB_AUTH_TOKEN;
+      await withTestDir({ prefix: "openclaw-clawhub-audience-" }, async (root) => {
+        process.env.CLAWHUB_CONFIG_PATH = path.join(root, "config.json");
+        await writeConfigFile(
+          process.env.CLAWHUB_CONFIG_PATH,
+          JSON.stringify(source === "config" ? { token } : {}),
+        );
+        if (source === "env") {
+          process.env.CLAWHUB_TOKEN = token;
+        } else if (source === "legacy-env") {
+          process.env.CLAWHUB_AUTH_TOKEN = token;
+        }
+        await expect(searchAuthorizationHeader()).resolves.toBe(`Bearer ${token}`);
+        await expect(
+          searchAuthorizationHeader({ baseUrl: "https://registry.example:443/other" }),
+        ).resolves.toBe(`Bearer ${token}`);
+        for (const baseUrl of [
+          "https://recorded.example/clawhub",
+          "http://registry.example/clawhub",
+          "https://registry.example:444/clawhub",
+        ]) {
+          await expect(searchAuthorizationHeader({ baseUrl })).resolves.toBeNull();
+        }
+        await expect(
+          searchAuthorizationHeader({
+            baseUrl: "https://recorded.example/clawhub",
+            token: "fixture-explicit-token",
+          }),
+        ).resolves.toBe("Bearer fixture-explicit-token");
+        const request = respond("{}", { status: 200 });
+        await fetchClawHubJson({ url: "https://recorded.example/artifact" });
+        expect(new Headers(request.init()?.headers).get("Authorization")).toBeNull();
+      });
+    },
+  );
 
   it.each(["explicit", "env", "legacy-env", "config", "anonymous"])(
     "protects only the selected %s credential in error diagnostics",

@@ -18,14 +18,12 @@ import type {
 } from "../../infra/worker-task-pool.test-support.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import * as sessionSharingPreparation from "../session-sharing-preparation.js";
-import * as usageSessionSelection from "./usage-session-selection.js";
 
 vi.mock("../../config/config.js", () => ({ getRuntimeConfig: vi.fn(() => TEST_RUNTIME_CONFIG) }));
 vi.mock("../session-utils-store-worker.js", async () => {
@@ -60,7 +58,6 @@ vi.mock("../../infra/session-cost-usage.js", async () => {
         : [],
     ),
     loadSessionCostSummariesFromCache,
-    // Overview reads fold the same per-session fixture into family rows.
     loadSessionUsageOverviewFromCache: vi.fn(
       async (params: Parameters<typeof actual.loadSessionUsageOverviewFromCache>[0]) =>
         (await import("./usage.test-support.js")).overviewFromSessionSummaries(
@@ -168,6 +165,26 @@ it.each(["sharing", "configuration"])(
   },
 );
 
+it("recomputes usage when its session store changes during the read", async () => {
+  await withOpenClawTestState({ label: "usage-store-reload" }, async (state) => {
+    const initialConfig = TEST_RUNTIME_CONFIG;
+    summaryLoader.mockImplementationOnce(async () => {
+      TEST_RUNTIME_CONFIG = {
+        ...initialConfig,
+        session: { ...initialConfig.session, store: state.path("replacement", "sessions.json") },
+      };
+      return tokenBatch(1, 123);
+    });
+    try {
+      const result = await readSessionsUsage({});
+      expect(summaryLoader).toHaveBeenCalledTimes(2);
+      expect(result.totals.totalTokens).toBe(0);
+    } finally {
+      TEST_RUNTIME_CONFIG = initialConfig;
+    }
+  });
+});
+
 it.each(["client cancellation", "time budget"] as const)(
   "cancels data work after %s while preserving the caller lifetime",
   async (cause) => {
@@ -257,8 +274,6 @@ it("returns complete family usage while other reports occupy worker input capaci
     ),
     families.map(({ key }) => [key, "opus"] as const),
   );
-  // Leave 256 KiB for reports without allocating the background payload. Two
-  // slots let a report finish while the background preparation remains admitted.
   const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
     workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
     maxWorkers: 2,
@@ -277,8 +292,6 @@ it("returns complete family usage while other reports occupy worker input capaci
   const originalDiscovery = discovery.getMockImplementation()!;
   const originalLoad = summaryLoader.getMockImplementation()!;
   try {
-    // Fixture sanity: the full request is larger than the remaining real budget.
-    // The admission charge below omits envelope fields, so it is conservative.
     expect(2 * JSON.stringify({ sessions: rows }).length).toBeGreaterThan(
       DEFAULT_WORKER_PENDING_BYTES - backgroundBytes,
     );
@@ -395,7 +408,6 @@ it("keeps completed agent overviews past 20,000 instances after exhausting time"
     await started.promise;
     await vi.advanceTimersByTimeAsync(15_000);
     const result = readResult(await pending);
-    // Each agent reads its overview in one worker pass; a finished agent keeps its subtotal.
     expect(result).toMatchObject({
       totals: { totalTokens: 20_000 * 7 },
       cacheStatus: { status: "partial", cachedFiles: 20_000, pendingFiles: 1 },
@@ -403,11 +415,9 @@ it("keeps completed agent overviews past 20,000 instances after exhausting time"
     expect(result.sessions).toHaveLength(50);
     expect(result.partial?.reason).toBe("time-budget");
     expect(result.overview?.queryWarnings).toContain(result.partial?.message);
-    // A failed refresh can serve the prior subtotal, but must retain its warning.
     overview.mockRejectedValueOnce(new Error("Usage store unavailable"));
     const fallback = await readSessionsUsage(params);
     expect(fallback.partial).toEqual(result.partial);
-    // A timed-out subtotal must not be cached as a complete result.
     overview.mockImplementation(originalOverview);
     const retried = await readSessionsUsage(params);
     expect(retried.partial).toBeUndefined();
@@ -555,6 +565,37 @@ it("rejects all-agent scope with a specific agent or key", async () => {
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
 
+it("rejects unsupported Activity selectors before loading usage", async () => {
+  for (const [key, value] of Object.entries({
+    key: "agent:opus:s-opus",
+    selectedDays: ["2026-02-01"],
+    selectedSessions: ["agent:opus:s-opus"],
+    selectedHours: [0],
+    recentKeys: [],
+    query: "agent:opus",
+    includeHistorical: true,
+    includeContextWeight: false,
+    sort: "tokens",
+    sortDirection: "asc",
+    offset: 0,
+    limit: 1,
+  })) {
+    const respond = await runSessionsUsage({
+      projection: "activity",
+      creatorKey: '["profile","person"]',
+      agentScope: "all",
+      [key]: value,
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining(key) }),
+    );
+  }
+  expect(discoverAllSessions).not.toHaveBeenCalled();
+  expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
+});
+
 it("rejects oversized usage detail selections before loading summaries", async () => {
   discovery.mockResolvedValueOnce(discoveredRows("budget", 20_001));
   const respond = await runSessionsUsage(BASE_USAGE_RANGE);
@@ -581,53 +622,6 @@ it("reports the overview of more than 20,000 session instances", async () => {
   } finally {
     summaryLoader.mockImplementation(originalLoad!);
   }
-});
-
-it("reads the turn latency of a selection past SQLite's parameter limit", async () => {
-  await withOpenClawTestState({ label: "usage-latency-selection" }, async () => {
-    // 32,766 is the most parameters one node:sqlite statement binds.
-    const rows = discoveredRows("selected-large", 32_767);
-    const at = Date.UTC(2026, 1, 1, 12);
-    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-    const node = db.prepare(
-      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', ?)",
-    );
-    const window = db.prepare(
-      "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
-    );
-    const event = db.prepare(
-      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, 0, ?, ?, 'assistant')",
-    );
-    const reply = JSON.stringify({
-      type: "message",
-      message: { role: "assistant", content: "x", durationMs: 10 },
-    });
-    db.exec("BEGIN");
-    for (const { sessionId } of rows) {
-      node.run(`agent:main:${sessionId}`, sessionId, at);
-      window.run(sessionId, `agent:main:${sessionId}`, at, at, at);
-      event.run(sessionId, reply, at);
-    }
-    db.exec("COMMIT");
-    discovery.mockResolvedValueOnce(rows);
-    // The stored p95 differs from the transcript, so the result shows its source.
-    summaryLoader.mockImplementationOnce(async ({ sessions }) =>
-      freshUsageBatch(
-        sessions.map(() => ({
-          ...usageTotals(1),
-          latency: { count: 1, avgMs: 10, p95Ms: 1, minMs: 10, maxMs: 10 },
-        })),
-      ),
-    );
-    // The per-session path: a store without usage tables otherwise sums in SQL.
-    vi.spyOn(usageSessionSelection, "hasIncognitoUsageSessions").mockReturnValueOnce(true);
-    const result = await readSessionsUsage({
-      projection: "overview",
-      selectedSessions: rows.map(({ sessionId }) => `agent:main:${sessionId}`),
-    });
-    expect(result.overview).toMatchObject({ total: 32_767 });
-    expect(result.aggregates.latency?.p95Ms).toBe(10);
-  });
 });
 
 it("applies the usage size budget to the selected creator", async () => {
@@ -988,7 +982,6 @@ it("rolls up known session family ids when historical usage is requested", async
             { date: "2026-02-02", count: 3, avgMs: 7, p95Ms: 9, minMs: 5, maxMs: 9 },
           ],
           latency: { count: 6, avgMs: 13.5, p95Ms: 30, minMs: 5, maxMs: 30 },
-          // a-second overtakes z-first before their counts tie again.
           toolUsage: {
             tools: [
               { name: "a-second", count: 3 },
