@@ -21,7 +21,8 @@ it.each([
   "npipe:////./pipe/docker_engine",
   "tcp://127.0.0.1:2375",
   "tcp://[::1]:2375",
-])("pins and revalidates a selected local Docker endpoint: %s", async (endpoint) => {
+  "tcp://docker:2375",
+])("pins and revalidates a selected Docker endpoint: %s", async (endpoint) => {
   vi.stubEnv("DOCKER_CONTEXT", "");
   vi.stubEnv("DOCKER_HOST", endpoint);
   vi.mocked(execContainer).mockResolvedValue({ code: 0, stdout: "original-daemon", stderr: "" });

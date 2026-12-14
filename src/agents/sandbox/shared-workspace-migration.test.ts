@@ -8,6 +8,7 @@ import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
+import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import { bindPodmanSandboxEngine, validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
@@ -53,7 +54,7 @@ vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
 }));
 vi.mock("./docker-mount-source.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-mount-source.js")>()),
-  resolveDockerSourceNamespace: async () => undefined,
+  resolveDockerSourceNamespace: vi.fn(async () => undefined),
 }));
 // mock-isolation: This workspace-admission contract does not load remote skill providers.
 vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
@@ -109,6 +110,7 @@ beforeEach(async () => {
   runtimeSharedWorkspaceCutover = false;
   runtimeWorkdir = "/workspace";
   runtimeId = legacyId;
+  vi.mocked(resolveDockerSourceNamespace).mockReset().mockResolvedValue(undefined);
   vi.mocked(validateSandboxContainerEngineTarget).mockClear();
   mounts = [{ Type: "bind", Source: root, Destination: "/workspace", RW: true }];
   vi.mocked(preserveSharedWorkspaceRuntime).mockReset();
@@ -231,6 +233,53 @@ it("retains a legacy bind whose filesystem identity cannot be resolved", async (
   await expect(prepare()).rejects.toThrow("Cannot resolve legacy sandbox");
   expect(legacyExists).toBe(true);
 });
+
+it("does not resolve daemon-side symlinks in a different Gateway filesystem", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const other = path.join(state.root, "gateway-only-other");
+  await fs.mkdir(other);
+  await fs.symlink(other, path.join(state.root, "old"));
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+  ]);
+  mounts[0]!.Source = "/daemon-data/old";
+  await registerLegacy("shared", "docker", false);
+  await expect(prepare()).rejects.toThrow("Cannot resolve legacy sandbox");
+  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  expect(legacyExists).toBe(true);
+});
+
+it("can inspect a new workspace before creating its Docker-in-Docker leaf", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+  ]);
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+});
+
+it.each(["docker", "podman"] as const)(
+  "retains admission when an older recorded %s engine is unavailable",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy("shared", backend, false, {
+      workspaceDir: path.join(state.root, "other-root"),
+    });
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === backend && args[0] === "info") {
+        throw new Error("recorded engine unavailable");
+      }
+      return await execute(engine, args, options);
+    });
+    await expect(prepare()).rejects.toThrow("recorded engine unavailable");
+    expect(legacyExists).toBe(true);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
 
 async function confirmRecreation(browser = false) {
   const recovery = await prepareLegacySharedWorkspaceRecreation({

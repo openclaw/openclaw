@@ -8,14 +8,14 @@ import {
 } from "./container-engine.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 
-function assertLocalDockerEndpoint(endpoint: string): void {
-  let local = endpoint.startsWith("unix:///") || endpoint.startsWith("npipe:////./pipe/");
+function assertSupportedDockerEndpoint(endpoint: string): void {
+  let supported = endpoint.startsWith("unix:///") || endpoint.startsWith("npipe:////./pipe/");
   if (endpoint.startsWith("tcp://")) {
-    const hostname = new URL(endpoint).hostname;
-    local = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+    const url = new URL(endpoint);
+    supported = Boolean(url.hostname) && !url.username && !url.password;
   }
-  if (!local || endpoint.length > 4096 || endpoint.includes("\0")) {
-    throw new Error("Legacy workspace recovery requires a supported local Docker endpoint.");
+  if (!supported || endpoint.length > 4096 || endpoint.includes("\0")) {
+    throw new Error("Legacy workspace recovery requires a supported Docker endpoint.");
   }
 }
 
@@ -34,7 +34,7 @@ export function bindSharedWorkspaceDockerTarget(
     throw new Error("Recorded legacy Docker target is invalid; recovery retained.");
   }
   if (option === "--host") {
-    assertLocalDockerEndpoint(value);
+    assertSupportedDockerEndpoint(value);
   }
   const baseEnv = { ...process.env };
   delete baseEnv.DOCKER_CONTEXT;
@@ -92,7 +92,7 @@ export async function validateSharedWorkspaceEngineTarget(
     if (!isRecord(endpoint) || typeof endpoint.Host !== "string") {
       throw new Error("Docker did not identify its selected endpoint.");
     }
-    assertLocalDockerEndpoint(endpoint.Host);
+    assertSupportedDockerEndpoint(endpoint.Host);
   }
   const result = await execContainer(selected, ["info", "--format", "{{.ID}}"]);
   if (`docker:${result.stdout.trim()}` !== target.key) {

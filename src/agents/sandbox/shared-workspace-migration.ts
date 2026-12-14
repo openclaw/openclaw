@@ -16,10 +16,7 @@ import {
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
-import {
-  resolveDockerSourceNamespace,
-  translateSandboxMountSources,
-} from "./docker-mount-source.js";
+import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
   bindDockerPersistentTarget,
   captureDockerPersistentTarget,
@@ -181,7 +178,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         await validateSharedWorkspaceEngineTarget(engine, target!);
       }
     } catch (cause) {
-      if (!relevant) {
+      if (!relevant && !target && !receipt) {
         continue;
       }
       const command = formatCliCommand(
@@ -263,16 +260,36 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       });
     }
     const namespace = await resolveDockerSourceNamespace(engine);
-    const sources = namespace
-      ? translateSandboxMountSources({
-          source: params.workspaceDir ?? params.rootDir,
-          containerPath: "/workspace",
-          allowedRoots: [params.workspaceDir ?? params.rootDir],
-          mounts: namespace,
-          readOnly: false,
-          shadowedTargets: [],
-        }).map((mount) => mount.hostPath)
-      : [requestedWorkspace];
+    const sources = [requestedWorkspace];
+    if (namespace) {
+      const containing = namespace
+        .filter((mount) => isPathInside(mount.destination, requestedWorkspace))
+        .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+      if (!containing || containing.type !== "bind") {
+        throw new Error(
+          "The requested workspace is not backed by an inspectable Gateway bind mount.",
+        );
+      }
+      sources.splice(
+        0,
+        1,
+        path.posix.join(
+          containing.source,
+          path.posix.relative(containing.destination, requestedWorkspace),
+        ),
+      );
+      for (const mount of namespace) {
+        if (
+          mount.destination !== requestedWorkspace &&
+          isPathInside(requestedWorkspace, mount.destination)
+        ) {
+          if (mount.type !== "bind") {
+            throw new Error("The requested workspace contains an uninspectable Gateway mount.");
+          }
+          sources.push(mount.source);
+        }
+      }
+    }
     const visibleSource = (source: string): string | undefined => {
       const containing = namespace
         ?.filter((mount) => mount.type === "bind" && isPathInside(mount.source, source))
@@ -284,6 +301,18 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         ? path.posix.join(containing.destination, path.posix.relative(containing.source, source))
         : source;
       try {
+        if (containing) {
+          let component = containing.destination;
+          for (const part of path.posix
+            .relative(containing.source, source)
+            .split("/")
+            .filter(Boolean)) {
+            component = path.posix.join(component, part);
+            if (fs.lstatSync(component).isSymbolicLink()) {
+              return undefined;
+            }
+          }
+        }
         return getSandboxHostPathPolicyKey(fs.realpathSync(local));
       } catch {
         return undefined;
