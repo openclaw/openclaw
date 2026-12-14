@@ -1331,79 +1331,103 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it.runIf(process.platform !== "win32")(
-  "fingerprints workspace build links and their runtime inputs without test caches",
-  async () => {
-    const directory = temporary.make("workspace-build-links-");
-    const dist = path.join(directory, "dist");
-    const write = (name: string, body: string) => {
-      const target = path.join(directory, name);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, body);
-    };
-    const link = (name: string, target: string) => {
-      const location = path.join(directory, name);
-      fs.mkdirSync(path.dirname(location), { recursive: true });
-      fs.symlinkSync(path.relative(path.dirname(location), path.join(directory, target)), location);
-    };
-    write("package.json", '{"type":"module"}');
-    write("dist/entry.js", "export const gateway=1;");
-    write("packages/plugin-sdk/src/core.ts", "export * from '../../../src/plugin-sdk/core.js';");
-    write("src/plugin-sdk/core.ts", "export const api=1;");
-    write("node_modules/.pnpm/dependency/node_modules/dependency/index.js", "export const dep=1;");
-    write("extensions/codex/node_modules/.bin/tool", "node tool.js");
-    link("dist/extensions/codex/node_modules/@openclaw/plugin-sdk", "packages/plugin-sdk");
-    link(
-      "dist/extensions/codex/node_modules/dependency",
-      "node_modules/.pnpm/dependency/node_modules/dependency",
+it("fingerprints workspace build links and their runtime inputs without test caches", async () => {
+  const directory = temporary.make("workspace-build-links-");
+  const dist = path.join(directory, "dist");
+  const write = (name: string, body: string) => {
+    const target = path.join(directory, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, body);
+  };
+  const link = (name: string, target: string) => {
+    const location = path.join(directory, name);
+    fs.mkdirSync(path.dirname(location), { recursive: true });
+    fs.symlinkSync(
+      process.platform === "win32"
+        ? path.join(directory, target)
+        : path.relative(path.dirname(location), path.join(directory, target)),
+      location,
+      "junction",
     );
-    link("dist/extensions/codex/node_modules/.bin", "extensions/codex/node_modules/.bin");
-    link("dist-runtime/extensions/codex/index.js", "dist/entry.js");
-    const { createHash } = await import("node:crypto");
-    const identity = {
-      directory,
-      entry: path.join(dist, "entry.js"),
-      entrySha256: createHash("sha256")
-        .update(fs.readFileSync(path.join(dist, "entry.js")))
-        .digest("hex"),
-      distSha256: await stressBuildDigest(dist, directory),
-      buildInfo: null,
-    };
-    expect(identity.distSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(await stressBuildMatches(identity)).toBe(true);
-    for (const name of [
-      "node_modules/.pnpm/dependency/node_modules/dependency/index.js",
-      "packages/plugin-sdk/src/core.ts",
-      "src/plugin-sdk/core.ts",
-      "extensions/codex/node_modules/.bin/tool",
-      "package.json",
-    ]) {
-      const original = fs.readFileSync(path.join(directory, name));
-      fs.appendFileSync(path.join(directory, name), "\nchanged");
-      expect(await stressBuildMatches(identity), name).toBe(false);
-      fs.writeFileSync(path.join(directory, name), original);
-    }
-    for (const cache of [".cache", ".unrun", ".vite", ".vite-temp"]) {
-      write(`node_modules/${cache}/generated.js`, "test cache");
-    }
-    expect(await stressBuildMatches(identity)).toBe(true);
-    link("dist/cached.js", "node_modules/.cache/generated.js");
-    expect(await stressBuildDigest(dist, directory)).toBeNull();
-    fs.unlinkSync(path.join(dist, "cached.js"));
-    const dependency = path.join(dist, "extensions/codex/node_modules/dependency");
-    fs.unlinkSync(dependency);
-    link("dist/extensions/codex/node_modules/dependency", "packages/plugin-sdk");
+  };
+  write("package.json", '{"name":"openclaw","type":"module","exports":{".":"./dist/entry.js"}}');
+  write("openclaw.mjs", "import './dist/entry.js';");
+  write("dist/entry.js", "export const gateway=1;");
+  write("packages/plugin-sdk/src/core.ts", "export * from '../../../src/plugin-sdk/core.js';");
+  write("src/plugin-sdk/core.ts", "export const api=1;");
+  write("node_modules/.pnpm/dependency/node_modules/dependency/index.js", "export const dep=1;");
+  write("extensions/codex/node_modules/.bin/tool", "node tool.js");
+  link("dist/extensions/codex/node_modules/@openclaw/plugin-sdk", "packages/plugin-sdk");
+  link(
+    "dist/extensions/codex/node_modules/dependency",
+    "node_modules/.pnpm/dependency/node_modules/dependency",
+  );
+  link("dist/extensions/codex/node_modules/.bin", "extensions/codex/node_modules/.bin");
+  write(
+    "dist/extensions/node_modules/openclaw/package.json",
+    '{"name":"openclaw","exports":{".":"../../../entry.js"}}',
+  );
+  link("extensions/codex/node_modules/openclaw", "");
+  link("dist/extensions/codex/node_modules/openclaw", "dist/extensions/node_modules/openclaw");
+  link("dist-runtime/extensions/codex", "dist/extensions/codex");
+  const bin = path.join(directory, "extensions/codex/node_modules/.bin/tool");
+  if (process.platform !== "win32") {
+    fs.chmodSync(bin, 0o755);
+  }
+  const { createHash } = await import("node:crypto");
+  const identity = {
+    directory,
+    entry: path.join(dist, "entry.js"),
+    entrySha256: createHash("sha256")
+      .update(fs.readFileSync(path.join(dist, "entry.js")))
+      .digest("hex"),
+    distSha256: await stressBuildDigest(dist, directory),
+    buildInfo: null,
+  };
+  expect(identity.distSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(await stressBuildMatches(identity)).toBe(true);
+  for (const name of [
+    "node_modules/.pnpm/dependency/node_modules/dependency/index.js",
+    "packages/plugin-sdk/src/core.ts",
+    "src/plugin-sdk/core.ts",
+    "extensions/codex/node_modules/.bin/tool",
+    "package.json",
+    "openclaw.mjs",
+  ]) {
+    const original = fs.readFileSync(path.join(directory, name));
+    fs.appendFileSync(path.join(directory, name), "\nchanged");
+    expect(await stressBuildMatches(identity), name).toBe(false);
+    fs.writeFileSync(path.join(directory, name), original);
+  }
+  if (process.platform !== "win32") {
+    fs.chmodSync(bin, 0o644);
     expect(await stressBuildMatches(identity)).toBe(false);
-    const outside = temporary.make("outside-build-");
-    fs.writeFileSync(path.join(outside, "index.js"), "outside");
-    fs.unlinkSync(dependency);
-    fs.symlinkSync(path.relative(path.dirname(dependency), outside), dependency);
-    expect(await stressBuildDigest(dist, directory)).toBeNull();
-    fs.unlinkSync(dependency);
-    fs.symlinkSync("missing-package", dependency);
-    expect(await stressBuildDigest(dist, directory)).toBeNull();
-  },
-);
+    fs.chmodSync(bin, 0o755);
+  }
+  for (const cache of [".cache", ".unrun", ".vite", ".vite-temp"]) {
+    write(`node_modules/${cache}/generated.js`, "test cache");
+  }
+  expect(await stressBuildMatches(identity)).toBe(true);
+  link("dist/cached", "node_modules/.cache");
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+  fs.unlinkSync(path.join(dist, "cached"));
+  const dependency = path.join(dist, "extensions/codex/node_modules/dependency");
+  fs.unlinkSync(dependency);
+  link("dist/extensions/codex/node_modules/dependency", "packages/plugin-sdk");
+  expect(await stressBuildMatches(identity)).toBe(false);
+  const outside = temporary.make("outside-build-");
+  fs.writeFileSync(path.join(outside, "index.js"), "outside");
+  fs.unlinkSync(dependency);
+  fs.symlinkSync(
+    process.platform === "win32" ? outside : path.relative(path.dirname(dependency), outside),
+    dependency,
+    "junction",
+  );
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+  fs.unlinkSync(dependency);
+  fs.symlinkSync(path.join(directory, "missing-package"), dependency, "junction");
+  expect(await stressBuildDigest(dist, directory)).toBeNull();
+});
 
 it("distinguishes sustained sender drift from slow Gateway replies", () => {
   const storm = resolveRefusedCallStormOptions({

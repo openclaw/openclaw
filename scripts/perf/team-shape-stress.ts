@@ -510,7 +510,21 @@ export async function stressBuildDigest(
   try {
     const directory = realpathSync(workspacePath ?? directoryPath);
     const inputs = workspacePath
-      ? ["dist", "dist-runtime", "node_modules", "packages", "src", "extensions", "package.json"]
+      ? [
+          "dist",
+          "dist-runtime",
+          "node_modules",
+          "packages",
+          "src",
+          "extensions",
+          ...readdirSync(directory, { withFileTypes: true })
+            .filter(
+              (entry) => !entry.name.startsWith(".") && (entry.isFile() || entry.isSymbolicLink()),
+            )
+            .map((entry) => entry.name),
+        ]
+          .filter((input, index, all) => all.indexOf(input) === index)
+          .toSorted()
       : [""];
     if (workspacePath && realpathSync(directoryPath) !== path.join(directory, "dist")) {
       return null;
@@ -539,7 +553,15 @@ export async function stressBuildDigest(
         const link = readlinkSync(absolute);
         const resolved = realpathSync(absolute);
         const target = path.relative(directory, resolved);
-        if (path.isAbsolute(link) || !covered(target)) {
+        const rootPackage =
+          workspacePath !== undefined &&
+          target === "" &&
+          path.basename(relative) === "openclaw" &&
+          path.basename(path.dirname(relative)) === "node_modules";
+        if (
+          (path.isAbsolute(link) && !(workspacePath && process.platform === "win32")) ||
+          (!covered(target) && !rootPackage)
+        ) {
           return false;
         }
         const kind = statSync(resolved);
@@ -548,7 +570,7 @@ export async function stressBuildDigest(
         }
         digest.update(JSON.stringify([relative, "link", link, target]) + "\n");
       } else if (entry.isDirectory()) {
-        digest.update(JSON.stringify([relative, "directory"]) + "\n");
+        digest.update(JSON.stringify([relative, "directory", entry.mode & 0o111]) + "\n");
         for (const name of readdirSync(absolute).toSorted()) {
           if (!(await visit(path.join(relative, name)))) {
             return false;
@@ -559,7 +581,7 @@ export async function stressBuildDigest(
         for await (const bytes of createReadStream(absolute)) {
           file.update(bytes);
         }
-        digest.update(JSON.stringify([relative, file.digest("hex")]) + "\n");
+        digest.update(JSON.stringify([relative, file.digest("hex"), entry.mode & 0o111]) + "\n");
       } else {
         return false;
       }
