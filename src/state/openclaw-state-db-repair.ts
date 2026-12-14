@@ -57,6 +57,7 @@ import {
   executeCanonicalStateSchema,
   getOpenClawStateReplaySchema,
   prepareStateDatabaseSchemaRepair,
+  resolveOpenClawStateCanonicalSchema,
 } from "./openclaw-state-db-maintenance.js";
 import * as operatorApprovalMigration from "./openclaw-state-db-operator-approval-migration.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
@@ -581,11 +582,15 @@ function* repairOpenedStateSchemaSteps(
               `Migrated shared state tables to SQLite STRICT typing (${strictMigration.migratedTables.length})`,
             );
           }
-          for (const name of repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
-            verifyPhysicalIntegrity: false,
-            allowMissingColumns: true,
-            integrity,
-          })) {
+          for (const name of repairCanonicalSqliteIndexes(
+            db,
+            pathname,
+            resolveOpenClawStateCanonicalSchema(db),
+            {
+              verifyPhysicalIntegrity: false,
+              integrity,
+            },
+          )) {
             rebuiltIndexNames.add(name);
           }
         }

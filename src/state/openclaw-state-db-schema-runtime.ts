@@ -41,6 +41,7 @@ import {
   executeCanonicalStateSchema,
   getOpenClawStateReplaySchema,
   migrateBoundedStateSchema,
+  resolveOpenClawStateCanonicalSchema,
   openClawStateMigrationAssertions,
   runStateSchemaMigrationTransaction,
   versionedStateMigrations,
@@ -265,9 +266,8 @@ export function ensureOpenClawStateRuntimeSchema(
             );
           }
         }
-        repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
+        repairCanonicalSqliteIndexes(db, pathname, resolveOpenClawStateCanonicalSchema(db), {
           verifyPhysicalIntegrity: false,
-          allowMissingColumns: true,
         });
         writeCurrentStateSchemaMetadata(db, now);
         assertOpenClawStateDatabaseForMaintenance(db, { pathname });
