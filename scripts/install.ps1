@@ -2683,6 +2683,7 @@ function Switch-OpenClawToGit {
                 }
                 return
             } finally {
+                if ($npmShimBackup -and -not $restoreNpm) { $backups.Add($npmShimBackup) }
                 foreach ($backup in $backups) {
                     if (Test-Path -LiteralPath $backup.BackupPath) {
                         Write-Host "[i] Saved $($backup.Path) at $($backup.BackupPath). Check it for any custom settings." -ForegroundColor Cyan
@@ -2700,7 +2701,6 @@ function Switch-OpenClawToGit {
                 $npmBin = Split-Path -Parent $previousCommand
                 $env:Path = (@($npmBin) + @($env:Path -split ";" | Where-Object { $_ -ine $npmBin })) -join ";"
             }
-            Complete-NpmShimBackup -Backup $npmShimBackup
         }
     }
 

@@ -542,12 +542,14 @@ try {
             $stock = [IO.File]::ReadAllText($npmPowerShellShim)
             $edited = $stock.Replace($crlf, $crlf + '$env:OPENCLAW_PROFILE = "work"' + $crlf)
             $savedLaunchers = @{}
+            $batchHash = (Get-FileHash -LiteralPath $npmShim).Hash
             foreach ($text in @($stock, $edited)) {
                 [IO.File]::WriteAllText($npmPowerShellShim, $text)
                 $hash = (Get-FileHash -LiteralPath $npmPowerShellShim).Hash
                 $script:InstallExitCode = 0
                 $failedOutput = Main 6>&1 | Out-String -Width 4096
                 if ($script:InstallExitCode -ne 1 -or $failedOutput -match 'installed successfully|Upgrade complete' -or (Test-Path $npmPowerShellShim) -or (Get-Command openclaw).Source -ne $gitWrapper) { throw 'Broken npm still shadows Git in PowerShell' }
+                if ($text -ceq $stock) { $savedLaunchers[$batchHash] = $failedOutput }
                 $savedLaunchers[$hash] = $failedOutput
             }
             [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
