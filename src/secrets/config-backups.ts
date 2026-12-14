@@ -445,6 +445,11 @@ function scrubSecretsConfigBackupSource(
       continue;
     }
     if (target.restorePath) {
+      if (!params.source.prefix.every((part, index) => target.restorePath?.[index] === part)) {
+        throw new ConfigBackupInspectionError(
+          `Cannot preserve recovery credential ${target.path} in ${params.backupPath}: its reference-capable restore path is outside this include. Reconcile the include and its backup generations at a reference-capable parent before applying this plan.`,
+        );
+      }
       deletePathStrict(config, target.sourcePath);
       setPathCreateStrict(config, target.restorePath, ref);
       changed = true;

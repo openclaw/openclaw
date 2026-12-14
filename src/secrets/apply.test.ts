@@ -392,6 +392,86 @@ describe("secrets apply", () => {
     },
   );
 
+  it.each(["env", "skill"])(
+    "preserves a retired Google credential across its %s include restore boundary",
+    async (boundary) => {
+      const include = path.join(fixture.stateDir, "google.json");
+      const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
+      const provider = { source: "env" as const, allowlist: [ref.id] };
+      const target = {
+        ...selectedKey("models.providers.google.apiKey", "models.providers.apiKey"),
+        providerId: "google",
+        ref,
+      };
+      const root = {
+        skills: {
+          entries: {
+            "nano-banana-pro":
+              boundary === "env"
+                ? { env: { $include: "google.json" } }
+                : { $include: "google.json" },
+          },
+        },
+      };
+      const included = (apiKey: string) =>
+        boundary === "env"
+          ? { GEMINI_API_KEY: apiKey }
+          : { env: { GEMINI_API_KEY: apiKey } };
+      await writeJsonFile(include, included("synthetic-current-google"));
+      await writeConfig({
+        ...root,
+        models: {
+          providers: {
+            google: {
+              baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+              models: [],
+              apiKey: ref,
+            },
+          },
+        },
+        secrets: { providers: { recovery: provider } },
+      });
+      const suffixes = [".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4", ".bak.operator"];
+      for (const suffix of suffixes) {
+        await writeJsonFile(include + suffix, included("synthetic-old-google"));
+        await writeJsonFile(fixture.configPath + suffix, root);
+      }
+      const files = [
+        fixture.configPath,
+        include,
+        ...suffixes.flatMap((suffix) => [fixture.configPath + suffix, include + suffix]),
+      ];
+      const before = await contents(files);
+      if (boundary === "env") {
+        for (const write of [false, true]) {
+          await expect(apply(targetPlan(target), write)).rejects.toThrow(
+            "reference-capable restore path is outside this include",
+          );
+          expect(await contents(files)).toEqual(before);
+        }
+      } else {
+        await apply(targetPlan(target), false);
+        expect(await contents(files)).toEqual(before);
+        await apply(targetPlan(target));
+        expect(await readText(include + ".bak.operator")).toBe(before.at(-1));
+      }
+
+      await fs.copyFile(include + ".bak.4", include);
+      await fs.copyFile(fixture.configPath + ".bak.4", fixture.configPath);
+      const historical = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
+      const restored = (await normalizeCompatibilityConfigValues(historical.config)).config;
+      expect(restored).toHaveProperty(
+        target.path,
+        boundary === "env" ? "synthetic-old-google" : ref,
+      );
+      if (boundary === "skill") {
+        await expect(resolveSecretRefValue(ref, { config: restored, env: fixture.env })).resolves.toBe(
+          fixture.env.OPENAI_API_KEY,
+        );
+      }
+    },
+  );
+
   it("refuses to copy literal exec-provider environment values into older backups", async () => {
     await writeOpenAiExecResolverConfig(fixture, path.join(fixture.rootDir, "resolver.log"));
     const config = await readJsonFile(fixture.configPath);

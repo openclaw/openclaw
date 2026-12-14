@@ -208,6 +208,10 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 Safety model:
 
 - Preflight must succeed before write mode.
+- If a retired credential can only be restored through a sibling outside its
+  `$include` file, apply refuses before changing files. Reconcile that include
+  and its managed backup generations at a parent that supports SecretRefs, then
+  rerun the plan. String-only environment slots cannot hold SecretRef objects.
 - Runtime activation is validated before commit.
 - Apply updates files using atomic file replacement and best-effort restore on failure.
 
