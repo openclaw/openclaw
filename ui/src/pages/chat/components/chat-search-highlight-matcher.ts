@@ -80,7 +80,7 @@ function matrixRows(matrix: HTMLElement): HTMLElement[][] {
     return strut instanceof HTMLElement
       ? Math.round(Number.parseFloat(layer.style.top) * 10_000) +
           Math.round(Number.parseFloat(strut.style.height) * 10_000)
-      : NaN;
+      : Number.NaN;
   };
   const baselines = firstColumn.map(baseline);
   for (const column of columns) {
@@ -141,9 +141,9 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
           }
           const content = readBlock(cell, acceptGlyph);
           cells ??= [];
-          for (const [part, target] of content.nodes.entries()) {
+          for (const [part, cellTarget] of content.nodes.entries()) {
             cells[nodes.length] = content.cells?.[part] ?? cell;
-            nodes.push(target);
+            nodes.push(cellTarget);
             starts.push(length + content.starts[part]!);
             ends.push(length + content.ends[part]!);
           }

@@ -555,13 +555,13 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(match.range.toString()).toBe("25");
     const glyphs = matcher.matchBlock(host).nodes.flatMap(({ node, matches }) =>
       matches.map(({ from, to }) => {
-        const range = document.createRange();
-        range.setStart(node, from);
-        range.setEnd(node, to);
-        return range;
+        const glyphRange = document.createRange();
+        glyphRange.setStart(node, from);
+        glyphRange.setEnd(node, to);
+        return glyphRange;
       }),
     );
-    expect(glyphs.map((range) => range.toString()).join("")).toBe("25ms");
+    expect(glyphs.map((glyphRange) => glyphRange.toString()).join("")).toBe("25ms");
     const before = viewport.getBoundingClientRect();
     for (const glyph of glyphs) {
       expect(glyph.getBoundingClientRect().left).toBeGreaterThan(before.right);
