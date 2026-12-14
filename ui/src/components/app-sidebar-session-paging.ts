@@ -346,9 +346,15 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     pendingLineage.clear();
     const stillShown = new Set<string>();
     const baseRows = new Map(base.map((row) => [row.key, row]));
-    for (const row of held) {
-      const listed = baseRows.get(row.key);
-      let current = listed ?? row;
+    for (const row of [...base, ...held]) {
+      if (
+        stillShown.has(row.key) ||
+        isSubagentSessionKey(row.key) ||
+        (!owner.sessionsShowCron && isCronSessionDisplayKey(row.key))
+      ) {
+        continue;
+      }
+      let current = row;
       for (let depth = 0; depth < MAX_SESSION_LINEAGE_DEPTH; depth++) {
         const key = resolveSidebarSessionParentKey(current, mainKeys);
         if (!key || !isSubagentSessionKey(key)) {
@@ -360,7 +366,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         }
         const parent = known ?? workerRow(key);
         if (!parent) {
-          if (parent === undefined && !listed && !placed.has(row.key)) {
+          if (parent === undefined && !baseRows.has(row.key) && !placed.has(row.key)) {
             pendingLineage.add(row.key);
           }
           break;

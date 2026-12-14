@@ -801,34 +801,45 @@ describe("sidebar session feedback", () => {
     }
   });
 
-  it("rechecks a paged chat when the primary refresh drops its worker", async () => {
-    const { sidebar, first, list, harness, parent, worker, child, describeWorker } =
-      await mountWorkerPage();
-    harness.publishList({ result: sessionsResult([...first.sessions, worker]) });
-    list.mockResolvedValue({
-      ...sessionsResult([...first.sessions, child]),
-      hasMore: false,
-      nextOffset: null,
-    });
-    const children = () =>
-      sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
-    await sidebar.sessionData.loadMoreSidebarSessions();
-    await sidebar.sessionData.refreshSidebarSessions();
-    expect(children()).toContain(child.key);
-    expect(describeWorker).not.toHaveBeenCalled();
-    const pending = createDeferred<{ session: typeof worker }>();
-    describeWorker.mockReturnValueOnce(pending.promise);
-    harness.publishList({ result: first });
-    try {
-      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
+  it.each(["a paged", "an owned"])(
+    "rechecks %s chat when the primary refresh drops its worker",
+    async (source) => {
+      const { sidebar, first, list, harness, parent, worker, child, describeWorker, connection } =
+        await mountWorkerPage();
+      const owned = source === "an owned";
+      if (owned) {
+        connection.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
+      }
+      const primary = owned ? [child, ...first.sessions] : first.sessions;
+      harness.publishList({ result: sessionsResult([...primary, worker]) });
+      list.mockResolvedValue({
+        ...sessionsResult(owned ? first.sessions : [...first.sessions, child]),
+        hasMore: owned,
+        nextOffset: owned ? first.sessions.length : null,
+      });
+      const children = () =>
+        sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
+      await sidebar.sessionData.loadMoreSidebarSessions();
+      await sidebar.sessionData.refreshSidebarSessions();
       expect(children()).toContain(child.key);
-    } finally {
-      pending.resolve({ session: worker });
-    }
-    await settleLitElement(sidebar);
-    expect(children()).toContain(child.key);
-    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
-  });
+      expect(describeWorker).not.toHaveBeenCalled();
+      const pending = createDeferred<{ session: typeof worker }>();
+      describeWorker.mockReturnValueOnce(pending.promise);
+      harness.publishList({
+        result: owned ? { ...sessionsResult(primary), hasMore: true, nextOffset: 1 } : first,
+      });
+      try {
+        expect(children()).toContain(child.key);
+        await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
+        expect(children()).toContain(child.key);
+      } finally {
+        pending.resolve({ session: worker });
+      }
+      await settleLitElement(sidebar);
+      expect(children()).toContain(child.key);
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
+    },
+  );
 
   it("rechecks a paged chat after a list change without a session key", async () => {
     const { sidebar, first, list, parent, worker, child, describeWorker, connection } =
