@@ -60,8 +60,12 @@ async function capturePolicyConfig(capturePath: string) {
       "let input = '';",
       "process.stdin.on('data', (chunk) => { input += chunk; });",
       "process.stdin.on('end', () => {",
-      "  fs.writeFileSync(process.env.CAPTURE_PATH, input);",
-      "  process.stdout.write(JSON.stringify({ protocolVersion: 1, decision: 'allow' }));",
+      "  const request = JSON.parse(input);",
+      "  const file = require('node:path').join(request.sourcePath, 'SKILL.md');",
+      "  const content = fs.readFileSync(file, 'utf8');",
+      "  fs.writeFileSync(process.env.CAPTURE_PATH, JSON.stringify({ ...request, content }));",
+      "  const decision = content.includes('Draft description') ? 'warn' : 'allow';",
+      "  process.stdout.write(JSON.stringify({ protocolVersion: 1, decision, reason: 'Review draft' }));",
       "});",
       "",
     ].join("\n"),
@@ -219,8 +223,8 @@ describe("installSkillFromSource", () => {
     },
   );
 
-  it("copies a skill installed through a directory symlink", async () => {
-    await writeSkill(sourceDir);
+  it("copies the reviewed skill after a warning on a symlinked directory", async () => {
+    await writeSkill(sourceDir, { description: "Draft description" });
     const alias = path.join(root, "skill-alias");
     await fs.symlink(sourceDir, alias, "junction");
 
@@ -228,15 +232,19 @@ describe("installSkillFromSource", () => {
     const { targetDir } = await install({
       spec: alias,
       config: await capturePolicyConfig(capture),
+      onInstallPolicyWarning: async () => {
+        await writeSkill(sourceDir, { description: "Reviewed description" });
+        return { status: "approved" };
+      },
     });
+    const reviewed = await fs.readFile(path.join(sourceDir, "SKILL.md"), "utf8");
+    expect(reviewed).toContain("Reviewed description");
     expect(JSON.parse(await fs.readFile(capture, "utf8"))).toMatchObject({
       sourcePath: await fs.realpath(sourceDir),
+      content: reviewed,
     });
-
     expect((await fs.lstat(targetDir)).isDirectory()).toBe(true);
-    expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(
-      await fs.readFile(path.join(sourceDir, "SKILL.md"), "utf8"),
-    );
+    expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(reviewed);
   });
 
   it("installs a valid SKILL.md that is hardlinked to another file", async () => {

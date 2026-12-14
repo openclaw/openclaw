@@ -412,6 +412,14 @@ export async function applyExtractedSkillRoot(
       });
     const before =
       params.changes && effectiveMode === "update" ? await snapshot(params.changes) : undefined;
+    const stageInstructions =
+      isClawHub && (!params.beforeInstall || params.beforeNormalizedInstall !== undefined);
+    if (!stageInstructions) {
+      const failure = await params.beforeInstall?.(effectiveMode);
+      if (failure) {
+        return installFailure(failure.error, failure.failureKind);
+      }
+    }
     let policyFailure: Awaited<ReturnType<SkillInstallCheck>>;
     const expectedClawHubState = params.expectedClawHubState;
     let replacementBlocked: string | undefined;
@@ -422,18 +430,21 @@ export async function applyExtractedSkillRoot(
       timeoutMs: params.timeoutMs ?? 120_000,
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
-      afterCopy: async (stageDir) => {
-        const normalized =
-          isClawHub &&
-          (params.beforeNormalizedInstall || !params.beforeInstall) &&
-          (await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits));
-        policyFailure = normalized
-          ? await params.beforeNormalizedInstall?.(effectiveMode, stageDir)
-          : await params.beforeInstall?.(effectiveMode);
-        if (policyFailure) {
-          throw new Error(policyFailure.error);
-        }
-      },
+      afterCopy: stageInstructions
+        ? async (stageDir) => {
+            const normalized = await normalizeClawHubInstructions(
+              stageDir,
+              targetDir,
+              params.discoveryLimits,
+            );
+            policyFailure = normalized
+              ? await params.beforeNormalizedInstall?.(effectiveMode, stageDir)
+              : await params.beforeInstall?.(effectiveMode);
+            if (policyFailure) {
+              throw new Error(policyFailure.error);
+            }
+          }
+        : undefined,
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,
       requireExistingTarget: Boolean(params.deferCommit && expectedClawHubState),
