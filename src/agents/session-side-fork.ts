@@ -96,7 +96,7 @@ const SIDE_QUESTION_NO_TASK =
   "Do not continue, resume, or complete any unfinished task from the conversation.";
 
 /** Appended to the refusal a /btw fork model reads when it calls a tool that changes state. */
-export const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only /btw side question. ${SIDE_QUESTION_NO_TASK}`;
+const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only /btw side question. ${SIDE_QUESTION_NO_TASK}`;
 
 function buildSideQuestionForkPrompt(question: string, inProgressPrompt?: string): string {
   const inProgress = inProgressPrompt?.trim();

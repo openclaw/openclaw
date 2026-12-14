@@ -6,7 +6,6 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { resolveInternalSessionEffectsIdentity } from "../../../config/sessions/internal-session-key.js";
 import { listReadOnlyCoreToolIds } from "../../core-tool-facts.js";
-import { SIDE_QUESTION_TOOL_REFUSAL_NOTE } from "../../session-side-fork.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { useContextEngineAttemptHarness } from "./attempt-context-engine.test-support.js";
 
@@ -28,6 +27,8 @@ function sessionTool(name: string) {
 }
 
 const text = (value: unknown) => JSON.stringify(value);
+const NO_TASK_NOTE =
+  "Do not continue, resume, or complete any unfinished task from the conversation.";
 
 it("refuses a forced write in a /btw fork with the no-task note and leaves the file unchanged", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-btw-read-only-"));
@@ -65,7 +66,7 @@ it("refuses a forced write in a /btw fork with the no-task note and leaves the f
       toolExecutionAllow: listReadOnlyCoreToolIds(),
       sessionForkRequest: {
         ownOutputLimit: false,
-        toolRefusalNote: SIDE_QUESTION_TOOL_REFUSAL_NOTE,
+        toolRefusalNote: NO_TASK_NOTE,
       },
       inputProvenance: {
         kind: "internal_system",
