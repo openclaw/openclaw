@@ -553,7 +553,9 @@ export function createSessionManagedListRefresh(
     if (!scope || (refresh.background && entry.deniedConnectionEpoch === scope.epoch)) {
       return Promise.resolve();
     }
-    if (refresh.append && refresh.offset === undefined) {
+    if (entry.pending && entry.readRevision === 0 && !refresh.background) {
+      refresh = { append: false, invalidated: true };
+    } else if (refresh.append && refresh.offset === undefined) {
       if (entry.pending) {
         return entry.pending;
       }

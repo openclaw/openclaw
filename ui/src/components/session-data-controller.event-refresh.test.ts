@@ -357,6 +357,28 @@ describe("filtered sidebar session event refresh", () => {
     expect(keys()).not.toContain(stale);
   });
 
+  it("replaces a retired continuation on the first click back in All", async () => {
+    const { controller, list, selectStatusFilter } = await readyController(
+      "all",
+      pageSize + 1,
+      true,
+    );
+    const old = createDeferred<Awaited<ReturnType<typeof list>>>();
+    list.mockReturnValueOnce(old.promise);
+    const previous = controller.loadMoreSidebarSessions();
+    await vi.waitFor(() =>
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ excludeSubagentKeys: true })),
+    );
+    selectStatusFilter("archived");
+    selectStatusFilter("all");
+    await controller.refreshSidebarSessions();
+    const current = controller.loadMoreSidebarSessions();
+    old.resolve({ ...sessionPage([], 1), totalCount: 0, hasMore: false, nextOffset: null });
+    await previous;
+    expect(await current).toBe(true);
+    expect(controller.sessionsResult?.nextOffset).toBe(pageSize);
+  });
+
   it("refreshes displayed filtered membership and its terminal cursor", async () => {
     const { controller, list } = await readyController("archived");
     await controller.loadMoreSidebarSessions();
