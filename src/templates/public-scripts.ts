@@ -10,7 +10,7 @@ import { MAX_MANAGED_FILE_BYTES, MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-l
 import type { TemplateReadResult } from "./types.js";
 
 const scriptPath =
-  /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
+  /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ksh|csh|tcsh|awk|tcl|applescript|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
 type Source = Extract<TemplateReadResult, { ok: true }>;
 
 export async function separatePublicTemplateScripts(
@@ -41,10 +41,19 @@ export async function separatePublicTemplateScripts(
     throw new Error("Optional scripts must be separate from workspace files and bundled folders.");
   }
   const removed = new Set<string>();
-  const blocked =
-    purpose === "import" &&
-    (await root.exists(TEMPLATE_SCRIPTS)) &&
-    !(await root.stat(TEMPLATE_SCRIPTS)).isDirectory;
+  const occupiedPath = async (destination: string) => {
+    let prefix = "";
+    for (const part of destination.split("/")) {
+      prefix = prefix ? prefix + "/" + part : part;
+      if (!(await root.exists(prefix))) {
+        return false;
+      }
+      if (prefix === destination || !(await root.stat(prefix)).isDirectory) {
+        return true;
+      }
+    }
+    return false;
+  };
   const withheldWorkspacePaths: string[] = [];
   const move = async (source: string, target: string) => {
     const { buffer, stat } = await root.read(source);
@@ -86,10 +95,9 @@ export async function separatePublicTemplateScripts(
     removed.add(source);
     if (
       purpose === "import" &&
-      (blocked ||
-        owned(destination) ||
+      (owned(destination) ||
         target.split("/").length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
-        (await root.exists(destination)))
+        (await occupiedPath(destination)))
     ) {
       return true;
     }
@@ -132,33 +140,33 @@ export async function separatePublicTemplateScripts(
       ]),
     );
   }
-  for (const path of removed) {
-    if (
-      kept.some((f) => f.source === path) ||
-      Object.values(manifest.workspace.bootstrapFiles).some((f) => f?.source === path) ||
-      [manifestPath, "BOOTSTRAP.md", "package.json", "LICENSE"].includes(path)
-    ) {
-      throw new Error("A script cannot also be an instruction or a required package file.");
-    }
-    await root.remove(path);
-  }
   const automatic = new Set([
     ...kept.map((file) => file.source),
     ...Object.values(manifest.workspace.bootstrapFiles).flatMap((f) => (f ? [f.source] : [])),
     manifestPath,
   ]);
-  const inventory =
-    !blocked && (await root.exists(TEMPLATE_SCRIPTS))
-      ? await snapshotTemplateDependencyDirectory({
-          rootDir: directory,
-          path: TEMPLATE_SCRIPTS,
-        }).catch((error: unknown) => {
-          if (purpose === "publish") {
-            throw error;
-          }
-          return undefined;
-        })
-      : undefined;
+  if (purpose === "import") {
+    for (const file of kept) {
+      removed.delete(file.source);
+    }
+  }
+  for (const path of removed) {
+    if (automatic.has(path) || ["BOOTSTRAP.md", "package.json", "LICENSE"].includes(path)) {
+      throw new Error("A script cannot also be an instruction or a required package file.");
+    }
+    await root.remove(path);
+  }
+  const inventory = (await root.exists(TEMPLATE_SCRIPTS))
+    ? await snapshotTemplateDependencyDirectory({
+        rootDir: directory,
+        path: TEMPLATE_SCRIPTS,
+      }).catch((error: unknown) => {
+        if (purpose === "publish") {
+          throw error;
+        }
+        return undefined;
+      })
+    : undefined;
   const targets = new Set(
     [
       ...kept.map((f) => f.path),

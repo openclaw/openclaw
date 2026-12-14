@@ -948,6 +948,36 @@ describe("verified ClawHub Template source", () => {
     expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/notes/export.py"]);
   });
 
+  it.each([
+    ["template-scripts/tools", "run.py"],
+    ["shared.txt", "shared.txt"],
+  ])("keeps legacy notes from %s when withholding a script from %s", async (source, script) => {
+    const notes = { source, path: "notes.txt" };
+    const manifest = {
+      ...emptyManifest,
+      workspace: { files: [notes, { source: script, path: "tools/run.py" }] },
+    };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify(manifest)}\n---\n`,
+    );
+    await fs.mkdir(path.join(fixtureRoot, "template-scripts"));
+    await fs.writeFile(path.join(fixtureRoot, script), "print(1)");
+    await fs.writeFile(path.join(fixtureRoot, source), "Keep notes");
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (_source, _trust, persist) => persist(),
+    });
+    expect(value.manifest.workspace.files).toEqual([notes]);
+    expect(await fs.readFile(path.join(value.source.packageRoot, source), "utf8")).toBe(
+      "Keep notes",
+    );
+    expect(value.source.scripts?.map((file) => file.path)).toEqual(
+      source === script ? ["tools/run.py"] : [],
+    );
+  });
+
   it.each(["template-scripts/research", "research"])(
     "preserves older skill ownership and depth at %s",
     async (folder) => {
