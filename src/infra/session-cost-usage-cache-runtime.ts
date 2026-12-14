@@ -65,7 +65,6 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
-  error?: unknown;
   lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
@@ -270,14 +269,19 @@ async function loadAggregateCostUsageSummary(
   if (refreshFirst || params.requestRefresh === false) {
     await flushPendingUsageCostRefresh(prepared, losses.record);
     if (refreshFirst) {
-      const refresh = await refreshCostUsageCacheForAgent({
+      const target = {
         config: params.config,
         agentId: params.agentId,
-        agentDir: prepared.agentDir,
         databasePath,
         storePath,
         sessionActor: prepared.sessionActor,
+      };
+      const refresh = await refreshCostUsageCacheForAgent({
+        ...target,
+        agentDir: prepared.agentDir,
         onMissingTranscripts: losses.record,
+        onBusyContinuation: (sessionFiles) =>
+          requestCostUsageCacheRefresh({ ...target, sessionFiles }),
       }).catch(losses.handleMissing);
       busy = refresh === "busy";
     }
@@ -759,6 +763,7 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
+  let refreshError: unknown;
   const hasWork = () =>
     state.fullRefreshRequested ||
     state.pendingSessionFiles.size > 0 ||
@@ -956,7 +961,7 @@ async function runQueuedUsageCostRefresh(
           continue;
         }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
-          state.error = error;
+          refreshError = error;
           return;
         }
         recoveredPartialFailure = true;
@@ -974,7 +979,7 @@ async function runQueuedUsageCostRefresh(
         continue;
       }
       completion.reject(
-        state.error ?? new Error("Usage refresh ended before the requested session was refreshed"),
+        refreshError ?? new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
     refreshes.delete(state.queueKey);

@@ -369,26 +369,41 @@ async function runPreparedUsageCostWorker(
         })
       : [];
     const failedKeys = new Set(failureEntries.map((entry) => entry.key));
-    const archiveFailures = (sessionFile: string) => {
-      if (!failedKeys.size || !sessionFile.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
-        return [];
+    const matchingFailureKeys = (sessionFile: string) => {
+      const current = failureKey(sessionFile);
+      const keys = failedKeys.has(current) ? [current] : [];
+      if (failedKeys.size && sessionFile.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+        const prefix = path.basename(resolveSessionArchiveReadPathPrefix(sessionFile, "."));
+        const database = `[${JSON.stringify(location.databasePath)},`;
+        for (const { key, value } of failureEntries) {
+          if (
+            key === current ||
+            !key.startsWith(database) ||
+            typeof value?.sessionFile !== "string"
+          ) {
+            continue;
+          }
+          const name = path.basename(value.sessionFile);
+          if (
+            value.sessionFile === sessionFile ||
+            (path.basename(path.dirname(value.sessionFile)) === "session-archive-read-cache" &&
+              name.startsWith(prefix) &&
+              /^\d+--?\d+\.jsonl$/.test(name.slice(prefix.length)))
+          ) {
+            keys.push(key);
+          }
+        }
       }
-      const prefix = path.basename(resolveSessionArchiveReadPathPrefix(sessionFile, "."));
-      return failureEntries.flatMap(({ key, value }) =>
-        typeof value?.sessionFile === "string" &&
-        path.basename(value.sessionFile).startsWith(prefix) &&
-        key === failureKey(value.sessionFile)
-          ? [key]
-          : [],
-      );
+      return keys;
     };
     const recordFailure = async (sessionFile: string, reason = failureReason) => {
+      const [existing, ...duplicates] = matchingFailureKeys(sessionFile);
       await failures.register(
-        failureKey(sessionFile),
+        existing ?? failureKey(sessionFile),
         { agentId: location.agentId, sessionFile, failedAt: Date.now(), reason },
         { assertCurrent },
       );
-      for (const key of archiveFailures(sessionFile)) {
+      for (const key of duplicates) {
         await failures.delete(key, { assertCurrent, signal });
       }
     };
@@ -472,10 +487,7 @@ async function runPreparedUsageCostWorker(
                       continue;
                     }
                     const sessionFile = row.sourcePath ?? row.key;
-                    for (const key of [failureKey(sessionFile), ...archiveFailures(sessionFile)]) {
-                      if (!failedKeys.has(key)) {
-                        continue;
-                      }
+                    for (const key of matchingFailureKeys(sessionFile)) {
                       await failures
                         .delete(key, {
                           assertCurrent: assertRequestCurrent,
