@@ -404,8 +404,9 @@ export class SessionLineageOwner {
     const selected = this.#binding?.observation?.row;
     return followed.some(([parentKey, rows]) =>
       rows.some((row) => {
-        const matches = createExistingSessionMatcher(row.key, row.agentId ?? null);
-        const current = selected && matches(selected) ? selected : known.find(matches);
+        const matchesFollowed = createExistingSessionMatcher(row.key, row.agentId ?? null);
+        const current =
+          selected && matchesFollowed(selected) ? selected : known.find(matchesFollowed);
         return (
           current !== undefined &&
           !areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(current), parentKey)
