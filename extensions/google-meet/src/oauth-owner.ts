@@ -64,10 +64,6 @@ export async function resolveManagedGoogleMeetAccessToken(
         action: "set",
         value: {
           lineage,
-          // Seed only fields that actually have a value. A refresh-token-only grant has
-          // no accessToken/expiresAt; writing them as `undefined` fails the keyed store's
-          // JSON-serializable validation (undefined is not a valid JSON value), which made
-          // every OAuth-backed command fail before it could ever perform the first refresh.
           credential: {
             ...(oauth.accessToken !== undefined ? { accessToken: oauth.accessToken } : {}),
             refreshToken: oauth.refreshToken,

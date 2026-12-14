@@ -24,6 +24,8 @@ const initial = {
   refreshToken: "synthetic-refresh",
   expiresAt: 1,
 };
+type OAuthFixture = Pick<typeof initial, "clientId" | "clientSecret" | "refreshToken"> &
+  Partial<Pick<typeof initial, "accessToken" | "expiresAt">>;
 const rotated = {
   access_token: "synthetic-next",
   refresh_token: "synthetic-next-refresh",
@@ -40,7 +42,9 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 });
 let stateDir: string;
 let refuseSettlement = false;
-let current = { plugins: { entries: { "google-meet": { config: { oauth: initial } } } } };
+let current: { plugins: { entries: { "google-meet": { config: { oauth: OAuthFixture } } } } } = {
+  plugins: { entries: { "google-meet": { config: { oauth: initial } } } },
+};
 const runtime = {
   state: {
     openKeyedStoreV2: <T>(
@@ -286,9 +290,14 @@ it.each(["account", "plugin", "config"] as const)(
 );
 
 it("seeds a refresh-token-only grant without writing undefined credential fields", async () => {
-  // A refresh-token-only OAuth grant has no accessToken/expiresAt. The durable owner
-  // must seed just the refresh token; writing the absent fields as `undefined` fails
-  // the keyed store's JSON-serializable validation before the first refresh can run.
+  for (const name of [
+    "OPENCLAW_GOOGLE_MEET_ACCESS_TOKEN",
+    "GOOGLE_MEET_ACCESS_TOKEN",
+    "OPENCLAW_GOOGLE_MEET_ACCESS_TOKEN_EXPIRES_AT",
+    "GOOGLE_MEET_ACCESS_TOKEN_EXPIRES_AT",
+  ]) {
+    vi.stubEnv(name, undefined);
+  }
   current.plugins.entries["google-meet"].config.oauth = {
     clientId: initial.clientId,
     clientSecret: initial.clientSecret,
