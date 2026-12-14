@@ -240,7 +240,10 @@ waiting drops later releases. Check after each Windows release:
 gh run list --repo openclaw/releases --workflow windows-store-publish.yml --status waiting
 ```
 
-Manual requests (`automatic: false`) still need operator direction.
+If Partner Center is busy, the approved run submits nothing and requests the
+release again; approve that new run after the pending submission named in the
+job summary is finished or deleted. Manual requests (`automatic: false`) still
+need operator direction.
 
 ## Windows Hub
 
