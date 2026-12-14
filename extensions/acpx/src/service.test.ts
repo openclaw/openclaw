@@ -719,6 +719,57 @@ describe("createAcpxRuntimeService", () => {
     }
   });
 
+  it.each([
+    ["enforce", undefined, ["open-old", "closed-recent"]],
+    ["warn", "warn" as const, ["closed-old", "open-old", "closed-recent"]],
+  ])(
+    "prunes closed ACPX records past session.maintenance.pruneAfter in %s mode",
+    async (_label, mode, kept) => {
+      const ctx = createServiceContext(testWorkspace.dir);
+      ctx.config = { session: { maintenance: { pruneAfter: "7d", ...(mode && { mode }) } } };
+      const sessions = path.join(ctx.stateDir, "acpx", "sessions");
+      await fs.mkdir(sessions, { recursive: true });
+      const day = 24 * 60 * 60 * 1000;
+      const seed = async (id: string, closedDaysAgo: number | undefined, usedDaysAgo: number) => {
+        const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * day).toISOString();
+        await fs.writeFile(
+          path.join(sessions, `${encodeURIComponent(id)}.json`),
+          JSON.stringify({
+            schema: "acpx.session.v1",
+            acpx_record_id: id,
+            acp_session_id: `upstream-${id}`,
+            agent_command: "fixture",
+            cwd: testWorkspace.dir,
+            name: id,
+            created_at: iso(usedDaysAgo),
+            last_used_at: iso(usedDaysAgo),
+            last_seq: 0,
+            messages: [],
+            updated_at: iso(usedDaysAgo),
+            ...(closedDaysAgo !== undefined && { closed: true, closed_at: iso(closedDaysAgo) }),
+          }),
+        );
+      };
+      await seed("closed-old", 8, 9);
+      await seed("open-old", undefined, 30);
+      await seed("closed-recent", 1, 9);
+      const service = createAcpxRuntimeService(ctx, { pluginConfig: {}, probeAtStartup: false });
+      await service.start(ctx);
+      const remaining = async () =>
+        (await fs.readdir(sessions))
+          .filter((name) => name.endsWith(".json"))
+          .map((name) => decodeURIComponent(name.slice(0, -5)))
+          .toSorted();
+      if (mode === undefined) {
+        await vi.waitFor(async () => expect(await remaining()).toEqual(kept.toSorted()));
+        expect(ctx.logger.info).toHaveBeenCalledWith("pruned 1 closed ACPX session records");
+      } else {
+        expect(await remaining()).toEqual(kept.toSorted());
+      }
+      await service.stop?.(ctx);
+    },
+  );
+
   it("can skip the embedded runtime backend via env", async () => {
     vi.stubEnv("OPENCLAW_SKIP_ACPX_RUNTIME", "1");
     const ctx = createServiceContext(testWorkspace.dir);

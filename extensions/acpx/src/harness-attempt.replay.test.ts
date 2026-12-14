@@ -141,6 +141,7 @@ async function resumeAfterInterruptedRequest(steps: Step[]) {
   const runtime = {
     advertisesAntigravity: vi.fn(async () => false),
     advertisesHttpMcp: vi.fn(async () => false),
+    advertisesSystemPromptAppend: vi.fn(async () => false),
     getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model" },

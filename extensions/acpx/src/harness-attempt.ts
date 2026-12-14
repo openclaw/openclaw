@@ -810,6 +810,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   async function prepareSession(
     contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
+    systemPromptAppend: string | undefined,
     expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
   ) {
     let mcpServers = expected?.mcpServers;
@@ -831,6 +832,9 @@ export async function runAcpHarnessAttempt(params: {
         ...(mcpServers && { mcpServers }),
       },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
+      ...(systemPromptAppend && {
+        sessionOptions: { systemPrompt: { append: systemPromptAppend } },
+      }),
     });
     let handle = await runtime.ensureSession(target());
     assertActive();
@@ -953,7 +957,34 @@ export async function runAcpHarnessAttempt(params: {
         ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
         : undefined;
     assertActive();
-    const prepared = await retryStaleHandle(prepareSession, contained, closeLoopback);
+    const resolveBootstrap = () =>
+      resolveBootstrapContextForRun({
+        workspaceDir: input.workspaceDir,
+        config: input.config,
+        sessionKey,
+        sessionId: input.sessionId,
+        agentId,
+        chatType: input.chatType,
+        contextMode: input.bootstrapContextMode,
+        runKind: input.bootstrapContextRunKind,
+      });
+    const sessionBootstrap =
+      params.agent === "antigravity" &&
+      !entries.some((entry) => {
+        const key = entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : null;
+        return typeof key === "string" && key.includes(":acp:");
+      })
+        ? await resolveBootstrap()
+        : undefined;
+    assertActive();
+    const systemPromptAppend =
+      sessionBootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`).join("\n\n") ||
+      undefined;
+    const prepared = await retryStaleHandle(
+      (launch: typeof contained) => prepareSession(launch, systemPromptAppend),
+      contained,
+      closeLoopback,
+    );
     antigravity = prepared.advertisesAntigravity;
     const steerable = (await runtime.getCapabilities({ handle: prepared.handle })).steer === true;
     if (!steerable) {
@@ -996,18 +1027,15 @@ export async function runAcpHarnessAttempt(params: {
       admission?.entryId ??
       entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
       input.runId;
-    const bootstrap = !lastRequestId
-      ? await resolveBootstrapContextForRun({
-          workspaceDir: input.workspaceDir,
-          config: input.config,
-          sessionKey,
-          sessionId: input.sessionId,
-          agentId,
-          chatType: input.chatType,
-          contextMode: input.bootstrapContextMode,
-          runKind: input.bootstrapContextRunKind,
-        })
-      : undefined;
+    const bootstrapAppended =
+      systemPromptAppend !== undefined &&
+      !lastRequestId &&
+      (await runtime.advertisesSystemPromptAppend({ handle: prepared.handle }));
+    assertActive();
+    const bootstrap =
+      !lastRequestId && !bootstrapAppended
+        ? (sessionBootstrap ?? (await resolveBootstrap()))
+        : undefined;
     const toolNames = loopback?.toolNames ?? [];
     const targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
@@ -1529,6 +1557,20 @@ export async function runAcpHarnessAttempt(params: {
           if (event.tag === "usage_update" && params.agent === "antigravity") {
             fallbackBoundary = true;
           }
+          const status = event.compaction?.status;
+          if (status && (status === "in_progress") !== compacting) {
+            compacting = status === "in_progress";
+            void Promise.resolve(
+              emit({
+                stream: "compaction",
+                data: compacting
+                  ? { phase: "start" }
+                  : { phase: "end", completed: status === "completed" },
+              }),
+            ).catch((error: unknown) =>
+              log.warn(`compaction observer failed: ${formatErrorMessage(error)}`),
+            );
+          }
         }
       },
       onPromptStarted: () => {
@@ -1652,7 +1694,7 @@ export async function runAcpHarnessAttempt(params: {
       };
     };
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
-      const refreshed = await prepareSession(contained, prepared);
+      const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
       antigravity = refreshed.advertisesAntigravity;
     });

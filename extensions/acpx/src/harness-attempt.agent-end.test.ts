@@ -195,6 +195,7 @@ function makeRuntime() {
     {
       advertisesHttpMcp: vi.fn(async () => false),
       advertisesAntigravity: vi.fn(async () => false),
+      advertisesSystemPromptAppend: vi.fn(async () => false),
       getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
       getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
       setModel: vi.fn(async () => {}),
@@ -486,6 +487,7 @@ function withTools(input = makeInput()) {
 function toolsRuntime() {
   return Object.assign(makeRuntime(), {
     advertisesHttpMcp: vi.fn(async () => true),
+    advertisesSystemPromptAppend: vi.fn(async () => false),
     close: vi.fn(async () => {}),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
@@ -668,6 +670,26 @@ it("gives the native Antigravity launch the turn's tool server although it does 
     bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
   });
 });
+
+it.each([true, false])(
+  "sends a fresh Antigravity session its workspace instructions as a system prompt append (advertised=%s)",
+  async (advertised) => {
+    await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), "WORKSPACE-RULE-7");
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = Object.assign(makeRuntime(), {
+      advertisesSystemPromptAppend: vi.fn(async () => advertised),
+    });
+    const result = await runAttempt(makeInput(), runtime, ["agy", "acp"], "antigravity");
+    expect(result.terminal.kind).toBe("ok");
+    for (const [target] of runtime.ensureSession.mock.calls) {
+      expect(target).toMatchObject({
+        sessionOptions: { systemPrompt: { append: expect.stringContaining("WORKSPACE-RULE-7") } },
+      });
+    }
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText.includes("WORKSPACE-RULE-7")).toBe(!advertised);
+  },
+);
 
 it("attaches the turn's tool server to a replacement Antigravity command only when it advertises HTTP MCP", async () => {
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
@@ -2619,6 +2641,52 @@ it("reports live context occupancy from usage_update without fabricating billing
     (result.lastAssistant as { usage?: { contextUsage?: unknown } } | undefined)?.usage
       ?.contextUsage,
   ).toEqual(expected);
+});
+
+it("reports agent-initiated compaction as compaction progress while the turn runs", async () => {
+  const compacting: boolean[] = [];
+  streamMock.consume.mockImplementation(
+    async (params: { onEvent?: (event: AcpRuntimeEvent) => void }) => {
+      const compaction = (status: string) =>
+        params.onEvent?.({
+          type: "status",
+          text: `compaction ${status}`,
+          tag: "compaction_update",
+          compaction: { compactionId: "c-1", status },
+        });
+      compaction("in_progress");
+      compacting.push(isActiveCompacting());
+      params.onEvent?.({
+        type: "status",
+        text: "compaction summary",
+        tag: "compaction_summary_chunk",
+        compaction: { compactionId: "c-1", summary: "partial" },
+      });
+      compaction("completed");
+      compacting.push(isActiveCompacting());
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+  vi.spyOn(
+    await import("openclaw/plugin-sdk/agent-harness-runtime"),
+    "setActiveEmbeddedRun",
+  ).mockImplementation((_sessionId, registered) => {
+    handle = registered;
+    return undefined as never;
+  });
+  const isActiveCompacting = () => handle?.isCompacting?.() === true;
+  const onAgentEvent = vi.fn();
+  expect((await runAttempt(makeInput({ onAgentEvent }))).terminal.kind).toBe("ok");
+  expect(compacting).toEqual([true, false]);
+  expect(
+    onAgentEvent.mock.calls
+      .map(([event]) => event)
+      .filter((event: { stream: string }) => event.stream === "compaction"),
+  ).toEqual([
+    { stream: "compaction", data: { phase: "start" } },
+    { stream: "compaction", data: { phase: "end", completed: true } },
+  ]);
 });
 
 it("forwards matched per-request usage and reasoning tokens into attemptUsage", async () => {

@@ -9,6 +9,7 @@ import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { resolveSessionMaintenanceConfig } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawPluginService, OpenClawPluginServiceContext } from "../runtime-api.js";
@@ -272,6 +273,7 @@ export function createAcpxRuntimeService(
       const getProbeAgent = () =>
         pluginConfig.probeAgent ??
         getAllowedAgents()?.map(normalizeLowercaseStringOrEmpty).find(Boolean);
+      const sessionStore = createFileSessionStore({ stateDir: pluginConfig.stateDir });
       const startedRuntime = await measureAcpxStartup(ctx, "runtime.create", async () => {
         const names =
           adoption.sessionNames ??
@@ -306,7 +308,7 @@ export function createAcpxRuntimeService(
           openclawGatewayInstanceId: gatewayInstanceId,
           openclawProcessLeaseStore: processLeaseStore,
           openclawWrapperRoot: wrapperRoot,
-          sessionStore: createFileSessionStore({ stateDir: pluginConfig.stateDir }),
+          sessionStore,
           agentRegistry: createAgentRegistry({
             overrides: withNativeCliLaunches(pluginConfig.agents),
           }),
@@ -335,6 +337,21 @@ export function createAcpxRuntimeService(
         params.backendLifecycle.publish(backend);
         ctx.logger.info(`embedded acpx runtime backend registered (cwd: ${pluginConfig.cwd})`);
       });
+      const maintenance = resolveSessionMaintenanceConfig(ctx.config.session?.maintenance);
+      if (params.startupPurpose !== "inspection" && maintenance.mode === "enforce") {
+        void sessionStore.prune({ olderThanMs: maintenance.pruneAfterMs }).then(
+          ({ pruned }) => {
+            if (pruned.length > 0) {
+              ctx.logger.info(`pruned ${pruned.length} closed ACPX session records`);
+            }
+          },
+          (error: unknown) => {
+            ctx.logger.warn(
+              `could not prune closed ACPX session records: ${formatErrorMessage(error)}`,
+            );
+          },
+        );
+      }
 
       if (!shouldProbeRuntime) {
         return;
