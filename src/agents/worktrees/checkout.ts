@@ -25,6 +25,7 @@ import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { lockWorktreeForClone } from "./git-lock.js";
 import {
   commandError,
   worktreePathExists,
@@ -258,6 +259,11 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             return false;
           }
           await registerTemplate(preparing.path, existing.sourceCommit, templateOptions);
+          await using _ = await lockWorktreeForClone(
+            preparing,
+            gitOptions(templateOptions),
+            templateOptions.rollbackGuard,
+          );
           await cloneManagedWorktreeTemplate(
             {
               source: existing,
@@ -562,6 +568,11 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     const markerPath = path.join(options.destination, ".git");
     const marker = await timeWorktreePreparationPhase("checkoutMarker", () =>
       fs.readFile(markerPath),
+    );
+    await using _ = await lockWorktreeForClone(
+      { repoRoot: options.repoRoot, path: options.destination },
+      gitOptions(options),
+      rollbackGuard,
     );
     let destinationRemoved = false;
     let promptPublished = false;

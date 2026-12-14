@@ -95,12 +95,28 @@ export async function assertManagedWorktreeRemovalComplete(
   }
 }
 
-async function runLock(record: ManagedWorktreeRecord, options?: LockOptions) {
+type WorktreeLocation = Pick<ManagedWorktreeRecord, "repoRoot" | "path">;
+
+async function runLock(record: WorktreeLocation, options?: LockOptions) {
   return await runGit(
     record.repoRoot,
     ["worktree", "lock", "--reason", `openclaw pid=${process.pid}`, record.path],
     options,
   );
+}
+
+export async function lockWorktreeForClone(
+  record: WorktreeLocation,
+  options: LockOptions,
+  rollbackGuard: () => void,
+) {
+  const result = await runLock(record, options);
+  if (result.code !== 0) {
+    throw commandError("git worktree lock", result);
+  }
+  return {
+    [Symbol.asyncDispose]: () => unlockWorktree(record, { beforeRun: rollbackGuard }),
+  };
 }
 
 export async function lockWorktreeForProcess(
@@ -127,8 +143,8 @@ export async function lockWorktreeForProcess(
 }
 
 export async function unlockWorktree(
-  record: ManagedWorktreeRecord,
-  options?: Pick<NonNullable<Parameters<typeof runGit>[2]>, "signal" | "beforeRun">,
+  record: WorktreeLocation,
+  options?: LockOptions,
 ): Promise<void> {
   const result = await runGit(record.repoRoot, ["worktree", "unlock", record.path], options);
   if (result.code !== 0) {

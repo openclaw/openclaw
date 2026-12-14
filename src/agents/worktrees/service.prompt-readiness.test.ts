@@ -43,9 +43,16 @@ beforeEach(async () => {
 });
 
 it.each(["ready", "consumer-rejection", "index-failure"])(
-  "publishes cloned prompt files before index finalization (%s)",
+  "publishes cloned prompt files before index finalization despite concurrent Git pruning (%s)",
   async (outcome) => {
     await service.create({ repoRoot: repo, name: "prompt-template", baseRef: "HEAD" });
+    const backend = createCopyWorktreeBackend();
+    const clone = backend.cloneTemplate;
+    backend.cloneTemplate = async (...args) => {
+      await git(repo, "worktree", "prune", "--expire", "now");
+      await clone(...args);
+    };
+    vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
     let promptPath: string | undefined;
     let refreshedAfterPrompt = false;
     const run = commandRunner.runCommandWithTimeout;
@@ -62,6 +69,9 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
       promptPath = facts.path;
       expect(await fs.readFile(path.join(facts.path, "README.md"), "utf8")).toBe("base\n");
       expect(await git(facts.path, "rev-parse", "HEAD")).toBe(facts.commit);
+      expect(await git(facts.path, "symbolic-ref", "HEAD")).toBe(
+        "refs/heads/openclaw/prompt-clone",
+      );
       if (outcome === "consumer-rejection") {
         throw new Error("prompt consumer canceled");
       }
@@ -86,6 +96,8 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
       expect(refreshedAfterPrompt).toBe(true);
       expect(await git(created.path, "status", "--porcelain")).toBe("");
     }
+    expect(clone).toHaveBeenCalled();
     expect(onPromptReady).toHaveBeenCalledOnce();
+    expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("\nlocked");
   },
 );
