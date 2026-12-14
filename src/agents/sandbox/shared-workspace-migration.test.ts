@@ -496,6 +496,7 @@ it.each(["caller", "deadline", "resolution"] as const)(
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     let seenInfo = 0;
     let pending: AbortSignal | undefined;
+    let releaseResolution: (() => void) | undefined;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
       if (
         engine.id === "docker" &&
@@ -504,11 +505,16 @@ it.each(["caller", "deadline", "resolution"] as const)(
       ) {
         pending = options?.signal;
         if (reason === "resolution") {
-          return await new Promise(() => undefined);
+          return await new Promise((resolve) => {
+            releaseResolution = () =>
+              resolve({ code: 0, stdout: "migration-test-daemon", stderr: "" });
+          });
         }
-        return await new Promise((_, reject) =>
-          pending!.addEventListener("abort", () => reject(pending!.reason), { once: true }),
-        );
+        return await new Promise((_, reject) => {
+          pending!.addEventListener("abort", () => reject(new Error("probe aborted")), {
+            once: true,
+          });
+        });
       }
       return await execute(engine, args, options);
     });
@@ -527,6 +533,7 @@ it.each(["caller", "deadline", "resolution"] as const)(
     try {
       await rejected;
     } finally {
+      releaseResolution?.();
       timeout?.mockRestore();
     }
     expect(pending?.aborted).toBe(true);

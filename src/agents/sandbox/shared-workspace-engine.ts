@@ -78,9 +78,12 @@ export async function validateSharedWorkspaceEngineTarget(
   signal?: AbortSignal,
 ): Promise<void> {
   const deadline = AbortSignal.timeout(30_000);
-  signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const operationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (engine.id !== "docker") {
-    await racePromiseWithAbortSignal(validateSandboxContainerEngineTarget(engine, target), signal);
+    await racePromiseWithAbortSignal(
+      validateSandboxContainerEngineTarget(engine, target),
+      operationSignal,
+    );
     return;
   }
   const selected = bindSharedWorkspaceDockerTarget(target);
@@ -88,7 +91,7 @@ export async function validateSharedWorkspaceEngineTarget(
     const result = await execContainer(
       selected,
       ["context", "inspect", target.globalArgs[1]!, "--format", "{{json .Endpoints.docker}}"],
-      { signal },
+      { signal: operationSignal },
     );
     const endpoint: unknown = JSON.parse(result.stdout);
     if (!isRecord(endpoint) || typeof endpoint.Host !== "string") {
@@ -96,7 +99,9 @@ export async function validateSharedWorkspaceEngineTarget(
     }
     assertSupportedDockerEndpoint(endpoint.Host);
   }
-  const result = await execContainer(selected, ["info", "--format", "{{.ID}}"], { signal });
+  const result = await execContainer(selected, ["info", "--format", "{{.ID}}"], {
+    signal: operationSignal,
+  });
   if (`docker:${result.stdout.trim()}` !== target.key) {
     throw new Error("Original Docker daemon changed; recovery retained.");
   }
