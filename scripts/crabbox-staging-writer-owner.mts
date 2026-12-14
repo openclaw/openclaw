@@ -151,7 +151,7 @@ async function ownWriter() {
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
   }
-  const error = child ? await finalizeGroup(child) : undefined;
+  const error = await group;
   if (error !== undefined) {
     console.error("[crabbox] child cleanup failed: " + error);
   }
