@@ -221,7 +221,12 @@ export async function preparePackage(params: {
         prefix,
       );
       const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
-      await renameStagedNpmPackageRoot(path.join(globalRoot, "openclaw"), releaseRoot);
+      await renameStagedNpmPackageRoot(
+        path.join(globalRoot, "openclaw"),
+        releaseRoot,
+        process.platform,
+        deadline,
+      );
       await fs.rm(prefix, { recursive: true });
       await fs.rm(archivePath);
     }
