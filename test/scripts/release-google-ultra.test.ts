@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -10,7 +10,12 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type Workflow = {
   jobs: Record<
     string,
-    { needs?: string[]; uses?: string; steps?: { name: string; run?: string }[] }
+    {
+      needs?: string[];
+      uses?: string;
+      outputs?: Record<string, string>;
+      steps?: { id?: string; name: string; run?: string; with?: Record<string, string> }[];
+    }
   >;
 };
 const releaseChecks = parse(
@@ -128,6 +133,77 @@ describe("Google AI Ultra stable release validation", () => {
       "Expected the upstream Release Checks controller and exact source SHAs",
     );
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "emits only an admitted candidate commit for the credentialed checkout",
+    () => {
+      const lineage = reusable.jobs.admit?.steps?.find((step) => step.id === "lineage");
+      expect(lineage?.run).toBeDefined();
+      expect(reusable.jobs.admit?.outputs?.target_sha).toBe(
+        "${{ steps.lineage.outputs.target_sha }}",
+      );
+      const checkout = reusable.jobs.probe?.steps?.find(
+        (step) => step.name === "Checkout exact selected source",
+      );
+      expect(checkout?.with?.ref).toBe("${{ needs.admit.outputs.target_sha }}");
+
+      const repo = tempDirs.make("ultra-lineage-fixture-");
+      const git = (...args: string[]) =>
+        execFileSync(
+          "git",
+          [
+            "-C",
+            repo,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            ...args,
+          ],
+          { encoding: "utf8" },
+        ).trim();
+      git("init", "--quiet", "--initial-branch=main");
+      git("commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "candidate");
+      const candidate = git("rev-parse", "HEAD");
+      git("checkout", "--quiet", "-b", "not-admitted");
+      git("commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "not on main");
+      const rejected = git("rev-parse", "HEAD");
+      const q = "a".repeat(40);
+      const ref = "refs/heads/release-ci/aaaaaaaaaaaa-1";
+      for (const target of [candidate, rejected]) {
+        const temp = tempDirs.make("ultra-admit-");
+        const output = join(temp, "output");
+        const result = spawnSync("bash", ["-c", lineage?.run ?? "false"], {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: "url." + repo + ".insteadOf",
+            GIT_CONFIG_VALUE_0: "https://github.com/openclaw/openclaw.git",
+            GITHUB_REPOSITORY: "openclaw/openclaw",
+            GITHUB_EVENT_NAME: "workflow_dispatch",
+            GITHUB_REF: ref,
+            GITHUB_SHA: q,
+            CALLER_WORKFLOW:
+              "openclaw/openclaw/.github/workflows/openclaw-release-checks.yml@" + ref,
+            QUALIFICATION_SHA: q,
+            PROBE_JOB: JSON.stringify({ workflow_sha: q }),
+            TARGET_SHA: target,
+            CONTEXT_REF: "",
+            RUNNER_TEMP: temp,
+            GITHUB_OUTPUT: output,
+          },
+        });
+        if (target === candidate) {
+          expect(result.status, result.stderr).toBe(0);
+          expect(readFileSync(output, "utf8")).toBe("target_sha=" + candidate + "\n");
+        } else {
+          expect(result.status).toBeGreaterThan(0);
+          expect(existsSync(output)).toBe(false);
+        }
+      }
+    },
+  );
 
   it.skipIf(process.platform !== "linux")(
     "rejects missing OAuth despite ambient keys",

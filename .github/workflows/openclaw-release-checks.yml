@@ -3513,6 +3513,7 @@ jobs:
       - windows_node_prerelease_e2e
       - windows_node_stable_e2e
       - windows_node_main_e2e
+      - google_ultra_release_check
       - live_repo_e2e_release_checks
       - docker_e2e_release_checks
       - package_acceptance_release_checks

@@ -19,8 +19,11 @@ jobs:
     name: Verify the controller and exact release source
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      target_sha: ${{ steps.lineage.outputs.target_sha }}
     steps:
       - name: Verify protected source lineage before runner admission
+        id: lineage
         shell: bash
         env:
           CALLER_WORKFLOW: ${{ github.workflow_ref }}
@@ -55,6 +58,8 @@ jobs:
             echo '::error::Google AI Ultra requires a protected release context ref.' >&2
             exit 1
           fi
+          admitted_sha="$(git rev-parse --verify "$TARGET_SHA^{commit}")"
+          printf 'target_sha=%s\n' "$admitted_sha" >> "$GITHUB_OUTPUT"
 
   probe:
     name: Refresh OAuth and run one Gemini text turn
@@ -71,21 +76,26 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .release-harness
           persist-credentials: false
+      - name: Require the admitted candidate commit
+        shell: bash
+        env:
+          ADMITTED_SHA: ${{ needs.admit.outputs.target_sha }}
+        run: |
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ ]]
       - name: Checkout exact selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.target_sha }}
+          ref: ${{ needs.admit.outputs.target_sha }}
           path: source
           persist-credentials: false
-      - name: Setup Node without shared caches
-        uses: ./.release-harness/.github/actions/setup-node-env
-        with:
-          cache-mode: off
-          install-deps: "false"
-          install-bun: "false"
       - name: Install locked selected-source dependencies
         working-directory: source
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          pnpm --version
+          pnpm install --frozen-lockfile --ignore-scripts
       - name: Run the plan-only probe
         working-directory: source
         shell: bash
