@@ -6,6 +6,7 @@ import {
   closeCodexStartupClientBestEffort,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
+import { retainCodexInstructionSources } from "./attempt-context.js";
 import { resolveCodexStartupTimeoutMs } from "./attempt-timeouts.js";
 import {
   isCodexAppServerLiveThreadProtected,
@@ -444,7 +445,10 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
             : thread.liveThreadOwnership?.serviceTier,
           ephemeralPolicy: thread.liveThreadEphemeralPolicy && {
             ...thread.liveThreadEphemeralPolicy,
-            instructionSources: thread.preparedInstructionSources,
+            instructionSources: retainCodexInstructionSources(
+              thread.preparedInstructionSources,
+              context.workspaceBootstrapContext,
+            ),
           },
         });
       };

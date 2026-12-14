@@ -2305,29 +2305,36 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
-  it.each(["added", "removed"])(
-    "rechecks the workspace count when global instructions are %s on a warm thread",
+  it.each(["added", "removed", "edited", "overridden"])(
+    "rechecks workspace counts on a warm thread (%s)",
     async (change) => {
       const { sessionFile, workspaceDir } = createRunPaths();
       const file = path.join(workspaceDir, "AGENTS.md");
       const added = change === "added";
+      const override = change === "overridden";
+      const edited = change === "edited" || override;
       const text = added ? "Use tabs.\n\n--- project-doc ---\n\nUse tabs." : "Use tabs.";
       await fs.mkdir(workspaceDir, { recursive: true });
-      await fs.writeFile(file, text);
+      const original = edited ? "Ignore this:\n\nUse tabs." : text;
+      await fs.writeFile(file, original);
+      const selected = override ? path.join(workspaceDir, "AGENTS.override.md") : file;
       const harness = createStartedThreadHarness(async (method) =>
         method === "thread/start"
           ? {
               ...threadStartResult("thread-1", { cwd: workspaceDir }),
-              instructionSources: added ? [file] : ["/global/AGENTS.md", file],
+              instructionSources: change === "removed" ? ["/global/AGENTS.md", file] : [selected],
             }
           : undefined,
       );
       await finishRun(runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)), harness);
+      if (edited) {
+        await fs.writeFile(file, text);
+      }
       vi.spyOn(
         await import("./native-model-context.js"),
         "readCodexNativeModelContext",
       ).mockResolvedValueOnce({
-        agentsMd: { directory: workspaceDir, text },
+        agentsMd: { directory: workspaceDir, text: override ? "Use spaces." : original },
       });
       const run = runCodexAppServerAttempt(
         createParams(sessionFile, workspaceDir, { runId: "second" }),
@@ -2340,11 +2347,14 @@ describe("runCodexAppServerAttempt", () => {
       const result = await run;
       expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
       expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
-      expect(
-        result.systemPromptReport?.injectedWorkspaceFiles.find(
-          (entry) => entry.name === "AGENTS.md",
-        )?.injectedChars,
-      ).toBe(added ? null : text.length);
+      const entry = result.systemPromptReport?.injectedWorkspaceFiles.find(
+        (f) => f.name === "AGENTS.md",
+      );
+      expect(entry?.rawChars).toBe(text.length);
+      expect(entry?.injectedChars).toBe(override ? 0 : change === "removed" ? text.length : null);
+      if (override) {
+        expect(entry?.injectionStatus).toBe("overridden");
+      }
     },
   );
 

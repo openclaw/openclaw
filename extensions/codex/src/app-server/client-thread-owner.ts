@@ -33,7 +33,10 @@ export function isThreadBackgroundOnly(
 }
 
 export type CodexEphemeralThreadPolicy = {
-  instructionSources?: readonly string[] | { observedPaths: readonly string[] } | null;
+  instructionSources?:
+    | readonly string[]
+    | { observedPaths: readonly string[]; workspaceHashes?: ReadonlyMap<string, string> }
+    | null;
   autoCompactTokenLimit?: number;
   autoCompactTokenLimitScope?: string;
   baseInstructions?: string;

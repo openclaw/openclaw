@@ -289,9 +289,32 @@ function stableJsonHash(value: JsonValue): string {
   return sha256Text(JSON.stringify(stabilizeJsonValue(value)) ?? "null");
 }
 
+export function retainCodexInstructionSources(
+  sources: CodexEphemeralThreadPolicy["instructionSources"],
+  context: CodexWorkspaceBootstrapContext,
+): CodexEphemeralThreadPolicy["instructionSources"] {
+  if (!sources || ("observedPaths" in sources && sources.workspaceHashes)) {
+    return sources;
+  }
+  const workspaceHashes = new Map<string, string>();
+  for (const file of context.bootstrapFiles) {
+    if (
+      !file.missing &&
+      CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(getCodexContextFileBasename(file.path))
+    ) {
+      workspaceHashes.set(instructionPathKey(file.path), sha256Text(file.content ?? ""));
+    }
+  }
+  return {
+    observedPaths: "observedPaths" in sources ? sources.observedPaths : sources,
+    workspaceHashes,
+  };
+}
+
 function matchInstructionSource(
   params: Parameters<typeof buildCodexSystemPromptReport>[0],
   filePath: string,
+  content: string,
 ) {
   const { instructionSources } = params;
   if (!instructionSources) {
@@ -311,6 +334,14 @@ function matchInstructionSource(
   );
   const index = sources.lastIndexOf(instructionPathKey(target));
   if (index >= 0) {
+    if (
+      observed &&
+      instructionSources.workspaceHashes &&
+      params.nativeModelContext?.agentsMd?.text &&
+      instructionSources.workspaceHashes.get(instructionPathKey(filePath)) !== sha256Text(content)
+    ) {
+      return "unlisted";
+    }
     if (index !== sources.length - 1) {
       return "earlier";
     }
@@ -374,7 +405,7 @@ function buildCodexBootstrapInjectionStats(
       injected === undefined &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
-      const source = matchInstructionSource(params, pathValue);
+      const source = matchInstructionSource(params, pathValue, file.content ?? "");
       const overridden = source === "overridden";
       const nativeText = params.nativeModelContext?.agentsMd?.text;
       const recorded = nativeText?.trimEnd();
