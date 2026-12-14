@@ -41,7 +41,7 @@ function readEffortMap(value: unknown): Record<string, string> | undefined {
     const normalized = key.trim().toLowerCase();
     const level = canonicalLevels.has(normalized) ? normalized : key;
     if (key === level || !efforts.has(level)) {
-      efforts.set(level, effort);
+      efforts.set(level, effort.trim());
     }
   }
   return efforts.size ? Object.fromEntries(efforts) : undefined;
@@ -132,7 +132,9 @@ export function resolveThinkingProfile(
           const effort = level === "adaptive" ? mapping?.high : mapping?.[level];
           if (
             level === "adaptive" &&
-            (mapping?.medium !== effort ||
+            (context.thinkingLevelMap?.high === null ||
+              context.thinkingLevelMap?.medium === null ||
+              mapping?.medium !== effort ||
               (mapping?.adaptive !== undefined && mapping.adaptive !== effort))
           ) {
             return false;

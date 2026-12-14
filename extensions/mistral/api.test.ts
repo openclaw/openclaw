@@ -498,6 +498,22 @@ describe("Mistral thinking controls", () => {
       },
     })?.levels.map(({ id }) => id);
     expect(levels).not.toContain("adaptive");
+    const excluded = resolveThinkingProfile({
+      ...context,
+      modelId: MISTRAL_SMALL_LATEST_ID,
+      thinkingLevelMap: { high: null },
+      compat: { reasoningEffortMap: { xhigh: "none" } },
+    })?.levels.map(({ id }) => id);
+    expect(excluded).not.toContain("adaptive");
+  });
+
+  it("matches padded mapped efforts against the accepted list", () => {
+    const levels = resolveThinkingProfile({
+      ...context,
+      modelId: "custom",
+      compat: { supportedReasoningEfforts: ["high"], reasoningEffortMap: { high: " high " } },
+    })?.levels.map(({ id }) => id);
+    expect(levels).toContain("high");
   });
 
   it("keeps Large 4 controls after a partial effort override", () => {
