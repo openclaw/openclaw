@@ -593,6 +593,22 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
+  it("rejects a direct client claiming an offline MCP name from an empty listing", async () => {
+    const { input, prepare, appendCustomEntryAsync } = createHistoryFixture();
+    const alias = "weather__probe";
+    await appendCustomEntryAsync("openclaw.system-prompt", {
+      historyId: null,
+      tools: [],
+      unresolvedToolNames: [alias],
+    });
+    input.bundleTools.clientTools = [createClientToolDefinition(alias)];
+    await prepare();
+    const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
+    expect(() => prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt })).toThrow(
+      `client tool name conflict: ${alias}`,
+    );
+  });
+
   it("keeps a client function callable when a legacy MCP name needs a new suffix", async () => {
     const { input, prepare } = createFixture();
     const tool = createMcpStubTool("weather", "probe");

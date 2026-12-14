@@ -46,6 +46,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
   pinTools?: (tools: AgentTool[]) => AgentTool[];
+  readReservedMcpNames?: () => string[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
   sessionAgentId: string;
@@ -186,11 +187,14 @@ export function prepareEmbeddedAttemptClientTools(params: {
         tools: (params.clientTools ?? []).filter((tool) =>
           directClientNames.has((tool.function?.name ?? "").trim()),
         ),
-        existingToolNames: effectiveTools
-          .filter(
-            (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
-          )
-          .map((tool) => tool.name),
+        existingToolNames: [
+          ...(params.readReservedMcpNames?.() ?? []),
+          ...effectiveTools
+            .filter(
+              (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
+            )
+            .map((tool) => tool.name),
+        ],
       });
       if (finalClientToolNameConflicts.length > 0) {
         throw new Error(

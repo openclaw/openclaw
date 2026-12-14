@@ -46,6 +46,7 @@ import {
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
 import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
+import { isUnverifiedMcpName } from "../session-tool-definition.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -436,6 +437,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
               pinTools,
+              readReservedMcpNames: () => {
+                const names = forkPin ? forkPin.unresolvedToolNames : snapshot?.bindings?.keys();
+                return Array.from(names ?? []).filter((name) => isUnverifiedMcpName(name));
+              },
               replaySafetyOptions,
               sandboxSessionKey,
               sessionAgentId,
