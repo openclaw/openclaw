@@ -243,11 +243,16 @@ export async function assertNoSystemGatewayOwnershipForActivation(
   }
 }
 
+type SystemdGatewayCommand = GatewayServiceCommandConfig & {
+  environment: GatewayServiceEnv;
+  knownLauncher: boolean;
+};
+
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
   options?: SystemdDiscoveryOptions,
-): Promise<(GatewayServiceCommandConfig & { environment: GatewayServiceEnv }) | null> {
+): Promise<SystemdGatewayCommand | null> {
   let command: GatewayServiceCommandConfig | null;
   const { onAccountMismatch, ...readOptions } = options ?? {};
   try {
@@ -303,22 +308,28 @@ async function readSystemdGatewayCommand(
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv, homedir: accountHome });
   }
   const programArguments = runtime ? profile.argv : [executable, ...profile.argv.slice(2)];
+  options?.checkDeadline?.();
   const entrypointIndex = resolveServiceEntrypointIndex(programArguments);
+  options?.checkDeadline?.();
   if (entrypointIndex !== undefined && programArguments[entrypointIndex + 1] === "node") {
     return null;
   }
-  return { ...command, programArguments, environment: serviceEnv };
+  return {
+    ...command,
+    programArguments,
+    environment: serviceEnv,
+    knownLauncher: runtime || entrypointIndex === 0,
+  };
 }
 
 async function inspectSystemdGatewayCommandLayout(
-  command: GatewayServiceCommandConfig,
+  command: SystemdGatewayCommand,
   checkDeadline?: () => void,
 ): Promise<string> {
-  const executable = command.programArguments[0] ?? "";
-  const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
-  const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
-  const layout = await summarizeGatewayServiceLayout(command, checkDeadline);
-  if (!layout?.packageRoot || (!runtime && entrypointIndex !== 0)) {
+  if (
+    !command.knownLauncher ||
+    !(await summarizeGatewayServiceLayout(command, checkDeadline))?.packageRoot
+  ) {
     throw new Error("Systemd Gateway launcher identity is unknown. Set OPENCLAW_SYSTEMD_UNIT.");
   }
   if (!command.sourcePath) {
