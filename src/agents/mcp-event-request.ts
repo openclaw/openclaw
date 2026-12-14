@@ -88,6 +88,33 @@ function readMcpParamDeclarations(inputSchema: unknown): {
 }
 
 /**
+ * SEP-3415: a client MUST exclude an event type whose `x-mcp-header` annotations break the
+ * transport's constraints from the `events/list` result, and SHOULD log a warning. This applies
+ * the same scan that governs the request headers, so the catalog never offers an event type that
+ * subscribe would refuse. A result of an unexpected shape passes through for the caller to reject.
+ */
+function omitMcpEventTypesWithInvalidHeaders(list: unknown): unknown {
+  if (!isRecord(list) || !Array.isArray(list.events)) {
+    return list;
+  }
+  const events = list.events.filter((event: unknown) => {
+    if (!isRecord(event)) {
+      return true;
+    }
+    const { faults } = readMcpParamDeclarations(event.inputSchema);
+    if (faults.length === 0) {
+      return true;
+    }
+    const name = typeof event.name === "string" ? event.name.slice(0, 64) : "(unnamed)";
+    logWarn(
+      "Ignoring MCP event type " + JSON.stringify(name) + ": inputSchema is invalid: " + faults[0],
+    );
+    return false;
+  });
+  return events.length === list.events.length ? list : { ...list, events };
+}
+
+/**
  * Mcp-Name and Mcp-Param-* headers SEP-3415 requires on the requests that carry an event name.
  * A schema with a forbidden annotation fails poll, subscribe and refresh, because the event type must
  * not be offered. Unsubscribe still goes out with the valid headers so cleanup is not stranded.
@@ -131,6 +158,7 @@ function buildMcpEventRoutingHeaders(
   return headers;
 }
 
+/** Carries the JSON-RPC `code` so a caller across the plugin boundary can test it structurally. */
 class McpEventRequestError extends Error {
   constructor(
     readonly code: number,
@@ -241,7 +269,7 @@ export async function requestMcpEvent(params: {
     void sending.catch(response.reject);
     const result = await response.promise;
     assertCurrent();
-    return result;
+    return params.method === "events/list" ? omitMcpEventTypesWithInvalidHeaders(result) : result;
   } catch (error) {
     if (error instanceof McpEventRequestError) {
       throw error;

@@ -427,6 +427,40 @@ it("polls only the persisted source's event and arguments, with no cleanup ident
   }
   await expect(prepared.unsubscribe(signal)).rejects.toThrow("no captured");
 });
+it("snapshots the routing schema with the arguments when the request is made", async () => {
+  const prepared = await prepare();
+  const inputSchema = {
+    type: "object",
+    properties: { calendar: { type: "string", "x-mcp-header": "Calendar" } },
+  };
+  const pending = prepared.request(
+    "events/subscribe",
+    { ...subscription, arguments: subscription.arguments },
+    signal,
+    inputSchema,
+  );
+  // A caller that updates its cached schema in place after the call must not change the headers.
+  inputSchema.properties.calendar["x-mcp-header"] = "Renamed";
+  await pending;
+  expect(mocks.request.mock.lastCall?.[0].inputSchema).toEqual({
+    type: "object",
+    properties: { calendar: { type: "string", "x-mcp-header": "Calendar" } },
+  });
+  await prepared.unsubscribe(signal, inputSchema);
+});
+it("keeps the call forms that predate the routing schema working", async () => {
+  const prepared = await prepare();
+  await prepared.request(
+    "events/subscribe",
+    { ...subscription, arguments: subscription.arguments },
+    signal,
+  );
+  expect(mocks.request.mock.lastCall?.[0]).toMatchObject({ method: "events/subscribe" });
+  expect(mocks.request.mock.lastCall?.[0].inputSchema).toBeUndefined();
+  await prepared.unsubscribe(signal);
+  expect(mocks.request.mock.lastCall?.[0]).toMatchObject({ method: "events/unsubscribe" });
+  expect(mocks.request.mock.lastCall?.[0].inputSchema).toBeUndefined();
+});
 it("preserves cleanup on unknown subscribe outcome and rejects post-revocation success", async () => {
   const prepared = await prepare();
   mocks.request.mockImplementationOnce(async () => {

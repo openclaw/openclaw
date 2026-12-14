@@ -275,3 +275,59 @@ it("sends any finite number as its string form, like the SDK does for tool param
   );
   expect(headers["mcp-param-ratio"]).toBe("1.5");
 });
+
+it("leaves an event type with a forbidden annotation out of the events/list result and warns", async () => {
+  const valid = { name: "incident.created", delivery: ["webhook"], inputSchema };
+  const invalid = {
+    name: "score.changed",
+    delivery: ["webhook"],
+    inputSchema: {
+      type: "object",
+      properties: { score: { type: "number", "x-mcp-header": "Score" } },
+    },
+  };
+  mocks.fetch.mockImplementation(async (_url, init) => {
+    assert(typeof init?.body === "string", "Expected a JSON string request body");
+    const body = JSON.parse(init.body) as { id: string };
+    return new Response(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { events: [valid, invalid], nextCursor: "next" },
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  });
+  const result = await requestMcpEvent({
+    serverName: "incidents",
+    server,
+    method: "events/list",
+    assertCurrent: () => {},
+  });
+  expect(result).toEqual({ events: [valid], nextCursor: "next" });
+  expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('"score.changed"'));
+});
+
+it("surfaces HeaderMismatch with its JSON-RPC code so a caller can re-list the event type", async () => {
+  mocks.fetch.mockImplementation(async (_url, init) => {
+    assert(typeof init?.body === "string", "Expected a JSON string request body");
+    const body = JSON.parse(init.body) as { id: string };
+    return new Response(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        error: { code: -32020, message: "HeaderMismatch" },
+      }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+  });
+  await expect(
+    requestMcpEvent({
+      serverName: "incidents",
+      server,
+      method: "events/subscribe",
+      params: { name: "incident.created", arguments: {} },
+      assertCurrent: () => {},
+    }),
+  ).rejects.toMatchObject({ code: -32020 });
+});

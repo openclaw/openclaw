@@ -22,7 +22,12 @@ import {
 import { createMcpEventsState, type McpEventsState, type SubscriptionBinding } from "./state.js";
 import type { EventSourceSnapshot, McpEventsDependencies } from "./types.js";
 
+/** JSON-RPC code SEP-3415 assigns to HeaderMismatch. */
+const HEADER_MISMATCH_CODE = -32020;
+
 export type LiveBinding = SourceBinding & {
+  /** Set after HeaderMismatch so the next attempt re-reads the event type before it subscribes. */
+  staleDefinition?: boolean;
   pending?: Promise<void>;
   writes: Promise<void>;
 };
@@ -429,7 +434,8 @@ export class McpEventsService {
       await this.authority.refresh(binding);
       const source = binding.source!;
       const guard = this.authority.guard(binding);
-      if (binding.facts.status === "active") {
+      if (binding.facts.status === "active" || binding.staleDefinition) {
+        const rotate = binding.facts.status === "active";
         const definition = await this.readDefinition(
           source,
           binding.facts.definition.name,
@@ -437,8 +443,11 @@ export class McpEventsService {
         );
         await this.mutate(binding, (facts) => {
           facts.definition = definition;
-          facts.pendingSecret ??= createSigningSecret();
+          if (rotate) {
+            facts.pendingSecret ??= createSigningSecret();
+          }
         });
+        binding.staleDefinition = false;
       }
       const secret = binding.facts.pendingSecret ?? binding.facts.secret;
       if (!secret) {
@@ -576,6 +585,10 @@ export class McpEventsService {
   ) {
     if (!binding.live || this.signal.aborted) {
       return;
+    }
+    // SEP-3415: after HeaderMismatch the server's event type may have changed, so re-list it.
+    if (record(error)?.code === HEADER_MISMATCH_CODE) {
+      binding.staleDefinition = true;
     }
     if (error instanceof SourceRevokedError) {
       await this.revoke(binding, "source_unavailable");

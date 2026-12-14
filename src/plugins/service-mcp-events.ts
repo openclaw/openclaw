@@ -437,6 +437,10 @@ export function createPluginServiceMcpEvents(params: {
             }
           }
           const requestParams = structuredClone(originalParams);
+          // The schema decides the routing headers, so it is snapshotted with the arguments at the
+          // call boundary: a caller that edits its cached schema afterwards cannot change them.
+          const schemaSnapshot =
+            inputSchema === undefined ? undefined : structuredClone(inputSchema);
           const admitted = current;
           const context = params.resolveGatewayContext?.();
           const cron = params.getCron();
@@ -567,7 +571,7 @@ export function createPluginServiceMcpEvents(params: {
                 serverName: input.serverName,
                 method,
                 params: wireParams,
-                inputSchema,
+                inputSchema: schemaSnapshot,
                 signal,
                 assertCurrent: connection.assertCurrent,
               });
