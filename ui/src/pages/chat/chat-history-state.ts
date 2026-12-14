@@ -2,6 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -292,10 +293,20 @@ function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
 }
 
 export function ownsChatInputHistory(state: ChatState): boolean {
-  return Boolean(
-    state.currentSessionId &&
-    getAcceptedPaneHistory(state, false)?.sessionId === state.currentSessionId,
-  );
+  const accepted = chatHistoryRequests(state).acceptedHistory;
+  if (
+    !state.currentSessionId ||
+    accepted?.sessionId !== state.currentSessionId ||
+    accepted.sessions !== state.sessions ||
+    !matchesChatHistoryTarget(state, accepted.sessionKey, accepted.requestAgentId)
+  ) {
+    return false;
+  }
+  if (accepted.client === state.client) {
+    return true;
+  }
+  const scope = state.chatInputRecall?.pending && readOfflineStorageScope(state);
+  return Boolean(scope && scope === readOfflineStorageScope(accepted));
 }
 
 export function getAcceptedChatHistorySession(state: ChatState) {

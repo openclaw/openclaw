@@ -381,7 +381,7 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
-  it.each(["failed", "interrupted", "edited", "other error"])(
+  it.each(["failed", "interrupted", "edited", "other error", "other owner"])(
     "resumes only the requested full message after reconnect: %s",
     async (action) => {
       const preview = {
@@ -395,13 +395,10 @@ describe("chat pane connection lifecycle", () => {
         .fn()
         .mockReturnValueOnce(first.promise)
         .mockResolvedValue({ ok: true, message: { role: "user", content: "Notes in full" } });
-      const { pane, state } = reconnectPane(history, { "chat.message.get": load });
+      const { pane, state, request } = reconnectPane(history, { "chat.message.get": load });
       const connected = pane.context.gateway.snapshot;
-      pane.applyGatewaySnapshot(connected);
-      await waitForSolid(() => {
-        expect(state.currentSessionId).toBe("retained");
-        expect(state.chatLoading).toBe(false);
-      });
+      await loadChatHistory(state, { startup: true });
+      expect(state.currentSessionId).toBe("retained");
       state.handleChatDraftChange("Unsent");
       const press = (key: "ArrowUp" | "ArrowDown") =>
         state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
@@ -419,9 +416,14 @@ describe("chat pane connection lifecycle", () => {
       } else if (action === "failed") {
         expect(await press("ArrowUp")).toBe(false);
       }
-      pane.applyGatewaySnapshot(connected);
-      await waitForSolid(() => expect(state.chatLoading).toBe(false));
-      if (action === "edited" || action === "other error") {
+      const client = action === "failed" ? connected.client : createTestGatewayClient(request);
+      if (action === "other owner") {
+        Object.defineProperty(client, "recoveryScope", { value: "another-owner" });
+      }
+      const startup = vi.spyOn(pane, "deferSessionHydrationUntilTranscript");
+      pane.applyGatewaySnapshot({ ...connected, client });
+      expect(await startup.mock.calls[0]![1]).toBe(true);
+      if (action === "edited" || action === "other error" || action === "other owner") {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
         if (action === "other error") {
           expect(state.lastError).toBe("Another request failed");
