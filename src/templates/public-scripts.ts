@@ -97,7 +97,12 @@ export async function separatePublicTemplateScripts(
     if (purpose === "publish" && !text) {
       throw new Error("Only text scripts can be shared in a Template.");
     }
-    if (purpose === "publish" && !marker && !scriptPath.test(target)) {
+    if (
+      purpose === "publish" &&
+      !marker &&
+      !scriptPath.test(target) &&
+      !executableScript(target, stat.mode)
+    ) {
       throw new Error(
         `Keep the script extension in the destination name for ${target} or start the file with an interpreter line (#!).`,
       );
@@ -150,6 +155,7 @@ export async function separatePublicTemplateScripts(
       kept.push(file);
     }
   }
+  const skillFiles: string[] = [];
   for (const bundle of bundles) {
     if (bundle.kind !== "skill") {
       continue;
@@ -160,12 +166,12 @@ export async function separatePublicTemplateScripts(
       bundle.snapshot,
     );
     for (const file of bundle.snapshot.files) {
-      if (file.path !== "SKILL.md") {
-        await separate(
-          bundle.path + "/" + file.path,
-          "skills/" + installId + "/" + file.path,
-          "skill",
-        );
+      const target = "skills/" + installId + "/" + file.path;
+      if (
+        file.path === "SKILL.md" ||
+        !(await separate(bundle.path + "/" + file.path, target, "skill"))
+      ) {
+        skillFiles.push(target);
       }
     }
   }
@@ -213,6 +219,7 @@ export async function separatePublicTemplateScripts(
     : undefined;
   const targets = new Set(
     [
+      ...skillFiles,
       ...kept.map((f) => f.path),
       ...Object.keys(manifest.workspace.bootstrapFiles),
       "CLAW.md",

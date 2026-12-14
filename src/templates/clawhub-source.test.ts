@@ -908,6 +908,9 @@ describe("verified ClawHub Template source", () => {
       "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
     );
     await fs.writeFile(path.join(skill, "scripts/README.md"), "Cite sources.", { mode: 0o755 });
+    const blocked = path.join(fixtureRoot, "template-scripts/skills/cite/scripts/README.md");
+    await fs.mkdir(blocked, { recursive: true });
+    await fs.writeFile(path.join(blocked, "brief.py"), "print(1)");
     await fs.writeFile(path.join(skill, "scripts/image.png"), Buffer.from([137, 80, 78, 71, 0]));
     await fs.writeFile(path.join(skill, "scripts/run"), "#!/bin/sh\necho hello");
     const { value } = await resolveSource({
