@@ -1496,7 +1496,7 @@ struct ChatOutboxStatusLabel: View {
     private var modeTitle: LocalizedStringResource? {
         switch self.queueMode {
         case .steer: "Steer"
-        case .followup: "Queue next"
+        case .followup: LocalizedStringResource("Queue next")
         case nil: nil
         }
     }
