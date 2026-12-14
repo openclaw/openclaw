@@ -169,8 +169,18 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     ownership: { unitName: `${legacy}.service` },
   });
-  files = [userPath(legacy)];
   marker(`${current}@gateway`);
+  read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
+  await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({
+    kind: "dueling",
+    system: { unitName: `${current}@gateway.service` },
+  });
+  check.mockResolvedValueOnce();
+  read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
+    reason: "systemd-competing-managers",
+  });
+  files = [userPath(legacy)];
   for (const selector of [undefined, legacy]) {
     await expect(
       findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }),

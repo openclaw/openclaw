@@ -12,6 +12,7 @@ import { withFileLock } from "../infra/file-lock.js";
 import { canonicalPathFromExistingAncestor, findExistingAncestor } from "../infra/fs-safe.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import {
   readServiceFileState,
   type GatewayServiceDefinitionTransactionHooks,
@@ -293,8 +294,10 @@ export async function readSystemdDefinitionMutationCapability(
           if (hasCommandProcessCleanupError(error)) {
             throw error;
           }
-          const owned =
-            isSystemSystemdOwnershipError(error) && error.ownership.status !== "unverifiable";
+          const owned = isSystemSystemdOwnershipError(error)
+            ? error.ownership.status !== "unverifiable"
+            : error instanceof ServiceOwnershipRefusalError &&
+              error.reason === "systemd-competing-managers";
           if (owned) {
             return { kind: "sealed", reason: "system-owned" };
           }
