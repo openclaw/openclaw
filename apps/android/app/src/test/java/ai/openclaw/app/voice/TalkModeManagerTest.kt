@@ -2156,11 +2156,16 @@ class TalkModeManagerTest {
         currentRecognizer().triggerOnResults(recognitionResults("continue"))
         advanceTalkSilence(proof)
         awaitTalkWork(proof) { sends.isNotEmpty() && history.isNotEmpty() }
+        finishNativeReplyAndResume(proof)
         assertEquals(listOf(true, false), lookups.toList())
         for (params in listOf(sends.single(), history.first())) {
           assertEquals(JsonPrimitive("agent:main:Legacy"), params["sessionKey"])
           assertFalse("agentId" in params)
         }
+        proof.manager.setEnabled(false)
+        proof.manager.setEnabled(true, sessionKey = "agent:main:another")
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        assertEquals(listOf(true, false, true, false), lookups.toList())
       }
     }
 
@@ -2190,36 +2195,58 @@ class TalkModeManagerTest {
         assertEquals("native-talk-turn", readPrivateField(manager, "pendingRunId"))
         deliver("native-talk-turn", "agent:ops:server-assigned")
         assertNull(readPrivateField(manager, "pendingRunId"))
-        assertEquals("agent:ops:server-assigned", readPrivateField(manager, "resolvedCallKey"))
-        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        finishNativeReplyAndResume(proof)
+        val generation = playbackGeneration(manager).get()
+        deliver("typed", "agent:ops:new")
+        assertEquals(generation, playbackGeneration(manager).get())
+        deliver("typed", "agent:ops:server-assigned")
+        assertEquals(generation + 1, playbackGeneration(manager).get())
       }
     }
 
   @Test
   fun nativeTalkAcceptsResolvedBareFinalWithoutAdvertisedResolver() =
     runBlocking {
+      val firstLookup = CompletableDeferred<Unit>()
       withNativeTalk(
         enable = { it.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy") },
         chatAck = """{"runId":"native-talk-turn","status":"started"}""",
         interceptRequest = { request, socket ->
           if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
             val id = request.getValue("id").jsonPrimitive.content
-            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"Legacy","agentId":"ops"}}""")
+            if (firstLookup.complete(Unit)) {
+              socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"Legacy","agentId":"ops"}}""")
+            } else {
+              socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAVAILABLE","message":"Unexpected second lookup"}}""")
+            }
             true
           } else {
             false
           }
         },
-      ) { proof, _ ->
+      ) { proof, sends ->
         currentRecognizer().triggerOnResults(recognitionResults("continue"))
         advanceTalkSilence(proof)
         awaitTalkWork(proof) { readPrivateField(proof.manager, "pendingRunId") == "native-talk-turn" }
         val event = chatFinalPayload("native-talk-turn", "reply").replace("\"main\"", "\"Legacy\"")
         proof.manager.handleGatewayEvent("chat", event)
         assertNull(readPrivateField(proof.manager, "pendingRunId"))
-        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        finishNativeReplyAndResume(proof)
+        currentRecognizer().triggerOnResults(recognitionResults("one more"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { sends.size == 2 }
+        assertEquals(JsonPrimitive("Legacy"), sends.last()["sessionKey"])
       }
     }
+
+  private suspend fun finishNativeReplyAndResume(proof: RealtimePlaybackProof) {
+    awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+    completeRemoteSynthesis(proof.synthesizer)
+    awaitTalkWork(proof) { proof.player.playCalls == 1 }
+    proof.player.finished.complete(Unit)
+    awaitTalkWork(proof) { proof.manager.isListening.value || !proof.manager.isEnabled.value }
+    assertTrue("Native Talk must keep listening after a reply", proof.manager.isListening.value)
+  }
 
   private suspend fun withNativeTalk(
     enable: (TalkModeManager) -> Unit = { it.setEnabled(true) },

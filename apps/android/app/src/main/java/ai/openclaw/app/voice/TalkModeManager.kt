@@ -351,6 +351,8 @@ class TalkModeManager internal constructor(
 
   @Volatile private var resolvedCallKey: String? = null
 
+  @Volatile private var nativeCallKeyChecked = false
+
   private val callSessionKey get() = if (_isEnabled.value) enabledSessionKey ?: mainSessionKey else mainSessionKey
   private val nativeSessionKey get() = if (finishingPttCaptureId != null) mainSessionKey else callSessionKey
   private val speechLocale get() = configCache.get().value.speechLocale
@@ -488,6 +490,7 @@ class TalkModeManager internal constructor(
     synchronized(realtimeCapturePauseLock) {
       if (_isEnabled.value == enabled) return
       resolvedCallKey = null
+      nativeCallKeyChecked = false
       selectedChatKey = selectedKey?.takeUnless { it.equals("global", true) || it.equals("main", true) || it == sessionKey }
       enabledSessionKey = sessionKey?.trim()?.takeIf { it.isNotEmpty() }
       if (enabled) finishChimesLocked()
@@ -1575,18 +1578,19 @@ class TalkModeManager internal constructor(
       disableRealtimeModeAndNotifyOwner(generation, nativeText("Speech recognizer unavailable"))
       return
     }
-    // Resolve once per selected call, never on the independent push-to-talk send path.
-    val pinned = enabledSessionKey
+    // A missing row is a completed lookup too. The call's own final can still supply its canonical key.
+    val lookupKey = enabledSessionKey?.takeIf { !nativeCallKeyChecked && it.startsWith("agent:") }
     val resolved =
-      if (pinned != null && pinned.startsWith("agent:")) {
+      lookupKey?.let { key ->
         val lease = session.captureRequestLease(gatewayStableId()) ?: error("Gateway not connected")
-        resolveChatKey(lease, pinned, selectedChatKey ?: pinned)
-      } else {
-        null
+        resolveChatKey(lease, key, selectedChatKey ?: key)
       }
     synchronized(realtimeCapturePauseLock) {
       if (generation != startGeneration.get() || !_isEnabled.value || stopRequested) return
-      resolvedCallKey = resolved
+      if (lookupKey != null) {
+        resolvedCallKey = resolved
+        nativeCallKeyChecked = true
+      }
       retireRecognizer()
     }
     audioRetirement.await()
