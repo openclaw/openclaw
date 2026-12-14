@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveFfmpegBin } from "openclaw/plugin-sdk/media-ffmpeg";
 import { transcribeAudioFile } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { ProviderHttpError } from "openclaw/plugin-sdk/provider-http";
+import { postTranscriptionRequest, ProviderHttpError } from "openclaw/plugin-sdk/provider-http";
 import { withEnvAsync, withServer, withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isSpeechReadyWav } from "./audio-transcription.js";
@@ -21,6 +21,11 @@ vi.mock("node:dns/promises", async (importOriginal) => {
   >();
   const overrides = { lookup: vi.fn(actual.lookup) };
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
+
+vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/provider-http")>();
+  return { ...actual, postTranscriptionRequest: vi.fn(actual.postTranscriptionRequest) };
 });
 
 const SPEECH_MODEL = "hf.co/nvidia/nemotron-speech-streaming-en-0.6b";
@@ -156,6 +161,19 @@ function endpointCfg(params: {
 
 function withLlmmanEnv<T>(run: () => Promise<T>, apiKey?: string): Promise<T> {
   return withTempHome(async () => await run(), { env: { LLMMAN_API_KEY: apiKey } });
+}
+
+async function captureStrictUpload<T>(run: () => Promise<T>) {
+  const upload = vi.mocked(postTranscriptionRequest);
+  upload.mockClear();
+  upload.mockImplementationOnce(async () => ({
+    response: new Response(JSON.stringify({ text: "strict transcript" })),
+    finalUrl: "http://llmman-box.example:17434/v1/audio/transcriptions",
+    release: async () => {},
+  }));
+  const result = await run();
+  expect(upload).toHaveBeenCalledTimes(1);
+  return { result, params: upload.mock.calls[0]![0] };
 }
 
 function transcribeWithContext(params: {
@@ -625,15 +643,23 @@ describe("llmman speech to text provider", () => {
             providerBaseUrl: "http://127.0.0.1:1/v1",
             apiKey: "daemon-key",
           });
-          await withLlmmanEnv(() =>
-            transcribeWithContext({
-              fetchFn,
-              baseUrl,
-              cfg,
-              request: { allowPrivateNetwork: false },
-              timeoutMs: 300,
-            }),
-          ).catch(() => undefined);
+          const { result, params } = await captureStrictUpload(() =>
+            withLlmmanEnv(() =>
+              transcribeWithContext({
+                fetchFn,
+                baseUrl,
+                cfg,
+                request: { allowPrivateNetwork: false },
+              }),
+            ),
+          );
+          expect(result).toMatchObject({ ok: true, value: { text: "strict transcript" } });
+          expect(params).toMatchObject({
+            mode: "strict",
+            allowPrivateNetwork: false,
+            fetchFn: globalThis.fetch,
+          });
+          expect(params.dispatcherPolicy).toBeUndefined();
           expect(fetchFn).not.toHaveBeenCalled();
           await withLlmmanEnv(() => transcribeWithContext({ fetchFn, baseUrl, cfg }));
           expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -776,18 +802,21 @@ describe("llmman speech to text provider", () => {
         it("does not use the proxy for a name that resolves publicly when private access is refused", async () => {
           resolveTo("93.184.216.34");
           await withProxy(async ({ proxyLines, daemonLines, env }) => {
-            await withTempHome(
-              async () =>
-                await transcribeWithContext({
-                  fetchFn: fetch,
-                  baseUrl,
-                  cfg: cfg(),
-                  request: { allowPrivateNetwork: false },
-                  timeoutMs: 300,
-                }),
-              { env: { LLMMAN_API_KEY: undefined, ...env } },
-            ).catch(() => undefined);
-            expect(lookup).toHaveBeenCalledWith(NAME, { all: true });
+            const { result, params } = await captureStrictUpload(() =>
+              withTempHome(
+                async () =>
+                  await transcribeWithContext({
+                    fetchFn: fetch,
+                    baseUrl,
+                    cfg: cfg(),
+                    request: { allowPrivateNetwork: false },
+                  }),
+                { env: { LLMMAN_API_KEY: undefined, ...env } },
+              ),
+            );
+            expect(result).toMatchObject({ ok: true, value: { text: "strict transcript" } });
+            expect(params).toMatchObject({ mode: "strict", allowPrivateNetwork: false });
+            expect(params.dispatcherPolicy).toBeUndefined();
             expect(proxyLines).toEqual([]);
             expect(daemonLines).toEqual([]);
           });
