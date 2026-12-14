@@ -209,6 +209,7 @@ with the same approved node ID:
               ask: "off",
               allowReadPaths: ["/workspace", "/workspace/**"],
               allowWritePaths: ["/workspace", "/workspace/**"],
+              denyPaths: ["/workspace/secrets/**"],
               followSymlinks: false,
             },
           },
@@ -219,9 +220,10 @@ with the same approved node ID:
 }
 ```
 
-The example grants read and write access to the whole node workspace, including
-hidden paths. Use a dedicated workspace with no unrelated private files. The
-root entry permits operations on the directory itself; `/**` covers its contents.
+The example grants read and write access to the whole node workspace, with
+`denyPaths` carving out `/workspace/secrets/**` as an exception. Use a dedicated
+workspace with no unrelated private files. The root entry permits operations on
+the directory itself; `/**` covers its contents.
 The grants cover these operations:
 
 | Operation                          | Required commands                                   | Paths covered by the example                                              |
@@ -242,6 +244,17 @@ OpenClaw creates and checks their ownership markers.
 node policy, access is denied. `ask` defaults to `off`, and `followSymlinks`
 defaults to `false`; both are explicit here. Memory and Skills need existing
 path grants, so do not use `ask: "always"` for this setup.
+
+Two more node-policy keys bound access. `denyPaths` is a list of exact or glob
+paths that always deny: a match returns `POLICY_DENIED` with `askable: false`,
+so it wins over `allowReadPaths`/`allowWritePaths`, over `ask: "always"`, and over
+standing grants or interactive approvals for that path — this cuts holes inside a
+broad allow like the `/workspace/**` example above. `maxBytes` sets a per-node
+byte cap, rounded down to a whole number with a minimum of `1`; leave it unset
+for no per-node cap. For individual file transfers the cap applies to the file
+size; for `dir.fetch` it applies to the compressed archive size, so a directory
+of highly compressible files can transfer under a cap smaller than any single
+file. The gateway still applies its own workspace byte budget.
 
 The Gateway command allowlist, approved node command surface, and file-path
 policy are separate checks. A command deny or saved node command restriction
