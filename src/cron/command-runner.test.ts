@@ -490,6 +490,31 @@ it("keeps a failed command's stderr diagnostics without interpreting reply marke
 
 it.each([
   {
+    stderr: "Output:\n\n    first line\n    NO_REPLY\n",
+    announcement: "Output:\n\n    first line\n    NO_REPLY",
+  },
+  {
+    stderr: "Output:\n\n~~~text\nNO_REPLY\n~~~\n\nNO_REPLY\n",
+    announcement: "Output:\n\n~~~text\nNO_REPLY\n~~~",
+  },
+])(
+  "keeps a literal marker inside failed command code blocks: %#",
+  async ({ stderr, announcement }) => {
+    const result = await runNode(
+      `process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1))`,
+      { timeoutSeconds: 5 },
+      123,
+    );
+    expect(result).toMatchObject({
+      status: "error",
+      summary: stderr.trim(),
+      announcementText: announcement,
+    });
+  },
+);
+
+it.each([
+  {
     script: `
       if (process.platform === "linux") {
         require("node:child_process").spawn("sleep", ["20"], { stdio: "inherit" }).unref();

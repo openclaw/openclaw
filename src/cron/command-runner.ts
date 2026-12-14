@@ -1,10 +1,7 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { applyMarkdownTextEdits } from "../../packages/markdown-core/src/ir-spans.js";
 import { scanReasoningTags } from "../../packages/markdown-core/src/reasoning-tags-batch.js";
-import {
-  prepareAgentRunReplyText,
-  prepareAgentRunTerminalReply,
-} from "../agents/agent-run-terminal-reply.js";
+import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
@@ -120,6 +117,18 @@ function escapeCommandReasoningTags(text: string | undefined): string | undefine
   return applyMarkdownTextEdits(text, edits).text;
 }
 
+function stripFailedCommandReplyMarkers(text: string): string {
+  const trailing = /(?:^|\r?\n)[ \t]*NO_REPLY[ \t\r\n]*$/iu.exec(text);
+  let end = text.length;
+  if (trailing) {
+    const markerIndex = trailing.index + trailing[0].search(/\S/u);
+    if (!isInsideCode(markerIndex, findCodeRegions(text))) {
+      end = trailing.index;
+    }
+  }
+  return text.slice(0, end).replace(/^NO_REPLY(?:\r?\n|$)/iu, "");
+}
+
 function prepareCronCommandOutput(
   result: SpawnResult,
   status: CronRunStatus,
@@ -141,8 +150,8 @@ function prepareCronCommandOutput(
   if (status === "error") {
     const announcement = buildCronCommandSummary({
       ...streams,
-      stdout: prepareAgentRunReplyText(streams.stdout) ?? "",
-      stderr: prepareAgentRunReplyText(streams.stderr) ?? "",
+      stdout: stripFailedCommandReplyMarkers(streams.stdout),
+      stderr: stripFailedCommandReplyMarkers(streams.stderr),
     });
     return {
       summary: buildCronCommandSummary(streams),
