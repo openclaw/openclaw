@@ -722,6 +722,8 @@ bounded retries, the sidebar still shows the list error and offers **Retry**.
 
 On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
 
+Expand a conversation on the Sessions page to open its loaded subagents. Subagents never appear as separate conversations, even when a search, filter, or page leaves out their parent. **Select all** selects conversations only.
+
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,
 or been replaced are deselected. A replacement never inherits the old session's
