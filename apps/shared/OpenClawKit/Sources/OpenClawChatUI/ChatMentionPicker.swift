@@ -111,10 +111,24 @@ extension OpenClawChatViewModel {
 /// The list of people to mention, above the composer.
 struct ChatMentionPickerList: View {
     let viewModel: OpenClawChatViewModel
-    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .body) private var scaledRowHeight: CGFloat = 44
+    /// How far down the screen the card ends, which is the space left above the composer.
+    @State private var spaceAbove: CGFloat = .infinity
+    /// Edges with more people past them; only those fade.
+    @State private var hiddenEdges: Edge.Set = []
 
-    /// Rows shown before the list scrolls inside its card.
-    static let visibleRows = 3
+    /// Rows the card shows before it scrolls; the half row says there is more.
+    static let visibleRows: CGFloat = 3.5
+    private static let verticalPadding: CGFloat = 4
+
+    private var rowHeight: CGFloat {
+        max(44, self.scaledRowHeight)
+    }
+
+    /// Three and a half rows, but never more than half of the space above the composer.
+    private var limit: CGFloat {
+        min(self.rowHeight * Self.visibleRows + Self.verticalPadding * 2, self.spaceAbove / 2)
+    }
 
     var body: some View {
         let query = self.viewModel.composerMentionQuery
@@ -130,21 +144,37 @@ struct ChatMentionPickerList: View {
     private func list(_ candidates: [OpenClawChatMentionCandidate]) -> some View {
         if !candidates.isEmpty {
             let shown = Array(candidates.prefix(5))
-            Group {
-                if shown.count > Self.visibleRows {
-                    // Half of the next row shows, so the list reads as one that scrolls.
-                    ScrollView { self.rows(shown) }
-                        .frame(height: self.rowHeight * (CGFloat(Self.visibleRows) + 0.5) + 4)
-                } else {
-                    self.rows(shown)
+            let height = CGFloat(shown.count) * self.rowHeight + Self.verticalPadding * 2
+            ScrollView { self.rows(shown) }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.never)
+                .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+                    var edges: Edge.Set = []
+                    if geometry.visibleRect.minY > 1 { edges.insert(.top) }
+                    if geometry.visibleRect.maxY < geometry.contentSize.height - 1 { edges.insert(.bottom) }
+                    return edges
+                } action: { _, edges in self.hiddenEdges = edges }
+                .mask { self.fade }
+                .frame(height: min(height, self.limit))
+                .chatComposerSuggestionSurface()
+                .padding(.horizontal, 4)
+                .padding(.bottom, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                    self.spaceAbove = $0
                 }
-            }
-            .chatComposerSuggestionSurface()
-            .padding(.horizontal, 4)
-            .padding(.bottom, 6)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Text("People to mention"))
-            .accessibilityIdentifier("chat-mention-picker")
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("People to mention"))
+                .accessibilityIdentifier("chat-mention-picker")
+        }
+    }
+
+    private var fade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: self.hiddenEdges.contains(.top) ? 12 : 0)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: self.hiddenEdges.contains(.bottom) ? 16 : 0)
         }
     }
 
@@ -168,7 +198,7 @@ struct ChatMentionPickerList: View {
                 .accessibilityIdentifier("chat-mention-\(candidate.profileId)")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, Self.verticalPadding)
     }
 }
 #endif
