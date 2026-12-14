@@ -371,11 +371,11 @@ it("edits the requester’s personal automations from any conversation without b
     () => true,
   );
   try {
-    const legacyWatch = (ownerId?: string) =>
+    const legacyWatch = (ownerId?: string, enabled = false) =>
       cronService.add(
         {
           name: "Unsealed legacy watch",
-          enabled: false,
+          enabled,
           agentId: "main",
           schedule: { kind: "every", everyMs: 60_000 },
           sessionTarget: "isolated",
@@ -408,22 +408,36 @@ it("edits the requester’s personal automations from any conversation without b
       expect((await cronService.readJob(unsealed.id))?.operatorSource).toBeUndefined();
     }
     const legacy = expectDefined(await cronService.readJob(unsealed.id), "legacy watch");
-    const enable = (job: typeof legacy, patch: Record<string, unknown>) =>
+    const saveLegacy = (job: typeof legacy, patch: Record<string, unknown>) =>
       adminUpdate(job.id, patch, resolveCronJobConfigRevision(job));
+    const active = await legacyWatch(alice, true);
+    await saveLegacy(active, {
+      enabled: true,
+      name: active.name,
+      payload: { kind: "agentTurn", message: "Legacy work" },
+      schedule: { kind: "every", everyMs: 120_000 },
+    });
+    const rescheduled = (await fixture.read()).find((job) => job.id === active.id);
+    expect(rescheduled).toMatchObject({
+      enabled: true,
+      ownerProfileId: alice,
+      schedule: { everyMs: 120_000 },
+    });
+    expect(rescheduled?.operatorSource).toBeUndefined();
     const before = await fixture.read();
     expect(legacy.ownerProfileId).toBe(alice);
     for (const patch of [
       { enabled: true },
       { enabled: true, name: legacy.name, payload: legacy.payload },
     ]) {
-      await expect(enable(legacy, patch)).rejects.toMatchObject({
+      await expect(saveLegacy(legacy, patch)).rejects.toMatchObject({
         message: expect.stringMatching(/ask the automation.s owner to enable it/i),
         details: { code: "automation-owner-enable-required" },
       });
       expect(await cronService.readJob(legacy.id)).toEqual(legacy);
       expect(await fixture.read()).toEqual(before);
     }
-    await enable(legacy, {
+    await saveLegacy(legacy, {
       enabled: true,
       name: legacy.name,
       payload: { ...legacy.payload, message: "Updated work" },
@@ -434,7 +448,7 @@ it("edits the requester’s personal automations from any conversation without b
     for (const ownerId of [bob, undefined]) {
       const job = await legacyWatch(ownerId);
       expect(job.ownerProfileId).toBe(ownerId);
-      await enable(job, { enabled: true, name: job.name, payload: job.payload });
+      await saveLegacy(job, { enabled: true, name: job.name, payload: job.payload });
       expect((await fixture.read()).find((j) => j.id === job.id)).toMatchObject({
         enabled: true,
         operatorSource: { source: { snapshot: { profileId: bob } } },

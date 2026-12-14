@@ -498,11 +498,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       const participantControl =
         controlOnly && !replacesToolCap && sealed?.source.snapshot.participationCeiling;
-      const legacyActivation =
-        !sealed && !currentJob.ownerTransferPending && patch.enabled === true;
+      const legacyEnable = !sealed && !currentJob.ownerTransferPending && patch.enabled === true;
       if (!takingOwnership && currentJob.ownerProfileId === nextJob.ownerProfileId) {
-        if (dashboard && controlOnly && legacyActivation && !requiresStreamExec) {
-          if (currentJob.ownerProfileId && !isHumanCronJobOwner(client, currentJob)) {
+        if (dashboard && controlOnly && legacyEnable && !requiresStreamExec) {
+          if (
+            currentJob.enabled &&
+            currentJob.payload.kind === "agentTurn" &&
+            !currentJob.trigger
+          ) {
+            keepExecutionSource = true;
+          } else if (currentJob.ownerProfileId && !isHumanCronJobOwner(client, currentJob)) {
             throw operatorRefusalTypeError(
               "automation-owner-enable-required",
               "enable this automation",
