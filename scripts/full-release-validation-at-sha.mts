@@ -1106,12 +1106,14 @@ function assertAdmissionContract(admissionWorkflowSha: string, preflightFirst: b
     !preflightFirst || workflow?.env?.RELEASE_PREFLIGHT_FIRST_CONTRACT === "1",
     `Admission SHA ${admissionWorkflowSha} does not support preflight_first; select a supporting P before dispatch.`,
   );
+  return workflow?.env?.RELEASE_RETAINED_PUBLICATION_ARTIFACTS_CONTRACT === "1";
 }
 
 function verifyMainAdmissionAdvance(
   previousSha: string,
   currentSha: string,
   preflightFirst: boolean,
+  publicationArtifactPinned: boolean,
 ) {
   requireDispatch(
     resolveTrustedWorkflowSha(currentSha, "main") === currentSha,
@@ -1121,7 +1123,13 @@ function verifyMainAdmissionAdvance(
     runStatus("git", ["merge-base", "--is-ancestor", previousSha, currentSha]).status === 0,
     `Main tip ${currentSha} does not descend from selected P ${previousSha}`,
   );
-  assertAdmissionContract(currentSha, preflightFirst);
+  const supportsRetainedArtifacts = assertAdmissionContract(currentSha, preflightFirst);
+  requireDispatch(
+    !publicationArtifactPinned ||
+      supportsRetainedArtifacts ||
+      !assertAdmissionContract(previousSha, preflightFirst),
+    `Admission SHA ${currentSha} dropped the retained publication artifact contract`,
+  );
 }
 
 function requireDispatch(condition: unknown, message: string): asserts condition {
@@ -2598,26 +2606,35 @@ async function main() {
     ? resolveSha(args.workflowSha || targetSha)
     : resolveTrustedWorkflowSha(args.workflowSha, args.trustedWorkflowRef);
   const trustedWorkflowHarness = assertTrustedWorkflowHarness(workflowSha);
-  const discoverPublicationArtifacts =
-    candidateOwned &&
-    publicationIntent.publicationSelection !== null &&
-    trustedWorkflowHarness.contract !== "1" &&
-    args.inputs.rerun_group === "all" &&
-    args.inputs.reuse_evidence === "true" &&
-    !args.specifiedInputs.includes("publication_artifact_source_json");
+  const candidateWorkflow = candidateOwned
+    ? parseYaml(run("git", ["show", `${workflowSha}:${TRUSTED_WORKFLOW_PATH}`]))
+    : undefined;
   if (candidateOwned) {
-    const workflow = parseYaml(run("git", ["show", `${workflowSha}:${TRUSTED_WORKFLOW_PATH}`]));
     requireDispatch(
-      workflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
+      candidateWorkflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
       "Candidate lacks the frozen qualification admission contract; deliberately backport it, never fall back to main",
     );
   }
   const admissionWorkflowSha = candidateOwned
     ? resolveTrustedWorkflowSha(args.admissionWorkflowSha, args.admissionWorkflowRef)
     : undefined;
-  if (admissionWorkflowSha) {
+  const admissionSupportsRetainedArtifacts =
+    admissionWorkflowSha !== undefined &&
     assertAdmissionContract(admissionWorkflowSha, args.inputs.preflight_first === "true");
-  }
+  const retainedArtifactReaders =
+    admissionSupportsRetainedArtifacts &&
+    candidateWorkflow?.env?.RELEASE_RETAINED_PUBLICATION_ARTIFACTS_CONTRACT === "1";
+  requireDispatch(
+    !args.inputs.publication_artifact_source_json || retainedArtifactReaders,
+    "Publication artifact pins require RELEASE_RETAINED_PUBLICATION_ARTIFACTS_CONTRACT=1 on both frozen P and Q; update tooling or remove the pin.",
+  );
+  const discoverPublicationArtifacts =
+    retainedArtifactReaders &&
+    publicationIntent.publicationSelection !== null &&
+    trustedWorkflowHarness.contract !== "1" &&
+    args.inputs.rerun_group === "all" &&
+    args.inputs.reuse_evidence === "true" &&
+    !args.specifiedInputs.includes("publication_artifact_source_json");
   if (args.inputs.rerun_group !== "build-only") {
     if (args.skipLocalMockPreflight) {
       console.warn(

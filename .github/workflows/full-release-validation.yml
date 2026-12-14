@@ -184,6 +184,7 @@ env:
   FULL_RELEASE_LANE_INPUTS_CONTRACT: "1"
   FULL_RELEASE_PREFLIGHT_FIRST_CONTRACT: "1"
   FULL_RELEASE_ARTIFACT_RECOVERY_CONTRACT: "2"
+  RELEASE_RETAINED_PUBLICATION_ARTIFACTS_CONTRACT: "1"
   CHILD_EVIDENCE_REUSE: ${{ inputs.reuse_evidence && inputs.rerun_group == 'all' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-ci/')) }}
 
 jobs:

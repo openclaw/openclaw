@@ -240,6 +240,71 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(dispatches(f)).toEqual([]);
   });
 
+  it.each(["P", "Q", "advancing P"])(
+    "requires the declared artifact contract on %s only for pins",
+    (reader) => {
+      const path =
+        reader === "Q"
+          ? ".github/workflows/full-release-validation.yml"
+          : ".github/workflows/openclaw-release-prepare.yml";
+      const oldWorkflow = readFileSync(path, "utf8").replace(
+        '  RELEASE_RETAINED_PUBLICATION_ARTIFACTS_CONTRACT: "1"\n',
+        "",
+      );
+      const fixture = createDispatchFixture({
+        candidateOwned: true,
+        targetSource: reader === "Q" ? { [path]: oldWorkflow } : undefined,
+      });
+      if (reader !== "Q") {
+        writeFileSync(join(fixture.checkout, path), oldWorkflow);
+        runGit(fixture.checkout, [
+          "commit",
+          "-am",
+          "fixture: admission before retained artifact contract",
+        ]);
+        runGit(fixture.checkout, ["push", "origin", "main"]);
+      }
+      const args = [
+        ...(reader === "P"
+          ? ["--admission-workflow-sha", runGit(fixture.checkout, ["rev-parse", "HEAD"])]
+          : []),
+        "-f",
+        "validation_purpose=publish",
+        "-f",
+        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+      ];
+      const rejected = fixture.run([
+        ...args,
+        "-f",
+        'publication_artifact_source_json={"runId":"51","runAttempt":1}',
+      ]);
+      expectDispatchFailure(
+        rejected,
+        reader === "advancing P"
+          ? "dropped the retained publication artifact contract"
+          : "Publication artifact pins require",
+      );
+      expect(dispatches(fixture)).toEqual([]);
+      expect(fixture.refs()).toEqual([]);
+      if (reader === "advancing P") {
+        return;
+      }
+      const fresh = fixture.run([...args, "--dry-run"]);
+      expect(fresh.status, fresh.stderr).toBe(0);
+      expect(fresh.stdout).toContain("Evidence reuse preview: start fresh");
+      expect(dispatches(fixture)).toEqual([]);
+      expect(
+        fixture
+          .calls()
+          .some(
+            (call) =>
+              ghApiEndpoint(call) === Q.replace("/dispatches", "/runs") &&
+              call.includes("status=completed"),
+          ),
+      ).toBe(false);
+    },
+  );
+
   it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
     const f = createDispatchFixture({
       candidateOwned: true,

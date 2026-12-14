@@ -40,7 +40,12 @@ type QualificationDispatchClient = {
   readApi: (endpoint: string, fields?: string[]) => string;
   postApi: (args: string[]) => string;
   httpStatus: (response: string) => number;
-  verifyMainAdvance?: (previousSha: string, currentSha: string, preflightFirst: boolean) => void;
+  verifyMainAdvance?: (
+    previousSha: string,
+    currentSha: string,
+    preflightFirst: boolean,
+    publicationArtifactPinned: boolean,
+  ) => void;
 };
 const MAX_ADMISSION_MAIN_ADVANCES = 3;
 function stringValue(value: unknown): string {
@@ -548,11 +553,14 @@ export async function qualifyAdmission(
         "Admission tooling ref moved before dispatch",
       );
       try {
+        const { laneInputs } = decodePublicationDispatchEnvelope(
+          record.request.inputs.trusted_workflow_json,
+        );
         client.verifyMainAdvance(
           workflowSha,
           currentSha,
-          decodePublicationDispatchEnvelope(record.request.inputs.trusted_workflow_json).laneInputs
-            ?.preflight_first === "true",
+          laneInputs?.preflight_first === "true",
+          Boolean(laneInputs?.publication_artifact_source_json),
         );
       } catch (error) {
         throw new Error(

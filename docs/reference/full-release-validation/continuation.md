@@ -72,8 +72,11 @@ and receipts. An explicit `publication_artifact_source_json` takes precedence;
 an empty value opts out without disabling ordinary evidence reuse.
 
 Automatic discovery can retain the original bytes for a changed upgrade baseline
-when the survivor scenarios still require the same preparation recipes. Use
-current admission and qualification tooling for a new pin. The new admission,
+when the survivor scenarios still require the same preparation recipes. New pins
+require `RELEASE_RETAINED_PUBLICATION_ARTIFACTS_CONTRACT=1` on both admission
+and qualification workflows. Without that declaration, ordinary unpinned
+qualification remains available and an explicit pin is rejected before dispatch.
+The new admission,
 execution plan, and affected child checks use the new baselines; the original
 producer receipt is not rewritten or treated as evidence for those checks.
 Changes to packaging or publication identity still reject the source. The
