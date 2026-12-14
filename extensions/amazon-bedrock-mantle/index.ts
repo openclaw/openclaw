@@ -13,7 +13,7 @@ import {
   resolveMantleRuntimeBearerToken,
   resolveMantleSonnet5Cost,
 } from "./discovery.js";
-import { createMantleAnthropicStreamFn } from "./mantle-anthropic.runtime.js";
+import { createMantleAnthropicStreamFn, resolveMantleReply } from "./mantle-anthropic.runtime.js";
 
 const MANTLE_OPUS_5_COST = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 
@@ -68,6 +68,7 @@ export default definePluginEntry({
       prepareRuntimeAuthV2: resolveMantleRuntimeBearerToken,
       normalizeResolvedModel: normalizeMantleResolvedModel,
       supportsSystemPromptCacheBoundary: true,
+      resolveRequestOutputTokens: (model, options) => resolveMantleReply(model, options).maxTokens,
       createStreamFn: ({ model }) =>
         model.api === "anthropic-messages" ? createMantleAnthropicStreamFn() : undefined,
       matchesContextOverflowError: ({ errorMessage }) =>

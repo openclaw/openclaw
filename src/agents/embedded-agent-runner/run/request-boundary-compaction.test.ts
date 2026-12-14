@@ -928,6 +928,13 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     [model, { maxTokens: 512 }, true, false],
     [model, { maxTokens: 512 }, true, true],
+    [
+      { ...model, api: "openai-completions", provider: "lmstudio", maxTokens: 8_192 },
+      { maxTokens: 128, reasoning: "off" },
+      true,
+      false,
+      "lmstudio",
+    ],
     [google, googleOff, true, false, "google"],
     [{ ...google, api: "google-vertex" }, googleOff, true, false, "google"],
     [
@@ -988,7 +995,8 @@ describe("warm text compaction at the request boundary", () => {
         })(f.session.agent.streamFn, selected, { messages }, options, {
           requestIndex: 1,
           messageCount: messages.length,
-          contextTokens: outputProvider === undefined ? 6_988 : 6_100,
+          contextTokens:
+            outputProvider === undefined || outputProvider === "lmstudio" ? 6_988 : 6_100,
         });
       };
       await expect(send()).resolves.toBeUndefined();
