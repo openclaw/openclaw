@@ -183,7 +183,12 @@ async function run(source) {
   );
   process.env = createGatewayBenchEnv(home, configPath, {
     startupTrace: false,
-    caseEnv: { ...inherited, OPENCLAW_STATE_DIR: directory, OPENCLAW_SKIP_CHANNELS: "1" },
+    caseEnv: {
+      ...inherited,
+      OPENCLAW_STATE_DIR: directory,
+      OPENCLAW_SKIP_CHANNELS: "1",
+      OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(source, "extensions"),
+    },
   });
   const bytes = Buffer.concat([
     Buffer.from("Synthetic Knowledge import proof 🌱\n".repeat(4096)),
@@ -233,6 +238,7 @@ async function run(source) {
     transportHead: git(source, "HEAD"),
     tree: git(source, "HEAD^{tree}"),
     workloadSha256: hash(readFileSync(script)),
+    accessSha256: hash(readFileSync(path.join(source, "extensions/knowledge/src/access.ts"))),
     bytes: bytes.length,
     sha256,
     load: loadavg(),
@@ -495,6 +501,11 @@ async function run(source) {
     peer.start();
     await ready.promise;
     await server.startupSettled;
+    const { getActivePluginRegistry } = await load(source, "src/plugins/runtime.ts");
+    report.pluginSource = getActivePluginRegistry()?.plugins.find(
+      (plugin) => plugin.id === "knowledge",
+    )?.source;
+    assert.equal(report.pluginSource, path.join(source, "extensions/knowledge/index.ts"));
     await ensureMcpLoopbackServer();
     await imports();
     await imports(true);
