@@ -625,13 +625,6 @@ describe("scenario-flow-runner", () => {
       nativeApproval: "unrelated",
     },
     {
-      name: "identical rewrite between the first DONE and completion",
-      deliveries: [{ at: 1030, text: goalDone }],
-      beforeRewrite: goalArtifactText,
-      artifactChangedAt: 1060,
-      receipt: { at: 1070, runId: "continue-run" },
-    },
-    {
       name: "recorded completion and a separate acknowledgment without a receipt",
       sessionCompletedAt: 1020,
       deliveries: [{ at: 1030, text: goalDone }],
@@ -670,6 +663,24 @@ describe("scenario-flow-runner", () => {
     },
   ] satisfies (GoalFlowOrder & { name: string })[])("retains $name", async (order) => {
     await expect(runGoalFlow(order).result).resolves.toMatchObject({ status: "pass" });
+  });
+
+  it.each([
+    { name: "approval after publication", approvalAt: 1040, preview: [] },
+    {
+      name: "discarded preview",
+      approvalAt: undefined,
+      preview: [{ at: 1015, text: goalDone, deleted: true }],
+    },
+  ])("keeps the first retained write across an identical rewrite with $name", async (order) => {
+    const { result } = runGoalFlow({
+      deliveries: [...order.preview, { at: 1030, text: goalDone }],
+      beforeRewrite: goalArtifactText,
+      artifactChangedAt: 1060,
+      sessionCompletedAt: 1070,
+      approvalAt: order.approvalAt,
+    });
+    await expect(result).resolves.toMatchObject({ status: "pass" });
   });
 
   it.each([

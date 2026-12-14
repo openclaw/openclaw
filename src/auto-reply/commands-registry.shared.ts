@@ -7,11 +7,7 @@ import type {
   CommandTier,
 } from "./commands-registry.types.js";
 import { parseActivationCommand } from "./group-activation.js";
-import {
-  parseSendPolicyCommandBody,
-  parseSlashCommandOrNull,
-  splitCommandAction,
-} from "./reply/commands-slash-parse.js";
+import { parseSendPolicyCommandBody, splitCommandAction } from "./reply/commands-slash-parse.js";
 import { BASE_THINKING_LEVELS, type ThinkLevel } from "./thinking.shared.js";
 
 type ListThinkingLevels = (
@@ -176,15 +172,14 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
     }),
     defineBuiltinCommand("goal", "Show or control the current goal.", "status", "standard", {
-      activeRunSafe: (args) => splitCommandAction(args, "status").action === "status",
+      activeRunSafe: (args) => splitCommandAction(args.trim(), "status").action === "status",
       modelIndependent: (args) => {
-        const parsed = parseSlashCommandOrNull(`/goal ${args}`, "/goal", "status");
+        const { action, args: rest } = splitCommandAction(args.trim(), "status");
         return (
-          parsed !== null &&
-          (["status", "edit", "pause", "complete", "done", "block", "blocked", "clear"].includes(
-            parsed.action,
+          ["status", "edit", "pause", "complete", "done", "block", "blocked", "clear"].includes(
+            action,
           ) ||
-            (["start", "set", "create"].includes(parsed.action) && !parsed.args))
+          (["start", "set", "create"].includes(action) && !rest)
         );
       },
       args: [
@@ -381,11 +376,11 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("acp", "Manage ACP sessions and runtime options.", "management", "power", {
       modelIndependent: (args) => {
-        const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help");
-        return parsed !== null && (parsed.action !== "steer" || !parsed.args);
+        const { action, args: rest } = splitCommandAction(args.trim(), "help");
+        return action !== "steer" || !rest;
       },
       activeRunSafe: (args) => {
-        const action = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help")?.action;
+        const { action } = splitCommandAction(args.trim(), "help");
         return action === "cancel" || action === "sessions" || action === "help";
       },
       args: [

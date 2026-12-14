@@ -125,25 +125,26 @@ flow:
             senderName: QA Goal Operator
             text: continue
           saveAs: continueInbound
-        - set: firstDoneFile
+        - set: doneFiles
+          value:
+            expr: new Map()
+        - set: continueReply
           value:
             expr: >-
-              ({
-                snapshot: state.waitFor({
-                  kind: "message-text", direction: "outbound", textIncludes: config.doneMarker,
-                  timeoutMs: liveTurnTimeoutMs(env, 90000)
-                }).then(async (message) => {
-                  const contents = await fs.readFile(artifactPath, "utf8");
-                  const stat = await fs.stat(artifactPath);
-                  return { message, contents, at: Math.max(stat.mtimeMs, stat.ctimeMs) };
-                }).catch(() => undefined)
-              })
-        - call: waitForCompletedQaReply
-          args:
-            - ref: state
-            - ref: continueInbound
-            - expr: liveTurnTimeoutMs(env, 90000)
-          saveAs: continueReply
+              await (async () => {
+                const stop = state.observeOutbound((cursor, message) => {
+                  if (!message.text.includes(config.doneMarker)) return;
+                  doneFiles.set(cursor, fs.readFile(artifactPath, "utf8").then(async (contents) => {
+                    const stat = await fs.stat(artifactPath);
+                    return { contents, at: Math.max(stat.mtimeMs, stat.ctimeMs) };
+                  }).catch(() => undefined));
+                });
+                try {
+                  return await waitForCompletedQaReply(state, continueInbound, liveTurnTimeoutMs(env, 90000));
+                } finally {
+                  stop();
+                }
+              })()
         - assert:
             expr: continueReply.text.trim().length > 0
             message:
@@ -284,21 +285,19 @@ flow:
         - set: artifactStat
           value:
             expr: await fs.stat(artifactPath)
-        - set: publishedAt
+        - set: finalWriteAt
           value:
             expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs)
-        - assert:
+        - set: firstDoneFile
+          value:
+            expr: await doneFiles.get(deadlineMarker.cursor)
+        - set: publishedAt
+          value:
             expr: >-
-              publishedAt <= artifactDeadline || (publishedAt <= completionAt && await (async () => {
-                const first = await firstDoneFile.snapshot;
-                return first && first.message.id === deadlineMarker.message.id &&
-                  first.message.accountId === continueInbound.accountId &&
-                  first.message.conversation.id === conversationId &&
-                  first.message.conversation.kind === continueInbound.conversation.kind &&
-                  first.message.threadId === continueInbound.threadId &&
-                  first.at >= continueInbound.timestamp && first.at <= artifactDeadline &&
-                  first.contents === artifact;
-              })())
+              firstDoneFile?.contents === artifact && firstDoneFile.at >= continueInbound.timestamp
+                ? Math.min(firstDoneFile.at, finalWriteAt) : finalWriteAt
+        - assert:
+            expr: finalWriteAt <= completionAt && publishedAt <= artifactDeadline
             message:
               expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${deadlineMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
         - assert:
