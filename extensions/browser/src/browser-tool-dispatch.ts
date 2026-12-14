@@ -224,6 +224,18 @@ export async function executeBrowserTabAction(context: {
   const target = proxyRequest ?? baseUrl;
   const actionOptions = { input: params, target, profile, signal, getConfig };
   const clientOptions = { profile, timeoutMs: toolTimeoutMs, signal };
+  function visibleTabs(tabs: BrowserTab[]) {
+    const hidden =
+      !target || proxyRequest?.isHostFallbackActive()
+        ? getOptionalBrowserStateRuntime()?.loginRequests
+        : undefined;
+    return tabs.filter(
+      (tab) =>
+        !hidden?.has(tab.targetId) &&
+        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
+    );
+  }
+
   async function existingSessionTab(targetUrl: string) {
     const url = URL.parse(targetUrl);
     const sessionKey = resolveBrowserSessionKey(opts?.agentSessionKey, opts?.agentId);
@@ -243,12 +255,13 @@ export async function executeBrowserTabAction(context: {
       profile: hostProfile,
       tabs: matches,
     });
-    if (tracked.length > 1) {
+    const available = visibleTabs(tracked);
+    if (available.length > 1) {
       throw new Error(
         "Several tabs in this conversation have that URL. List the tabs and choose one by targetId.",
       );
     }
-    return tracked[0];
+    return available[0];
   }
 
   async function executeTabsAction(): Promise<AgentToolResult<unknown>> {
@@ -257,15 +270,7 @@ export async function executeBrowserTabAction(context: {
       timeoutMs: toolTimeoutMs,
       signal,
     });
-    const hidden =
-      !target || proxyRequest?.isHostFallbackActive()
-        ? getOptionalBrowserStateRuntime()?.loginRequests
-        : undefined;
-    const tabs = result.tabs.filter(
-      (tab) =>
-        !hidden?.has(tab.targetId) &&
-        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
-    );
+    const tabs = visibleTabs(result.tabs);
     const running = result.running;
     const formattedTabs = tabs.map(formatAgentTab);
     const wrapped = wrapBrowserExternalJson({

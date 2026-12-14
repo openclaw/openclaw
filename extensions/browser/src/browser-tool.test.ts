@@ -2408,6 +2408,13 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
     message: expect.stringContaining("another tab"),
   });
   expect(JSON.stringify(cancelled)).not.toContain("cancelled page");
+  const closedRequest = { targetId: "raw", url: byUrl.targetUrl, title: "Account" };
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [closedRequest] });
+  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([closedRequest]);
+  client.browserOpenTab.mockResolvedValueOnce({ ...closedRequest, targetId: "fresh" });
+  const retry = await tool.execute("retry", { ...byUrl, action: "open", label: "fresh" });
+  expect(retry.details).toMatchObject({ targetId: "fresh" });
+  expect(getBrowserStateRuntime().loginRequests?.has("raw")).toBe(true);
 });
 
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];
