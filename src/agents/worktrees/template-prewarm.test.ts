@@ -22,7 +22,7 @@ import { observeWorktreeBase, resolveWorktreeBase } from "./base-ref.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
-import { ManagedWorktreeService } from "./service.js";
+import { ManagedWorktreeService, managedWorktrees } from "./service.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import * as registry from "./template-registry-async.js";
@@ -227,6 +227,71 @@ it.each([false, true])(
     expect(built).not.toHaveBeenCalled();
   },
 );
+
+it("skips idle discovery for a sandbox-writable source until the config makes it read-only", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("a");
+  const target = await f.advance("advanced\n");
+  const discovered: string[] = [];
+  using _ = observeWorktreeBase((repo, commit) => {
+    if (repo === f.repo) {
+      discovered.push(commit);
+    }
+  });
+  const writable: OpenClawConfig = {
+    ...f.config,
+    agents: {
+      ...f.config.agents,
+      defaults: { sandbox: { mode: "all", workspaceAccess: "rw" } },
+    },
+  };
+  let config = writable;
+  const pass = () =>
+    prewarmLocalWorkspaceTemplates({
+      getConfig: () => config,
+      signal: new AbortController().signal,
+      shouldDefer: async () => false,
+    });
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  const built = vi.mocked(f.backend.createTemplate);
+  clone.mockClear();
+  built.mockClear();
+  f.install.mockClear();
+  await pass();
+  await pass();
+  expect(discovered).toEqual([]);
+  expect(clone).not.toHaveBeenCalled();
+  expect(built).not.toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+
+  config = f.config;
+  await pass();
+  await pass();
+  expect(discovered).toEqual([target]);
+  clone.mockClear();
+  built.mockClear();
+  const second = await f.createSession("b");
+  expect(await git(second.workspaceDir, "rev-parse", "HEAD")).toBe(target);
+  expect(clone).toHaveBeenCalledTimes(1);
+  expect(built).not.toHaveBeenCalled();
+});
+
+it("does not hand a skipped background refill to dependency preparation", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("a");
+  await f.advance("advanced\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm").mockResolvedValue(false);
+  f.install.mockClear();
+  await f.pass();
+  await f.pass();
+  expect(prewarm).toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+
+  prewarm.mockRestore();
+  await f.pass();
+  await f.pass();
+  expect(f.install).toHaveBeenCalled();
+});
 
 it.for(["managed", "sandbox"] as const)(
   "starts a session at its retained base during a newer %s refresh",
