@@ -132,7 +132,9 @@ describe("runMessageAction core send routing", () => {
           },
           beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
         }),
-      ).rejects.toThrow("direct text delivery");
+      ).rejects.toThrow(
+        "This adapter cannot verify single-post delivery. Nothing was posted; omit run for a plain send.",
+      );
       expect(handleAction).not.toHaveBeenCalled();
       expect(request).not.toHaveBeenCalled();
       expect(sendText).not.toHaveBeenCalled();

@@ -76,10 +76,14 @@ Send-capable plugins declare what they can render through message capabilities:
   `divider`, `chart`, `table`, `buttons`, `select`)
 - `delivery-pin` for pinned-delivery requests
 
-A plugin can also return `singleLiteralText: true` from `describeMessageTool`
-for an account that posts the core planner's single plain-text unit verbatim,
-without splitting or rewriting it inside the transport. For these posts the
-host uses the core text adapter directly with `requireExactTarget: true`, not a
+Return `singleLiteralText: true` from `describeMessageTool` only for accounts
+whose direct text adapter exposes `outbound.chunker` and lets core resolve a
+text limit. Core must be able to plan exactly one unchanged plain-text unit.
+A transport that handles splitting internally without exposing a chunker
+cannot opt in, even for short messages.
+
+Send that unit verbatim, without splitting or rewriting it. For these posts
+the host uses the core text adapter directly with `requireExactTarget: true`, not a
 custom `send` action or its payload preparation. Do not follow redirects or
 forward the request to another recipient. If the service explicitly confirms
 creation at that exact destination but issues no message ID, the adapter can
