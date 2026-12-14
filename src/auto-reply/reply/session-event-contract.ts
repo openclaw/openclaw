@@ -21,6 +21,7 @@ import type {
   CronRunTelemetry,
   CronStoredJob,
 } from "../../cron/types.js";
+import type { GatewayLifecycleRuntime } from "../../gateway/server-instance-runtime.types.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
@@ -112,6 +113,7 @@ export type SessionEventOptions = {
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   restartReplyToId?: string;
+  restartProgress?: Pick<GatewayLifecycleRuntime, "startTyping" | "sendNotice">;
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
