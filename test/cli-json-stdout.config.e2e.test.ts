@@ -132,7 +132,6 @@ it("prints the fallback schema when the root config is malformed", async () => {
     const stateDir = path.join(home, "selected-state");
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
     const malformed = "{\n  gateway: { port: 18789 },\n";
-    // An unresolved engine must not make schema inspection open this as SQLite.
     const unopened = "not a SQLite database";
     await fs.writeFile(configPath, malformed);
     await fs.mkdir(path.dirname(databasePath), { recursive: true });

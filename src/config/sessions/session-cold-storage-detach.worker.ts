@@ -29,6 +29,7 @@ import type { SessionEntry } from "./types.js";
 export function prepareColdDetachmentInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },
   candidate: SessionDetachmentCandidate,
+  assertCurrent?: () => void,
 ) {
   const opened = withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -39,6 +40,7 @@ export function prepareColdDetachmentInWorker(
           candidate,
           [],
           false,
+          assertCurrent,
         );
         if (!selected) {
           return undefined;
@@ -52,6 +54,7 @@ export function prepareColdDetachmentInWorker(
             archivedAt: candidate.archived_at,
           },
           (archiveName, verify) => {
+            assertCurrent?.();
             const filename = resolveSessionColdArchivePath(options.path, archiveName);
             const revision = sessionColdFileRevision(filename);
             const result = verify();
@@ -77,13 +80,17 @@ export function detachArchivedSessionInTransaction(
   candidate: SessionDetachmentCandidate,
   prepared: PreparedColdDetachment,
   authorize: () => void,
+  assertCurrent?: () => void,
 ): boolean {
-  const current = prepared && prepareArchivedSessionDetachment(database, storePath, candidate);
+  const current =
+    prepared &&
+    prepareArchivedSessionDetachment(database, storePath, candidate, [], true, assertCurrent);
   if (!prepared || !current || !isDeepStrictEqual(current, prepared.selected)) {
     authorize();
     return false;
   }
   for (const [index, archive] of current.windows.entries()) {
+    assertCurrent?.();
     if (
       readSessionColdChunks(database.db, archive).length !== prepared.manifest.chunkCounts[index]
     ) {
@@ -92,6 +99,7 @@ export function detachArchivedSessionInTransaction(
     }
   }
   for (const [filename, revision] of prepared.fileRevisions) {
+    assertCurrent?.();
     if (sessionColdFileRevision(filename) !== revision) {
       authorize();
       return false;
