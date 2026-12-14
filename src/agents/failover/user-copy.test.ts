@@ -275,8 +275,61 @@ describe("failover user copy", () => {
     );
     const unrelated =
       '429: {"error":{"message":"Invalid API key: synthetic_secret_value"}}; Retry-After: 30 seconds';
-    expect(renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: unrelated })).not.toContain(
-      "synthetic_secret_value",
-    );
+    const unrelatedCopy = renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: unrelated });
+    expect(unrelatedCopy).not.toContain("synthetic_secret_value");
+    const genericWithWait =
+      'Google Interactions API error HTTP 429: {"error":{"message":"Too many requests."}}; Retry-After: 30 seconds';
+    const genericWithoutWait =
+      'Google Interactions API error HTTP 429: {"error":{"message":"Too many requests."}}';
+    const genericInfinityWait =
+      'Google Interactions API error HTTP 429: {"error":{"message":"Too many requests."}}; Retry-After: Infinity seconds';
+    const codeOnlyWithWait =
+      'Google Interactions API error HTTP 429: {"error":{"code":"RESOURCE_EXHAUSTED"}}; Retry-After: 30 seconds';
+    const overlongQuotaWithWait = `Google Interactions API error HTTP 429: {"error":{"message":"Your quota ${"detail ".repeat(45)}is exhausted."}}; Retry-After: 30 seconds`;
+    for (const [raw, expected] of [
+      [genericWithWait, "⚠️ The AI service needs a short break. Please try again in ~30s."],
+      [genericWithoutWait, "⚠️ The AI services are busy. Please try again in a few minutes."],
+      [genericInfinityWait, "⚠️ The AI services are busy. Please try again in a few minutes."],
+      [codeOnlyWithWait, "⚠️ The AI service needs a short break. Please try again in ~30s."],
+      [overlongQuotaWithWait, "⚠️ The AI service needs a short break. Please try again in ~30s."],
+    ] as const) {
+      expect(
+        renderRateLimitReplyCopy({
+          message: raw,
+          reason: "rate_limit",
+          attempts: [
+            { provider: "google", model: "primary", error: raw, reason: "rate_limit" },
+            { provider: "google", model: "backup", error: raw, reason: "rate_limit" },
+          ],
+        }),
+      ).toBe(expected);
+    }
+    expect(
+      renderRateLimitReplyCopy({
+        message: genericWithWait,
+        reason: "rate_limit",
+        attempts: [
+          { provider: "google", model: "primary", error: genericWithWait, reason: "rate_limit" },
+          {
+            provider: "anthropic",
+            model: "backup",
+            error: "Rate limit reached. Please try again in 17 minutes.",
+            reason: "rate_limit",
+          },
+        ],
+      }),
+    ).toBe("⚠️ Rate limit reached. Please try again in 17 minutes.");
+    expect(
+      renderRateLimitReplyCopy({
+        message: genericWithWait,
+        reason: "rate_limit",
+        nowMs: 1_000,
+        cooldownExpiry: 121_000,
+        attempts: [
+          { provider: "google", model: "primary", error: genericWithWait, reason: "rate_limit" },
+          { provider: "google", model: "backup", error: genericWithWait, reason: "rate_limit" },
+        ],
+      }),
+    ).toBe("⚠️ The AI service needs a short break. Please try again in ~2 min.");
   });
 });

@@ -95,15 +95,23 @@ const PROVIDER_PROMPT_SIZE_ERROR_PARSE_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
 
+function formatShortBreakWait(seconds?: number): string | undefined {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
+    return undefined;
+  }
+  const secs = Math.max(1, Math.ceil(seconds));
+  const wait = secs <= 60 ? `~${secs}s` : `~${Math.ceil(secs / 60)} min`;
+  return `⚠️ The AI service needs a short break. Please try again in ${wait}.`;
+}
+
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseDisplayApiErrorInfo(raw) ?? parseDisplayApiErrorInfo(withoutPrefix);
-  const baseMessage =
-    info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);
-  if (!baseMessage || !RATE_LIMIT_SPECIFIC_HINT_RE.test(baseMessage)) {
+  const base = info ? info.message : extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix;
+  if (!base || !RATE_LIMIT_SPECIFIC_HINT_RE.test(base)) {
     return undefined;
   }
-  const candidate = info?.message ? `${baseMessage}${info.retryAfter}` : baseMessage;
+  const candidate = info?.message ? `${base}${info.retryAfter}` : base;
   if (isCloudflareOrHtmlErrorPage(withoutPrefix)) {
     return undefined;
   }
@@ -533,6 +541,7 @@ export function renderRateLimitReplyCopy(
     }
     return RATE_LIMIT_ERROR_USER_MESSAGE;
   }
+  let fallbackRetryAfterSeconds: number | undefined;
   for (const attempt of attempts) {
     if (
       attempt.reason !== "rate_limit" ||
@@ -545,14 +554,14 @@ export function renderRateLimitReplyCopy(
     if (hint) {
       return params.sanitizeText?.(hint) ?? hint;
     }
+    fallbackRetryAfterSeconds ??= parseDisplayApiErrorInfo(attempt.error)?.retryAfterSeconds;
   }
   const expiry = params.cooldownExpiry;
   const nowMs = params.nowMs ?? Date.now();
-  if (typeof expiry === "number" && expiry > nowMs) {
-    const secsLeft = Math.max(1, Math.ceil((expiry - nowMs) / 1000));
-    return secsLeft <= 60
-      ? `⚠️ The AI service needs a short break. Please try again in ~${secsLeft}s.`
-      : `⚠️ The AI service needs a short break. Please try again in ~${Math.ceil(secsLeft / 60)} min.`;
+  const cdSec = typeof expiry === "number" && expiry > nowMs ? (expiry - nowMs) / 1000 : undefined;
+  const waitCopy = formatShortBreakWait(cdSec ?? fallbackRetryAfterSeconds);
+  if (waitCopy) {
+    return waitCopy;
   }
   const attemptedModels = new Set(
     attempts.map((attempt) => `${attempt.provider}/${attempt.model}`),

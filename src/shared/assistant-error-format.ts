@@ -19,7 +19,7 @@ const PROVIDER_WRAPPED_HTTP_STATUS_RE =
   /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
 const DISPLAY_PROVIDER_HTTP_WRAPPER_RE =
   /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s+http\s+(\d{3})(?:\s*:\s*([\s\S]*))?$/i;
-const RETRY_AFTER_SUFFIX_RE = /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i;
+const RETRY_AFTER_SUFFIX_RE = /; Retry-After: (\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i;
 const LABELED_HTTP_STATUS_RE =
   /^(?:status code|unexpected status|http status)\s*[:=]?\s*(\d{3})\b(?:\s*[:,]?\s*(?:message\s*:\s*)?([\s\S]*))?$/i;
 const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
@@ -310,34 +310,25 @@ export function parseDisplayApiErrorInfo(raw?: string) {
   if (!trimmed) {
     return null;
   }
-  const retryAfter = trimmed.match(RETRY_AFTER_SUFFIX_RE)?.[0] ?? "";
+  const retryMatch = trimmed.match(RETRY_AFTER_SUFFIX_RE);
+  const retryAfter = retryMatch?.[0] ?? "";
+  const secs = Number(retryMatch?.[1]);
+  const retryAfterSeconds = Number.isFinite(secs) && secs > 0 ? secs : undefined;
   const withoutRetryAfter = retryAfter ? trimmed.slice(0, -retryAfter.length).trim() : trimmed;
   const direct = parseApiErrorInfo(withoutRetryAfter);
-  if (direct?.message) {
-    return { ...direct, retryAfter };
+  if (direct) {
+    return { ...direct, retryAfter, retryAfterSeconds };
   }
-  let httpCode: string | undefined;
-  let candidate = withoutRetryAfter.replace(ERROR_STATUS_ENVELOPE_RE, "");
-  const leading = extractLeadingHttpStatus(candidate);
-  if (leading) {
-    httpCode = String(leading.code);
-    candidate = leading.rest.replace(ERROR_STATUS_ENVELOPE_RE, "");
-  }
+  const stripped = withoutRetryAfter.replace(ERROR_STATUS_ENVELOPE_RE, "");
+  const leading = extractLeadingHttpStatus(stripped);
+  const candidate = leading?.rest ?? stripped;
   const wrapped =
     extractProviderWrappedHttpStatus(candidate) ??
     extractHttpStatusMatch(candidate.match(DISPLAY_PROVIDER_HTTP_WRAPPER_RE));
-  if (!wrapped) {
-    return null;
-  }
-  const inner = parseApiErrorInfo(wrapped.rest);
-  if (!inner?.message) {
-    return null;
-  }
-  return {
-    ...inner,
-    httpCode: httpCode ?? String(wrapped.code),
-    retryAfter,
-  };
+  const inner = wrapped ? parseApiErrorInfo(wrapped.rest) : null;
+  return inner && wrapped
+    ? { ...inner, httpCode: String(leading?.code ?? wrapped.code), retryAfter, retryAfterSeconds }
+    : null;
 }
 
 export function formatRawAssistantErrorForUi(raw?: string): string {
