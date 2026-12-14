@@ -51,36 +51,49 @@ it("withholds the soundtrack when middleware replaces content but preserves deta
   expect(reply.contentItems).toEqual([{ type: "inputText", text: "[redacted]" }]);
 });
 
-it("withholds the soundtrack when middleware changes only details", async () => {
-  installResultMiddleware(({ result }) => ({
-    result: {
-      ...result,
-      details: { ...(typeof result.details === "object" ? result.details : {}), audit: true },
-    },
-  }));
-  vi.spyOn(decoder, "sampleVideo").mockResolvedValueOnce({
-    frames: [],
-    audio: Buffer.from("private"),
-    audioSeconds: 1,
-  });
-  const tool = createVideoInspectTool(owner);
-  if (!tool) {
-    throw new Error("Missing tool");
-  }
-  const reply = withVideoAudio(
-    toCodexDynamicToolProtocolResponse(
-      await callTool(
-        createBridge([tool]),
-        tool.name,
-        { path: "clip.mp4", start: 0, duration: 1, fps: 1 },
-        "redacted",
+it.each(["replacement", "delete", "nested"])(
+  "withholds audio after a details edit: %s",
+  async (edit) => {
+    installResultMiddleware(({ result }) => {
+      const details = result.details;
+      if (!details || typeof details !== "object") {
+        throw new Error("Missing video details");
+      }
+      if (edit === "replacement") {
+        return { result: { ...result, details: { ...details, audit: true } } };
+      }
+      if (edit === "delete") {
+        Reflect.deleteProperty(details, "audioSeconds");
+      }
+      if (edit === "nested" && "frameTimes" in details && Array.isArray(details.frameTimes)) {
+        details.frameTimes.push(42);
+      }
+      return { result };
+    });
+    vi.spyOn(decoder, "sampleVideo").mockResolvedValueOnce({
+      frames: [],
+      audio: Buffer.from("private"),
+      audioSeconds: 1,
+    });
+    const tool = createVideoInspectTool(owner);
+    if (!tool) {
+      throw new Error("Missing tool");
+    }
+    const reply = withVideoAudio(
+      toCodexDynamicToolProtocolResponse(
+        await callTool(
+          createBridge([tool]),
+          tool.name,
+          { path: "clip.mp4", start: 0, duration: 1, fps: 1 },
+          "redacted",
+        ),
       ),
-    ),
-  );
-  expect(reply.contentItems.some((item) => item.type === "inputAudio")).toBe(false);
-  expect(JSON.stringify(reply)).toContain("Audio withheld");
-  expect(JSON.stringify(reply)).not.toContain("Audio starts");
-});
+    );
+    expect(reply.contentItems.some((item) => item.type === "inputAudio")).toBe(false);
+    expect(JSON.stringify(reply)).toContain("Audio withheld");
+    expect(JSON.stringify(reply)).not.toContain("Audio starts");
+  },
+);
 
 it("requires a workspace, owner, supported model and unsandboxed execution", () => {
   for (const patch of [

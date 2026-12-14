@@ -4,13 +4,21 @@ import { Type } from "typebox";
 import type { CodexDynamicToolCallResponse } from "./app-server/protocol.js";
 
 const withheld = "Audio withheld.";
-const samples = new WeakMap<object, { audio: Buffer; original: unknown }>();
+const samples = new WeakMap<
+  object,
+  { audio: Buffer; original: unknown; details: unknown; snapshot: unknown }
+>();
 const pendingAudio = new WeakMap<object, Buffer>();
 // Keep samples out of tool details, progress, trajectory events and OpenClaw history.
-export function bindVideoAudio(content: object, contentItems: object) {
+export function bindVideoAudio(content: object, details: unknown, contentItems: object) {
   const sample = samples.get(content);
   samples.delete(content);
-  if (sample && isDeepStrictEqual(sample.original, content)) {
+  if (
+    sample &&
+    sample.details === details &&
+    isDeepStrictEqual(sample.snapshot, details) &&
+    isDeepStrictEqual(sample.original, content)
+  ) {
     pendingAudio.set(contentItems, sample.audio);
   }
 }
@@ -105,7 +113,12 @@ export function createVideoInspectTool(context: OpenClawPluginToolContext<2>): A
         ]),
       ];
       if (audio) {
-        samples.set(content, { audio, original: content.map((block) => ({ ...block })) });
+        samples.set(content, {
+          audio,
+          details,
+          snapshot: structuredClone(details),
+          original: content.map((block) => ({ ...block })),
+        });
       }
       return { content, details };
     },

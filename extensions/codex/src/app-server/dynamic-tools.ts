@@ -554,13 +554,8 @@ export function createCodexDynamicToolBridge(params: {
                 ? "error"
                 : "completed";
           const contentItems = convertToolContents(result.content);
-          if (
-            toolName === "codex_video_inspect" &&
-            !resultIsError &&
-            !resultFailureKind &&
-            result.details === rawResult.details
-          ) {
-            bindVideoAudio(result.content, contentItems);
+          if (toolName === "codex_video_inspect" && !resultIsError && !resultFailureKind) {
+            bindVideoAudio(result.content, result.details, contentItems);
           }
           const deliveredFrameImages = contentItems.filter((item) => item.type === "inputImage");
           const finalFrameImageIdentity = computerFrameImageIdentity(result.content);
