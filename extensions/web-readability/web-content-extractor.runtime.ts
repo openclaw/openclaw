@@ -116,11 +116,8 @@ const HEADING_SELECTOR = "h1, h2, h3, h4, h5, h6";
 const LISTING_MIN_ENTRIES = 3;
 const LISTING_MAX_ENTRY_DEPTH = 4;
 const LISTING_MIN_PLAIN_TEXT_CHARS = 3;
-// A modifier of 1 turns off Readability's two link-density removals (link density is at
-// most 1). Readability 0.6.0 reads the option, but its index.d.ts lists it only after
-// 0.6.0; a variable, unlike an object literal, may carry the extra key past the type, and
-// the default `debug` value gives the weak options type a key in common.
-const LISTING_READABILITY_OPTIONS = { debug: false, linkDensityModifier: 1 };
+
+const LINK_DENSITY_METHOD = "_getLinkDensity";
 
 function normalizedTextLength(node: Node): number {
   return (node.textContent ?? "").replace(/\s+/g, " ").trim().length;
@@ -134,51 +131,65 @@ function linkedTextLength(node: Element): number {
   return total;
 }
 
-// The smallest block around a heading that is wholly link text and that also has
-// plain text of its own (showtimes, a price, a date): one entry of a listing.
-function findListingEntry(heading: Element): Element | null {
+function isFullyLinkedHeading(heading: Element): boolean {
   const headingText = normalizedTextLength(heading);
   const linked = heading.closest("a") ? headingText : linkedTextLength(heading);
-  if (headingText === 0 || linked < headingText) {
-    return null;
-  }
-  let entry = heading.parentElement;
-  for (let depth = 0; entry && depth < LISTING_MAX_ENTRY_DEPTH; depth += 1) {
-    const tag = entry.tagName.toLowerCase();
-    if (tag === "body" || tag === "html" || !entry.parentElement) {
-      return null;
-    }
-    const plain = normalizedTextLength(entry) - linkedTextLength(entry);
-    if (plain >= LISTING_MIN_PLAIN_TEXT_CHARS) {
-      return entry;
-    }
-    entry = entry.parentElement;
-  }
-  return null;
+  return headingText > 0 && linked >= headingText;
 }
 
-// True when a page lists several sibling entries of the same shape, each with a
-// fully linked heading and plain text under it. Only then is the link-density
-// cleanup relaxed, so an ordinary article keeps it and drops a linked promo card.
-function hasLinkedListingEntries(document: Document): boolean {
-  const counts = new Map<Element, Map<string, Set<Element>>>();
+function hasPlainText(element: Element): boolean {
+  const plain = normalizedTextLength(element) - linkedTextLength(element);
+  return plain >= LISTING_MIN_PLAIN_TEXT_CHARS;
+}
+
+function findListingContainers(document: Document): Set<Element> {
+  const entriesByContainer = new Map<Element, Map<string, Set<Element>>>();
+  const containers = new Set<Element>();
   for (const heading of document.querySelectorAll(HEADING_SELECTOR)) {
-    const entry = findListingEntry(heading);
-    const parent = entry?.parentElement;
-    if (!entry || !parent) {
+    if (!isFullyLinkedHeading(heading)) {
       continue;
     }
-    const shape = `${entry.tagName}.${entry.getAttribute("class") ?? ""}`;
-    const byShape = counts.get(parent) ?? new Map<string, Set<Element>>();
-    const entries = byShape.get(shape) ?? new Set<Element>();
-    entries.add(entry);
-    byShape.set(shape, entries);
-    counts.set(parent, byShape);
-    if (entries.size >= LISTING_MIN_ENTRIES) {
+    let entry = heading.parentElement;
+    for (let depth = 0; entry && depth < LISTING_MAX_ENTRY_DEPTH; depth += 1) {
+      const container = entry.parentElement;
+      const tag = entry.tagName.toLowerCase();
+      if (!container || tag === "body" || tag === "html") {
+        break;
+      }
+      if (hasPlainText(entry)) {
+        const shape = `${entry.tagName}.${entry.getAttribute("class") ?? ""}`;
+        const byShape = entriesByContainer.get(container) ?? new Map<string, Set<Element>>();
+        const entries = byShape.get(shape) ?? new Set<Element>();
+        entries.add(entry);
+        byShape.set(shape, entries);
+        entriesByContainer.set(container, byShape);
+        if (entries.size >= LISTING_MIN_ENTRIES) {
+          containers.add(container);
+        }
+      }
+      entry = container;
+    }
+  }
+  return containers;
+}
+
+function isInsideListing(element: Element, containers: Set<Element>): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (containers.has(node)) {
       return true;
     }
   }
   return false;
+}
+
+function ignoreListingLinkDensity(reader: object, containers: Set<Element>): void {
+  const getLinkDensity = Reflect.get(reader, LINK_DENSITY_METHOD);
+  if (typeof getLinkDensity !== "function") {
+    return;
+  }
+  Reflect.set(reader, LINK_DENSITY_METHOD, (element: Element): number =>
+    isInsideListing(element, containers) ? 0 : (getLinkDensity.call(reader, element) as number),
+  );
 }
 
 export async function extractReadabilityContent(
@@ -195,10 +206,11 @@ export async function extractReadabilityContent(
     const [{ Readability }, { parseHTML }] = await loadReadabilityDeps();
     const { document } = parseHTML(cleanHtml, { location: { href: request.url } });
     resolveDocumentBase(document, request.url);
-    const reader = new Readability(
-      document,
-      hasLinkedListingEntries(document) ? LISTING_READABILITY_OPTIONS : {},
-    );
+    const reader = new Readability(document);
+    const listingContainers = findListingContainers(document);
+    if (listingContainers.size > 0) {
+      ignoreListingLinkDensity(reader, listingContainers);
+    }
     const parsed = reader.parse();
     if (!parsed) {
       return null;
