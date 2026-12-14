@@ -260,11 +260,13 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
     });
     expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: eligible }]);
   }
-  vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
-    kind: "command",
-    command: { sourcePath, programArguments: ["openclaw", "gateway", "status"] },
-  });
-  expect((await listManagedOpenClawGatewayServices(env)).services).toEqual([]);
+  for (const mainPid of [undefined, 123]) {
+    vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+      kind: "command",
+      command: { sourcePath, mainPid, programArguments: ["openclaw", "gateway", "status"] },
+    });
+    expect((await listManagedOpenClawGatewayServices(env)).services).toHaveLength(mainPid ? 1 : 0);
+  }
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
     kind: "not-loaded",
   });
@@ -398,7 +400,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     "env-cd",
     '/usr/bin/env -S "--chdir=%h/current/openclaw node dist/entry.js gateway"\nWorkingDirectory=%h/clawdbot',
   );
-  await writeCommand("alias", "/usr/bin/env PATH=/opt/openclaw/bin clawdbot gateway");
+  await writeCommand("alias", "/opt/openclaw-tools/bin/clawdbot gateway");
   await writeCommand("child", "/bin/sh -c '/srv/current/start || /opt/clawdbot gateway'");
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");

@@ -428,7 +428,9 @@ async function scanGatewayServices(
                   marker: undefined,
                   legacy: false,
                   extra: false,
-                  managedGateway: svc.label === `${resolveSystemdServiceName(env)}.service`,
+                  managedGateway:
+                    Boolean(command.mainPid) ||
+                    svc.label === `${resolveSystemdServiceName(env)}.service`,
                 });
                 continue;
               }

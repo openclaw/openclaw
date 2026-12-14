@@ -128,14 +128,16 @@ function classifyGatewayArgv(
     !usesPath && workingDirectory && !path.isAbsolute(entry)
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
       : entry;
-  const marker = detectGatewayEntrypointMarker(script, environment);
-  if (marker && subcommand !== undefined && subcommand !== "run") {
-    return "maintenance";
-  }
-  return { marker: marker === "clawdbot" && !path.win32.isAbsolute(script) ? null : marker };
+  const maintenance = subcommand !== undefined && subcommand !== "run";
+  const marker = detectGatewayEntrypointMarker(script, maintenance, environment);
+  return marker && maintenance ? "maintenance" : { marker };
 }
 
-function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {
+function detectGatewayEntrypointMarker(
+  script: string,
+  maintenance: boolean,
+  environment?: unknown,
+): Marker | null {
   const entry = path.isAbsolute(script) ? (safeRealpathSync(script) ?? script) : script;
   const packageEntry =
     /\/(?:dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/iu;
@@ -167,7 +169,7 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
       .basename(candidate)
       .toLowerCase()
       .replace(/\.(?:mjs|bat|cmd|exe)$/u, "");
-    if (launcher === "openclaw" || (launcher === "clawdbot" && candidate === entry)) {
+    if (launcher === "openclaw" || (maintenance && launcher === "clawdbot")) {
       return launcher;
     }
   }
