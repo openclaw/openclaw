@@ -3700,8 +3700,8 @@ CLI
       ln -s "$(type -P node)" "my node"
       echo 'if (process.argv.slice(2).join(" ") !== "gateway status --deep") process.exit(1)' > "my checkout/dist/entry.js"
       if prepare_stopped_git_gateway "$PWD/my node" "$PWD/my checkout" > failure.log 2>&1; then exit 1; fi
-      printf -v command 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q gateway status --deep' "$PWD/my node" "$PWD/my checkout/dist/entry.js"
-      grep -Fq "$command" failure.log || { cat failure.log; exit 1; }
+      command="$(sed -n 's/^Run: //p' failure.log)"
+      [[ "$command" == OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1* ]] || { cat failure.log; exit 1; }
       bash -c "$command"
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -3730,6 +3730,11 @@ CLI
       gateway_service_refresh_plan status
       root="$PWD/checkout"
       gateway_service_refresh_plan status
+      gateway_before_install="" gateway_status_before="$PWD/empty"
+      : > "$gateway_status_before"
+      status > stopped.json
+      prepare_stopped_git_gateway node "$PWD/checkout" >&2
+      test "$gateway_before_install" = stopped
       root="$release"
       status | macos_gateway_runtime_from_status node "$PWD/other" git
       state=running
