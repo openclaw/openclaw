@@ -125,6 +125,10 @@ export async function withProviderCatalogExpiry<T>(
   return value;
 }
 
+export function isLiveCatalogRefresh(): boolean {
+  return capture.getStore()?.refresh !== undefined;
+}
+
 export function consumeLiveCatalogRefresh(key: string): boolean {
   const keys = capture.getStore()?.refresh?.seen;
   if (!keys || keys.has(key)) {

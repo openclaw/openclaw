@@ -341,7 +341,10 @@ async function resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
     ...(persistOfflineRefresh
       ? {
           force: true,
-          providerDiscoveryTimeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+          catalogRefresh: {
+            refresh: true as const,
+            providerDiscoveryTimeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+          },
         }
       : {}),
   });

@@ -753,13 +753,8 @@ public final class OpenClawChatViewModel {
         self.eventTask = Task { [weak self, transport] in
             let stream = transport.events()
             for await evt in stream {
-                if Task.isCancelled {
-                    return
-                }
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.handleTransportEvent(evt)
-                }
+                guard !Task.isCancelled else { return }
+                self?.handleTransportEvent(evt)
             }
         }
         if let outbox = self.outbox {

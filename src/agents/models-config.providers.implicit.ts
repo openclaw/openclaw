@@ -6,6 +6,7 @@ import { raceWithTimeout } from "@openclaw/retry";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
+  isLiveCatalogRefresh,
   resolveProviderCatalogDiscoveryTimeoutMs,
   withProviderCatalogExpiry,
   withProviderCatalogDiscoveryBudget,
@@ -543,9 +544,7 @@ export async function resolveImplicitProviders(
   const discoveryScope = resolveImplicitProviderDiscoveryScope({
     ...params,
     customTargets:
-      !params.providerDiscoveryEntriesOnly && params.onProviderCatalogOutcome
-        ? customTargets
-        : undefined,
+      !params.providerDiscoveryEntriesOnly && isLiveCatalogRefresh() ? customTargets : undefined,
   });
   const discoveryPluginIds = discoveryScope ? [...discoveryScope.keys()] : undefined;
   const discoveryAuthConfig = params.discoveryAuthConfig ?? params.config;

@@ -6,6 +6,7 @@ import {
 } from "../../test/helpers/promise.js";
 import * as transport from "../infra/net/fetch-guard.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -65,27 +66,29 @@ it.each([200, 403])("keeps custom HTTP %i separate from plugin inventory", async
     const declared = { Custom: alias, custom, Other: catalog("Other") };
     const run = vi.fn<Catalog["run"]>().mockResolvedValue(null);
     fixture.providers = [plugin("cloud", "simple", run, { pluginId: "custom" })];
-    const providers = await resolveImplicitProviders({
-      ...discovery(),
-      config: { models: { providers: declared } },
-      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: "custom",
-            providers: ["cloud", "other"],
-            providerEndpoints: [
-              { endpointClass: "openai-public", hosts: ["catalog.example.invalid"] },
-            ],
-          },
-        ],
-      }),
-      agentDir: state.agentDir(),
-      env: state.env,
-      explicitProviders: declared,
-      discoveryAuthConfig: { models: { providers: { Custom: alias, custom: resolved } } },
-      providerDiscoveryProviderIds: ["custom", "other"],
-      onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
-    });
+    const discover = () =>
+      resolveImplicitProviders({
+        ...discovery(),
+        config: { models: { providers: declared } },
+        pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [
+            {
+              id: "custom",
+              providers: ["cloud", "other"],
+              providerEndpoints: [
+                { endpointClass: "openai-public", hosts: ["catalog.example.invalid"] },
+              ],
+            },
+          ],
+        }),
+        agentDir: state.agentDir(),
+        env: state.env,
+        explicitProviders: declared,
+        discoveryAuthConfig: { models: { providers: { Custom: alias, custom: resolved } } },
+        providerDiscoveryProviderIds: ["custom", "other"],
+        onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
+      });
+    const { value: providers } = await captureProviderCatalogExpiries(discover, { refresh: true });
     expect.soft(run.mock.calls[0]?.[0].providerIds).toEqual(["other"]);
     expect.soft(run.mock.calls[0]?.[0].config.models?.providers).toEqual(declared);
     expect(outcomes).toEqual([

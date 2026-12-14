@@ -293,15 +293,13 @@ export async function publishPreparedModelRuntimeSnapshot(
     input,
     owners,
     agentBuildCompletions,
-    options.providerDiscoveryTimeoutMs === undefined
-      ? modelRuntimeBuildTimeoutMs
-      : modelRuntimeBuildTimeoutMs + options.providerDiscoveryTimeoutMs,
+    modelRuntimeBuildTimeoutMs + (options.catalogRefresh?.providerDiscoveryTimeoutMs ?? 0),
     existing,
     options.provenance,
     options.catalogMode,
     undefined,
     undefined,
-    options.providerDiscoveryTimeoutMs,
+    options.catalogRefresh,
   );
 }
 
@@ -309,7 +307,7 @@ export async function activateStandalonePreparedModelRuntime(
   rawInput: PreparedModelRuntimeInput,
   options: Pick<
     PreparedModelRuntimePublicationOptions,
-    "catalogMode" | "force" | "providerDiscoveryTimeoutMs"
+    "catalogMode" | "force" | "catalogRefresh"
   > = {},
 ): Promise<PreparedModelRuntimeSnapshot | undefined> {
   const assertLifetime = captureModelRuntimeLifetime();

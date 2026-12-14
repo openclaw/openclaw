@@ -224,7 +224,11 @@ it("keeps observed serving limits through authored overrides and catalog refresh
       ),
     };
     const customConfig = { models: { providers: { custom } } };
+    const cold = await acquire(customConfig);
+    expect(requests).toHaveLength(4);
+    expect(cold.modelCatalog.providerOutcomes ?? []).toEqual([]);
     const live = await acquire(customConfig, true);
+    expect(requests).toHaveLength(5);
     for (const [id, expected] of cases) {
       expect(budget(live, id, customConfig, "custom").contextTokenBudget, id).toBe(expected);
     }

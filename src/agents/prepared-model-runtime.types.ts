@@ -178,7 +178,7 @@ export type PreparedModelRuntimePublicationOptions = {
   force?: boolean;
   provenance?: PreparedModelRuntimeOwner["provenance"];
   catalogMode?: PreparedModelRuntimeCatalogMode;
-  providerDiscoveryTimeoutMs?: number;
+  catalogRefresh?: { refresh: true; providerDiscoveryTimeoutMs: number };
 };
 
 export type PreparedModelRuntimeRefreshOptions = {

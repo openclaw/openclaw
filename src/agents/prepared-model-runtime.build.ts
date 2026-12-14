@@ -66,6 +66,7 @@ import type {
   PreparedModelRuntimeCatalogMode,
   PreparedModelRuntimeInput,
   PreparedModelRuntimePluginGeneration,
+  PreparedModelRuntimePublicationOptions,
   PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.types.js";
 
@@ -132,7 +133,7 @@ async function buildSnapshotBatch(
   onStage?: (stage: string) => void,
   onPrepared?: (input: PreparedModelRuntimeInput, result: PreparedModelRuntimeBuildResult) => void,
   signal?: AbortSignal,
-  providerDiscoveryTimeoutMs?: number,
+  catalogRefresh?: PreparedModelRuntimePublicationOptions["catalogRefresh"],
 ): Promise<PreparedModelRuntimeBuildResult[]> {
   const configs = new Map<
     OpenClawConfig,
@@ -404,7 +405,7 @@ async function buildSnapshotBatch(
               pluginGeneration,
               catalogMode,
               true,
-              { providerDiscoveryTimeoutMs },
+              catalogRefresh,
             );
             assertPreparedModelRuntimeInputCurrent(input, candidate.isBuildCurrent);
             catalogSources.set(input, catalogSource);
@@ -531,7 +532,7 @@ export function startSerializedSnapshotBuildBatch(
     onPrepared: (input: PreparedModelRuntimeInput, result: PreparedModelRuntimeBuildResult) => void;
   },
   acquisitionSignal?: AbortSignal,
-  providerDiscoveryTimeoutMs?: number,
+  catalogRefresh?: PreparedModelRuntimePublicationOptions["catalogRefresh"],
 ): {
   pending: Promise<PreparedModelRuntimeBuildResult[]>;
   completion: Promise<void>;
@@ -591,7 +592,7 @@ export function startSerializedSnapshotBuildBatch(
           }
         : undefined,
       signal,
-      providerDiscoveryTimeoutMs,
+      catalogRefresh,
     );
   })();
   let abandoned = false;
