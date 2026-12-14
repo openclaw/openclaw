@@ -77,7 +77,7 @@ it("runs the watched session's utility model, profile and CLI route when the age
     scope: "session-entry",
   });
   await addToolNotes(harness);
-  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  expect(harness.readSession).toHaveBeenCalledTimes(2);
   await advance(12_000);
   await vi.dynamicImportSettled();
   expect(harness.completeModel).toHaveBeenCalledWith(
@@ -99,7 +99,6 @@ it("does not retain notes for a watched run with no offered utility model", asyn
     agentId: "main",
     notes: [],
   });
-  // Re-establish a miss after the snapshot, then make the utility route eligible.
   await addToolNotes(harness);
   defaults.utilityModel = "restored/small";
   await addToolNotes(harness);
@@ -221,6 +220,33 @@ it("omits tool result bodies while preserving summarized tool arguments", async 
   expect(prompt).toContain(toolCommand);
 });
 
+it("accepts a second assessment when the model echoes the previous digest", async () => {
+  const firstAssessment = {
+    headline: "Checking the fix",
+    assessment: "Tests are passing.",
+    health: "on-track" as const,
+  };
+  const completeModel = vi.fn(async ({ prompt }: { prompt: string }) => {
+    const { previousDigest } = JSON.parse(prompt) as {
+      previousDigest: typeof firstAssessment | null;
+    };
+    return modelMessage(previousDigest ?? firstAssessment);
+  });
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 1 });
+
+  await addToolNotes(harness);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 2 });
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const secondRequest = JSON.parse(completeModel.mock.calls[1]?.[0].prompt ?? "{}") as {
+    previousDigest?: unknown;
+  };
+  expect(secondRequest.previousDigest).toEqual(firstAssessment);
+});
+
 it("coalesces live completions and cancels in-flight work for the terminal digest", async ({
   signal,
 }) => {
@@ -320,6 +346,36 @@ it("retries unparseable model JSON and enforces the accepted digest's string cap
   expect(completeModel).toHaveBeenCalledTimes(2);
   expect(harness.broadcastToConnIds).toHaveBeenCalledOnce();
   expectBroadcast(harness, { headline: "h".repeat(120), assessment: "a".repeat(320) }, 0);
+});
+
+it("publishes plan progress only from the run's own plan", async () => {
+  const completeModel = vi.fn(async () =>
+    modelMessage({
+      headline: "Working",
+      health: "on-track",
+      planProgress: { completed: 1, total: 1 },
+    }),
+  );
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expect(lastDigest(harness)).not.toHaveProperty("planProgress");
+  expect(harness.persistDigest.mock.calls.at(-1)?.[0]?.digest).not.toHaveProperty("planProgress");
+
+  await emitEvent(harness, "plan", {
+    steps: [
+      { step: "Read logs", status: "completed" },
+      { step: "Fix config", status: "in_progress" },
+      { step: "Verify", status: "pending" },
+    ],
+  });
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const nextRequest = JSON.parse(String(harness.completeModel.mock.calls[1]?.[0]?.prompt));
+  expect(nextRequest.previousDigest).not.toHaveProperty("planProgress");
+  expect(nextRequest.planProgress).toEqual({ completed: 1, total: 3 });
+  expect(lastDigest(harness)?.planProgress).toEqual({ completed: 1, total: 3 });
 });
 
 it("demotes the least recently active model while retaining preamble state", async () => {

@@ -28,13 +28,11 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   }
   guardYamlSentinel(newValue, formatOcPath(path));
 
-  // Keep read/write addressing aligned for positional tokens and YAML key coercion.
   const match = resolveYamlOcPath(ast, path);
   if (match === null || match.kind === "root") {
     throw new OcPathEditError("unresolved");
   }
   const segments = match.path;
-  // Object-valued keys cannot retain their identity when the document is cloned.
   if (segments.some((segment) => segment !== null && typeof segment === "object")) {
     throw new OcPathEditError("unresolved");
   }
@@ -82,7 +80,6 @@ export function insertYamlOcPath(
       throw new OcPathEditError("unresolved");
     }
     guardSentinel(marker.key, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
-    // Match the same key spelling used by path resolution, including native scalar keys.
     if (
       parent.items.some(
         (pair) => String(isScalar(pair.key) ? pair.key.value : pair.key) === marker.key,
@@ -131,8 +128,6 @@ function stringifyDoc(doc: Document.Parsed, raw: string): string {
     return bom + text;
   }
   const withoutTerminator = text.slice(0, -lineEnding.length);
-  // A final block scalar can make the serializer's last newline part of its value;
-  // drop the terminator only when reparsing proves the document content is unchanged.
   return bom + (hasSameDocumentValue(text, withoutTerminator) ? withoutTerminator : text);
 }
 
@@ -192,7 +187,6 @@ function cloneDoc(ast: YamlAst): {
         return { ...tag, stringify: preserveSource };
       }),
   });
-  // Retain exact numeric tokens without changing the parser's Number read contract.
   visit(cloned, {
     Scalar(_key, node) {
       if (typeof node.value === "number" && node.source !== undefined) {

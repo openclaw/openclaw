@@ -18,6 +18,8 @@ Once enabled, it serves all of these on the same port as the Gateway (WS + HTTP 
 
 `POST /v1/responses` is enabled separately with `gateway.http.endpoints.responses.enabled`. See [OpenResponses API](/gateway/openresponses-http-api).
 
+The model and embedding routes are shared by both surfaces: enabling `gateway.http.endpoints.responses.enabled` alone also serves `GET /v1/models`, `GET /v1/models/{id}`, and `POST /v1/embeddings`, so leaving `chatCompletions.enabled` off does not close them.
+
 Requests run as a normal Gateway agent run (same codepath as `openclaw agent`), so routing, permissions, and config match your Gateway.
 
 ## Enabling the endpoint
@@ -46,10 +48,10 @@ Treat this endpoint as **full operator access** to the gateway instance:
 
 Auth matrix:
 
-| Auth path                                                                                            | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gateway.auth.mode="token"` or `"password"` + `Authorization: Bearer ...`                            | Proves possession of the shared gateway secret. Ignores any `x-openclaw-scopes` header and restores the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.read`, `operator.talk.secrets`, `operator.write`. Admits each chat turn as the Gateway owner, with the same grant as a Control UI turn signed in with that token: owner-only tools, GitHub PR actions and skill authoring. |
-| Trusted identity-bearing HTTP (trusted-proxy auth, or `gateway.auth.mode="none"` on private ingress) | Honors `x-openclaw-scopes` when present; falls back to the default operator scope set when absent. Loses owner semantics only when the caller explicitly narrows scopes and omits `operator.admin`. Requires `operator.admin` for owner-level controls such as `x-openclaw-model`.                                                                                                                                                        |
+| Auth path                                                                                            | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway.auth.mode="token"` or `"password"` + `Authorization: Bearer ...`                            | Proves possession of the shared gateway secret. Ignores any `x-openclaw-scopes` header and restores the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.questions`, `operator.read`, `operator.talk.secrets`, `operator.write`. Admits each chat turn as the Gateway owner, with the same grant as a Control UI turn signed in with that token: owner-only tools, GitHub PR actions and skill authoring. |
+| Trusted identity-bearing HTTP (trusted-proxy auth, or `gateway.auth.mode="none"` on private ingress) | Honors `x-openclaw-scopes` when present; falls back to the default operator scope set when absent. Loses owner semantics only when the caller explicitly narrows scopes and omits `operator.admin`. Requires `operator.admin` for owner-level controls such as `x-openclaw-model`.                                                                                                                                                                              |
 
 See [Operator scopes](/gateway/operator-scopes), [Security](/gateway/security), and [Remote access](/gateway/remote).
 
@@ -99,7 +101,7 @@ Optional request headers:
 
 The model list and detail endpoints require `operator.read` or a scope that includes it because they expose the global agent target inventory.
 
-`/v1/embeddings` uses the same agent-target `model` ids. Send `x-openclaw-model` (from a shared-secret caller, or an identity-bearing caller with `operator.admin`) to pick a specific embedding model; otherwise the request uses the selected agent's normal embedding setup.
+`/v1/embeddings` uses the same agent-target `model` ids. Your named operator role must allow the selected agent. Send `x-openclaw-model` (from a shared-secret caller, or an identity-bearing caller with `operator.admin`) to pick a specific embedding model; otherwise the request uses the selected agent's normal embedding setup.
 
 Embedding model overrides stay within the agent's configured embedding provider. A recognized provider prefix must match that provider; other slash-containing values, such as `library/bge-m3` or `hf:org/model`, remain complete model IDs. This also applies to explicitly configured embedding model names.
 

@@ -274,7 +274,6 @@ describe("Matrix IndexedDB persistence", () => {
     fs.mkdirSync(path.join(corruptRoot, "state"), { recursive: true });
     await backup(source.db, path.join(corruptRoot, "state", "openclaw.sqlite"));
     await closeOpenClawStateDatabaseAsync();
-    // Seed corruption before the new database has any cached keyed-store receipts.
     const corrupt = openOpenClawStateDatabase({
       env: openMatrixIdbSnapshotStoreOptions(corruptRoot).env,
     });

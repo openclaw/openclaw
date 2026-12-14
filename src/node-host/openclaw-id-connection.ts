@@ -12,7 +12,6 @@ import {
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 
-/** One authenticated connection shared by the host's WS and HTTP streams. */
 export class NodeTunnelConnection {
   private current?: Promise<Connection>;
   private connected?: Connection;
@@ -87,7 +86,6 @@ export class NodeTunnelConnection {
         directAddrs: this.options.directAddrs,
       },
     );
-    // napi connect has no abort parameter. Close a late result rather than leaking a probe.
     let expired = false;
     const timeout = new AbortController();
     const signal = AbortSignal.any([this.abort.signal, timeout.signal]);
@@ -142,9 +140,7 @@ export class NodeTunnelConnection {
             }
             try {
               this.checkClosed(close.code);
-            } catch {
-              // onTerminal owns the visible error and stops the node host.
-            }
+            } catch {}
           });
         },
         () => {

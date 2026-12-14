@@ -50,7 +50,6 @@ it("prepares a sorted mixed-status catalog with one read and no parent SQL", asy
     }
     await closeOpenClawStateDatabaseAsync();
 
-    // Synthetic seed writes and SQLite capability preflight precede the measured caller.
     const sql = observeMainThreadSql();
     const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
     try {
@@ -86,5 +85,29 @@ it("prepares a sorted mixed-status catalog with one read and no parent SQL", asy
       reads.mockRestore();
       sql.restore();
     }
+  });
+});
+
+it("uses a different listing key before and after a requester signs in", async () => {
+  await withOpenClawTestState({ prefix: "openclaw-mcp-requester-key-" }, async () => {
+    const input = {
+      serverNames: new Set(["alpha"]),
+      mcpServers: { alpha: server("alpha") },
+      safeServerNamesByServer: new Map([["alpha", "alpha"]]),
+      requesterScope,
+      configFingerprint: "fixture-config",
+    };
+    const noAccount = await createRequesterMcpConnect(input);
+    const identity = requesterMcpOAuthIdentity("alpha", url("alpha"), requesterScope);
+    seedMcpOAuthStoreForTest(identity.storeKey, authorized());
+    const signedIn = await createRequesterMcpConnect(input);
+    assert(noAccount && signedIn);
+    console.log(
+      `requester-listing-key no-account=${noAccount.requesterListingKey} signed-in=${signedIn.requesterListingKey}`,
+    );
+    expect(noAccount.authorizedServerNames).toEqual([]);
+    expect(signedIn.authorizedServerNames).toEqual(["alpha"]);
+    expect(noAccount.requesterListingKey).not.toEqual(signedIn.requesterListingKey);
+    await closeOpenClawStateDatabaseAsync();
   });
 });

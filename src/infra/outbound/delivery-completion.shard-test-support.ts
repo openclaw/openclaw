@@ -10,10 +10,14 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { matrixOutboundForQueueTest } from "./deliver.queue-integration.test-support.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import { enqueueDeliveryOnce } from "./delivery-queue-storage.js";
+import type { DurableDeliveryCompletion } from "./delivery-queue-types.js";
 import {
   createRecoveryLog,
   installDeliveryQueueTmpDirHooks,
 } from "./delivery-queue.test-helpers.js";
+
+type PendingFinalContext = { channel: string; to: string; accountId?: string; threadId?: string };
 
 export function registerMatrix(outbound: ChannelOutboundAdapter = matrixOutboundForQueueTest) {
   setActivePluginRegistry(
@@ -28,14 +32,14 @@ export function registerMatrix(outbound: ChannelOutboundAdapter = matrixOutbound
 }
 
 export function installRecoveryHooks(register = true, stubState = true) {
-  const fixtures = installDeliveryQueueTmpDirHooks();
+  const { tmpDir } = installDeliveryQueueTmpDirHooks();
   let send: typeof import("../../plugin-sdk/channel-outbound.js").sendDurableMessageBatch;
   beforeAll(async () => {
     ({ sendDurableMessageBatch: send } = await import("../../plugin-sdk/channel-outbound.js"));
   });
   beforeEach(() => {
     if (stubState) {
-      vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
+      vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir());
     }
     if (register) {
       registerMatrix();
@@ -48,8 +52,10 @@ export function installRecoveryHooks(register = true, stubState = true) {
       vi.unstubAllEnvs();
     }
   });
+  const recover = (deliver: DeliverFn) =>
+    recoverPendingDeliveries({ cfg: {}, stateDir: tmpDir(), log: createRecoveryLog(), deliver });
   return {
-    ...fixtures,
+    tmpDir,
     deliver: async ({
       queuePolicy,
       ...params
@@ -60,13 +66,27 @@ export function installRecoveryHooks(register = true, stubState = true) {
       }
       return result.results;
     },
-    recover: (run: DeliverFn) =>
-      recoverPendingDeliveries({
+    recover,
+    deliverPendingFinal(
+      mode: "live" | "recovery",
+      context: PendingFinalContext,
+      payloads: ReplyPayload[],
+      completion: Extract<DurableDeliveryCompletion, { kind: "pending-final" }>,
+      run: DeliverFn,
+    ) {
+      const params = {
         cfg: {},
-        stateDir: fixtures.tmpDir(),
-        log: createRecoveryLog(),
-        deliver: run,
-      }),
+        ...context,
+        payloads,
+        deliveryCompletion: completion,
+        deliveryIntentId: completion.deliveryId,
+        queuePolicy: "required",
+      } satisfies Parameters<DeliverFn>[0];
+      if (mode === "live") {
+        return run(params);
+      }
+      return enqueueDeliveryOnce(params, completion.deliveryId, tmpDir()).then(() => recover(run));
+    },
   };
 }
 
@@ -89,7 +109,7 @@ export async function markFinal(
   scope: { agentId: string; sessionKey: string; storePath: string },
   entry: SessionEntry,
   payloads: ReplyPayload[],
-  deliveryContext: { channel: string; to: string; accountId?: string; threadId?: string },
+  deliveryContext: PendingFinalContext,
 ) {
   await persistPendingFinalDeliveryMarker({
     ...scope,

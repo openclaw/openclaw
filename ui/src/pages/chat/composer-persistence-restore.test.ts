@@ -68,7 +68,6 @@ const createState = (overrides: Partial<State> = {}): State => ({
   ...overrides,
 });
 
-// Storage uses controlled promises; drain their restore/write continuations before assertions.
 const settleStorage = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -95,6 +94,24 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps recovered dictation out of presentation when its draft write fails", async () => {
+  draftRead().mockResolvedValue({ ...missing, pendingDictationIds: ["recording"] });
+  const state = createState({ settings: { gatewayUrl: "ws://dictation-empty.test/control" } });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      () => "Keep these words",
+      () => true,
+    ),
+  ).resolves.toBeUndefined();
+  expect(state.chatMessage).toBe("");
+  expect(await recovery.list()).toEqual(["recording"]);
 });
 
 it.each([
@@ -315,7 +332,6 @@ it("retries an intentional clear against the durable revision found after a conf
 });
 
 it("keeps a synchronous reply cancellation when an older stored draft has a higher revision", async () => {
-  // Scheduling must stay below the stored revision even if the test process pauses.
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const storedRevision = nextDraftRevision() + 100;
   const previousReply = { messageId: "previous", text: "Previous selection" };

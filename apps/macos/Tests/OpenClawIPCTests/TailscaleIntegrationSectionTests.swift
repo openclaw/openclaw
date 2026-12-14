@@ -180,20 +180,21 @@ struct TailscaleIntegrationSectionTests {
             let state = AppStateStore.shared
             let previousMode = state.connectionMode
             state.connectionMode = .local
+            defer { state.connectionMode = previousMode }
             // A loaded document with no local-only save goes through the connected config.set path.
-            await ConfigStore._testSetOverrides(.init(
+            let overrides = ConfigStore.Overrides(
                 loadLocal: {
                     var auth: [String: Any] = credentials
                     auth["allowTailscale"] = true
                     return ["gateway": ["mode": "local", "tailscale": ["mode": "serve"], "auth": auth]]
                 },
-                saveGateway: { saved.root = $0 }))
-            let outcome = await TailscaleIntegrationSection.saveTailscaleSettings(
-                settings: GatewayTailscaleSettingsSnapshot(mode: .off, requireCredentialsForServe: false, password: ""),
-                connectionMode: .local)
-            await ConfigStore._testClearOverrides()
-            state.connectionMode = previousMode
-            return outcome
+                saveGateway: { saved.root = $0 })
+            return await ConfigStore.$scopedOverrides.withValue(overrides) {
+                await TailscaleIntegrationSection.saveTailscaleSettings(
+                    settings: GatewayTailscaleSettingsSnapshot(
+                        mode: .off, requireCredentialsForServe: false, password: ""),
+                    connectionMode: .local)
+            }
         }
         let gateway = saved.root?["gateway"] as? [String: Any]
 

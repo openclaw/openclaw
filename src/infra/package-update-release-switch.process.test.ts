@@ -35,11 +35,9 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** The same sweep over the switch that adopts a plain package directory as a release. */
 async function adoptAtEveryBoundary(tools?: Tools) {
   const sweep = await killAtEveryBoundary(dir, "plain", tools);
   const { complete } = sweep;
-  // The completed run leaves the old tree as a release behind the switched link.
   const retained = fs
     .readdirSync(path.join(complete.prefix, "releases"))
     .filter((id) => id.startsWith("2026.11.3-"))
@@ -55,7 +53,6 @@ describe.skipIf(process.platform === "win32")("release switch killed by SIGKILL"
     const state = await runSwitch(dir, "before-temporary-link", "linked");
     expect(readPackageReleaseSlotSync(state.slot)?.releaseRoot).toBe(state.previous);
     expect(state.temporaryLinks()).toEqual([]);
-    // The unselected candidate is left for collection, complete and untouched.
     expect(version(state.candidate)).toBe("2026.12.1");
   });
 
@@ -83,7 +80,6 @@ describe.skipIf(process.platform === "win32")("release switch killed by SIGKILL"
     expect(readPackageReleaseSlotSync(state.slot)?.releaseRoot).toBe(state.candidate);
     expect(version(state.slot)).toBe("2026.12.1");
     expect(state.temporaryLinks()).toEqual([]);
-    // The next run reads the link; rolling back repeats the switch with the old text.
     const capture = await capturePackageReleaseSlot(state.slot);
     if (capture.kind !== "link") {
       throw new Error("expected the candidate link");
@@ -103,12 +99,10 @@ describe.skipIf(process.platform === "win32")("release switch killed by SIGKILL"
       const { labels, killed, detail } = await adoptAtEveryBoundary();
 
       expect(killed.filter((run) => run.installed === null).map((run) => run.label)).toEqual([]);
-      // The old package serves until the link switch, the new one after it.
       const switched = labels.findLastIndex((label) => label.startsWith("rename "));
       expect(killed.map((run) => run.installed)).toEqual(
         labels.map((_, index) => (index < switched ? "2026.11.3" : "2026.12.1")),
       );
-      // The sweep cut on both sides of the exchange tool, which is what adopted the directory.
       expect(labels.filter((label) => /^(start|end) /u.test(label))).toHaveLength(2);
       expect(detail).toContain(`by an atomic exchange (${expectedPathExchangeRoute})`);
     },
@@ -126,7 +120,6 @@ describe.skipIf(process.platform === "win32")("release switch killed by SIGKILL"
     expect(fs.lstatSync(state.slot, { throwIfNoEntry: false })).toBeUndefined();
     const [leftover] = state.temporaryLinks();
     expect(leftover).toBeDefined();
-    // The documented recovery: rename the leftover link onto the package path.
     fs.renameSync(path.join(state.globalRoot, leftover!), state.slot);
     expect(readPackageReleaseSlotSync(state.slot)).not.toBeNull();
     expect(version(state.slot)).toBe("2026.11.3");
@@ -136,7 +129,6 @@ describe.skipIf(process.platform === "win32")("release switch killed by SIGKILL"
   });
 
   it("before the exchange: the next update adopts again and collection removes the leftover", async () => {
-    // Killed with the link for the package path already waiting in the release.
     const state = await runSwitch(dir, "after-waiting-link", "plain");
     const releases = path.join(state.prefix, "releases");
     const leftover = fs.readdirSync(releases).find((id) => id.startsWith("2026.11.3-"))!;
@@ -153,7 +145,6 @@ describe.skipIf(process.platform === "win32")("release switch killed by SIGKILL"
 
     expect(result.status).toBe("committed");
     expect(version(state.slot)).toBe("2026.12.2");
-    // `openclaw update status` lists releases; the leftover and its dangling link are not one.
     const listed = await listPackageReleases(state.slot);
     expect(new Set(listed.map((release) => release.version))).toEqual(
       new Set(["2026.11.3", "2026.12.1", "2026.12.2"]),
@@ -185,8 +176,6 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
       const { labels, killed, complete, detail } = await killAtEveryBoundary(dir, "swap");
 
       expect(killed.filter((run) => run.installed === null).map((run) => run.label)).toEqual([]);
-      // One exchange publishes: the old package serves until its tool has ended.
-      // The fixture cuts before it starts the tool, so no tool outlives a killed run.
       expect(labels.filter((label) => /^(start|end) /u.test(label))).toHaveLength(2);
       const started = labels.findIndex((label) => label.startsWith("start "));
       const ended = labels.findIndex((label) => label.startsWith("end "));
@@ -194,7 +183,6 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
         labels.map((_, index) => (index < ended ? "2026.11.3" : "2026.12.1")),
       );
       expect(detail).toContain(`by an atomic exchange (${expectedPathExchangeRoute})`);
-      // Local dist files are preserved from the old package while it still serves.
       const preserved = labels.findLastIndex((label) => label.includes("update-recovery"));
       expect(preserved).toBeGreaterThan(-1);
       expect(preserved).toBeLessThan(started);
@@ -203,7 +191,6 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
       expect(
         fs.readFileSync(path.join(recovery, bundle!, "files", "dist", "build-info.json"), "utf8"),
       ).toContain("build-old");
-      // The old package is retained under the backup name for the update run's rollback.
       expect(backups(complete.globalRoot).map(version)).toEqual(["2026.11.3"]);
     },
   );
@@ -215,7 +202,6 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
       const staged = complete.events.find((event) =>
         event.label?.endsWith("-> lib/node_modules/.openclaw.package-backup"),
       );
-      // Killed with the new package under the backup name and the exchange not yet made.
       const state = await runSwitch(dir, `boundary:${staged?.boundary}`, "swap");
       expect(version(state.slot)).toBe("2026.11.3");
       expect(backups(state.globalRoot).map(version)).toEqual(["2026.12.1"]);
@@ -236,7 +222,6 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
       if (result.status !== "committed" || !transaction) {
         throw new Error(`expected a committed swap with a transaction: ${result.status}`);
       }
-      // Verified completion retires this update's backup and the historical one.
       expect(await transaction.complete({ activationVerified: true }, () => {})).toBeUndefined();
       expect(version(state.slot)).toBe("2026.12.2");
       expect(backups(state.globalRoot)).toEqual([]);
@@ -247,14 +232,12 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
     const { killed, detail } = await killAtEveryBoundary(dir, "swap", "missing");
     expect(detail).toMatch(/two moves \(atomic exchange unavailable: .*ENOENT/u);
 
-    // The same sweep finds the window that publishing after the backup rename leaves.
     const broken = killed.filter((run) => run.installed === null);
     expect(broken.map((run) => run.label)).toEqual([
       "rename lib/node_modules/openclaw -> lib/node_modules/.openclaw.package-backup",
     ]);
     const state = broken[0]!.state;
     expect(fs.lstatSync(state.slot, { throwIfNoEntry: false })).toBeUndefined();
-    // The documented recovery: rename the backup onto the package path.
     fs.renameSync(backups(state.globalRoot)[0]!, state.slot);
     expect(version(state.slot)).toBe("2026.11.3");
     expect(launcherTarget(state.prefix)).toBe(path.join(state.slot, "openclaw.mjs"));
@@ -273,7 +256,6 @@ describe.skipIf(process.platform === "win32")("package swap killed by SIGKILL", 
         "build-old",
       );
       expect(launcherTarget(state.prefix)).toBe(path.join(state.slot, "openclaw.mjs"));
-      // Neither the backup nor the rejected candidate is left beside the package.
       expect(fs.readdirSync(state.globalRoot).toSorted()).toEqual([
         ".openclaw.update-stage-fixture",
         "openclaw",
@@ -294,11 +276,6 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
   const read = (slot: string) =>
     openPackageActivationJournal(resolvePackageActivationAnchor(slot), { readOnly: true }).read();
 
-  /**
-   * Recover a killed run with the recovery the printed command runs: repair,
-   * repair again, retire. Returns the phase repair reached, or undefined for a
-   * run that died before it published a journal.
-   */
   async function recover(slot: string) {
     const anchor = resolvePackageActivationAnchor(slot);
     if (!fs.existsSync(resolvePackageActivationJournalPath(anchor))) {
@@ -308,7 +285,6 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
     const operation = read(slot).descriptor.operationId;
     const repair = () => runPackageActivationRecovery(anchor, "repair", operation);
     const layout = () => ({
-      // The revision counts journal writes; a repeated completion rewrites the same record.
       record: { ...read(slot), revision: 0 },
       beside: fs.readdirSync(path.dirname(slot)).toSorted(),
       anchor: fs.readdirSync(anchor).toSorted(),
@@ -316,7 +292,6 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
     });
     const repaired = await repair();
     const settled = layout();
-    // A second repair changes nothing: an aborted publication refuses to be reopened.
     if (repaired.phase === "aborted") {
       await expect(repair()).rejects.toThrow("Forward publication is disarmed (aborted).");
     } else {
@@ -333,7 +308,6 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
 
   it.runIf(expectedPathExchangeRoute)(
     "at every boundary: the package path serves a complete package and recovery settles it",
-    // About forty updaters run one at a time: they share one lease database.
     { timeout: 300_000 },
     () =>
       fixtures.lifetime.run(async () => {
@@ -345,14 +319,11 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
         );
 
         expect(killed.filter((run) => run.installed === null).map((run) => run.label)).toEqual([]);
-        // One exchange publishes: the previous package serves until its tool has ended.
         expect(labels.filter((label) => /^(start|end) /u.test(label))).toHaveLength(2);
         const ended = labels.findIndex((label) => label.startsWith("end "));
         const serves = labels.map((_, index) => (index < ended ? "2026.11.3" : "2026.12.1"));
         expect(killed.map((run) => run.installed)).toEqual(serves);
         expect(detail).toContain(`published by an atomic exchange (${expectedPathExchangeRoute})`);
-        // The candidate takes the previous name under a recorded publish intent, and
-        // local dist files are preserved before that, while the old package serves.
         const waiting = labels.indexOf(
           `rename ${anchored("candidate")} -> ${anchored("previous")}`,
         );
@@ -366,8 +337,6 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
         expect(preserved).toBeGreaterThan(-1);
         expect(preserved).toBeLessThan(waiting - 1);
 
-        // A run killed before the exchange aborts to the previous package, with the
-        // waiting candidate back under its own name; a later one completes the candidate.
         const published = labels.findIndex((label) => label.startsWith("renameSync "));
         const outcomes: Array<string | undefined> = [];
         for (const run of killed) {
@@ -384,7 +353,7 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
 
   it(
     "without an exchange tool: only the instant between the two moves has no package",
-    { timeout: 300_000 }, // The same sequential sweep as above.
+    { timeout: 300_000 },
     () =>
       fixtures.lifetime.run(async () => {
         const { killed, detail } = await killAtEveryBoundary(
@@ -395,14 +364,11 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
         );
         expect(detail).toMatch(/two moves \(atomic exchange unavailable: .*ENOENT/u);
 
-        // The same sweep finds the window that displacing before publishing leaves:
-        // the displacement and the journal commit that records the publish intent.
         const broken = killed.filter((run) => run.installed === null);
         expect(broken.map((run) => run.label)).toEqual([
           `rename lib/node_modules/openclaw -> ${anchored("previous")}`,
           "journal commit",
         ]);
-        // `openclaw` cannot start there: its recovery command publishes forward.
         for (const run of broken) {
           expect(() => assertNoPendingPackageActivation(run.state.slot)).toThrow(/incomplete/u);
           expect(await recover(run.state.slot)).toBe("publication-complete");
@@ -429,7 +395,6 @@ describe.skipIf(process.platform === "win32")("journaled publication killed by S
           path.join(state.slot, "openclaw.mjs"),
         );
         expect(read(state.slot).phase).toBe("rolled-back");
-        // Retirement removes the rejected candidate and the journal's custody.
         const anchor = resolvePackageActivationAnchor(state.slot);
         const operation = read(state.slot).descriptor.operationId;
         expect(await runPackageActivationRecovery(anchor, "retire", operation)).toMatchObject({

@@ -200,6 +200,12 @@ hand-built entries and catalog shims do not have to synthesize it.
 This lets onboarding and diagnostics explain source-plane state without
 importing plugin runtime.
 
+The running OpenClaw installation owns its official channel catalog. For an
+official entry, setup automatically uses a local development path only when it
+belongs to the selected OpenClaw source build. You can still explicitly choose
+an available local path. Its capability review shows the directory that will
+load.
+
 An entry in the bundled official catalog can advertise an install route while
 remaining part of the default core package. Its `openclaw.build.bundledDist: true`
 keeps that distribution ownership explicit; Cloudflare R2 uses this for selected

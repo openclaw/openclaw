@@ -22,7 +22,6 @@ import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-re
 import { resolveActiveSqliteTranscriptFile } from "./doctor-session-sqlite-transcript-file.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 
-// Old manifests stored paths in diagnostic text, not structured artifact fields.
 const TRANSCRIPT_FINDINGS = new Map([
   [
     "active_sqlite_transcript_jsonl",
@@ -116,7 +115,6 @@ function currentMigrationIssues(
             );
           }
           const parsed = parseAgentSessionKey(issue.sessionKey);
-          // Renamed legacy keys and unknown diagnostics cannot establish resolution.
           if (
             !issue.sessionKey ||
             !parsed ||
@@ -130,7 +128,6 @@ function currentMigrationIssues(
             return true;
           }
           const current = countTranscriptEventsForPath(file);
-          // Existing malformed originals still need repair even if a prefix was imported.
           if (current.status === "malformed") {
             return true;
           }
@@ -147,7 +144,6 @@ function currentMigrationIssues(
     );
     return read.found ? read.value : target.issues;
   } catch {
-    // Missing, unreadable, or unsupported stores are not evidence of recovery.
     return target.issues;
   }
 }
@@ -158,7 +154,6 @@ export function formatSessionSqliteMigrationWarnings(
 ): string[] {
   return targets.flatMap((target) => {
     let historicalCount = 0;
-    // Bound presentation only: raw reports and recovery receipts keep every claim.
     const warnings = target.issues.flatMap((issue) => {
       if (
         issue.code === "historical_transcript_deferred" &&
@@ -183,13 +178,12 @@ export function formatSessionSqliteMigrationWarnings(
   });
 }
 
-/** Published updaters may predate the warning result channel; Doctor owns this durable report. */
-export function readSessionSqliteMigrationWarnings(env = process.env): string[] {
+export function readSessionSqliteMigrationStatus(env = process.env) {
   const warnings: string[] = [];
+  const historicalNotices: string[] = [];
   const seen = new Set<string>();
   for (const manifestPath of listSessionSqliteMigrationManifestPaths(env)) {
     const manifest = readSessionSqliteMigrationManifest(manifestPath);
-    // Starting a retry does not clear the previous completed import's warnings.
     if (!manifest?.completedAt) {
       continue;
     }
@@ -199,34 +193,44 @@ export function readSessionSqliteMigrationWarnings(env = process.env): string[] 
         continue;
       }
       seen.add(key);
+      const currentIssues: typeof target.issues = [];
+      const historicalIssues: typeof target.issues = [];
+      for (const issue of currentMigrationIssues(target, env)) {
+        const issues =
+          !manifest.failedAt &&
+          target.validationBeforeArchive === "passed" &&
+          (issue.code === "entry_invalid" || isHistoricalSessionSqliteMigrationIssue(issue))
+            ? historicalIssues
+            : currentIssues;
+        issues.push(
+          issue.code === "active_sqlite_transcript_jsonl"
+            ? {
+                ...issue,
+                message: issue.message.replace(
+                  /Run openclaw doctor --fix or .*$/s,
+                  "Run openclaw doctor --session-sqlite inspect to check current originals before choosing recovery.",
+                ),
+              }
+            : issue,
+        );
+      }
       for (const warning of formatSessionSqliteMigrationWarnings(
-        [
-          {
-            ...target,
-            issues: currentMigrationIssues(target, env).map((issue) =>
-              issue.code === "active_sqlite_transcript_jsonl"
-                ? {
-                    code: issue.code,
-                    sessionKey: issue.sessionKey,
-                    message: issue.message.replace(
-                      /Run openclaw doctor --fix or .*$/s,
-                      "Run openclaw doctor --session-sqlite inspect to check current originals before choosing recovery.",
-                    ),
-                  }
-                : issue,
-            ),
-          },
-        ],
+        [{ storePath: target.storePath, issues: currentIssues }],
         env,
       )) {
         warnings.push(warning);
       }
+      for (const notice of formatSessionSqliteMigrationWarnings(
+        [{ storePath: target.storePath, issues: historicalIssues }],
+        env,
+      )) {
+        historicalNotices.push(notice);
+      }
     }
   }
-  return warnings;
+  return { warnings, historicalNotices };
 }
 
-/** Bound human presentation; manifests and warning result channels retain their evidence. */
 export function collectSessionSqliteMigrationFindings(
   targets: readonly Pick<DoctorSessionSqliteTargetReport, "storePath" | "issues">[],
   env = process.env,

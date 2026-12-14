@@ -27,6 +27,7 @@ export function createFailedQueuedRun(
 
 export type RegisterSubagentRunParams = {
   runId: string;
+  startedByPluginId?: string;
   requesterTurnRunId?: string;
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
   requiresCompletionAuthority?: SubagentRunRecord["requiresCompletionAuthority"];
@@ -79,6 +80,7 @@ export function createSubagentRegistrationRecord(
   },
 ): SubagentRunRecord {
   const { now, generation, requesterOrigin } = prepared;
+  const { startedByPluginId } = registerParams;
   const runId = registerParams.runId.trim();
   const requesterSessionKey = registerParams.requesterSessionKey.trim();
   const requesterTurnRunId = registerParams.requesterTurnRunId?.trim();
@@ -137,6 +139,7 @@ export function createSubagentRegistrationRecord(
     createdAt: now,
     execution: {
       status: queued ? "queued" : "running",
+      ...(startedByPluginId ? { startedByPluginId } : {}),
       startedAt: queued ? undefined : now,
       lifecycleGeneration: prepared.lifecycleGeneration,
     },

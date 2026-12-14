@@ -1,4 +1,3 @@
-import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import {
   buildReplyUsageState,
@@ -80,7 +79,6 @@ export async function recordBtwUsage(
     chatType: params.chatType,
     usage,
   });
-  // Delivery hooks use the reply correlation ID, not the side run's authority ID.
   recordReplyUsageState(params.opts?.runId, usageState);
   if (isDiagnosticsEnabled(params.cfg)) {
     emitTrustedDiagnosticEvent({
@@ -110,10 +108,6 @@ async function resolveSideQuestionStream(input: SideQuestionStreamInput & { agen
   } = input;
   const modelRegistryRuntime = getModelRegistryRuntime(modelRegistry);
 
-  // Use the provider's own stream fn so providers like Ollama (which build
-  // `/api/chat` or `/v1/chat/completions` paths based on api mode) construct
-  // URLs correctly. Without this, streamSimple hits the provider's baseUrl
-  // directly and 404s on endpoints like Ollama Cloud.
   const providerStreamFn = registerProviderStreamForModel({
     model: runtimeModel,
     cfg: params.cfg,
@@ -170,7 +164,6 @@ export async function runLightweightBtwStream(
       model: runtimeModel,
       config: params.cfg,
       workspaceDir: input.workspaceDir,
-      directApiKey: Boolean(apiKey) && !isAnthropicOAuthApiKey(apiKey),
     }),
     runtimeModel.provider,
   );
@@ -229,14 +222,10 @@ export async function runLightweightBtwStream(
     },
     {
       apiKey,
-      // BTW is intentionally a lightweight side question path. Keep provider
-      // reasoning off so we reliably receive answer text instead of thinking-only output.
       reasoning: undefined,
       signal: params.opts?.abortSignal,
     },
     (payloadObj) => {
-      // BTW is intentionally tool-less. Some OpenAI-compatible providers reject
-      // the empty tools arrays injected for generic tool-history replay.
       if (Array.isArray(payloadObj.tools) && payloadObj.tools.length === 0) {
         delete payloadObj.tools;
       }
@@ -289,8 +278,6 @@ export async function runLightweightBtwStream(
       chunker.drain({ force: true, emit: emitBlockChunk });
     }
   } finally {
-    // A stream or hook failure must not release the turn's resources while an
-    // already-started block callback is still using them.
     await blockEmitChain;
   }
   if (finalEvent?.type === "error") {
@@ -316,7 +303,6 @@ export async function runLightweightBtwStream(
     model: runtimeModel.id,
   });
 
-  // Preserve the complete answer when streaming could not deliver every block.
   if (emittedBlocks > 0 && !blockEmitFailed) {
     return undefined;
   }

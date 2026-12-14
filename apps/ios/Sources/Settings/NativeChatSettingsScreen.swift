@@ -11,6 +11,11 @@ struct NativeChatSettingsScreen: View {
     @AppStorage(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
     @AppStorage(ChatPreferences.followUpModeKey) private var followUpMode = ""
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
+    @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
+    @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    /// Read once per visit; a change through UserDefaults would skip the closing animation.
+    @State private var showsEndPullPreview = !ChatEndPullShortcut.isPreviewDismissed()
+    @AccessibilityFocusState private var endPullToggleFocused: Bool
 
     @State private var snapshot: VerbositySnapshot?
     @State private var verbosity = "off"
@@ -60,6 +65,8 @@ struct NativeChatSettingsScreen: View {
 
     var body: some View {
         Form {
+            self.endPullSection
+
             Section {
                 Toggle(isOn: self.binding(ChatPreferences.showsReasoningKey)) {
                     Text("Reasoning")
@@ -160,6 +167,56 @@ struct NativeChatSettingsScreen: View {
         .task(id: self.appModel.operatorAuthorityGeneration) {
             await self.loadVerbosity()
         }
+    }
+
+    /// The preview leads the screen until it is closed or the swipe has been used once.
+    private var endPullSection: some View {
+        Section {
+            if self.showsEndPullPreview {
+                ChatEndPullPreview(
+                    destination: self.endPullShortcutBinding.wrappedValue,
+                    isEnabled: self.endPullEnabled,
+                    avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
+                    userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ??
+                        OpenClawBrand.accent)
+                    .overlay(alignment: .topTrailing) {
+                        SettingsFeaturePreviewCloseButton {
+                            ChatEndPullShortcut.dismissPreview()
+                            withAnimation(.smooth(duration: 0.32)) { self.showsEndPullPreview = false }
+                            // VoiceOver stays in the section instead of jumping to the top.
+                            self.endPullToggleFocused = true
+                        }
+                    }
+                    .settingsFeaturePreviewRow()
+                    .transition(.opacity)
+            }
+            Toggle(isOn: self.$endPullEnabled.animation()) {
+                Text("Swipe up shortcut").font(SettingsType.label)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .accessibilityIdentifier("chat-end-pull-enabled")
+            .accessibilityFocused(self.$endPullToggleFocused)
+            if self.endPullEnabled {
+                Picker(selection: self.endPullShortcutBinding) {
+                    ForEach(ChatEndPullShortcut.allCases) { shortcut in
+                        Text(verbatim: shortcut.title).font(OpenClawType.body).tag(shortcut)
+                    }
+                } label: {
+                    Text("Opens").font(SettingsType.label)
+                }
+                .settingsMenuPicker()
+                .accessibilityIdentifier("chat-end-pull-shortcut")
+            }
+        } footer: {
+            SettingsFootnote("Swipe up past the last message.")
+        }
+    }
+
+    /// A saved choice that no longer applies reads as Sessions, which is also what the gesture does.
+    private var endPullShortcutBinding: Binding<ChatEndPullShortcut> {
+        Binding {
+            ChatEndPullShortcut.resolved(stored: self.endPullShortcut)
+        } set: { self.endPullShortcut = $0.rawValue }
     }
 
     private func loadVerbosity() async {

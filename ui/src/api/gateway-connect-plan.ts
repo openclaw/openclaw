@@ -28,8 +28,10 @@ import {
   CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
 } from "../../../src/shared/device-bootstrap-profile.js";
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
-import type { NativeGatewayConnectAuth } from "../app/native-gateway-auth.ts";
-import type { NativeGatewayAuthorization } from "../app/native-gateway-authorization.runtime.ts";
+import type {
+  NativeGatewayAuthorization,
+  NativeGatewayConnectAuth,
+} from "../app/native-gateway-auth-contract.ts";
 import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { i18n } from "../i18n/index.ts";
 import {
@@ -49,7 +51,6 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 };
 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
-  /** Local identity admitted by boot-record; never sent to the server. */
   offlineRecoveryScope?: string;
   onHello?: (hello: GatewayHelloOk) => void;
   onEvent?: (evt: EventFrame) => void;
@@ -64,7 +65,6 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 export type GatewayEventListener = (evt: EventFrame) => void;
 
 export type GatewayBrowserConnectOptions = {
-  /** Keep complete roster messages for event listeners already present at connect. */
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -97,7 +97,6 @@ function browserDeviceFamily(): string | undefined {
   if (navigator.platform !== "MacIntel") {
     return undefined;
   }
-  // Desktop-mode iPads share the Mac platform string; keep that pairing identity unchanged.
   return navigator.maxTouchPoints > 1 || /iPad/u.test(navigator.userAgent) ? "iPad" : "Mac";
 }
 
@@ -165,17 +164,10 @@ export async function buildBrowserGatewayConnectPlan({
   selectAuth: (input: { role: string; deviceId: string }) => GatewayConnectAuthSelection;
 }): Promise<ConnectPlan> {
   const role = CONTROL_UI_OPERATOR_ROLE;
-  // Gateway Coupling makes the connect handshake the only version-skew gate.
-  // A configured build identity must never be omitted or downgraded.
-  // Browsers know their own zone, so presence gets a location hint that survives
-  // proxies, tunnels, and CGNAT ranges where the connecting IP tells us nothing.
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
   const explicitGatewayToken = opts.token?.trim() || undefined;
   const explicitPassword = opts.password?.trim() || undefined;
 
-  // Pure-JS Ed25519 signing keeps device identity working on any origin,
-  // including plain-HTTP dashboards without crypto.subtle; only a failed
-  // mint (no WebCrypto RNG) degrades to a device-less connect.
   let selectedAuth: GatewayConnectAuthSelection = {
     authToken: explicitGatewayToken,
     authPassword: explicitPassword,
@@ -215,14 +207,10 @@ export async function buildBrowserGatewayConnectPlan({
     buildId: opts.clientBuildId,
     ...(timeZone ? { timeZone } : {}),
   };
-  // Native devices retain their signing key and grants in the app. Never mint
-  // a browser identity or persist hello credentials for this connection path.
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
     selectedAuth = selectAuth({ role, deviceId: deviceIdentity.deviceId });
   }
-  // The single secret input uses token; retain explicit native passwords and
-  // copy only selected shared auth, never bootstrap or device credentials.
   if (!nativeAuth) {
     selectedAuth.authPassword ??= selectedAuth.authToken;
   }
@@ -243,7 +231,6 @@ export async function buildBrowserGatewayConnectPlan({
     if (connectChallengeTs === null) {
       throw new Error("gateway connect challenge timestamp invalid");
     }
-    // The Control UI alone supports pre-challenge Gateways; that timeout fallback has no server time.
     const signedAt = connectChallengeTs ?? Date.now();
     const nonce = connectNonce ?? "";
     const payload = buildDeviceAuthPayload({
@@ -277,9 +264,7 @@ export async function buildBrowserGatewayConnectPlan({
       ...(!nativeAuth && opts.includeSessionMessageBodies
         ? { includeSessionMessageBodies: true }
         : {}),
-      // Tests bind these compact wire literals to the canonical capability registry.
       ...resolveModelCatalogConnect({
-        // Reading the target reserves its bootstrap wait, so negotiate support first.
         get modelCatalog() {
           return opts.modelCatalog;
         },
@@ -291,12 +276,17 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
+          ...(!nativeAuth && !isNativeMobileHost() && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI
+            ? ["compact-tool-events"]
+            : []),
           "chat-only-assistant-text",
           "chat-queue-status",
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
+          "secret-store-owner",
           "session-scoped-events",
+          "session-editor-attachment-warnings",
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",
@@ -304,9 +294,11 @@ export async function buildBrowserGatewayConnectPlan({
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
           "inline-widgets",
+          "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
           "question-form-message",
+          "question-requester-session",
           ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",

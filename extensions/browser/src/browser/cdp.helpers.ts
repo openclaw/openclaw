@@ -35,18 +35,6 @@ export function isWebSocketUrl(url: string): boolean {
   return parsed?.protocol === "ws:" || parsed?.protocol === "wss:";
 }
 
-/**
- * Returns true when `url` is a ws/wss URL with a `/devtools/<kind>/<id>`
- * path segment — i.e. a handshake-ready per-browser or per-target CDP
- * endpoint that can be opened directly without HTTP discovery.
- *
- * Bare ws roots (`ws://host:port`, `ws://host:port/`) and any other
- * non-`/devtools/...` paths are NOT direct endpoints: Chrome's debug
- * port only accepts WebSocket upgrades on the specific path returned
- * by `GET /json/version`. Callers with a bare ws root must normalise
- * it to http for discovery instead of attempting a root handshake that
- * Chrome will reject with HTTP 400.
- */
 export function isDirectCdpWebSocketEndpoint(url: string): boolean {
   const parsed = URL.parse(url);
   return (
@@ -69,20 +57,14 @@ export async function resolveCdpWebSocketDiscovery(
   if (advertisedUrl) {
     return { url: normalizeCdpWsUrl(advertisedUrl, discoveryUrl), discovered: true };
   }
-  // Bare WebSocket endpoints can be directly usable without HTTP discovery.
   return isWebSocketUrl(cdpUrl) ? { url: cdpUrl, discovered: false } : null;
 }
 
-/** Restrict a trusted CDP endpoint to its configured control-plane host. */
 export function scopeCdpPolicyToConfiguredEndpoint(
   cdpUrl: string,
-  ssrfPolicy?: SsrFPolicy,
-): SsrFPolicy | undefined {
-  if (!ssrfPolicy) {
-    return undefined;
-  }
+  ssrfPolicy: SsrFPolicy = {},
+): SsrFPolicy {
   const hostname = new URL(cdpUrl).hostname;
-  // Never turn an otherwise strict remote hostname into a private-network grant.
   if (!isLoopbackHost(hostname) && !isCdpHostnameTrustedByPolicy(ssrfPolicy, hostname)) {
     return ssrfPolicy;
   }
@@ -104,7 +86,7 @@ function cdpEndpointAuthority(url: string): string {
 function assertDiscoveredCdpEndpointMatchesConfigured(
   discoveredUrl: string,
   configuredUrl: string,
-  ssrfPolicy?: SsrFPolicy,
+  ssrfPolicy: SsrFPolicy,
 ): void {
   if (
     cdpEndpointAuthority(discoveredUrl) === cdpEndpointAuthority(configuredUrl) ||
@@ -119,23 +101,17 @@ function assertDiscoveredCdpEndpointMatchesConfigured(
 
 export async function assertCdpEndpointAllowed(
   cdpUrl: string,
-  ssrfPolicy?: SsrFPolicy,
+  ssrfPolicy: SsrFPolicy = {},
   options?: CdpEndpointSource,
-): Promise<CdpEndpointPin | undefined> {
+): Promise<CdpEndpointPin> {
   if (options?.source === "discovered") {
     assertDiscoveredCdpEndpointMatchesConfigured(cdpUrl, options.configuredUrl, ssrfPolicy);
-  }
-  if (!ssrfPolicy) {
-    return undefined;
   }
   const parsed = new URL(cdpUrl);
   if (!["http:", "https:", "ws:", "wss:"].includes(parsed.protocol)) {
     throw new Error(`Invalid CDP URL protocol: ${parsed.protocol.replace(":", "")}`);
   }
   try {
-    // Configured loopback CDP is a local control plane. Discovered endpoints
-    // must remain within the caller's selected-host policy and cannot claim a
-    // new loopback exception through returned JSON.
     const policy =
       isLoopbackHost(parsed.hostname) && options?.source !== "discovered"
         ? withExactHostnamePolicy(ssrfPolicy, parsed.hostname)
@@ -148,7 +124,6 @@ export async function assertCdpEndpointAllowed(
   }
 }
 
-/** Redact CDP URLs and credential-shaped text before dependency errors leave Browser. */
 export function redactCdpErrorText(text: string): string {
   const redactedUrls = text.replace(CDP_URL_IN_TEXT_RE, (match) => redactCdpUrl(match) ?? match);
   return redactToolPayloadText(redactedUrls);
@@ -165,9 +140,6 @@ export function appendCdpPath(cdpUrl: string, path: string): string {
 export function normalizeCdpWsUrl(wsUrl: string, cdpUrl: string): string {
   const ws = new URL(wsUrl);
   const cdp = new URL(cdpUrl);
-  // Treat 0.0.0.0 and :: as wildcard bind addresses that need rewriting.
-  // Containerized browsers (e.g. browserless) report ws://0.0.0.0:<internal-port>
-  // in /json/version — these must be rewritten to the external cdpUrl host:port.
   const isWildcardBind = ws.hostname === "0.0.0.0" || ws.hostname === "[::]";
   if ((isLoopbackHost(ws.hostname) || isWildcardBind) && !isLoopbackHost(cdp.hostname)) {
     ws.hostname = cdp.hostname;
@@ -195,7 +167,6 @@ export function normalizeCdpWsUrl(wsUrl: string, cdpUrl: string): string {
   return ws.toString();
 }
 
-/** Normalize ws/wss and direct devtools URLs back to the HTTP JSON endpoint base. */
 export function normalizeCdpHttpBaseForJsonEndpoints(cdpUrl: string): string {
   const url = URL.parse(cdpUrl);
   if (url) {
@@ -208,7 +179,6 @@ export function normalizeCdpHttpBaseForJsonEndpoints(cdpUrl: string): string {
     url.pathname = url.pathname.replace(/\/cdp$/, "");
     return url.toString().replace(/\/$/, "");
   }
-  // Best-effort fallback for non-URL-ish inputs.
   return cdpUrl
     .replace(/^ws:/, "http:")
     .replace(/^wss:/, "https:")
@@ -250,8 +220,6 @@ function canonicalBrowserWebSocketIdentity(url: string): string {
   }
   const pathMatch = parsed.pathname.match(/^\/devtools\/browser\/([A-Za-z0-9._-]+)$/);
   if (!pathMatch?.[1]) {
-    // Provider path prefixes can contain bearer material. Only Chrome's
-    // standard browser path is safe to persist as an opaque fingerprint input.
     throw new Error("Browser websocket identity path is not credential-free");
   }
   return `${canonicalCdpAuthority(parsed, parsed.protocol)}/devtools/browser/${pathMatch[1]}`;
@@ -263,7 +231,7 @@ type CdpTabOwnershipParams = {
   nativeTargetId: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  ssrfPolicy?: SsrFPolicy;
+  ssrfPolicy: SsrFPolicy;
 };
 
 async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Promise<{
@@ -308,7 +276,6 @@ async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Pro
       ownership: {
         status: "durable",
         nativeTargetId: params.nativeTargetId,
-        /** Build restart-stable hashes without retaining endpoint credentials. */
         profileFingerprint: fingerprintCdpIdentity(
           JSON.stringify([params.profileName, canonicalCdpProfileIdentity(params.cdpUrl)]),
         ),
@@ -327,7 +294,6 @@ async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Pro
   }
 }
 
-/** Resolve durable ownership for a native target from the browser-level CDP identity. */
 export async function resolveCdpTabOwnership(
   params: CdpTabOwnershipParams,
 ): Promise<BrowserTabOwnership> {
@@ -343,7 +309,6 @@ export type CloseTrackedCdpTargetResult =
         | "target-close-failed";
     };
 
-/** Verify ownership and close a tracked target on the same browser-level CDP connection. */
 export async function closeTrackedCdpTarget(
   params: CdpTabOwnershipParams & {
     expectedProfileFingerprint: string;
@@ -406,15 +371,12 @@ export async function closeTrackedCdpTarget(
               ? ({ status: "closed" } as const)
               : ({ status: "unavailable", reason: "target-close-failed" } as const);
           } catch (error) {
-            // Chromium can destroy the page between getTargets and closeTarget.
-            // Its protocol implementation uses this exact InvalidParams message.
             if (String(error).includes("No target with given id found")) {
               return { status: "missing" } as const;
             }
             throw error;
           }
         };
-        // Fresh-row admission includes synchronous send, not the network response.
         return params.closeIfCurrent ? await params.closeIfCurrent(dispatch) : await dispatch();
       },
       {
@@ -440,7 +402,6 @@ type CdpFetchResult = {
   release: () => Promise<void>;
 };
 
-/** Fetch and parse a CDP JSON endpoint through the configured SSRF guard. */
 export async function fetchJson<T>(
   url: string,
   timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
@@ -455,12 +416,11 @@ export async function fetchJson<T>(
   }
 }
 
-/** Fetch a CDP endpoint and return the response with an idempotent release hook. */
 export async function fetchCdpChecked(
   url: string,
   timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
   init?: RequestInit,
-  ssrfPolicy?: SsrFPolicy,
+  ssrfPolicy: SsrFPolicy = {},
 ): Promise<CdpFetchResult> {
   const ctrl = new AbortController();
   const t = setTimeout(ctrl.abort.bind(ctrl), normalizeBrowserTimerDelayMs(timeoutMs));
@@ -474,17 +434,12 @@ export async function fetchCdpChecked(
     }
     released = true;
     clearTimeout(t);
-    // Abort first: cloned bodies can keep cancellation pending, and a
-    // caller-owned reader can leave a partially consumed stream locked.
     ctrl.abort();
     try {
-      // Status-only and failed probes do not consume their response streams.
-      // Cancel them before releasing the guard so Undici frees the CDP socket.
       if (response && !response.bodyUsed) {
         await response.body?.cancel();
       }
     } catch {
-      // A broken response stream must not mask the result or skip guard cleanup.
     } finally {
       await guardedRelease?.();
     }
@@ -501,11 +456,9 @@ export async function fetchCdpChecked(
     const res = await withManagedProxyForCdpUrl(fetchUrl, () =>
       withNoProxyForCdpUrl(fetchUrl, async () => {
         const parsedUrl = new URL(fetchUrl);
-        // Loopback CDP is an OpenClaw control plane, not page navigation. Allow
-        // its exact host while preserving the caller's policy for remote hosts.
         const policy = isLoopbackHost(parsedUrl.hostname)
           ? withExactHostnamePolicy(ssrfPolicy, parsedUrl.hostname)
-          : (ssrfPolicy ?? { allowPrivateNetwork: true });
+          : ssrfPolicy;
         const guarded = await fetchWithSsrFGuard({
           url: fetchUrl,
           init: { ...init, headers },
@@ -520,7 +473,6 @@ export async function fetchCdpChecked(
     );
     if (!res.ok) {
       if (res.status === 429) {
-        // Do not reflect upstream response text into the error surface (log/agent injection risk)
         throw new Error(resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")));
       }
       throw new Error(`HTTP ${res.status}`);

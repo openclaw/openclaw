@@ -103,15 +103,12 @@ function normalizeTavilyPublishedDate(value: unknown): string | undefined {
     return undefined;
   }
   if (TAVILY_PUBLISHED_DATE_RE.test(value)) {
-    // Preserve accepted timestamp suffixes while rejecting impossible calendar dates.
     const calendarDate = value.slice(0, 10);
     const timestamp = parseDateStringTimestampMs(calendarDate);
     return timestamp !== undefined && new Date(timestamp).toISOString().startsWith(calendarDate)
       ? value
       : undefined;
   }
-  // Tavily news dates use RFC-style GMT. Exact round-tripping rejects prose,
-  // relative ages, and invalid calendar dates before emitting an unwrapped field.
   const date = new Date(value);
   return Number.isFinite(date.getTime()) && date.toUTCString() === value
     ? date.toISOString()
@@ -120,7 +117,6 @@ function normalizeTavilyPublishedDate(value: unknown): string | undefined {
 
 function resolveEndpoint(baseUrl: string, pathname: string): string {
   const url = new URL(baseUrl);
-  // Append to reverse-proxy path prefixes as well as bare hosts.
   url.pathname = url.pathname.replace(/\/$/, "") + pathname;
   return url.toString();
 }
@@ -139,9 +135,6 @@ async function postTavilyJson(params: {
   responseMaxBytes?: number;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
-  // The hosted API keeps the trusted-endpoint guard. Any other base URL names an
-  // operator-run endpoint that may sit on a private host, so the guard trusts
-  // exactly that host while still checking the addresses it resolves to.
   const postJson = usesDefaultTavilyHost(params.baseUrl)
     ? postTrustedWebToolsJson
     : postPinnedTrustedHostWebToolsJson;
@@ -327,7 +320,6 @@ export async function runTavilyExtract(params: {
     apiKey,
     body,
     errorLabel: "Tavily Extract",
-    // Extract can include raw page content and image lists, unlike search metadata.
     responseMaxBytes: TAVILY_EXTRACT_RESPONSE_MAX_BYTES,
     ...(params.signal ? { signal: params.signal } : {}),
   });

@@ -10,8 +10,6 @@ import type { TelegramCapabilitiesConfig } from "./types.telegram.js";
 type CapabilitiesConfig = TelegramCapabilitiesConfig | SlackCapabilitiesConfig;
 
 function normalizeCapabilities(capabilities: CapabilitiesConfig | undefined): string[] | undefined {
-  // Handle object-format capabilities (e.g., { inlineButtons: "dm" }) gracefully.
-  // Channel-specific handlers (like resolveTelegramInlineButtonsScope) process these separately.
   if (!isStringArray(capabilities)) {
     return undefined;
   }
@@ -46,7 +44,6 @@ export function resolveChannelCapabilities(params: {
     accounts && typeof accounts === "object"
       ? resolveChannelAccountEntry(accounts, normalizedAccountId, channel)
       : undefined;
-  // Account capabilities override channel capabilities; empty/object account values fall back.
   return (
     normalizeCapabilities(accountConfig?.capabilities) ??
     normalizeCapabilities(channelConfig.capabilities)

@@ -79,7 +79,6 @@ export class WorkboardStoreRuntime {
     try {
       return await operation;
     } finally {
-      // Detached callbacks must not reuse admission after this operation settles.
       context.active = false;
       this.operations.delete(operation);
     }
@@ -89,8 +88,6 @@ export class WorkboardStoreRuntime {
     this.sealed = true;
     this.closePromise ??= Promise.resolve()
       .then(async () => {
-        // Admitted operations can still add nested work. Callers own failures;
-        // join the entire set before closing this generation's connection.
         while (this.operations.size > 0) {
           await Promise.allSettled(this.operations);
         }
@@ -170,7 +167,6 @@ export class WorkboardStoreRuntime {
         }
         return result;
       } catch (error) {
-        // A rejected reply may follow a commit. Retire cached facts without replaying the write.
         this.invalidateCards();
         if (sessions) {
           this.invalidateSessionBoards();
@@ -232,8 +228,6 @@ export class WorkboardStoreRuntime {
   }
 
   private invalidateCards(): void {
-    // Every list includes all board summaries, so even a board-scoped payload
-    // depends on the whole store revision published by the owning writer.
     this.cardLists.clear();
     this.boardList = undefined;
     this.cardsRevision = { ...this.cardsRevision, revision: this.cardsRevision.revision + 1 };
@@ -249,8 +243,6 @@ export class WorkboardStoreRuntime {
     };
     try {
       this.onChange?.(change);
-    } catch {
-      // Persistence already succeeded. Notification cannot turn it into a reported failure.
-    }
+    } catch {}
   }
 }

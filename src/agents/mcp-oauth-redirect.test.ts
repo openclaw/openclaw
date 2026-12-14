@@ -14,7 +14,9 @@ const homeOptions = {
   env: { OPENCLAW_CONFIG_PATH: undefined, OPENCLAW_STATE_DIR: undefined },
 };
 
-const TestDispatcher = vi.fn();
+class TestDispatcher {
+  dispatch = vi.fn();
+}
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<
@@ -127,7 +129,6 @@ describe("MCP OAuth redirects", () => {
       const error = await resolveMcpOAuthAccessToken({ identity }).catch(
         (failure: unknown) => failure,
       );
-      // A redirected token POST may already have been accepted, so the owner fences the grant.
       expect(error).toMatchObject({
         message: "MCP OAuth refresh outcome is uncertain; sign in again.",
         oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },

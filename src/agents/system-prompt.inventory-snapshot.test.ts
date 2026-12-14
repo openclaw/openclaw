@@ -1,4 +1,3 @@
-// Byte snapshots and budgets of the whole system prompt for the two measured install shapes.
 import { describe, expect, it } from "vitest";
 import { PROMPT_BUDGET_BYTES, SYSTEM_PROMPT_SECTIONS } from "./system-prompt-manifest.js";
 import {
@@ -55,7 +54,7 @@ const deferredTools = [
 ];
 const directory = [
   `Deferred tools: ${deferredTools.join(", ")}`,
-  "Names are not directly callable: call dispatch_action with the name in id and all parameters in args, even when other guidance names the tool directly. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.",
+  "Call dispatch_action with the name in id and all parameters in args. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.",
 ].join("\n");
 const skillsPrompt = [
   "<available_skills>",

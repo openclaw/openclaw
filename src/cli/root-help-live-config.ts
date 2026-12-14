@@ -8,7 +8,6 @@ function hasListEntries(value: string[] | undefined): boolean {
   return (value?.length ?? 0) > 0;
 }
 
-/** Load render options only when config/env can affect plugin help output. */
 export async function loadRootHelpRenderOptionsForConfigSensitivePlugins(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<RootHelpRenderOptions | null> {

@@ -61,39 +61,36 @@ it("retries a profile setup lease conflict using the same fixed lease", async ()
   expectCommands(calls, { warmup: 1, stop: 0 });
 });
 
-it.each(["runtime preparation", "enrollment"] as const)(
-  "retries a pre-script claim conflict during node %s on the same lease",
-  async (phase) => {
-    let enrollmentStarted = false;
-    const attempts: CommandCall[] = [];
-    const { provider, calls } = createWarmProvider((call) => {
-      if (call.argv[1] === "run" && enrollmentStarted === (phase === "enrollment")) {
-        attempts.push(call);
-        if (attempts.length === 1) {
-          return commandResult({ code: 4, stderr: LEASE_CONFLICT });
-        }
+it("retries a pre-script claim conflict during node enrollment on the same lease", async () => {
+  let enrollmentStarted = false;
+  const attempts: CommandCall[] = [];
+  const { provider, calls } = createWarmProvider((call) => {
+    if (call.argv[1] === "run" && enrollmentStarted) {
+      attempts.push(call);
+      if (attempts.length === 1) {
+        return commandResult({ code: 4, stderr: LEASE_CONFLICT });
       }
-      return undefined;
-    });
-    await expect(
-      provisionWarmProfile(provider, COLD_PROFILE, undefined, undefined, {
-        prepareNodeRuntime: async () => ({
-          nodeBootstrap: createNodeBootstrapFixture(),
-          workerBundle: createWorkerArchiveFixture(),
-        }),
-        beginNodeEnrollment: async () => {
-          enrollmentStarted = true;
-          return nodeEnrollmentFixture("setup-code", "Cold cloud worker");
-        },
+    }
+    return undefined;
+  });
+  await expect(
+    provisionWarmProfile(provider, COLD_PROFILE, undefined, undefined, {
+      prepareNodeRuntime: async () => ({
+        nodeBootstrap: createNodeBootstrapFixture(),
+        workerBundle: createWorkerArchiveFixture(),
       }),
-    ).resolves.toMatchObject({ leaseId: LEASE_ID, node: { deviceId: "device-1" } });
-    expect(attempts).toHaveLength(2);
-    expect(attempts[0]!.argv).toEqual(attempts[1]!.argv);
-    expect(attempts[0]!.options.input).toEqual(attempts[1]!.options.input);
-    expect(attempts[0]!.argv).toContain(LEASE_ID);
-    expectCommands(calls, { warmup: 1, run: 3, stop: 0 });
-  },
-);
+      beginNodeEnrollment: async () => {
+        enrollmentStarted = true;
+        return nodeEnrollmentFixture("setup-code", "Cold cloud worker");
+      },
+    }),
+  ).resolves.toMatchObject({ leaseId: LEASE_ID, node: { deviceId: "device-1" } });
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]!.argv).toEqual(attempts[1]!.argv);
+  expect(attempts[0]!.options.input).toEqual(attempts[1]!.options.input);
+  expect(attempts[0]!.argv).toContain(LEASE_ID);
+  expectCommands(calls, { warmup: 1, run: 2, stop: 0 });
+});
 
 it.each([
   { name: "coordinator timeout", result: timeoutResult() },

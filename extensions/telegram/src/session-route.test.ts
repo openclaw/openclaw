@@ -170,13 +170,17 @@ describe("telegram session route", () => {
     },
   );
 
-  it.each(["direct-topic", "topic"])("keeps %s group routes distinct", async (scope) => {
-    const target = `-100:${scope}:99`;
+  it.each([
+    ["direct-topic:99", "telegram:-100:direct-topic:99", 99],
+    ["topic:99", "telegram:-100:topic:99", 99],
+    ["topic:1", "telegram:-100", 1],
+  ] as const)("routes group %s to its delivery target", async (scope, to, threadId) => {
+    const target = `-100:${scope}`;
     expect(await resolveRoute(target)).toMatchObject({
       sessionKey: `agent:main:telegram:group:${target}`,
       from: `telegram:group:${target}`,
-      to: `telegram:${target}`,
-      threadId: 99,
+      to,
+      threadId,
     });
   });
 
@@ -403,7 +407,6 @@ describe("telegramPlugin reply threading", () => {
     ["-100123:topic:77", "telegram:-100123:direct-topic:77", false],
     ["-100123:topic:77", "telegram:-100123:topic:78", false],
     ["-100456", "telegram:-100123", false],
-    // DM topic: the current channel is the bare chat and the topic rides in currentThreadTs.
     ["1234:topic:77", "telegram:1234", true, "77"],
     ["1234:topic:78", "telegram:1234", false, "77"],
     ["1234", "telegram:1234", true, "77"],
@@ -431,6 +434,16 @@ describe("telegramPlugin reply threading", () => {
         telegramPlugin.threading?.resolveAutoThreadId?.({ cfg, to, toolContext }),
       ),
     ).toEqual(["77", undefined]);
+    expect(Object.hasOwn(toolContext ?? {}, "currentMessageId")).toBe(true);
+    expect(toolContext?.currentMessageId).toBeUndefined();
+    for (const currentMessageId of ["3f2b8c1e-9d4a-4f6b-8e2d-cronturn", "0", "-1", "", "456"]) {
+      const projected = telegramPlugin.threading?.buildToolContext?.({
+        cfg,
+        accountId: "default",
+        context: { To: "telegram:-1001:topic:77", CurrentMessageId: currentMessageId },
+      });
+      expect(projected?.currentMessageId).toBe(currentMessageId === "456" ? "456" : undefined);
+    }
   });
 
   it.each([

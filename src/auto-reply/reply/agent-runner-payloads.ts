@@ -81,12 +81,10 @@ function sanitizeFinalReplyText(
 export async function buildReplyPayloads(params: {
   config?: OpenClawConfig;
   payloads: ReplyPayload[];
-  /** Exact prompt bytes from this turn's finalized inbound owner. */
   conversationContext?: string;
   silentExpected?: boolean;
   blockStreamingEnabled: boolean;
   blockReplyPipeline: BlockReplyPipeline | null;
-  /** Direct receipts distinguish confirmed sends from retained retry custody. */
   directBlockDeliveries?: DirectBlockDelivery[];
   replyToMode: ReplyToMode;
   replyToChannel?: OriginatingChannelType;
@@ -188,8 +186,6 @@ export async function buildReplyPayloads(params: {
     ? silentFilteredPayloads.map(params.applyReplyToMode)
     : silentFilteredPayloads;
 
-  // Drop final payloads only when block streaming succeeded end-to-end.
-  // If streaming aborted (e.g., timeout), fall back to final payloads.
   const shouldDropFinalPayloads =
     params.blockStreamingEnabled &&
     Boolean(params.blockReplyPipeline?.didStream()) &&
@@ -206,8 +202,6 @@ export async function buildReplyPayloads(params: {
     const originatingTo = params.originatingTo;
     dedupedPayloads = [];
     for (const payload of threadedPayloads) {
-      // Source mirrors exist because an internal sink send must reach the UI and
-      // transcript; that send is not outbound evidence for dropping the mirror.
       if (getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror) {
         dedupedPayloads.push(payload);
         continue;
@@ -309,9 +303,6 @@ export async function buildReplyPayloads(params: {
     }
     const reply = resolveSendableOutboundReplyParts(payload);
     if (!reply.hasMedia) {
-      // Aggregate coverage suppresses plain text split across streamed blocks; rich content needs
-      // exact evidence. Partial coverage cannot safely reconstruct a formatted remainder, so
-      // preserve the complete final rather than silently truncate it.
       const hasRichContent = hasOutboundReplyContent(
         { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
         { trimText: true },

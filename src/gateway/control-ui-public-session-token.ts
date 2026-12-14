@@ -138,12 +138,10 @@ function encodePublicSessionLocator(locator: PublicSessionShareLocator, docId?: 
   return plaintext;
 }
 
-/** Validate the exact encoded claims before a publication grant becomes durable. */
 export function encodePublicSessionShareLocator(locator: PublicSessionShareLocator): Buffer {
   return encodePublicSessionLocator(locator);
 }
 
-/** Creates a domain-separated opaque-locator codec from one durable Gateway identity. */
 function createPublicSessionShareTokenCodec(identity: DeviceIdentity): PublicSessionTokenCodec {
   const key = derivePublicSessionTokenKey(identity);
   function seal(plaintext: Buffer, aad: Buffer, locator: PublicSessionShareLocator): string {
@@ -272,7 +270,6 @@ function resolveProcessCodec(params: {
     : loadDeviceIdentityIfPresentAsync({ path: databasePath });
   return identity.then((loaded) => {
     if (!loaded) {
-      // Creation can finish while the read-only identity lookup is pending.
       const created = codecsByDatabasePath.get(databasePath);
       if (created) {
         return created;
@@ -294,7 +291,6 @@ function requirePublicSessionShareTokenCodec(
   return codec;
 }
 
-/** Warm codecs remain synchronous so a prepared session row needs no new read phase. */
 export function loadPublicSessionShareTokenCodec():
   | PublicSessionShareTokenCodec
   | Promise<PublicSessionShareTokenCodec> {
@@ -304,14 +300,12 @@ export function loadPublicSessionShareTokenCodec():
     : requirePublicSessionShareTokenCodec(codec);
 }
 
-/** Resolves an opaque locator without letting anonymous traffic create durable identity state. */
 export async function resolvePublicSessionShareToken(
   token: string,
 ): Promise<PublicSessionShareLocator | null> {
   return (await resolveProcessCodec({ create: false }))?.resolve(token) ?? null;
 }
 
-/** Public readers may reuse the installation identity but must never create it. */
 export async function mintExistingPublicSessionShareToken(
   locator: PublicSessionShareLocator,
 ): Promise<string | undefined> {
@@ -330,13 +324,10 @@ export async function mintExistingPublicSessionShareToken(
   return token;
 }
 
-/** Widget frames carry only a document-scoped credential, never the publication bearer. */
 export async function mintPublicSessionWidgetToken(
   locator: PublicSessionShareLocator,
   docId: string,
 ): Promise<string | undefined> {
-  // Shortcode references are model-authored; an unmintable one omits its frame
-  // instead of failing the whole public page.
   if (!isValidWidgetDocumentId(docId)) {
     return undefined;
   }

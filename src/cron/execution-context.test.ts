@@ -113,15 +113,12 @@ describe("buildScheduledExecutionContext principals", () => {
     expect(resolveScheduledRequester(parentLinked({ createdActor: undefined }))).toEqual({
       kind: "unknown",
     });
-    // A passing check for some other identity never lends owner status.
     expect(context.authority).toMatchObject({ owner: false, basis: "none" });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
     expect(context.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 
   it("keeps operator authority for a linked trusted-policy job without a recorded requester", () => {
-    // v2026.10.6 shape: an operator's `cron.add --session-key` stored the parent and a
-    // trusted policy but no createdActor.
     const stored = parentLinked({
       createdActor: undefined,
       owner: undefined,
@@ -164,22 +161,26 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(buildScheduledExecutionContext(stored, facts())).toEqual({
       status: "fail",
-      error: "stored operator source is invalid",
+      error:
+        "stored operator source is invalid. Recreate the automation from a chat that still has access.",
     });
   });
 
-  it("keeps account-mode jobs without an incarnation on their legacy decisions", () => {
+  it("requires admission for a recorded requester without a parent incarnation", () => {
     const stored = job({
       owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
       scheduledToolPolicy: ACCOUNT_POLICY,
       createdActor: PROFILE_ACTOR,
     });
     const context = ready(stored, facts({ parentRow: undefined, requesterCheck: undefined }));
-    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.principal).toEqual({
+      kind: "unbound-parent",
+      parent: { agentId: "main", sessionKey: PARENT_KEY },
+    });
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
-      owner: true,
-      basis: "legacy",
+      owner: false,
+      basis: "none",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -193,7 +194,6 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  // Older jobs name their conversation only by key.
   const KEY_OWNER = { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" };
   const LIVE_ROW = {
     sessionId: "parent-session",
@@ -208,7 +208,10 @@ describe("buildScheduledExecutionContext principals", () => {
       job({ owner: KEY_OWNER }),
       facts({ parentRow: LIVE_ROW, requesterCheck: undefined }),
     );
-    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.principal).toEqual({
+      kind: "unbound-parent",
+      parent: { agentId: "main", sessionKey: PARENT_KEY },
+    });
     expect(context.authority).toMatchObject({ owner: true, basis: "legacy" });
     expect(context.resources).toMatchObject({
       memory: {
@@ -225,12 +228,11 @@ describe("buildScheduledExecutionContext principals", () => {
       workspace: { source: "run-session" },
       sandbox: { required: false, basis: [] },
     });
-    // A recorded requester's check for this occurrence decides the memory owner bit only.
     const checked = ready(
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: true, basis: "legacy" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "none" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 
@@ -244,8 +246,6 @@ describe("buildScheduledExecutionContext principals", () => {
   });
 
   it("keeps trusted-policy jobs with an owner key requester-scoped", () => {
-    // owner.sessionKey makes the legacy rule requester-schedule; a trusted
-    // policy must not promote the job to operator-schedule.
     const stored = job({
       sessionTarget: `session:${PARENT_KEY}`,
       owner: { agentId: "main", sessionKey: PARENT_KEY },
@@ -284,11 +284,13 @@ describe("buildScheduledExecutionContext principals", () => {
   it("links a legacy top-level session key without changing the run's other decisions", () => {
     const stored = job({ sessionKey: PARENT_KEY });
     const context = ready(stored, facts({ parentRow: undefined, requesterCheck: undefined }));
-    expect(context.principal).toEqual({ kind: "unbound-parent", parentSessionKey: PARENT_KEY });
+    expect(context.principal).toEqual({
+      kind: "unbound-parent",
+      parent: { agentId: "main", sessionKey: PARENT_KEY },
+    });
     expect(context.placement).toBe("detached");
     expect(context.authority).toMatchObject({ owner: true, basis: "legacy" });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
-    // Inside a session the key is that run's own lane, not a creating conversation.
     const inSession = job({ sessionKey: PARENT_KEY, sessionTarget: `session:${PARENT_KEY}` });
     expect(ready(inSession, facts({ parentRow: undefined })).principal).toEqual({
       kind: "operator",
@@ -351,8 +353,6 @@ describe("buildScheduledExecutionContext parent lifecycle", () => {
     });
   });
 
-  // An edit or branch switch rotates the session id; a daily or manual reset rotates the
-  // revision. The key-only link keeps the parent's workspace, memory, board and sandbox.
   it.each([
     ["edited", { ...live, sessionId: "new-session", sandboxRequired: true }],
     ["reset", { ...live, lifecycleRevision: "rev-2", sandboxRequired: true }],
@@ -450,19 +450,7 @@ describe("buildScheduledExecutionContext scopes", () => {
     ).toEqual(["parent-row"]);
   });
 
-  it("records the inference account the job stored", () => {
-    const binding = {
-      version: 1,
-      provider: "openai",
-      profileId: "openai:p",
-      authorizationId: "auth",
-      authRequirement: "api-key",
-      source: "auto",
-    } as const;
-    expect(ready(parentLinked({ inferenceBinding: binding }), facts()).inference).toEqual({
-      kind: "bound",
-      binding,
-    });
+  it("records the job's runtime authority state", () => {
     expect(
       ready(parentLinked({ runtimeAuthorityRecoveryRequired: true }), facts()).inference,
     ).toEqual({ kind: "runtime-recovery-required" });

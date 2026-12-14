@@ -10,7 +10,6 @@ type EnabledPluginRecord = Pick<
   "id" | "origin" | "packageName" | "trustedOfficialInstall" | "channelIds"
 >;
 
-/** Lists loaded plugin identities, or configured manifest identities before runtime activation. */
 export function listEnabledPluginRecords(config: OpenClawConfig): EnabledPluginRecord[] {
   const registry = getActivePluginRegistry();
   if (registry) {

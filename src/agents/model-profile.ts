@@ -3,11 +3,15 @@ import {
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
-  type AgentProfileV2Resolved,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
+import type {
+  ModelProfileToolSearchDefaults,
+  PreparedModelProfile,
+  ToolSearchProjection,
+} from "./model-profile.types.js";
 
 const PROFILE_OWNER_NAMESPACE = "openclaw.ai";
 
@@ -16,7 +20,7 @@ export const toolSearchDefaultsSchema = z.strictObject({
   mode: z.enum(["tools", "directory"]),
   searchDefaultLimit: z.number().int().positive(),
   maxSearchLimit: z.number().int().positive(),
-});
+}) satisfies z.ZodType<ModelProfileToolSearchDefaults>;
 const toolSearchDefaultKeys = toolSearchDefaultsSchema.keyof().options;
 
 const ownerSettingsSchema = z.strictObject({
@@ -32,24 +36,12 @@ const ownerSettingsSchema = z.strictObject({
   }),
 });
 
-export type ModelProfileToolSearchDefaults = z.infer<typeof toolSearchDefaultsSchema>;
-
-type ToolSearchProjection = Readonly<{
-  defaults: Readonly<Partial<ModelProfileToolSearchDefaults>>;
-  origins: Readonly<Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>>>;
-}>;
-
 type ChatProfileContext = AgentProfileV2Context & { runtime: string; task: "chat" };
 type ProfileSelection = {
   agent?: string;
   defaults?: string;
   supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
 };
-export type PreparedModelProfile = Readonly<{
-  resolved: AgentProfileV2Resolved;
-  toolSearch?: ToolSearchProjection;
-}>;
-
 function resolveExplicitProfile(
   agent: string | undefined,
   defaults: string | undefined,
@@ -61,7 +53,6 @@ function resolveExplicitProfile(
   return { profileId, source: agent !== undefined ? "agent-explicit" : "defaults-explicit" };
 }
 
-/** Validate owner settings once and enforce requirements on the selected profile. */
 export function prepareOpenClawModelProfiles(
   registry: unknown,
   options: {
@@ -113,8 +104,6 @@ export function prepareOpenClawModelProfiles(
     });
 
     for (const owner of resolved.requiredOwners) {
-      // Optional embedded settings can travel with a portable profile. Requiring
-      // that owner still requires a consumer that implements its settings.
       if (
         owner.namespace !== PROFILE_OWNER_NAMESPACE ||
         owner.schemaVersion !== 1 ||
@@ -132,7 +121,6 @@ export function prepareOpenClawModelProfiles(
       }
     }
 
-    // Only the selected route can attest to portable task requirements.
     const requirements = resolved.common?.behavior?.chat?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
       throw new Error(

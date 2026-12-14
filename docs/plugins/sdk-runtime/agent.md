@@ -12,6 +12,18 @@ The agent, session, transcript, and sandbox surfaces of `api.runtime`, plus the 
 
 ## Plugin command runtime helpers
 
+Authenticated commands bound to an admitted conversation may use
+`ctx.runtimeContext.setPermissionModeV1({ permissionMode })`.
+The host binds the requester, exact session ID, and captured lifecycle revision;
+the callback accepts no replacement target or revision. It uses the ordinary Gateway `sessions.patch` authority and
+permission-change owner, including administrator requirements for Full access and
+retirement of a captured native run. The callback expires with the invocation.
+Declare `activeRunSafe: true` on a control command whose handler can run beside
+an active session turn, or use an argument predicate to select only its safe
+subcommands. This lets authorized text invocations reach the same
+control owner as native commands; a result that continues agent work still
+acquires an ordinary turn.
+
 Plugin command handlers receive request-bound capabilities through
 `ctx.runtimeContext`. When the command is bound to a current session,
 `ctx.runtimeContext.compactCurrent()` runs the same manual compaction
@@ -41,6 +53,17 @@ compaction with session-store patches and harness calls. The result contains
 snapshots; OpenClaw owns all persistence and lifecycle coordination.
 
 Opted-in authorized commands may also use [command-scoped native children](/plugins/sdk-runtime/background-work#command-scoped-native-children) through `ctx.runtimeContext?.subagents`.
+
+Commands that declare `requiredScopes: ["operator.pairing"]` can use
+`ctx.runtimeContext?.devicePairingV1` for manual device pairing. Its `list()`,
+`approve(requestId)`, and `reject(requestId)` methods use the Gateway's
+manual-pairing authorization and lifecycle. The host captures the admitted
+scopes and authenticated device identity; callers cannot supply replacements.
+The list is filtered for a non-admin device-token caller, and approval cannot
+grant operator scopes above the caller's ceiling. A verified channel command
+owner retains the existing node-pairing flow with an `operator.pairing` ceiling.
+The capability expires when the command finishes. If it is absent, report that
+manual device pairing is unavailable; do not fall back to raw pairing storage.
 
 ## Auth-profile resolution
 
@@ -316,8 +339,10 @@ the group. Other messages, background-result placements, compaction, reset, and
 branch-summary boundaries do. Prompt-update carriers retired by a later system-prefix
 restart, compaction, or reset are omitted; retained runtime-context facts remain available.
 Results follow requested ID order, with duplicates returned once. Missing,
-inactive-branch, non-user, and admission-fenced IDs are omitted. Carriers never
-come from another branch or turn. This is an identity-based read, not a text
+inactive-branch, non-user, and admission-fenced IDs are omitted. The admitted
+current turn itself stays readable by its entry ID, so an engine that imported it
+while compacting mid-turn can restore its metadata; entries after it stay fenced.
+Carriers never come from another branch or turn. This is an identity-based read, not a text
 search or permission to restore compacted messages.
 
 The read uses the existing transcript owner, including memory-only sessions,

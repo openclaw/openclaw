@@ -2,6 +2,7 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.GatewayWireRequest
 import ai.openclaw.app.GatewayWireTestServer
+import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.closeNodeRuntimeTestFixture
@@ -12,12 +13,20 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gatewayRegistryEntry
+import ai.openclaw.wear.shared.WearDecodeResult
+import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
+import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRpcMethod
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -236,9 +245,10 @@ class NodeRuntimeWearProxyTest {
     }
 
   @Test
-  fun watchSendUsesTheGatewayThatListedTheChatWithoutChangingPhoneFocus() =
+  @Config(application = NodeApp::class)
+  fun watchSendUsesTheNotifyingGatewayWithoutChangingPhoneFocus() =
     runBlocking {
-      val app = RuntimeEnvironment.getApplication()
+      val app = RuntimeEnvironment.getApplication() as NodeApp
       val origin = NodeRuntimeWearGateway()
       val other = NodeRuntimeWearGateway()
       val prefs = SecurePrefs(app, app.getSharedPreferences("wear-route-${UUID.randomUUID()}", Context.MODE_PRIVATE))
@@ -248,10 +258,30 @@ class NodeRuntimeWearProxyTest {
       }
       prefs.gatewayRegistry.setActive(origin.endpoint.stableId)
       val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      val capturedEvent = CompletableDeferred<WearMessage.Event>()
+      val bridgeJob = SupervisorJob()
+      val bridge =
+        WearProxyBridge(
+          scope = CoroutineScope(bridgeJob + Dispatchers.Default),
+          sender =
+            WearMessageSender { _, path, bytes ->
+              if (path == WearProtocol.EVENT_PATH) {
+                val event = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Event
+                if (event.event == WearEventType.Chat) capturedEvent.complete(event)
+              }
+            },
+          peerResolver = WearPeerResolver { setOf("watch-1") },
+          handleRequest = runtime::handleWearProxyRequest,
+        )
+      val bridgeField = NodeApp::class.java.getDeclaredField("wearProxyBridge\$delegate").apply { isAccessible = true }
+      val previousBridge = bridgeField.get(app)
+      bridgeField.set(app, lazyOf(bridge))
       try {
         runtime.connect(origin.endpoint)
         awaitPhoneSessionsReady(runtime, origin.endpoint)
-        val roster = checkNotNull(runtime.handleWearProxyRequest("watch-1", sessionsRequest()).result).jsonObject
+        origin.publishNotification()
+        val notification = checkNotNull(withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { capturedEvent.await() }.payload).jsonObject
+        assertEquals(wearSha256Hex(origin.endpoint.stableId), notification["gatewayRoute"]?.jsonPrimitive?.content)
         val send =
           request(WearRpcMethod.ChatSend).copy(
             params =
@@ -259,7 +289,7 @@ class NodeRuntimeWearProxyTest {
                 put("sessionKey", "agent:main:main") // Deliberately valid on both Gateways.
                 put("message", "Draft from the first Gateway")
                 put("idempotencyKey", "wear-origin-send")
-                roster["gatewayRoute"]?.let { put("gatewayRoute", it) }
+                notification["gatewayRoute"]?.let { put("gatewayRoute", it) }
               },
           )
         runtime.switchToGateway(other.endpoint.stableId)
@@ -289,6 +319,8 @@ class NodeRuntimeWearProxyTest {
         assertTrue(other.wearSends.isEmpty())
       } finally {
         closeNodeRuntimeTestFixture(runtime)
+        bridgeJob.cancelAndJoin()
+        bridgeField.set(app, previousBridge)
         origin.close()
         other.close()
       }
@@ -376,6 +408,11 @@ private class NodeRuntimeWearGateway : AutoCloseable {
   val wearModelRequest = AtomicReference<JsonObject?>()
   private val server = GatewayWireTestServer(prepareResponse = ::response)
   val endpoint get() = server.endpoint
+  private val operatorRequest = AtomicReference<GatewayWireRequest>()
+
+  fun publishNotification() {
+    check(operatorRequest.get().socket.send("""{"type":"event","event":"chat","payload":{"state":"final","sessionKey":"agent:main:main","runId":"wear-notify","message":{"id":"notification-a","role":"assistant","content":"Reply from A"}}}"""))
+  }
 
   /** Watch-originated roster calls, identified by the Watch search or a selection lookup. */
   val wearCalls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
@@ -405,6 +442,7 @@ private class NodeRuntimeWearGateway : AutoCloseable {
     val params = request.params
     if (method == "connect") {
       val role = checkNotNull(params["role"]?.jsonPrimitive?.content)
+      if (role == "operator") operatorRequest.set(request)
       val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
       if (!gate.capture(request)) sendHello(request, role)
       return {}

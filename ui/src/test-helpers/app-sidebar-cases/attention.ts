@@ -251,7 +251,6 @@ describe("AppSidebar session attention", () => {
     const artwork = new DOMParser().parseFromString(decodeURIComponent(mask!), "image/svg+xml");
     expect(artwork.querySelector('circle[cx="12"][cy="12"][r="10"]')).not.toBeNull();
     expect(attentionLabel(sidebar, "agent")).toBe("Blocked: need the staging password");
-    // The default sidebar keeps the note on the icon; it does not add a second line.
     expect(
       dom.query(`[data-session-key="${sessionKey}"] .sidebar-recent-session__subtitle`),
     ).toBeNull();
@@ -540,6 +539,8 @@ describe("AppSidebar session attention", () => {
       expect(dom.query(`[data-session-key="${childKeys[5]}"]`)).not.toBeNull();
     });
     expect(dom.query(`[data-session-key="${childKeys[4]}"]`)).toBeNull();
-    expect(dom.text("[data-show-more-children]")?.trim()).toBe("Show 1 more");
+    expect(dom.query("[data-show-more-children]")?.getAttribute("aria-description")).toBe(
+      "Show 1 more",
+    );
   });
 });

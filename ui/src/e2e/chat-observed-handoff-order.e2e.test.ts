@@ -97,11 +97,9 @@ suite.define(() => {
             .map((text) => text.trim())
             .filter((text) => labels.has(text));
         const initial = [...messages.map((message) => message.content), handoffText];
-        // Inter-session updates start collapsed in the real transcript.
-        await thread.locator(".chat-session-activity__chevron").click();
+        await thread.getByText(handoffText, { exact: true }).waitFor({ state: "visible" });
         await expect.poll(order).toEqual(initial);
 
-        // Another client can publish a saved turn without a local optimistic row.
         const next = {
           role: "user",
           content: nextText,
@@ -136,7 +134,6 @@ suite.define(() => {
             .getByText(message.content, { exact: true })
             .waitFor();
         }
-        // Capture the real before-state too, before the regression assertion fails.
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const handoff = thread.getByText(handoffText, { exact: true });
           const successor = thread.getByText(nextText, { exact: true });

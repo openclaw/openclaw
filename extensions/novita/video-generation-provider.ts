@@ -118,9 +118,6 @@ const MODEL_CATALOG: Readonly<Record<string, VideoGenerationCatalogModelEntry>> 
 
 function resolveModel(req: VideoGenerationRequest): string {
   const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
-  if (!Object.hasOwn(MODEL_CATALOG, model)) {
-    throw new Error(`Novita video generation does not support model ${model}.`);
-  }
   if ((req.inputVideos?.length ?? 0) > 0) {
     throw new Error("Novita video generation does not support video reference inputs.");
   }
@@ -161,9 +158,9 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   );
   const options = req.providerOptions ?? {};
   const mode = image ? "imageToVideo" : "generate";
-  const schema = MODEL_CATALOG[model]?.capabilities?.[mode]?.providerOptions ?? {};
-  for (const [key, value] of Object.entries(options)) {
-    if (typeof value !== schema[key]) {
+  const schema = MODEL_CATALOG[model]?.capabilities?.[mode]?.providerOptions;
+  for (const [key, value] of Object.entries(schema ? options : {})) {
+    if (typeof value !== schema?.[key]) {
       throw new Error(`Novita ${model} does not support provider option ${key} with this value.`);
     }
   }
@@ -176,7 +173,7 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   const duration = req.durationSeconds ?? (wan ? 5 : 6);
   const resolution = resolveResolution(req, wan);
   if (!wan) {
-    if (duration === 10 && resolution === "1080P") {
+    if (model.startsWith("minimax-hailuo") && duration === 10 && resolution === "1080P") {
       throw new Error("Novita Hailuo 1080P requires a 6-second duration; use 768P for 10 seconds.");
     }
     return { prompt: req.prompt, duration, resolution, ...options, ...(image ? { image } : {}) };

@@ -13,9 +13,7 @@ import { requireWorkerLeaseStatus } from "./service-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
 export type WorkerRuntimeRefreshInFlight = {
-  /** Settles after the refresh finishes or fails; never rejects. */
   readonly settled: Promise<void>;
-  /** Observe real install progress until the returned function unsubscribes. */
   onProgress(listener: () => void): () => void;
 };
 
@@ -106,8 +104,6 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
         placementAuthority?.assertCurrent();
       };
       try {
-        // Stop the old process and revoke its credential, but retain the epoch: it also owns
-        // the node workspace directory. A new turn gets a new claim and credential below.
         await stopOwner(record, undefined, { assertCurrent });
         const receipt = await callBootstrap(installation, async (timeoutSignal) => {
           const refreshSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
@@ -166,7 +162,6 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
       settled.resolve();
     }
   };
-  // Retained wake already owns the environment lock; share the resumer without reacquiring it.
   const resumeNodeInOperation = async (
     environmentId: string,
     request: { signal: AbortSignal; assertCurrent: () => void },
@@ -210,8 +205,6 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
       assertCurrent();
       await options.callProvider(environmentId, "resume-node", async () => {
         assertCurrent();
-        // A persisted isolation default cannot authorize a process launch. This
-        // observation qualifies recovery only; ordinary turn admission owns loss.
         const inspection = await provider.inspect(lease);
         assertWorkerResourceReceiptMatch(record.resourceReceipt, inspection.resourceReceipt);
         requireWorkerLeaseStatus(inspection);
@@ -233,7 +226,6 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
         assertCurrent();
       });
     } finally {
-      // Timeout closes this invocation, while callProvider retains unsettled work.
       open = false;
     }
   };

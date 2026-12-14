@@ -3,34 +3,22 @@ import { looksLikeSecretSentinel, resolveSecretSentinel } from "../secrets/senti
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
-/** Ephemeral proof of the credential or opaque runtime that completed one agent run. */
 export type AgentExecutionAuthBinding = {
   authProfileId?: string;
-  /** Exact embedded harness that completed the successful turn, including openclaw. */
   agentHarnessId?: string;
-  /** Exact model selected by the successful embedded run. */
   modelId?: string;
-  /** Exact transport used to select that run's credential. */
   modelApi?: string;
-  /** Non-reversible identity hash; credential material never leaves the runner. */
   authFingerprint?: string;
-  /** Runtime-owned principal/session shape used when credentials are intentionally opaque. */
   runtimeOwnerFingerprint?: string;
-  /** Exact opaque owner, or plugin harness carrying a credential-backed turn. */
   runtimeOwnerKind?: OpaqueRuntimeOwnerKind;
-  /** Exact backend/harness id that owned the successful turn. */
   runtimeOwnerId?: string;
-  /** Exact CLI or plugin-harness implementation used by the successful turn. */
   runtimeArtifactFingerprint?: string;
   runtimeArtifactId?: string;
-  /** The prepared CLI bridge used only the selected profile, not ambient CLI auth. */
   skipLocalCredential?: true;
 };
 
 export type OpaqueRuntimeOwnerKind = "cli-runtime" | "plugin-harness" | "aws-sdk";
 
-// Fingerprints are process-local proofs. Restarting rotates this key and
-// invalidates them instead of leaving a reusable offline digest of a secret.
 const authBindingFingerprintKey = crypto.randomBytes(32);
 
 function hashAuthBinding(value: unknown): string {
@@ -45,11 +33,6 @@ function normalizeIdentity(value: string | undefined, lowercase = false): string
   return normalized ? (lowercase ? normalized.toLowerCase() : normalized) : undefined;
 }
 
-/**
- * Project non-secret profile ownership for runtimes that keep rotating tokens
- * behind their own process boundary. An explicitly selected missing profile
- * has no owner shape and must never collapse to ambient runtime authority.
- */
 export function fingerprintAuthProfileOwnerShape(params: {
   profileId: string;
   credential: AuthProfileCredential | undefined;
@@ -89,7 +72,6 @@ export function fingerprintAuthProfileOwnerShape(params: {
   return undefined;
 }
 
-/** Fingerprint the stable owner boundary of a successful opaque runtime turn. */
 export function fingerprintOpaqueRuntimeOwner(params: {
   kind: OpaqueRuntimeOwnerKind;
   runner: "cli" | "embedded";
@@ -131,7 +113,6 @@ export function fingerprintOpaqueRuntimeOwner(params: {
   ]);
 }
 
-/** Fingerprint only AWS SDK owners whose exact credential is observable here. */
 export function fingerprintAwsSdkRuntimeOwner(params: {
   provider: string;
   backendId: string;
@@ -146,9 +127,6 @@ export function fingerprintAwsSdkRuntimeOwner(params: {
   if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
     owner = ["bearer", hashAuthBinding(env.AWS_BEARER_TOKEN_BEDROCK.trim())];
   } else if (env.AWS_PROFILE?.trim()) {
-    // A profile name is not a principal: its role/source/SSO account can change
-    // without the name changing. Supporting profiles and instance/container
-    // roles requires provider-owned proof of the resolved account/ARN.
     return undefined;
   } else if (env.AWS_ACCESS_KEY_ID?.trim() && env.AWS_SECRET_ACCESS_KEY?.trim()) {
     owner = [
@@ -187,7 +165,6 @@ function decodeJwtIdentity(token: string | undefined): { subject?: string; email
   }
 }
 
-/** Fingerprint the exact active credential owner used by one execution. */
 export function fingerprintAuthProfileCredential(params: {
   profileId: string;
   credential: AuthProfileCredential;
@@ -238,7 +215,6 @@ export function fingerprintAuthProfileCredential(params: {
   return undefined;
 }
 
-/** Fingerprint a profile after materializing its selected SecretRef value. */
 export function fingerprintResolvedAuthProfileCredential(params: {
   profileId: string;
   credential: AuthProfileCredential;
@@ -265,26 +241,12 @@ export function fingerprintResolvedAuthProfileCredential(params: {
   });
 }
 
-/**
- * Fingerprint an ambient/config/env credential that was actually selected.
- *
- * The digest covers only the credential material and its transport mode.
- * Resolution-path facts (`source`, `profileId`) are deliberately excluded:
- * the successful-run capture and the later owner revalidation may resolve
- * the same key through different sources (env, models.json marker, profile
- * fallback), and the owner gate must treat that as the same authority.
- * A sentinel-sealed key is unwrapped first so both passes hash the same
- * plaintext. Route and provider identity are checked separately by the
- * binding, so a shared key remains one authority rather than two.
- */
 export function fingerprintResolvedProviderAuth(
   auth: ResolvedProviderAuth | null | undefined,
 ): string | undefined {
   if (!auth?.apiKey) {
     return undefined;
   }
-  // A malformed or tampered sentinel must fail closed rather than hashing the
-  // sealed blob as if it were credential material.
   const credentialMaterial = looksLikeSecretSentinel(auth.apiKey)
     ? resolveSecretSentinel(auth.apiKey)
     : auth.apiKey;
