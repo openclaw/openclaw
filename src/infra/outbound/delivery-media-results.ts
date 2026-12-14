@@ -169,18 +169,31 @@ export function resolveMediaReceipt(params: {
     const chunk =
       firstFile && !replaced && files.length === accepted ? contentOf(firstFile, caption) : "";
     let remaining = caption;
-    const take = (content: string) => {
+    const take = (content: string, next?: MessageReceipt["parts"][number]) => {
       if (!content) {
         return "";
       }
       const previous = remaining;
-      remaining = remaining.slice(content.length).trimStart();
+      remaining = remaining.slice(content.length);
+      if (!next || !contentOf(next, remaining)) {
+        remaining = remaining.trimStart();
+      }
       return previous.slice(0, previous.length - remaining.length);
     };
-    const prefix = chunk.length < caption.length ? take(chunk) : "";
+    const prefix = chunk.length < caption.length ? take(chunk, pages[0]) : "";
     const rest = remaining;
-    const chunks = pages.map((page) => take(contentOf(page, remaining)));
-    if (prefix || chunks.every(Boolean)) {
+    const chunks = pages.map((page, i) => take(contentOf(page, remaining), pages[i + 1]));
+    if (
+      !prefix &&
+      firstFile?.kind === "media" &&
+      !replaced &&
+      chunks.join("") !== caption &&
+      reports
+        .get(firstFile.platformMessageId)
+        ?.some((report) => "content" in report && report.content)
+    ) {
+      captionPages?.unshift(observe(firstFile));
+    } else if (prefix || chunks.every(Boolean)) {
       embeddedCaption = { prefix, rest, ...(chunks.every(Boolean) ? { pages: chunks } : {}) };
     }
   }
