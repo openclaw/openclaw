@@ -255,9 +255,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           !params.preparedToolBase.scribeReads && scribeReaders === undefined
             ? bundledTools
             : bundledTools
-                .filter((tool) =>
-                  scribeMcpToolAllowed(scribeReaders, getPluginToolMeta(tool)?.mcp),
-                )
+                .filter((tool) => scribeMcpToolAllowed(scribeReaders, getPluginToolMeta(tool)?.mcp))
                 .map((tool) => bindScribeConnectionRead(tool, params.preparedToolBase.scribeReads)),
         config: params.attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,

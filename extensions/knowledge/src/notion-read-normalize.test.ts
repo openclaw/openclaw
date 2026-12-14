@@ -753,7 +753,10 @@ const registered = createToolResultsFixture();
 it("retains the normalized Notion document from a sandboxed Scribe fetch", async () => {
   const { context, f, tool, attach } = await registered();
   const page = pageResult({
-    text: PAGE_TEXT.replace("Fixture paragraph one.", "Water 🌱 https://example.org/file?sig=private"),
+    text: PAGE_TEXT.replace(
+      "Fixture paragraph one.",
+      "Water 🌱 https://example.org/file?sig=private",
+    ),
   });
   const cliPage = await readPage(tempDirs.make("notion-approved-"), "approved", page);
   expect(cliPage.code).toBe(0);

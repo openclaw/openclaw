@@ -304,9 +304,8 @@ export function createKnowledgeService(
         let filename = read.filename;
         let content = read.content;
         if (read.mcpTool === "notion-fetch") {
-          const { prepareNotionDocument } = await import(
-            "../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs"
-          );
+          const { prepareNotionDocument } =
+            await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
           const document = prepareNotionDocument(content);
           if (!document) {
             throw new Error("This Notion result has no page to save.");
