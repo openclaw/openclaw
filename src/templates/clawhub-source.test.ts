@@ -4,6 +4,7 @@ import { validateTemplatesCatalogDetailResult } from "@openclaw/gateway-protocol
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { materializeTemplateDependencyDirectory } from "./dependency-directory.js";
+import { MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-limits.js";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -1133,15 +1134,19 @@ describe("verified ClawHub Template source", () => {
     expect(value.packageBootstrap).toBeUndefined();
   });
 
-  it("keeps mapped scripts and raw interpreter lines beside oversized legacy assets", async () => {
-    const workspace = { files: [{ source: "summary.py", path: "reports/summary.py" }] };
+  it("keeps mapped scripts and raw interpreter lines beside deep and oversized legacy assets", async () => {
+    const deep = "template-scripts/" + "a/".repeat(MAX_TEMPLATE_DIRECTORY_DEPTH);
+    const notes = { source: deep + "notes.txt", path: "notes.txt" };
+    const workspace = { files: [notes, { source: "summary.py", path: "reports/summary.py" }] };
     await fs.writeFile(
       path.join(fixtureRoot, "CLAW.md"),
       `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
     );
     await fs.writeFile(path.join(fixtureRoot, "summary.py"), "print(2)");
     const scripts = path.join(fixtureRoot, "template-scripts");
-    await fs.mkdir(scripts);
+    await fs.mkdir(path.join(fixtureRoot, deep), { recursive: true });
+    await fs.writeFile(path.join(fixtureRoot, notes.source), "Keep these notes.");
+    await fs.writeFile(path.join(fixtureRoot, deep, "deep.py"), "print(3)");
     await fs.writeFile(path.join(scripts, "large.dat"), Buffer.alloc(2 * 1024 * 1024));
     await fs.writeFile(path.join(scripts, "README.md"), "Read this first.");
     await fs.writeFile(path.join(scripts, "logo.png"), Buffer.from([137, 80, 78, 71, 0]));
@@ -1163,7 +1168,10 @@ describe("verified ClawHub Template source", () => {
     mocks.extract.mockImplementationOnce(withExtractedArchiveRoot);
     const { value } = await resolveSource({
       mode: "preview",
-      run: async ({ source }) => source.scripts?.map((file) => file.path),
+      run: async ({ source, manifest }) => {
+        expect(manifest.workspace.files).toEqual([notes]);
+        return source.scripts?.map((file) => file.path);
+      },
     });
     expect(value).toEqual(["brief.py", "reports/summary.py", "run"]);
   });

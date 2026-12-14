@@ -60,7 +60,9 @@ export async function snapshotTemplateDependencyDirectory(params: {
     throw new Error("Bundled dependency must be a regular directory.");
   }
   const walked = await walkDirectory(directory, {
-    maxDepth: MAX_TEMPLATE_DIRECTORY_DEPTH + 1,
+    maxDepth: params.importedScriptPaths
+      ? MAX_TEMPLATE_DIRECTORY_DEPTH
+      : MAX_TEMPLATE_DIRECTORY_DEPTH + 1,
     maxEntries: MAX_TEMPLATE_DIRECTORY_ENTRIES,
     symlinks: "include",
     descend: (entry) => !excluded(entry.relativePath),
