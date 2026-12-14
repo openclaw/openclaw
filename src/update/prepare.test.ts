@@ -563,10 +563,13 @@ describe("Windows staging rename resilience", () => {
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const result = await runCommand(argv, options);
       if (result.code === 0 && argv.includes("install")) {
-        await realRename(
-          path.join(prefix, "lib", "node_modules"),
-          path.join(prefix, "node_modules"),
-        );
+        if (process.platform !== "win32") {
+          // Unix npm nests global installs under lib/node_modules; Windows npm already uses node_modules.
+          await realRename(
+            path.join(prefix, "lib", "node_modules"),
+            path.join(prefix, "node_modules"),
+          );
+        }
         vi.stubGlobal("process", { ...process, platform: "win32" });
       }
       return result;
