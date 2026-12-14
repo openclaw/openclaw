@@ -108,18 +108,23 @@ export function qualificationCoverageSha256(value) {
     .digest("hex");
 }
 
-export function qualificationProfileAdditionalJobs(policy, profile, role) {
-  if (profile !== "stable" && profile !== "full") {
-    return [];
-  }
-  const jobs = policy.stableFullRequiredJobs;
+const PROFILE_JOB_FIELDS = ["betaRequiredJobs", "stableFullRequiredJobs"];
+
+export function qualificationProfileAdditionalJobs(policy, profile, role, purpose = "publish") {
+  const field =
+    profile === "beta"
+      ? "betaRequiredJobs"
+      : ["stable", "full"].includes(profile) && purpose === "publish"
+        ? "stableFullRequiredJobs"
+        : undefined;
+  const jobs = field === undefined ? undefined : policy[field];
   if (jobs === undefined) {
     return [];
   }
   if (!isRecord(jobs)) {
-    throw new Error("Invalid stable/full required job inventory");
+    throw new Error("Invalid profile-specific required job inventory: " + field);
   }
-  return Object.hasOwn(jobs, role) ? names(jobs[role], "stable/full required jobs") : [];
+  return Object.hasOwn(jobs, role) ? names(jobs[role], field) : [];
 }
 
 export function resolveQualificationCoverage(policy, inputs) {
@@ -130,7 +135,7 @@ export function resolveQualificationCoverage(policy, inputs) {
       "profiles",
       "children",
       "requiredParentJobs",
-      ...(policy?.stableFullRequiredJobs === undefined ? [] : ["stableFullRequiredJobs"]),
+      ...PROFILE_JOB_FIELDS.filter((field) => policy?.[field] !== undefined),
     ],
     "qualification coverage policy",
   );
@@ -190,15 +195,19 @@ export function resolveQualificationCoverage(policy, inputs) {
     children: policy.children,
     requiredParentJobs: policy.requiredParentJobs,
   });
-  if (policy.stableFullRequiredJobs !== undefined) {
-    if (!isRecord(policy.stableFullRequiredJobs)) {
-      throw new Error("Invalid stable/full required job inventory");
+  for (const field of PROFILE_JOB_FIELDS) {
+    const jobsByChild = policy[field];
+    if (jobsByChild === undefined) {
+      continue;
     }
-    for (const [key, jobs] of Object.entries(policy.stableFullRequiredJobs)) {
+    if (!isRecord(jobsByChild)) {
+      throw new Error("Invalid profile-specific required job inventory: " + field);
+    }
+    for (const [key, jobs] of Object.entries(jobsByChild)) {
       if (!inventory.children.some((child) => child.key === key)) {
-        throw new Error("Stable/full required jobs name an unknown child: " + key);
+        throw new Error("Profile-specific required jobs name an unknown child: " + key);
       }
-      names(jobs, "stable/full required jobs");
+      names(jobs, field);
     }
   }
   const selected = names(policy.profiles[profile], "qualification profile children");
@@ -207,9 +216,9 @@ export function resolveQualificationCoverage(policy, inputs) {
     if (!child) {
       throw new Error("Qualification profile names an unknown child: " + key);
     }
-    if ((envelope.validationPurpose ?? "publish") === "publish") {
-      child.requiredJobs.push(...qualificationProfileAdditionalJobs(policy, profile, key));
-    }
+    child.requiredJobs.push(
+      ...qualificationProfileAdditionalJobs(policy, profile, key, envelope.validationPurpose),
+    );
     names(child.requiredJobs, "qualification child requiredJobs");
     return child;
   });

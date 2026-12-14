@@ -256,6 +256,35 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
+  it("needs an exact successful job only when Q requires beta receipt coverage", async () => {
+    const data = await fixture("releaseChecksIndependent", {
+      ref: TARGET,
+      phase: "independent",
+      release_profile: "beta",
+      rerun_group: "all",
+    });
+    const requiredJob = "Synthetic beta qualification job";
+    const request = { ...data.request, requiredJobs: [requiredJob] };
+    expect(await discoverReusableReleaseChild(data.request, data.deps)).not.toBeNull();
+    expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
+    const job = data.jobs[1]!;
+    const sealedJob = data.receipt.jobs.find((entry) => entry.name === job.name)!;
+    sealedJob.name = job.name = requiredJob;
+    data.receipt.jobs.sort(compareReleaseJobsByName);
+    for (const conclusion of ["skipped", "neutral", "success"]) {
+      sealedJob.conclusion = job.conclusion = conclusion;
+      data.receipt.compositeJobsSha256 = jsonDigest({
+        effectiveRunAttempt: 1,
+        plannedRunAttempt: 1,
+        jobs: data.receipt.jobs,
+      });
+      await data.seal();
+      expect(Boolean(await discoverReusableReleaseChild(request, data.deps))).toBe(
+        conclusion === "success",
+      );
+    }
+  });
+
   it("does not reuse a successful stable client workflow without its required gate", async () => {
     const data = await fixture("stableClientCompatibility", { target_sha: TARGET });
     expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();

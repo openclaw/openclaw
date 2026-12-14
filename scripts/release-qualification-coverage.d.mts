@@ -4,6 +4,7 @@ export function qualificationProfileAdditionalJobs(
   policy: unknown,
   profile: unknown,
   role: string,
+  purpose?: string,
 ): string[];
 export function validateQualificationCoverage(value: unknown): QualificationCoverage;
 export function qualificationCoverageSha256(value: unknown): string;

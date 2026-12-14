@@ -8,6 +8,10 @@ import {
 } from "./lib/full-release-child-request.mjs";
 import { discoverReusableReleaseChild } from "./lib/full-release-child-reuse.mjs";
 import { isWaived } from "./lib/release-validation-waivers.mjs";
+import {
+  QUALIFICATION_COVERAGE_PATH,
+  qualificationProfileAdditionalJobs,
+} from "./release-qualification-coverage.mjs";
 
 const [workflow, ...args] = process.argv.slice(2);
 const kind = process.env.CHILD_WORKFLOW_KIND;
@@ -47,13 +51,49 @@ const sourcePath = process.env.CHILD_WORKFLOW_DIRECTORY
 const source = readFileSync(sourcePath, "utf8");
 let selection;
 try {
+  const inputs = releaseChildDispatchInputs(source, args);
+  const purpose = inputs.validation_purpose || "publish";
+  const transport = process.env.GITHUB_REF ?? "";
+  const eligible =
+    inputs.release_profile === "beta"
+      ? ["all", "qa-parity"].includes(inputs.rerun_group)
+      : ["stable", "full"].includes(inputs.release_profile) &&
+        purpose === "publish" &&
+        process.env.GITHUB_REPOSITORY === "openclaw/openclaw" &&
+        /^refs\/heads\/release-ci\/[0-9a-f]{12}-[0-9]+$/u.test(transport) &&
+        transport.startsWith(
+          "refs/heads/release-ci/" + process.env.PARENT_WORKFLOW_SHA?.slice(0, 12) + "-",
+        ) &&
+        ["all", "live-e2e"].includes(inputs.rerun_group) &&
+        !inputs.live_suite_filter;
+  const requiredJobs =
+    role === "releaseChecksIndependent" && eligible
+      ? qualificationProfileAdditionalJobs(
+          JSON.parse(
+            readFileSync(
+              process.env.CHILD_WORKFLOW_DIRECTORY
+                ? resolve(
+                    process.env.CHILD_WORKFLOW_DIRECTORY,
+                    "../..",
+                    QUALIFICATION_COVERAGE_PATH,
+                  )
+                : new URL("../" + QUALIFICATION_COVERAGE_PATH, import.meta.url),
+              "utf8",
+            ),
+          ),
+          inputs.release_profile,
+          role,
+          purpose,
+        )
+      : undefined;
   selection = await discoverReusableReleaseChild({
     repository: process.env.GITHUB_REPOSITORY,
     targetSha: process.env.TARGET_SHA,
     policyTargetVersion: process.env.TARGET_VERSION,
     workflowSha: process.env.PARENT_WORKFLOW_SHA,
     role,
-    inputs: releaseChildDispatchInputs(source, args),
+    inputs,
+    requiredJobs,
     excludeRunId: process.env.GITHUB_RUN_ID,
   });
 } catch (error) {
