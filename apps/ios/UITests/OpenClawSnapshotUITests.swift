@@ -1001,8 +1001,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         XCTAssertFalse(send.isEnabled)
         XCTAssertTrue(app.staticTexts[
-            "Sign-in failed for this model.",
+            "Sign-in failed for this model",
         ].waitForExistence(timeout: 3))
+        // The status strip says it once, with its own Sign in; no banner over the transcript.
+        XCTAssertTrue(app.buttons["Sign in again"].exists)
+        XCTAssertFalse(app.staticTexts["Something went wrong"].exists)
         // No row under the composer: the model chip is the recovery.
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         self.attachScreenshot(named: "chat-composer-model-auth-failed")

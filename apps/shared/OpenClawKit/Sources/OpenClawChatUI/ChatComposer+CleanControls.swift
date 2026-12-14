@@ -515,13 +515,11 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
-    /// while Talk or voice-note capture hides the chip.
+    /// The model chip opens sign-in itself when authentication blocks send. On the phone's clean composer the
+    /// status strip says so with Sign in, also while Talk or voice-note capture hides the chip, so no row.
     var showsModelSignInRow: Bool {
         #if os(iOS)
-        guard self.composerChrome == .clean else { return true }
-        if self.voiceNoteControl?.recorder.isRecording == true { return true }
-        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
+        self.composerChrome != .clean
         #else
         !self.usesDesktopModelMenu
         #endif
