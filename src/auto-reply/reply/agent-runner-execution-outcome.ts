@@ -136,6 +136,23 @@ export async function runAgentTurnWithOutcome(
     if (eventExecution) {
       eventExecution.assertCurrent?.();
       await eventExecution.beforeStart?.();
+      if (eventExecution.execSourceRunId && params.sessionKey?.includes(":subagent:")) {
+        const { bindLateExecCompletion } =
+          await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
+        const sessionId = params.followupRun.run.sessionId;
+        if (sessionId) {
+          await bindLateExecCompletion({
+            sourceRunId: eventExecution.execSourceRunId,
+            continuationRunId: runId,
+            childSessionKey: params.sessionKey,
+            childSessionId: sessionId,
+            assertCurrent: () => {
+              params.replyOperation?.abortSignal.throwIfAborted();
+              eventExecution.assertCurrent?.();
+            },
+          });
+        }
+      }
       params.replyOperation?.abortSignal.throwIfAborted();
       eventExecution.assertCurrent?.();
     }

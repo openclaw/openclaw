@@ -50,6 +50,7 @@ export function createSubagentRegistrySweeper(params: {
   notifyContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
   retireSupersededRun: (runId: string, entry: SubagentRunRecord) => Promise<void>;
   retireObligations: (entry: SubagentRunRecord) => Promise<void>;
+  deliverLateExecCompletion?: (entry: SubagentRunRecord) => Promise<void>;
   getRunsForChildSession: (
     childSessionKey: string,
     childAgentId?: string,
@@ -193,6 +194,11 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           const entry = reconciled;
+          const correction = entry.lateExecCompletion;
+          if (correction && !correction.settled && params.deliverLateExecCompletion) {
+            const deliver = params.deliverLateExecCompletion;
+            runCleanupTail(runId, "late completion", () => deliver(entry));
+          }
           const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
           if (
             isYieldedSubagentRun(entry) &&

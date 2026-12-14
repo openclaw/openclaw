@@ -3,6 +3,7 @@ import {
   isAgentEventLifecycleGenerationCurrent,
   onAgentEvent,
 } from "../../../infra/agent-events.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayIndependentRootWorkContinuation,
@@ -37,6 +38,7 @@ export function createSubagentRegistryListener(config: {
   runs: Map<string, SubagentRunRecord>;
   pendingLifecycle: ReturnType<typeof createPendingLifecycleScheduler>;
   resumeRequesterSettleWake: (runId: string, entry: SubagentRunRecord) => void;
+  onLateExecCompleted?: () => void;
   adoptPausedSubagentRunIntoSuccessor: (entry: SubagentRunRecord) => Promise<boolean>;
   completeSubagentRunWithRecovery: (
     params: SubagentCompletionRequest,
@@ -72,10 +74,18 @@ export function createSubagentRegistryListener(config: {
       if (evt.stream !== "lifecycle") {
         return;
       }
+      const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
+      const watchdogStopped =
+        run?.watchdogStopped === true &&
+        run.sessionKey === evt.sessionKey &&
+        run.sessionId === evt.sessionId;
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         const phase = evt.data?.phase;
         let entry = runs.get(evt.runId);
         if (!entry) {
+          if (phase === "end" && evt.sessionKey?.includes(":subagent:")) {
+            config.onLateExecCompleted?.();
+          }
           return;
         }
         const lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -138,7 +148,21 @@ export function createSubagentRegistryListener(config: {
         }
         const observed = await mutateSubagentRuns(
           [runId],
-          (rows) => ({ value: rows.get(runId)! }),
+          (rows) => {
+            const current = rows.get(runId)!;
+            if (
+              watchdogStopped &&
+              current.completionTarget === "parent" &&
+              current.childSessionKey === evt.sessionKey &&
+              current.childSessionIdentity?.sessionId === evt.sessionId &&
+              current.watchdogStopped !== true &&
+              (startedAt === undefined || current.execution.startedAt === startedAt)
+            ) {
+              const next = { ...current, watchdogStopped: true as const };
+              return { value: next, postimages: new Map([[runId, next]]) };
+            }
+            return { value: current };
+          },
           {
             runs,
             context,

@@ -3,10 +3,12 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayOperatorAccessDeniedError } from "../infra/operator-authority-error.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
+import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
 import {
   decideChannelOwnerPrincipal,
@@ -48,6 +50,21 @@ type QueuedRecoveryParams = {
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
 };
+
+export function isDefiniteRecoveryRefusal(error: unknown): boolean {
+  if (!(error instanceof OperatorRefusalError)) {
+    return false;
+  }
+  if (error.refusal === "requester-source-unavailable") {
+    return true;
+  }
+  const cause = error.cause;
+  return (
+    cause instanceof UserProfileNotFoundError ||
+    (cause instanceof GatewayOperatorAccessDeniedError &&
+      (cause.accessCause === "grant-revoked" || cause.accessCause === "access-record-inactive"))
+  );
+}
 
 export async function restoreGatewayOperatorSource(params: {
   snapshot: OperatorRunRecoverySnapshot;

@@ -177,6 +177,13 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   browserCleanupDispatchedAt?: number;
   deleteCleanupDispatchedAt?: number;
   requesterSettleWake?: RequesterSettleWakeState;
+  watchdogStopped?: true;
+  lateExecCompletion?: {
+    runId: string;
+    pendingMessage?: string;
+    turnTainted?: true;
+    settled?: true;
+  };
   attachmentId?: string;
   attachmentsDir?: string;
   attachmentsRootDir?: string;

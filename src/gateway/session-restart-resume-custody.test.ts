@@ -48,12 +48,13 @@ const MISSING_SOURCE_NOTICE =
   "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 
 it.each([
-  { requester: "historical", ended: false },
-  { requester: "current", ended: false },
-  { requester: "current", ended: true },
+  { requester: "historical", ended: false, correction: false },
+  { requester: "current", ended: false, correction: false },
+  { requester: "current", ended: true, correction: false },
+  { requester: "current", ended: false, correction: true },
 ] as const)(
-  "retains private queued-input bytes with $requester custody when ended=$ended",
-  ({ requester, ended }) =>
+  "retains private queued-input bytes with $requester custody when ended=$ended, correction=$correction",
+  ({ requester, ended, correction }) =>
     withOpenClawTestState(
       {
         scenario: "minimal",
@@ -109,7 +110,9 @@ it.each([
           }),
         ).toMatchObject({ ok: true });
         const transcriptBefore = await loadSessionTranscriptEvents(target);
-        const runId = `announce:requester-settle:main:${target.sessionKey}:queued-child`;
+        const runId = correction
+          ? "announce:late-exec:queued-child:command-result"
+          : `announce:requester-settle:main:${target.sessionKey}:queued-child`;
         const raw = "Accepted private completion";
         const storedChild = {
           runId: "queued-child",
@@ -133,12 +136,34 @@ it.each([
             status: "pending",
             requesterDelivery: { state: "waiting", runId, at: 2 },
           },
-          requesterSettleWake: {
-            status: "dispatching",
-            attemptCount: 1,
-            batchRunIds: ["queued-child"],
-            privateInput: { runId, message: raw },
-          },
+          requesterSettleWake: correction
+            ? undefined
+            : {
+                status: "dispatching",
+                attemptCount: 1,
+                batchRunIds: ["queued-child"],
+                privateInput: { runId, message: raw },
+              },
+          ...(correction
+            ? {
+                watchdogStopped: true,
+                lateExecCompletion: {
+                  runId: "command-result",
+                  pendingMessage: raw,
+                  turnTainted: true,
+                },
+                execution: {
+                  status: "terminal",
+                  startedAt: 1,
+                  endedAt: 2,
+                  outcome: { status: "error", error: "run stalled" },
+                },
+                delivery: {
+                  status: "delivered",
+                  requesterDelivery: { state: "consumed", runId: "original-failure", at: 2 },
+                },
+              }
+            : {}),
         };
         runOpenClawStateWriteTransaction((database) =>
           writeSubagentRunValuesInDatabase(
@@ -193,7 +218,11 @@ it.each([
         try {
           expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(1);
           const child = subagentRuns.get(storedChild.runId)!;
-          expect(child.requesterSettleWake?.privateInput).toEqual({ runId, message: raw });
+          if (correction) {
+            expect(child.lateExecCompletion).toEqual(storedChild.lateExecCompletion);
+          } else {
+            expect(child.requesterSettleWake?.privateInput).toEqual({ runId, message: raw });
+          }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
           const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
           const custody = await prepareRestartCompletionCustody(restart, {
@@ -210,7 +239,9 @@ it.each([
             end_cause: null,
           });
           expect(custody.ownsInput(row, target.agentId)).toBe(requester === "current");
-          expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(requester !== "current");
+          expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(
+            correction || requester !== "current",
+          );
           if (current) {
             expect(
               custody.ownsInput(
@@ -249,7 +280,15 @@ it.each([
           const transcriptAfter = await loadSessionTranscriptEvents(target);
           expect(transcriptAfter).toEqual(expect.arrayContaining(transcriptBefore));
           expect(JSON.stringify(transcriptAfter)).not.toContain(raw);
-          if (current) {
+          if (correction) {
+            expect(child.execution).toEqual(storedChild.execution);
+            expect(child.delivery).toEqual(storedChild.delivery);
+            subagentRuns.set(child.runId, {
+              ...child,
+              lateExecCompletion: { runId: "command-result", settled: true },
+            });
+            expect(custody.ownsInput(row, target.agentId)).toBe(false);
+          } else if (current) {
             expect(context.logGateway.warn).not.toHaveBeenCalled();
             subagentRuns.retireCompletionAuthority(child);
             expect(custody.ownsInput(row, target.agentId)).toBe(false);

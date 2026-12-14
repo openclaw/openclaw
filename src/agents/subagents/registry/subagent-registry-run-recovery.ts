@@ -175,19 +175,32 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         !matchesSubagentChildSessionOwner(current, next.childSessionKey, next.childAgentId) ||
         current.runId === next.runId ||
         compareSubagentRunGeneration(current, next) >= 0 ||
-        !current.killReconciliation
+        (!current.killReconciliation &&
+          (!current.lateExecCompletion || current.lateExecCompletion.settled))
       ) {
         continue;
       }
       postimages.set(current.runId, {
         ...current,
-        killReconciliation: {
-          ...current.killReconciliation,
-          supersededAt: Math.min(
-            current.killReconciliation.supersededAt ?? next.createdAt,
-            next.createdAt,
-          ),
-        },
+        ...(current.killReconciliation
+          ? {
+              killReconciliation: {
+                ...current.killReconciliation,
+                supersededAt: Math.min(
+                  current.killReconciliation.supersededAt ?? next.createdAt,
+                  next.createdAt,
+                ),
+              },
+            }
+          : {}),
+        ...(current.lateExecCompletion && !current.lateExecCompletion.settled
+          ? {
+              lateExecCompletion: {
+                runId: current.lateExecCompletion.runId,
+                settled: true as const,
+              },
+            }
+          : {}),
       });
     }
     return postimages;
@@ -551,6 +564,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,
+            watchdogStopped: undefined,
+            lateExecCompletion: undefined,
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource

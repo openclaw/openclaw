@@ -107,7 +107,10 @@ export async function retireSubagentObligationsInContext(
 ): Promise<void> {
   assertCurrent();
   retireSubagentControllerInputs(entry);
-  if (!entry.requesterSettleWake) {
+  if (
+    !entry.requesterSettleWake &&
+    (!entry.lateExecCompletion || entry.lateExecCompletion.settled)
+  ) {
     return;
   }
   const requesterNotified =
@@ -121,13 +124,24 @@ export async function retireSubagentObligationsInContext(
       if (
         !current ||
         !isSameSubagentRunOwner(current, entry) ||
-        !wake ||
         current.execution.status !== "terminal" ||
         isSubagentPausedByYield(current)
       ) {
         return { value: undefined };
       }
       const next = { ...current };
+      const correction = current.lateExecCompletion;
+      if (correction && !correction.settled) {
+        next.lateExecCompletion = { runId: correction.runId, settled: true };
+      }
+      if (!wake) {
+        return {
+          value: undefined,
+          ...(next.lateExecCompletion !== correction
+            ? { postimages: new Map([[next.runId, next]]) }
+            : {}),
+        };
+      }
       if (current.delivery && hasConsumedRequesterInput(current)) {
         next.delivery = { ...current.delivery };
         settleRequesterBatchMemberDelivery(next, Date.now());
