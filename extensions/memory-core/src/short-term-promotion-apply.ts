@@ -301,22 +301,26 @@ export async function applyShortTermPromotions(
 
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
+  const { readSource } = options;
   for (const candidate of selected) {
-    const before = options.readSource
+    let sourceFingerprintBefore = readSource
       ? undefined
       : await promotionSourceFingerprint(workspaceDir, candidate);
     const rehydrated = await rehydratePromotionCandidate(
       workspaceDir,
       candidate,
-      options.readSource,
+      readSource
+        ? async (file) => {
+            const text = await readSource(file);
+            sourceFingerprintBefore = text === undefined ? undefined : hashMemoryContent(text);
+            return text;
+          }
+        : undefined,
     );
     if (!rehydrated) {
       reject(candidate.key, "source rehydration", "source rehydration failed");
       continue;
     }
-    const cached = await options.readSource?.(path.resolve(workspaceDir, rehydrated.path));
-    const sourceFingerprintBefore =
-      cached === undefined ? before : createHash("sha256").update(cached).digest("hex");
     const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, rehydrated);
     if (sourceFingerprintBefore !== sourceFingerprintAfter) {
       reject(candidate.key, "source changed", "source changed during apply");

@@ -2685,6 +2685,23 @@ describe("short-term promotion", () => {
     });
   });
 
+  it("does not promote a note changed after reading it for rehydration", async (workspaceDir) => {
+    const snippet = "Keep the archive contract in the team vault.";
+    await writeDailyMemoryNote(workspaceDir, "2026-04-29", [snippet]);
+    const candidate = promotionCandidateFixture({ path: "memory/2026-04-29.md", snippet });
+    const result = await applyAllCandidates(workspaceDir, [candidate], {
+      readSource: async (file) => {
+        const text = await fs.readFile(file, "utf8");
+        await fs.writeFile(file, "The archive contract was superseded.\n");
+        return text;
+      },
+    });
+    expect(result).toMatchObject({
+      applied: 0,
+      rejectedCandidates: [{ category: "source changed" }],
+    });
+  });
+
   it("defers append-only promotion when recall state changes during rehydration", async (workspaceDir) => {
     const notePath = await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
       "Keep the deployment window on Tuesday.",
