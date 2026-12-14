@@ -21,6 +21,7 @@ import type {
   UserTurnInput,
   PersistedUserTurnMessage,
 } from "../../sessions/user-turn-input.types.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import {
   bindDeferredUserTurnAdmission,
   buildRunUserTurnIdempotencyKey,
@@ -430,6 +431,12 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
+  const { abortSignal } = admission.sourceRef.input;
+  admission.sourceRef.adapter.cancelQueuedInput = async () => {
+    if (recorder.getPendingInputMessage?.() && !recorder.isPendingInputConsumed?.()) {
+      await settleUserTurnPendingInput(recorder, abortSignal);
+    }
+  };
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
   if (deferTranscript) {
     bindDeferredUserTurnAdmission(recorder);
