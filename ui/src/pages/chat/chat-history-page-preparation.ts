@@ -1,4 +1,11 @@
-import type { SessionProjectionEntry } from "@openclaw/gateway-client/browser";
+import {
+  readSessionMessageIdentity,
+  readSessionProjectionResidencyMessages,
+  reduceSessionProjection,
+  type SessionProjectionEntry,
+  type SessionProjectionScope,
+  type SessionProjectionState,
+} from "@openclaw/gateway-client/browser";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 import {
@@ -8,8 +15,9 @@ import {
 } from "../../lib/chat/history-message-identity.ts";
 import { prependUniqueNativeMessages } from "../../lib/chat/history-message-merge.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { prepareChatHistoryAdmission } from "./chat-history-admission.ts";
-import { intrinsicChatHistorySource } from "./chat-history-cost.ts";
+import { intrinsicChatHistorySource, ordinaryChatSendMessages } from "./chat-history-cost.ts";
 import {
   advanceChatHistoryNavigation,
   nativeHistoryMessagePosition,
@@ -31,11 +39,110 @@ import {
   selectChatHistoryResidency,
   prepareChatHistoryResidencySegments,
 } from "./chat-history-window.ts";
+import {
+  enrichChatProjectionEntries,
+  projectionMessageEntries,
+  retainsPrivateDisplayScope,
+} from "./chat-projection-messages.ts";
+import { chatProjectionScopeChanged } from "./chat-projection-scope.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { retirePendingUserEntries } from "./chat-submission-projection.ts";
 import {
   readChatLocalOutputEntries,
-  prepareChatHistoryProjectionMessages,
+  readChatSessionProjection,
+  readChatSessionProjectionScope,
 } from "./history-merge.ts";
+
+/** Preserve admitted private display before tentative cost and wire-certificate checks. */
+function prepareChatProjectionMessages(
+  current: SessionProjectionState,
+  messages: readonly unknown[],
+  scope: SessionProjectionScope,
+) {
+  if (
+    retainsPrivateDisplayScope(current.scope, scope) &&
+    current.entries.some((entry) => hasPrivateChatDisplay(entry.message))
+  ) {
+    const entries = projectionMessageEntries(current, messages);
+    const enriched = enrichChatProjectionEntries(current.entries, entries);
+    return {
+      messages: enriched?.messages ?? entries.map((entry) => entry.message),
+      changedSources: enriched?.changedSources ?? new Set<string>(),
+    };
+  }
+  return { messages, changedSources: new Set<string>() };
+}
+
+function hasProjectionSessionKey(
+  owner: Partial<ChatState>,
+): owner is Partial<ChatState> & { sessionKey: string } {
+  return typeof owner.sessionKey === "string";
+}
+
+/** Apply publication transforms before fitting, without initializing tentative custody. */
+export function prepareChatHistoryProjectionMessages(
+  owner: Partial<ChatState>,
+  messages: readonly unknown[],
+  receivedMessages: readonly unknown[],
+  prospectiveScope?: SessionProjectionScope,
+) {
+  const current = readChatSessionProjection(owner);
+  if (!current || !hasProjectionSessionKey(owner)) {
+    return {
+      messages,
+      pins: [],
+      ordinaryMessages: [],
+      changedSources: new Set<string>(),
+      acceptedRunIds: undefined,
+    };
+  }
+  const scope = prospectiveScope ?? readChatSessionProjectionScope(owner);
+  const { messages: prepared, changedSources } = prepareChatProjectionMessages(
+    current,
+    messages,
+    scope,
+  );
+  const scopeChanged = chatProjectionScopeChanged(current.scope, scope);
+  let acceptedRunIds: ReadonlySet<string> | undefined;
+  const pendingRunIds = scopeChanged
+    ? []
+    : current.entries.flatMap((entry) =>
+        entry.pending && entry.identity?.role === "user" && entry.pendingRunId
+          ? [entry.pendingRunId]
+          : [],
+      );
+  if (pendingRunIds.length) {
+    const adopted = reduceSessionProjection(current, {
+      type: "snapshotLoaded",
+      scope,
+      messages: receivedMessages.filter((message) => {
+        const identity = readSessionMessageIdentity(message);
+        return (
+          identity?.role === "user" &&
+          !identity.isImported &&
+          (identity.id !== null || identity.sequence !== null)
+        );
+      }),
+    });
+    const remaining = new Set(
+      adopted.entries.filter((entry) => entry.pending).map((entry) => entry.pendingRunId),
+    );
+    acceptedRunIds = new Set(pendingRunIds.filter((runId) => !remaining.has(runId)));
+  }
+  // Price the same retirement that commit will publish. Tentative and rejected
+  // packet prefixes must neither reserve accepted copies nor mutate submissions.
+  const retained = acceptedRunIds?.size
+    ? retirePendingUserEntries(current, acceptedRunIds)
+    : current;
+  const pins = scopeChanged
+    ? []
+    : readSessionProjectionResidencyMessages(
+        retained,
+        owner.lastLocalTerminalReconcile?.runId ? [owner.lastLocalTerminalReconcile.runId] : [],
+      );
+  const ordinaryMessages = scopeChanged ? [] : ordinaryChatSendMessages(retained.entries);
+  return { messages: prepared, pins, ordinaryMessages, changedSources, acceptedRunIds };
+}
 
 function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | null {
   const totalMessages = asSafeIntegerInRange(pagination.totalMessages, { min: 0 });

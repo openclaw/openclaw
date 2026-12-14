@@ -1,6 +1,7 @@
 import type {
   SessionMessageIdentity,
   SessionProjectionScope,
+  SessionProjectionState,
 } from "@openclaw/gateway-client/browser";
 import {
   type ApplicationChatSubmissions,
@@ -107,4 +108,25 @@ export function readChatSubmissionBatch(
       return message;
     },
   };
+}
+
+export function retirePendingUserEntries(
+  projection: SessionProjectionState,
+  acceptedRunIds: ReadonlySet<string>,
+  awaitTranscriptReceipt = false,
+): SessionProjectionState {
+  const entries = projection.entries.filter(
+    (entry) =>
+      !(
+        entry.pending &&
+        entry.identity?.role === "user" &&
+        !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) &&
+        entry.identity.id === null &&
+        entry.identity.sequence === null &&
+        acceptedRunIds.has(entry.pendingRunId ?? "")
+      ),
+  );
+  return entries.length === projection.entries.length
+    ? projection
+    : { ...projection, entries, messages: entries.map((entry) => entry.message) };
 }

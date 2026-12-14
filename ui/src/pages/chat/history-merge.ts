@@ -1,7 +1,6 @@
 import {
   createSessionProjection,
   readSessionMessageIdentity,
-  readSessionProjectionResidencyMessages,
   reduceSessionProjection,
   type SessionProjectionEvent,
   type SessionMessageEnvelope,
@@ -23,7 +22,6 @@ import {
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
-import { ordinaryChatSendMessages } from "./chat-history-cost.ts";
 import {
   type ChatHistoryResidencyOwner,
   invalidateChatHistoryPacketSources,
@@ -36,7 +34,6 @@ import {
   enrichChatProjectionEntries,
   projectionMessageEntries,
   retainsPrivateDisplayScope,
-  prepareChatProjectionMessages,
   retireChatProjectionPrivateDisplay,
 } from "./chat-projection-messages.ts";
 import {
@@ -48,6 +45,7 @@ import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning
 import {
   isInitialSubmissionReceipt,
   readChatSubmissionBatch,
+  retirePendingUserEntries,
 } from "./chat-submission-projection.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
@@ -203,77 +201,6 @@ export function setChatRunOwner(
     ...current,
     runId,
   });
-}
-
-function hasProjectionSessionKey(
-  owner: Partial<ChatSessionProjectionOwner>,
-): owner is Partial<ChatSessionProjectionOwner> & { sessionKey: string } {
-  return typeof owner.sessionKey === "string";
-}
-
-/** Apply publication transforms before fitting, without initializing tentative custody. */
-export function prepareChatHistoryProjectionMessages(
-  owner: Partial<ChatSessionProjectionOwner>,
-  messages: readonly unknown[],
-  receivedMessages: readonly unknown[],
-  prospectiveScope?: SessionProjectionScope,
-) {
-  const current = chatSessionProjections.get(owner)?.projection;
-  if (!current || !hasProjectionSessionKey(owner)) {
-    return {
-      messages,
-      pins: [],
-      ordinaryMessages: [],
-      changedSources: new Set<string>(),
-      acceptedRunIds: undefined,
-    };
-  }
-  const scope = prospectiveScope ?? readChatSessionProjectionScope(owner);
-  const { messages: prepared, changedSources } = prepareChatProjectionMessages(
-    current,
-    messages,
-    scope,
-  );
-  const scopeChanged = chatProjectionScopeChanged(current.scope, scope);
-  let acceptedRunIds: ReadonlySet<string> | undefined;
-  const pendingRunIds = scopeChanged
-    ? []
-    : current.entries.flatMap((entry) =>
-        entry.pending && entry.identity?.role === "user" && entry.pendingRunId
-          ? [entry.pendingRunId]
-          : [],
-      );
-  if (pendingRunIds.length) {
-    const adopted = reduceSessionProjection(current, {
-      type: "snapshotLoaded",
-      scope,
-      messages: receivedMessages.filter((message) => {
-        const identity = readSessionMessageIdentity(message);
-        return (
-          identity?.role === "user" &&
-          !identity.isImported &&
-          (identity.id !== null || identity.sequence !== null)
-        );
-      }),
-    });
-    const remaining = new Set(
-      adopted.entries.filter((entry) => entry.pending).map((entry) => entry.pendingRunId),
-    );
-    acceptedRunIds = new Set(pendingRunIds.filter((runId) => !remaining.has(runId)));
-  }
-  // Price the same retirement that commit will publish. Tentative and rejected
-  // packet prefixes must neither reserve accepted copies nor mutate submissions.
-  const retained = acceptedRunIds?.size
-    ? retirePendingUserEntries(current, acceptedRunIds)
-    : current;
-  const pins = scopeChanged
-    ? []
-    : readSessionProjectionResidencyMessages(
-        retained,
-        owner.lastLocalTerminalReconcile?.runId ? [owner.lastLocalTerminalReconcile.runId] : [],
-      );
-  const ordinaryMessages = scopeChanged ? [] : ordinaryChatSendMessages(retained.entries);
-  return { messages: prepared, pins, ordinaryMessages, changedSources, acceptedRunIds };
 }
 
 // Sequence-only updates retain the same bodies; they must not refit every history row.
@@ -541,27 +468,6 @@ function acceptChatSubmissionProjection(
 ): SessionProjectionState {
   readChatSubmissionBatch(owner, projection.scope)?.accept(acceptedRunIds, awaitTranscriptReceipt);
   return retirePendingUserEntries(projection, acceptedRunIds, awaitTranscriptReceipt);
-}
-
-function retirePendingUserEntries(
-  projection: SessionProjectionState,
-  acceptedRunIds: ReadonlySet<string>,
-  awaitTranscriptReceipt = false,
-): SessionProjectionState {
-  const entries = projection.entries.filter(
-    (entry) =>
-      !(
-        entry.pending &&
-        entry.identity?.role === "user" &&
-        !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) &&
-        entry.identity.id === null &&
-        entry.identity.sequence === null &&
-        acceptedRunIds.has(entry.pendingRunId ?? "")
-      ),
-  );
-  return entries.length === projection.entries.length
-    ? projection
-    : { ...projection, entries, messages: entries.map((entry) => entry.message) };
 }
 
 export function shouldDisplayChatSubmission(

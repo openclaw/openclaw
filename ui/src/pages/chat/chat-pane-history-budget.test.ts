@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { readSessionProjectionResidencyMessages } from "@openclaw/gateway-client/browser";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
@@ -368,6 +369,10 @@ it.each(["inferred", "giant-streaming", "giant-provisional"] as const)(
       expect(
         getChatSessionProjection(state).runs.pin?.inferredSnapshotTerminal?.matchedIdentity.id,
       ).toBe("source-41");
+      const pins = readSessionProjectionResidencyMessages(getChatSessionProjection(state));
+      expect(pins).toHaveLength(2);
+      expect(pins[0]).toBe(candidate);
+      expect(pins[1]).toBe(original);
     } else {
       reduceChatSessionProjection(state, { type: "runDelta", runId: "pin", message: candidate });
       reduceChatSessionProjection(state, {
@@ -386,13 +391,15 @@ it.each(["inferred", "giant-streaming", "giant-provisional"] as const)(
       visibleSources:
         mode === "giant-provisional" ? ["id:source-40"] : ["id:source-40", "id:source-41"],
     });
-    const budget = readChatHistoryRequestBudget(state, prepareChatHistoryPages(state, [], "older"));
-    expect(budget?.limit).toBe(mode === "inferred" ? 398 : undefined);
+    const prepared = prepareChatHistoryPages(state, [], "older");
+    expect(prepared.requiredSources).toEqual(new Set(["id:source-40"]));
+    const budget = readChatHistoryRequestBudget(state, prepared);
+    expect(budget?.limit).toBe(mode === "inferred" ? 400 - 3 : undefined);
     request.mockClear();
 
     await expect(pane.loadOlderMessages()).resolves.toBe(true);
 
-    expect(request.mock.calls[0]![1].limit).toBe(mode === "inferred" ? 398 : 80);
+    expect(request.mock.calls[0]![1].limit).toBe(mode === "inferred" ? 400 - 3 : 80);
     expect(state.chatMessages.filter((message) => message === candidate)).toHaveLength(1);
     expect(state.chatMessages.map(nativeHistorySeq)).toEqual([
       ...Array.from({ length: 40 }, (_, index) => index + 1),

@@ -6,7 +6,6 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import {
-  hasPrivateChatDisplay,
   removePrivateChatDisplay,
   retainPrivateChatEntries,
 } from "../../lib/chat/private-command-display.ts";
@@ -62,26 +61,6 @@ export function enrichChatProjectionEntries(
     return entry.message;
   });
   return { entries, messages, changedSources };
-}
-
-/** Preserve admitted private display before tentative cost and wire-certificate checks. */
-export function prepareChatProjectionMessages(
-  current: SessionProjectionState,
-  messages: readonly unknown[],
-  scope: SessionProjectionScope,
-) {
-  if (
-    retainsPrivateDisplayScope(current.scope, scope) &&
-    current.entries.some((entry) => hasPrivateChatDisplay(entry.message))
-  ) {
-    const entries = projectionMessageEntries(current, messages);
-    const enriched = enrichChatProjectionEntries(current.entries, entries);
-    return {
-      messages: enriched?.messages ?? entries.map((entry) => entry.message),
-      changedSources: enriched?.changedSources ?? new Set<string>(),
-    };
-  }
-  return { messages, changedSources: new Set<string>() };
 }
 
 /** Retire private display from displayed entries and retained run receipts together. */

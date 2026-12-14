@@ -7,6 +7,7 @@ import {
   messageWeight,
   ordinaryChatSendMessages,
 } from "./chat-history-cost.ts";
+import { prepareChatHistoryProjectionMessages } from "./chat-history-page-preparation.ts";
 import {
   prepareChatHistoryPacket,
   prepareChatHistorySegment,
@@ -16,7 +17,6 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
 import {
   getChatSessionProjection,
-  prepareChatHistoryProjectionMessages,
   publishChatSessionProjection,
   publishChatSessionProjectionMessages,
   reduceChatSessionProjection,
