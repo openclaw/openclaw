@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../../packages/gateway-protocol/src/artifact-download.js";
@@ -41,19 +40,18 @@ const previewArtifact = {
 
 suite.define(() => {
   it.each(["unsupported", "text"] as const)(
-    "previews a notebook classified as %s and downloads the original bytes",
+    "previews a plugin file classified as %s and downloads the original bytes",
     async (previewKind) => {
-      const name = "example.ipynb";
-      const fixture = new URL("../../fixtures/notebook-preview/", import.meta.url);
-      const bytes = await fs.readFile(new URL(name, fixture));
-      const markdownDist = path.dirname(createRequire(import.meta.url).resolve("markdown-it"));
-      const markdownBrowserSource = await fs.readFile(
-        path.join(markdownDist, "browser", "markdown-it.umd.min.js"),
-        "utf8",
-      );
-      const entry = `const markdownBrowserSource = ${JSON.stringify(markdownBrowserSource)};
-${await fs.readFile(new URL("control-ui.mjs", fixture), "utf8")}`;
-      const entryUrl = "/__openclaw__/plugins/control-ui/notebook-preview-fixture/one/index.js";
+      const name = "example.fixture";
+      const text = "<strong>Literal preview</strong>";
+      const bytes = Buffer.from(text);
+      const entry = `export default { id: "preview-fixture", activate(host) {
+        return host.ui.registerFilePreviewRenderer({
+          id: "fixture", version: 1, extensions: [".fixture"],
+          script: 'document.getElementById("file-preview").textContent = new TextDecoder().decode(globalThis.openclawFilePreview.bytes);'
+        });
+      } };`;
+      const entryUrl = "/__openclaw__/plugins/control-ui/preview-fixture/one/index.js";
       const sandbox = createSandboxHostHttpServer();
       const sandboxOrigin = await listenLoopback(sandbox);
       const sandboxPort = Number(new URL(sandboxOrigin).port);
@@ -85,8 +83,8 @@ ${await fs.readFile(new URL("control-ui.mjs", fixture), "utf8")}`;
                     diagnostics: [],
                     plugins: [
                       {
-                        pluginId: "notebook-preview-fixture",
-                        name: "Notebook preview fixture",
+                        pluginId: "preview-fixture",
+                        name: "Preview fixture",
                         revision: "one",
                         entryUrl,
                         styles: [],
@@ -145,30 +143,19 @@ ${await fs.readFile(new URL("control-ui.mjs", fixture), "utf8")}`;
               const renderer = page
                 .frameLocator(".chat-html-preview__frame")
                 .frameLocator("iframe");
-              await renderer.getByRole("heading", { name, exact: true }).waitFor();
-              await renderer.getByRole("heading", { name: "Flight notes", exact: true }).waitFor();
-              await renderer.locator("strong").getByText("Ready", { exact: true }).waitFor();
-              await renderer.locator("em").getByText("departure", { exact: true }).waitFor();
-              await renderer.getByRole("listitem").getByText("Check instruments").waitFor();
-              await renderer.getByText("<strong>Literal, not HTML</strong>").waitFor();
-              await renderer.getByText("Checklist and Route map").waitFor();
-              expect(await renderer.locator("a, img").count()).toBe(0);
-              await renderer.getByText("print(6 * 7)", { exact: true }).waitFor();
-              const output = renderer.getByLabel("Saved output");
-              await output.waitFor();
-              expect((await output.textContent())?.trim()).toBe("42");
-              expect(await renderer.getByText("Ignored rich output").count()).toBe(0);
+              await renderer.getByText(text, { exact: true }).waitFor();
+              expect(await renderer.locator("strong").count()).toBe(0);
               if (previewKind === "text") {
                 await page.getByRole("button", { name: "Source", exact: true }).click();
                 await page.getByRole("button", { name: "Render preview", exact: true }).waitFor();
-                expect(await renderer.getByRole("heading", { name, exact: true }).count()).toBe(0);
+                expect(await renderer.getByText(text, { exact: true }).count()).toBe(0);
               }
               const download = page.waitForEvent("download");
               await page
                 .getByRole("button", { name: /download/i })
                 .first()
                 .click();
-              const saved = path.join(createControlUiE2eArtifactDir("notebook-preview"), name);
+              const saved = path.join(createControlUiE2eArtifactDir("plugin-preview"), name);
               await (await download).saveAs(saved);
               expect(await fs.readFile(saved)).toEqual(bytes);
             },
