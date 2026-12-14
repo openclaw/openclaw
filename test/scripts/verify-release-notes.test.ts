@@ -174,6 +174,32 @@ function runVerifier(
 }
 
 describe("release-note verification", () => {
+  it.each([
+    { localAhead: false, branch: "release/2026.7.1", accepted: true },
+    { localAhead: true, branch: "release/2026.7.1", accepted: true },
+    { localAhead: true, branch: "refs/remotes/origin/release/2026.7.1", accepted: false },
+  ])(
+    "checks selected release history: $branch, local ahead=$localAhead",
+    ({ localAhead, branch, accepted }) => {
+      const { cwd, base } = seedRepository("openclaw-pushed-branch-", "main");
+      splitChangelog({ rootDir: cwd });
+      const target = commitAll(cwd, "chore: candidate");
+      git(cwd, ["branch", "release/2026.7.1", localAhead ? target : base]);
+      git(cwd, ["update-ref", "refs/remotes/origin/release/2026.7.1", localAhead ? base : target]);
+      const result = runVerifier(cwd, {
+        base: target,
+        target,
+        extraArgs: ["--release-branch", branch],
+      });
+      if (accepted) {
+        expect(result.status, result.stderr || result.stdout).toBe(0);
+      } else {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("is not reachable from canonical release branch");
+      }
+    },
+  );
+
   it.each(["missing", "docs-mirror"])(
     "verifies pinned initial 11.4 notes with %s working-tree notes",
     (state) => {
@@ -2260,8 +2286,6 @@ console.log(JSON.stringify({ data }));
       commit("chore(release): main closeout", "closeout.txt");
       const target = git(cwd, ["rev-parse", "HEAD"]);
 
-      // A divergent stable tag already contains PR #12; its side commit is in
-      // this Git range, so subtraction must happen after complete discovery.
       git(cwd, ["checkout", "-qb", "shipped-release", base]);
       git(cwd, ["cherry-pick", "-x", shipped]);
       git(cwd, [
@@ -2297,8 +2321,6 @@ console.log(JSON.stringify({ data }));
       git(cwd, ["tag", "v2026.6.1"]);
       git(cwd, ["checkout", "-q", "main"]);
 
-      // Exercise the real CLI and Git DAG. Only GitHub's external boundary is
-      // replaced; associations have no PR suffix for the collector to guess.
       const associations = {
         [first]: 10,
         [second]: 10,
@@ -2369,7 +2391,6 @@ console.log(JSON.stringify({ data }));
           rootDir: cwd,
         });
       expect(record).toContain("Canonical main history: " + manifest.canonicalMain + ".");
-      // Candidate replay uses the recorded immutable main head, not a fresh selector.
       git(cwd, ["commit", "--allow-empty", "-qm", "chore: moving main"]);
       expect(validate(record).status).toBe("passed");
       expect(() =>
@@ -2635,7 +2656,6 @@ console.log(JSON.stringify({ data }));
     mkdirSync(privateTmp);
     const index = join(cwd, git(cwd, ["rev-parse", "--git-path", "index"]));
     const originalIndex = readFileSync(index);
-    // Packing or pruning duplicate loose copies must not affect object isolation.
     const originalObjects = git(cwd, [
       "cat-file",
       "--batch-all-objects",

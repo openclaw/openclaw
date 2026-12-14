@@ -620,6 +620,18 @@ async function prepareCliRunContextWithinReadFence(
   const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
+    let handingOff = false;
+    const beforePromptHooks = async () => {
+      if (
+        params.beforePrompt &&
+        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+      ) {
+        handingOff = true;
+        await params.beforePrompt();
+        handingOff = false;
+      }
+    };
     try {
       promptBuildHookResult = await resolvePromptBuildHookResult({
         config: runConfig,
@@ -627,9 +639,13 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
+        beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
         projectMemoryBudget,
       });
     } catch (error) {
+      if (handingOff) {
+        throw error;
+      }
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
     }
   }

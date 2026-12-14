@@ -541,6 +541,13 @@ describe("Codex active-run steering media", () => {
       fixture.recorder.message = { ...fixture.message, __openclaw: { media: [{ kind: "image" }] } };
       fixture.options.media = [];
       const note = "Attachments are available in /remote/workspace/.inputs/steered-turn.";
+      const context = "x".repeat(
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - fixture.message.content.length - note.length - 4,
+      );
+      const currentInboundContext = {
+        text: "draft",
+        consumeForSubmission: () => ({ text: context }),
+      };
       const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
         async (_turn, assertCurrent) => {
           assertCurrent();
@@ -555,14 +562,22 @@ describe("Codex active-run steering media", () => {
           expect(
             queueAgentHarnessMessage(fixture.params.sessionId, fixture.message.content, {
               ...fixture.options,
+              currentInboundContext,
               onQueueAccepted: accepted,
             }),
           ).toBe(true);
           await vi.waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
           const steer = harness.requests.find((entry) => entry.method === "turn/steer")
             ?.params as SteerRequest;
+          const input = steer.input[0];
+          const text = input?.type === "text" ? input.text : "";
+          expect(text.length).toBe(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
           expect(steer.input).toEqual([
-            { type: "text", text: `${fixture.message.content}\n\n${note}`, text_elements: [] },
+            {
+              type: "text",
+              text: `${context}\n\n${fixture.message.content}\n\n${note}`,
+              text_elements: [],
+            },
             ...fixture.expectedImages,
           ]);
           expect(prepare).toHaveBeenCalledExactlyOnceWith(

@@ -23,7 +23,8 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { operatorRefusalText } from "../operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
+import { assertScheduledAutomationHostAllowed } from "../operator-run-recovery.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
@@ -170,7 +171,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
-  let namingAuthority: AdmittedRunOperatorAuthority | undefined;
+  let creatorAuthority: AdmittedRunOperatorAuthority | undefined;
   let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
@@ -199,7 +200,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         captureNativeStreamSource:
           jobCreate.schedule.kind === "stream" && !execPolicy?.sandboxContext ? true : undefined,
         onOperatorAuthority: (authority) => {
-          namingAuthority = authority;
+          creatorAuthority = authority;
         },
       },
       cfg,
@@ -232,9 +233,9 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     !jobCreate.declarationKey &&
     namingAgentId &&
     namingSource &&
-    namingAuthority
+    creatorAuthority
   ) {
-    const operatorAuthority = namingAuthority;
+    const operatorAuthority = creatorAuthority;
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), CRON_ADD_NAMING_TIMEOUT_MS);
     const namingSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
@@ -307,6 +308,11 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
           streamExecApproval,
+          validateJob: (job) => {
+            if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
+              assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
+            }
+          },
           onPlanRejected: () => {
             beforeMutation = !streamExecApproval;
           },
@@ -361,6 +367,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     if (
       !(err instanceof TypeError) &&
       !(err instanceof RangeError) &&
+      !(err instanceof OperatorRefusalError) &&
       !isCronInvalidRequestError(err)
     ) {
       throw err;

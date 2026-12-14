@@ -47,7 +47,7 @@ export function hasExecApprovalPayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.execApproval);
 }
 
-export function hasExecApprovalUnavailablePayload(payload: ReplyPayload): boolean {
+function hasExecApprovalUnavailablePayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.execApprovalUnavailable);
 }
 
@@ -55,13 +55,16 @@ export function hasAskUserPayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.askUser);
 }
 
-export function requiresDurableToolResultDelivery(payload: ReplyPayload): boolean {
+export function isToolResultPrompt(payload: ReplyPayload): boolean {
   return (
-    resolveSendableOutboundReplyParts(payload).hasMedia ||
     hasExecApprovalPayload(payload) ||
     hasExecApprovalUnavailablePayload(payload) ||
     hasAskUserPayload(payload)
   );
+}
+
+export function requiresDurableToolResultDelivery(payload: ReplyPayload): boolean {
+  return resolveSendableOutboundReplyParts(payload).hasMedia || isToolResultPrompt(payload);
 }
 
 export function createFinalDispatchPayloadDedupeKey(payload: ReplyPayload): string {
