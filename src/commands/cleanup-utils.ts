@@ -1208,6 +1208,7 @@ async function removeWorkspaceEntries(
     removalEntries: string[],
     scope: "workspace" | "alias" = "workspace",
     retainedWorkspaceEntry?: string,
+    stateDirOnly = legacyContext?.stateDirOnly.has(workspace) ?? false,
   ) => {
     const legacyLabel = `${workspace} (retired workspace state)`;
     const stateLabel = `${workspace} (workspace state)`;
@@ -1217,8 +1218,9 @@ async function removeWorkspaceEntries(
       stateLabel,
       legacyPlan: await attempt(legacyLabel, () =>
         prepareLegacyWorkspaceStateReset(workspace, {
-          stateDir: legacyContext?.stateDir ?? resolveStateDir(opts?.env),
-          stateDirOnly: legacyContext?.stateDirOnly.has(workspace),
+          stateDir:
+            legacyContext?.stateDir ?? opts?.retainedState?.stateDir ?? resolveStateDir(opts?.env),
+          stateDirOnly,
           env: opts?.env,
           scope,
           ...(scope === "alias" && retainedWorkspaceEntry
@@ -1247,6 +1249,7 @@ async function removeWorkspaceEntries(
           workspace.removalEntries,
           workspace.scope,
           workspace.scope === "alias" ? workspace.retainedWorkspaceEntry : undefined,
+          workspace.stateDirOnly,
         ),
       );
     }

@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
 import { ignoreMissingPath } from "../infra/errno.js";
@@ -57,7 +59,25 @@ export function resolveRetainedPluginResources(params: PluginResourceInventoryPa
   resources: ResolvedPluginBackupResource[];
   diagnostics: PluginDiagnostic[];
 } {
-  const { resources, diagnostics } = resolvePluginResourceInventory(params, true);
+  // Gateway discovery also sees the shared root above explicit agents' workspaces.
+  // Its declarations can retain data inside one of the selected child workspaces.
+  const sharedWorkspace =
+    tryResolveConfiguredAgentWorkspaceDir(params.config, params.env) ??
+    resolveDefaultAgentWorkspaceDir(params.env);
+  const { resources, diagnostics } = resolvePluginResourceInventory(
+    { ...params, workspaceDirs: [...new Set([...(params.workspaceDirs ?? []), sharedWorkspace])] },
+    true,
+  );
+  const incomplete = diagnostics.find(
+    (diagnostic) =>
+      diagnostic.code === "plugin-manifest-inspection-failed" ||
+      diagnostic.code === "configured-plugin-path-inspection-failed",
+  );
+  if (incomplete) {
+    throw new Error(
+      `Cannot verify retained plugin resources: ${incomplete.message}. Restore access to plugin metadata and retry.`,
+    );
+  }
   return {
     resources: resources.filter((resource) => resource.disposition === "include"),
     diagnostics,

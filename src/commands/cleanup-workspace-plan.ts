@@ -6,6 +6,7 @@ import {
   resolveEffectiveAgentDir,
 } from "../agents/agent-scope-config.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
 import {
   expandSessionStoreAgentId,
@@ -66,7 +67,7 @@ async function resolvePath(target: string): Promise<string> {
   return resolved;
 }
 
-type WorkspaceMetadata = CleanupPathEntry & { removalEntries: string[] } & (
+type WorkspaceMetadata = CleanupPathEntry & { removalEntries: string[]; stateDirOnly: boolean } & (
     | { scope: "workspace"; target: string }
     | { scope: "alias"; dependencies?: PathDependencies; retainedWorkspaceEntry?: string }
   );
@@ -172,14 +173,10 @@ function unresolvedParentsMayOverlap(
 
 async function retainedPaths(
   state: RetainedWorkspaceState,
+  env: NodeJS.ProcessEnv,
   activeLockPaths: readonly string[],
   workspaceDirs: readonly string[],
 ) {
-  const env = {
-    ...(state.env ?? process.env),
-    OPENCLAW_STATE_DIR: state.stateDir,
-    OPENCLAW_CONFIG_PATH: state.configPath,
-  };
   const cfg = state.cfg;
   if (
     !state.authoredConfig &&
@@ -315,7 +312,11 @@ export async function prepareWorkspaceRemoval(
   const protectedSubtrees = new Set<string>();
   const retainedIdentities = new Map<string, CleanupPathEntry>();
   const unlistedLinks: CleanupUnlistedLink[] = [];
-  const inventory = await retainedPaths(retainedState, activeLockPaths, workspaceDirs);
+  // Pin this operation's paths without losing Windows case-insensitive lookups.
+  const env = cloneEnvWithPlatformSemantics(retainedState.env ?? process.env);
+  env.OPENCLAW_STATE_DIR = retainedState.stateDir;
+  env.OPENCLAW_CONFIG_PATH = retainedState.configPath;
+  const inventory = await retainedPaths(retainedState, env, activeLockPaths, workspaceDirs);
   const warnings = inventory.warnings;
   const retained = dedupeByKey(inventory.paths, ({ target, subtree }) => `${subtree}:${target}`);
   const workspaces = await Promise.all(
@@ -430,23 +431,24 @@ export async function prepareWorkspaceRemoval(
           ...workspace,
           requested,
           scope: "alias",
+          stateDirOnly: false,
           removalEntries: [aliasRemoval.entry],
           retainedWorkspaceEntry: requested === workspace.entry ? undefined : workspace.entry,
         });
       }
     }
     if (removal && target) {
-      owners.push({ ...workspace, target, scope: "workspace", removalEntries: [removal.entry] });
+      owners.push({
+        ...workspace,
+        target,
+        scope: "workspace",
+        stateDirOnly: false,
+        removalEntries: [removal.entry],
+      });
     }
     return owners;
   });
-  const registeredAliases = await listWorkspaceStateAliases({
-    env: {
-      ...(retainedState.env ?? process.env),
-      OPENCLAW_STATE_DIR: retainedState.stateDir,
-      OPENCLAW_CONFIG_PATH: retainedState.configPath,
-    },
-  });
+  const registeredAliases = await listWorkspaceStateAliases({ env });
   for (const alias of registeredAliases) {
     let captured: CleanupPathEntry;
     let aliasDependencies: PathDependencies;
@@ -471,6 +473,8 @@ export async function prepareWorkspaceRemoval(
       metadata.push({
         ...captured,
         scope: "alias",
+        // A profile registry owns its local claims, not historical roots outside it.
+        stateDirOnly: true,
         dependencies: aliasDependencies,
         removalEntries: owners.map((owner) => owner.entry),
         retainedWorkspaceEntry: captured.requested === captured.entry ? undefined : captured.entry,
@@ -483,6 +487,8 @@ export async function prepareWorkspaceRemoval(
     const previous = metadataByPath.get(key);
     if (previous) {
       entry.removalEntries = [...new Set([...previous.removalEntries, ...entry.removalEntries])];
+      // An explicitly selected spelling retains its independently established scope.
+      entry.stateDirOnly &&= previous.stateDirOnly;
     }
     metadataByPath.set(key, entry);
   }

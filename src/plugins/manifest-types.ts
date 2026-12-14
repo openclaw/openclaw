@@ -51,6 +51,7 @@ export type PluginDiagnosticCode =
   | "dashboard-declaration-invalid"
   | "explicit-config-plugin-selection"
   | "plugin-install-path-missing"
+  | "plugin-manifest-inspection-failed"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"
