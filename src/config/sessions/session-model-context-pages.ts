@@ -56,6 +56,7 @@ type NavigationSnapshot = {
   anchorId?: string;
   leafId: string | null;
   appendParentId: string | null;
+  compacted: boolean;
   pages: Map<number, NavigationPage>;
   rows: Map<number, ModelContextNavigationRow>;
   requests: ModelContextRequest[];
@@ -242,23 +243,30 @@ export function readModelContextNavigationPages(params: {
       pages.set(pageIndex, { token: readPageToken(pageIndex), bytes: 0 });
     }
   };
+  const refresh: Array<{ after: number; through: number }> = [];
+  const addRange = (after: number, end: number) => {
+    const previous = refresh.at(-1);
+    if (previous?.through === after) {
+      previous.through = end;
+    } else {
+      refresh.push({ after, through: end });
+    }
+  };
   if (snapshot) {
     const unchanged =
       version.rawSeq !== null &&
       version.updatedAt !== null &&
       sameSessionTranscriptContextVersion(snapshot.version, version);
-    const refresh: Array<{ after: number; through: number }> = [];
-    const addRange = (after: number, end: number) => {
-      const previous = refresh.at(-1);
-      if (previous?.through === after) {
-        previous.through = end;
-      } else {
-        refresh.push({ after, through: end });
-      }
-    };
+    let dirtyPages = 0;
     for (const [pageIndex, page] of snapshot.pages) {
       const token = readPageToken(pageIndex);
       if (page.token !== token || (token === undefined && !unchanged)) {
+        dirtyPages++;
+        if (snapshot.compacted && dirtyPages === snapshot.pages.size) {
+          cache.snapshot = undefined;
+          snapshot = undefined;
+          break;
+        }
         page.token = token;
         addRange(
           pageIndex * MODEL_CONTEXT_PAGE_SIZE - 1,
@@ -266,6 +274,8 @@ export function readModelContextNavigationPages(params: {
         );
       }
     }
+  }
+  if (snapshot) {
     if (through > snapshot.through) {
       addRange(snapshot.through, through);
     }
@@ -358,6 +368,7 @@ export function readModelContextNavigationPages(params: {
       anchorId,
       leafId: anchorId ?? leafId,
       appendParentId,
+      compacted: compacted !== undefined,
       pages,
       rows: new Map(
         [...requests, ...pending].map(({ entry }) => [entry.seq, rows.get(entry.seq)!]),

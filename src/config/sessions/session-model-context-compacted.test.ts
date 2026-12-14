@@ -4,6 +4,7 @@ import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   captureSqliteDatabaseAdmissions,
   trackSqliteDatabaseAdmissionWorker,
@@ -14,6 +15,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
+  getSessionKysely,
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
@@ -74,6 +76,7 @@ async function readWorker(
 const cases = [
   "compaction",
   "prefix-rewrite",
+  "unscoped-write",
   "prior-reset",
   "reset",
   "branch",
@@ -208,7 +211,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
-              if (turn === 40 && kind === "prefix-rewrite") {
+              if (turn === 40 && (kind === "prefix-rewrite" || kind === "unscoped-write")) {
                 for (let marker = 0; marker < MODEL_CONTEXT_PAGE_SIZE; marker++) {
                   add(`marker-${marker}`, { type: "label", targetId: "user-0", label: "history" });
                 }
@@ -275,6 +278,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
+    if (kind === "unscoped-write") {
+      requests.push(requests[1]!);
+    }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
       JSON.stringify(
         runWithSessionTranscriptReadFence(request.admission, () =>
@@ -283,6 +289,20 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       );
     const expected = requests.map(read);
     const actual = await readWorker({ scope, requests }, async (index) => {
+      if (kind === "unscoped-write" && index === 0) {
+        runOpenClawAgentWriteTransaction(
+          ({ db }) => {
+            executeSqliteQuerySync(
+              db,
+              getSessionKysely(db)
+                .updateTable("session_windows")
+                .set({ updated_at: 2 })
+                .where("session_id", "=", scope.sessionId),
+            );
+          },
+          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+        );
+      }
       if (kind === "prefix-rewrite" && index === 0) {
         rewritePrefix = true;
         await seed();
@@ -290,6 +310,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
+    if (kind === "unscoped-write") {
+      expect(actual[0]!.navigationRows).toBeLessThan(20);
+      expect(actual[1]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[1]!.navigationRows).toBeLessThan(20);
+      expect(actual[2]!.navigationRows).toBe(0);
+    }
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
     }
