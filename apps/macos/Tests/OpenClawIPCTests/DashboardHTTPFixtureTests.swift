@@ -33,7 +33,7 @@ struct DashboardHTTPFixtureTests {
         }
     }
 
-    @Test func `inert and raw responses do not wait for the main actor`() async {
+    @Test func `inert and transport responses do not wait for the main actor`() async {
         // The child owns the actor stall so parallel suites keep their deadlines.
         await #expect(processExitsWith: .success) {
             try await DashboardHTTPFixtureTests.checkResponseWithBlockedMainActor()
@@ -50,7 +50,7 @@ struct DashboardHTTPFixtureTests {
             session: session,
             expectedBody: Data(DashboardHTTPFixture.html.utf8))
 
-        let raw = try await DashboardHTTPFixture.start(rawResponseHandler: { _ in
+        let raw = try await DashboardHTTPFixture.start(transportResponseHandler: { _ in
             .init(data: Data("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw".utf8))
         })
         defer { raw.stop() }

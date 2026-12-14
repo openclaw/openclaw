@@ -261,7 +261,7 @@ struct ControlUIDownloadLifecycleTests {
         })
     }
 
-    private nonisolated static let bytes = Data([0x50, 0x4B, 0x03, 0x04, 0x00, 0xFF, 0x80, 0x0A, 0x00, 0xFE])
+    private static let bytes = Data([0x50, 0x4B, 0x03, 0x04, 0x00, 0xFF, 0x80, 0x0A, 0x00, 0xFE])
 
     private static func server(tlsIdentity: sec_identity_t? = nil) async throws -> DashboardHTTPFixture {
         try await DashboardHTTPFixture.start(

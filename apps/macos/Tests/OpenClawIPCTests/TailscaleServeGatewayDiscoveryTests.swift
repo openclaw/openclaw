@@ -107,7 +107,7 @@ struct GatewayDiscoveryProbeTests {
         let clientData = LockIsolated(Data())
         let requests = LockIsolated<[String]>([])
         let server = try await DashboardHTTPFixture.start(
-            rawResponseHandler: { request in
+            transportResponseHandler: { request in
                 requests.withValue { $0.append(request) }
                 return Self.challengeResponse(request, cookieName: cookieName)
             },
@@ -143,10 +143,10 @@ struct GatewayDiscoveryProbeTests {
         defer { destination.stop() }
         let realm = "discovery-\(UUID().uuidString)"
         let clientData = LockIsolated(Data())
-        let requests = LockIsolated<[String]>([])
+        var requests: [String] = []
         let server = try await DashboardHTTPFixture.start(
             rawResponseHandler: { request in
-                requests.withValue { $0.append(request) }
+                requests.append(request)
                 if response == "other-event" {
                     return Self.challengeResponse(request, event: "unrelated.event")
                 }
@@ -178,14 +178,14 @@ struct GatewayDiscoveryProbeTests {
             defer { control.finishTasksAndInvalidate() }
             let (_, reply) = try await control.data(from: server.url())
             try #require((reply as? HTTPURLResponse)?.statusCode == 200)
-            try #require(requests.value.contains { $0.lowercased().contains("authorization:") })
-            requests.withValue { $0.removeAll() }
+            try #require(requests.contains { $0.lowercased().contains("authorization:") })
+            requests.removeAll()
         }
 
         #expect(await !GatewayDiscoveryProbe.shared.hasGatewayChallenge(url: server.websocketURL(), timeout: 2))
         try await server.waitUntilIdle("discovery to close its candidate socket")
-        #expect(requests.value.count == 1)
-        #expect(requests.value.allSatisfy { !$0.lowercased().contains("authorization:") })
+        #expect(requests.count == 1)
+        #expect(requests.allSatisfy { !$0.lowercased().contains("authorization:") })
         #expect(redirectedRequests == 0)
         #expect(try Self.clientFrameOpcodes(clientData.value).allSatisfy { $0 == 0x8 })
     }
