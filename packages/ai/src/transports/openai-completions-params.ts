@@ -207,6 +207,18 @@ function completionsInputHash(payload: CompletionsRequest): string {
   return shortHash(JSON.stringify([payload.messages, payload.tools, payload.response_format]));
 }
 
+/** A cache prewarm generates one token: the request's own output cap, else the compat field. */
+export function withPrewarmOutputCap<T extends Record<string, unknown>>(
+  payload: T,
+  field: "max_completion_tokens" | "max_tokens",
+): T {
+  const present = (["max_tokens", "max_completion_tokens"] as const).filter(
+    (key) => payload[key] !== undefined,
+  );
+  const keys = present.length > 0 ? present : [field];
+  return { ...payload, ...Object.fromEntries(keys.map((key) => [key, 1])) };
+}
+
 export function resolveCompletionsContextOutputBudget(
   request: CompletionsRequest,
   payload: CompletionsRequest,

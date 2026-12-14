@@ -34,6 +34,27 @@ export function resolveCompletionsCacheControl(
   };
 }
 
+/**
+ * The lifetime the payload's Anthropic cache markers request: `ttl: "1h"` when every marker asks
+ * for it, else the 5-minute ephemeral default, which then bounds the cached tail. Undefined when
+ * the payload carries no marker.
+ */
+export function readCompletionsCacheWriteTtl(
+  payload: Record<string, unknown>,
+): "5m" | "1h" | undefined {
+  const tools = Array.isArray(payload.tools) ? payload.tools.filter(isRecord) : [];
+  const blocks = (Array.isArray(payload.messages) ? payload.messages : [])
+    .filter(isRecord)
+    .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
+  const ttls = new Set(
+    [...tools, ...blocks]
+      .map((record) => record.cache_control)
+      .filter((marker) => isRecord(marker) && marker.type === "ephemeral")
+      .map((marker) => (isRecord(marker) && marker.ttl === "1h" ? "1h" : "5m")),
+  );
+  return ttls.has("5m") ? "5m" : ttls.has("1h") ? "1h" : undefined;
+}
+
 export function applyCompletionsAnthropicCacheControl(
   payload: Record<string, unknown>,
   cacheControl: CacheControl | null = { type: "ephemeral" },

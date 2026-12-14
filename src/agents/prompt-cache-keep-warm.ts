@@ -657,9 +657,18 @@ function readToolResultPayload(message: {
   }
 }
 
+/** Output a capped ping may report (thinking models spend a few tokens before stopping). */
+const MAX_PING_OUTPUT_TOKENS = 16;
+
 function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number): boolean {
   const read = usage?.cacheRead ?? 0;
-  return read > 0 && (usage?.cacheWrite ?? 0) <= read && read >= promptTokens / 2;
+  return (
+    read > 0 &&
+    (usage?.cacheWrite ?? 0) <= read &&
+    read >= promptTokens / 2 &&
+    // A route that ignores the output cap would bill every ping as a full answer.
+    (usage?.output ?? 0) <= MAX_PING_OUTPUT_TOKENS
+  );
 }
 
 type SlotOutcome =

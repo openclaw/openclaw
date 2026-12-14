@@ -54,22 +54,31 @@ function createProviderOwnedGoogleTransportStreamFn(
 
 type TransportDispatch = {
   create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
-  cachePrewarm?: true;
 };
 
 const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
-  ["openai-responses", { create: createOpenAIResponsesTransportStreamFn, cachePrewarm: true }],
-  [
-    "openai-chatgpt-responses",
-    { create: createOpenAIResponsesTransportStreamFn, cachePrewarm: true },
-  ],
+  ["openai-responses", { create: createOpenAIResponsesTransportStreamFn }],
+  ["openai-chatgpt-responses", { create: createOpenAIResponsesTransportStreamFn }],
   ["openai-completions", { create: createOpenAICompletionsTransportStreamFn }],
-  [
-    "azure-openai-responses",
-    { create: createAzureOpenAIResponsesTransportStreamFn, cachePrewarm: true },
-  ],
-  ["anthropic-messages", { create: createAnthropicMessagesTransportStreamFn, cachePrewarm: true }],
+  ["azure-openai-responses", { create: createAzureOpenAIResponsesTransportStreamFn }],
+  ["anthropic-messages", { create: createAnthropicMessagesTransportStreamFn }],
   ["google-generative-ai", { create: createProviderOwnedGoogleTransportStreamFn }],
+]);
+
+/**
+ * How each API's transport sends `StreamOptions.cachePrewarm`, a read of the cached prefix: with no
+ * output (Anthropic `max_tokens: 0`, OpenAI Responses `prompt_cache_options.prewarm`) or with a
+ * one-token output cap where the API has no zero-output request. Other APIs would answer the
+ * prewarm as an ordinary request.
+ */
+const PROMPT_CACHE_PREWARM_FORMS = new Map<Api, "no output" | "one output token">([
+  ["openai-responses", "no output"],
+  ["openai-chatgpt-responses", "no output"],
+  ["azure-openai-responses", "no output"],
+  ["anthropic-messages", "no output"],
+  ["openai-completions", "one output token"],
+  ["google-generative-ai", "one output token"],
+  ["google-interactions", "one output token"],
 ]);
 
 function createSupportedTransportStreamFn(
@@ -83,11 +92,12 @@ export function resolvePromptCachePrewarmRefusal(
   model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
   requestParams?: Record<string, unknown>,
 ): string | undefined {
-  if (
-    requestParams?.cacheRetention === "none" ||
-    !TRANSPORT_STREAM_FACTORIES.get(model.api)?.cachePrewarm
-  ) {
+  if (requestParams?.cacheRetention === "none" || !PROMPT_CACHE_PREWARM_FORMS.get(model.api)) {
     return "no known warmable lifetime";
+  }
+  if (typeof requestParams?.cachedContent === "string" && requestParams.cachedContent.trim()) {
+    // A caller-managed explicit cache keeps its own expiry; reading it does not extend it.
+    return "explicit cached content";
   }
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
   return resolveOpenAIResponsesRequestServiceTier(model, requestParams) === "ultrafast"

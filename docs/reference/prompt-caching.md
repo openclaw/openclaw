@@ -313,7 +313,8 @@ ends. The prewarm is the session's own next request (pinned system prompt and
 tool definitions, history, cache markers, cache key with the session's
 authoritative compaction boundary count, thinking settings, fast-mode
 `service_tier`, and `tool_choice`) with one trailing placeholder item that is never cached or
-answered, sent so that the provider generates no output:
+answered, sent so that the provider generates no output, or one token where the
+API has no zero-output request:
 
 - Anthropic Messages (direct API, setup-token, compatible proxies, GitHub
   Copilot Claude): `max_tokens: 0` without streaming. The reply is empty and
@@ -324,6 +325,10 @@ answered, sent so that the provider generates no output:
   response and sends only its placeholder item, so it reads the same prefix the
   next turn will. Without a live chain (for example after a Gateway restart) it
   sends the full history.
+- Chat Completions (OpenRouter, Moonshot and other compatible routes): the
+  output cap set to 1 token. The cap is not part of the cached prefix.
+- Gemini generateContent and Interactions: `maxOutputTokens` /
+  `max_output_tokens` set to 1. Thinking models may report one thought token.
 
 The prewarm reads the cached prefix and so restarts its lifetime. Nothing is
 written to the transcript. Each prewarm records its usage as an internal
@@ -331,19 +336,34 @@ written to the transcript. Each prewarm records its usage as an internal
 
 A session gets prewarms only when all of these hold:
 
-- The route has a known cache lifetime of at most one hour. Anthropic-style
-  routes use the cache-write tier the session's own responses reported (5 minutes
-  or 1 hour, so a proxy that forces 1 hour is handled). OpenAI Responses routes
-  use the documented 30-minute lifetime on the native API (GPT-5.6 and later).
-  Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
-  Completions, local models) get none. A 12-hour lifetime gets none: a read
-  does not restart it.
-- The route's transport sends a prewarm: Anthropic Messages or OpenAI
-  Responses. Other routes get none even when their replies report a cache
-  lifetime or the session shows a cache countdown (for example Bedrock Converse
-  or Chat Completions), because they would answer the prewarm as an ordinary
-  request. With `cacheRetention: "none"` the request carries no cache markers,
-  so it gets none even when earlier replies wrote a cache.
+- The route has a known cache lifetime of at most one hour, from the first of:
+  - OpenAI Responses: the documented 30-minute lifetime on the native API
+    (GPT-5.6 and later).
+  - The cache-write tier the session's own responses reported (5 minutes or 1
+    hour). This covers Anthropic on any route that sends Anthropic cache
+    markers: the direct API, setup-token, compatible proxies (including ones that
+    force 1 hour), GitHub Copilot Claude, and Claude through OpenRouter or other
+    Chat Completions routes, where the tier is the one the request's markers
+    asked for.
+  - The lifetime the route's provider plugin declares for an implicit cache:
+    Gemini on the AI Studio API (10 minutes) and Kimi on Moonshot's own API (5
+    minutes). Both were measured: neither provider documents one.
+
+  Routes whose cache outlives an idle half hour need no prewarm and get none
+  (DeepSeek, Z.AI GLM and xAI Grok, measured), as does a 12-hour OpenAI
+  lifetime, which a read does not restart. Routes with an unknown lifetime get
+  none: ChatGPT sign-in, third-party hosts serving open models, Gemini or Kimi
+  through OpenRouter (Gemini there did not count a 1-token read as a cache hit),
+  and Vertex. Local models have no billed cache, so there is nothing to keep
+  warm.
+
+- The route's transport can send a prewarm: Anthropic Messages, OpenAI
+  Responses, Chat Completions, or Gemini. Bedrock Converse gets none even though
+  its replies report a cache-write tier, because it would answer the prewarm as
+  an ordinary request. With `cacheRetention: "none"` the request carries no
+  cache markers, so it gets none even when earlier replies wrote a cache. A
+  session that sends a caller-managed Gemini `cachedContent` gets none: that
+  cache keeps its own expiry, and reading it does not extend it.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
@@ -381,8 +401,9 @@ A session gets prewarms only when all of these hold:
   prefix.
 
 Prewarms stop when the user sends a message (the next turn re-anchors the
-schedule), after a miss (the prewarm read less than half the prompt or wrote
-more than it read), after an error (the provider pauses for 15 minutes), after
+schedule), after a miss (the prewarm read less than half the prompt, wrote
+more than it read, or generated more than 16 output tokens because the route
+ignored the cap), after an error (the provider pauses for 15 minutes), after
 12 hours, and after a budget that keeps all prewarms below half the cost of
 one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
 most 24, or 3 when the route has no prices. A prewarm that cannot leave at
@@ -412,8 +433,9 @@ restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
 same record as a cache touch, so a prewarmed cache is not pruned as expired.
 
 Each settled run and each prewarm also records `promptCacheExpiresAt` on the
-session row: the cache touch plus the lifetime the provider proved (Anthropic's
-observed 5-minute or 1-hour write tier, or the OpenAI Responses lifetime). The
+session row: the cache touch plus the same lifetime keep-warm uses (the OpenAI
+Responses lifetime, the observed 5-minute or 1-hour write tier, or the lifetime
+the provider plugin declares). A route with no known lifetime records none. The
 Control UI counts down to it in the context ring's Usage table and in `/usage`.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.

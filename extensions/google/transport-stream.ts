@@ -472,6 +472,14 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         );
         const nextParams = await applyProviderPayloadHook(options, params, canonicalModel);
         params = nextParams as GoogleGenerateContentRequest;
+        if (options?.cachePrewarm) {
+          // Gemini has no zero-output request: one output token reads the cached prefix, which
+          // the output cap is not part of.
+          params = {
+            ...params,
+            generationConfig: { ...params.generationConfig, maxOutputTokens: 1 },
+          };
+        }
         const trustedVideoSlots: Record<string, unknown>[] = [];
         materializeGoogleVideoSlots(
           params,
@@ -630,7 +638,9 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           profile: "managed",
           normalizeModelId: (id) =>
             resolveGoogleModelPath(id.replace(GOOGLE_VERTEX_MODEL_RESOURCE_PREFIX, "")),
-          resolveStopReason: mapStopReasonString,
+          resolveStopReason: options?.cachePrewarm
+            ? (reason) => (reason === "MAX_TOKENS" ? "stop" : mapStopReasonString(reason))
+            : mapStopReasonString,
         });
       } catch (error) {
         delete output.providerReplay;

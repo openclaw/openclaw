@@ -1,0 +1,103 @@
+import { expect, it } from "vitest";
+import type { SimpleStreamOptions } from "../types.js";
+import {
+  collectStream,
+  replyContext,
+  withServer,
+} from "./openai-completions-suite.test-support.js";
+import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
+import { makeCompletionsModel } from "./openai-completions.test-support.js";
+
+async function send(
+  options: SimpleStreamOptions,
+  usage: Record<string, unknown>,
+  finishReason = "stop",
+) {
+  let request: Record<string, unknown> = {};
+  let result: Awaited<ReturnType<typeof collectStream>>["result"] | undefined;
+  await withServer(
+    (_req, res, body) => {
+      request = JSON.parse(body) as Record<string, unknown>;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-prewarm",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "A" }, finish_reason: finishReason },
+          ],
+          usage,
+        }),
+      );
+    },
+    async (baseUrl) => {
+      const model = makeCompletionsModel({
+        id: "anthropic/claude-sonnet-4.6",
+        provider: "openrouter",
+        baseUrl,
+      });
+      ({ result } = await collectStream(
+        createOpenAICompletionsTransportStreamFn()(model, replyContext(), {
+          apiKey: "test-key",
+          ...options,
+          streaming: false,
+        } as SimpleStreamOptions),
+      ));
+    },
+  );
+  return { request, result: result! };
+}
+
+const readUsage = {
+  prompt_tokens: 1000,
+  completion_tokens: 1,
+  total_tokens: 1001,
+  prompt_tokens_details: { cached_tokens: 990 },
+};
+
+it("prewarms with a one-token output cap, also over a cap replayed by onPayload", async () => {
+  const { request, result } = await send(
+    {
+      cachePrewarm: true,
+      maxTokens: 4096,
+      onPayload: (payload) => ({ ...(payload as object), max_tokens: 8192 }),
+    },
+    readUsage,
+    "length",
+  );
+
+  expect(request.max_tokens).toBe(1);
+  expect(request.max_completion_tokens ?? 1).toBe(1);
+  // The cap is the point of a prewarm, not a truncated answer.
+  expect(result.stopReason).toBe("stop");
+  expect(result.usage.cacheRead).toBe(990);
+});
+
+it("keeps a truncated ordinary reply a length stop", async () => {
+  const { request, result } = await send({ maxTokens: 4096 }, readUsage, "length");
+
+  expect(request.max_tokens ?? request.max_completion_tokens).toBe(4096);
+  expect(result.stopReason).toBe("length");
+});
+
+it.each([
+  ["short", undefined, { cacheWrite5m: 600 }],
+  ["long", { ttl: "1h" }, { cacheWrite1h: 600 }],
+] as const)(
+  "labels the cache write with the %s lifetime its Anthropic markers asked for",
+  async (cacheRetention, ttl, tier) => {
+    const { request, result } = await send(
+      { cacheRetention },
+      {
+        prompt_tokens: 1000,
+        completion_tokens: 1,
+        total_tokens: 1001,
+        prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 600 },
+      },
+    );
+
+    expect(JSON.stringify(request)).toContain(
+      JSON.stringify({ type: "ephemeral", ...(ttl ?? {}) }),
+    );
+    expect(result.usage).toMatchObject({ cacheWrite: 600, ...tier });
+  },
+);

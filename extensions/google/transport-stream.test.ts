@@ -726,6 +726,48 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each([
+    [true, "stop", 1],
+    [false, "length", 4096],
+  ] as const)(
+    "caps a prewarm (%s) at one output token and settles its cutoff as %s",
+    async (cachePrewarm, stopReason, maxOutputTokens) => {
+      guardedFetchMock.mockResolvedValueOnce(
+        buildSseResponse([
+          {
+            candidates: [{ content: { role: "model" }, finishReason: "MAX_TOKENS" }],
+            usageMetadata: {
+              promptTokenCount: 1000,
+              cachedContentTokenCount: 990,
+              candidatesTokenCount: 0,
+              thoughtsTokenCount: 1,
+            },
+          },
+        ]),
+      );
+      const result = await runGeminiStreamResult({
+        options: {
+          apiKey: "test-key",
+          maxTokens: 4096,
+          ...(cachePrewarm ? { cachePrewarm } : {}),
+          onPayload: (payload: Record<string, unknown>) => payload,
+        },
+      });
+
+      const call = requireMockCall(
+        guardedFetchMock,
+        guardedFetchMock.mock.calls.length - 1,
+        "Google request",
+      );
+      const payload = parseRequestJsonBody(requireRequestInit(call, "Google request"));
+      expect((payload.generationConfig as Record<string, unknown>).maxOutputTokens).toBe(
+        maxOutputTokens,
+      );
+      expect(result.stopReason).toBe(stopReason);
+      expect(result.usage.cacheRead).toBe(990);
+    },
+  );
+
   it("reports every parsed Google SSE chunk as request activity", async () => {
     const chunks = [
       { usageMetadata: { totalTokenCount: 1 } },

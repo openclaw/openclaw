@@ -296,3 +296,23 @@ it("names the base model and thinking setting for a thinking-level model id", ()
   );
   expect(hint("gemini-4-neon")).toBeUndefined();
 });
+
+it.each([
+  [
+    "google-interactions",
+    "https://generativelanguage.googleapis.com/v1beta",
+    "gemini-4-neon",
+    600_000,
+  ],
+  ["google-generative-ai", undefined, "gemini-4-neon", 600_000],
+  ["google-vertex", "https://aiplatform.googleapis.com", "gemini-4-neon", undefined],
+  ["google-generative-ai", "https://proxy.example/v1beta", "gemini-4-neon", undefined],
+  ["google-generative-ai", undefined, "gemma-4-27b-it", undefined],
+] as const)(
+  "declares the implicit cache lifetime for %s at %s on %s",
+  (modelApi, baseUrl, modelId, expected) => {
+    expect(
+      provider.resolvePromptCacheLifetimeMs?.({ provider: "google", modelId, modelApi, baseUrl }),
+    ).toBe(expected);
+  },
+);

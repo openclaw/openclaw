@@ -34,6 +34,7 @@ import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
+import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
   isNativeOpenAIEndpoint,
   resolveOpenAICompletionsCompat,
@@ -42,6 +43,7 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
+  withPrewarmOutputCap,
 } from "./openai-completions-params.js";
 import {
   processCompletionsStream,
@@ -423,6 +425,11 @@ export function streamOpenAICompletionsRequest(
       if (nextParams !== undefined) {
         params = nextParams as typeof params;
       }
+      if (options?.cachePrewarm) {
+        // Chat Completions has no zero-output request: one output token reads the cached prefix,
+        // which the output cap is not part of. Applied after onPayload, which may replay a limit.
+        params = withPrewarmOutputCap(params, getCompat(model).maxTokensField);
+      }
       if (mode === "managed") {
         if (
           (options as { openclawCodeModeToolSurface?: unknown } | undefined)
@@ -609,6 +616,7 @@ export function streamOpenAICompletionsRequest(
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,
+            cacheWriteTtl: readCompletionsCacheWriteTtl(params),
           },
         );
         if (discardCandidate) {
@@ -632,6 +640,9 @@ export function streamOpenAICompletionsRequest(
       } catch (error) {
         directEvents?.finish(false);
         throw error;
+      }
+      if (options?.cachePrewarm && output.stopReason === "length") {
+        output.stopReason = "stop";
       }
       directEvents?.finish(output.stopReason === "toolUse");
       finalizeTransportStream({ stream, output, signal: options?.signal });

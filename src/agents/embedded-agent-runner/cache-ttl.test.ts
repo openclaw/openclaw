@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as transcriptSnapshot from "../../config/sessions/transcript-snapshot.js";
 import {
   SessionManagerCore,
@@ -6,6 +6,7 @@ import {
 } from "../sessions/session-manager-core.js";
 
 const providerEligibility = vi.hoisted(() => vi.fn());
+const providerLifetime = vi.hoisted(() => vi.fn());
 
 // mock-isolation: Pin provider eligibility without loading plugin registries into this policy test.
 vi.mock("../../plugins/provider-runtime.js", () => ({
@@ -19,6 +20,7 @@ vi.mock("../../plugins/provider-runtime.js", () => ({
     }
     return undefined;
   },
+  resolveProviderPromptCacheLifetimeMs: (params: unknown) => providerLifetime(params),
 }));
 
 import type { Model } from "../../llm/types.js";
@@ -26,8 +28,68 @@ import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-f
 import {
   isCacheTtlEligibleProvider as isEligible,
   readLastCacheTtlTimestamp,
+  resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
 } from "./cache-ttl.js";
+
+describe("resolvePromptCacheLifetimeMs", () => {
+  const model = {
+    id: "kimi-k3",
+    name: "Kimi K3",
+    api: "openai-completions",
+    provider: "moonshot",
+    baseUrl: "https://api.moonshot.ai/v1",
+    reasoning: true,
+    input: ["text"],
+    cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 0 },
+    contextWindow: 256_000,
+    maxTokens: 32_000,
+  } as const;
+  const route = { provider: "moonshot", model: "kimi-k3" };
+  const wrote = (usage: Record<string, number>) => [
+    {
+      type: "message",
+      message: { role: "assistant", provider: "moonshot", model: "kimi-k3", usage },
+    },
+  ];
+  const resolve = (
+    entries: unknown[],
+    retention: "none" | "short" | "long" | undefined = undefined,
+  ) =>
+    resolvePromptCacheLifetimeMs({
+      model: model as never,
+      route,
+      readBranch: () => entries as never,
+      retention,
+      promptCacheTtl: undefined,
+    });
+
+  it("prefers the tier the session's responses wrote, then the provider's declared lifetime", () => {
+    providerLifetime.mockReset().mockReturnValue(10 * 60_000);
+
+    expect(resolve(wrote({ cacheWrite1h: 5 }))).toBe(60 * 60_000);
+    expect(providerLifetime).not.toHaveBeenCalled();
+    expect(resolve([], "long")).toBe(10 * 60_000);
+    expect(providerLifetime).toHaveBeenCalledExactlyOnceWith({
+      provider: "moonshot",
+      context: {
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        modelApi: "openai-completions",
+        baseUrl: "https://api.moonshot.ai/v1",
+        cacheRetention: "long",
+      },
+    });
+  });
+
+  it("asks no provider when retention is disabled or nothing is declared", () => {
+    providerLifetime.mockReset().mockReturnValue(undefined);
+    expect(resolve([])).toBeUndefined();
+    providerLifetime.mockReset().mockReturnValue(5 * 60_000);
+    expect(resolve([], "none")).toBeUndefined();
+    expect(providerLifetime).not.toHaveBeenCalled();
+  });
+});
 
 describe("isCacheTtlEligibleProvider", () => {
   it("forwards only the normalized identity and bounded resolved route", () => {
@@ -250,6 +312,10 @@ describe("resolveReplayCacheLifetimeMs", () => {
   ) =>
     resolveReplayCacheLifetimeMs({ model, route, history, retention, promptCacheTtl: undefined });
 
+  beforeEach(() => {
+    providerLifetime.mockReset().mockReturnValue(undefined);
+  });
+
   it("has no lifetime when the route's cache retention is none", () => {
     expect(resolve([replyWriting({ cacheWrite1h: 100 })], "none")).toBeUndefined();
   });
@@ -262,5 +328,16 @@ describe("resolveReplayCacheLifetimeMs", () => {
       60 * 60_000,
     );
     expect(resolve([replyWriting({})], "short")).toBeUndefined();
+  });
+
+  it("falls back to the provider's declared lifetime only after a reply this route served", () => {
+    providerLifetime.mockReturnValue(5 * 60_000);
+    const elsewhere = { ...replyWriting({}), provider: "openai", model: "gpt-5.6" };
+
+    expect(resolve([replyWriting({})], "short")).toBe(5 * 60_000);
+    expect(resolve([elsewhere, replyWriting({})], "short")).toBe(5 * 60_000);
+    expect(resolve([replyWriting({}), elsewhere], "short")).toBeUndefined();
+    expect(resolve([], "short")).toBeUndefined();
+    expect(resolve([replyWriting({ cacheWrite1h: 100 })], "short")).toBe(60 * 60_000);
   });
 });

@@ -49,6 +49,8 @@ const loadPlanUsage = createLazyRuntimeSurface(
   (runtime) => runtime.fetchGooglePlanUsage,
 );
 
+const GOOGLE_IMPLICIT_CACHE_LIFETIME_MS = 10 * 60_000;
+
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -179,6 +181,14 @@ export function buildGoogleProvider(): ProviderPlugin {
         : undefined;
     },
     supportsSystemPromptCacheBoundary: true,
+    // AI Studio's implicit cache: no documented lifetime; measured hits after 11 minutes idle
+    // (misses at 16), and reads restart it. Proxies and Vertex keep their own caches.
+    resolvePromptCacheLifetimeMs: ({ modelId, modelApi, baseUrl }) =>
+      (modelApi === "google-generative-ai" || modelApi === "google-interactions") &&
+      isOfficialGoogleAiStudioBaseUrl(baseUrl) &&
+      isGoogleGeminiTextModelId(modelId)
+        ? GOOGLE_IMPLICIT_CACHE_LIFETIME_MS
+        : undefined,
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||
