@@ -3216,6 +3216,44 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text.endsWith("Current turn:\nhello")).toBe(true);
   });
 
+  it("prefers the newest excerpt over two omission notices", async () => {
+    const limit = (await fixedPromptBytes()) + 160;
+    const runtime = missed([
+      { role: "user", content: "older", timestamp: 10 },
+      { role: "user", content: `${"x".repeat(5000)} Use B`, timestamp: 11 },
+    ]);
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async ({ message }) => ({
+        images:
+          message.timestamp === 10
+            ? [{ type: "image" as const, mimeType: "image/png", data: "x".repeat(700000) }]
+            : [],
+      }),
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", limit);
+    expect(Buffer.byteLength(sent())).toBeLessThanOrEqual(limit);
+    expect(sent()).toContain("Use B");
+  });
+
+  it("prefers the fitting screenshot over its caption and omission notice", async () => {
+    const messages = [{ role: "user", content: "screen", timestamp: 10 }];
+    await runAttempt(makeInput(), missed(messages));
+    const room = tokens(sent()) + IMAGE_BLOCK_TOKENS + 5;
+    const input = makeInput({ contextTokenBudget: 16000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({
+        text: "caption ".repeat(100),
+        images: [{ type: "image" as const, mimeType: "image/png", data: "screen" }],
+      }),
+    };
+    await runAttempt(input, missed(messages, 16000 - room));
+    expect(streamMock.consume.mock.calls[1]?.[0]?.turn.attachments).toHaveLength(1);
+    expect(tokens(sent(1)) + IMAGE_BLOCK_TOKENS).toBeLessThanOrEqual(room);
+  });
+
   it("reserves a fitting screenshot before sizing its document text", async () => {
     const runtime = missed(
       [{ role: "user", content: "document and screenshot turn", timestamp: 10 }],

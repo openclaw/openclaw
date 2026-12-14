@@ -186,6 +186,14 @@ function largestFitting(length: number, fits: (size: number) => boolean) {
   return low;
 }
 
+const REPLAY_PRIORITY = {
+  notice: 0,
+  summary: 1,
+  excerpt: 2,
+  newest: 3,
+  newestAndSummary: 4,
+} as const;
+
 function boundReplayContext(
   replay: {
     summaries: SummaryMessage[];
@@ -194,23 +202,26 @@ function boundReplayContext(
   },
   maxBytes: number,
   maxTokens: number,
-): string | undefined {
+) {
   const join = (...parts: string[]) => parts.filter(Boolean).join(PART_SEPARATOR);
   const fits = (text: string) =>
     Buffer.byteLength(text) <= maxBytes && estimateTextTokens(text) <= maxTokens;
   const full = join(replay.summary, ...replay.turns.map((turn) => turn.text));
   if (!full || fits(full)) {
-    return full || undefined;
+    return full ? { text: full, priority: REPLAY_PRIORITY.newestAndSummary } : undefined;
   }
   const newest = replay.turns.at(-1);
   if (replay.summary && newest) {
     const useful = join(replay.summary, newest.text);
     if (fits(useful) && !fits(join(replay.summary, HISTORY_OMITTED, newest.text))) {
-      return useful;
+      return { text: useful, priority: REPLAY_PRIORITY.newestAndSummary };
     }
   }
   if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
-    return newest.text;
+    return {
+      text: newest.text,
+      priority: replay.summary ? REPLAY_PRIORITY.newest : REPLAY_PRIORITY.newestAndSummary,
+    };
   }
   if (!fits(HISTORY_OMITTED)) {
     return undefined;
@@ -248,7 +259,15 @@ function boundReplayContext(
       : "";
   const head = join(summary, HISTORY_OMITTED);
   if (!newestWhole) {
-    return join(head, clipTurn(newest, head, ""));
+    const excerpt = clipTurn(newest, head, "");
+    return {
+      text: join(head, excerpt),
+      priority: excerpt
+        ? REPLAY_PRIORITY.excerpt
+        : summary
+          ? REPLAY_PRIORITY.summary
+          : REPLAY_PRIORITY.notice,
+    };
   }
   const separatorTokens = estimateTextTokens(PART_SEPARATOR);
   let bytes = Buffer.byteLength(join(head, reserved));
@@ -266,7 +285,11 @@ function boundReplayContext(
     first -= 1;
   }
   const kept = join(...replay.turns.slice(first).map((turn) => turn.text));
-  return join(head, clipTurn(replay.turns[first - 1], head, kept), kept);
+  return {
+    text: join(head, clipTurn(replay.turns[first - 1], head, kept), kept),
+    priority:
+      summary === replay.summary ? REPLAY_PRIORITY.newestAndSummary : REPLAY_PRIORITY.newest,
+  };
 }
 
 async function assembleHandoffContext(params: {
@@ -842,30 +865,23 @@ export async function runAcpHarnessAttempt(params: {
     const replayTokens = Math.max(0, textAllowanceTokens - noticeTokens);
     const serializedReplay =
       !handoffContext && previous.length ? serializeReplay(previous) : undefined;
-    const newestText = serializedReplay?.turns.at(-1)?.text;
-    const summaryText = serializedReplay?.summary;
-    const replayPriority = (candidate: string | undefined) => {
-      if (newestText && !candidate?.endsWith(newestText)) {
-        return 0;
-      }
-      return summaryText && !candidate?.startsWith(summaryText) ? 1 : 2;
-    };
     const reserveReplay = serializedReplay
       ? boundReplayContext(serializedReplay, historyBytes, replayTokens)
       : undefined;
-    const reservePriority = replayPriority(reserveReplay);
+    const reservePriority = reserveReplay?.priority ?? REPLAY_PRIORITY.notice;
     const fullReplay =
-      serializedReplay && noticeBytes > 0 && reservePriority < 2
+      serializedReplay && noticeBytes > 0 && reservePriority < REPLAY_PRIORITY.newestAndSummary
         ? boundReplayContext(
             serializedReplay,
             Math.max(0, textAllowanceBytes),
             Math.max(0, textAllowanceTokens),
           )
         : undefined;
-    const replay =
-      fullReplay !== undefined && replayPriority(fullReplay) > reservePriority
+    const selected =
+      fullReplay !== undefined && fullReplay.priority > reservePriority
         ? fullReplay
         : reserveReplay;
+    const replay = selected?.text;
     const promptParts = handoffContext?.promptParts ?? [
       ...(instructions ? [instructions] : []),
       ...(replay === undefined ? [] : [`${CONTEXT_HEADER}${replay}`]),
@@ -920,7 +936,8 @@ export async function runAcpHarnessAttempt(params: {
           wholeTextSize <= textBytes + reservedTextBytes &&
           imageTokens + wholeTextTokens <= remainingTokens + reservedTokens;
         const imagesFit =
-          wholeFits || (imageSize <= remainingBytes && imageTokens <= remainingTokens);
+          imageSize <= remainingBytes + reservedWindowBytes &&
+          imageTokens <= remainingTokens + reservedTokens;
         if (media.images.length && !imagesFit) {
           mediaOmitted = true;
         }
@@ -955,10 +972,10 @@ export async function runAcpHarnessAttempt(params: {
         remainingBytes + reservedWindowBytes >= noticeBytes &&
         textBytes + reservedTextBytes >= noticeBytes &&
         remainingTokens + reservedTokens >= noticeTokens;
-      const priority = replayPriority(replay);
+      const priority = selected?.priority ?? REPLAY_PRIORITY.notice;
       const noticeWanted = mediaOmitted && noticeFits();
       let noticeIndex = historyIndex;
-      if (serializedReplay && (priority < 2 || !noticeWanted)) {
+      if (serializedReplay && (priority < REPLAY_PRIORITY.newestAndSummary || !noticeWanted)) {
         const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
         const replayCost = replay === undefined ? 0 : estimateTextTokens(replay);
         const frameBytes =
@@ -974,20 +991,20 @@ export async function runAcpHarnessAttempt(params: {
         );
         if (
           reclaimed !== undefined &&
-          (replayPriority(reclaimed) > priority ||
+          (reclaimed.priority > priority ||
             (!noticeWanted &&
-              replayPriority(reclaimed) === priority &&
-              Buffer.byteLength(reclaimed) > replaySize))
+              reclaimed.priority === priority &&
+              Buffer.byteLength(reclaimed.text) > replaySize))
         ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,
             replay === undefined ? 0 : 1,
-            `${CONTEXT_HEADER}${reclaimed}`,
+            `${CONTEXT_HEADER}${reclaimed.text}`,
           );
           noticeIndex += replay === undefined ? 1 : 0;
-          textBytes -= Buffer.byteLength(reclaimed) - replaySize;
-          remainingBytes -= Buffer.byteLength(reclaimed) - replaySize + frameBytes;
-          remainingTokens -= estimateTextTokens(reclaimed) - replayCost;
+          textBytes -= Buffer.byteLength(reclaimed.text) - replaySize;
+          remainingBytes -= Buffer.byteLength(reclaimed.text) - replaySize + frameBytes;
+          remainingTokens -= estimateTextTokens(reclaimed.text) - replayCost;
         }
       }
       if (mediaOmitted && noticeFits()) {
