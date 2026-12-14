@@ -5,6 +5,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -14,6 +15,10 @@ import type {
   LlmCompleteParams,
   LlmCompleteResult,
 } from "./runtime-llm.types.js";
+import {
+  captureSessionActionModelTarget,
+  type CapturedSessionActionModelTarget,
+} from "./session-action-model-target.js";
 
 type CompletionOperatorSource = {
   agentBinding?: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string };
@@ -40,8 +45,11 @@ export function bindLlmOperatorAuthority(
     params: LlmCompleteParams,
     source: CompletionOperatorSource,
   ) => Promise<LlmCompleteResult>,
-): (params: LlmCompleteParams) => Promise<LlmCompleteResult> {
-  return (input) => {
+): (
+  params: LlmCompleteParams,
+  target?: CapturedSessionActionModelTarget,
+) => Promise<LlmCompleteResult> {
+  return (input, capturedTarget) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
       if (hostCaller?.kind === "context-engine") {
@@ -54,7 +62,12 @@ export function bindLlmOperatorAuthority(
       }
       const borrowed = readPluginSessionWorkAuthority();
       const caller = getGatewayToolCallerIdentity();
-      const target = borrowed?.target ?? caller;
+      const action =
+        !borrowed && !caller
+          ? (capturedTarget ?? captureSessionActionModelTarget(hostCaller?.id))
+          : undefined;
+      const selected = action?.agentId === params.agentId ? action : undefined;
+      const target = borrowed?.target ?? caller ?? selected;
       const agentBinding = target
         ? {
             kind: borrowed ? ("recovery" as const) : ("foreground" as const),
@@ -63,6 +76,9 @@ export function bindLlmOperatorAuthority(
           }
         : undefined;
       withOperatorAuthorization(() => {
+        if (action && !action.active) {
+          throw new Error("Plugin LLM completion cannot use a settled session action.");
+        }
         borrowed?.assertCurrent();
         if (
           borrowed &&
@@ -73,11 +89,15 @@ export function bindLlmOperatorAuthority(
           throw new Error("Plugin LLM completion has conflicting invocation targets.");
         }
       });
-      const capturedOperator = await captureAmbientGatewayOperatorAuthority({
-        missingBindingError: () =>
-          new Error("Plugin model completion requires its current Gateway binding."),
-        retainInherited: true,
-      }).catch((cause: unknown) => {
+      const capturedOperator = await Promise.resolve(
+        action?.operator ??
+          action?.captureOperator() ??
+          captureAmbientGatewayOperatorAuthority({
+            missingBindingError: () =>
+              new Error("Plugin model completion requires its current Gateway binding."),
+            retainInherited: true,
+          }),
+      ).catch((cause: unknown) => {
         throw createLlmOperatorAuthorizationError(cause);
       });
       const resources = new AsyncDisposableStack();
@@ -86,6 +106,9 @@ export function bindLlmOperatorAuthority(
       }
       onAcquired({ release: () => resources.disposeAsync() });
       const operatorAuthority = capturedOperator?.authority;
+      if (selected) {
+        withOperatorAuthorization(() => admitOperatorAgent(operatorAuthority, selected.agentId));
+      }
       const signals = [params.signal, operatorAuthority?.signal, borrowed?.signal].filter(
         (signal): signal is AbortSignal => signal !== undefined,
       );

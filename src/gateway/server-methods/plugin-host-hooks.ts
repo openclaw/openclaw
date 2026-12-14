@@ -17,6 +17,7 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { withSessionActionModelTarget } from "../../plugins/runtime/session-action-model-target.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -26,6 +27,7 @@ import {
   listControlUiPluginWidgetKinds,
 } from "../control-ui-plugin-tabs.js";
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
+import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -176,7 +178,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             }
           }
           handlerStartedAt = performance.now();
-          const result = await registration.action.handler({
+          const action = {
             pluginId,
             actionId,
             ...(sessionKey ? { sessionKey } : {}),
@@ -195,7 +197,29 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
               assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
             },
-          });
+          };
+          const { agentId } = action;
+          const target =
+            agentId &&
+            sessionKey &&
+            authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
+              ? {
+                  agentId,
+                  sessionKey,
+                  pluginId,
+                  captureOperator: async () => {
+                    action.client.assertCurrent();
+                    return captureAmbientGatewayOperatorAuthority({
+                      missingBindingError: () =>
+                        new Error("Plugin model completion requires its current Gateway binding."),
+                      retainInherited: true,
+                    });
+                  },
+                }
+              : undefined;
+          const result = await withSessionActionModelTarget(target, () =>
+            registration.action.handler(action),
+          );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;
           if (result !== undefined && !isRecord(result)) {
