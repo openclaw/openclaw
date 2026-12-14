@@ -296,6 +296,29 @@ process.exit(result.status ?? 1);
     },
   );
 
+  it("acquires the same head when its fresh owner observation adds a profile name", () => {
+    const f = fixture();
+    const owner = { id: "U_fixture", login: "fixture", is_bot: false };
+    const before = { ...f.metadata, headRepositoryOwner: owner };
+    const after = {
+      ...f.metadata,
+      headRepositoryOwner: {
+        ...owner,
+        node_id: owner.id,
+        type: "User",
+        name: "Profile Name",
+      },
+    };
+    f.configure({ metadata: after });
+    const metadata = readFileSync(join(f.local, "pr-meta.json"));
+    const result = f.shell(
+      `cd .worktrees/pr-42\nfetch_pr_head 42 ${f.head} refs/heads/pr-42 '${JSON.stringify(before)}'`,
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(f.git(f.canonical, "rev-parse", "refs/heads/pr-42")).toBe(f.head);
+    expect(readFileSync(join(f.local, "pr-meta.json"))).toEqual(metadata);
+  });
+
   it.each([
     { command: "prepare-init", boundary: "oid" },
     { command: "prepare-init", boundary: "branch" },

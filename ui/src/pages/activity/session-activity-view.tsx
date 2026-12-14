@@ -202,7 +202,6 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   const [readingScope, setReadingScope] = createSignal<string>();
   let main!: HTMLDivElement;
   let page: Element | null;
-  let readingOffset = 0;
   const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
   const settle = createTimeout(() => {
     if (scrollOffset() <= 1) {
@@ -212,8 +211,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   onSettled(() => {
     page = main.closest("main.content");
     const scroll = () => {
-      readingOffset = scrollOffset();
-      if (readingOffset > 1) {
+      if (scrollOffset() > 1) {
         settle.cancel();
         setReadingScope(scope());
       } else {
@@ -354,7 +352,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? renderActivityLoading(
           Boolean(props.filters.personId),
           busy,
-          props.filters.personId ? readingOffset : 0,
+          props.filters.personId ? scrollOffset() : 0,
         )
       : undefined;
   const loadingRegion = () => (

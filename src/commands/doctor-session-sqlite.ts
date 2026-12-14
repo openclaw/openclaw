@@ -219,6 +219,9 @@ export async function runDoctorSessionSqlite(
     });
   }
   if (options.mode === "import") {
+    if (options.invocationPurpose === "startup" && targets.length > 0) {
+      await repairEntryStates(targets);
+    }
     await reconcileSessionSqliteMigrationPublications({
       env,
       trustedTargets: targets.map(createMigrationTargetInput),
