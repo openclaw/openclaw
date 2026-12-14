@@ -307,11 +307,42 @@ export async function deliverOutboundPayloadsCore(
           const coveredReceipts = coveredResults.flatMap((result) => result.receipt ?? []);
           const mergeSources = (
             sources: ReadonlyArray<NonNullable<MessageReceipt["sourceResults"]>[number]>,
-          ) => [
-            ...new Map(
-              sources.map((source) => [source.messageId?.trim() || JSON.stringify(source), source]),
-            ).values(),
-          ];
+          ) => {
+            const seenMetaByEvidence = new Map<string, Set<unknown>>();
+            return sources.filter((source) => {
+              const fields = [
+                source.outcome,
+                source.channel,
+                source.messageId,
+                source.target?.kind,
+                source.target?.id,
+                source.chatId,
+                source.channelId,
+                source.roomId,
+                source.conversationId,
+                source.toJid,
+                source.pollId,
+              ];
+              if (
+                fields.some((field) => field !== undefined && typeof field !== "string") ||
+                (source.target !== undefined && typeof source.target !== "object") ||
+                (source.timestamp !== undefined && !Number.isFinite(source.timestamp))
+              ) {
+                return true;
+              }
+              const evidence = JSON.stringify([
+                ...fields.map((field) => field?.trim() || undefined),
+                source.timestamp,
+              ]);
+              const seenMeta = seenMetaByEvidence.get(evidence) ?? new Set<unknown>();
+              seenMetaByEvidence.set(evidence, seenMeta);
+              if (seenMeta.has(source.meta)) {
+                return false;
+              }
+              seenMeta.add(source.meta);
+              return true;
+            });
+          };
           const sourceResults = mergeSources(
             [...coveredReceipts, partial.receipt].flatMap(
               (receipt) => receipt?.sourceResults ?? [],
