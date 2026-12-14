@@ -19,6 +19,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -56,6 +57,7 @@ import {
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
 import {
+  checkpointLocalWorkspace,
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
   withSettledLocalWorkspace,
@@ -224,6 +226,31 @@ it("keeps projection-free settlement independent of runtime config", async () =>
 it("checkpoints sandbox file writes once", () => proveSandboxMutationCheckpoints(owner));
 
 registerSandboxCheckpointTests(() => owner, checkpointLog);
+
+for (const [label, link, file] of [
+  ["ordinary", "z-link", "a-file"],
+  ["Unicode", "\u00e9", "e\u0301"],
+] as const) {
+  it(`preserves ${label} paths and contents when checkpointing`, async ({ skip }) => {
+    const projection = await prepare();
+    await fs.symlink("source.txt", path.join(projection, link));
+    try {
+      await fs.writeFile(path.join(projection, file), "AB", { flag: "wx" });
+    } catch (error) {
+      if (label === "Unicode" && hasErrnoCode(error, "EEXIST")) {
+        skip();
+        return;
+      }
+      throw error;
+    }
+    expect(await fs.readlink(path.join(projection, link))).toBe("source.txt");
+    await expectText(projection, file, "AB");
+    await checkpointLocalWorkspace(owner, { knownMutation: true });
+    expect(await fs.readlink(path.join(canonical, link))).toBe("source.txt");
+    await expectText(canonical, file, "AB");
+    expect((await readProjection())?.pending_ref).toBeNull();
+  });
+}
 
 it.each(["canonical", "projection"] as const)(
   "quarantines rejected checkpoints while allowing new agent work: %s",

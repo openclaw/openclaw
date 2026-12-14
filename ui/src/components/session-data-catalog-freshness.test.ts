@@ -262,6 +262,38 @@ it("keeps a progressive host published while a sibling expanded page is still pe
   ]);
 });
 
+it("reads discovery IDs once and requests selected cursors in catalog order", async () => {
+  const page = freshHosts(
+    { id: "a", rows: ["first"], cursor: "a-next" },
+    { id: "b", rows: [], cursor: "b-next" },
+    { id: "c", rows: [], cursor: "c-next" },
+    { id: "d", rows: [] },
+  );
+  delete page.catalogs[0]!.requiresFreshList;
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ catalogs: [] });
+  const { owner } = await mountTab(request);
+  await loadMoreSessionCatalog(owner, "codex", [], true);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  let reads = 0;
+  const selected = new Proxy(["c", "c", "B", "d", "a"], {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        reads += 1;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  await loadMoreSessionCatalog(owner, "codex", selected, true);
+  expect(reads).toBeLessThanOrEqual(selected.length);
+  expect(request.mock.calls[1]?.[1]).toMatchObject({
+    hostIds: ["a", "c"],
+    cursors: { a: "a-next", c: "c-next" },
+  });
+});
+
 it("rejects an ordinary hidden-page reply after a new root reuses its cursor", async () => {
   const pendingPage = createDeferred<ReturnType<typeof catalogPage>>();
   const request = createGatewayRequestMock()
