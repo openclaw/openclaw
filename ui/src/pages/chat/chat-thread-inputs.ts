@@ -139,20 +139,23 @@ export function placeChatInputs(
         historicalKeys.has(key) ||
         blocks.some((block) => block.items.some((item) => item.key === key)),
     );
-  const newInput = observedKeys
-    ? items.find((item, index) => {
-        const identity = item.kind === "message" ? readSessionMessageIdentity(item.message) : null;
-        return (
-          identity?.role === "user" &&
-          !identity.isImported &&
-          !historicalKeys.has(item.key) &&
-          !observedKeys.has(item.key) &&
-          ((identity.sendId && identity.id === null && identity.sequence === null) ||
-            ((identity.id !== null || identity.sequence !== null) &&
-              (observedOnlyCustody || (lastObservedHistory >= 0 && index > lastObservedHistory))))
-        );
-      })
-    : undefined;
+  const newInputs = observedKeys
+    ? items
+        .filter((item, index) => {
+          const identity =
+            item.kind === "message" ? readSessionMessageIdentity(item.message) : null;
+          return (
+            identity?.role === "user" &&
+            !identity.isImported &&
+            !historicalKeys.has(item.key) &&
+            !observedKeys.has(item.key) &&
+            ((identity.sendId && identity.id === null && identity.sequence === null) ||
+              ((identity.id !== null || identity.sequence !== null) &&
+                (observedOnlyCustody || (lastObservedHistory >= 0 && index > lastObservedHistory))))
+          );
+        })
+        .map((item) => item.key)
+    : [];
   for (const block of blocks) {
     const key = block.items[0]!.key;
     if (historyItems.has(key)) {
@@ -166,7 +169,7 @@ export function placeChatInputs(
         const item = historyItems.get(candidate);
         return item?.kind === "message" ? item.message : undefined;
       },
-      newInput?.key,
+      newInputs,
     );
   }
   for (const queued of queue) {

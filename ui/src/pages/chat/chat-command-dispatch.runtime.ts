@@ -53,6 +53,7 @@ export async function dispatchCapturedChatSlashCommand(
   isCurrent: () => boolean,
   runId: string | undefined,
   request: ChatCommandAdmission | undefined,
+  requestOrder: number | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
     case "new":
@@ -136,6 +137,7 @@ export async function dispatchCapturedChatSlashCommand(
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
   const steerTargetRunId = host.chatRunId ?? undefined;
+  const submittedAt = Date.now();
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
     const { executeSlashCommand } = await retryControlUiImport(
@@ -195,7 +197,7 @@ export async function dispatchCapturedChatSlashCommand(
         runId: pendingRunId,
         steerTargetRunId,
         pending: { state: "sending" },
-        createdAt: Date.now(),
+        createdAt: submittedAt,
       },
       "available",
     );
@@ -204,6 +206,7 @@ export async function dispatchCapturedChatSlashCommand(
       const submission = host.chatSubmissions.retain({
         kind: "delivered",
         deliveryKey: chatOutboxDeliveryKey(host, scope, pendingRunId),
+        requestOrder,
         owner: target.client,
         ...scope,
         sessionId: host.currentSessionId ?? undefined,

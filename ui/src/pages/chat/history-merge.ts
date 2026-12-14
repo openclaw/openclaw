@@ -177,7 +177,7 @@ export function followingChatInput(
   key: string,
   targetRunId: string | null | undefined,
   messageFor: (key: string) => unknown,
-  fallback?: string,
+  candidates?: readonly string[],
 ): string | undefined {
   const position = order.indexOf(key);
   if (position < 0) {
@@ -187,18 +187,33 @@ export function followingChatInput(
     const identity = readSessionMessageIdentity(messageFor(candidate));
     return identity?.role === "user" && (!targetRunId || identity.runId !== targetRunId);
   };
-  return (
-    order.slice(position + 1).find(follows) ??
-    (fallback && follows(fallback) ? fallback : undefined)
-  );
+  return order.slice(position + 1).find(follows) ?? candidates?.find(follows);
 }
 
 function retainChatInputOrder(
   previous: SessionProjectionState,
   projection: SessionProjectionState,
+  submissions: ReturnType<typeof readChatSubmissionBatch>,
+  incomingId?: string,
 ): SessionProjectionState {
   if (!projection.entries.some((entry) => entry.pending && awaitsSteerTranscript(entry.message))) {
     return projection;
+  }
+  const order = previous.entries.flatMap(({ identity }) =>
+    identity?.role === "user" && identity.sendId && !identity.isImported ? [identity.sendId] : [],
+  );
+  if (incomingId) {
+    const position = submissions?.deliveredInScope(incomingId)?.requestOrder;
+    if (position === undefined || order.includes(incomingId)) {
+      return projection;
+    }
+    const successor = order.findIndex(
+      (id) => (submissions?.deliveredInScope(id)?.requestOrder ?? position) > position,
+    );
+    if (successor < 0) {
+      return projection;
+    }
+    order.splice(successor, 0, incomingId);
   }
   const inputs = new Map<string, SessionProjectionEntry>();
   for (const entry of projection.entries) {
@@ -207,9 +222,6 @@ function retainChatInputOrder(
       inputs.set(id.sendId, entry);
     }
   }
-  const order = previous.entries.flatMap(({ identity }) =>
-    identity?.role === "user" && identity.sendId && !identity.isImported ? [identity.sendId] : [],
-  );
   let entries: SessionProjectionEntry[] | undefined;
   for (const key of order.toReversed()) {
     const entry = inputs.get(key);
@@ -780,7 +792,10 @@ export function reduceChatSessionProjection(
     projection = retainChatInputOrder(
       current,
       admitRetainedSubmissionProjection(owner, projection),
+      submissions,
     );
+  } else if (event.type === "sendPending" && event.runId && isPendingSendMessage(event.message)) {
+    projection = retainChatInputOrder(current, projection, submissions, event.runId);
   }
   if (event.type === "sessionReset" && projection !== current) {
     submissions?.accept(

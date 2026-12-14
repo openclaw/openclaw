@@ -188,6 +188,7 @@ export async function dispatchChatSlashCommand(
           runId,
         )
       : undefined;
+  const requestOrder = name === "steer" ? host.chatSubmissions?.reserveOrder() : undefined;
   let runtimeOwnsRequest = false;
   try {
     const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
@@ -206,6 +207,7 @@ export async function dispatchChatSlashCommand(
       isCurrent,
       runId,
       request,
+      requestOrder,
     );
   } catch (error) {
     if (isCurrent()) {

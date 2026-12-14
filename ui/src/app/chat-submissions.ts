@@ -12,7 +12,13 @@ type Submission = {
   owner: object;
 } & (
   | { kind: "initial"; sessionId?: string }
-  | { kind: "delivered"; deliveryKey: string; agentId?: string; sessionId?: string }
+  | {
+      kind: "delivered";
+      deliveryKey: string;
+      agentId?: string;
+      sessionId?: string;
+      requestOrder?: number;
+    }
 );
 type RetainedInitialSubmission = Omit<Extract<Submission, { kind: "initial" }>, "message"> &
   ({ pending: true; message: RetainedMessage } | { pending: false; message: null });
@@ -38,6 +44,7 @@ type AcceptedChatCreate = Omit<PendingChatCreate, "message" | "composer">;
 
 export type ApplicationChatSubmissions = ReturnType<typeof createChatSubmissions>;
 export function createChatSubmissions() {
+  let nextOrder = 0;
   const initial = new Map<string, RetainedChatSubmission>();
   let pendingCreate: PendingChatCreate | undefined;
   let acceptedCreate: AcceptedChatCreate | undefined;
@@ -99,6 +106,7 @@ export function createChatSubmissions() {
   };
   return {
     retain,
+    reserveOrder: () => nextOrder++,
     beginCreate: (pending: PendingChatCreate) => {
       if (pendingCreate && pendingCreate.composer?.canRecover()) {
         backgroundCreates.set(pendingCreate.creation.sessionKey, pendingCreate);

@@ -152,6 +152,29 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
   },
 );
 
+it("keeps submission order when the second correction is acknowledged first", async () => {
+  const first = createDeferred<{ runId: string; status: "started" }>();
+  const host = makeChatHost({
+    chatRunId: "original",
+    chatMessage: "/steer First",
+    requestHandlers: {
+      "chat.send": ({ message, idempotencyKey }: { message: string; idempotencyKey: string }) =>
+        message === "First" ? first.promise : { runId: idempotencyKey, status: "started" },
+    },
+  });
+  const send = handleSendChat(host);
+  await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
+  const runId = String(findChatSendPayload(host).idempotencyKey);
+  host.chatMessage = "/steer Second";
+  await handleSendChat(host);
+  first.resolve({ runId, status: "started" });
+  await send;
+  expect(host.chatMessages).toMatchObject([
+    { content: [{ text: "First" }] },
+    { content: [{ text: "Second" }] },
+  ]);
+});
+
 describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (command) => {
   const draft = `/${command} correction`;
   const commandHost = (response: unknown, overrides: Parameters<typeof makeChatHost>[0] = {}) =>
