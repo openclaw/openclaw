@@ -12,6 +12,7 @@ export const GATEWAY_SERVER_CAPS = {
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
   GATEWAY_HTTP_AUTHORIZATION,
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",
+  IOS_AGENT_FINISHED: "ios-agent-finished-v1",
   LOCAL_STATE_OWNER_ROUTING: "local-state-owner-routing-v1",
   MODELS_AUTH_SET_API_KEY_OWNER: "models-auth-set-api-key-owner-v1",
   MODELS_AUTH_SET_API_KEY_PROFILE_ID: "models-auth-set-api-key-profile-id-v1",

@@ -153,6 +153,8 @@ OpenClaw renders smaller system prompts for sub-agents. The runtime sets a `prom
 
 Under `promptMode=minimal`, extra injected prompts are labeled **Subagent Context** instead of **Group Chat Context**.
 
+Sub-agents on embedded and CLI runtimes rebuild their **Subagent Context** rules from the session's spawn depth and config on every turn, so spawns, background-command wakes and parent messages share the same standing rules. Extras given only at launch (attachment details, structured-output instructions or a profile prompt) apply to the spawn turn alone, so the prompt prefix may still change once on the first later turn. Whether the session ends after its task or stays open for follow-ups is stated in the spawn's task message, not in the system prompt.
+
 The **Silent Replies** section applies to external message channels, including message-tool-only replies; direct-message prompts omit it. A token-only `NO_REPLY` still ends an external turn silently even when an answer was required. The guidance explains that `NO_REPLY` discards unsent text, so send confirmations first. Subagents, private completions, the Control UI, and other internal sessions receive no silent-token guidance: they must return a result or continue unfinished work. See [Silent replies](/concepts/messages#silent-replies).
 
 ## Prompt snapshots

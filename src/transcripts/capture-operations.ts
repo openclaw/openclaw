@@ -21,8 +21,6 @@ export function createTranscriptsStore(ctx: TranscriptsRuntimeContext): Transcri
   });
 }
 
-// Tool stop/import/summarize actions explicitly materialize artifacts, but a
-// divergent export must not turn a successful canonical summary write into failure.
 export async function exportTranscriptSummary(
   store: TranscriptsStore,
   session: TranscriptSessionDescriptor,
@@ -50,7 +48,6 @@ export async function stopTranscriptCapture(params: {
     sessionId,
     selector,
   });
-  // Authorization may await native policy while the provider retires this owner.
   const current = await isTranscriptSelectionCurrent(selection, params.store);
   params.ctx.assertCallerActive?.();
   if (!current || !isTranscriptSelectionOwned(selection)) {

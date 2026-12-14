@@ -75,6 +75,25 @@ function decisionOutput(
   return JSON.stringify({ operations: [{ candidateKey: promoted.key, action, priorEntries }] });
 }
 
+function consolidateOne(
+  promoted: PromotionCandidate,
+  existingMemory: string,
+  output: string,
+  overrides: {
+    nowMs?: number;
+    maxPriorEntryLossFraction?: number;
+    maxPromotedSnippetTokens?: number;
+  } = {},
+) {
+  return consolidateMemory({
+    ...consolidationDefaults,
+    ...overrides,
+    existingMemory,
+    candidates: [promoted],
+    subagent: createSubagent(output),
+  });
+}
+
 async function prepareRecall(
   prefix: string,
   initialMemory: string | null = "# Memory\n\n- Original fact.\n",
@@ -115,9 +134,7 @@ describe("memory consolidation", () => {
     await consolidateMemory({
       existingMemory: "# Memory\n",
       candidates: [promoted],
-      maxPriorEntryLossFraction: 0.25,
-      nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-      logger,
+      ...consolidationDefaults,
       subagent: fallback,
     });
     expect(fallback.complete).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 60_000 }));
@@ -198,14 +215,7 @@ describe("memory consolidation", () => {
     async ({ snippet, previous }) => {
       const promoted = { ...candidate("owner"), snippet };
       const output = decisionOutput(promoted);
-      await expect(
-        consolidateMemory({
-          subagent: createSubagent(output),
-          existingMemory: previous,
-          candidates: [promoted],
-          ...consolidationDefaults,
-        }),
-      ).resolves.toBeNull();
+      await expect(consolidateOne(promoted, previous, output)).resolves.toBeNull();
     },
   );
 
@@ -223,12 +233,7 @@ describe("memory consolidation", () => {
       ],
     });
     const existingMemory = "# Memory\n\n- Keep this fact.\n";
-    const plan = await consolidateMemory({
-      subagent: createSubagent(output),
-      existingMemory,
-      candidates: [promoted],
-      ...consolidationDefaults,
-    });
+    const plan = await consolidateOne(promoted, existingMemory, output);
     expect(plan).not.toBeNull();
     const applied = applyMemoryConsolidationPlan({
       existingMemory,
@@ -246,11 +251,7 @@ describe("memory consolidation", () => {
       ...candidate("owner"),
       snippet: `${"alpha ".repeat(106)}SUPERCALIFRAGILISTIC`,
     };
-    const plan = await consolidateMemory({
-      subagent: createSubagent(decisionOutput(promoted)),
-      existingMemory: "# Memory\n",
-      candidates: [promoted],
-      ...consolidationDefaults,
+    const plan = await consolidateOne(promoted, "# Memory\n", decisionOutput(promoted), {
       maxPromotedSnippetTokens: 160,
     });
     expect(plan?.operations[0]?.resultEntry).toBe(
@@ -270,14 +271,7 @@ describe("memory consolidation", () => {
         })),
       });
       await expect(
-        consolidateMemory({
-          subagent: createSubagent(output),
-          existingMemory: "# Memory\n",
-          candidates: [promoted],
-          maxPriorEntryLossFraction: 0.25,
-          nowMs: 1_000,
-          logger,
-        }),
+        consolidateOne(promoted, "# Memory\n", output, { nowMs: 1_000 }),
       ).resolves.toBeNull();
     },
   );
@@ -287,40 +281,24 @@ describe("memory consolidation", () => {
     const previousEntry = resultEntryFor(promoted);
     const output = decisionOutput(promoted, "merged", [previousEntry]);
 
-    const plan = await consolidateMemory({
-      subagent: createSubagent(output),
-      existingMemory: `# Memory\n\n${previousEntry}\n- Two.\n- Three.\n- Four.\n`,
-      candidates: [promoted],
-      ...consolidationDefaults,
-    });
+    const existingMemory = `# Memory\n\n${previousEntry}\n- Two.\n- Three.\n- Four.\n`;
+    const plan = await consolidateOne(promoted, existingMemory, output);
     expect(plan).not.toBeNull();
     if (!plan) {
       return;
     }
-    const applied = applyMemoryConsolidationPlan({
-      existingMemory: `# Memory\n\n${previousEntry}\n- Two.\n- Three.\n- Four.\n`,
-      plan,
-      nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-      maxPriorEntryLossFraction: 0.25,
-    });
+    const apply = (memory: string, memoryFileMaxChars?: number) =>
+      applyMemoryConsolidationPlan({
+        existingMemory: memory,
+        plan,
+        nowMs,
+        maxPriorEntryLossFraction: 0.25,
+        memoryFileMaxChars,
+      });
+    const applied = apply(existingMemory);
     expect(applied).toMatchObject({ added: 0, merged: 1, superseded: 0 });
-    expect(
-      applyMemoryConsolidationPlan({
-        existingMemory: `# Memory\n\n${previousEntry}\n- Two.\n- Three.\n- Four.\n`,
-        plan,
-        nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-        memoryFileMaxChars: (applied?.content.length ?? 1) - 1,
-        maxPriorEntryLossFraction: 0.25,
-      }),
-    ).toBeNull();
-    expect(
-      applyMemoryConsolidationPlan({
-        existingMemory: "# Memory\n\n- User prefers green tea.\n- Two.\n",
-        plan,
-        nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-        maxPriorEntryLossFraction: 0.25,
-      }),
-    ).toBeNull();
+    expect(apply(existingMemory, (applied?.content.length ?? 1) - 1)).toBeNull();
+    expect(apply("# Memory\n\n- User prefers green tea.\n- Two.\n")).toBeNull();
   });
 
   it("rejects model-selected deletion of an unrelated prior entry", async () => {
@@ -328,12 +306,11 @@ describe("memory consolidation", () => {
     const output = decisionOutput(promoted, "merged", ["- Unrelated fact."]);
 
     await expect(
-      consolidateMemory({
-        subagent: createSubagent(output),
-        existingMemory: "# Memory\n\n- Unrelated fact.\n- Two.\n- Three.\n- Four.\n",
-        candidates: [promoted],
-        ...consolidationDefaults,
-      }),
+      consolidateOne(
+        promoted,
+        "# Memory\n\n- Unrelated fact.\n- Two.\n- Three.\n- Four.\n",
+        output,
+      ),
     ).resolves.toBeNull();
   });
 
@@ -342,14 +319,12 @@ describe("memory consolidation", () => {
     const output = decisionOutput(promoted, "merged", ["- User prefers green tea."]);
 
     await expect(
-      consolidateMemory({
-        subagent: createSubagent(output),
-        existingMemory:
-          "# Memory\n\n- User prefers green tea.\n- User prefers green tea.\n- Two.\n- Three.\n- Four.\n",
-        candidates: [promoted],
-        ...consolidationDefaults,
-        maxPriorEntryLossFraction: 0.5,
-      }),
+      consolidateOne(
+        promoted,
+        "# Memory\n\n- User prefers green tea.\n- User prefers green tea.\n- Two.\n- Three.\n- Four.\n",
+        output,
+        { maxPriorEntryLossFraction: 0.5 },
+      ),
     ).resolves.toBeNull();
   });
 
@@ -372,14 +347,7 @@ describe("memory consolidation", () => {
     ].join("\n");
     const output = decisionOutput(promoted, "superseded", ["- Unrelated adjacent fact."]);
 
-    await expect(
-      consolidateMemory({
-        subagent: createSubagent(output),
-        existingMemory: previous,
-        candidates: [promoted],
-        ...consolidationDefaults,
-      }),
-    ).resolves.toBeNull();
+    await expect(consolidateOne(promoted, previous, output)).resolves.toBeNull();
   });
 
   it("falls back to append-only promotion when the consolidation model fails", async () => {
