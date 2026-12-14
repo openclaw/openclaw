@@ -140,7 +140,9 @@ export function readCompactedModelContextNavigation(
         ),
       );
       const rows = new Map([[boundary.seq, boundaryRow]]);
-      const readEntries = (identities: typeof window) => {
+      const readEntries = (
+        identities: typeof window,
+      ): ContextEntry[] | "needs-prefix" | undefined => {
         for (const batch of chunkItems(
           identities.filter((row) => !rows.has(row.event_seq)),
           MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
@@ -153,6 +155,18 @@ export function readCompactedModelContextNavigation(
             rows.set(row.entry.seq, row);
           }
         }
+        const hasModel = window.some((identity) => {
+          const entry = rows.get(identity.event_seq)?.entry;
+          return (
+            (entry?.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
+            (entry?.type === "message" &&
+              entry.message.role === "assistant" &&
+              !isTranscriptArtifactProvider(entry.message.provider))
+          );
+        });
+        if (!hasModel) {
+          return undefined;
+        }
         const entries: ContextEntry[] = [];
         let ids: Set<string | null> | undefined;
         for (const identity of identities) {
@@ -163,7 +177,10 @@ export function readCompactedModelContextNavigation(
           if (entry.id === keepId && !isIndexedSessionEntry(entry)) {
             return undefined;
           }
-          if (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry)) {
+          if (
+            entry.parentId === entry.id ||
+            (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry))
+          ) {
             return undefined;
           }
           let placement: BackgroundResultPlacement | undefined;
@@ -175,7 +192,7 @@ export function readCompactedModelContextNavigation(
           if (placement) {
             const available = (ids ??= new Set(identities.map((row) => row.event_id)));
             if (placement.resultEntryIds.some((id) => !available.has(id))) {
-              return undefined;
+              return "needs-prefix";
             }
           }
           entry.parentId = entries.at(-1)?.id ?? null;
@@ -185,8 +202,8 @@ export function readCompactedModelContextNavigation(
       };
       if (kind === "messages") {
         const entries = readEntries(window);
-        if (entries) {
-          return { rows, entries, observedSeqs: [] };
+        if (entries !== "needs-prefix") {
+          return entries && { rows, entries, observedSeqs: [] };
         }
       }
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
@@ -276,23 +293,11 @@ export function readCompactedModelContextNavigation(
         (left, right) => left.active_position - right.active_position,
       );
       const entries = readEntries([...carried, ...window]);
-      if (!entries) {
+      if (!entries || entries === "needs-prefix") {
         return undefined;
       }
       if (kind === "messages") {
         return { rows, entries, observedSeqs: [] };
-      }
-      const hasModel = window.some((identity) => {
-        const entry = rows.get(identity.event_seq)?.entry;
-        return (
-          (entry?.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
-          (entry?.type === "message" &&
-            entry.message.role === "assistant" &&
-            !isTranscriptArtifactProvider(entry.message.provider))
-        );
-      });
-      if (!hasModel) {
-        return undefined;
       }
       return {
         rows,

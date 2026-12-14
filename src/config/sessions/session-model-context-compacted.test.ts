@@ -83,6 +83,7 @@ async function readWorker(
   }
 }
 
+const importedCases = ["opaque-keep", "blank-parent", "cycle"] as const;
 const cases = [
   "compaction",
   "prefix-rewrite",
@@ -96,8 +97,7 @@ const cases = [
   "excluded-prefix",
   "stale",
   "prefix-model",
-  "opaque-keep",
-  "blank-parent",
+  ...importedCases,
   "fence",
   "anchor",
   "no-boundary",
@@ -111,6 +111,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       storePath: state.statePath("transcript.sqlite"),
     };
     let rewritePrefix = false;
+    const imported = importedCases.some((scenario) => scenario === kind);
     const seed = () =>
       importSqliteSessionRowsBatch([
         {
@@ -126,6 +127,29 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             };
             const message = (id: string, value: Record<string, unknown>) =>
               add(id, { type: "message", message: value });
+            if (imported) {
+              if (kind === "cycle") {
+                parentId = "kept";
+              }
+              message("kept", { role: "user", content: "Keep this question", timestamp: 1 });
+              if (kind === "opaque-keep") {
+                add("metadata", { type: "session_info", name: 42 });
+              }
+              add("boundary", {
+                type: "compaction",
+                firstKeptEntryId: parentId,
+                summary: "Earlier conversation",
+                tokensBefore: 10000,
+              });
+              if (kind !== "cycle") {
+                add("model", { type: "model_change", provider: "openai", modelId: "synthetic" });
+                if (kind === "blank-parent") {
+                  parentId = "";
+                }
+                message("latest", { role: "user", content: "Continue", timestamp: 2 });
+              }
+              return;
+            }
             add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
             for (let turn = 0; turn < 80; turn++) {
               message(`user-${turn}`, {
@@ -237,18 +261,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               }
             }
             if (kind !== "no-boundary") {
-              let firstKeptEntryId = kind === "prefix-model" ? "boundary" : "user-78";
-              if (kind === "opaque-keep" || kind === "blank-parent") {
-                message("kept", { role: "user", content: "Keep this question", timestamp: 90 });
-                firstKeptEntryId = "kept";
-              }
-              if (kind === "opaque-keep") {
-                add("metadata", { type: "session_info", name: 42 });
-                firstKeptEntryId = "metadata";
-              }
               add("boundary", {
                 type: kind === "reset" ? "reset" : "compaction",
-                firstKeptEntryId,
+                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
@@ -262,13 +277,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
-            if (kind === "blank-parent") {
-              add("invalid", {
-                type: "message",
-                parentId: "",
-                message: { role: "user", content: "Invalid parent", timestamp: 101 },
-              });
-            }
           },
         },
       ]);
@@ -305,10 +313,10 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    if (["placed", "prefix-model", "opaque-keep", "blank-parent"].includes(kind)) {
+    if (kind === "placed" || kind === "prefix-model" || imported) {
       requests.push({ mode: "messages" });
     }
-    if (kind === "opaque-keep" || kind === "blank-parent") {
+    if (imported) {
       requests.push({
         mode: "seed",
         seed: { maxBytes: 65536, tokenBudget: 8000, beforeAdmittedUser: false },
@@ -334,7 +342,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
-    if (kind === "placed" || kind === "prefix-model") {
+    if (kind === "placed") {
       expect(actual[2]!.navigationRows).toBeLessThan(20);
     }
     if (kind === "compaction" || kind === "prefix-rewrite") {
