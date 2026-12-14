@@ -636,6 +636,7 @@ describe("scribes state", () => {
       "store is read-only",
     ]);
     const repair = { ...user("Repair the Knowledge scribe"), timestamp: 1_500 };
+    expect((await load([repair])).status).toBe("failing");
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
   });

@@ -613,14 +613,20 @@ export async function loadScribes(
       const result = job ? (latest?.report ?? fallback?.result) : answer.result;
       if (settledAt !== undefined && (skipped || latest || fallback?.result)) {
         const sentAt = messageTime(messages[sentIndex]);
-        if (sentAt === undefined || sentAt <= settledAt) {
+        if (!current || sentAt === undefined || sentAt <= settledAt) {
           current = result;
         }
       }
       const snapshot: ScribeSnapshot = {
         scribe,
         ...(imported?.state ?? {
-          status: deriveStatus({ latest, session, job, result: current, setupSent: sentIndex >= 0 }),
+          status: deriveStatus({
+            latest,
+            session,
+            job,
+            result: current,
+            setupSent: sentIndex >= 0,
+          }),
         }),
         runs,
         lastRun: latest,
