@@ -16,7 +16,7 @@ export type WorkerWriteOperationContext = WorkerOperationContext & {
     transactionOptions?: Pick<
       SqliteTransactionOptions,
       "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs"
-    > & { singleStatement?: true },
+    > & { singleStatement?: true | "concurrent" },
   ) => T;
   writeAdmitted: <T>(
     operation: (database: OpenClawStateDatabase) => T,

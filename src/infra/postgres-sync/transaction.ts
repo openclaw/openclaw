@@ -38,7 +38,7 @@ export function runPostgresTransactionSync<T>(
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
-    if (nested && concurrentStatements.has(db)) {
+    if (db.isTransaction && concurrentStatements.has(db)) {
       throw new Error("A concurrent PostgreSQL statement cannot contain a nested transaction");
     }
     let writeCommitted = false;

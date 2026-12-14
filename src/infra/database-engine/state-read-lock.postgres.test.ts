@@ -5,6 +5,8 @@ import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { configSnapshotOperations } from "../../config/config-journal-snapshot.worker.js";
+import { machineStateOperations } from "../../state/config-machine-state.worker.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
@@ -16,6 +18,7 @@ import {
   writeUserBackgroundImage,
 } from "../../state/user-background.store.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import type { WorkerWriteOperationContext } from "../../state/worker-operation-registry.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
@@ -110,6 +113,101 @@ it.skipIf(!connection)(
         ).toThrow("rollback enclosing write");
         expect(read().result).toEqual(empty);
       });
+    } finally {
+      await blocker.query("ROLLBACK");
+      await closeOpenClawStateDatabaseByPathAsync(pathname);
+      retireSqliteDatabaseAdmissionForPath(pathname);
+      resetDatabaseEngineSelectionForTest();
+      try {
+        if (namespace) {
+          await blocker.query(`DROP SCHEMA "${namespace}" CASCADE`);
+        }
+      } finally {
+        await blocker.end();
+      }
+    }
+  },
+);
+
+it.skipIf(!connection)(
+  "runs opted-in state handlers beside a shared lock but keeps legacy statements exclusive",
+  async () => {
+    const directory = tempDirs.make("state-atomic-lock-");
+    const pathname = path.join(directory, "state.sqlite");
+    const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
+    installDatabaseEngineSelection({
+      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+      postgres: { connection: connection!, schemaPrefix: "state_atomic_lock" },
+    });
+    const blocker = new pg.Client({ connectionString: connection });
+    await blocker.connect();
+    let namespace: string | undefined;
+    try {
+      const { database, facts } = withEngineStoreAdmission(() => {
+        const opened = openOpenClawStateDatabase(options);
+        const physical = getPostgresPhysicalFacts(opened.db);
+        assert(physical, "Expected PostgreSQL state admission");
+        opened.db.exec("SET lock_timeout = '100ms'");
+        return { database: opened, facts: physical };
+      });
+      namespace = facts.namespace;
+      const context: WorkerWriteOperationContext = {
+        open: () => database,
+        stateOptions: () => options,
+        write: (operation, transactionOptions) =>
+          runOpenClawStateWriteTransaction(operation, { ...options, database }, transactionOptions),
+        writeAdmitted() {
+          throw new Error("Unexpected admitted-write path");
+        },
+      };
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT pg_advisory_xact_lock_shared($1::bigint)", [
+        createHash("sha256").update(facts.storeId).digest().readBigInt64BE().toString(),
+      ]);
+      withEngineStoreAdmission(() => {
+        expect(
+          machineStateOperations["machineState.write"](
+            { key: "test.atomic", value: { count: 1 } },
+            context,
+          ),
+        ).toBeGreaterThan(0);
+        expect(
+          configSnapshotOperations["config.health.patch"](
+            {
+              configPath: pathname,
+              patch: { last_observed_suspicious_signature: "observed" },
+              expected: null,
+              updatedAtMs: 1,
+            },
+            context,
+          ),
+        ).toBe(true);
+        expect(() =>
+          runOpenClawStateWriteTransaction(
+            () => {
+              throw new Error("Legacy statement entered without its exclusive lock");
+            },
+            { ...options, database },
+            { singleStatement: true },
+          ),
+        ).toThrow(/lock timeout/);
+      });
+      expect(
+        (
+          await blocker.query(
+            `SELECT value_json FROM "${namespace}".config_machine_state WHERE state_key = $1`,
+            ["test.atomic"],
+          )
+        ).rows,
+      ).toEqual([{ value_json: '{"count":1}' }]);
+      expect(
+        (
+          await blocker.query(
+            `SELECT last_observed_suspicious_signature FROM "${namespace}".config_health_entries WHERE config_path = $1`,
+            [pathname],
+          )
+        ).rows,
+      ).toEqual([{ last_observed_suspicious_signature: "observed" }]);
     } finally {
       await blocker.query("ROLLBACK");
       await closeOpenClawStateDatabaseByPathAsync(pathname);

@@ -37,7 +37,7 @@ export const machineStateOperations = {
       },
       {
         operationLabel: "config-machine-state.write",
-        singleStatement: key === "authProfiles.store" ? undefined : true,
+        singleStatement: key === "authProfiles.store" ? undefined : "concurrent",
       },
     );
   },

@@ -20,7 +20,7 @@ export type PostgresLockWorkerInput = Record<
 > & {
   gates: SharedArrayBuffer;
   admissions: SqliteDatabaseAdmissions;
-  mode: "single" | "worker" | "deferred" | "concurrent" | "increment" | "renewal";
+  mode: "single" | "worker" | "deferred" | "concurrent" | "increment" | "renewal" | "managed";
   lockTimeoutMs?: number;
   holdStatement?: boolean;
   holdAdmission?: boolean;
@@ -93,8 +93,14 @@ try {
       post("done", { before, after: token(), value: outcome });
     } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
-    } else if (input.mode === "concurrent" || input.mode === "increment") {
-      runManagedStateTransaction(db, statement, { singleStatement: true });
+    } else if (
+      input.mode === "concurrent" ||
+      input.mode === "increment" ||
+      input.mode === "managed"
+    ) {
+      runManagedStateTransaction(db, statement, {
+        singleStatement: input.mode === "managed" ? true : "concurrent",
+      });
     } else if (input.mode === "deferred") {
       post("admission");
       runSqliteDeferredTransactionSync(db, statement);

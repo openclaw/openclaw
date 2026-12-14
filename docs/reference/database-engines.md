@@ -751,14 +751,18 @@ engines. PostgreSQL batches explicitly cast bound watermark values to `bigint`;
 this does not change the schema or the existing history retention limits.
 
 Writers use `READ COMMITTED` and a transaction-scoped advisory lock derived from
-the store identity. Transactions take the exclusive lock by default. Audited
-single-statement shared-state writes and lease renewals take its shared form, so
-independent atomic writes can overlap. PostgreSQL still locks conflicting rows.
+the store identity. Transactions take the exclusive lock by default. Explicitly
+opted-in non-credential machine-state writes, config-health patches and scheduled
+batched lease renewals take its shared form, so independent atomic writes can overlap. PostgreSQL still locks conflicting rows.
 Read-modify-write transactions, source fences, and maintenance retain exclusive
 access; a pending exclusive lock can also hold up later shared-lock writers.
 
-The generic single-statement helper remains exclusive unless its caller explicitly
-opts into concurrency. This mode is only for atomic mutations whose correctness
+The generic single-statement helper and managed `singleStatement: true` calls
+remain exclusive. Managed state callers must explicitly select
+`singleStatement: "concurrent"` to opt in; bounded audit pruning, signed-feed
+monotonicity and credential writes retain their existing transaction modes.
+Heartbeat activation, explicit renewals and process-bound renewals also retain
+their existing exclusive transaction path. This mode is only for atomic mutations whose correctness
 does not depend on a preceding read or a cross-row predicate. Concurrent statement
 callbacks cannot contain nested transactions. A concurrent statement inside an
 existing exclusive transaction retains that outer transaction's protection.

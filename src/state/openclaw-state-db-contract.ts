@@ -186,4 +186,4 @@ export type OpenClawStateDatabaseSchemaMigration = {
 export type StateWriteTransactionOptions = Pick<
   SqliteTransactionOptions,
   "beginLockFailureReporting" | "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs"
-> & { singleStatement?: true };
+> & { singleStatement?: true | "concurrent" };

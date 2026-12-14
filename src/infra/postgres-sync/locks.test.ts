@@ -234,16 +234,20 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     expect(await rows(`SELECT value FROM "${identity.schema}".counter`)).toEqual([{ value: 2 }]);
   });
 
-  it.each(["exclusive", "shared"] as const)(
-    "preserves the %s-lock exclusion boundary",
-    async (held) => {
+  it.each([
+    { held: "exclusive", mode: "concurrent" },
+    { held: "shared", mode: "single" },
+    { held: "shared", mode: "managed" },
+  ] as const)(
+    "preserves the $held-lock exclusion boundary for $mode writes",
+    async ({ held, mode }) => {
       const identity = await fixture();
       await admin.query("BEGIN");
       const lock = held === "shared" ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
       await admin.query(`SELECT ${lock}($1::bigint)`, [identity.key]);
       const writer = launch({
         ...identity,
-        mode: held === "shared" ? "single" : "concurrent",
+        mode,
         id: "blocked",
         lockTimeoutMs: 100,
       });
