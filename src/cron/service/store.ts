@@ -1,5 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { withPluginStatePublication } from "../../plugin-state/plugin-state-publication.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -476,7 +478,18 @@ export async function persistCronJobMutation(params: {
     await runCronRuntimeMutation({
       context: source.context,
       type: "cron.mutateJobs",
-      createAdmission: streamAdmission?.createAdmission,
+      createAdmission: params.receiptMutation?.discardDeferredNotices
+        ? withPluginStatePublication(
+            streamAdmission?.createAdmission ??
+              createSqliteWorkerWriteAdmission(assertCurrent, [
+                source.context.admission.databasePath,
+              ]),
+            source.context,
+            undefined,
+            undefined,
+            params.receiptMutation.discardDeferredNotices,
+          )
+        : streamAdmission?.createAdmission,
       input: structuredClone({
         storeKey: source.storeKey,
         includeConfigRevisions: Boolean(state.deps.onDefinitionChange),

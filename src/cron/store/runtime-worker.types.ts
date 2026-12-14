@@ -112,6 +112,7 @@ export type CronRuntimeMutationInputs = {
     preconditionJob?: CronJob;
     receiptMutation?: {
       jobId: string;
+      discardDeferredNotices?: { pluginId: "core:cron-deferred-notices"; namespace: string };
       triggerStateChanged: boolean;
       scheduleChanged: boolean;
     };

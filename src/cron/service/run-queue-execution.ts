@@ -335,6 +335,7 @@ export async function launchCronRun(
     [
       {
         ...result,
+        hasNoticeOverflow: options.hasNoticeOverflow ?? result.hasNoticeOverflow,
         jobId: entry.job.id,
         job: admittedJob,
         taskRunId,

@@ -226,69 +226,133 @@ it("drains accepted notices in order when their combined text no longer fits one
   expect(await occurrenceNotices(job, 400)).toEqual([]);
 });
 
-it.each(["keep", "delete", "disable"])(
-  "handles overdue overflow after a one-shot is corrected (%s)",
-  async (mode) => {
-    const adapter = gateway();
-    const start = Date.parse("2030-01-02T09:00:00Z");
-    const day = 86_400_000;
-    const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
-    let now = start - 1;
-    const turns: string[][] = [];
-    const cron = new CronService(
-      cronTestDeps({
-        storePath: resolveDefaultCronStorePath(process.env),
-        ...adapter,
-        nowMs: () => now,
-        resolveSessionEventTarget: adapter.resolveCronTarget,
-        runSessionEvent: async ({ sessionPreparation }) => {
-          const { notices } = sessionPreparation!;
-          turns.push(notices.events.map(({ text }) => text));
-          notices.start();
-          return { status: "ok" };
+it.each([
+  "keep",
+  "delete",
+  "disable",
+  "failed clear",
+  "failed recovery",
+  "force delete",
+  "empty scratch",
+  "continuation",
+  "interrupted",
+  "interrupted force",
+])("handles overdue overflow after a one-shot is corrected (%s)", async (mode) => {
+  const adapter = gateway();
+  const start = Date.parse("2030-01-02T09:00:00Z");
+  const day = 86_400_000;
+  const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
+  let now = start - 1;
+  const turns: string[][] = [];
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      nowMs: () => now,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      runSessionEvent: async ({ sessionPreparation }) => {
+        const { notices } = sessionPreparation!;
+        turns.push(notices.events.map(({ text }) => text));
+        notices.start();
+        if (mode === "continuation" && turns.length === 1) {
+          return { status: "ok", nextCheck: { delayMs: 300_000 } };
+        }
+        return { status: "ok" };
+      },
+    }),
+  );
+  try {
+    const job = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule,
+        delivery: { mode: "none" },
+        payload: {
+          kind: "agentTurn",
+          message: "test",
+          skipIfScratchEmpty: mode === "empty scratch",
         },
       }),
     );
-    try {
-      const job = await cron.add(
-        cronTestInput({ ...receiver, schedule, delivery: { mode: "none" } }),
-      );
-      const a = "a".repeat(1200);
-      const b = "b".repeat(1200);
-      await adapter.deferSessionEvent(a, job, undefined, () => {}, start + day);
-      await adapter.deferSessionEvent(b, job, undefined, () => {}, start);
-      await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
+    const a = "a".repeat(1200);
+    const b = "b".repeat(1200);
+    const c = "c".repeat(1200);
+    await adapter.deferSessionEvent(a, job, undefined, () => {}, start + day);
+    await adapter.deferSessionEvent(b, job, undefined, () => {}, start);
+    if (mode === "continuation") {
+      await adapter.deferSessionEvent(c, job, undefined, () => {}, start + 60_000);
+    }
+    await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
+    await cron.update(job.id, {
+      schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
+      deleteAfterRun: ["delete", "force delete", "empty scratch"].includes(mode),
+    });
+    now = start + day + 60_000;
+    await cron.run(job.id, "due");
+    expect(turns).toEqual([[a]]);
+    expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+    resetSystemEventsForTest();
+    if (mode === "failed clear") {
+      const worker = await import("../plugin-state/plugin-state-worker-client.js");
+      using clear = vi
+        .spyOn(worker, "clearPluginStateInWorker")
+        .mockRejectedValueOnce(new Error("busy"));
+      await cron.update(job.id, { enabled: false });
+      expect(clear).toHaveBeenCalledOnce();
+      expect(await noticeStore(job.id).count()).toBe(0);
+    } else if (mode.startsWith("interrupted")) {
+      now += 60_000;
       await cron.update(job.id, {
-        schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
-        deleteAfterRun: mode === "delete",
+        state: { lastRunAtMs: now, lastError: STARTUP_INTERRUPTED_ERROR },
       });
-      now = start + day + 60_000;
-      await cron.run(job.id, "due");
-      expect(turns).toEqual([[a]]);
-      expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
-      resetSystemEventsForTest();
-      if (mode === "disable") {
-        await cron.update(job.id, { enabled: false });
-      } else if (mode === "delete") {
-        await cron.update(job.id, { name: "Updated reminder" });
-        await cron.update(job.id, { schedule });
-      } else {
+      if (mode === "interrupted force") {
         now += 60_000;
+        const operations = await import("../plugin-state/plugin-state-operation.js");
+        using _ = vi
+          .spyOn(operations, "deletePluginStateKeys")
+          .mockRejectedValueOnce(new Error("busy"));
+        await expect(cron.run(job.id, "force")).rejects.toThrow("busy");
+        expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
         await cron.run(job.id, "force");
         expect(turns.pop()).toEqual([]);
       }
-      await cron.update(job.id, { schedule, enabled: true });
+    } else if (mode === "disable") {
+      await cron.update(job.id, { enabled: false });
+    } else if (mode === "delete") {
+      await cron.update(job.id, { name: "Updated reminder" });
+      await cron.update(job.id, { schedule });
+    } else if (mode === "empty scratch") {
+      await cron.writeScratch(job.id, { content: "" });
       await cron.run(job.id, "force");
-      now = start + 2 * day;
-      await cron.run(job.id, "due");
-      now += day;
-      await cron.run(job.id, "due");
-      expect(turns).toEqual([[a], [], mode === "disable" ? [] : [b], []]);
-    } finally {
-      cron.stop();
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+      await cron.writeScratch(job.id, { content: "Resume checks" });
+    } else if (mode !== "continuation") {
+      now += 60_000;
+      await cron.run(job.id, "force");
+      expect(turns.pop()).toEqual([]);
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
     }
-  },
-);
+    if (mode === "failed recovery") {
+      const worker = await import("../plugin-state/plugin-state-worker-client.js");
+      using _ = vi
+        .spyOn(worker, "comparePluginStateUpdateInWorker")
+        .mockRejectedValueOnce(new Error("busy"));
+      await expect(cron.update(job.id, { schedule, enabled: true })).rejects.toThrow("busy");
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+    }
+    await cron.update(job.id, { schedule, enabled: true });
+    await cron.run(job.id, "force");
+    now = start + 2 * day;
+    await cron.run(job.id, "due");
+    now += day;
+    await cron.run(job.id, "due");
+    const discarded =
+      mode === "disable" || mode === "failed clear" || mode.startsWith("interrupted");
+    expect(turns).toEqual([[a], [], discarded ? [] : [b], mode === "continuation" ? [c] : []]);
+  } finally {
+    cron.stop();
+  }
+});
 
 it("keeps overflow ahead of later notices still in the live queue", async () => {
   const adapter = gateway();

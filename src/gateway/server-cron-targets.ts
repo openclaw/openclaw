@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
@@ -34,7 +33,11 @@ import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-sche
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { preparesCronSessionEvents } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
-import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import {
+  CRON_DEFERRED_NOTICE_OWNER,
+  cronDeferredNoticeKey,
+  resolveDefaultCronStorePath,
+} from "../cron/store/paths.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -211,10 +214,10 @@ export function createGatewayCronTargetResolver(
       agentId: job.agentId,
       sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
     });
-  const jobKey = (id: string) => sha256Hex(JSON.stringify([storeKey(), id]));
+  const jobKey = (id: string) => cronDeferredNoticeKey(storeKey(), id);
   const inbox = (key: string) =>
     createCorePluginStateKeyedStore<Notice>({
-      ownerId: "core:cron-deferred-notices",
+      ownerId: CRON_DEFERRED_NOTICE_OWNER,
       namespace: key,
       retention: "retained",
       env,
@@ -1038,33 +1041,43 @@ export function createGatewayCronTargetResolver(
         for (const { key: id, value } of await store.entries()) {
           const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
           if (matches || cancelled?.has(id)) {
-            const { overflowForJobCreatedAtMs: _previous, ...notice } = value;
-            await store.register(id, {
-              ...notice,
-              notBeforeRunAtMs: toMs,
-              ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
+            const observed = await store.observe(id);
+            if (!observed.value) {
+              continue;
+            }
+            const { overflowForJobCreatedAtMs: _previous, ...notice } = observed.value;
+            const result = await store.compareAndApply(id, observed.comparison, {
+              operation: "update",
+              action: "set",
+              value: {
+                ...notice,
+                notBeforeRunAtMs: toMs,
+                ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
+              },
             });
+            if (result.status === "conflict" && result.current.value) {
+              throw new Error("Deferred notice changed while moving its deadline");
+            }
             withdrawAutomationSystemEvents("durableKey", id);
           }
         }
       });
     },
-    discardDeferredSessionEvents(jobId: string, keepOverflowForJobCreatedAtMs?: number) {
+    discardDeferredSessionEvents(jobId: string, keepOverflowFor?: CronStoredJob) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
         const store = inbox(key);
         const recovered = new Set<string>();
-        if (keepOverflowForJobCreatedAtMs === undefined) {
+        if (!keepOverflowFor) {
           await store.clear();
         } else {
           const stale: string[] = [];
           for (const { key: id, value } of await store.entries()) {
             if (
-              value.custody?.kind === "scheduled" &&
-              value.overflowForJobCreatedAtMs === keepOverflowForJobCreatedAtMs &&
-              !adopted.get(key)?.has(id)
+              value.overflowForJobCreatedAtMs === keepOverflowFor.createdAtMs &&
+              waitingForRun(keepOverflowFor, key, id, value)
             ) {
               recovered.add(id);
             } else {

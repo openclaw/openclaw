@@ -222,6 +222,7 @@ export function applyJobResult(
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
     ownsSchedule &&
+    !result.hasNoticeOverflow &&
     !preserveOneShotSchedule &&
     !opts.replaySchedule &&
     isJobEnabled(job) &&

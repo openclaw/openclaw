@@ -9,6 +9,8 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
+import { withPluginStateWorkerReceipt } from "../../plugin-state/plugin-state-publication.js";
+import { clearPluginStateNamespace } from "../../plugin-state/plugin-state-store.mutations.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
@@ -311,15 +313,22 @@ export function mutateCronJobsInWorker(
                 return consumption.record;
               })
             : undefined;
-          if (streamSecurity) {
-            deferSqliteWorkerCommitReceipt(
+          const approvalFacts = approval && {
+            approvalFacts: operatorApprovalPublication.bound(approval.receipt),
+            consumedStreamApproval: approval.result,
+          };
+          const discard = input.receiptMutation?.discardDeferredNotices;
+          if (discard) {
+            withPluginStateWorkerReceipt(
               db,
-              {
-                approvalFacts: operatorApprovalPublication.bound(approval!.receipt),
-                consumedStreamApproval: approval?.result,
-              },
-              "commit",
+              undefined,
+              () => clearPluginStateNamespace(db, discard),
+              () => approvalFacts ?? {},
             );
+          } else if (approvalFacts) {
+            deferSqliteWorkerCommitReceipt(db, approvalFacts, "commit");
+          }
+          if (streamSecurity) {
             requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
               stage: "commit",
               facts: streamFacts,
