@@ -21,6 +21,7 @@ import {
   readWorkboardLifecycleSessions,
   syncWorkboardSubagentEnded,
 } from "./src/lifecycle-sync.js";
+import { resolveWorkboardOpenReviewEnabled } from "./src/openreview-sync.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
 import { resolveWorkboardClassificationsLimit } from "./src/store-constants.js";
@@ -228,6 +229,22 @@ export default definePluginEntry({
           api.pluginConfig,
         ),
       );
+    // The automatic OpenReview linking is operator configuration, read live like the file
+    // roots above, so switching it off (or back on) needs no plugin restart.
+    const readOpenReviewEnabled = (): boolean => {
+      let pluginConfig: unknown;
+      try {
+        pluginConfig = resolveLivePluginConfigObject(
+          // SAFETY: the SDK types the live config accessor as unknown; it yields the resolved OpenClawConfig.
+          () => api.runtime.config.current() as OpenClawConfig,
+          "workboard",
+          api.pluginConfig,
+        );
+      } catch {
+        pluginConfig = api.pluginConfig;
+      }
+      return resolveWorkboardOpenReviewEnabled(pluginConfig);
+    };
     api.registerHttpRoute({
       path: WORKBOARD_FILE_ACCESS_ROUTE_PATH,
       auth: "plugin",
@@ -239,6 +256,7 @@ export default definePluginEntry({
       store,
       sessionsBoard,
       fileAccess: { store: fileAccessStore, roots: readFileRoots },
+      openReview: { enabled: readOpenReviewEnabled },
     });
     registerWorkboardCommand({ api, store });
     for (const service of [changeEvents, automationNudge, sessionsBoard, lifecycleSync]) {
@@ -266,7 +284,13 @@ export default definePluginEntry({
     api.registerTool(
       (context) =>
         guardWorkboardToolsForWorkspaceAccess(
-          createWorkboardTools({ context, store, gateway: api.runtime.gateway }),
+          createWorkboardTools({
+            context,
+            store,
+            gateway: api.runtime.gateway,
+            openReviewEnabled: readOpenReviewEnabled,
+            openReviewGateway: api.runtime.gateway,
+          }),
           context,
           api.runtime.sandbox.resolveWorkspaceAuthority,
         ),

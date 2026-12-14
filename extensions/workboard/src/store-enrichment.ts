@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   WorkboardArtifact,
   WorkboardAttachment,
@@ -5,6 +6,7 @@ import type {
   WorkboardMetadata,
   WorkboardNotification,
   WorkboardProof,
+  WorkboardReviewLink,
   WorkboardReviewRequest,
 } from "@openclaw/workboard-contract";
 import type { PersistedWorkboardAttachment } from "./persistence-types.js";
@@ -320,4 +322,75 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
       return { card, changed, ...(entry ? { entry } : {}) };
     });
   }
+
+  /**
+   * Writes the named review-link state onto one attachment. An identical replay skips
+   * the write, its `updatedAt` bump and its event; the card's own status is never
+   * touched. Used by the OpenReview sync (add path and backfill), never by card patches.
+   */
+  async setAttachmentReview(
+    id: string,
+    attachmentId: string,
+    review: WorkboardReviewLink,
+    scope?: WorkboardMutationScope,
+  ): Promise<WorkboardCardReviewLinkWrite> {
+    return await this.enqueueMutation(async () => {
+      let changed = false;
+      const card = await this.updateMetadataDirect(id, (existing) => {
+        assertCanMutateClaimedCard(existing, scope);
+        const attachments = existing.metadata?.attachments ?? [];
+        const index = attachments.findIndex((attachment) => attachment.id === attachmentId);
+        if (index < 0) {
+          throw new Error(`attachment not found: ${attachmentId}`);
+        }
+        const current = attachments[index]!;
+        if (isDeepStrictEqual(current.review, review)) {
+          return undefined;
+        }
+        changed = true;
+        const next = [...attachments];
+        next[index] = { ...current, review };
+        return { ...existing.metadata, attachments: next };
+      });
+      return { card, changed };
+    });
+  }
+
+  /** Same write as `setAttachmentReview`, for one path artifact. */
+  async setArtifactReview(
+    id: string,
+    artifactId: string,
+    review: WorkboardReviewLink,
+    scope?: WorkboardMutationScope,
+  ): Promise<WorkboardCardReviewLinkWrite> {
+    return await this.enqueueMutation(async () => {
+      let changed = false;
+      const card = await this.updateMetadataDirect(id, (existing) => {
+        assertCanMutateClaimedCard(existing, scope);
+        const artifacts = existing.metadata?.artifacts ?? [];
+        const index = artifacts.findIndex((artifact) => artifact.id === artifactId);
+        if (index < 0) {
+          throw new Error(`artifact not found: ${artifactId}`);
+        }
+        const current = artifacts[index]!;
+        if (isDeepStrictEqual(current.review, review)) {
+          return undefined;
+        }
+        changed = true;
+        const next = [...artifacts];
+        next[index] = { ...current, review };
+        return { ...existing.metadata, artifacts: next };
+      });
+      return { card, changed };
+    });
+  }
 }
+
+/**
+ * One review-link write's outcome. `changed: false` is the replay: nothing was
+ * written, so the card keeps its `updatedAt` and no event was appended.
+ */
+export type WorkboardCardReviewLinkWrite = {
+  card: WorkboardCard;
+  changed: boolean;
+};

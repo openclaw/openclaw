@@ -35,6 +35,7 @@ function createGateway({
   const { methods, registerGatewayMethod } = createGatewayMethodCapture();
   const api = {
     registerGatewayMethod,
+    config: {},
     runtime: {
       ...(workspace
         ? {
@@ -257,6 +258,7 @@ describe("workboard gateway methods", () => {
       "workboard.cards.protocolViolation",
       "workboard.reviewRequests.upsert",
       "workboard.reviewRequests.resolve",
+      "workboard.reviewRequests.backfill",
       "workboard.cards.archive",
       "workboard.cards.export",
     ]);

@@ -280,6 +280,7 @@ export function readAttachment(row: Row): WorkboardAttachment {
     byteSize: requiredNumber(row, "byte_size"),
     mimeType: stringValue(row, "mime_type"),
     note: stringValue(row, "note"),
+    review: parseJson(row.review_json) as WorkboardAttachment["review"],
   });
 }
 
@@ -344,6 +345,7 @@ function readMetadata(
     url: stringValue(child, "url"),
     path: stringValue(child, "path"),
     mimeType: stringValue(child, "mime_type"),
+    review: parseJson(child.review_json) as WorkboardAttachment["review"],
   }));
   const attachments = childRows(db, "workboard_card_attachments", cardId, preloaded).map(
     readAttachment,

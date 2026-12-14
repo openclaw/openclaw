@@ -13,6 +13,7 @@ import {
   WORKBOARD_NOTIFICATION_KINDS,
   WORKBOARD_PRIORITIES,
   WORKBOARD_PROOF_STATUSES,
+  WORKBOARD_REVIEW_LINK_STATES,
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
   WORKBOARD_TEMPLATE_IDS,
@@ -37,6 +38,7 @@ import {
   type WorkboardNotificationSubscription,
   type WorkboardPriority,
   type WorkboardProof,
+  type WorkboardReviewLink,
   type WorkboardRunAttempt,
   type WorkboardStatus,
   type WorkboardTemplateId,
@@ -762,6 +764,32 @@ export function normalizeArtifact(record: unknown): WorkboardArtifact | null {
     url,
     path: artifactPath,
     mimeType,
+    review: normalizeReviewLink(record.review),
+  });
+}
+
+/**
+ * The named review-link state on one card file. Derived state the sync writes, so a
+ * member that cannot be read whole drops the field (the file record stays) and an
+ * unknown state drops it as well rather than inventing a fifth state. `detail` is
+ * capped prose; an over-bound link or document id is dropped rather than truncated,
+ * because a truncated deep link would point somewhere nobody reviewed.
+ */
+function normalizeReviewLink(value: unknown): WorkboardReviewLink | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const state = normalizeEnumValue(value.state, WORKBOARD_REVIEW_LINK_STATES, undefined);
+  if (!state) {
+    return undefined;
+  }
+  const documentId = normalizeOptionalString(value.documentId);
+  const link = normalizeOptionalString(value.link);
+  return definedFields({
+    state,
+    detail: capText(normalizeOptionalString(value.detail), 300),
+    documentId: documentId && documentId.length <= 160 ? documentId : undefined,
+    link: link && link.length <= 512 ? link : undefined,
   });
 }
 
@@ -784,6 +812,7 @@ function normalizeAttachment(record: Record<string, unknown>): WorkboardAttachme
     byteSize,
     mimeType,
     note,
+    review: normalizeReviewLink(record.review),
   });
 }
 

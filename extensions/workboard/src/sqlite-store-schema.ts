@@ -69,6 +69,8 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
   ensureColumn(db, "workboard_cards", "interaction_json", "interaction_json TEXT");
   ensureColumn(db, "workboard_cards", "review_json", "review_json TEXT");
   ensureColumn(db, "workboard_cards", "review_requests_json", "review_requests_json TEXT");
+  ensureColumn(db, "workboard_card_artifacts", "review_json", "review_json TEXT");
+  ensureColumn(db, "workboard_card_attachments", "review_json", "review_json TEXT");
   const migrationId = `schema-${SCHEMA_VERSION}`;
   const current = db
     .prepare("SELECT 1 AS found FROM workboard_schema_migrations WHERE id = ?")

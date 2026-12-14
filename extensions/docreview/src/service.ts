@@ -198,6 +198,129 @@ export class DocReviewService {
     });
   }
 
+  /** The one deep link the review surfaces share; callers must not rebuild it. */
+  reviewLink(documentId: string): string {
+    return `${this.reviewPath}?p.documentId=${encodeURIComponent(documentId)}`;
+  }
+
+  /**
+   * The idempotent ingest both the bytes and the path route use: the reference names
+   * the document, so a repeat of the same content returns the existing document and a
+   * repeat of the same reference with new content appends a revision instead of
+   * creating a second document. Callers with no stable name for the file (the
+   * interactive paths) keep the plain `ingestBytes`, which always creates.
+   */
+  private async ingestIdempotent(input: {
+    name: string;
+    bytes: Uint8Array;
+    format: DocumentFormat;
+    kind: DocumentSourceKind;
+    reference: string;
+  }): Promise<{ document: DocumentRecord; revision: RevisionRecord; link: string }> {
+    const sha256 = sha256Hex(input.bytes);
+    const at = this.timestamp();
+    return this.serialize(async () => {
+      const existing = await this.store.findDocumentByReference(input.reference);
+      if (!existing) {
+        const { document, revision } = await this.store.createDocument({
+          name: input.name,
+          format: input.format,
+          bytes: input.bytes,
+          at,
+          source: { kind: input.kind, reference: input.reference, sha256, at },
+        });
+        return { document, revision, link: this.reviewLink(document.id) };
+      }
+      const revisions = await this.store.listRevisions(existing.id);
+      const current = await this.currentRevision(existing);
+      if (current.sha256 === sha256) {
+        // Identical content already stands as the current revision: return it unchanged.
+        return { document: existing, revision: current, link: this.reviewLink(existing.id) };
+      }
+      const base = revisions[revisions.length - 1] ?? current;
+      const revision: RevisionRecord = {
+        id: `rev_${sha256.slice(0, 12)}_${newId("r").slice(2, 10)}`,
+        documentId: existing.id,
+        kind: "revision",
+        createdAt: at,
+        author: "ingest",
+        baseSha256: base.sha256,
+        sha256,
+        format: input.format,
+        payloadName: input.name,
+        appliedAnnotationIds: [],
+        skipped: [],
+      };
+      await this.store.saveRevision(existing.id, revision, input.bytes);
+      await this.store.setCurrentRevision(existing.id, revision.id);
+      const document = await this.store.appendDocumentSource(existing.id, {
+        kind: input.kind,
+        reference: input.reference,
+        sha256,
+        at,
+      });
+      await this.store.appendEvent(existing.id, {
+        type: "document.reingested",
+        at,
+        name: input.name,
+        sha256,
+        reference: input.reference,
+      });
+      return { document, revision, link: this.reviewLink(existing.id) };
+    });
+  }
+
+  /**
+   * Content-addressed ingest for callers that hand over bytes (chat attachments, card
+   * attachments). `reference` (or `idempotencyKey` when no explicit reference is named)
+   * is the ingest key: the same key plus the same bytes return the same document and
+   * revision, no matter how often the caller retries.
+   */
+  async ingestBytesIdempotent(input: {
+    name: string;
+    bytes: Uint8Array;
+    declaredMime?: string;
+    reference?: string;
+    idempotencyKey?: string;
+  }): Promise<{ document: DocumentRecord; revision: RevisionRecord; link: string }> {
+    const name = asNonEmptyString(input.name);
+    if (!name) {
+      throw new DocReviewError("invalid-input", "an ingested document needs a file name");
+    }
+    // The format check runs before any write, so an unsupported file is refused by
+    // name even when it is re-ingested under a known reference.
+    const format = sniffFormat({
+      name,
+      ...(input.declaredMime === undefined ? {} : { declaredMime: input.declaredMime }),
+      bytes: input.bytes,
+    });
+    const reference =
+      asNonEmptyString(input.reference) ?? asNonEmptyString(input.idempotencyKey) ?? name;
+    return this.ingestIdempotent({
+      name,
+      bytes: input.bytes,
+      format,
+      kind: "attachment",
+      reference,
+    });
+  }
+
+  /** Path route for idempotent consumers (the Workboard backfill); see `ingestIdempotent`. */
+  async ingestFromPathIdempotent(input: {
+    path: string;
+    reference?: string;
+    idempotencyKey?: string;
+  }): Promise<{ document: DocumentRecord; revision: RevisionRecord; link: string }> {
+    const resolved = await resolveWithinRoots(this.roots, input.path);
+    const { readFile } = await import("node:fs/promises");
+    const bytes = new Uint8Array(await readFile(resolved));
+    const name = resolved.split("/").pop() ?? "document";
+    const format = sniffFormat({ name, bytes });
+    const reference =
+      asNonEmptyString(input.reference) ?? asNonEmptyString(input.idempotencyKey) ?? resolved;
+    return this.ingestIdempotent({ name, bytes, format, kind: "path", reference });
+  }
+
   async readDocument(documentId: string): Promise<{
     document: DocumentRecord;
     sha256: string;
@@ -720,7 +843,7 @@ export class DocReviewService {
     return {
       document,
       revision,
-      link: `${this.reviewPath}?p.documentId=${encodeURIComponent(document.id)}`,
+      link: this.reviewLink(document.id),
     };
   }
 
