@@ -36,8 +36,29 @@ const calendar = new RegExp(
   "giu",
 );
 
+function dateRole(prefix: string): DateField | undefined {
+  if (
+    /\b(?:valid (?:from|since)|effective(?: from| on)?|starts?(?: on| at)?|valid_from)[: ]*$/iu.test(
+      prefix,
+    )
+  ) {
+    return "valid_from";
+  }
+  if (
+    /\b(?:valid (?:until|through)|until|expires?(?: at| on)?|expiry|expires_at)[: ]*$/iu.test(
+      prefix,
+    )
+  ) {
+    return "expires_at";
+  }
+  if (/\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(prefix)) {
+    return "due_at";
+  }
+  return undefined;
+}
+
 function statedDates(text: string) {
-  const dates: { value: string; deadline: boolean }[] = [];
+  const dates: { value: string; role: DateField | undefined }[] = [];
   for (const match of text.matchAll(calendar)) {
     const [raw, ordinal, first, month, last, year] = match;
     if ((first || ordinal) && last) {
@@ -52,18 +73,16 @@ function statedDates(text: string) {
     ) {
       continue;
     }
-    const deadline = /\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(
-      prefix,
-    );
+    const role = dateRole(prefix);
     if (!month) {
-      dates.push({ value: raw, deadline });
+      dates.push({ value: raw, role });
       continue;
     }
     const number = months.findIndex((name) => name.toLowerCase() === month.toLowerCase()) + 1;
     const day = ordinal ? String(ordinals.indexOf(ordinal.toLowerCase()) + 1) : (first ?? last);
     dates.push({
       value: `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : ""),
-      deadline,
+      role,
     });
   }
   return dates;
@@ -127,8 +146,7 @@ function citedStatement(excerpt: string, text: string) {
 }
 
 export function memoryImportDates(learning: MemoryImportLearning, verified: boolean) {
-  let unresolved = false;
-  const items = learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...claim }) => {
+  return learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...claim }) => {
     const proposed = { occurred_at, due_at, valid_from, expires_at };
     const item: RememberItem = claim;
     if (fields.every((field) => proposed[field] == null)) {
@@ -136,33 +154,37 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
     }
     const statement = verified && citedStatement(learning.excerpt.trim(), statementText(item.text));
     const dates = statement ? statedDates(statement) : [];
-    const needsDeadlineEvidence =
-      dates.length > 1 ||
-      Boolean(statement && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(statement));
+    const compound = statement && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(statement);
+    const singleDate = dates.length === 1;
     for (const field of fields) {
       const value = proposed[field];
-      if (value == null) {
+      if (value == null || !supported(field, value, item)) {
         continue;
       }
-      const match = supported(field, value, item)
-        ? dates.findIndex((date) => {
-            if (field === "due_at" && needsDeadlineEvidence && !date.deadline) {
-              return false;
-            }
-            if (field !== "due_at" && date.deadline) {
-              return false;
-            }
-            return matchesDate(date.value, value);
-          })
-        : -1;
+      if (field === "due_at" && compound) {
+        continue;
+      }
+      const match = dates.findIndex(({ role, value: stated }) => {
+        if (role) {
+          return role === field && matchesDate(stated, value);
+        }
+        return (
+          (field === "occurred_at" || (field === "due_at" && singleDate)) &&
+          matchesDate(stated, value)
+        );
+      });
       if (match >= 0) {
         dates.splice(match, 1);
         item[field] = value;
-      } else {
-        unresolved = true;
       }
     }
     return item;
   });
-  return { items, unresolved };
+}
+
+export function hasUnresolvedImportDate(
+  proposal: MemoryImportLearning["items"][number],
+  saved: Pick<RememberItem, DateField>,
+) {
+  return fields.some((field) => proposal[field] != null && saved[field] == null);
 }

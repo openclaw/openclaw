@@ -162,9 +162,11 @@ it("dates only the cited event when importing a Memory note", async () => {
   const renewal = "Dr. Chen renewed the permit in 2025-06.";
   const due = "File the report or request an extension by 2026-12-15.";
   const submit = "Submit the forms on 2026-12-16.";
-  const discussion = "We discussed filing on 2026-12-15 and agreed to file next Friday.";
+  const discussion =
+    "We discussed the report due on 2026-12-15 and agreed to file the extension next Friday.";
+  const since = "The permit has been valid since 2025-01-01T00:00:00Z.";
   const sameDay = "On 2026-12-15 we agreed to submit the report by 2026-12-15.";
-  const pass = "The permit is valid until 2035-01-01T00:00:00Z.";
+  const pass = "The pass is valid from 2024-01-01T00:00:00Z until 2035-01-01T00:00:00Z.";
   const excerpt = [
     closed,
     `${opened} on March 2, 2022.`,
@@ -172,6 +174,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     due,
     submit,
     discussion,
+    since,
     sameDay,
     pass,
   ].join(" ");
@@ -193,18 +196,29 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
       { kind: "commitment", text: discussion, due_at: "2026-12-15" },
+      { kind: "fact", text: since, expires_at: "2025-01-01T00:00:00Z" },
       { kind: "commitment", text: sameDay, due_at: "2026-12-15", occurred_at: "2026-12-15" },
-      { kind: "fact", text: pass, expires_at: "2035-01-01T00:00:00Z" },
+      {
+        kind: "fact",
+        text: pass,
+        valid_from: "2024-01-01T00:00:00Z",
+        expires_at: "2035-01-01T00:00:00Z",
+      },
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 8, completed: [file.path] });
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 9, completed: [file.path] });
   const records = (await f.tool("knowledge_records", { kind: "claim" })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
     details.map((r) => [
       r.body.trim(),
-      { event: r.occurredAt, due: r.metadata.due_at, expiry: r.metadata.expires_at },
+      {
+        event: r.occurredAt,
+        due: r.metadata.due_at,
+        start: r.metadata.valid_from,
+        expiry: r.metadata.expires_at,
+      },
     ]),
   );
   expect(dates).toEqual({
@@ -214,8 +228,9 @@ it("dates only the cited event when importing a Memory note", async () => {
     [due]: { due: "2026-12-15" },
     [submit]: { due: "2026-12-16" },
     [discussion]: {},
+    [since]: {},
     [sameDay]: { event: "2026-12-15", due: "2026-12-15" },
-    [pass]: { expiry: "2035-01-01T00:00:00Z" },
+    [pass]: { start: "2024-01-01T00:00:00Z", expiry: "2035-01-01T00:00:00Z" },
   });
   expect(await f.tool(progress, complete)).toMatchObject({ unchanged: true });
 });
@@ -233,11 +248,13 @@ it.each([true, false])(
       });
     const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
     f.context.workspaceDir = available ? workspace : undefined;
-    await save();
+    const initial = await save();
+    expect(initial.unresolvedDate).toBe(available ? undefined : true);
     const original = await claims();
     expect(original).toHaveLength(1);
     f.context.workspaceDir = available ? undefined : workspace;
-    await save();
+    const replay = await save();
+    expect(replay.unresolvedDate).toBe(initial.unresolvedDate);
     expect(await claims()).toEqual(original);
   },
 );

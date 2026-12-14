@@ -498,7 +498,7 @@ export class StorageIngestion extends StorageLifecycle {
     authoredExcerpt?: string | null,
     workspace?: string,
     submittedImportItems?: MemoryImportLearning["items"],
-  ): Promise<RememberOutput> {
+  ): Promise<RememberOutput & { unresolvedDate?: true }> {
     if (
       !Check(RememberInput, input) ||
       !input.requestId ||
@@ -643,6 +643,7 @@ export class StorageIngestion extends StorageLifecycle {
             eligible(data, withdrawn, false),
             {
               items: input.items,
+              submittedImportItems,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },

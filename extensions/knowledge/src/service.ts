@@ -466,7 +466,7 @@ export function createKnowledgeService(
                 }
                 let counts;
                 if (learning) {
-                  const { items, unresolved } = memoryImportDates(learning, verified);
+                  const items = memoryImportDates(learning, verified);
                   const requestId = publicationRequestId(
                     canonical(["memory-import", sourceKey, sha256, learning]),
                   );
@@ -486,7 +486,7 @@ export function createKnowledgeService(
                   counts = {
                     saved: inserted,
                     alreadyKnown: saved.items.length - inserted,
-                    ...(unresolved ? { unresolvedDate: true as const } : {}),
+                    ...(saved.unresolvedDate ? { unresolvedDate: true as const } : {}),
                   };
                 }
                 if (finishing.operation === "save") {

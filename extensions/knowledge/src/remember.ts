@@ -7,6 +7,8 @@ import {
   recordOccurrence,
 } from "./claim-occurrence.js";
 import { inspectEvidence } from "./evidence-files.js";
+import { hasUnresolvedImportDate } from "./memory-import-dates.js";
+import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -27,7 +29,11 @@ import type { SampleVault } from "./vault.js";
 
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
-export type PlannedItem = Resolution & { duplicateOf?: string; sameAs?: number };
+export type PlannedItem = Resolution & {
+  duplicateOf?: string;
+  sameAs?: number;
+  unresolvedDate?: true;
+};
 export type ClaimPayload = Omit<
   ClaimInput,
   "requestId" | "expectedVaultId" | "expectedOntologyFingerprint"
@@ -263,6 +269,7 @@ export function planRemember(
   active: LoadedRecord[],
   input: {
     items: readonly (RememberItem & { excerpt?: string })[];
+    submittedImportItems?: MemoryImportLearning["items"];
     attribution: string;
     excerpt?: string;
   },
@@ -334,8 +341,12 @@ export function planRemember(
     const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
+    const submitted = input.submittedImportItems?.[planned.length];
     planned.push({
       ...resolution,
+      ...(submitted && hasUnresolvedImportDate(submitted, item)
+        ? { unresolvedDate: true as const }
+        : {}),
       ...(existing ? { duplicateOf: existing.id } : earlier >= 0 ? { sameAs: earlier } : {}),
     });
   }
@@ -378,7 +389,7 @@ export function rememberOutput(
   plan: PlannedItem[],
   receipt: Receipt | null,
   duplicateOnly = false,
-): RememberOutput {
+): RememberOutput & { unresolvedDate?: true } {
   if (receipt && receipt.state !== "published") {
     return { items: [], receipt, message: receipt.message };
   }
@@ -386,7 +397,7 @@ export function rememberOutput(
   const items = plan.map((p, n) => {
     const first = p.sameAs ?? n,
       saved = inserted.get(first);
-    const { duplicateOf, sameAs: _sameAs, ...subject } = p;
+    const { duplicateOf, sameAs: _sameAs, unresolvedDate: _unresolvedDate, ...subject } = p;
     return Object.assign(
       {
         status: saved && first === n ? ("inserted" as const) : ("duplicate" as const),
@@ -400,6 +411,7 @@ export function rememberOutput(
   return {
     items,
     receipt: duplicateOnly ? null : receipt,
+    ...(plan.some((item) => item.unresolvedDate) ? { unresolvedDate: true as const } : {}),
     ...(duplicateOnly && receipt ? { requestId: receipt.requestId } : {}),
     message: `${items.filter((i) => i.status === "inserted").length} saved, ${items.filter((i) => i.status === "duplicate").length} already saved${inferred ? `, ${inferred} linked by inference from the text` : ""}${unlinked ? `, ${unlinked} unlinked because the subject did not match exactly one page` : ""}. A published receipt is a completed save.`,
   };
