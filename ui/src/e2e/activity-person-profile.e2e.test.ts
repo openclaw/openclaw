@@ -739,7 +739,11 @@ suite.define(() => {
         await page.locator(".activity-profile__curve-line").waitFor();
         await expect
           .poll(() => page.locator(".activity-profile__joined").textContent())
-          .toMatch(/^Joined \w+ \d+$/);
+          .toMatch(/^\w+ \d+ \(joined\)$/);
+        await expect
+          .poll(() => page.locator(".activity-profile__usage-summary").textContent())
+          .toMatch(/in the last 30 days$/);
+        await page.locator(".activity-profile__usage-toggle").click();
         await expect
           .poll(() => page.locator(".activity-profile__usage-summary").textContent())
           .toMatch(/ since \w+ \d+$/);
@@ -883,6 +887,7 @@ suite.define(() => {
             });
         const toolbar = await edges(".activity-feed__toolbar");
         const group = await edges(".activity-feed__day");
+        expect((await edges(".hub-page-header .page-title"))[0]).toBe(toolbar[0]);
         await page.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${priya.id}"]`).click();
         await settleUsage(page);
@@ -890,6 +895,29 @@ suite.define(() => {
         expect(profile[1]! - profile[0]!).toBe(840);
         expect(toolbar).toEqual(profile);
         expect(group).toEqual(profile);
+        const plot = page.locator(".activity-profile__plot");
+        const box = (await plot.boundingBox())!;
+        const joined = page.locator(".activity-profile__joined");
+        expect((await joined.boundingBox())!.x).toBe(profile[0]);
+        const line = plot.locator(".activity-profile__curve-line");
+        const firstX = await line.evaluate((element) => {
+          if (!(element instanceof SVGPathElement)) {
+            throw new Error("Expected a usage curve");
+          }
+          return element.getPointAtLength(0).matrixTransform(element.getScreenCTM()!).x;
+        });
+        expect(firstX).toBe(profile[0]);
+        expect(await plot.locator("svg").evaluate((svg) => getComputedStyle(svg).maskImage)).toBe(
+          "none",
+        );
+        await page.mouse.move(box.x + 1, box.y + box.height / 2);
+        const date = new Date(Date.now() - 27 * DAY);
+        const fullDate = (day: Date) =>
+          day.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+        const tip = plot.locator(".activity-profile__tip b");
+        await expect.poll(() => tip.textContent()).toBe(fullDate(date));
+        await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2);
+        await expect.poll(() => tip.textContent()).toBe(fullDate(new Date()));
       },
     ));
 
@@ -907,8 +935,8 @@ suite.define(() => {
         const profile = page.locator(".activity-profile");
         await profile.locator(".activity-profile__toolbar + .activity-feed__loading").waitFor();
         const search = profile.getByRole("searchbox");
-        const top = () => search.evaluate((input) => input.getBoundingClientRect().top);
-        const initial = await top();
+        const searchTop = () => search.evaluate((input) => input.getBoundingClientRect().top);
+        const initial = await searchTop();
         const data = fixture(Date.now());
         await gateway.resolveDeferred("sessions.list", {
           ...chatSessionListResponse(
@@ -921,15 +949,32 @@ suite.define(() => {
         expect(await profile.locator(".activity-profile__curve").count()).toBe(0);
         const placeholder = profile.locator(".activity-profile__plot svg[aria-hidden=true]");
         expect(await placeholder.isVisible()).toBe(true);
-        expect(await top()).toBe(initial);
+        expect(await searchTop()).toBe(initial);
         await gateway.resolveDeferred("sessions.usage", data.usage);
         await settleUsage(page);
-        expect(await top()).toBe(initial);
+        expect(await searchTop()).toBe(initial);
         const plot = (await profile.locator(".activity-profile__plot").boundingBox())!;
-        const joined = (await profile.locator(".activity-profile__joined").boundingBox())!;
-        expect(joined.x).toBeGreaterThanOrEqual(plot.x);
-        expect(joined.x + joined.width).toBeLessThanOrEqual(plot.x + plot.width);
-        expect(joined.y + joined.height).toBeLessThanOrEqual(plot.y);
+        const dates = await profile
+          .locator(".activity-profile__axis span:visible")
+          .evaluateAll((labels) =>
+            labels
+              .map((label) => {
+                const { left, right, top, bottom } = label.getBoundingClientRect();
+                return { left, right, top, bottom, text: label.textContent };
+              })
+              .toSorted((a, b) => a.left - b.left),
+          );
+        expect(dates[0]?.text).toMatch(/^\w+ \d+ \(joined\)$/);
+        expect(dates.at(-1)?.text).toBe("Today");
+        expect(dates[0]!.left).toBeGreaterThanOrEqual(plot.x);
+        expect(dates.at(-1)!.right).toBeLessThanOrEqual(plot.x + plot.width);
+        expect(dates[0]!.top).toBeGreaterThan(plot.y + plot.height);
+        for (const [i, date] of dates.entries()) {
+          expect(date.bottom).toBe(dates[0]!.bottom);
+          if (i > 0) {
+            expect(date.left - dates[i - 1]!.right).toBeGreaterThanOrEqual(6);
+          }
+        }
       },
     ));
 

@@ -1,6 +1,6 @@
 main.content--activity-page {
   --activity-gutter: calc(var(--content-inline-padding) + var(--space-4));
-  --activity-inset: max(var(--activity-gutter), calc((100% - 840px) / 2));
+  --activity-inset: max(var(--activity-gutter), calc((100% - 1088px) / 2));
 
   padding-inline: 0;
   overflow: hidden;
@@ -13,6 +13,10 @@ main.content--activity-page {
   .content-header {
     flex: 0 0 auto;
     padding-inline: var(--activity-inset);
+
+    .page-subtitle {
+      display: none;
+    }
   }
 }
 
@@ -22,6 +26,11 @@ main.content--activity-page > openclaw-router-outlet,
   flex-direction: column;
   width: 100%;
   min-height: 0;
+}
+
+.activity-feed-header,
+.activity-feed {
+  --activity-inset: max(var(--activity-gutter), calc((100% - 840px) / 2));
 }
 
 .activity-feed {
@@ -42,14 +51,14 @@ openclaw-activity-page {
   display: contents;
 }
 
+.activity-feed__toolbar,
 .activity-run-inspector-back,
 #activity-mode-panel > .run-inspector {
-  margin-inline: max(var(--activity-gutter), calc((100% - 1088px) / 2));
+  margin-inline: var(--activity-inset);
 }
 
 .activity-feed__toolbar {
   display: flex;
-  margin-inline: var(--activity-inset);
   flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
@@ -895,10 +904,6 @@ openclaw-activity-page {
   border-bottom: 1px solid var(--border);
 }
 
-.activity-profile__usage:not(.activity-profile__usage--collapsed) {
-  padding-bottom: 16px;
-}
-
 .activity-profile__usage-head {
   display: flex;
   align-items: center;
@@ -969,22 +974,13 @@ openclaw-activity-page {
 .activity-profile__plot {
   position: relative;
   height: var(--activity-profile-plot-height, 40px);
-  margin-top: 20px;
-}
-
-.activity-profile__plot--joined .activity-profile__curve {
-  mask-image: linear-gradient(
-    to right,
-    transparent var(--activity-profile-joined),
-    rgb(0 0 0) calc(var(--activity-profile-joined) + 20px)
-  );
+  margin-top: 14px;
 }
 
 .activity-profile__curve {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
 }
 
 .activity-profile__curve-line {
@@ -1020,20 +1016,6 @@ openclaw-activity-page {
 
 :root[data-theme-mode="light"] .activity-profile__curve-stop-middle {
   stop-opacity: 0.04;
-}
-
-.activity-profile__joined {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 0;
-  width: var(--activity-profile-joined);
-  min-width: max-content;
-  text-align: right;
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 14px;
-  white-space: nowrap;
-  pointer-events: none;
 }
 
 .activity-profile__hover-line {
@@ -1075,10 +1057,6 @@ openclaw-activity-page {
   pointer-events: none;
 }
 
-.activity-profile__plot--joined .activity-profile__tip {
-  bottom: calc(100% + 18px);
-}
-
 .activity-profile__tip[data-edge="start"] {
   transform: none;
 }
@@ -1110,16 +1088,7 @@ openclaw-activity-page {
 .activity-profile__axis span {
   position: absolute;
   top: 0;
-  transform: translateX(-50%);
   white-space: nowrap;
-}
-
-.activity-profile__axis span[data-edge="start"] {
-  transform: none;
-}
-
-.activity-profile__axis span[data-edge="end"] {
-  transform: translateX(-100%);
 }
 
 .activity-profile__toolbar {
@@ -1375,10 +1344,6 @@ openclaw-activity-page {
   .activity-feed .activity-feed__day > h3 {
     font-size: 14px;
   }
-}
-
-.activity-hub-header .page-subtitle {
-  display: none;
 }
 
 .activity-feed__session-main {

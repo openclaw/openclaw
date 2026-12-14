@@ -16,6 +16,7 @@ import { IpLocation } from "../../components/ip-location.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { Popover } from "../../components/solid/popover.tsx";
+import { translateActive } from "../../i18n/lib/translate.ts";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../lib/format.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -30,6 +31,7 @@ import { profileDirectory } from "../../lib/profile-directory.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
@@ -295,7 +297,7 @@ function formatDate(date: string, options: Intl.DateTimeFormatOptions): string {
 function axisLabels(dates: readonly string[], phone: boolean) {
   getLocale();
   const count = dates.length;
-  const x = (index: number) => (count === 1 ? 0.5 : index / (count - 1));
+  const x = (index: number) => index / (count - 1);
   const today = { x: 1, text: t("activityFeed.today") };
   const short = (index: number) => formatDate(dates[index]!, { month: "short", day: "numeric" });
   if (count <= 7) {
@@ -322,7 +324,7 @@ function axisLabels(dates: readonly string[], phone: boolean) {
   return labels;
 }
 
-function UsageSummary(props: { usage: PersonUsage; days: number }) {
+function UsageSummary(props: { usage: PersonUsage; days: number; collapsed: boolean }) {
   const parts = createMemo(() => {
     getLocale();
     const tokens = t("activity.profile.tokens", {
@@ -332,14 +334,14 @@ function UsageSummary(props: { usage: PersonUsage; days: number }) {
       props.usage.sessions === 1 ? "activity.profile.sessionOne" : "activity.profile.sessions",
       { count: props.usage.sessions.toLocaleString(getLocale()) },
     );
-    const joined = props.usage.joinedIndex;
+    const joined = props.collapsed ? props.usage.joinedDate : null;
     const text =
       joined === null
         ? t("activity.profile.usageInPeriod", { tokens, sessions, days: String(props.days) })
         : t("activity.profile.usageSince", {
             tokens,
             sessions,
-            date: formatDate(props.usage.days[joined]!.date, { month: "short", day: "numeric" }),
+            date: formatDate(joined, { month: "short", day: "numeric" }),
           });
     // Emphasize both numbers within the translated sentence, whatever its word order.
     const nodes: JSX.Element[] = [];
@@ -358,35 +360,96 @@ function UsageSummary(props: { usage: PersonUsage; days: number }) {
   return <span class="activity-profile__usage-summary">{parts()}</span>;
 }
 
+function UsageAxis(props: { usage: PersonUsage; phone: boolean }) {
+  let axis!: HTMLDivElement;
+  const labels = createMemo(() => {
+    const dates = props.usage.days.map((day) => day.date);
+    const ticks = axisLabels(dates, props.phone).toSorted((a, b) => a.x - b.x);
+    const joined = props.usage.joinedDate;
+    if (joined === null) {
+      return ticks;
+    }
+    const date = formatDate(joined, { month: "short", day: "numeric" });
+    const text = translateActive("activity.profile.joinedAxis")
+      ? t("activity.profile.joinedAxis", { date })
+      : t("activity.profile.joined", { date });
+    const start = { x: 0, text };
+    return dates.length === 1 ? [start] : [start, ...ticks.filter((tick) => tick.x > 0)];
+  });
+  const [positions, setPositions] = createSignal<Array<number | null>>([]);
+  createLayoutMeasurement(
+    labels,
+    (ticks) => {
+      const width = axis.getBoundingClientRect().width;
+      if (!ticks?.length || !width) {
+        return;
+      }
+      const bounds = ticks.map(({ x }, index) => {
+        const size = axis.children[index]!.getBoundingClientRect().width;
+        const left = Math.max(0, Math.min(width - size, x * width - size / 2));
+        return { left, right: left + size };
+      });
+      const gap = 8;
+      const next: Array<number | null> = [bounds[0]!.left / width];
+      let end = width;
+      for (let index = bounds.length - 1; index > 0; index--) {
+        const { left, right } = bounds[index]!;
+        if (left < bounds[0]!.right + gap || right > end) {
+          next[index] = null;
+        } else {
+          next[index] = left / width;
+          end = left - gap;
+        }
+      }
+      return () => setPositions(next);
+    },
+    { targets: () => [axis], fonts: true, changeTiming: "sync" },
+  );
+  return (
+    <div
+      class="activity-profile__axis"
+      ref={(element) => {
+        axis = element;
+      }}
+    >
+      <For each={labels()} keyed={false}>
+        {(label, index) => {
+          const joined = () => index === 0 && props.usage.joinedDate !== null;
+          const position = () => positions()[index];
+          return (
+            <span
+              class={{ "activity-profile__joined": joined() }}
+              aria-hidden={joined() ? undefined : "true"}
+              style={{
+                left: `${(position() ?? 0) * 100}%`,
+                visibility: position() == null ? "hidden" : undefined,
+              }}
+            >
+              {label().text}
+            </span>
+          );
+        }}
+      </For>
+    </div>
+  );
+}
+
 function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
   const height = () => (props.phone ? 32 : 40);
   const curve = createMemo(() => usageCurve(props.usage.days, height()));
   const [hover, setHover] = createSignal<number | null>(null);
-  const joinedX = () =>
-    props.usage.joinedIndex === null ? null : (curve().points[props.usage.joinedIndex]?.x ?? null);
-  const labels = createMemo(() => {
-    const joined = joinedX();
-    const gap = props.phone ? 0.12 : 0.05;
-    return axisLabels(
-      props.usage.days.map((day) => day.date),
-      props.phone,
-    ).filter((label) => joined === null || label.x >= joined + gap);
-  });
   const hovered = createMemo(() => {
     const index = hover();
     const day = index === null ? undefined : props.usage.days[index];
     const point = index === null ? undefined : curve().points[index];
-    return day && point && point.y !== null && !day.absent ? { day, point } : undefined;
+    return day && point ? { day, point } : undefined;
   });
   const gradientId = `activity-profile-usage-${createUniqueId()}`;
   return (
     <>
       <div
-        class={["activity-profile__plot", { "activity-profile__plot--joined": joinedX() !== null }]}
-        style={{
-          "--activity-profile-plot-height": `${height()}px`,
-          "--activity-profile-joined": `${(joinedX() ?? 0) * 100}%`,
-        }}
+        class="activity-profile__plot"
+        style={{ "--activity-profile-plot-height": `${height()}px` }}
         onPointerMove={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           const count = props.usage.days.length;
@@ -417,16 +480,6 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
             <path class="activity-profile__curve-line" d={curve().line} />
           </Show>
         </svg>
-        <Show when={props.usage.joinedIndex !== null && joinedX() !== null}>
-          <span class="activity-profile__joined">
-            {t("activity.profile.joined", {
-              date: formatDate(props.usage.days[props.usage.joinedIndex!]!.date, {
-                month: "short",
-                day: "numeric",
-              }),
-            })}
-          </span>
-        </Show>
         <Show when={hovered()}>
           {(current) => (
             <>
@@ -438,7 +491,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
                 class="activity-profile__hover-dot"
                 style={{
                   left: `${current().point.x * 100}%`,
-                  top: `${current().point.y! * 100}%`,
+                  top: `${current().point.y * 100}%`,
                 }}
               />
               <span
@@ -479,18 +532,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
           )}
         </Show>
       </div>
-      <div class="activity-profile__axis" aria-hidden="true">
-        <For each={labels()} keyed={false}>
-          {(label) => (
-            <span
-              data-edge={label().x >= 0.999 ? "end" : label().x <= 0.001 ? "start" : undefined}
-              style={{ left: `${label().x * 100}%` }}
-            >
-              {label().text}
-            </span>
-          )}
-        </For>
-      </div>
+      <UsageAxis usage={props.usage} phone={props.phone} />
     </>
   );
 }
@@ -604,7 +646,7 @@ export function PersonUsageBlock(props: {
             aria-hidden="true"
           >
             <path
-              d="M4 28 Q40 28 60 18 T120 20 T180 18 T240 16 T300 14 T360 17 Q380 24 396 18"
+              d="M0 28 Q40 28 60 18 T120 20 T180 18 T240 16 T300 14 T360 17 Q380 24 400 18"
               vector-effect="non-scaling-stroke"
             />
           </svg>
@@ -651,7 +693,9 @@ export function PersonUsageBlock(props: {
                 </Show>
               }
             >
-              {(current) => <UsageSummary usage={current()} days={days()} />}
+              {(current) => (
+                <UsageSummary usage={current()} days={days()} collapsed={collapsed()} />
+              )}
             </Show>
           </Loading>
         </div>
