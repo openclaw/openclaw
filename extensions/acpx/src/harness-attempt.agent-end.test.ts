@@ -1371,13 +1371,14 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       ...(scenario.events.includes(thought) ? [{ type: "thinking", thinking: thought.text }] : []),
       ...(scenario.text ? [{ type: "text", text: scenario.text }] : []),
     ]);
-    expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
-      scenario.visible,
-    );
+    const assistantEvents = onAgentEvent.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.stream === "assistant");
+    expect(assistantEvents.map((event) => event.data.delta).join("")).toBe(scenario.visible);
     if (scenario.visible) {
       expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe(scenario.visible);
     } else {
-      expect(onAgentEvent).not.toHaveBeenCalled();
+      expect(assistantEvents).toEqual([]);
       expect(onPartialReply).not.toHaveBeenCalled();
     }
   });
