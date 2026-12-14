@@ -85,10 +85,15 @@ different configured profile.
 
 ## Session visibility
 
-Use `createSessionVisibilityGuard` from
-`openclaw/plugin-sdk/session-visibility` when a plugin exposes sessions to an
-agent. Build the guard with the admitted requester and the existing session
-visibility and agent-to-agent policy helpers.
+Use `createSessionHistoryVisibilityGuard` from
+`openclaw/plugin-sdk/session-visibility` for session previews shown to an agent.
+Pass the runtime config, admitted requester agent and session, and sandbox state.
+It preserves the core session-read policy, including authenticated creator reads
+into private conversations. Creator reads still require the current transcript,
+agent-to-agent policy, and an eligible destination.
+
+For other actions, build `createSessionVisibilityGuard` with the admitted requester
+and the existing session visibility and agent-to-agent policy helpers.
 
 For rows already selected by a trusted session reader, await
 `guard.checkRow(row)` and inspect

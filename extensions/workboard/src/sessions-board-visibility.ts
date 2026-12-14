@@ -1,15 +1,8 @@
 import type { WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
-import { buildAgentMainSessionKey } from "openclaw/plugin-sdk/routing";
-import {
-  createAgentToAgentPolicy,
-  createSessionVisibilityGuard,
-  resolveEffectiveSessionToolsVisibility,
-  resolveSandboxSessionToolsVisibility,
-} from "openclaw/plugin-sdk/session-visibility";
+import { createSessionHistoryVisibilityGuard } from "openclaw/plugin-sdk/session-visibility";
 
-/** Message previews follow the existing session-history policy for this invocation. */
 export async function resolveSessionsBoardToolReader(
   context: OpenClawPluginToolContext,
 ): Promise<(row: WorkboardSessionFacts) => Promise<boolean>> {
@@ -23,23 +16,11 @@ export async function resolveSessionsBoardToolReader(
     sessionKey: requesterSessionKey,
     agentId: context.agentId,
   });
-  const sandboxed = context.sandboxed === true;
-  const guard = await createSessionVisibilityGuard({
-    action: "history",
-    defaultAgentId: requesterAgentId,
-    requesterSessionKey,
+  const guard = await createSessionHistoryVisibilityGuard({
+    config,
     requesterAgentId,
-    mainSessionKey:
-      sandboxed && resolveSandboxSessionToolsVisibility(config) !== "all"
-        ? undefined
-        : config.session?.scope === "global"
-          ? "global"
-          : buildAgentMainSessionKey({
-              agentId: requesterAgentId,
-              mainKey: config.session?.mainKey,
-            }),
-    visibility: resolveEffectiveSessionToolsVisibility({ cfg: config, sandboxed }),
-    a2aPolicy: createAgentToAgentPolicy(config),
+    requesterSessionKey,
+    sandboxed: context.sandboxed,
   });
   return async (row) => (await guard.checkRow(row)).allowed;
 }

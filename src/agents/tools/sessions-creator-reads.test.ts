@@ -16,6 +16,7 @@ import {
 } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { createSessionHistoryVisibilityGuard } from "../../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -159,7 +160,7 @@ test("registered sandbox read tools recall the requesting human's independent se
         pluginExecutionAuthority: authority,
       });
     let tools = await createTools();
-    const invoke = (name: string, args: Record<string, unknown>, anonymous = false) =>
+    const withIdentity = <T>(run: () => Promise<T>, anonymous = false) =>
       withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
         withOperatorToolGatewayAuthority(
           {
@@ -174,15 +175,50 @@ test("registered sandbox read tools recall the requesting human's independent se
                 operatorAuthority: anonymous ? undefined : authority,
                 gatewayContextResolver: () => context,
               },
-              () =>
-                expectDefined(
-                  tools.find((tool) => tool.name === name),
-                  name,
-                ).execute(name, args),
+              run,
             ),
         ),
       );
+    const invoke = (name: string, args: Record<string, unknown>, anonymous = false) =>
+      withIdentity(
+        () =>
+          expectDefined(
+            tools.find((tool) => tool.name === name),
+            name,
+          ).execute(name, args),
+        anonymous,
+      );
+    const boardAccess = (
+      key: string,
+      options?: { anonymous?: boolean; sessionId?: string; archived?: boolean },
+    ) =>
+      withIdentity(async () => {
+        const guard = await createSessionHistoryVisibilityGuard({
+          config,
+          requesterAgentId: "main",
+          requesterSessionKey: currentKey,
+          sandboxed: true,
+        });
+        return guard.checkRow({
+          key,
+          agentId: key === crossAgent ? "work" : "main",
+          sessionId: options?.sessionId ?? expectDefined(key.split(":").at(-1), "session id"),
+          archived: options?.archived ?? false,
+        });
+      }, options?.anonymous);
     try {
+      await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
+      await expect(boardAccess(crossAgent)).resolves.toEqual({ allowed: true });
+      for (const key of [otherShared, ...hubs, "current"]) {
+        await expect.soft(boardAccess(key), key).resolves.toMatchObject({ allowed: false });
+      }
+      for (const options of [
+        { anonymous: true },
+        { sessionId: "replacement" },
+        { archived: true },
+      ]) {
+        await expect(boardAccess(ownShared, options)).resolves.toMatchObject({ allowed: false });
+      }
       expect
         .soft((await invoke("sessions_list", { relationship: "created" })).details)
         .toMatchObject({
@@ -271,6 +307,7 @@ test("registered sandbox read tools recall the requesting human's independent se
       );
       currentKey = sharedRequester;
       tools = await createTools();
+      await expect(boardAccess(ownShared)).resolves.toMatchObject({ allowed: false });
       const nextStep = /in a Draft session, which only you can read/;
       expect((await invoke("sessions_history", { sessionKey: own })).details).toMatchObject({
         status: "forbidden",
@@ -298,6 +335,7 @@ test("registered sandbox read tools recall the requesting human's independent se
         config = { ...baseConfig, tools: policy };
         setRuntimeConfigSnapshot(config);
         tools = await createTools();
+        await expect(boardAccess(target)).resolves.toMatchObject({ allowed: false });
         expect((await invoke("sessions_list", {})).details).toMatchObject({
           sessions: expect.not.arrayContaining([expect.objectContaining({ key: target })]),
         });

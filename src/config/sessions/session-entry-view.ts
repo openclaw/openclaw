@@ -35,13 +35,24 @@ export function sessionEntryViewPrecondition(
   };
 }
 
+export function sessionEntryMatchesSelectedTranscript(
+  entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
+  selected: { sessionId?: string },
+): boolean {
+  return (
+    Boolean(selected.sessionId) &&
+    entry.sessionId === selected.sessionId &&
+    entry.archived === false
+  );
+}
+
 export function sessionEntryMatchesScopedAccess(
   entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
   access: { expectedSessionId?: string },
 ): boolean {
   return (
     access.expectedSessionId === undefined ||
-    (entry.sessionId === access.expectedSessionId && entry.archived === false)
+    sessionEntryMatchesSelectedTranscript(entry, { sessionId: access.expectedSessionId })
   );
 }
 

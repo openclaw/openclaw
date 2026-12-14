@@ -212,8 +212,11 @@ and pull-request rules. Reads follow the current caller's session visibility; bo
 pins follow the Gateway's trusted-operator model. Interactive edits are admitted
 under the caller's live authority immediately before the write. Explicitly submitted
 session references must be readable, including references already saved on a board.
-An edit that omits unreadable saved references preserves them. Draft and
-incognito sessions never enter a Sessions board or its facts reads.
+An edit that omits unreadable saved references preserves them. Sandboxed agents
+can recall eligible shared sessions created by the authenticated requester when
+the current conversation is private, subject to the same session and
+agent-to-agent policies as the core history tool. Draft and incognito sessions
+never enter a Sessions board or its facts reads.
 
 New Sessions boards use these columns, in this order:
 
