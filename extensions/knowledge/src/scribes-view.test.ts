@@ -1203,7 +1203,9 @@ it("targets only a confirmed running import when two are active", async () => {
 it("confirms stopping an import queued behind a running question", async () => {
   const label = "Scribe · Learn from Memory";
   const runId = "knowledge:scribe:memory:memory:queued";
-  const messages = [userText("Show an example of a failure.")];
+  const messages = [
+    userText('Run the Knowledge scribe "Learn from Memory" once? What would failure look like?'),
+  ];
   const session = {
     key: "memory",
     displayName: label,

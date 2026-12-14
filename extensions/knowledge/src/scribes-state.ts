@@ -385,7 +385,7 @@ async function memoryReport(
   const isOpeningImport = (sent: unknown, page: ScribeHistory) =>
     !page.olderCursor &&
     sent === page.messages?.find(isUser) &&
-    /^(?:Run the Knowledge scribe "Learn from Memory" once\b|Import from Memory$)/i.test(
+    /^(?:Run the Knowledge scribe "Learn from Memory" once, in this conversation\. [^\n]+\n\n|Import from Memory$)/i.test(
       messageText(sent).trim(),
     );
   const isPrompt = (sent: unknown, at?: number, page = history) =>
