@@ -70,8 +70,6 @@ async function loadConfiguredVaultIdentity(vaultRoot: string): Promise<{
     }
     throw error;
   }
-  // Cache data is rebuildable, but an initialized pre-generation vault still
-  // needs a stable owner identity before an external compiler can publish it.
   return {
     vaultGeneration: await ensureMemoryWikiVaultGeneration(vaultRoot),
     compiledCachePublicationId: null,
@@ -95,7 +93,6 @@ export default definePluginEntry({
         !agentId &&
         resolveMemoryWikiConfiguredAgentIds(appConfig).length > 1
       ) {
-        // Context-free tool discovery cannot safely choose one agent's vault.
         return null;
       }
       return {
@@ -140,8 +137,6 @@ export default definePluginEntry({
               : resolveMemoryWikiConfiguredAgentIds(appConfig).map((agentId) =>
                   resolveConfig(agentId, appConfig),
                 );
-          // Clear every previously trusted owner before fallible vault reads. A failed
-          // lifecycle refresh must leave prompt preparation closed, not stale-but-active.
           deactivateMemoryWikiCompiledCacheOwnersExcept(new Set());
           const preparedOwners: Array<{
             config: ReturnType<MemoryWikiConfigResolver>;

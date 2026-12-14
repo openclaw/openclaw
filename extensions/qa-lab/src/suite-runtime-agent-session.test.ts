@@ -292,13 +292,11 @@ describe("qa suite runtime agent session helpers", () => {
     await seedEntries("qa", {
       [sessionKey]: { sessionId: "external-write", updatedAt: 100, label: "before" },
     });
-    // QA reads a Gateway-owned database without retaining an in-process writer.
     await closeQaRuntimeStores(tempRoot);
     await expect(readStore(env)).resolves.toMatchObject({
       [sessionKey]: { label: "before" },
     });
 
-    // Repeated external writes exercise readers that have already cached earlier metadata.
     for (const label of ["first", "second", "third", "fourth"]) {
       await execFileAsync(process.execPath, [
         "--input-type=module",

@@ -9,7 +9,6 @@ import type {
   SqliteSessionReclamationResult,
 } from "./session-accessor.sqlite-lifecycle-types.js";
 
-/** Archive metadata retains the reclamation worker's transaction and commit authority. */
 export function reclaimSessionArchivePublicationInTransaction(
   plan: Extract<
     SqliteSessionReclamationPlan,

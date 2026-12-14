@@ -33,6 +33,7 @@ import {
 import {
   createUpdateStateResultPath,
   readUpdateStateResult,
+  UPDATE_STATE_STDOUT_BYTES,
 } from "./update-candidate-state.result.js";
 import {
   readUpdateStateDatabaseSizes,
@@ -42,7 +43,6 @@ import type { UpdateDatabaseGenerations } from "./update-database-generations.js
 import { isPublicUpdateFailureCode } from "./update-failure-public-codes.js";
 import type { UpdateRecoveryCaptureAcquisition } from "./update-recovery-capture-acquisition.js";
 
-// Worker progress replaces these labels once the selected step reports its own phase.
 const WORKER_STARTUP_PHASES = new Map<unknown, string>([
   ["versions", "schema inspection startup"],
   ["database-generations", "database generation verification"],
@@ -68,7 +68,6 @@ export async function runUpdateStateInspectionWorker(params: {
   readOnlySource?: string;
   sources?: readonly string[];
   ioBudget?: "deadline";
-  /** Best-effort callers continue after failure and compose their own guidance. */
   retryAdvice?: boolean;
   maxOutputBytes?: number;
   onProgress?: (progress: UpdateStateInspectionProgress) => void;
@@ -79,7 +78,6 @@ export async function runUpdateStateInspectionWorker(params: {
       : runtimeProcessEntrypoints.updateCandidateState),
     root: params.root,
   });
-  // Default inspection belongs to this updater; explicit roots select the target's runtime.
   const source =
     params.root === undefined
       ? captureRuntimeWorkerSource(selectedUrl)
@@ -91,7 +89,6 @@ export async function runUpdateStateInspectionWorker(params: {
   const inspection = createUpdateStateInspectionDiagnostics({
     operation: "State schema inspection",
     phase: WORKER_STARTUP_PHASES.get(params.input.mode) ?? "shared database discovery",
-    // Size admission omits missing files, so callers that verify absence name their full scope.
     paths: params.readOnlySource
       ? [params.readOnlySource]
       : (params.sources ??
@@ -143,14 +140,15 @@ export async function runUpdateStateInspectionWorker(params: {
           baseEnv: params.sourceEnv,
           env: {
             XDG_CACHE_HOME: params.stagingRoot,
-            // Managed update snapshot selection prefers TMPDIR over XDG_CACHE_HOME.
-            // Keep native migration images inside the parent-owned cleanup tree.
             ...(params.input.mode === "sqlite-generations" ? { TMPDIR: params.stagingRoot } : {}),
             ...(sourceTsconfigPath ? { TSX_TSCONFIG_PATH: sourceTsconfigPath } : {}),
           },
           killGraceMs: 500,
           killProcessTree: true,
-          maxOutputBytes: { stdout: params.maxOutputBytes ?? 1024 * 1024, stderr: 20_000 },
+          maxOutputBytes: {
+            stdout: params.maxOutputBytes ?? UPDATE_STATE_STDOUT_BYTES,
+            stderr: 20_000,
+          },
           outputCapture: { stdout: "head", stderr: "discard" },
           terminateOnOutputLimit: { stdout: true },
           onOutputChunk: inspection.onOutputChunk,
@@ -225,7 +223,6 @@ export function parseUpdateStateInspectionWorker<T>(
   }
 }
 
-/** Raw fingerprint reads need their own process so descriptor closes cannot release caller locks. */
 export async function readUpdateDatabaseGenerationsIsolated(
   paths: readonly string[],
   options: UpdateDatabaseGenerationReadOptions = {},
@@ -240,6 +237,7 @@ type UpdateDatabaseGenerationReadOptions = {
   signal?: AbortSignal;
   acquisition?: UpdateRecoveryCaptureAcquisition;
   retryAdvice?: boolean;
+  verifiedDatabases?: Map<string, string>;
   pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
 };
 
@@ -250,7 +248,6 @@ export async function readUpdateDatabaseGenerationPairIsolated(
   return inspectUpdateDatabaseGenerations(paths, options, true);
 }
 
-/** Native migration custody already owns SQLite selection; inspect its image without catalog classification. */
 export async function readUpdateSqliteDatabaseGenerationPairIsolated(
   paths: readonly string[],
   options: UpdateDatabaseGenerationReadOptions = {},
@@ -279,6 +276,22 @@ async function inspectUpdateDatabaseGenerations(
   const inspection = withStateInspectionCleanup(stagingRoot, async () => {
     const worker = { nodeRunner: process.execPath, sourceEnv, stagingRoot, timeoutMs, signal };
     const inventorySchema = z.record(z.string(), z.nullable(z.string().regex(/^[a-f0-9]{64}$/u)));
+    const carried = paired ? options.verifiedDatabases : undefined;
+    const local =
+      carried &&
+      (root === undefined ||
+        resolveRuntimeWorkerUrl({ ...runtimeProcessEntrypoints.updateCandidateState, root })
+          .href === resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateCandidateState).href);
+    const seeds: Record<string, string> = {};
+    if (carried) {
+      for (const pathname of paths) {
+        const seed = carried.get(pathname);
+        if (local && seed !== undefined) {
+          seeds[pathname] = seed;
+        }
+        carried.delete(pathname);
+      }
+    }
     const generations = parseUpdateStateInspectionWorker(
       await runUpdateStateInspectionWorker({
         ...worker,
@@ -289,6 +302,7 @@ async function inspectUpdateDatabaseGenerations(
         input: {
           mode: engine === "sqlite" ? "sqlite-generations" : "database-generations",
           generationFormat: paired ? "paired" : "committed",
+          ...(local ? { verifiedDatabases: seeds } : {}),
           paths,
           ...(options.pluginOwners ? { pluginOwners: options.pluginOwners } : {}),
           stateDir: resolveStateDir(sourceEnv),
@@ -304,12 +318,14 @@ async function inspectUpdateDatabaseGenerations(
             physical: inventorySchema,
             emptyReaderAlternates: z.record(z.string(), z.string()),
             rebuiltIndexAlternates: z.record(z.string(), z.string()),
+            verifiedDatabases: z.record(z.string(), z.string()).optional(),
           })
         : inventorySchema.transform((committed) => ({
             committed,
             physical: committed,
             emptyReaderAlternates: {},
             rebuiltIndexAlternates: {},
+            verifiedDatabases: undefined,
           })),
     );
     if (
@@ -321,7 +337,16 @@ async function inspectUpdateDatabaseGenerations(
     ) {
       throw new Error("Database generation worker did not return the supplied inventory.");
     }
-    return generations;
+    const { verifiedDatabases, ...pair } = generations;
+    if (local && carried && verifiedDatabases) {
+      for (const pathname of paths) {
+        const digest = verifiedDatabases[pathname];
+        if (digest !== undefined) {
+          carried.set(pathname, digest);
+        }
+      }
+    }
+    return pair;
   });
   return retainSnapshotWork(inspection, () => controller.abort());
 }

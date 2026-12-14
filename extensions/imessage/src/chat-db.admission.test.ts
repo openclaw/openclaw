@@ -48,7 +48,6 @@ it.for(["open", "read"] as const)(
     } satisfies AdmissionGate);
     onTestFinished(() => setEnvironmentData(CHAT_DB_ADMISSION_GATE, undefined));
     const storage = await open(databasePath());
-    // Fill the ordinary pool so a foreign read would share a storage carrier.
     const sibling = await open(databasePath());
     const chatPath = databasePath();
     writeFileSync(chatPath, "");

@@ -12,6 +12,7 @@ import {
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
@@ -20,7 +21,6 @@ import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.t
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
-// Provider I/O and plugin preparation are fixtures; fallback decisions and durable writes are real.
 // mock-isolation: Candidate outcomes are explicit; exclude ambient credential-store discovery.
 vi.mock("../auth-profiles/source-check.js", () => ({
   hasAnyAuthProfileStoreSourceAsync: () => false,
@@ -39,7 +39,6 @@ describe("run entry durable fallback notices", () => {
   const backup = "anthropic/claude-haiku-3-5";
   const files = useTempSessionsFixture("fallback-transcript-");
   afterEach(() => {
-    // These cases share one session id and deliberately leave rate-limit stickiness behind.
     resetStickyRateLimitFallbacksForTest();
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
@@ -55,6 +54,7 @@ describe("run entry durable fallback notices", () => {
       unadmittedPrimary?: boolean;
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
+      accessFallback?: boolean;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -129,6 +129,21 @@ describe("run entry durable fallback notices", () => {
               reason: "model_not_found",
             });
           }
+          if (options.accessFallback) {
+            return makeResult({
+              provider,
+              model,
+              text: "Completed answer",
+              meta: {
+                agentMeta: {
+                  sessionId: identity.sessionId,
+                  provider,
+                  model,
+                  cyberAccessProgramFallback: { previous: "daybreak_blue", program: "standard" },
+                },
+              },
+            });
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -142,12 +157,31 @@ describe("run entry durable fallback notices", () => {
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
 
+  it("completes repeated turns with one durable System Access notice outside model context", async () => {
+    using f = await fixture({ accessFallback: true });
+    for (let turn = 0; turn < 2; turn += 1) {
+      const result = await f.run();
+      expect(result.result.payloads).toEqual([{ text: "Completed answer" }]);
+      expect(result.result.meta.aborted).toBe(false);
+    }
+    const notices = (await loadTranscriptEvents(f.scope)).filter(
+      (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+    );
+    expect(notices).toEqual([
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content: "Access level `blue` not available on this model, falling back to `standard`.",
+      }),
+    ]);
+  });
+
   it("persists a real transition once, preserving callbacks and source-session binding", async () => {
     using f = await fixture();
     const result = await f.run();
     expect(result.provider).toBe("anthropic");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
-    // Stickiness skips the second transition; this test covers de-duplication across repeated transitions.
     resetStickyRateLimitFallbacksForTest();
     expect((await f.run()).provider).toBe("anthropic");
     expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
@@ -285,7 +319,6 @@ describe("run entry durable fallback notices", () => {
       if (boundary === "observer") {
         await expect(f.run()).rejects.toThrow(message);
       } else {
-        // The backup has returned; cancellation must win settlement and suppress its notice.
         expect((await f.run()).terminal.outcome).toMatchObject({
           status: "error",
           stopReason: "aborted",

@@ -16,9 +16,6 @@ const SESSION_MEMORY_CAPTURE_MAX_BYTES = 8 * 1024 * 1024;
 const SESSION_MEMORY_CAPTURE_PAGE_MESSAGES = 256;
 const SESSION_MEMORY_CAPTURE_MAX_SCANNED_MESSAGES = 4_096;
 
-// The bounded reader already projects the active branch, but message pages
-// omit intervening control ancestors. Relink this snapshot so the shared
-// visibility selector can validate it without dropping active messages.
 function relinkCapturedActiveMessageEvents(events: TranscriptEvent[]): TranscriptEvent[] {
   let parentId: string | null = null;
   return events.map((event, index) => {
@@ -67,9 +64,6 @@ function captureRecentSessionMemoryEvents(
   return relinkCapturedActiveMessageEvents(captured);
 }
 
-// Memory excerpts span compactions, but never reach across the latest reset.
-// Reset history replays only user/assistant rows; discard kept-prefix tools
-// before applying capture budgets, just like the projection reader.
 function selectCurrentMemoryWindow(events: TranscriptEvent[]): TranscriptEvent[] {
   const active = selectVisibleTranscriptEvents(events);
   const boundaryIndex = active.findLastIndex((event) => isRecord(event) && event.type === "reset");
@@ -118,7 +112,6 @@ function captureAuthoritativeMemoryEvents(
   return relinkCapturedActiveMessageEvents(captured);
 }
 
-/** The retained history reader owns SQL; only the bounded excerpt leaves its snapshot. */
 export function readSessionMemoryCapture({
   scope,
   resolvedScope,
@@ -136,8 +129,6 @@ export function readSessionMemoryCapture({
       { readOnly: true, resolvedScope },
     );
   } catch {
-    // Preserve capture during projection repair using authoritative rows.
-    // This exceptional full read is capped before any snapshot escapes.
     events = captureAuthoritativeMemoryEvents(scope, resolvedScope);
   }
   const projection = getRecentSessionProjectionFromEvents(events, messageCount);

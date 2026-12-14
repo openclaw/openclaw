@@ -9,7 +9,6 @@ export class PreparedModelRuntimeOwnerNotPublishedError extends Error {
   }
 }
 
-/** Facts recorded by the recovery owner, including when another attempt is eligible. */
 export class PreparedModelRuntimeRecoveryError extends PreparedModelRuntimeOwnerNotPublishedError {
   constructor(
     agentId: string,
@@ -29,6 +28,16 @@ const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
 
 export class PreparedModelRuntimePublicationSupersededError extends PreparedModelRuntimeOwnerNotPublishedError {
   readonly code = PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE;
+}
+
+export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedModelRuntimePublicationSupersededError {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), {
+      cause,
+      admissionBlocked:
+        cause instanceof PreparedModelRuntimeOwnerNotPublishedError && cause.admissionBlocked,
+    });
+  }
 }
 
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_MESSAGE_RE =

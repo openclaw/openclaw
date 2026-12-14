@@ -13,14 +13,12 @@ const MAX_JSON_BYTES = decisionJsonLimits.maxBytes;
 const MAX_IMAGE_BYTES = 4 * 1_048_576;
 const MAX_ENVELOPE_BYTES = 4 * Math.ceil(MAX_IMAGE_BYTES / 3) + MAX_JSON_BYTES + 256;
 
-/** Syntax/canonical encoding only: no file reads, network access, or image decoding. */
 function imageSize(dataUri: string): number {
   const prefix = /^data:image\/(?:png|jpeg|webp);base64,/.exec(dataUri);
   if (!prefix) {
     throw new DecisionContractError();
   }
   const encoded = dataUri.slice(prefix[0].length);
-  // Avoid a repeated-group regex on a multi-megabyte string (regexp stack limits).
   if (!encoded.length || encoded.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(encoded)) {
     throw new DecisionContractError();
   }
@@ -36,10 +34,7 @@ function imageSize(dataUri: string): number {
   return (encoded.length / 4) * 3 - padding;
 }
 
-/** Malformed caller data throws; finite supported-shape data over resource bounds returns false. */
 export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV2 {
-  // Text/JSON framing adds one level and two nodes. The unwrapped evidence
-  // below still uses the original limits, so admitted V1 batches stay convertible.
   const shape = finiteJson(batch, {
     maxBytes: MAX_ENVELOPE_BYTES,
     maxDepth: decisionJsonLimits.maxDepth + 1,
@@ -131,7 +126,6 @@ export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV
       throw new DecisionContractError();
     }
   }
-  // Image bytes have a separate ceiling; all remaining evidence shares the V1 JSON budget.
   const jsonEnvelope =
     state.type === "image"
       ? { ...batch, state: { ...state, dataUri: "" } }

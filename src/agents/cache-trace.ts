@@ -13,8 +13,6 @@ import { getQueuedFileWriter, type QueuedFileWriter } from "./queued-file-writer
 import type { AgentMessage, StreamFn } from "./runtime/index.js";
 import { buildAgentTraceBase, type AgentTraceBase } from "./trace-base.js";
 
-// Payloads are redacted before JSONL output while stable digests preserve
-// correlation across prompt/session/cache stages.
 type CacheTraceStage =
   | "cache:result"
   | "cache:state"
@@ -67,8 +65,6 @@ function summarizeMessages(messages: AgentMessage[]): {
   messageFingerprints: string[];
   messagesDigest: string;
 } {
-  // Hash each message and then the ordered fingerprint list so traces can detect
-  // prompt drift without writing full messages when disabled.
   const messageFingerprints = messages.map(digest);
   return {
     messageCount: messages.length,
@@ -126,8 +122,6 @@ export function createCacheTrace(params: CacheTraceInit) {
     if (messages) {
       Object.assign(event, summarizeMessages(messages));
       if (includeMessages) {
-        // Full messages are optional; summaries/digests are always recorded when
-        // message payloads are supplied.
         event.messages = redactAgentDiagnosticPayload(messages);
       }
     }

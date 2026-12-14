@@ -10,8 +10,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let owner: ReturnType<typeof createVitestResourceOwner>;
 beforeEach(() => {
-  // The tests deliberately retain claims, then join/dispose their own probes.
-  // Model that namespace separately from the runner executing these assertions.
   const root = tempDirs.make("fixture-lifetime-owner-");
   owner = createVitestResourceOwner(root);
   for (const key of ["TMPDIR", "TMP", "TEMP"]) {
@@ -142,7 +140,6 @@ it("holds claims for work admitted during asynchronous fixture removal", async (
     work = lifetime.run(() => allowWork.promise);
     removing.open();
     await removed.promise;
-    // Let the first removal's completion callbacks run while the later body is held.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -234,7 +231,6 @@ it.each(["cyclic aggregate", "cleanup"])(
       expect(fs.existsSync(next)).toBe(false);
       expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
     } finally {
-      // The injected uncertainty has no process behind it; this test owns its disposal.
       fs.rmSync(root, { recursive: true, force: true });
     }
   },

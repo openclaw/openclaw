@@ -62,7 +62,6 @@ function schemaHasRequiredParams(schema: Record<string, unknown>): boolean {
   return false;
 }
 
-/** Bind a prepared descriptor to this attempt's argument preparation and metadata. */
 function bindToolParameterSchema(
   tool: AnyAgentTool,
   parameters: AnyAgentTool["parameters"],
@@ -122,7 +121,6 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   if (pluginMetadataSnapshot) {
     snapshotSchemas.set(pluginMetadataSnapshot, memo);
   }
-  // Tool definitions own schema identity. Catalog order, descriptions and run bindings do not.
   const key = JSON.stringify([
     options.modelProvider,
     options.modelId,
@@ -181,8 +179,6 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   const finalized = applyToolAvailabilityDescriptions(withAbort);
   options.recordToolPrepStage?.("deferred-followup-descriptions");
   return finalized.map((tool, index) => {
-    // Positions are preserved across normalization, wrapping, and availability, so the
-    // input tool still carries the provider-neutral contract for this position.
     const canonicalParameters = options.tools[index]?.parameters ?? tool.parameters;
     const parameters = publishParameters(memo, tool.parameters, tool.name);
     const outputSchema = tool.outputSchema
@@ -192,8 +188,6 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
       parameters === tool.parameters && outputSchema === tool.outputSchema
         ? tool
         : copyAgentToolMetadata(tool, { ...tool, parameters, outputSchema });
-    // The advertised schema is a provider projection (for example Gemini stringifies
-    // literal enums); keep the canonical contract for local validation.
     return parameters === canonicalParameters
       ? projected
       : bindAgentToolExecutionSchema(projected, canonicalParameters);

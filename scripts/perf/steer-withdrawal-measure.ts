@@ -1,18 +1,3 @@
-/**
- * Synthetic controller-only custody measurement; no provider, database, or workspace I/O.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/steer-withdrawal-measure.ts
- *   --output <new-directory> --sessions 4096 [--baseline-dir <sparse-source-overlay>]
- * Alternate baseline/candidate processes. Repeat with --allocation for sampled allocation;
- * allocation-instrumented timings are diagnostic, separate from the uninstrumented gate.
- * --scenario send-now --action wait|send-now --iterations 100 --hold-ms 50 measures
- * a real Agent's held-tool boundary through the controller's indexed RPC source.
- * --scenario send-now-fallback uses the real timeout/withdrawal and follow-up queue owners.
- * Its 1ms delivery deadline accelerates the 120s default; --hold-ms bounds remaining work.
- * --non-interruptible exercises the same boundary with tool interruption unavailable.
- * Use wait/wait unchanged runs as A/A controls, then interleave wait/send-now.
- * This owner workload has resident session shape, not a large physical database,
- * filesystem stress, WebSocket authorization, or an external provider.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -195,7 +180,6 @@ async function measureWithdrawal() {
     sampledAllocatedBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
     writeFileSync(path.join(output, "allocation.heapprofile"), JSON.stringify(profile));
   }
-  // Measure settlement alone; the repaired followup's extra execution is required work.
   for (const turn of turns) {
     const claimed = Number(await finish(turn));
     if (turn.withdrawn) {

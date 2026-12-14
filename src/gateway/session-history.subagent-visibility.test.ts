@@ -256,7 +256,6 @@ describe("subagent coordination history", () => {
   });
 
   it("keeps message-tool replies from a hidden child coordination run in history and live", async () => {
-    // A private coordination turn reaches the human only through message(action=send).
     const reply = (runId: string, text: string, callId = "call-1") => ({
       role: "assistant",
       content: [{ type: "text", text }],

@@ -33,7 +33,6 @@ const textEncodingAdmission: SqliteDatabaseAdmissionKey<string> = {
   read: (value) => (typeof value === "string" ? value : undefined),
 };
 
-/** Native metadata read shared by admission and pre-admission migrations. */
 export function readSqliteTextEncoding(database: DatabaseSync): string {
   const retained = getSqliteDatabaseAdmission(database, textEncodingAdmission);
   if (retained !== undefined) {
@@ -46,7 +45,6 @@ export function readSqliteTextEncoding(database: DatabaseSync): string {
   return encoding.encoding;
 }
 
-/** Native catalog projection shared by admission and maintenance. */
 export function readSqliteSchemaObjects(database: DatabaseSync) {
   return executeWithCachedStatement(
     database,
@@ -61,7 +59,6 @@ function readAdmissionUserVersion(database: DatabaseSync): number {
   return Number(row?.user_version ?? 0);
 }
 
-/** Capture the physical catalog for admission or pre-admission schema maintenance. */
 export function captureSqliteSchemaFacts(
   database: DatabaseSync,
   revision = 0,
@@ -82,7 +79,6 @@ export function captureSqliteSchemaFacts(
     return runSqliteSchemaReadSnapshotSync(database, (pinnedSchemaVersion) => {
       const schemaVersion = pinnedSchemaVersion ?? readSqliteSnapshotSchemaVersion(database);
       const userVersion = readAdmissionUserVersion(database);
-      // Validate the captured header before catalog errors can mask its refusal.
       headerChecked = true;
       validateUserVersion?.(userVersion);
       const textEncoding = retainedTextEncoding ?? readSqliteTextEncoding(database);
@@ -131,7 +127,6 @@ export function captureSqliteSchemaFacts(
       return facts;
     });
   }
-  // SQLite may still change an empty database's encoding before its first schema object.
   if (retainedTextEncoding === undefined && (captured.tables.size > 0 || captured.views.size > 0)) {
     publishSqliteDatabaseAdmission(database, textEncodingAdmission, captured.textEncoding);
   }

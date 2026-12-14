@@ -89,7 +89,6 @@ it("omits stale derived projection rows from copy verification", async () => {
   expect(verification.tables.port_items?.rows).toBe(1);
 });
 
-// Untyped columns let one column hold every SQLite storage class.
 async function cellsDigest(
   rows: readonly (readonly [SQLInputValue, SQLInputValue])[],
   { legacyDigest = false, columns = ["a", "b"] } = {},
@@ -140,7 +139,6 @@ it("keeps value boundaries, nulls, integers, reals, text and blobs apart in type
     ["empty blob", [[new Uint8Array(0), "x"]]],
     ["integer", [[1n, "x"]]],
     ["real", [[1.5, "x"]]],
-    // Same 8 payload bytes as REAL 1.5 (0x3ff8000000000000); only the tag tells them apart.
     ["integer with real bits", [[4609434218613702656n, "x"]]],
     ["integer text", [["1", "x"]]],
     ["integer blob", [[Buffer.from("1"), "x"]]],
@@ -158,8 +156,6 @@ it("keeps value boundaries, nulls, integers, reals, text and blobs apart in type
   const digests = await Promise.all(variants.map(([, rows]) => cellsDigest(rows)));
   expect(new Set(digests).size).toBe(variants.length);
   expect(await cellsDigest([["a", "b"]], { columns: ["b", "a"] })).not.toBe(digests[0]);
-  // PostgreSQL int4 and boolean cells arrive as numbers; integral REAL keeps the legacy number domain.
-  // Bound JS numbers store as REAL.
   expect(await cellsDigest([[2, "x"]])).toBe(await cellsDigest([[2n, "x"]]));
 });
 
@@ -169,7 +165,6 @@ it("matches an unbuffered typed-v1 reference encoder across chunk boundaries", (
     { name: "b", type: "bytea" },
     { name: "n", type: "bigint" },
   ];
-  // Independent of the 64 KiB scratch buffer: one hash update per field.
   const reference = (rows: Record<string, SQLInputValue>[]) => {
     const hash = createHash("sha256").update(JSON.stringify(columns) + "\n");
     const head = (tag: number, write: (b: Buffer) => void) => {
@@ -232,11 +227,9 @@ it("keeps recorded row digest formats stable", async () => {
     ["text", Buffer.from([0, 255])],
     [null, 9007199254740993n],
   ] as const;
-  // Recorded by builds before typed row digests; their proofs still verify.
   expect(await cellsDigest(rows, { legacyDigest: true })).toBe(
     "95731de4851ab862152ca2aca13eac5b9a44d8dd4fc2a2444468408167241a42",
   );
-  // typed-v1, persisted in backup manifests and port receipts.
   expect(await cellsDigest(rows)).toBe(
     "8f9444ad4d3169a8e9532ed154245b26d5b7991fb2bf32c7996225c0b79d4cfa",
   );

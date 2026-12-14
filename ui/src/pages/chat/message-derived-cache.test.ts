@@ -23,8 +23,6 @@ it("shares one weak table for normalized messages, tool cards, and row revisions
     },
   };
   const sessionKey = "agent:main:derived-cache";
-  // Warm grouping and extraction outside the count; their independent caches
-  // are not part of the three-owner storage contract.
   const chain = projectTranscriptChain(
     buildChatItems(createProps({ sessionKey, messages: [message] })),
     { sessionKey, runWorking: false, searchActive: false },
@@ -56,8 +54,6 @@ it("shares one weak table for normalized messages, tool cards, and row revisions
     expect(index.loadedReplySources.get("derived-cache-source")?.message).toBe(message);
     expect(index.rows).toHaveLength(1);
     expect(index.rows[0]).toMatchObject({ kind: "item", revision: expect.any(String) });
-    // Proves messageRevision ran; a cached/streaming row could otherwise let
-    // a one-table assertion pass without exercising the third owner.
     expect(serializations).toBe(1);
     expect(tables.size).toBe(1);
   } finally {

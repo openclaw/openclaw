@@ -1,10 +1,3 @@
-/**
- * Endpoint admission only: 768 synthetic messages, real serializer/transport, fixed HTTP 400.
- * No network or credentials. Client reduction/persistence is covered by compact.small-context.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/compaction-endpoint-measure.mjs
- *   --root <checkout> --expect sent|skipped --mode timing|allocation --iterations 5
- * Run fresh A/A controls and serial interleaved A/B processes; do not infer live latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -92,7 +85,6 @@ configureAiTransportHost({
   },
 });
 const params = {
-  // The mid-turn precheck supplies this already computed fact in production.
   estimatedInputTokens: inputTokens,
   trigger: "budget",
   model,

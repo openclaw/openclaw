@@ -1,8 +1,3 @@
-// Run from the checkout being measured with Node --import tsx. The script can
-// live outside that checkout so the same workload runs on pre-change revisions.
-// node --import tsx scripts/perf/knowledge-claim-publication.mjs 2048 single
-// node --import tsx scripts/perf/knowledge-claim-publication.mjs 2048 group
-// node --import tsx scripts/perf/knowledge-claim-publication.mjs 4 originals 10
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -248,7 +243,6 @@ async function measure() {
       );
       report(count);
     }
-    // Exclude independent receipt and byte verification from the publication time.
     observing = true;
     const observed = await storage.run(access, (vault) => vault.scan());
     observing = false;

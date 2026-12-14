@@ -37,8 +37,6 @@ export function useSessionMessageCutFixtures() {
   const tempDirs = createTempDirTracker();
   beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(async () => {
-    // Keep drains and resets together: consumer afterEach hooks run before this hook.
-    // A synchronous reset there would retire native handles before workers finish.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawAgentDatabasesForTest();
@@ -140,7 +138,6 @@ export function useSessionMessageCutFixtures() {
       timestamp: new Date(startedAt + 6_000).toISOString(),
       targetId: options.activeLeafTarget ?? "assistant-2",
     });
-    // Leaf selection schedules projection writes; read/close tests need setup ownership settled.
     await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
     return {
       env,

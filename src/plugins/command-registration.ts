@@ -20,14 +20,6 @@ import {
   type OpenClawPluginCommandDefinition,
 } from "./types.js";
 
-/**
- * Reserved command names that plugins cannot override (built-in commands).
- *
- * Constructed lazily inside validateCommandName to avoid TDZ errors: the
- * bundler can place this module's body after call sites within the same
- * output chunk, so any module-level const/let would be uninitialized when
- * first accessed during plugin registration.
- */
 let reservedCommands: Set<string> | undefined;
 let agentPromptSurfaces: Set<string> | undefined;
 
@@ -348,10 +340,6 @@ export function registerPluginCommand(
   );
 }
 
-/**
- * Read caller-owned runtime capabilities once into a plain array, so validation, manifest
- * contract checks and the stored registration all observe the same values.
- */
 export function snapshotPluginCommandRuntimeCapabilities<
   T extends Pick<OpenClawPluginCommandDefinition, "runtimeCapabilities">,
 >(command: T): T {
@@ -383,8 +371,6 @@ export function registerPluginCommandInRegistry(
     return { ok: false, error: definitionError };
   }
 
-  // Only the managed registrar may supply its admitted manifest declaration.
-  // The deprecated direct registrar accepts a caller-supplied pluginId, not identity.
   const declaredCapabilities = commandRuntimeCapabilities ?? [];
   const undeclared =
     command.runtimeCapabilities?.filter(
@@ -406,7 +392,6 @@ export function registerPluginCommandInRegistry(
     ...(command.runtimeCapabilities
       ? { runtimeCapabilities: Object.freeze([...new Set(command.runtimeCapabilities)]) }
       : {}),
-    // The direct SDK registrar also supports host callers outside a managed instance.
     handler: wrapCurrentPluginInstance(
       command.handler,
       (handler) => (ctx) => withPluginRuntimeRegistryScope(registry, () => handler(ctx)),

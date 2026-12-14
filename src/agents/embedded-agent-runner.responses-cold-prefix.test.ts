@@ -124,7 +124,6 @@ it.each([
             ((mode === "failed-repair" && requests.length === 5) ||
               (unsafe && requests.length === 5) ||
               (exhausted && requests.length === 5) ||
-              // Only cold replay resends this ciphertext; the repair drops rejected reasoning.
               payload.input.some((value) => {
                 const item = value as Record<string, unknown>;
                 return !unsafe && item.encrypted_content === "encrypted_response_1";
@@ -195,7 +194,6 @@ it.each([
                 }
               : responseMessage("msg_" + id, "synthetic answer"),
           ];
-          // A provider-owned empty message precedes encrypted reasoning in the last warm turn.
           if (requests.length === 1) {
             output.unshift(responseMessage("msg_empty", ""));
           }
@@ -222,7 +220,6 @@ it.each([
         },
       });
       try {
-        // Hook/skill refresh and warm reuse are covered by embedded-agent-runner.prompt-cache.test.ts.
         for (let turn = 1; turn <= (conflictingReplay ? 3 : 2); turn++) {
           turnRequests = 0;
           const deliveredBlocks: string[] = [];
@@ -359,9 +356,7 @@ it.each([
             undefined,
           );
         }
-        // The repair changes only the poisoned prefix once. Later cold turns retain it.
         for (let index = unsafe ? 5 : conflictingReplay ? 4 : 1; index < prefixes.length; index++) {
-          // The internal fork starts its own cache identity after the recovered turn.
           if (mode === "deferred-internal" && index === 6) {
             continue;
           }
@@ -385,7 +380,6 @@ it.each([
     api: "openai-chatgpt-responses",
     provider: "openai",
     baseUrl: "https://chatgpt.com/backend-api",
-    // ChatGPT sign-in authenticates through an OAuth profile, not a provider key.
     apiKey: undefined,
   },
   {
@@ -529,8 +523,6 @@ it.each([
             admission.close();
           }
         }
-        // An Azure host is not a native OpenAI
-        // endpoint, so it sends no prompt_cache_key unless compat.supportsPromptCacheKey is set.
         const [cacheKey] = requests.map((request) => request.prompt_cache_key);
         if (api === "azure-openai-responses") {
           expect(cacheKey).toBeUndefined();

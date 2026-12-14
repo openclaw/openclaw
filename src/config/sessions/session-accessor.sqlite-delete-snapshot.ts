@@ -33,14 +33,12 @@ type SessionStateDeleteSnapshotDatabase = Pick<
   | "transcript_rewrite_watermarks"
 >;
 
-/** Captures the owner window and canonical child state writable outside the lifecycle queue. */
 export function readSessionStateDeleteSnapshot(
   database: import("../../infra/sql-connection.js").EngineConnection,
   sessionId: string,
   cold?: ReturnType<typeof readSessionColdTranscript> | null,
 ): SessionStateDeleteSnapshot {
   const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
-  // The target survives a missing window so orphaned child state still fences deletion.
   const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
   const snapshot = executeSqliteQueryTakeFirstSync(
     database,

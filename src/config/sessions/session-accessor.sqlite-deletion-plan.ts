@@ -79,7 +79,6 @@ export function prepareSessionDeletionInDatabase(
   throw new Error("Unknown SQLite session deletion planning operation");
 }
 
-/** Native identity is checked locally; it is never serialized into the planning input. */
 function prepareSessionEntryDeletionInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionEntryDeletionPlanInput,
@@ -133,8 +132,6 @@ function prepareSessionEntryDeletionInDatabase(
         ]
       : [],
   );
-  // SQLite transcript state is keyed by session id; sessionFile is only its
-  // marker. Materialization dedupes aliases that share the same state owner.
   const entryPlans = deleteTranscriptState
     ? targetSnapshot.flatMap(({ entry }) =>
         planSessionStateAfterEntryRemoval({
@@ -148,25 +145,35 @@ function prepareSessionEntryDeletionInDatabase(
       )
     : [];
   const entryPlanIds = new Set(entryPlans.map((plan) => plan.sessionId));
-  // Ids only — archive extraction happens lazily one generation at a time
-  // outside the SQLite write transaction.
-  const historicalGenerationIds = deleteTranscriptState
-    ? ownedGenerationIds.filter((sessionId) => !entryPlanIds.has(sessionId))
-    : [];
-  // Historical generations are reclaimed BEFORE the entry-removing
-  // transaction, one generation per transaction: an archive or delete
-  // failure aborts the whole deletion while the live entry still exists,
-  // so a retry rediscovers the remaining history. Acknowledging deletion
-  // first would let surviving generations become unreachable via delete.
-  // Preflight the admission fence over every generation BEFORE deleting
-  // anything, so an in-flight run rejects the whole deletion instead of
-  // aborting it midway through committed removals.
+  const remainingGenerationIds = ownedGenerationIds.filter(
+    (sessionId) => !entryPlanIds.has(sessionId),
+  );
+  const historicalGenerationIds = params.reclaimColdWithoutArchive ? [] : remainingGenerationIds;
+  if (params.reclaimColdWithoutArchive) {
+    const noPreliminaryReferences = new Set<string>();
+    for (const sessionId of remainingGenerationIds) {
+      const plan = planSessionStateDeleteIfUnreferenced({
+        archiveDirectory,
+        archiveTranscript: false,
+        reclaimCold: true,
+        database,
+        reason: "deleted",
+        referencedSessionIds: noPreliminaryReferences,
+        sessionId,
+      });
+      if (plan) {
+        entryPlans.push(plan);
+      }
+    }
+  }
   const preflightFence = collectSessionAdmissionReferences({
     database,
     admissionIdentities: input.admissionIdentities,
   });
   const admissionSessionIds = historicalGenerationIds.concat(
-    entryPlans.filter((plan) => plan.snapshot.coldArchiveSha256).map((plan) => plan.sessionId),
+    entryPlans
+      .filter((plan) => params.reclaimColdWithoutArchive || plan.snapshot.coldArchiveSha256)
+      .map((plan) => plan.sessionId),
   );
   for (const sessionId of admissionSessionIds) {
     if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
@@ -180,6 +187,7 @@ function prepareSessionEntryDeletionInDatabase(
     value: {
       admissionSessionIds,
       archiveDirectory,
+      ...(params.reclaimColdWithoutArchive && { purgeOwnedGenerationIds: ownedGenerationIds }),
       current,
       entryPlans,
       historicalGenerationIds,
@@ -188,7 +196,6 @@ function prepareSessionEntryDeletionInDatabase(
   };
 }
 
-/** Preserve reference and live-admission protection before materializing one historical generation. */
 function prepareSessionHistoricalDeletionInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionHistoricalDeletionPlanInput,
@@ -222,7 +229,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
-    reclaimCold: input.archiveTranscript || validation.deleteParams.reclaimColdWithoutArchive,
+    reclaimCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,
@@ -231,7 +238,6 @@ function prepareSessionHistoricalDeletionInDatabase(
   return plan ? { kind: "ready", plan } : { kind: "skip" };
 }
 
-/** Recheck the same generation after archive materialization; this snapshot grants no authority. */
 function prepareSessionHistoricalReclamationInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionHistoricalDeletionCheckInput,
@@ -295,7 +301,6 @@ function shouldDeleteSqliteSessionEntryLifecycle(
       scope.kind === "entry" ? [params.target.canonicalKey, ...params.target.storeKeys] : [],
       scope.kind === "entry" ? collectSessionStateIdsForEntry(entry) : [scope.sessionId],
     );
-    // Historical cleanup commits one generation at a time; already-copied removals are allowed.
     if (
       windows.some((window) => {
         const generation = expected.get(window.session_id);

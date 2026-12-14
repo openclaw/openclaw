@@ -66,7 +66,6 @@ it.each(mutationMethods)("acquires memory history for unbound %s", (method) =>
       if (method === "sessions.fork") {
         expect(current?.sessionId).toBe(scope.sessionId);
       } else {
-        // In-place cuts keep the transcript identity; no generation is retired.
         expect(current?.previousSessionId).toBeUndefined();
         expect(current?.sessionId).toBe(scope.sessionId);
         await expectBranches([

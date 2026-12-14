@@ -63,7 +63,6 @@ describe("describeReplyTarget", () => {
   });
 
   it("reads a partial quote of a rich message from rich_texts", () => {
-    // Shape Telegram sent for a manual quote of one list item in a bot rich message.
     const result = replyTarget(
       {
         rich_message: {

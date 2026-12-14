@@ -20,7 +20,6 @@ import {
   mountShellView,
   refreshShellView,
 } from "./app-host-solid.test-support.ts";
-// This test owns shell panel routing, not lazy sidebar loading; settle that module at setup.
 import "../components/app-sidebar.tsx";
 import { resetAppHostTestGlobals } from "./app-host.test-support.ts";
 import { readShellView } from "./app-shell-view-state.ts";
@@ -233,8 +232,6 @@ it("applies route ownership to shell panels without session-gating desktop", asy
     expect(panel("desktop")).toMatchObject({ available: true });
   }
 
-  // Home now lives in the retained rail, not duplicate floating chrome.
-  // The shell still projects its access through permission, reconnect, and Gateway changes.
   context.navigation.snapshot.navCollapsed = true;
   await expectHomeAvailable(true);
   for (const phase of ["connected", "reconnecting", "offline", "connected"] as const) {
@@ -251,7 +248,6 @@ it("applies route ownership to shell panels without session-gating desktop", asy
   await expectHomeAvailable(true);
   const acceptedHello = context.gateway.snapshot.hello!;
   context.gateway.connection.gatewayUrl = "ws://another-gateway.test";
-  // The Gateway owner clears the previous identity's hello on connection replacement.
   context.gateway.snapshot.hello = null;
   await expectHomeAvailable(false, false);
   context.gateway.snapshot.phase = "connected";

@@ -30,8 +30,6 @@ export async function prepareStagingWriter(
       : "./crabbox-staging-writer-owner.js",
     import.meta.url,
   );
-  // A linked worktree can reuse the shim's synchronous package resolution
-  // without starting a TSX loader that can reap children concurrently.
   const packageHook = import.meta.url.endsWith(".mts")
     ? process.execArgv.find((arg) =>
         arg.startsWith(import.meta.resolve("./lib/tooling-dependencies.mjs") + "?"),
@@ -49,8 +47,6 @@ export async function prepareStagingWriter(
       {
         detached: true,
         env: { ...process.env, NODE_OPTIONS: stripNodeStartupHooks(process.env.NODE_OPTIONS) },
-        // The witness can outlive the wrapper. It passes these three native
-        // descriptors on at spawn and does not hold the launcher's pipes.
         stdio: ["ignore", "ignore", "pipe", directory, "ipc", 0, 1, pipeStderr ? "pipe" : 2],
       },
     );
@@ -69,7 +65,6 @@ export async function prepareStagingWriter(
   child.once("error", () => reportReady(false));
   child.once("exit", (code, signal) => {
     reportReady(false);
-    // An owner crash can leave native output open; start the deadline at exit.
     reportExit({ code: code === writerOwnerStatus.closed ? 2 : code, signal });
   });
   const closed = new Promise<number | null>((resolve) => {
@@ -96,8 +91,6 @@ export async function prepareStagingWriter(
       if (signal && child.exitCode === null && child.signalCode === null) {
         child.kill(signal);
       }
-      // Close joins native output. On timeout the owner keeps reaping and may
-      // still publish durable closure after this producer has gone.
       const status = await Promise.race([
         closed,
         delay(signal ? graceMs * 2 + 1_000 : graceMs, undefined, { ref: false }),

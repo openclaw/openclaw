@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOpenRouterDeepSeekV4ModelId } from "./models.js";
+import { isOpenRouterDeepSeekV4ModelId, stripOpenRouterRoutingSuffixes } from "./models.js";
 
 describe("isOpenRouterDeepSeekV4ModelId", () => {
   it("matches namespaced DeepSeek V4 refs", () => {
@@ -19,4 +19,10 @@ describe("isOpenRouterDeepSeekV4ModelId", () => {
     expect(isOpenRouterDeepSeekV4ModelId("deepseek/deepseek-v4.1-flash-vision-exp")).toBe(false);
     expect(isOpenRouterDeepSeekV4ModelId("deepseek/deepseek-v41-flash")).toBe(false);
   });
+});
+
+it("strips only routing suffixes, keeping catalog variants", () => {
+  expect(stripOpenRouterRoutingSuffixes("x-ai/grok-4:nitro:online")).toBe("x-ai/grok-4");
+  expect(stripOpenRouterRoutingSuffixes("x-ai/grok-4:free:nitro")).toBe("x-ai/grok-4:free");
+  expect(stripOpenRouterRoutingSuffixes("x-ai/grok-4:thinking")).toBe("x-ai/grok-4:thinking");
 });

@@ -42,7 +42,6 @@ describe("slack socket reconnect loop", () => {
     controller = new AbortController();
     runtime = createRuntimeSpies();
     setStatus.mockClear();
-    // Keep ingress/WAL intervals real; runAllTimersAsync must only drain reconnect timeouts.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   });
   afterEach(() => {
@@ -140,7 +139,6 @@ describe("slack socket reconnect loop", () => {
       if (attempts !== 2) {
         throw new Error("invalid_auth");
       }
-      // Connected once, then the SDK reports an auth failure on the live socket.
       slackTestState.socketModeClient?.emit(
         "unable_to_socket_mode_start",
         new Error("invalid_auth"),
@@ -149,7 +147,6 @@ describe("slack socket reconnect loop", () => {
     const run = start();
     await vi.runAllTimersAsync();
     await expect(run).rejects.toThrow("invalid_auth");
-    // One failure before connection, then three consecutive failures.
     expect(slackTestState.appStartMock).toHaveBeenCalledTimes(4);
     const [first, ...retries] = setStatus.mock.calls
       .filter(([patch]) => patch.lifecycle === "recovering")

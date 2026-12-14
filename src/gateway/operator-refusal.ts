@@ -2,7 +2,6 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
 import { hasGatewayAdminScope } from "./operator-scopes.js";
 
-/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
 export function gatewayInputOriginScopeError(
   client: Parameters<typeof hasGatewayAdminScope>[0],
   trustedSystemInput: boolean | undefined,
@@ -15,10 +14,6 @@ export function gatewayInputOriginScopeError(
 
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
-/**
- * The one owner of refusal text for operator work. A refusal says what was not done, whose
- * access stopped it and why, and the one next step that can help that person.
- */
 const refusalCauses = {
   "access-ended": {
     why: "Your access to this Gateway has ended.",
@@ -126,6 +121,10 @@ const refusalCauses = {
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   },
+  "automation-requester-source-required": {
+    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
+    nextStep: "Open it on the Automations page and enable it again while signed in.",
+  },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",
     nextStep:
@@ -152,21 +151,15 @@ const refusalCauses = {
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
 
-/** The person-facing sentence for one refusal. `action` names the refused work in their words. */
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
-/**
- * The session's timeline line for runs stopped because their starter lost access. Every viewer
- * of the session sees it, so it names the person instead of addressing them.
- */
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
-/** A definite refusal of operator work. Its message is the sentence the person sees. */
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
@@ -177,7 +170,6 @@ export class OperatorRefusalError extends Error {
   }
 }
 
-/** A scheduled run stops once, before inference, when the job's own pinned account is gone. */
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {
     action: "run this automation",
@@ -185,7 +177,6 @@ export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalE
   });
 }
 
-/** The model gets the person's sentence and is told not to retry, so it invents no other reason. */
 export function readOperatorRefusalToolText(error: unknown, toolName: string): string | undefined {
   const refusal = collectNestedErrorCandidates(error).find(
     (candidate) => candidate instanceof OperatorRefusalError,

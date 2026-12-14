@@ -15,7 +15,6 @@ import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDoctorConfig, createDoctorRuntime, mocks } from "./doctor-health.test-support.js";
 
-// Keep the real Doctor config/migration chain; the shared harness isolates service and UI checks.
 vi.doUnmock("../commands/doctor-config-flow.js");
 vi.doUnmock("../commands/doctor-prompter.js");
 vi.doUnmock("../commands/doctor/shared/plugin-runtime-symlinks.js");

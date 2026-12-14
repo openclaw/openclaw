@@ -24,7 +24,6 @@ const categories: Array<{ key: Category; labelKey: string; icon: IconName }> = [
   { key: "automations", labelKey: "automations", icon: "clock" },
 ];
 
-/** Presentation-only navigation over the catalog's existing read, consent and Add owner. */
 export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) {
   const [category, setCategory] = createSignal<Category | null>(null);
   const [selectedName, setSelectedName] = createSignal<string | null>(null);

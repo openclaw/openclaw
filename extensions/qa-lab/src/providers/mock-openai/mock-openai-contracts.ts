@@ -48,9 +48,7 @@ export type QaMockProviderDispatchResult = {
   previewPauseMs?: number;
   previewPause?: () => Promise<void>;
   responsePauseMs?: number;
-  /** Holds an accepted SSE stream open with comment keepalives during the pause. */
   responseKeepaliveMs?: number;
-  /** Writes each output-text delta this many milliseconds apart (paced streaming). */
   deltaIntervalMs?: number;
 };
 
@@ -172,9 +170,7 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   requestKind: MockOpenAiRequestKind;
   compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
   outcome: MockOpenAiRequestOutcome;
-  /** Status actually written by the HTTP transport for an injected failure, not a WebSocket frame. */
   httpStatus?: number;
-  /** Wall-clock time of that HTTP response’s finish event. */
   httpFinishedAt?: number;
   errorCode?: string;
   rawByteLength: number;
@@ -293,17 +289,10 @@ export const QA_WHATSAPP_REPLY_TO_BOT_TRIGGER_MARKER_RE =
 export const QA_WHATSAPP_BATCHED_FINAL_MARKER_RE = /\bWHATSAPP_QA_BATCHED_FINAL_([A-Z0-9]+)\b/u;
 export const QA_SUBAGENT_DIRECT_FALLBACK_PROMPT_RE = /subagent direct fallback qa check/i;
 export const QA_SUBAGENT_DIRECT_FALLBACK_WORKER_RE = /subagent direct fallback worker/i;
-// A message-tool-only group turn that starts detached image generation, calls
-// sessions_yield (which cannot wait for detached media), sends a progress ack,
-// and ends empty. The delayed image keeps the media run pending meanwhile.
 export const QA_YIELD_REJECTION_PROMPT_RE = /yield rejection qa check/i;
 export const QA_YIELD_REJECTION_ACK_MARKER = "QA-YIELD-REJECTION-ACK";
 export const QA_YIELD_REJECTION_IMAGE_PROMPT = "QA yield rejection pending lighthouse image.";
 export const QA_YIELD_REJECTION_IMAGE_DELAY_MS = 4_000;
-// A subagent that yields on its own behalf, then finishes on a later follow-up
-// dispatched to the same paused child session. The worker regex must not match
-// the follow-up text, so the two turns carry deliberately disjoint wording: the
-// kickoff yields, and only the follow-up may finish.
 export const QA_SUBAGENT_SELF_YIELD_WORKER_RE = /subagent self yield qa worker/i;
 export const QA_SUBAGENT_SELF_YIELD_FOLLOW_UP_RE = /subagent self yield qa remote job finished/i;
 export const QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE =
@@ -429,7 +418,6 @@ export function readBody(req: IncomingMessage): Promise<string> {
   return readRequestBodyWithLimit(req, {
     maxBytes: MOCK_OPENAI_MAX_BODY_BYTES,
     timeoutMs: MOCK_OPENAI_BODY_TIMEOUT_MS,
-    // The HTTP handler must deliver the rejection before closing the request.
     destroyOnLimit: false,
   });
 }
@@ -457,8 +445,6 @@ export function isPreviewCompletion(
   event: StreamEvent | AnthropicStreamEvent,
   previous: StreamEvent | AnthropicStreamEvent | undefined,
 ) {
-  // Message builders keep each preview's last delta next to text.done.
-  // Plain answers also finish text, but must not acquire a preview pause.
   return (
     event.type === "response.output_text.done" && previous?.type === "response.output_text.delta"
   );
@@ -495,7 +481,6 @@ export async function writeSse(
     writeSseHeaders(res, completionIndex < 0 ? Buffer.byteLength(body) : undefined);
   }
   if (completionIndex >= 0) {
-    // Flush preview deltas before delaying the final text and completion frames.
     res.write(frames.slice(0, completionIndex).join(""));
     if (pause) {
       await pause();
@@ -507,8 +492,6 @@ export async function writeSse(
 }
 
 export function isRemoteCompactionV2Request(input: ResponsesInputItem[]) {
-  // Codex sends compaction through /responses with a trigger item. Keep it
-  // outside scenario dispatch so maintenance calls never become tool evidence.
   return input.some((item) => item.type === "compaction_trigger");
 }
 

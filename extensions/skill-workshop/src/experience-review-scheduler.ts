@@ -13,7 +13,6 @@ import { resolveSkillWorkshopConfig } from "./config.js";
 import type { ReviewedSkillUse } from "./experience-review-prompt.js";
 import { workshopLog } from "./runtime.js";
 
-/** Model iterations a session accumulates across turns before a review is due. */
 const EXPERIENCE_REVIEW_ITERATION_THRESHOLD = 10;
 const EXPERIENCE_REVIEW_IDLE_MS = 30_000;
 const EXPERIENCE_REVIEW_RETRY_IDLE_MS = 30_000;
@@ -25,7 +24,6 @@ const EXPERIENCE_REVIEW_MAX_SUPPRESSED_RUNS = 1024;
 const EXPERIENCE_REVIEW_BLOCKED_TRIGGERS = new Set(["cron", "heartbeat", "memory", "overflow"]);
 const EXPERIENCE_REVIEW_BLOCKED_SESSION_SEGMENTS = new Set(["acp", "cron", "hook", "subagent"]);
 
-/** The `agent_end` event fields a review reads. */
 type ExperienceReviewAgentEndEvent = {
   messages: unknown[];
   success: boolean;
@@ -34,7 +32,6 @@ type ExperienceReviewAgentEndEvent = {
   skillsUsed?: readonly ReviewedSkillUse[];
 };
 
-/** The finished turn's final transcript entry: `ctx.completedTurn` plus its session. */
 type ExperienceReviewSource = {
   agentId: string;
   sessionKey: string;
@@ -59,26 +56,22 @@ export type SkillExperienceReviewParams = {
   ctx: ExperienceReviewAgentContext;
   config: OpenClawConfig;
   source?: ExperienceReviewSource;
-  /** The foreground turn itself changed a Workshop skill, so its learning is already saved. */
   workshopMutated?: boolean;
 };
 
 export type ExperienceReviewCandidate = {
   ctx: Pick<ExperienceReviewAgentContext, "runId">;
   config: OpenClawConfig;
-  /** The fork owner reads the anchored turn's requester, model and workspace at admission. */
   source: ExperienceReviewSource;
   usedSkills?: ExperienceReviewAgentEndEvent["skillsUsed"];
   turnAborted?: boolean;
 };
 
-/** Starts one delayed callback; the returned function cancels it. */
 type ExperienceReviewTimer = (delayMs: number, run: () => Promise<void> | undefined) => () => void;
 
 type ExperienceReviewSchedulerDeps = {
   isSystemActive: () => boolean | Promise<boolean>;
   runReview: (candidate: ExperienceReviewCandidate, signal: AbortSignal) => Promise<void>;
-  /** Owner of the delayed review work; defaults to an unref'd detached timer. */
   setTimer?: ExperienceReviewTimer;
 };
 
@@ -87,8 +80,6 @@ type PendingExperienceReview = {
   cancelTimer?: () => void;
 };
 
-// This timer outlives the foreground turn that armed it. Create its async resource outside the
-// parent scope so review work admits on the current generation.
 const detachedTimer: ExperienceReviewTimer = (delayMs, run) => {
   const timer = runInDetachedAsyncContext(() => setTimeout(() => void run(), delayMs));
   timer.unref?.();
@@ -96,8 +87,6 @@ const detachedTimer: ExperienceReviewTimer = (delayMs, run) => {
 };
 
 function isEligibleContext(ctx: ExperienceReviewAgentContext): boolean {
-  // Only harnesses that report both the resolved model and the turn's tool names may
-  // schedule. Other runtimes fail closed here.
   if (
     !ctx.toolNames?.includes("skill_workshop") ||
     !ctx.modelProviderId?.trim() ||
@@ -110,7 +99,6 @@ function isEligibleContext(ctx: ExperienceReviewAgentContext): boolean {
     return false;
   }
   const sessionKey = ctx.sessionKey?.trim().toLowerCase();
-  // Background Workshop runs use internal session-effects keys and must never review themselves.
   if (
     !sessionKey ||
     sessionKey.includes("active-memory") ||
@@ -123,11 +111,6 @@ function isEligibleContext(ctx: ExperienceReviewAgentContext): boolean {
     .some((segment) => EXPERIENCE_REVIEW_BLOCKED_SESSION_SEGMENTS.has(segment));
 }
 
-/**
- * Provider-reported iterations win; otherwise count assistant messages after the last user
- * message. A zero report is no report: Codex counts only raw response events, which resumed
- * threads do not emit.
- */
 function resolveTurnModelIterations(params: SkillExperienceReviewParams): number {
   const reported = params.event.modelIterations;
   if (reported !== undefined && Number.isSafeInteger(reported) && reported > 0) {
@@ -147,17 +130,9 @@ function resolveTurnModelIterations(params: SkillExperienceReviewParams): number
   return count;
 }
 
-/**
- * Counts model iterations per (agent, session) across turns and queues one background review
- * after 10 iterations since its last queued review or its last own Workshop edit.
- * Reviews wait for a quiet period and run one at a time.
- */
 export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSchedulerDeps) {
   const iterationsBySession = new Map<string, number>();
   const pendingBySession = new Map<string, PendingExperienceReview>();
-  // Explicit stop happens before the stopped turn aborts, and its own agent_end
-  // still arrives as an aborted completion. Suppress that exact run once instead
-  // of keeping a session-level block that would starve later turns.
   const stoppedRunIds = new Map<string, true>();
   let reviewInFlight = false;
   let inFlightKey: string | undefined;
@@ -165,8 +140,6 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
   let cooldownUntil = 0;
   let rateLimitBackoffMs = 0;
   const deferForRateLimit = () => {
-    // One saturated organization can affect every agent/model. Do not let the
-    // next queued session replace the failed review with another paid attempt.
     const now = Date.now();
     if (now < cooldownUntil) {
       cooldownUntil = now + rateLimitBackoffMs;
@@ -181,14 +154,11 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
 
   const arm = (key: string, pending: PendingExperienceReview, delayMs: number) => {
     pending.cancelTimer?.();
-    // Returns the review's settlement so the timer's owner keeps the work until it ends.
     const timerCallback = (): Promise<void> | undefined => {
       if (pendingBySession.get(key) !== pending) {
         return undefined;
       }
       pending.cancelTimer = undefined;
-      // The catch below classifies the settled error after this callback's own
-      // finally has run, so retain the controller's abort state here.
       let reviewSignal: AbortSignal | undefined;
       return (async () => {
         const active = await deps.isSystemActive();
@@ -225,8 +195,6 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
         const expectedCancellation =
           isExpectedRunCancellation(error) ||
           (error instanceof Error && error.name === "AbortError");
-        // An aborted review can still fail its independent cleanup. Keep the existing
-        // classifier protection: that aggregate is a real failure, never a cancellation.
         const cleanupFailure = error instanceof AggregateError && !expectedCancellation;
         if (!cleanupFailure && (reviewSignal?.aborted || expectedCancellation)) {
           workshopLog().debug(`skill experience review cancelled: ${formatErrorMessage(error)}`);
@@ -248,11 +216,6 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
     iterationsBySession.delete(key);
   };
 
-  /**
-   * Suppresses one explicit stop's run ids until their own aborted agent_end arrives.
-   * Entries are consumed by that completion, so a later turn for the same session
-   * schedules normally; the bounded map only guards against a completion that never comes.
-   */
   const suppressRuns = (runIds: Iterable<string>): void => {
     for (const runId of runIds) {
       const normalized = runId.trim();
@@ -271,10 +234,6 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
     return true;
   };
 
-  /**
-   * Drops one session's queued review and aborts its in-flight review after an
-   * explicit stop. Counters reset so a later turn can schedule fresh learning.
-   */
   const cancelSession = (params: { agentId: string; sessionKey: string }): void => {
     const key = JSON.stringify([params.agentId, params.sessionKey]);
     cancel(key);
@@ -296,22 +255,16 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
       ) {
         return;
       }
-      // Unqualified keys such as global still belong to one foreground agent.
       const key = JSON.stringify([params.ctx.agentId, sessionKey]);
-      // Stop suppression precedes the aborted turn's own agent_end. Drop anything
-      // this session queued, but never arm the stopped run or a later session flag.
       if (consumeSuppressedRun(params.ctx.runId)) {
         cancel(key);
         workshopLog().debug(`experience review skipped: reason=stopped-run session=${sessionKey}`);
         return;
       }
       const existing = pendingBySession.get(key);
-      // Quiet time follows all later foreground work in the session.
       if (existing) {
         arm(key, existing, EXPERIENCE_REVIEW_IDLE_MS);
       }
-      // Errored completions (provider/prompt failures) are environment noise, not
-      // learnable evidence. User aborts carry no error and stay eligible.
       if (typeof params.event.error === "string" && params.event.error.trim() !== "") {
         if (resolveFailoverReasonFromError(new Error(params.event.error)) === "rate_limit") {
           deferForRateLimit();
@@ -331,7 +284,6 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
         );
         return;
       }
-      // The foreground turn already saved its learning; an older queued review is stale.
       if (params.workshopMutated) {
         cancel(key);
         return;
@@ -339,7 +291,6 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
       const iterations = (iterationsBySession.get(key) ?? 0) + resolveTurnModelIterations(params);
       iterationsBySession.delete(key);
       if (iterations < EXPERIENCE_REVIEW_ITERATION_THRESHOLD) {
-        // Re-insert so the least recently active session is the one pruned.
         iterationsBySession.set(key, iterations);
         pruneMapToMaxSize(iterationsBySession, EXPERIENCE_REVIEW_MAX_COUNTERS);
         return;

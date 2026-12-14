@@ -1,5 +1,3 @@
-// Bounds the non-isolated Gateway server project before its shared module graph
-// exhausts memory on Node or Bun.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +10,6 @@ import {
   resolveExplicitVitestMode,
 } from "./vitest-cli-mode.mts";
 
-// Two workers with at most 16 files per process peaked at 10.94 GiB on four CPUs.
 const GATEWAY_SERVER_TEST_FILE_LIMIT = 16;
 
 function normalizePath(value: string): string {
@@ -65,8 +62,6 @@ export function createGatewayServerTestTargetChunks(
   env: NodeJS.ProcessEnv = {},
   includePatterns?: readonly string[] | null,
 ): string[][] {
-  // Native sharding must see the whole selection before runtime filtering.
-  // Stateful/output modifiers likewise retain their single-invocation semantics.
   if (
     hasNonRunVitestSubcommand(args) ||
     resolveExplicitVitestMode(args) === "watch" ||

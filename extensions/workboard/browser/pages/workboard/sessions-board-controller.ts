@@ -8,11 +8,11 @@ import type {
   WorkboardSessionsBoardView,
 } from "@openclaw/workboard-contract";
 import type { ControlUiHost, ControlUiSession } from "openclaw/plugin-sdk/control-ui";
+import { isWorkboardReadRefused } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { normalizeWorkboardChange } from "../../lib/workboard/change-payload.ts";
 
-/** Optional host contract supplied by the shared page dock owner. */
 type BoardDockHost = ControlUiHost & {
   dock?: {
     openSession: (params: {
@@ -31,9 +31,9 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   let active = false;
   let generation = 0;
   let attempted = false;
+  let readRefused = false;
   let pending: Promise<boolean> | undefined;
   let snapshot: WorkboardSessionsBoardRead | undefined;
-  // Board metadata survives people-filter changes; session emptiness needs its own accepted read.
   let sessionsLoaded = false;
   let revision: WorkboardSessionsBoardRevision | undefined;
   let error: string | undefined;
@@ -52,6 +52,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
   let restoredBoardId: string | undefined;
   const invalidate = () => {
     generation += 1;
+    readRefused = false;
     writing = undefined;
     pending = undefined;
     revision = undefined;
@@ -60,8 +61,6 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     gatewayId && viewerProfileId
       ? `openclaw.workboard.sessions.people:${JSON.stringify([gatewayId, viewerProfileId, id])}`
       : undefined;
-  // The preference scope follows the live connection: a reconnect within one mount may
-  // belong to another viewer or Gateway, so identity reloads whenever the view activates.
   const resetIdentity = () => {
     identityLoad = undefined;
     gatewayId = undefined;
@@ -88,11 +87,8 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       if (saved === "me" || (saved?.startsWith("profile:") && saved.length > 8)) {
         peopleFilter = saved;
       }
-    } catch {
-      // Browser storage is optional; the current view remains usable without it.
-    }
+    } catch {}
   };
-  // Retain the created conversation if saving its reference fails, so Retry never creates a duplicate.
   let createdConversation: { boardId: string; sessionKey: string; agentId: string } | undefined;
   const current = (id: string, receipt: number) =>
     active &&
@@ -159,7 +155,6 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
                 rowRevision = page.revision;
               }
             }
-            // A refresh restores the loaded window, while Load more requests just one page.
             if (more || !page.nextCursor || sessions.size >= (previous?.sessions.length ?? 0)) {
               break;
             }
@@ -172,18 +167,19 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           }
           snapshot = { ...result, sessions: [...sessions.values()], nextCursor: page.nextCursor };
           if (writing?.move) {
-            // Cursors read fresh projections. Publish the target row's clock only with its window.
             writing.rowRevision = rowRevision;
           }
         }
         if (!more) {
           revision = result.revision;
         }
+        readRefused = false;
         sessionsLoaded = true;
         error = undefined;
         return true;
       } catch (cause) {
         if (current(id, receipt)) {
+          readRefused = isWorkboardReadRefused(cause, "workboard.sessionsBoard.read");
           error = formatUiError(cause);
         }
         return false;
@@ -246,6 +242,9 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     get snapshot() {
       return snapshot;
     },
+    get readRefused() {
+      return readRefused;
+    },
     get sessionsLoaded() {
       return sessionsLoaded;
     },
@@ -265,9 +264,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         if (key) {
           localStorage.setItem(key, value);
         }
-      } catch {
-        // Keep the selection for this mounted view if storage is unavailable.
-      }
+      } catch {}
       invalidate();
       snapshot = snapshot ? { ...snapshot, sessions: [], nextCursor: undefined } : undefined;
       sessionsLoaded = false;
@@ -350,7 +347,6 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
               sessionKey,
               columnId,
             });
-          // Settle an overlapping scoped read before deciding whether the move adds newer facts.
           if (current(id, receipt) && pending) {
             await pending;
           }
@@ -369,8 +365,6 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           ) {
             return;
           }
-          // Move and read share the board clock, not the scoped read's conditional token.
-          // Only update placement; the scoped read owns membership and facts.
           snapshot = {
             ...snapshot,
             sessions: snapshot.sessions.map((entry) =>
@@ -394,7 +388,6 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           ...scope,
           hiddenSessionKeys: [...new Set([...(scope.hiddenSessionKeys ?? []), sessionKey])],
         };
-        // Hiding takes effect at once; the read that follows the write reconciles the board.
         snapshot = {
           ...previous,
           board: { ...previous.board, sessions: { ...previous.board.sessions, scope: nextScope } },

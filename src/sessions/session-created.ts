@@ -31,7 +31,6 @@ function reportCreationSignalFailure(error: unknown): void {
   log.warn(`failed to record session creation: ${String(error)}`);
 }
 
-/** Notify Home of a new logical session and record its trusted creation attribution. */
 export async function recordSessionCreated(
   cfg: OpenClawConfig,
   params: {
@@ -89,7 +88,6 @@ function noticeLabel(value: string | undefined): string | undefined {
   return text ? truncateUtf16Safe(text, 200) : undefined;
 }
 
-/** Creation awareness is one ambient notice, not a subscription to future session activity. */
 async function enqueueSessionCreatedNotice(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -144,8 +142,6 @@ async function enqueueSessionCreatedNotice(params: {
   const pending = peekSystemEventEntries(options.sessionKey).find(
     (event) => event.contextKey === options.contextKey,
   );
-  // JSON metadata has no literal blank lines, so each wrapped record stays intact.
-  // The queue owns the batch lifetime; read it after store preparation, without another await.
   const notices = pending?.text.split("\n\n").slice(1) ?? [];
   const notice = wrapPromptDataBlock({
     label: "New session created",

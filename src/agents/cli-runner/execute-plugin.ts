@@ -3,14 +3,10 @@ import path from "node:path";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveExecutablePath } from "../../infra/executable-path.js";
-import {
-  resolveWindowsExecutablePath,
-  resolveWindowsSpawnProgramCandidate,
-} from "../../plugin-sdk/windows-spawn.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecute,
+  CliBackendInputImage,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
@@ -46,6 +42,7 @@ import { closePluginIterator, waitForIteratorValue } from "./execute-plugin-iter
 import { bindCliTurnStatus } from "./execute-plugin-status.js";
 import { createCliPluginWatchdog } from "./execute-plugin-watchdog.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
+import { resolveCliExecutionInvocation } from "./execution-command.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
 import { recordCliSubmittedInput } from "./input-attribution.js";
@@ -57,17 +54,12 @@ function denyTool(message: string): CliBackendToolPermissionResult {
   return { behavior: "deny", message };
 }
 
-// OpenClaw answers Claude's permission requests, including for third-party MCP tools. It allows a
-// call that is available to this run and passes plugins' before_tool_call policy; exec policy and
-// approvals do not apply.
 function createPluginToolPermissionHandler(params: {
   context: PreparedCliRunContext;
   abortSignal: AbortSignal;
 }): (request: CliBackendToolPermissionRequest) => Promise<CliBackendToolPermissionResult> {
   const run = params.context.params;
 
-  // Native tool requests belong to this already-admitted turn: authority was checked when the
-  // turn started, and a revocation applies to the next turn. Only Stop ends the turn early.
   return async (request) => {
     const signal = request.abortSignal
       ? AbortSignal.any([params.abortSignal, request.abortSignal])
@@ -87,7 +79,6 @@ function createPluginToolPermissionHandler(params: {
       return denyTool(`OpenClaw denied native tool ${toolName}: it is unavailable to this run.`);
     }
 
-    // Provider schemas are not policy schemas: match canonical names and file operands.
     const canonicalToolName = normalizeCliToolName(toolName);
     if (params.context.hostOwnedTools?.includes(canonicalToolName)) {
       return denyTool(`Use OpenClaw ${canonicalToolName}; its native equivalent is unavailable.`);
@@ -160,7 +151,6 @@ function createPluginToolPermissionHandler(params: {
       return denyTool("OpenClaw denied native tool use: before_tool_call returned invalid input.");
     }
     let toolInput = hookResult.params;
-    // SDK permission replies must return the native schema, never policy-only aliases.
     if (nativeFileTool) {
       if (typeof toolInput.path !== "string") {
         return denyTool("OpenClaw denied native file tool use: invalid rewritten file path.");
@@ -214,8 +204,6 @@ function createPluginToolPermissionHandler(params: {
       }
     }
 
-    // Schema discovery has no file, shell, or remote execution authority. Tool calls
-    // discovered this way still return through the MCP grant and normal tool policy.
     if (!discoveryOnly) {
       recordAdjustedParamsForToolCall(request.toolCallId, toolInput, run.runId);
     }
@@ -315,7 +303,6 @@ function createPluginUserInputHandler(params: {
   };
 }
 
-/** Runs a prepared plugin transport while keeping cancellation and approvals host-owned. */
 export async function executePluginOwnedProcess(params: {
   context: PreparedCliRunContext;
   execute: CliBackendExecute;
@@ -324,6 +311,7 @@ export async function executePluginOwnedProcess(params: {
   executionArgs: readonly string[];
   env: Record<string, string>;
   prompt: string;
+  images?: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   useResume: boolean;
   forceNewSession?: boolean;
@@ -343,7 +331,9 @@ export async function executePluginOwnedProcess(params: {
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
     waitForTurnInterrupt?: () => Promise<void>;
-    onInputSubmitted?: () => void;
+    onInputSubmitted?: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => void;
   };
   liveSession?: {
     requiredGeneration?: string;
@@ -352,26 +342,12 @@ export async function executePluginOwnedProcess(params: {
 }): Promise<RunExit> {
   const run = params.context.params;
   const cwd = params.context.cwd ?? params.context.workspaceDir;
-  const executable =
-    process.platform === "win32"
-      ? resolveWindowsExecutablePath(params.executionCommand, params.env, cwd)
-      : params.executionCommand;
-  let command = resolveExecutablePath(executable, { cwd, env: params.env });
-  if (!command) {
-    throw new Error(`CLI backend executable could not be resolved: ${params.executionCommand}`);
-  }
-  let executionArgs = params.executionArgs;
-  if (process.platform === "win32") {
-    const program = resolveWindowsSpawnProgramCandidate({ command, env: params.env });
-    // npm launchers need the child PATH's Node, not a packaged OpenClaw executable.
-    command =
-      program.resolution === "node-entrypoint"
-        ? resolveWindowsExecutablePath("node", params.env, cwd)
-        : program.command;
-    if (program.leadingArgv.length > 0) {
-      executionArgs = [...program.leadingArgv, ...executionArgs];
-    }
-  }
+  const { command, leadingArgv } = resolveCliExecutionInvocation({
+    command: params.executionCommand,
+    cwd,
+    env: params.env,
+  });
+  const executionArgs = [...leadingArgv, ...params.executionArgs];
 
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -379,8 +355,6 @@ export async function executePluginOwnedProcess(params: {
     ? AbortSignal.any([controller.signal, run.abortSignal])
     : controller.signal;
   const termination: { reason: TerminationReason } = { reason: "exit" };
-  // Normal cleanup closes native callbacks; MCP results retain their admitted
-  // caller through the capture drain. Cancellation and timeouts still close both.
   const assertCaptureCurrent = () => {
     run.abortSignal?.throwIfAborted();
     if (termination.reason !== "exit") {
@@ -394,13 +368,7 @@ export async function executePluginOwnedProcess(params: {
     replayUnsafe: false,
   };
   const reportOutstandingWork = () => {
-    // Parsed tools are deliberately absent here: diagnostics tracks them itself via
-    // tool.execution.started, which makes activeWorkKind "tool_call" and takes the
-    // blocked-tool branch before the backend deadline is ever consulted. Counting
-    // them again would double-report the same work.
     const toolWork = outstanding.approvals > 0 || outstanding.background > 0;
-    // Compaction joins the same report tool work already made, so diagnostics recovery
-    // holds a silent compaction open exactly as long as it holds a blocked tool call.
     params.onOutstandingWorkChange?.(toolWork || (params.compactionActive?.() ?? false));
   };
   const updatePendingApproval = (delta: number) => {
@@ -422,8 +390,6 @@ export async function executePluginOwnedProcess(params: {
         return turnStatus;
       },
       get supportsQueueMessageImages() {
-        // A fresh turn runs the image policy with the incoming sender's context.
-        // Native steering has no equivalent before_agent_run gate.
         return messageInjection?.acceptsImages === true && !hasGlobalHooks("before_agent_run");
       },
       supportsTranscriptCommitWait: true,
@@ -439,7 +405,7 @@ export async function executePluginOwnedProcess(params: {
               recorder && getUserTurnTranscriptAdmissionOwner(recorder),
             );
           }
-          params.mcpCapture?.onInputSubmitted?.();
+          params.mcpCapture?.onInputSubmitted?.(recorder);
         },
       }),
     },
@@ -509,8 +475,6 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
-    // Warm transports retain their first turn's async context. Bind every host
-    // callback here so reused transports enter the current turn's source scope.
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -518,9 +482,8 @@ export async function executePluginOwnedProcess(params: {
       cwd,
       env: params.env,
       prompt: params.prompt,
+      images: params.images,
       ...(params.promptContext ? { promptContext: params.promptContext } : {}),
-      // The recorded fork task owns its chat row, including when the native image receipt
-      // is too large for history import to recover the task text.
       ...(run.promptOrigin === "host" ||
       isHostGeneratedInputProvenance(run.inputProvenance) ||
       (params.promptContext?.forkInputImages?.length &&
@@ -655,8 +618,6 @@ export async function executePluginOwnedProcess(params: {
     params.setOnActiveLoopbackAskUserDeadlineChange?.(undefined);
     params.setOnCompactionActiveChange?.(undefined);
     params.onOutstandingWorkChange?.(false);
-    // Permission callbacks can be retained by the plugin or its subprocess.
-    // Closing the turn fences those capabilities before any outer cleanup runs.
     controller.abort(new Error("CLI plugin runtime turn is no longer active."));
     detachReplyBackend?.();
     await closePluginIterator(iterator);

@@ -217,8 +217,6 @@ describe("delivery queue pending terminal transition", () => {
         "completed",
       );
       const retainedIds = (ownerQueue: string) => rowIds(db, ownerQueue);
-      // A missing-id lookup must stay on the primary-key path and leave the
-      // backfilled over-cap group untouched.
       expect(status("missing")).toBeUndefined();
       expect(retainedIds(queueName)).toEqual(ids.toSorted());
       const originalPrepare = db.prepare.bind(db);
@@ -230,7 +228,6 @@ describe("delivery queue pending terminal transition", () => {
           statement.run = new Proxy(statement.run.bind(statement), {
             apply(invoke, receiver: StatementSync, args) {
               const result = Reflect.apply(invoke, receiver, args);
-              // Capture bindings before the executor releases the statement.
               pruningQueries.set(statement, statement.expandedSQL);
               return result;
             },

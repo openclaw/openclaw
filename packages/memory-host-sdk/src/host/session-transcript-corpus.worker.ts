@@ -87,6 +87,7 @@ function projectSessionTranscriptCorpusEntries(
     agentId: normalizedAgentId,
     env,
     hydrateSkillPromptRefs: false,
+    includeParticipants: false,
     projection: "list",
     readConsistency: "latest",
     storePath: databasePath,
@@ -113,8 +114,6 @@ function projectSessionTranscriptCorpusEntries(
         )
       : []),
   ];
-  // Current metadata can lose a captured owner, but cannot establish ownership of
-  // transcript bytes that predate provenance capture. Use each window's recorded facts.
   const pluginOwnersBySessionId = new Map<string, string>();
   for (const instance of ownershipInstances) {
     if (instance.provenanceKnown && instance.entry.pluginOwnerId) {
@@ -193,7 +192,6 @@ function projectSessionTranscriptCorpusEntries(
     if (!sessionId) {
       continue;
     }
-    // Archives follow the last listed owner, including agents excluded from this inventory.
     entryOwnersBySessionId.set(sessionId, ownerAgentId);
     if (ownerAgentId !== normalizedAgentId) {
       continue;
@@ -216,7 +214,6 @@ function projectSessionTranscriptCorpusEntries(
         continue;
       }
       const { sessionKey, ownerAgentId } = resolveSessionOwnership(instance.sessionKey);
-      // Retained rows need captured ownership before historical ingestion.
       if (
         ownerAgentId !== normalizedAgentId ||
         !instance.provenanceKnown ||
@@ -284,7 +281,6 @@ function readCorpusSessionEntries(
   return listSessionEntriesReadOnly(input, { continuation });
 }
 
-/** Project inventory in the admitted reader; only corpus metadata crosses the worker boundary. */
 export function readSessionTranscriptCorpusInventory(
   scope: SessionTranscriptCorpusScope,
   options: SessionTranscriptCorpusOptions,

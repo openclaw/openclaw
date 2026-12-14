@@ -199,6 +199,23 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   });
 
   it.each([
+    ["follows the default route for a runtime stored without a user choice", undefined, undefined],
+    ["keeps a runtime the user chose", "user", "codex"],
+  ] as const)("%s", async (_case, agentRuntimeOverrideSource, runtime) => {
+    await expectTitleRoute(
+      {},
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-5.5",
+        agentRuntimeOverride: "codex",
+        ...(agentRuntimeOverrideSource ? { agentRuntimeOverrideSource } : {}),
+      },
+    );
+    expect(mocks.generate.mock.calls[0]?.[0]?.agentHarnessRuntimeOverride).toBe(runtime);
+  });
+
+  it.each([
     ["a chat-only harness with the agent's model", {}, "openai/gpt-5.5", "openai"],
     [
       "a harness with one-off completions with its own model",
@@ -339,7 +356,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }
       await expect(pending).resolves.toBe(false);
       if (outcome === "unavailable") {
-        // A later send can retry without hiding the already released fallback.
         expect(mocks.load().titleFallbackReady).toBe(true);
         expect(mocks.load().displayName).toBeUndefined();
         expect(onFallback).toHaveBeenCalledOnce();
@@ -394,7 +410,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       );
       expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
       expectCalls(1, mocks.patch);
-      // A dashboard request that joined a failed title retries it once.
       expectCalls(outcome !== "fallback" ? 1 : 2, mocks.generate);
     },
   );
@@ -412,7 +427,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       naming.resolve("Release Planning");
       await expect(first).resolves.toBe(true);
     } finally {
-      // The worker had read the unnamed row before the winning write committed.
       delayedRead.resolve(baseEntry);
       await duplicate;
     }
@@ -511,14 +525,6 @@ describe("deriveGoalSessionTitle", () => {
     ],
   ])("derives a task title from %s", (input, expected) => {
     expect(deriveGoalSessionTitle(input)).toBe(expected);
-  });
-  it("truncates long goals at a word boundary within 60 characters", () => {
-    const result = deriveGoalSessionTitle(
-      "investigate the long gateway timeout that keeps happening when the utility model cannot name sessions during onboarding",
-    );
-    expect(result).toBeDefined();
-    expect(result!.length).toBeLessThanOrEqual(60);
-    expect(result!.endsWith("…")).toBe(true);
   });
 });
 

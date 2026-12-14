@@ -14,10 +14,6 @@ function normalizeMSTeamsApproverId(value: string | number): string | undefined 
   return id && MSTEAMS_ID_RE.test(id) ? id : undefined;
 }
 
-/**
- * Teams sends to `user:<id>` reuse or open the bot's 1:1 chat. Ids are Entra
- * object ids or Bot Framework `29:` user ids.
- */
 export function resolveMSTeamsDirectTarget(params: {
   senderId: string;
 }): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
@@ -59,8 +55,6 @@ export const msTeamsApprovalAuth: typeof msTeamsApproval.approvalAuth = {
         reason: "Microsoft Teams approval account is disabled or unavailable.",
       };
     }
-    // Gateway settlement calls this owner again with current config. Return the
-    // shared result intact so empty-approver same-chat authorization keeps its marker.
     return msTeamsApproval.approvalAuth.authorizeActorAction(params);
   },
 };

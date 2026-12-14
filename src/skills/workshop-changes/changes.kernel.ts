@@ -8,7 +8,6 @@ import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
 
-// The table's CHECK constraints admit only these values.
 const WORKSHOP_CHANGE_ACTIONS = [
   "create",
   "patch",
@@ -36,9 +35,7 @@ export type WorkshopChange = {
   skillName: string;
   action: WorkshopChangeAction;
   actor: WorkshopActor;
-  /** One short human line, e.g. "patched step 3" or "created: <description>". */
   summary: string;
-  /** Snapshot taken before the change; absent when nothing existed to snapshot. */
   versionId?: string;
   sessionKey?: string;
   runId?: string;
@@ -70,7 +67,6 @@ export type WorkshopChangesQuery = {
   runId?: string;
 };
 
-/** Appends one change and keeps the newest rows per agent. */
 export function recordWorkshopChangeInDatabase(
   database: OpenClawStateDatabase,
   change: WorkshopChange,
@@ -105,7 +101,6 @@ export function recordWorkshopChangeInDatabase(
       created_at_ms: change.createdAtMs,
     })),
   );
-  // Keep one activity time per live skill in the same transaction as the public change.
   if (change.action === "archive") {
     executeSqliteQuerySync(
       db,
@@ -171,7 +166,6 @@ export function readWorkshopActivityInDatabase(
   return rows[0]?.changed_at_ms ?? null;
 }
 
-/** Newest first; a database that never recorded a change has no table yet. */
 export function listWorkshopChangesInDatabase(
   db: EngineConnection,
   query: WorkshopChangesQuery,
@@ -195,7 +189,6 @@ export function listWorkshopChangesInDatabase(
     select.orderBy("created_at_ms", "desc").orderBy("cursor_id", "desc").limit(query.limit),
   ).rows;
   return rows.flatMap((row) => {
-    // The table CHECK constraints admit only these values; skip anything a future writer adds.
     if (!isWorkshopChangeAction(row.action) || !isWorkshopActor(row.actor)) {
       return [];
     }

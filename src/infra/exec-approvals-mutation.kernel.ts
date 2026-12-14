@@ -17,7 +17,6 @@ export type ExecApprovalsUpdate =
       policy: Pick<ExecApprovalsDefaults, "security" | "ask" | "askFallback">;
     };
 
-/** Apply the requested edit to the transaction's current policy, never a host callback. */
 export function applyExecApprovalsUpdate(
   file: ExecApprovalsFile,
   update: ExecApprovalsUpdate,
@@ -34,7 +33,6 @@ export function applyExecApprovalsUpdate(
   const currentDefaults = resolveExecApprovalsFromFileInternal({ file }).defaults;
   const next = structuredClone(file);
   let changed = false;
-  // A whole-file rollback lost its CAS. Revert only unchanged fields without loosening policy.
   for (const field of ["security", "ask", "askFallback"] as const) {
     const currentValue = file.defaults?.[field];
     const originalValue = update.original.defaults?.[field];

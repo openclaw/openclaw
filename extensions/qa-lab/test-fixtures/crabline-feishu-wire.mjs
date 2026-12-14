@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-// Resolve the real dependency owner without adding a test-only package export.
 const entry = import.meta.resolve("@openclaw/crabline");
 const { encodeFeishuFrame, decodeFeishuFrame, feishuHeader } = await import(
   new URL("./servers/feishu-wire.js", entry).href

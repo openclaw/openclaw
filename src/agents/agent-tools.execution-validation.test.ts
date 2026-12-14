@@ -24,7 +24,6 @@ it.each([false, true])(
         }
       });
       if (reject) {
-        // Vitest retains async-assertion diagnostic stacks until this test finishes.
         await rejects(operation, { message: "tool failed" });
       } else {
         await operation;
@@ -33,7 +32,6 @@ it.each([false, true])(
     }
     const completed = await Promise.all(Array.from({ length: 20 }, completeInvocation));
     const control = new WeakRef({});
-    // JSC can conservatively retain the last rejected frame on a resumed microtask stack.
     await new Promise<void>((resolve) => {
       setTimeout(() => {
         forceFullGc();
@@ -42,7 +40,6 @@ it.each([false, true])(
     });
     expect(control.deref()).toBeUndefined();
     expect(completed.filter(({ reference }) => reference.deref())).toHaveLength(0);
-    // Retiring the closure must not turn an inherited validation scope into a bypass.
     await expect(
       completed[0]!.retainedFrame(() => validateToolExecutionParams("finished", {})),
     ).rejects.toThrow("Tool execution validation scope is closed");

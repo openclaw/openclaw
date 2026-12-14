@@ -102,8 +102,6 @@ afterEach(() => {
   vi.useRealTimers();
   backend.onFirstAudio = () => {};
   process.argv = originalArgv;
-  // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun exitCode fix ships.
-  // TODO(bun): Bun does not currently clear a nonzero process.exitCode when assigned undefined.
   process.exitCode = originalExitCode ?? 0;
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -173,7 +171,6 @@ it.each<[string, string, number, boolean, boolean]>([
 
     const firstAudio = createDeferred();
     backend.onFirstAudio = () => firstAudio.resolve();
-    // Let imports reach streaming before advancing the pacing and close-observation timers.
     await runSmoke(firstAudio.promise, "sending backend audio");
     expect(output).toHaveBeenCalledWith(
       `openai-webrtc-browser: ${ok ? "ok" : "failed"}`,

@@ -85,7 +85,6 @@ describe("SearchableSelectList", () => {
 
   it("omits the description layout at width 40", () => {
     const list = makeList([item("one", "desc"), item("two", "desc")]);
-    // Use the non-selected description's style to observe the layout boundary.
     list.handleInput("\x1b[B");
     expect(render(list, 40)).not.toContain("(desc)");
   });

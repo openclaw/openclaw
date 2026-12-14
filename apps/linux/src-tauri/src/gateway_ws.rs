@@ -71,7 +71,7 @@ pub(crate) enum ConfirmedTerminalReply {
     Stopped,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
@@ -696,6 +696,21 @@ impl GatewayClient {
 
     pub fn configure(&self, app: &AppHandle, config: GatewayWsConfig) {
         self.set_configuration(app, Some(config));
+    }
+
+    pub fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+        let unchanged = self
+            .inner
+            .config
+            .lock()
+            .expect("gateway config mutex poisoned")
+            .config
+            .as_ref()
+            == Some(config);
+        if unchanged && !self.is_connected() {
+            self.resume_reconnect();
+        }
+        unchanged
     }
 
     pub fn clear_configuration(&self, app: &AppHandle) {
@@ -4363,6 +4378,25 @@ esac
                 })
             );
         }
+    }
+
+    #[test]
+    fn local_recovery_resumes_only_the_unchanged_gateway() {
+        let client = GatewayClient::new();
+        let url = "ws://localhost".into();
+        let mut config = GatewayWsConfig::new(url, None, None, None, GatewayOwnership::Local);
+        let owner = client.replace_configuration(Some(config.clone()));
+        let (commands, mut receiver) = mpsc::channel(1);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+
+        assert!(client.resume_if_configured(&config));
+        assert_eq!(client.generation().0, owner);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(DriverCommand::Reconfigure)
+        ));
+        config.token = Some("rotated".into());
+        assert!(!client.resume_if_configured(&config));
     }
 
     #[tokio::test]

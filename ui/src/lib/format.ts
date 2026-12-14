@@ -44,8 +44,6 @@ let localeFormatters:
 
 function getLocaleFormatters() {
   const locale = i18n.getLocale();
-  // Keep one locale's closed unit set; switching languages releases the old
-  // formatters without retaining labels or subscribing to component lifetimes.
   if (localeFormatters?.locale !== locale) {
     localeFormatters = { locale, units: {}, numbers: new Map() };
   }
@@ -134,9 +132,7 @@ export function formatUnknownText(value: unknown, jsonIndent?: number): string {
     if (serialized !== undefined) {
       return serialized;
     }
-  } catch {
-    // Fall back when value is not JSON-serializable.
-  }
+  } catch {}
   if (value instanceof Error) {
     return formatUiError(value);
   }
@@ -147,7 +143,6 @@ export function formatMs(ms?: number | null): string {
   return createMsFormatter()(ms);
 }
 
-/** {@link formatMs} for tight rows: today reads as the time alone, this year omits the year. */
 export function formatCompactMs(ms?: number | null): string {
   return createCompactMsFormatter()(ms);
 }
@@ -162,9 +157,6 @@ const DEFAULT_MS_FORMAT: Intl.DateTimeFormatOptions = {
 const YEAR_FIELDS = new Set(["era", "year"]);
 const DATE_FIELDS = new Set([...YEAR_FIELDS, "month", "day", "weekday", "dateStyle"]);
 
-/** Same-day timestamps keep only the caller's time fields, and same-year ones drop the year;
- * anything else keeps every field. Options must include time fields and the viewer's zone.
- */
 export function createCompactMsFormatter(
   options: Intl.DateTimeFormatOptions = DEFAULT_MS_FORMAT,
   fallback?: string,
@@ -173,7 +165,6 @@ export function createCompactMsFormatter(
     Object.fromEntries(Object.entries(options).filter(([field]) => !fields.has(field)));
   const formatters = {
     full: createMsFormatter(options, fallback),
-    // Style presets choose their own year, so only explicit fields can drop it.
     year: options.dateStyle ? undefined : createMsFormatter(without(YEAR_FIELDS), fallback),
     day: createMsFormatter(without(DATE_FIELDS), fallback),
   };
@@ -192,9 +183,6 @@ export function createCompactMsFormatter(
   };
 }
 
-/** Reuse within one render so the next render picks up locale and system timezone changes.
- * Explicit options replace the default minute-precision fields.
- */
 export function createMsFormatter(
   options?: Intl.DateTimeFormatOptions,
   fallback?: string,
@@ -268,7 +256,6 @@ export function toNumber(value: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-/** Formats USD using the UI locale, retaining the caller's scale-specific precision. */
 export function formatCost(cost: number | null | undefined): string {
   const value = cost != null && Number.isFinite(cost) && cost !== 0 ? cost : 0;
   const digits = value === 0 ? 2 : value < 0.01 ? 4 : value < 1 ? 3 : 2;
@@ -304,7 +291,6 @@ export function formatDateTimeRangeMs(first: number, last: number): string {
   }).formatRange(first, last);
 }
 
-// Keep token presentation consistent across UI session and usage surfaces.
 export function formatCompactTokenCount(
   tokens: number | null | undefined,
   options: {

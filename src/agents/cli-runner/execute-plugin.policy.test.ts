@@ -154,7 +154,6 @@ afterEach(() => {
 
 describe("plugin-owned CLI native tool policy", () => {
   it("uses the admitted turn policy when a warm transport retains a retired generation", async () => {
-    // Generation policy, not cold worker startup, owns this fixture's outcome.
     vi.useFakeTimers({ toFake: ["Date"] });
     const oldHook = vi.fn();
     const previous = createMockPluginRegistry([
@@ -597,8 +596,6 @@ describe("plugin-owned CLI same-turn input", () => {
       await expect(queue("refused", optionsFor(refused, "refused"))).rejects.toThrow(
         "native refused",
       );
-      // The input already reached the model: a transcript failure must not become a
-      // replay, but it must not pass for a committed one either.
       await expect(queue("failing", optionsFor(failing, "failing"))).resolves.toMatchObject({
         transcriptCommit: "unconfirmed",
         errorMessage: expect.stringContaining("transcript store unavailable"),
@@ -637,7 +634,6 @@ describe("plugin-owned CLI same-turn input", () => {
   it("retains native acceptance when the transcript target cannot be resolved", async () => {
     const { context } = await createExecution();
     const { queue, finish, run, signal } = await startInjection(context);
-    // No receipt does not establish rejection: source resolution can return no target.
     const recorder = createUserTurnTranscriptRecorder({
       input: { text: "unconfirmed" },
       target: () => undefined,
@@ -792,7 +788,6 @@ describe("plugin turn assessments through the operation watchdog", () => {
       const finish = createDeferred();
       const response = createDeferred<CliBackendTurnAssessment>();
       const turn = {};
-      // Native completion clears currentTurn before host iterator cleanup can finish.
       const native: { currentTurn?: object } = {
         currentTurn: mode === "obsolete" ? undefined : turn,
       };
@@ -893,7 +888,6 @@ describe("plugin turn assessments through the operation watchdog", () => {
         if (mode === "throw") {
           throw new Error("private provider detail");
         }
-        // Deliberately malformed plugin output exercises the real runtime validator.
         return (mode === "invalid"
           ? { state: "closed", basis: "invented", raw: "private" }
           : { state, basis, raw: "private" }) as unknown as CliBackendTurnAssessment;

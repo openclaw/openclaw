@@ -38,11 +38,9 @@ type GuildActionParams = {
   values: Record<string, unknown>;
   accountId?: string;
   cfg: OpenClawConfig;
-  /** Invocation cancellation for preparation lookups made before the action itself. */
   callerSignal?: AbortSignal;
 };
 
-/** Options for permission and metadata lookups that run before an action's own send options. */
 function guildActionOptions(params: Pick<GuildActionParams, "cfg" | "accountId" | "callerSignal">) {
   return createDiscordActionOptions({
     cfg: params.cfg,
@@ -80,7 +78,6 @@ const roleGuard = {
 } satisfies GuildAdminActionGuard;
 
 const guildActionGuards: Partial<Record<string, GuildAdminActionGuard>> = {
-  // Read-only actions have no guild-administration permission guard.
   memberInfo: undefined,
   roleInfo: undefined,
   emojiList: undefined,
@@ -173,7 +170,6 @@ async function resolveGuildAdminActionPermissions(
   const edit = readDiscordChannelEditParams(params.values);
   const onlyReopen =
     edit.archived === false &&
-    // Derive the exception from the normalized final payload so future edit fields fail closed.
     Object.entries(edit).every(
       ([field, value]) => value === undefined || field === "channelId" || field === "archived",
     ) &&
@@ -306,7 +302,6 @@ export async function handleDiscordGuildAction(
       accountId,
       ...(options?.callerSignal ? { extra: { callerSignal: options.callerSignal } } : {}),
     });
-  // Sender-scoped media policy must reach every guild action that reads a host-local source.
   const mediaPolicyOptions = {
     mediaAccess: options?.mediaAccess,
     mediaLocalRoots: options?.mediaLocalRoots,
@@ -403,8 +398,6 @@ export async function handleDiscordGuildAction(
               left.name.localeCompare(right.name) ||
               left.identifier.localeCompare(right.identifier),
           );
-      // The account GatewayPlugin owns this bounded client cache and invalidates
-      // guild emoji entries on GuildEmojisUpdate; gateway-free CLI reads stay uncached.
       const gateway = getGateway(accountId ?? resolveDefaultDiscordAccountId(cfg));
       const emojis = gateway
         ? await gateway.fetchGuildEmojis(guildId, fetchEmojis)

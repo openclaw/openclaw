@@ -7,10 +7,6 @@ import {
 } from "../../plugins/memory-audience.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 
-/**
- * Only stable run/session/model facts are forwarded to plugin hooks; config remains a local
- * construction input so hooks do not accidentally depend on mutable raw configuration.
- */
 export type AgentHarnessHookContext = Omit<
   PluginHookAgentContext,
   | "activeProjectKeys"
@@ -22,11 +18,6 @@ export type AgentHarnessHookContext = Omit<
   config?: OpenClawConfig;
 };
 
-/**
- * Bind a host-minted audience to its session and pair it with its currentness guard.
- * The host derives the guard from the audience, so hooks never receive one without it.
- * Every runner's hook context takes these fields from here, so the rule has one owner.
- */
 export function buildAgentHookMemoryAudienceFields(
   memoryAudience: MemoryAudience | undefined,
   sessionKey: string | undefined,
@@ -64,8 +55,6 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
     ...(params.modelProviderId ? { modelProviderId: params.modelProviderId } : {}),
     ...(params.modelId ? { modelId: params.modelId } : {}),
     ...(params.messageProvider ? { messageProvider: params.messageProvider } : {}),
-    // The agent's configured channel account is routing context, not requester identity.
-    // Keep it on non-user turns while the identity projection below withholds sender/chat facts.
     ...(params.accountId ? { accountId: params.accountId } : {}),
     ...(params.channel ? { channel: params.channel } : {}),
     ...(params.trigger ? { trigger: params.trigger } : {}),

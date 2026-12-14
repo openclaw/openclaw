@@ -86,6 +86,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         row.participantCount = nil
         row.visibility = nil
         row.sharingRole = nil
+        row.invitedAccess = nil
         row.hiddenFromInvolvingMe = nil
         row.incognito = nil
         row.archivedBy = nil

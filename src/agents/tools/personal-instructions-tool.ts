@@ -59,8 +59,6 @@ export function createPersonalInstructionsTool(
           message: "Memory saving is off in this private session (/private off)",
         });
       }
-      // Keep the canonical file owner on the admitted Gateway, independent of the
-      // task workspace/sandbox. Never fall back to shell access or another Gateway.
       const caller = getGatewayToolCallerIdentity();
       const authority = caller?.operatorAuthority;
       if (!authority || !caller.operationalRunInstance) {

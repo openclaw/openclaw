@@ -1,4 +1,3 @@
-/* Discrete display transitions keep the closed surface painted during its exit. */
 .chat-details:has(> .chat-details-desktop-body) {
   container-type: inline-size;
   flex-direction: column;
@@ -10,7 +9,6 @@
   display: flex;
 }
 
-/* Real sections and read errors take precedence over the first-load skeleton. */
 .chat-details-desktop-body__content:has(
     [data-details-group],
     [data-progress-card-placement="details"],
@@ -58,13 +56,11 @@
   --details-row-gap: 8px;
   --details-row-list-gap: 0px;
   --details-section-padding: 10px;
-  /* Follows the surface it sits on, so docked and floating panels read the same. */
   --details-separator: color-mix(in srgb, var(--text) 8%, var(--details-surface));
   --details-fade-top: 0px;
   --details-fade-bottom: 0px;
   font-variant-numeric: tabular-nums;
   flex: 0 1 auto;
-  /* Keep the compact row's floor when first facts replace it with a growing section. */
   min-height: 46px;
   min-width: 0;
   overflow: hidden auto;
@@ -94,7 +90,6 @@
 }
 
 .chat-details-desktop-body__content {
-  /* Subtract the native gutters before the first layout measurement. */
   padding: 4px calc(16px + 50% - 50cqi);
 }
 

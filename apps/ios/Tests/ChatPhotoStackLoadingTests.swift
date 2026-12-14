@@ -6,6 +6,58 @@ import XCTest
 
 @MainActor
 final class ChatPhotoStackLoadingTests: XCTestCase {
+    func testOfflinePendingPhotoRendersWithAnInboundURL() async throws {
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48))
+            .jpegData(withCompressionQuality: 0.9) { context in
+                UIColor.systemBlue.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+            }
+        let expected = try XCTUnwrap(ChatMediaImageDecoder.decode(bytes)?.pngData())
+        for cacheFirst in [false, true] {
+            let key = UUID().uuidString
+            let url = "media://inbound/\(key).jpg"
+            let photo = OpenClawChatMessageContent.sentAttachment(
+                type: "image",
+                mimeType: "image/jpeg",
+                fileName: "local.jpg",
+                data: bytes,
+                durationSeconds: nil)
+            let inbound = OpenClawChatMessageContent(type: "image", mimeType: "image/jpeg", url: url)
+            let local = OpenClawChatMessage(role: "user", content: [photo], timestamp: 1, idempotencyKey: key)
+            let cached = OpenClawChatMessage(role: "user", content: [inbound], timestamp: 2, idempotencyKey: key)
+            let visibleID = cacheFirst ? cached.id : local.id
+            let pending = OpenClawChatViewModel.cachedMessage(cached, pending: local, visibleID: visibleID)
+            XCTAssertEqual(pending.id, visibleID)
+            XCTAssertEqual(pending.content.first?.url, url)
+            let id = try XCTUnwrap(ChatUserImageSource.pageID(pending.content[0]))
+            let fixture = AlbumConfirmationFixture(photos: [], offline: true)
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            let row = AlbumConfirmationRow(message: pending, fixture: fixture)
+            let host = UIHostingController(rootView: row)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previous?.makeKey()
+            }
+            host.view.layoutIfNeeded()
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                MainActor.assumeIsolated { ChatImageViewerSources.view(for: id)?.image != nil }
+            }, object: nil)
+            await self.fulfillment(of: [ready], timeout: 5)
+            let preview = try XCTUnwrap(ChatImageViewerSources.view(for: id)?.image)
+            XCTAssertEqual(preview.pngData(), expected)
+            let live = OpenClawChatViewModel.reconcileMessageIDs(previous: [pending], incoming: [cached])
+            XCTAssertEqual(live.map(\.id), [visibleID])
+            let confirmed = try XCTUnwrap(live.first?.content.first)
+            XCTAssertEqual(ChatUserImageSource(confirmed)?.loadID, url)
+            XCTAssertNil(confirmed.localImageData)
+        }
+    }
+
     func testConfirmationKeepsRenderedAlbumPreviews() async throws {
         try await self.verifyAlbumConfirmation(reordered: false)
     }
@@ -144,14 +196,17 @@ private final class AlbumConfirmationFixture {
     var thumbnailLoads: [String] = []
     let photos: [OpenClawChatMessageContent]
 
-    init(photos: [OpenClawChatMessageContent]) {
+    let offline: Bool
+
+    init(photos: [OpenClawChatMessageContent], offline: Bool = false) {
         self.photos = photos
+        self.offline = offline
     }
 
     var resources: ChatGatewayResources {
         ChatGatewayResources(
             owner: ObjectIdentifier(self),
-            isResolverReady: { true },
+            isResolverReady: { !self.offline },
             faviconContext: { nil },
             loadFavicon: { _ in nil },
             resolveWidgetResource: { _, _ in nil },
@@ -161,6 +216,11 @@ private final class AlbumConfirmationFixture {
                 guard let photo = self.photos.first(where: { id == "media://inbound/\($0.fileName ?? "")" }),
                       let data = photo.localImageData else { return nil }
                 return OpenClawChatMediaData(data: data, mimeType: "image/png")
+            },
+            displayImage: { source, _, receive in
+                guard self.offline, OpenClawChatInboundMedia.canonicalSource(source) != nil else { return false }
+                await receive(.unavailable)
+                return true
             })
     }
 }

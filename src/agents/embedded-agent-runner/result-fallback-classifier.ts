@@ -20,7 +20,6 @@ function isEmbeddedAgentRunResult(value: unknown): value is EmbeddedAgentRunResu
   return asOptionalObjectRecord(asOptionalObjectRecord(value)?.meta) !== undefined;
 }
 
-/** Keeps final-candidate bookkeeping while surfacing the best trusted terminal payload. */
 export function mergeEmbeddedAgentRunResultForModelFallbackExhaustion(params: {
   latestResult: EmbeddedAgentRunResult;
   preferredResult: EmbeddedAgentRunResult;
@@ -122,7 +121,6 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
   }
 }
 
-/** Delivered output, deliberate silence, hook blocks, and aborts must not trigger another model. */
 export function classifyEmbeddedAgentRunResultForModelFallback(params: {
   provider: string;
   model: string;
@@ -137,7 +135,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (
-    // A deliberate handoff continues this turn; an empty final is not a failed model.
     params.result.meta.yielded === true ||
     params.result.meta.intentionalTerminalCompletion === "tool-batch" ||
     params.result.meta.aborted ||
@@ -156,8 +153,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (params.result.meta.error?.kind === "hook_block") {
-    // Hook blocks intentionally suppress normal agent output. Retrying on another model would
-    // bypass a policy decision rather than recover a malformed model result.
     return null;
   }
   const terminalError = params.result.meta.error;
@@ -165,7 +160,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     if (isProviderRequestSizeCeilingError(terminalError.message)) {
       return null;
     }
-    // The embedded recovery owner has already compacted/truncated, or found input it cannot shrink.
     return {
       message: terminalError.message,
       reason: "context_overflow",
@@ -208,7 +202,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       rawError: singlePayloadText,
     };
   }
-  // A fallback-safe failure's partial text is not an answer.
   if (!fallbackSafeIncompleteTurn && hasDeliverableAssistantPayload(params.result)) {
     return null;
   }
@@ -219,14 +212,10 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
   const providerFailure = errorPayloads
     .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
     .find((failure) => failure && providerErrorPayloadReason(failure.reason));
-  // External and serialized payloads may carry only the original error text.
-  // A classified native payload (including a null reason) must not be reinterpreted as copy changes.
   const unclassifiedErrorText = errorPayloads
     .filter((payload) => !getReplyPayloadMetadata(payload)?.providerFailure)
     .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
     .join("\n");
-  // Provider error payloads are auth/profile health signals even when they arrive as an
-  // embedded result rather than a transport exception.
   const failoverReason = providerErrorPayloadReason(
     providerFailure?.reason ??
       (unclassifiedErrorText.trim()
@@ -241,6 +230,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       code: "embedded_error_payload",
       rawError,
       rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
+      rateLimitResetAt: providerFailure?.rateLimitResetAt,
     };
   }
   if (fallbackSafeIncompleteTurn) {
@@ -270,7 +260,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     };
   }
 
-  // Only an explicitly optional turn may complete with an empty result.
   if (
     params.result.meta.terminalReply?.disposition === "silent" ||
     (params.result.meta.terminalReply?.disposition === "empty" &&

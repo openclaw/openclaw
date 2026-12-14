@@ -45,9 +45,7 @@ describe.skipIf(process.platform === "win32")("Codex transport owner exit", () =
         for (const row of await ownedProcesses(marker)) {
           try {
             process.kill(Number(row.trim().split(/\s+/)[0]), "SIGKILL");
-          } catch {
-            // The test-owned process may have exited between the census and signal.
-          }
+          } catch {}
         }
         await closed;
         await fs.rm(root, { recursive: true, force: true });

@@ -11,7 +11,6 @@ export type { JobSecretEgress, SetupSecretEgressOptions };
 const loadModelEgressRuntime = createLazyRuntimeModule(() => import("../secrets/model-egress.js"));
 const loadJobEgressRuntime = createLazyRuntimeModule(() => import("../secrets/job-egress.js"));
 
-/** Private official-plugin runtime for selected setup secrets and host-only egress. */
 export async function withSetupSecretEgress<T>(
   options: SetupSecretEgressOptions,
   run: (egress: JobSecretEgress) => Promise<T>,
@@ -19,7 +18,6 @@ export async function withSetupSecretEgress<T>(
   return (await loadJobEgressRuntime()).withSetupSecretEgress(options, run);
 }
 
-/** Private official-plugin runtime for a standalone job's protected model credential. */
 export async function withConfiguredModelEgress<T>(
   options: ConfiguredModelEgressOptions,
   run: (egress: ConfiguredModelEgress) => Promise<T>,

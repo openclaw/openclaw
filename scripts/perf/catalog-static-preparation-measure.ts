@@ -1,10 +1,3 @@
-/**
- * Static catalog preparation with 40 provider hooks and 10,000 retained model rows.
- * node --import ./scripts/tsx.mjs scripts/perf/catalog-static-preparation-measure.ts \
- *   --iterations 3000 --mode timing [--owner /absolute/provider-discovery.ts]
- * Alternate baseline/candidate runs. Allocation sampling is a separate diagnostic pass;
- * this measures the preparation owner, not Gateway throughput or retained worker heap.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session, type HeapProfiler } from "node:inspector/promises";

@@ -91,7 +91,6 @@ describe("CLI question creator binding", () => {
       authProfileId: "selected-profile",
     };
     const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace/subdir" };
-    // These are the only reply-owner reads absent from RunCliAgentParams.
     const absentKeys = [
       "authProfileIdSource",
       "elevatedLevel",
@@ -170,7 +169,6 @@ describe("CLI question creator binding", () => {
     using authority = captureCliRunToolAuthority(params, workspace);
     expect(observationSpy).toHaveBeenCalledOnce();
     expect(authoritySpy).toHaveBeenCalledOnce();
-    // The two legacy reconstructions above read the getter once apiece; production must not.
     expect(promptReads).toBe(2);
     expect(authority.finalizeSessionEventSourcePolicy(params).settings?.toolOverrides).toEqual({
       webSearch: false,
@@ -414,8 +412,6 @@ describe("CLI question creator binding", () => {
           },
           config,
           executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
         },
       });
       expect(sameOwnerJoin.kind).toBe("prepared");
@@ -423,7 +419,6 @@ describe("CLI question creator binding", () => {
         sameOwnerJoin.release();
       }
 
-      // Security negative case 1: different sender in the same topic cannot steer.
       const otherOverlay = resolveInboundReplyToolAuthorityOverlay({
         ctx: {
           SessionKey: sessionKey,
@@ -458,13 +453,10 @@ describe("CLI question creator binding", () => {
           },
           config,
           executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
         },
       });
       expect(otherSenderJoin).toEqual({ kind: "unsupported" });
 
-      // Security negative case 2: same owner from a different topic with narrower policy gets tool_authority_mismatch.
       const otherTopicOverlay = resolveInboundReplyToolAuthorityOverlay({
         ctx: {
           SessionKey: sessionKey,
@@ -499,8 +491,6 @@ describe("CLI question creator binding", () => {
           },
           config,
           executionSelection,
-          selectedRoute: { provider: "claude-cli", model: "claude-sonnet-4-6" },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
         },
       });
       expect(otherTopicJoin).toMatchObject({
@@ -508,7 +498,6 @@ describe("CLI question creator binding", () => {
         reason: "tool_authority_mismatch",
       });
 
-      // Auto-reply CLI dispatch state preserves messageThreadId so spawned subagents keep it in requesterOrigin.
       expect(
         buildReplyRunStateParams({
           sessionFile: params.sessionFile,
@@ -666,8 +655,6 @@ describe("CLI question creator binding", () => {
                 },
                 config,
                 executionSelection: observedJoin.executionSelection,
-                selectedRoute: { provider: "anthropic", model: "claude-sonnet-4-6" },
-                fallbackAvailability: { kind: "none_configured", source: "inherited" },
               },
             });
             expect(joined.kind).toBe("prepared");

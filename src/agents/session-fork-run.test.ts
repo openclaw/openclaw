@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -56,7 +57,6 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
   });
-  // The group comes from the source session key, not from a live turn.
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
 });
 
@@ -75,7 +75,6 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
   const source = await groupSession();
   setActivePluginRegistry(createEmptyPluginRegistry());
   onTestFinished(resetPluginRuntimeStateForTest);
-  // Shaped like an ACP agent harness: it owns its own provider id and nothing else.
   registerAgentHarness({
     id: "acp-antigravity",
     label: "Antigravity",
@@ -95,7 +94,6 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
   await expect(fork({ provider: "acp-antigravity", model: "gemini-4-neon" })).rejects.toThrow(
     "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime",
   );
-  // A provider config gives the built-in runtime a route, whatever the harness.
   await expect(
     fork(
       { provider: "acp-antigravity", model: "gemini-4-neon" },
@@ -149,6 +147,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    routePeerId?: string;
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -193,6 +192,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
       });
       expect(anchor).toBeDefined();
 
+      if (params.routePeerId) {
+        vi.spyOn(
+          conversationRegistry,
+          "resolveCurrentSessionPrimaryConversation",
+        ).mockResolvedValue({ routeContext: { peerId: params.routePeerId } } as never);
+      }
       const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
         payloads: [],
         meta: {
@@ -235,6 +240,15 @@ describe("settled fork cache identity and fastMode propagation", () => {
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
     });
+  });
+
+  it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-route-peer",
+      boundaryCount: 1,
+      routePeerId: "direct:peer",
+    });
+    expect(capturedCall?.conversationRoutePeerId).toBe("direct:peer");
   });
 
   it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {

@@ -28,7 +28,6 @@ export function isMemorySessionIndexable(
     entry.memoryExcluded ||
     entry.generatedByDreamingNarrative ||
     entry.generatedByCronRun ||
-    // Like cron and heartbeat runs: the recall sub-agent's prompt, not a conversation.
     isActiveMemoryRecallSession({
       sessionId: entry.sessionId,
       pluginOwnerId: entry.pluginOwnerId,
@@ -62,8 +61,6 @@ export function resolveMemorySessionStartupState(params: {
     }
     const indexedMtimeMs = Number(existing.mtime);
     const indexedSize = Number(existing.size);
-    // Activity and transcript revisions can move backward after
-    // restore/reset. The downstream content-hash gate suppresses unchanged rewrites.
     if (
       !Number.isFinite(indexedMtimeMs) ||
       !Number.isFinite(indexedSize) ||

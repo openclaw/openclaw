@@ -55,7 +55,6 @@ function runtimeFiles(root: string, relative = "dist"): string[] {
     });
 }
 
-/** Keep the native dependency alive through package replacement and triage re-exec. */
 export function stageManagedHandoffNativeRuntime(directory: string): string[] {
   const windows = process.platform === "win32";
   if (!windows && process.platform !== "freebsd") {
@@ -121,7 +120,6 @@ export function stageManagedHandoffNativeRuntime(directory: string): string[] {
   }
   const loaded = loadedNativeFile(sourceRequire, nativeRoot);
   if (windows) {
-    // Load only the verified platform binary, never another installation's package tree.
     const addon = path.join(directory, "runtime", "proc-safe-native.node");
     fs.writeFileSync(addon, fs.readFileSync(loaded), { mode: 0o600, flag: "wx" });
     return [addon];
