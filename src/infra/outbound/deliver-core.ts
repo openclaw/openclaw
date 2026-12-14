@@ -726,14 +726,14 @@ export async function deliverOutboundPayloadsCore(
           }
           if (
             !permanent &&
-            content &&
+            payloadSummary.text &&
             mediaProgress &&
             mediaProgress.accepted + (mediaProgress.replaced ?? 0) === mediaProgress.attempted &&
             receipt?.parts.length &&
             content !== payloadSummary.text
           ) {
             caption = "missing";
-            if (payloadSummary.text.startsWith(content)) {
+            if (content && payloadSummary.text.startsWith(content)) {
               captionRemainder = payloadSummary.text.slice(content.length);
             }
           }

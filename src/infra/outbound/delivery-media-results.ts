@@ -166,8 +166,6 @@ export function resolveMediaReceipt(params: {
       }
       return "";
     };
-    const chunk =
-      firstFile && !replaced && files.length === accepted ? contentOf(firstFile, caption) : "";
     let remaining = caption;
     const take = (content: string, next?: MessageReceipt["parts"][number]) => {
       if (!content) {
@@ -180,12 +178,21 @@ export function resolveMediaReceipt(params: {
       }
       return previous.slice(0, previous.length - remaining.length);
     };
-    const prefix = chunk.length < caption.length ? take(chunk, pages[0]) : "";
-    const rest = remaining;
-    const chunks = pages.map((page, i) => take(contentOf(page, remaining), pages[i + 1]));
+    const readPages = () => pages.map((page, i) => take(contentOf(page, remaining), pages[i + 1]));
+    let chunks = readPages();
+    let prefix = "";
+    if (remaining && firstFile && !replaced && files.length === accepted) {
+      const chunk = contentOf(firstFile, caption);
+      if (chunk && chunk.length < caption.length) {
+        remaining = caption;
+        prefix = take(chunk, pages[0]);
+        chunks = readPages();
+      }
+    }
+    const rest = caption.slice(prefix.length);
     if (
       !prefix &&
-      firstFile?.kind === "media" &&
+      firstFile &&
       !replaced &&
       chunks.join("") !== caption &&
       reports

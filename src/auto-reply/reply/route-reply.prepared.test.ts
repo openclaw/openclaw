@@ -222,6 +222,7 @@ describe("prepared reply routing", () => {
     "single-other-room",
     "accepted-caption",
     "album-caption",
+    "no-caption-proof",
     "partial-caption",
     "mixed-group",
     "interleaved-caption",
@@ -236,7 +237,8 @@ describe("prepared reply routing", () => {
       mode === "unknown-scope" ||
       mode === "refused-album" ||
       mode === "refused-caption";
-    const album = mode === "album-caption";
+    const missingProof = mode === "no-caption-proof";
+    const album = mode === "album-caption" || missingProof;
     const mixed = mode === "mixed-group" || mode === "interleaved-caption";
     const noId = mode === "no-id-other" || mode === "no-id-matching";
     if (permanent || mode === "accepted-caption" || mixed) {
@@ -275,12 +277,17 @@ describe("prepared reply routing", () => {
         kind: "media",
       });
       if (
+        missingProof ||
         mode === "accepted-caption" ||
         mode === "partial-caption" ||
         mode === "refused-album" ||
         mode === "refused-caption"
       ) {
-        receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
+        receipt.parts.push({
+          kind: "text",
+          platformMessageId: "caption",
+          index: receipt.parts.length,
+        });
         receipt.platformMessageIds.push("caption");
       }
       if (mode === "interleaved-caption") {
@@ -296,8 +303,9 @@ describe("prepared reply routing", () => {
       throw createChannelPartialDeliveryError(refused(), {
         messageIds: receipt.platformMessageIds,
         visibleReplySent: true,
-        content:
-          mode === "split-caption" || mode === "deferred-caption" || album
+        content: missingProof
+          ? undefined
+          : mode === "split-caption" || mode === "deferred-caption" || album
             ? ""
             : mode === "partial-caption"
               ? "Res"
@@ -428,6 +436,7 @@ describe("prepared reply routing", () => {
         "interleaved-caption": [room, undefined, undefined],
         "split-caption": [room],
         "album-caption": [room, room],
+        "no-caption-proof": [room, room],
         "receipt-other-room": [undefined, undefined],
         "single-other-room": [undefined, undefined],
         "accepted-caption": [room, undefined, undefined],
@@ -591,107 +600,118 @@ describe("prepared reply routing", () => {
     });
   });
 
-  it.each(["group", "embedded", "separate", "partial", "rendered", "spaced", "success"])(
-    "credits only matching receipt portions (%s)",
-    async (mode) => {
-      const other = "!other:example.invalid";
-      const group = mode === "group";
-      const rendered = mode === "rendered";
-      const success = mode === "success";
-      const spaced = mode === "spaced";
-      const text = group
-        ? "A"
-        : rendered
-          ? "**A**BC"
-          : spaced || mode === "partial"
-            ? "A B C"
-            : "ABC";
-      const partial = mode === "partial";
-      const results = [
-        {
-          channel: "matrix",
-          messageId: "one",
-          roomId: rendered ? other : room.to,
-          content: mode === "separate" ? "file" : "A",
-        },
-        {
-          channel: "matrix",
-          messageId: "two",
-          roomId: group || partial || success || spaced ? other : room.to,
-          content: mode === "separate" ? "AB" : spaced ? " B" : "B",
-        },
-        ...(group || partial
-          ? []
-          : [
-              {
-                channel: "matrix",
-                messageId: "three",
-                roomId: rendered || success || spaced ? room.to : other,
-                content: spaced ? " C" : "C",
-              },
-            ]),
-        ...(success
-          ? [{ channel: "matrix", messageId: "four", roomId: other, content: "file" }]
-          : []),
-      ];
-      const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
-      if (!group) {
-        for (const part of receipt.parts.slice(1, 3)) {
-          part.kind = "text";
-        }
-      }
-      fixtures.register({
-        deliveryMode: "direct",
-        sendPayloadGroupsMedia: true,
-        deliveryCapabilities: { durableFinal: { payload: true } },
-        sendText: async () => results[0]!,
-        sendMedia: async () => results[0]!,
-        sendPayload: async ({ onDeliveryResult }) => {
-          for (const r of results) {
-            await onDeliveryResult?.(r);
-          }
-          if (group || success) {
-            return { ...results[0]!, receipt };
-          }
-          throw createChannelPartialDeliveryError(
-            new PlatformMessageNotDispatchedError("declined", {
-              retryable: true,
-              cause: undefined,
-            }),
+  it.each([
+    "group",
+    "embedded",
+    "separate",
+    "partial",
+    "rendered",
+    "spaced",
+    "success",
+    "rendered voice",
+    "label",
+  ])("credits only matching receipt portions (%s)", async (mode) => {
+    const other = "!other:example.invalid";
+    const group = mode === "group";
+    const rendered = mode.startsWith("rendered");
+    const label = mode === "label";
+    const success = mode === "success";
+    const spaced = mode === "spaced";
+    const text = group
+      ? "A"
+      : rendered
+        ? "**A**BC"
+        : spaced || mode === "partial"
+          ? "A B C"
+          : "ABC";
+    const partial = mode === "partial";
+    const results = [
+      {
+        channel: "matrix",
+        messageId: "one",
+        roomId: rendered || label ? other : room.to,
+        content: mode === "separate" ? "file" : "A",
+      },
+      {
+        channel: "matrix",
+        messageId: "two",
+        roomId: group || partial || success || spaced ? other : room.to,
+        content: mode === "separate" || label ? "AB" : spaced ? " B" : "B",
+      },
+      ...(group || partial
+        ? []
+        : [
             {
-              visibleReplySent: true,
-              receipt,
-              content: partial ? "A B " : text,
-              mediaProgress: { accepted: 1, attempted: partial ? 1 : 2 },
+              channel: "matrix",
+              messageId: "three",
+              roomId: rendered || success || spaced || label ? room.to : other,
+              content: spaced ? " C" : "C",
             },
-          );
-        },
-      });
-      const delivered = vi.fn();
-      await routePreparedReply({
-        ...destination,
-        assertCurrent: () => undefined,
-        plan: prepare({
-          text,
-          mediaUrls: ["https://example.invalid/1.png", "https://example.invalid/2.png"],
-        }),
-        onFinalDelivery: delivered,
-      });
-      expect(delivered).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          mediaRoutes: [rendered ? undefined : room, undefined],
-          ...(rendered
-            ? { route: undefined }
-            : group
-              ? {}
-              : {
-                  status: "pending",
-                  captionRemainder: partial ? "B C" : spaced || success ? "B" : "C",
-                }),
-        }),
-      );
-    },
-  );
+          ]),
+      ...(success
+        ? [{ channel: "matrix", messageId: "four", roomId: other, content: "file" }]
+        : []),
+    ];
+    const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
+    if (mode === "rendered voice") {
+      receipt.parts[0]!.kind = "voice";
+    }
+    if (!group) {
+      for (const part of receipt.parts.slice(1, 3)) {
+        part.kind = "text";
+      }
+    }
+    fixtures.register({
+      deliveryMode: "direct",
+      sendPayloadGroupsMedia: true,
+      deliveryCapabilities: { durableFinal: { payload: true } },
+      sendText: async () => results[0]!,
+      sendMedia: async () => results[0]!,
+      sendPayload: async ({ onDeliveryResult }) => {
+        for (const r of results) {
+          await onDeliveryResult?.(r);
+        }
+        if (group || success) {
+          return { ...results[0]!, receipt };
+        }
+        throw createChannelPartialDeliveryError(
+          new PlatformMessageNotDispatchedError("declined", {
+            retryable: true,
+            cause: undefined,
+          }),
+          {
+            visibleReplySent: true,
+            receipt,
+            content: partial ? "A B " : text,
+            mediaProgress: { accepted: 1, attempted: partial ? 1 : 2 },
+          },
+        );
+      },
+    });
+    const delivered = vi.fn();
+    await routePreparedReply({
+      ...destination,
+      assertCurrent: () => undefined,
+      plan: prepare({
+        text,
+        mediaUrls: ["https://example.invalid/1.png", "https://example.invalid/2.png"],
+      }),
+      onFinalDelivery: delivered,
+    });
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mediaRoutes: [rendered || label ? undefined : room, undefined],
+        ...(rendered || label
+          ? { route: label ? room : undefined }
+          : group
+            ? {}
+            : {
+                status: "pending",
+                captionRemainder: partial ? "B C" : spaced || success ? "B" : "C",
+              }),
+      }),
+    );
+  });
 
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
