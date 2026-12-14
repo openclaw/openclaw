@@ -124,19 +124,22 @@ final class ChatSideChatTranscript {
     private(set) var exchanges: [ChatSideChatExchange] = []
 
     private(set) var pending: String?
-    private(set) var failed: (question: String, message: String, after: Int)?
+    private(set) var failed: (question: String, message: String, after: Int?)?
 
     var canSend: Bool {
         self.pending == nil && self.history == .loaded
     }
 
-    func receiveFailure(_ question: String, message: String) {
-        self.failed = (question, message, self.exchanges.last?.ts ?? 0)
+    func receiveFailure(_ question: String, error: Error) {
+        let response = error as? GatewayResponseError
+        let unknown = response == nil || response?.details["reason"]?.value as? String == "timeout"
+        let after = unknown ? (self.exchanges.last?.ts ?? 0) : nil
+        self.failed = (question, ChatSideChatClient.failure(error), after)
         self.refreshFailedQuestion()
     }
 
-    func refreshFailedQuestion(retry: Bool = false) {
-        if self.failed != nil { self.history = retry ? .retrying : .loading }
+    func refreshFailedQuestion() {
+        if self.failed != nil { self.history = .loading }
     }
 
     @discardableResult
@@ -145,23 +148,36 @@ final class ChatSideChatTranscript {
         self.exchanges = history.sorted { $0.ts < $1.ts }
         self.history = .loaded
         guard let failed = self.failed else { return nil }
-        if self.exchanges.contains(where: { $0.question == failed.question && $0.ts > failed.after }) {
+        if let after = failed.after,
+           self.exchanges.contains(where: { $0.question == failed.question && $0.ts > after })
+        {
             self.failed = nil
             return nil
         }
-        return retry ? failed.question : nil
+        guard retry else { return nil }
+        self.failed = nil
+        return failed.question
+    }
+
+    func beginSend(_ question: String) -> Bool {
+        guard self.canSend else { return false }
+        if self.failed?.question == question {
+            self.history = .retrying
+            return false
+        }
+        self.failed = nil
+        self.pending = question
+        return true
     }
 
     func send(_ question: String, using client: ChatSideChatClient) {
-        guard self.canSend else { return }
-        self.failed = nil
-        self.pending = question
+        guard self.beginSend(question) else { return }
         Task {
             do {
                 let exchange = try await client.ask(question)
                 self.exchanges.append(exchange)
             } catch {
-                self.receiveFailure(question, message: ChatSideChatClient.failure(error))
+                self.receiveFailure(question, error: error)
             }
             self.pending = nil
         }
@@ -235,7 +251,7 @@ struct ChatSideChatSheet: View {
                     if let failed = self.transcript.failed {
                         self.question(failed.question)
                         if self.transcript.history == .loaded {
-                            self.failure(failed.message) { self.transcript.refreshFailedQuestion(retry: true) }
+                            self.failure(failed.message) { self.transcript.send(failed.question, using: self.client) }
                         } else if self.transcript.history != .failed {
                             OpenClawChatWorkingLine()
                         }

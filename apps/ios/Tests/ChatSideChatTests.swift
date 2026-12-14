@@ -1,3 +1,4 @@
+import Foundation
 import OpenClawKit
 import Testing
 @testable import OpenClaw
@@ -52,7 +53,7 @@ struct ChatSideChatTests {
         transcript.receiveHistory([recent, earlier])
         #expect(transcript.canSend)
         #expect(transcript.exchanges == [earlier, recent])
-        transcript.receiveFailure("Who?", message: "Timed out")
+        transcript.receiveFailure("Who?", error: URLError(.timedOut))
         transcript.receiveHistory([])
         #expect(transcript.exchanges.isEmpty)
         #expect(transcript.failed?.question == "Who?")
@@ -62,14 +63,14 @@ struct ChatSideChatTests {
     @Test func `retry checks for an answer that arrived after the failure appeared`() {
         let transcript = ChatSideChatTranscript()
         transcript.receiveHistory([])
-        transcript.receiveFailure("When?", message: "Timed out")
+        transcript.receiveFailure("When?", error: URLError(.timedOut))
         #expect(transcript.receiveHistory([]) == nil)
-        transcript.refreshFailedQuestion(retry: true)
+        #expect(!transcript.beginSend("When?"))
         #expect(!transcript.canSend)
         #expect(transcript.receiveHistory([]) == "When?")
-        transcript.receiveFailure("When?", message: "Timed out")
+        transcript.receiveFailure("When?", error: URLError(.timedOut))
         transcript.receiveHistory([])
-        transcript.refreshFailedQuestion(retry: true)
+        #expect(!transcript.beginSend("When?"))
         let saved = ChatSideChatExchange(question: "When?", answer: "Now", ts: 3)
         #expect(transcript.receiveHistory([saved]) == nil)
         #expect(transcript.failed == nil)
@@ -77,11 +78,30 @@ struct ChatSideChatTests {
     }
 
     @MainActor
+    @Test func `a busy rejection stays retryable when another client asked the same question`() {
+        let transcript = ChatSideChatTranscript()
+        transcript.receiveHistory([])
+        let busy = GatewayResponseError(
+            method: "sessions.companion.ask",
+            code: "UNAVAILABLE",
+            message: nil,
+            details: ["code": AnyCodable("SESSION_COMPANION_BUSY")])
+        transcript.receiveFailure("When?", error: busy)
+        let other = ChatSideChatExchange(question: "When?", answer: "Yesterday", ts: 1)
+        transcript.receiveHistory([other])
+        #expect(transcript.failed?.question == "When?")
+        #expect(!transcript.beginSend("When?"))
+        #expect(transcript.receiveHistory([other]) == "When?")
+        #expect(transcript.beginSend("When?"))
+        #expect(transcript.pending == "When?")
+    }
+
+    @MainActor
     @Test func `a reopened timeout recovers only a new answer to the failed question`() {
         let transcript = ChatSideChatTranscript()
         let previous = ChatSideChatExchange(question: "When?", answer: "Yesterday", ts: 1)
         transcript.receiveHistory([previous])
-        transcript.receiveFailure(previous.question, message: "Timed out")
+        transcript.receiveFailure(previous.question, error: URLError(.timedOut))
         #expect(transcript.history == .loading)
         #expect(!transcript.canSend)
         let other = ChatSideChatExchange(question: "Where?", answer: "Here", ts: 2)
