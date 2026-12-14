@@ -29,6 +29,7 @@ import {
   nestedToolActivityContent,
 } from "../../src/sessions/nested-tool-activity.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -1511,4 +1512,84 @@ it.each(["", 0, null])("rejects malformed supplied injection session ID %j", (se
   receipts.observe(0, "session.message", { sessionKey: "churn", sessionId, messageId: "injected" });
   receipts.expectInjection("churn", "injected");
   expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
+});
+
+it("rejects contradictory IDs on ID-less invalidations with complete delivery", () => {
+  const receipts = createTeamStressFanoutReceipts(2, []);
+  receipts.trackForeground(["parent"], false);
+  for (const client of [0, 1])
+    receipts.observe(client, "sessions.changed", {
+      sessionKey: "parent",
+      sessionId: "a",
+      session: { sessionId: client === 0 ? "a" : "b" },
+      phase: "message",
+      ts: 1,
+    });
+  expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
+});
+
+it("keeps separate ID-less incarnations without merging their deliveries", () => {
+  for (const complete of [false, true]) {
+    const receipts = createTeamStressFanoutReceipts(2, []);
+    receipts.trackForeground(["parent"], false);
+    for (const sessionId of ["a", "b"])
+      for (const client of complete ? [0, 1] : [sessionId === "a" ? 0 : 1])
+        receipts.observe(client, "sessions.changed", {
+          sessionKey: "parent",
+          sessionId,
+          session: { sessionId },
+          phase: "message",
+          ts: 1,
+        });
+    if (complete) expect(() => receipts.assertComplete()).not.toThrow();
+    else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  }
+});
+
+it("projects once and retains ignored baselines for later observations", () => {
+  const project = vi.spyOn(GatewaySessionRowEvents.prototype, "project");
+  try {
+    const receipts = createTeamStressFanoutReceipts(1, []);
+    const row = { key: "parent", sessionId: "a", updatedAt: 1 };
+    const first = receipts.observe(
+      0,
+      "sessions.changed",
+      { sessionKey: "parent", session: { key: "parent", version: 1, full: row } },
+      { record: false },
+    );
+    expect(project).toHaveBeenCalledTimes(1);
+    expect(first.missingBaseline).toBe(false);
+    expect(first.event.payload?.session).toEqual(row);
+    receipts.trackForeground(["parent"], false);
+    const next = receipts.observe(0, "sessions.changed", {
+      sessionKey: "parent",
+      session: { key: "parent", version: 2, base: 1, set: { updatedAt: 2 }, remove: [] },
+    });
+    expect(project).toHaveBeenCalledTimes(2);
+    expect(next.missingBaseline).toBe(false);
+    expect(() => receipts.assertComplete()).not.toThrow();
+  } finally {
+    project.mockRestore();
+  }
+});
+
+it("does not reuse row baselines across a replaced connection", () => {
+  const receipts = createTeamStressFanoutReceipts(1, []);
+  receipts.observe(
+    0,
+    "sessions.changed",
+    {
+      sessionKey: "parent",
+      session: { key: "parent", version: 1, full: { key: "parent", sessionId: "a" } },
+    },
+    { record: false },
+  );
+  receipts.resetClient(0);
+  receipts.trackForeground(["parent"], false);
+  const next = receipts.observe(0, "sessions.changed", {
+    sessionKey: "parent",
+    session: { key: "parent", version: 2, base: 1, set: { updatedAt: 2 }, remove: [] },
+  });
+  expect(next.missingBaseline).toBe(true);
+  expect(() => receipts.assertComplete()).toThrow("missing session row baseline");
 });

@@ -234,43 +234,52 @@ export function createTeamStressFanoutReceipts(
         }
       }
     },
-    observe(client: number, event: string, payload: Record<string, unknown> | undefined) {
-      if (sealed) return;
+    resetClient(client: number) {
+      rowDecoders.delete(client);
+    },
+    observe(
+      client: number,
+      event: string,
+      payload: Record<string, unknown> | undefined,
+      observation: { record?: boolean } = {},
+    ) {
       let decoder = rowDecoders.get(client);
       if (!decoder) {
         decoder = new GatewaySessionRowEvents();
         rowDecoders.set(client, decoder);
       }
       const projected = decoder.project({ event, payload });
+      if (sealed || observation.record === false) return projected;
       if (projected.missingBaseline) {
         rowBaselineFailed = true;
-        return;
+        return projected;
       }
       payload = isRecord(projected.event.payload) ? projected.event.payload : undefined;
       if (
         (event !== "session.message" && event !== "sessions.changed") ||
         typeof payload?.sessionKey !== "string"
       ) {
-        return;
+        return projected;
       }
       const sessionKey = payload.sessionKey;
-      if (
-        typeof payload.messageId === "string" &&
-        (observingSessions || injectionSessions.has(sessionKey))
-      ) {
-        const identity = messageKey(sessionKey, payload.messageId);
-        const rowId = isRecord(payload.session) ? payload.session.sessionId : undefined;
-        const incarnation = payload.sessionId ?? rowId;
-        const prior = publicationSessions.get(identity);
+      const rowId = isRecord(payload.session) ? payload.session.sessionId : undefined;
+      const incarnation = payload.sessionId ?? rowId;
+      if (observingSessions || injectionSessions.has(sessionKey)) {
+        const identity =
+          typeof payload.messageId === "string"
+            ? messageKey(sessionKey, payload.messageId)
+            : undefined;
+        const prior = identity === undefined ? undefined : publicationSessions.get(identity);
         if (
           (payload.sessionId !== undefined && !nonempty(payload.sessionId)) ||
           (rowId !== undefined && !nonempty(rowId)) ||
           (payload.sessionId !== undefined && rowId !== undefined && payload.sessionId !== rowId) ||
           (nonempty(incarnation) && prior !== undefined && prior !== incarnation)
         ) {
-          identityFailures.add(identity);
+          if (identity !== undefined) identityFailures.add(identity);
           if (observingSessions) bodyFailures.set(sessionKey, "conflicting session incarnations");
-        } else if (nonempty(incarnation)) publicationSessions.set(identity, incarnation);
+        } else if (identity !== undefined && nonempty(incarnation))
+          publicationSessions.set(identity, incarnation);
       }
       if (foregroundKeys.has(sessionKey)) {
         lastWorkloadEventAt = performance.now();
@@ -285,6 +294,7 @@ export function createTeamStressFanoutReceipts(
           foregroundEvents.add(JSON.stringify([sessionKey, event]));
         const identity = JSON.stringify([
           sessionKey,
+          typeof payload.messageId === "string" ? undefined : incarnation,
           event,
           payload.messageId,
           payload.messageSeq,
@@ -361,6 +371,7 @@ export function createTeamStressFanoutReceipts(
           lastWorkloadEventAt = performance.now();
         }
       }
+      return projected;
     },
     expectInjection(sessionKey: string, messageId: string) {
       expectedInjections.add(messageKey(sessionKey, messageId));

@@ -5457,7 +5457,11 @@ async function connectClient(index: number) {
   const clientCounters = (perClientCounters[index] ??= new Map<string, number>());
   const recapRows = new Map<string, RecapReceipt>();
   perClientRecaps[index] = recapRows;
-  const rowEvents = new GatewaySessionRowEvents();
+  teamStressFanout?.resetClient(index);
+  const rowEvents =
+    !teamStressFanout && (values["activity-summaries"] || sessionRowChurnSeconds)
+      ? new GatewaySessionRowEvents()
+      : undefined;
   let previousSeq: number | undefined;
   let receivedFrameBytes = 0;
   const client = createGatewayWsClient({
@@ -5492,20 +5496,19 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
-      const decoded =
-        teamStressFanout || values["activity-summaries"] || sessionRowChurnSeconds
-          ? rowEvents.project(event)
-          : undefined;
+      const outsideObservation =
+        mixedAncestorVisibility &&
+        measuring &&
+        (event.event === "session.message" || event.event === "sessions.changed") &&
+        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey));
+      const decoded = teamStressFanout
+        ? teamStressFanout.observe(index, event.event, payload, { record: !outsideObservation })
+        : rowEvents?.project(event);
       if (decoded?.missingBaseline)
         subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
       const decodedPayload =
         decoded && isRecord(decoded.event.payload) ? decoded.event.payload : payload;
-      if (
-        mixedAncestorVisibility &&
-        measuring &&
-        (event.event === "session.message" || event.event === "sessions.changed") &&
-        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey))
-      ) {
+      if (outsideObservation) {
         if (payload?.sessionKey === parentKey && !viewerIsAdmin(index)) {
           subscriberFailure ??= new Error(`client ${index} received a draft parent event`);
         }
@@ -5535,7 +5538,6 @@ async function connectClient(index: number) {
           observeTurnStartReceipt(turn, event, performance.now() - turn.startedAt);
         }
       }
-      if (!decoded?.missingBaseline) teamStressFanout?.observe(index, event.event, decodedPayload);
       if (
         index === 0 &&
         event.event === "chat" &&
