@@ -398,11 +398,20 @@ async function resolveLlmmanRequest(
       ),
     };
   }
-  if (isRefusedByNetworkPolicy(baseUrl, resolveAllowPrivateNetwork(context.request))) {
+  const allowPrivateNetwork = resolveAllowPrivateNetwork(context.request);
+  if (isRefusedByNetworkPolicy(baseUrl, allowPrivateNetwork)) {
     return {
       ok: false,
       error: new Error(
         `Blocked hostname or private/internal/special-use IP address: ${describeDestination(baseUrl)} (request.allowPrivateNetwork is false; set it to true to use a local or LAN llmman daemon)`,
+      ),
+    };
+  }
+  if (!allowPrivateNetwork && context.request?.proxy) {
+    return {
+      ok: false,
+      error: new Error(
+        "llmman speech to text cannot use request.proxy while request.allowPrivateNetwork is false, because the upload must connect directly to the address it checked. Remove request.proxy or set request.allowPrivateNetwork to true",
       ),
     };
   }

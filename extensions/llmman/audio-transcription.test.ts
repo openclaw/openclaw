@@ -162,7 +162,10 @@ function transcribeWithContext(params: {
   fetchFn: typeof fetch;
   baseUrl?: string;
   cfg?: OpenClawConfig;
-  request?: { allowPrivateNetwork?: boolean };
+  request?: {
+    allowPrivateNetwork?: boolean;
+    proxy?: { mode: "env-proxy" } | { mode: "explicit-proxy"; url: string };
+  };
   timeoutMs?: number;
 }) {
   return registered().transcribeAudioWithContext!({
@@ -585,6 +588,33 @@ describe("llmman speech to text provider", () => {
           expect(lookup).toHaveBeenCalledWith(NAME, { all: true });
           expect(calls).toEqual([]);
         });
+
+        it.each([
+          { mode: "env-proxy" },
+          { mode: "explicit-proxy", url: "http://127.0.0.1:3128" },
+        ] as const)(
+          "refuses a configured $mode override before any lookup when private access is refused",
+          async (proxy) => {
+            resolveTo("93.184.216.34");
+            const fetchFn = vi.fn<typeof fetch>();
+            const cfg = endpointCfg({
+              providerBaseUrl: "http://127.0.0.1:1/v1",
+              apiKey: "daemon-key",
+            });
+            const result = await withLlmmanEnv(() =>
+              transcribeWithContext({
+                fetchFn,
+                baseUrl,
+                cfg,
+                request: { allowPrivateNetwork: false, proxy },
+              }),
+            );
+            expect(result).toMatchObject({ ok: false });
+            expect(String((result as { error: unknown }).error)).toMatch(/request\.proxy/);
+            expect(lookup).not.toHaveBeenCalled();
+            expect(fetchFn).not.toHaveBeenCalled();
+          },
+        );
 
         it("does not hand the upload to the runner's fetch when private access is refused", async () => {
           resolveTo("93.184.216.34");
