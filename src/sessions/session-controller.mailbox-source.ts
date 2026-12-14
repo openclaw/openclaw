@@ -12,6 +12,7 @@ import {
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
   inputCancellation,
+  replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
 import { logSessionControllerPhase } from "./session-controller.diagnostics.js";
 import {
@@ -159,6 +160,10 @@ export function beginSessionControllerSourceInjection(
     input.phase = phase;
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
+    if (consumed && input.steerNow) {
+      input.consumingTurnSettlement =
+        input.steerNow.target[replyMessageInjectionTargetOwner].ownerSettlement;
     }
     pending.settle(consumed);
     if (

@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -17,6 +16,7 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
+import { cleanOldMedia } from "../../media/store.js";
 import {
   buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
@@ -386,6 +386,13 @@ it.each([
     CommandAuthorized: true,
     media: [{ path: file, contentType: "application/zip" }],
   });
+  const sweep = () => cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+  vi.mocked(runEmbeddedAgent).mockImplementationOnce(async ({ agentId: selectedAgent }) => {
+    const staged = expectDefined(ctx.media?.[0]?.path, "active attachment");
+    await fs.utimes(staged, 1, 1);
+    await sweep();
+    return { payloads: [{ text: `${selectedAgent} prepared` }], meta: { durationMs: 1 } };
+  });
   expect(await invoke("getReply", ctx)).toEqual([
     expect.objectContaining({ text: "work prepared" }),
   ]);
@@ -396,12 +403,14 @@ it.each([
       workspaceDir: state.path("work-workspace"),
     }),
   );
-  const owner = hashTextSha256(JSON.stringify(["work", target ?? sessionKey]));
-  expect(ctx.media?.[0]).toMatchObject({
-    staged: true,
-    workspaceDir: state.statePath("media", "session-inputs", owner),
-  });
+  const root = expectDefined(ctx.media?.[0]?.workspaceDir, "staging directory");
+  expect(path.dirname(root)).toBe(state.statePath("media"));
+  expect(ctx.media?.[0]?.staged).toBe(true);
   expect(await fs.readFile(expectDefined(ctx.media?.[0]?.path, "staged attachment"), "utf8")).toBe(
     bytes,
   );
+  await sweep();
+  await expect(
+    fs.stat(expectDefined(ctx.media?.[0]?.path, "expired attachment")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
 });

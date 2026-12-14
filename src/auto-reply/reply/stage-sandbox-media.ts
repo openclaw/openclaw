@@ -13,7 +13,6 @@ import {
   resolveSandboxContext,
 } from "../../agents/sandbox/context.js";
 import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
-import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
@@ -40,7 +39,7 @@ import {
   stagedInputDirectory,
   stagedInputFileName,
 } from "../../media/staged-inputs.js";
-import { getMediaDir, saveMediaBuffer } from "../../media/store.js";
+import { allocateHostInputRoot, getMediaDir, saveMediaBuffer } from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { CONFIG_DIR } from "../../utils.js";
@@ -66,6 +65,7 @@ type StageSandboxMediaParams = {
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
   preparedBridge?: SandboxFsBridge;
   requireWorkspaceOnly?: boolean;
+  turnSettled?: Promise<void>;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -198,11 +198,7 @@ async function stageSandboxMediaIntoWorkspace(
       effectiveWorkspaceDir =
         params.requireWorkspaceOnly || resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId })
           ? workspaceDir
-          : path.join(
-              getMediaDir(),
-              "session-inputs",
-              hashTextSha256(JSON.stringify([agentId, sessionKey])),
-            );
+          : allocateHostInputRoot(params.turnSettled);
     }
   }
   if (!effectiveWorkspaceDir) {

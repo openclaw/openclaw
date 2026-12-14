@@ -310,6 +310,7 @@ export function createChatSendMessageInjectionStarter(params: {
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
         await stageReplyMedia({
           run: params,
+          sourceInput: params.sourceRef.input,
           ctx,
           sessionCtx: ctx,
           cfg,

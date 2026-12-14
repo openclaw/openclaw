@@ -368,6 +368,7 @@ describe("submitSessionControllerSteer", () => {
         expect(result).toMatchObject(acceptedSteer);
         await input.settlement.promise;
         expect(input.phase).toBe("consumed");
+        expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
         expect(injected).toEqual(["steer"]);
         expectNoInput(input);
       } else {

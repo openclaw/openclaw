@@ -179,7 +179,7 @@ describe("stageSandboxMedia", () => {
 
     const stagedPath = result.staged.get(0)!;
     const root = ctx.media?.[0]?.workspaceDir ?? "";
-    expect(dirname(root)).toBe(join(getMediaDir(), "session-inputs"));
+    expect(dirname(root)).toBe(getMediaDir());
     expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, staged: true });
     await expectPathMissing(join(workspaceDir, "media", "inbound"));
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("image-bytes");
@@ -216,7 +216,7 @@ describe("stageSandboxMedia", () => {
 
     const stagedPath = ctx.media?.[0]?.path ?? "";
     const workspaceDir = ctx.media?.[0]?.workspaceDir ?? "";
-    expect(dirname(workspaceDir)).toBe(join(getMediaDir(), "session-inputs"));
+    expect(dirname(workspaceDir)).toBe(getMediaDir());
     const stagedRelativePath = path.relative(workspaceDir, stagedPath).replaceAll(path.sep, "/");
     expect(stagedRelativePath).toMatch(
       new RegExp(`^media/inbound/openclaw-staged-[0-9a-f-]+/input-${fileName}$`),

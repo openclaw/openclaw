@@ -914,6 +914,7 @@ async function resolveReplyFromConfig(
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
           run: resolvedOpts,
+          sourceInput: source.input,
           ctx,
           sessionCtx,
           cfg,
