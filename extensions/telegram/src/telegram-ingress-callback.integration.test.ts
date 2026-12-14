@@ -73,37 +73,40 @@ const longCallbackText = `${"a".repeat(3997)}🦊 ${"b".repeat(3998)}\n\n${"c".r
 const longCallbackChunks = [`${"a".repeat(3997)}🦊`, "b".repeat(3998), "c".repeat(1000)];
 
 it.each(
-  (["reply", "editMessage"] as const).flatMap((operation) => [
-    ...[undefined, 1, 2].map((rejectSend) => ({
-      operation,
-      rejectSend,
-      name: "long text",
-      text: longCallbackText,
-      expectedChunks: longCallbackChunks,
-      empty: false,
-      inPlace: false,
-    })),
-    ...[true, false].map((leading) => ({
-      operation,
-      rejectSend: undefined,
-      name: leading ? "leading blank chunk" : "trailing blank chunk",
-      text: leading
-        ? `${" ".repeat(4096)}${"A".repeat(100)}`
-        : `${"A".repeat(100)}${" ".repeat(4096)}`,
-      expectedChunks: ["A".repeat(100)],
-      empty: false,
-      inPlace: operation === "editMessage",
-    })),
-    {
-      operation,
-      rejectSend: undefined,
-      name: "blank text",
-      text: " \n".repeat(3000),
-      expectedChunks: [],
-      empty: true,
-      inPlace: false,
-    },
-  ]),
+  (["reply", "editMessage"] as const).flatMap((operation) =>
+    [undefined, 1, 2]
+      .map((rejectSend) => ({
+        operation,
+        rejectSend,
+        name: "long text",
+        text: longCallbackText,
+        expectedChunks: longCallbackChunks,
+        empty: false,
+        inPlace: false,
+      }))
+      .concat(
+        [true, false].map((leading) => ({
+          operation,
+          rejectSend: undefined,
+          name: leading ? "leading blank chunk" : "trailing blank chunk",
+          text: leading
+            ? `${" ".repeat(4096)}${"A".repeat(100)}`
+            : `${"A".repeat(100)}${" ".repeat(4096)}`,
+          expectedChunks: ["A".repeat(100)],
+          empty: false,
+          inPlace: operation === "editMessage",
+        })),
+        {
+          operation,
+          rejectSend: undefined,
+          name: "blank text",
+          text: " \n".repeat(3000),
+          expectedChunks: [],
+          empty: true,
+          inPlace: false,
+        },
+      ),
+  ),
 )(
   "settles callback $operation with $name and next same-chat message (rejected send=$rejectSend)",
   async ({ operation, rejectSend, text, expectedChunks, empty, inPlace }) => {
