@@ -304,11 +304,13 @@ export async function initializeDurableProcesses(
       void removeDurableRecord(record, current).catch(warn);
       continue;
     }
-    if (canWakeRestoredChat(record)) {
+    const canNotify = canWakeRestoredChat(record);
+    if (canNotify) {
       pendingRestartWakes.add(record);
     }
     const task = record.startedByTaskRunId;
     const finishedOnRestore = record.result !== undefined;
+    const restoredResult = finishedOnRestore ? createDeferredCore() : undefined;
     const restoreTask = task && taskCleanup?.canRestoreSubagentProcessTask(task, record);
     if (restoreTask && !finishedOnRestore) {
       restoredTasks.set(task, record);
@@ -336,7 +338,13 @@ export async function initializeDurableProcesses(
       void session.durable?.setTaskRunId?.(undefined).catch(warn);
     }
     addSession(session);
-    const settle = run
+    const publishRestoredResult = () => {
+      if (restoredResult) {
+        session.startedByTaskRunId = task;
+        restoredResult.resolve();
+      }
+    };
+    void run
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
@@ -351,6 +359,9 @@ export async function initializeDurableProcesses(
           session,
           outcome: await settleHostExecDescendants(session, run, outcome, []),
           notifyOnExit: async (target, status) => {
+            if (canNotify) {
+              publishRestoredResult();
+            }
             await prepareNotification();
             await maybeNotifyOnExit(target, status, false);
           },
@@ -361,18 +372,16 @@ export async function initializeDurableProcesses(
               durationMs: exit.durationMs,
             }),
         });
-        if (finishedOnRestore) {
-          session.startedByTaskRunId = task;
-        }
+        publishRestoredResult();
       })
-      .catch(warn);
-    if (finishedOnRestore) {
-      restoredResults.push(
-        session
-          .durable!.observe()
-          .then(() => settle)
-          .catch(warn),
-      );
+      .catch(warn)
+      .finally(() => restoredResult?.resolve());
+    if (restoredResult) {
+      restoredResults.push(restoredResult.promise);
+      void session.durable!.observe().catch(() => {
+        warn();
+        restoredResult.resolve();
+      });
     }
   }
   await Promise.all(restoredResults);

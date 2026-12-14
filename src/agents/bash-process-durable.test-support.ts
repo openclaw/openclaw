@@ -59,6 +59,7 @@ import {
   getActiveBackgroundExecSessionCount,
   createProcessSession,
   hasExecYieldWake,
+  listExecSessionsForCancellation,
   markBackgrounded,
   processSessionInstanceId,
   type ProcessSession,
@@ -691,7 +692,8 @@ void it("records a downtime exit as one display-only session result", async () =
       await disposeDurableProcesses();
       resetProcessRegistryForTests();
       await initializeDurableProcesses();
-      const reAdopted = getSession(id)!;
+      const reAdopted = getFinishedSession(id);
+      assert.ok(reAdopted);
       await tool.execute("retained", { action: "poll", sessionId: id });
       await waitForExecSession(reAdopted);
       assert.equal(peekSystemEventEntries(sessionKey).length, 0);
@@ -766,7 +768,11 @@ void it("keeps an expired memory-limit result until its chat database is ready",
       try {
         recordAgentDatabaseAdmissions([refusal], { source: "startup" });
         await withAgentDatabasePreparationContext(() => preparation, initializeDurableProcesses);
-        adopted = getSession(session.id)!;
+        const retained = listExecSessionsForCancellation().find(
+          (candidate) => candidate.id === session.id,
+        );
+        assert.ok(retained?.exited && retained.finalizing);
+        adopted = retained;
         await adopted.durable!.observe();
         await Promise.race([waiting.promise, waitForExecSession(adopted)]);
         assert.equal(adopted.exitReason, "memory-limit");
