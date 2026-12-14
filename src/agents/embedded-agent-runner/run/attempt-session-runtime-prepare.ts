@@ -285,7 +285,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         toolPolicy,
         entries: sessionManager[sessionManagerReadTranscriptBranch](),
         historyBoundaryCount: sessionManager.getBoundaryCount(),
-        coveredToolNames: uncompactedEffectiveTools.map((tool) => tool.name),
+        coveredToolNames: effectiveTools.map((tool) => tool.name),
       }),
   );
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
