@@ -77,6 +77,8 @@ import {
   type StatusReactionController,
 } from "./status-reaction.js";
 
+const FORWARDED_HISTORY_MARKER = "[Forwarded message, original sender unknown]";
+
 const WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS = {
   maxConcurrency: 8,
   maxQueue: 128,
@@ -244,7 +246,11 @@ export async function processMessage(params: {
             channel: "WhatsApp",
             from: conversationId,
             timestamp: entry.timestamp,
-            body: [entry.body, formatMediaPlaceholderText(entry.media ?? [])]
+            body: [
+              entry.forwarded ? FORWARDED_HISTORY_MARKER : undefined,
+              entry.body,
+              formatMediaPlaceholderText(entry.media ?? []),
+            ]
               .filter(Boolean)
               .join("\n"),
             chatType: "group",

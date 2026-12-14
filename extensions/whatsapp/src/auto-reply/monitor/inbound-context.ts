@@ -25,6 +25,7 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
   batchedMessages?: GroupHistoryPart[];
   pendingWithdrawals?: Set<string>;
+  forwarded?: true;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];

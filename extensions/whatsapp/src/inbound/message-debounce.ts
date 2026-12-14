@@ -67,7 +67,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     original.event.id === edit.event.id &&
     identitiesOverlap(original.platform.sender, edit.platform.sender);
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    Boolean(msg.event.revision) || (options.shouldDebounce?.(msg) ?? true);
+    Boolean(msg.event.revision) || (!msg.forwarded && (options.shouldDebounce?.(msg) ?? true));
 
   const applyBufferedEdits = async (entries: BufferedMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];

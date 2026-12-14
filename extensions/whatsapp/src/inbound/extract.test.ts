@@ -5,10 +5,10 @@ import { generateWAMessageFromContent, type proto } from "baileys";
 import { expect, it } from "vitest";
 import {
   describeReplyContext,
-  extractForwardedInfo,
   extractMentionedJids,
   extractText,
   hasInboundUserContent,
+  isForwardedMessage,
 } from "./extract.js";
 
 const SENDER = "15555550123@s.whatsapp.net";
@@ -170,26 +170,22 @@ it.each<[string, proto.IMessage | undefined, boolean]>([
   expect(hasInboundUserContent(message)).toBe(expected);
 });
 
-it.each<[string, proto.IMessage | undefined, ReturnType<typeof extractForwardedInfo>]>([
+it.each<[string, proto.IMessage | undefined, boolean]>([
   [
     "a forwarded audio",
     { audioMessage: { contextInfo: { isForwarded: true, forwardingScore: 1 } } },
-    { forwardingScore: 1 },
+    true,
   ],
-  ["a forwarded text", extended({ isForwarded: true, forwardingScore: 5 }), { forwardingScore: 5 }],
-  ["a forward with no score", extended({ isForwarded: true }), { forwardingScore: undefined }],
-  [
-    "a forward inside an ephemeral wrapper",
-    ephemeral(extended({ isForwarded: true, forwardingScore: 2 })),
-    { forwardingScore: 2 },
-  ],
-  ["a plain message", extended({ mentionedJid: [BOT] }), undefined],
+  ["a forwarded text", extended({ isForwarded: true, forwardingScore: 5 }), true],
+  ["a forward with no score", extended({ isForwarded: true }), true],
+  ["a forward inside an ephemeral wrapper", ephemeral(extended({ isForwarded: true })), true],
+  ["a plain message", extended({ mentionedJid: [BOT] }), false],
   [
     "a message quoting a forward",
     extended({ quotedMessage: extended({ isForwarded: true }) }),
-    undefined,
+    false,
   ],
-  ["no message", undefined, undefined],
-])("extracts forwarding facts from %s", (_label, message, expected) => {
-  expect(extractForwardedInfo(message)).toEqual(expected);
+  ["no message", undefined, false],
+])("reports whether %s is forwarded", (_label, message, expected) => {
+  expect(isForwardedMessage(message)).toBe(expected);
 });
