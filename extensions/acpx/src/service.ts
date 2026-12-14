@@ -184,6 +184,7 @@ export function createAcpxRuntimeService(
     | ((assertCurrent: () => void) => Promise<{ terminatedPids: number[] }>)
     | undefined;
   let recoveryPromise: Promise<void> | undefined;
+  let pruneOnPromotion: (() => void) | undefined;
   let lifecycleRevision = 0;
 
   const promote = async (ctx: OpenClawPluginServiceContext, assertOwner = params.assertCurrent) => {
@@ -208,6 +209,9 @@ export function createAcpxRuntimeService(
       }
     });
     await recoveryPromise;
+    const prune = pruneOnPromotion;
+    pruneOnPromotion = undefined;
+    prune?.();
   };
 
   return {
@@ -338,10 +342,13 @@ export function createAcpxRuntimeService(
         params.backendLifecycle.publish(backend);
         ctx.logger.info(`embedded acpx runtime backend registered (cwd: ${pluginConfig.cwd})`);
       });
-      const maintenance = resolveSessionMaintenanceConfig(
-        (params.getSessionMaintenance ?? (() => ctx.config.session?.maintenance))(),
-      );
-      if (params.startupPurpose !== "inspection" && maintenance.mode === "enforce") {
+      const pruneClosedRecords = () => {
+        const maintenance = resolveSessionMaintenanceConfig(
+          (params.getSessionMaintenance ?? (() => ctx.config.session?.maintenance))(),
+        );
+        if (maintenance.mode !== "enforce") {
+          return;
+        }
         void sessionStore.prune({ olderThanMs: maintenance.pruneAfterMs }).then(
           ({ pruned }) => {
             if (pruned.length > 0) {
@@ -354,6 +361,11 @@ export function createAcpxRuntimeService(
             );
           },
         );
+      };
+      if (params.startupPurpose === "inspection") {
+        pruneOnPromotion = pruneClosedRecords;
+      } else {
+        pruneClosedRecords();
       }
 
       if (!shouldProbeRuntime) {
@@ -401,6 +413,7 @@ export function createAcpxRuntimeService(
       }
       runtime = null;
       recoverProcesses = undefined;
+      pruneOnPromotion = undefined;
       recoveryPromise = undefined;
     },
   };

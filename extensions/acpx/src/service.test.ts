@@ -720,11 +720,12 @@ describe("createAcpxRuntimeService", () => {
   });
 
   it.each([
-    ["enforce", undefined, ["open-old", "closed-recent"]],
-    ["warn", "warn" as const, ["closed-old", "open-old", "closed-recent"]],
+    ["enforce", undefined, ["open-old", "closed-recent"], false],
+    ["warn", "warn" as const, ["closed-old", "open-old", "closed-recent"], false],
+    ["promoted inspection", undefined, ["open-old", "closed-recent"], true],
   ])(
     "prunes closed ACPX records past the current session.maintenance.pruneAfter in %s mode",
-    async (_label, mode, kept) => {
+    async (_label, mode, kept, inspected) => {
       const ctx = createServiceContext(testWorkspace.dir);
       ctx.config = { session: { maintenance: { pruneAfter: "7d" } } };
       const sessions = path.join(ctx.stateDir, "acpx", "sessions");
@@ -761,8 +762,13 @@ describe("createAcpxRuntimeService", () => {
         pluginConfig: {},
         probeAtStartup: false,
         getSessionMaintenance: () => ({ pruneAfter: "7d", ...(mode && { mode }) }),
+        ...(inspected && { startupPurpose: "inspection" as const }),
       });
       await service.start(ctx);
+      if (inspected) {
+        expect(prune).not.toHaveBeenCalled();
+        await service.promote(ctx);
+      }
       await Promise.all(prune.mock.results.map((result) => result.value));
       expect(prune).toHaveBeenCalledTimes(mode === undefined ? 1 : 0);
       const remaining = async () =>
