@@ -228,6 +228,58 @@ it.each([false, true])(
   },
 );
 
+it("reuses recorded tool-failure guidance when a resumed request is rejected again", async () => {
+  const requests: Context["messages"][] = [];
+  const write = {
+    ...createStubTool("write"),
+    execute: async (id: string) => {
+      if (id === "original-write") {
+        throw new Error("Write failed.");
+      }
+      return { content: [{ type: "text" as const, text: "Write completed." }], details: {} };
+    },
+  };
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    const step = requests.push(structuredClone(context.messages));
+    if (step === 1 || step === 4) {
+      const id = step === 1 ? "original-write" : "retried-write";
+      const call = { type: "toolCall" as const, id, name: "write", arguments: {} };
+      return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
+    }
+    if (step === 2 || step === 3) {
+      return createAssistantResultStream({
+        ...createAssistant(model, [], "error"),
+        errorMessage: "HTTP 401: authentication expired",
+      });
+    }
+    return createAssistantResultStream(createAssistant(model, "Write completed."));
+  });
+  await withInterruptedTurn(
+    true,
+    async (fixture) => {
+      await withReplaySession(
+        fixture,
+        async (session, submit) => {
+          await submit();
+          fixture.attempt.replayCurrentTranscript = "with_tool_failure_instruction";
+          await submit();
+          await submit();
+          expect(session.getLastAssistantText()).toBe("Write completed.");
+          const persisted = await SessionManager.openAsync(fixture.target);
+          expect(occurrences(persisted.getBranch(), TOOL_FAILURE_INSTRUCTION)).toBe(1);
+        },
+        { withoutPendingInput: true, customTools: [write] },
+      );
+    },
+    { interruptedTurn: false, admittedReceipt: true },
+  );
+  expect(requests).toHaveLength(5);
+  expect(JSON.stringify(requests[2]?.at(-1))).toContain(TOOL_FAILURE_INSTRUCTION);
+  for (const request of requests.slice(2)) {
+    expect(occurrences(request, TOOL_FAILURE_INSTRUCTION)).toBe(1);
+  }
+});
+
 it("keeps the repetition reminder in place for the rest of the attempt", async () => {
   const requests: Context["messages"][] = [];
   const write = {

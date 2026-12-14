@@ -8,6 +8,7 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -149,7 +150,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
 
   const promptContextMessages = [
     ...(input.runtimeContextMessage ? [input.runtimeContextMessage] : []),
-    ...(attempt.replayCurrentTranscript === "with_tool_failure_instruction"
+    ...(attempt.replayCurrentTranscript === "with_tool_failure_instruction" &&
+    !activeSession.messages
+      .slice(historyLengthBeforeUser(activeSession.messages, currentUserIdempotencyKey))
+      .some((message) => message.role === "custom" && message.content === TOOL_FAILURE_INSTRUCTION)
       ? [buildSystemUpdateMessage(TOOL_FAILURE_INSTRUCTION, "runtime-context", true, "append")]
       : []),
     ...(attempt.afterRepetition && attempt.skipPreparedUserTurnMessage
