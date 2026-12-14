@@ -13,6 +13,7 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -277,10 +278,25 @@ it.each([
     duplicate: false,
     advances: true,
   },
-])("$label", ({ boundary, duplicate, advances }, test) =>
+  {
+    label: "keeps a normalized ACP repost with a leading control line out of unread activity",
+    boundary: "none",
+    duplicate: true,
+    advances: false,
+    message: "NO_REPLY\nReport received",
+    history: true,
+  },
+  {
+    label: "counts a distinct ACP post with a leading control line as unread activity",
+    boundary: "none",
+    duplicate: false,
+    advances: true,
+    message: "NO_REPLY\nReport received again",
+  },
+])("$label", ({ boundary, duplicate, advances, message, history }, test) =>
   withOpenClawTestState(
     {
-      label: `chat-inject-acp-${duplicate ? "duplicate" : "distinct"}-${boundary}`,
+      label: `chat-inject-acp-${duplicate ? "duplicate" : "distinct"}-${boundary}${message ? "-normalized" : ""}`,
       scenario: "minimal",
     },
     async (state) => {
@@ -356,7 +372,7 @@ it.each([
           },
         });
       }
-      const text = duplicate ? reply : "Report received again";
+      const text = message ?? (duplicate ? reply : "Report received again");
       expect(
         await appendInjectedAssistantMessageToTranscript({
           ...fixture,
@@ -377,6 +393,13 @@ it.each([
         expect(entry?.lastActivityAt).toBeGreaterThan(settled);
       } else {
         expect(entry?.lastActivityAt).toBe(settled);
+      }
+      if (history) {
+        const events = await loadTranscriptEvents(fixture);
+        const messages = events.flatMap((event) =>
+          typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+        );
+        expect(projectChatDisplayMessages(messages)).toHaveLength(1);
       }
     },
   ),
