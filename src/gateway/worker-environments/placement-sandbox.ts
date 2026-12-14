@@ -158,15 +158,15 @@ export async function createRemoteExecPlacementSandbox(params: {
       assertCurrentEnvironment();
       return nodePlacement;
     }
-    const openNodeSandboxProcess = params.environments.openNodeSandboxProcess;
-    if (!openNodeSandboxProcess) {
-      throw new Error("Remote-exec node sandbox transport is unavailable");
-    }
     const assertRuntimeCurrent = () => {
       params.assertCurrent?.();
       assertCurrentEnvironment();
     };
     assertRuntimeCurrent();
+    const openNodeSandboxProcess = params.environments.openNodeSandboxProcess;
+    if (!openNodeSandboxProcess) {
+      throw new Error("Remote-exec node sandbox transport is unavailable");
+    }
     const binding = {
       environmentId: environment.environmentId,
       ownerEpoch: environment.ownerEpoch,

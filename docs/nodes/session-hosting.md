@@ -145,6 +145,20 @@ execution and other approved node commands retain their existing requirements.
 Updating a node first remains compatible with an older Gateway; the node
 advertises this support only when the Gateway understands it.
 
+When a remote-exec device placement runs the OpenClaw harness on the Gateway,
+its `exec`, `process` and file tools (`read`, `write`, `edit`, `apply_patch`)
+run in the placement's managed workspace on the device through the `node`
+sandbox backend, the same way the SSH sandbox backend works. The device needs
+the node sandbox-exec support from a current OpenClaw version, `/bin/sh`, and
+`python3` for file tools. Windows devices keep their node identity for Codex but
+do not provide this backend. Commands start inside the placement workspace for
+the current owner epoch; the device refuses other directories and stale owners.
+The Gateway's exec approvals apply as for any sandbox. In addition,
+`tools.exec.security: "deny"` in the node's own configuration refuses these
+commands, and the device re-checks it before each spawn. A node without
+sandbox-exec support refuses with an update-required error; update and
+reconnect it.
+
 Repository checkpoint and transfer checks require the node's negotiated Git
 inspection capability. A managed workspace result needs this inspection only when
 it contains worker commits, so file-only turns keep working on an older node. If

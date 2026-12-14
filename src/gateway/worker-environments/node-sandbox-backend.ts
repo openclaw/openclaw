@@ -120,8 +120,12 @@ function createNodeSandboxProcessAdapter(
     return {
       ...(request.stdin === "pipe-open" ? { stdin } : {}),
       supportsRawOutput: false,
-      onStdout: (listener) => listeners.stdout.add(listener),
-      onStderr: (listener) => listeners.stderr.add(listener),
+      onStdout: (listener) => {
+        listeners.stdout.add(listener);
+      },
+      onStderr: (listener) => {
+        listeners.stderr.add(listener);
+      },
       wait: async () => await exit,
       waitForExtinction: async () => {
         await exit.catch(() => undefined);
