@@ -28,7 +28,6 @@ export function reserveWebhookReplay(cache: WebhookReplayCache, replayKey: strin
   return {
     isReplay: false,
     verifiedRequestKey: replayKey,
-    // An older failed delivery must never clear a newer same-key reservation.
     releaseReplay: () => cache.delete(replayKey, reservation),
   };
 }

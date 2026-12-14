@@ -9,7 +9,6 @@ import {
   createTestHashStore,
 } from "./test-builders.test-support.js";
 
-// Identical command sets must not suppress another application’s deploy.
 describe("Client.deployCommands cache", () => {
   function createRest(): RequestClient {
     const client = createInternalTestClient();

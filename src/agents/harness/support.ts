@@ -40,7 +40,6 @@ type HarnessProviderOwnership =
   | { status: "unowned" }
   | { status: "owned" | "ambiguous"; pluginIds: readonly string[] };
 
-/** Projects one prepared auth attempt into a secret-free native-runtime support fact. */
 export function resolveAgentHarnessPreparedAuthSupport(params: {
   plan?: AgentRuntimeAuthPlan;
   source?: AgentHarnessPreparedAuthSupport["source"];
@@ -67,7 +66,6 @@ export function resolveAgentHarnessPreparedAuthSupport(params: {
   };
 }
 
-/** Projects the concrete or deferred prepared route into native-runtime support facts. */
 export function resolveAgentHarnessPreparedRouteSupport(
   plan?: AgentRuntimeAuthPlan,
 ): Pick<
@@ -83,7 +81,6 @@ export function resolveAgentHarnessPreparedRouteSupport(
     : {};
 }
 
-/** Projects one prepared compaction attempt into secret-free harness support facts. */
 export function projectPreparedModelProvider(params: {
   model?: Pick<NonNullable<AgentHarnessSupportContext["modelProvider"]>, "api" | "baseUrl">;
   plan?: AgentRuntimeAuthPlan;
@@ -109,13 +106,10 @@ export function buildAgentHarnessSupportContext(
   params: {
     provider: string;
     modelId?: string;
-    /** Prepared provider facts take precedence over config rediscovery. */
     modelProvider?: AgentHarnessSupportContext["modelProvider"];
     requestedRuntime: AgentHarnessSupportContext["requestedRuntime"];
     config?: OpenClawConfig;
-    /** Finalized route/auth selection; missing runtimePolicy stays undeclared. */
     preparedModelProvider?: boolean;
-    /** Prepared selection fact; read-only projections omit it to avoid plugin metadata discovery. */
     providerOwnership?: HarnessProviderOwnership;
   } & AgentRuntimePolicyScope,
 ): AgentHarnessSupportContext {
@@ -184,8 +178,6 @@ export function buildAgentHarnessSupportContext(
     requestTransportOverrides,
     endpointOverrides,
   };
-  // Finalized routes carry the owner decision. Earlier selection resolves the same provider
-  // artifact once so an indeterminate route cannot regain provider-id-only native support.
   const runtimePolicy = params.modelProvider?.runtimePolicy
     ? params.modelProvider.runtimePolicy
     : params.preparedModelProvider
@@ -251,9 +243,10 @@ function resolveHarnessRouteRuntimePolicy(
     return undefined;
   }
   return {
-    compatibleIds: first.compatibleIds.filter(
+    compatibleIds: (first.compatibleIds ?? []).filter(
       (id, index, ids) =>
-        ids.indexOf(id) === index && policies.every((policy) => policy?.compatibleIds.includes(id)),
+        ids.indexOf(id) === index &&
+        policies.every((policy) => policy?.compatibleIds?.includes(id)),
     ),
   };
 }
@@ -313,15 +306,26 @@ function isSupportedHarness(entry: {
 export function assertPluginHarnessConversationToolPolicySupport(
   harness: AgentHarnessImplementation,
   restricted: boolean,
+  describeBlock?: () => { tool?: string; subagent: boolean },
 ): void {
   if (
     harness.id !== "openclaw" &&
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
+    const block = describeBlock?.();
+    const tool = block?.tool;
+    const allowTool = tool ? ` or allow \`${tool}\`` : "";
+    const named = block?.subagent
+      ? `${harness.label} can't run as a subagent with a restricted tool policy${tool ? `: it cannot block \`${tool}\`` : ""}. Use the embedded runtime${allowTool}.`
+      : tool
+        ? `${harness.label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime${allowTool}.`
+        : undefined;
     throw new AgentHarnessToolPolicyError(
-      `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
+      named ??
+        `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
       harness.label,
+      named,
     );
   }
 }

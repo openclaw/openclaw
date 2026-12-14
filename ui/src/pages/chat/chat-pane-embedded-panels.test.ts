@@ -159,6 +159,11 @@ it("names the pane's agent in Browser and keeps a localized fallback when access
   await expectDescription("the agent");
   expect(mount.querySelector("openclaw-browser-panel")).toBe(panel);
   state.browserPanelAvailable = false;
+  state.browserPanelUnavailableReason = "disconnected";
+  expect(
+    sidebarPanelDefinitions(sidebarPanelFixtureParams(state)).find(({ slot }) => slot === "browser")
+      ?.unavailableReason,
+  ).toBe("This Browser panel needs a Gateway connection to open.");
   await render("writer");
   await expectDescription("the agent");
   expect(mount.querySelector("openclaw-browser-panel")).toBeNull();
@@ -287,7 +292,6 @@ it("navigates an existing file tab to an explicit line without resetting its edi
   });
   await file.promise;
   await renderPanels();
-  // The panel commit does not include the editor's detached module load.
   await vi.dynamicImportSettled();
   const editorElement = await vi.waitFor(() => element(mount, ".cm-editor"));
   const editor = expectDefined(EditorView.findFromDOM(editorElement), "CodeMirror view");
@@ -494,7 +498,6 @@ it.each(["history", "stream"] as const)(
     const fetchMetadata = vi.fn(() =>
       Promise.resolve(Response.json({ available: true, sizeBytes: 574_000 })),
     );
-    // PDF previews fetch bytes separately; an unavailable preview must not refetch metadata.
     const contentRequested = createDeferred();
     const fetchContent = vi.fn<typeof fetch>(async () => {
       contentRequested.resolve();
@@ -625,47 +628,50 @@ it.each(["Files", "minimized"] as const)(
     expect(state.sidebarLayout).toEqual(layout);
     expect(isSidebarSlotVisible(state.sidebarLayout, "detail")).toBe(false);
     if (presentation === "Files") {
-      expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
-        "Attachment in Files",
+      await waitForSolid(() =>
+        expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
+          "Attachment in Files",
+        ),
       );
     }
-    state.sessionWorkspaceState!.activePreviewId = `file:${preview.file.path}`;
     state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
     await renderPanels();
-    expect(previewAlt()).toBe("preview.png");
+    const previewTabs = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="tab"]')].filter(
+        (tab) => tab.textContent?.trim() === preview.file.name,
+      );
+    const tab = await waitForSolid(() => {
+      const tabs = previewTabs();
+      expect(tabs).toHaveLength(1);
+      return tabs[0]!;
+    });
+    tab.click();
+    await renderPanels();
+    await waitForSolid(() => expect(previewAlt()).toBe("preview.png"));
+    expect(previewTabs()).toHaveLength(1);
+    expect(
+      state.sessionWorkspaceState!.previews.filter((entry) => entry.label === preview.file.name),
+    ).toHaveLength(1);
   },
 );
 
+function createDiffFixture() {
+  const fixture = createReviewFixture();
+  const request = vi.fn();
+  fixture.state.client = createGatewayBrowserClientFixture({ request });
+  fixture.state.hello = gatewayHelloForMethods(["sessions.diff"]);
+  return { ...fixture, request };
+}
+
 it("retains default Review content and collapsed files while switching tabs, focusing Chat, and minimizing", async () => {
-  const request = vi.fn().mockResolvedValue({
-    sessionKey: "agent:main:review",
+  const { mount, query, request, state } = createDiffFixture();
+  request.mockResolvedValue({
+    sessionKey: state.sessionKey,
     branch: "feature/review",
     baseRef: "main",
     additions: 1,
     deletions: 1,
     files: [{ path: "example.txt", status: "modified", additions: 1, deletions: 1 }],
-  });
-  const mount = document.body.appendChild(createChatSidebarContainer());
-  const query: typeof mount.querySelector = mount.querySelector.bind(mount);
-  const state = createPageState(
-    createInitializationContext(),
-    { afterCommit: () => () => {} },
-    mount,
-  );
-  Object.assign(state, {
-    client: { request },
-    connected: true,
-    connectionEpoch: 1,
-    hello: gatewayHelloForMethods(["sessions.diff"]),
-    sessionKey: "agent:main:review",
-    sessionsResult: {
-      ts: 1,
-      path: "test",
-      count: 1,
-      defaults: { modelProvider: null, model: null, contextTokens: null },
-      sessions: [{ key: "agent:main:review", kind: "direct", workspaceReadDisabledReason: null }],
-    },
-    sidebarLayout: { columns: [] },
   });
   let presented = true;
   const owner = new EventTarget();
@@ -758,14 +764,8 @@ it("retains default Review content and collapsed files while switching tabs, foc
 });
 
 it("shows why a file could not open instead of falling back to the session diff", async () => {
-  const request = vi.fn();
-  const { renderPanels, state, query } = createReviewFixture();
+  const { renderPanels, request, state, query } = createDiffFixture();
   const message = 'Failed to load docs/chat.md: <img src="missing.png">';
-  state.client = createGatewayBrowserClientFixture({
-    request: (method, params) => request(method, params),
-  });
-  state.hello = gatewayHelloForMethods(["sessions.diff"]);
-  state.sessionKey = "agent:main:review";
   state.sidebarContent = { kind: "unavailable", message };
   state.updateSidebarLayout(openSlot(state.sidebarLayout, "detail"));
   await renderPanels();
@@ -773,7 +773,7 @@ it("shows why a file could not open instead of falling back to the session diff"
   const notice = query(".review-unavailable");
   expect(notice?.getAttribute("role")).toBe("alert");
   expect(notice?.classList.contains("danger")).toBe(true);
-  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t open file");
+  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this view");
   expect(notice?.querySelector("span")?.textContent).toBe(message);
   expect(notice?.querySelector("img")).toBeNull();
   expect(query("openclaw-session-diff")).toBeNull();

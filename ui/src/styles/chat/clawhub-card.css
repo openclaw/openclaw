@@ -6,13 +6,10 @@ openclaw-chat-clawhub-card {
   margin-block: 12px 20px;
 }
 
-/* The enclosing chat surface (including a side pane) sets the breakpoints for
-   recommendations. Template cards still wrap against their own width. */
 .chat-clawhub-install {
-  /* Keep the name and badge beside even a long action; Tab reveals it in the row. */
   --listing-min: 6rem;
   container-type: normal;
-  width: 440px;
+  width: 680px;
   min-width: 0;
 
   & > .card {
@@ -78,6 +75,10 @@ openclaw-chat-clawhub-card {
   & .plugin-card-author {
     font-size: var(--control-ui-text-sm);
     font-weight: 400;
+
+    @container (min-width: 769px) {
+      flex-shrink: 0;
+    }
   }
 }
 

@@ -3,7 +3,6 @@ import {
   legacyFailoverCorpusRows,
 } from "./failover-classification.corpus.test-support.js";
 
-// Distinct real inputs preserved from matcher-specific suites retired by refactor-02.
 export const legacyBillingACases = legacyFailoverCorpusRows("legacy-billing-a", billingSource, [
   [
     4,

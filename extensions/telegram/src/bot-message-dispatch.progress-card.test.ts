@@ -94,7 +94,6 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
     "compacts consecutive tool rows only with %s command text",
     async (commandText) => {
       const { answerDraftStream } = setupDraftStreams();
-      // Dispatch catches and logs errors, so assert after dispatch.
       let preview = "";
       dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ replyOptions }) => {
         for (const id of ["1", "2", "3"]) {
@@ -205,8 +204,6 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
     expect(after.text).toContain("Repair");
   });
 
-  // The real compositor, renderer and transport expose short sends, stopped
-  // streams and lifecycle resets at Telegram's stubbed network boundary.
   it.each([
     { mode: "progress", finalDelivery: "dispatcher" },
     { mode: "progress", finalDelivery: "message-tool" },
@@ -352,7 +349,6 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
               await bot.api.sendMessage(123, "Done");
               await replyOptions?.onObservedReplyDelivery?.();
               await vi.advanceTimersByTimeAsync(4_000);
-              // NO_REPLY never enters the final dispatcher; retire before turn settlement.
               expect.soft([...visible.values()]).toEqual(["Done"]);
             } else {
               await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });

@@ -106,8 +106,6 @@ suite.define(() => {
           expect(await controls.boundingBox()).toEqual(before);
           expect(await chevron.boundingBox()).toEqual(chevronBefore);
           const result = await shifts.evaluate((probe) => probe.read());
-          // The chip now hugs its name instead of reserving an empty label track.
-          // Only its leading edge may resize; the chevron, row and other UI stay put.
           for (const entry of result.entries.filter((shift) => !shift.hadRecentInput)) {
             expect(entry.sources.length).toBeGreaterThan(0);
             for (const source of entry.sources) {
@@ -143,15 +141,11 @@ suite.define(() => {
 
         await modelSelect.click();
         await pollAttribute(picker, "open").toBe("");
-        // Opening the picker moves focus to its filter so typing filters models.
         await pollFocused(search).toBe(true);
         await picker.locator('[data-chat-model-provider-toggle="anthropic"]').click();
         await modelSelect.focus();
-        // Numeric shortcuts index the visible provider, not the whole catalog.
         await pollAttribute(providerModel, "aria-keyshortcuts").toBe("1");
         await pollCount(picker.locator("kbd")).toBe(0);
-        // Finish the picker's opening scale before recording its baseline. The top
-        // transform origin keeps the anchor gap stable while box geometry still grows.
         await picker.locator(":scope > [data-anchored-overlay]").evaluate(finishElementAnimations);
         const menuGeometry = () =>
           page.evaluate(() => {

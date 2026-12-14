@@ -93,13 +93,9 @@ export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAtte
 
 export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  // Ultra is a logical orchestration mode, not a provider effort. Preserve it for
-  // prompt/status surfaces, then lower only at agent-core and provider boundaries.
   const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
   const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
   const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
-  // Proxy bootstrap must happen before timeout tuning so the timeouts wrap the
-  // active EnvHttpProxyAgent instead of being replaced by a bare proxy dispatcher.
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
     timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
@@ -147,8 +143,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
             hasPersistedMedia(message) &&
             readModelPromptProjection(message) === undefined
           ) {
-            // Provisioning is terminal before prompt hooks or provider dispatch. Retain
-            // this input's prepared attachment context while its original owner is live.
             await recorder.persistFallback();
             assertCurrent();
             const persisted = recorder.getPersistedMessage?.();
@@ -171,7 +165,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
             }
           }
         } catch (retentionError) {
-          // Keep the provisioning cause so model fallback cannot retry this setup error.
           throw new AggregateError(
             [error, retentionError],
             "Sandbox setup failed and accepted attachment context could not be retained",
@@ -234,7 +227,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
 
 type PromptCacheRetention = Parameters<typeof buildLoopPromptCacheInfo>[0]["retention"];
 
-// Stream completion can retain this callback beyond the attempt's context guards.
 function createCacheTouchRecorder(initialTimestamp: number | null) {
   let lastCacheTouchAt = initialTimestamp;
   return {
@@ -283,12 +275,10 @@ export function installEmbeddedAttemptContextGuards(input: {
     ),
   );
   let afterTurnCheckpoint: number | null = null;
-  // Set by the latest tool-loop assembly; the request boundary acts on it at a settled tool batch.
   let engineRequestedCompaction = false;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  // Disabled pruning must not resolve provider hooks and cold-load plugin metadata.
   const cacheTtlSettings =
     contextPruning?.mode === "cache-ttl" &&
     isCacheTtlEligibleProvider(attempt.provider, attempt.modelId, attempt.model.api, {
@@ -320,8 +310,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         dropThinkingBlocksForEstimate: input.dropThinkingBlocksForEstimate,
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
-        // Server-side clearing owns new rounds; earlier client projections still
-        // replay so the prefix already sent for this session does not change.
         pruneNewRounds: !input.getServerToolClearingEnabled(),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
@@ -377,7 +365,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         sandboxed: input.sandbox?.enabled === true,
         projectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
       },
-      // Only the outer accepted-turn owner may advance an admitted engine.
       deferredTurn: attempt.onContextEngineTurnCandidate
         ? {
             prompt: attempt.prompt,
@@ -411,7 +398,6 @@ export function installEmbeddedAttemptContextGuards(input: {
             }),
         }),
       getAssemblyBudget: (transcript) => {
-        // The newest measured response of this model anchors the price of the next request.
         const anchor = resolvePersistedRequestAnchor(transcript, attempt.model);
         const pressure = estimateProjectedRequestTokenPressure({
           context: {
@@ -443,7 +429,6 @@ export function installEmbeddedAttemptContextGuards(input: {
     contextWindowTokens: contextTokenBudget,
   });
 
-  // Full outputs of results the session bounds go where this run's reader can open them.
   const spill =
     input.sandbox?.enabled && input.sandbox.fsBridge
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
@@ -488,9 +473,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   };
 
   return {
-    /** Whether the latest tool-loop assembly asked for a compaction. */
     engineRequestedCompaction: () => engineRequestedCompaction,
-    /** Prices the projected request for context accounting; compaction belongs to the request boundary. */
     observeRequestPressure: async (
       request: Pick<
         Parameters<typeof estimateProjectedRequestTokenPressure>[0],
@@ -553,8 +536,6 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
     completed = true;
     const failed = err != null && outcome !== "blocked";
     const errorMessage = failed ? diagnosticErrorMessage(err) : undefined;
-    // Mirror the CLI run lifecycle: content is stored, gated, and bounded once
-    // at completion; the exporter re-checks the policy before span placement.
     const contentPolicy = resolveDiagnosticModelContentCapturePolicy(getRuntimeConfigSnapshot());
     const messageContent: { userPrompt?: string; finalResponse?: string } | undefined =
       (contentPolicy.inputMessages && params.prompt) ||
@@ -588,11 +569,6 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
   return { diagnosticTrace, runTrace, emitCompleted };
 }
 
-/**
- * Rewrites injected context file paths when a bootstrap assembled in one
- * workspace is replayed in another. Files outside the source workspace keep
- * their original absolute path to avoid manufacturing unsafe relative paths.
- */
 export function remapInjectedContextFilesToWorkspace(params: {
   files: EmbeddedContextFile[];
   sourceWorkspaceDir: string;

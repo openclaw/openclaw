@@ -47,7 +47,6 @@ function relativeWithin(root: string, target: string, paths = path): string {
   return relative;
 }
 
-/** Translate workspace operations to existing policy-checked node commands. */
 export function createNodeWorkspaceBridge(options: {
   nodeId: string;
   workspaceDir: string;
@@ -193,8 +192,6 @@ export function createNodeWorkspaceBridge(options: {
         workspaceRelativePath: relativeWithin(remoteRoot, result.canonicalPath, path.posix),
       };
     };
-    // Larger caller budgets select the existing service stream up front. This
-    // keeps path approval and the 60-second budget within one invocation.
     if (options.boundedReplies && maxBytes > BOUNDED_UNARY_FILE_BYTES) {
       try {
         return await readDuplex();
@@ -214,8 +211,6 @@ export function createNodeWorkspaceBridge(options: {
     try {
       payload = await invoke("file.fetch", fetchParams, params.signal);
     } catch (error) {
-      // Old nodes retain small-file support even when the caller grants a larger budget.
-      // Only the structured unary size refusal admits a fresh policy-checked binary read.
       if (
         !(error instanceof FileFetchTooLargeError) ||
         maxBytes <= MAX_BYTES ||
@@ -293,15 +288,11 @@ export function createNodeWorkspaceBridge(options: {
       }
       return "created";
     },
-    // Bootstrap permits parent aliases inside the workspace; document RPCs
-    // use readFile and keep their existing no-alias semantics.
     readFileWithSource: (params) => readFileWithSource(params, true),
     async readFile(params) {
       return (await readFileWithSource(params)).data;
     },
     async writeFile(params) {
-      // file.write binds its own canonical target during authorization. It does
-      // not accept a caller's earlier mutation pin or provide old-content CAS.
       if (params.pinnedPath !== undefined) {
         throw new Error("Node workspace writes do not support caller-supplied mutation pins");
       }

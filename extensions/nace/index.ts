@@ -14,7 +14,6 @@ export default definePluginEntry({
       label: "Nace",
       docsPath: "/providers/nace",
       envVars: ["NACE_API_KEY"],
-      // Connecting credentials never changes either model selection.
       auth: [
         createProviderApiKeyAuthMethod({
           providerId: "nace",

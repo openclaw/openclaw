@@ -1,7 +1,3 @@
-// Synthetic constructor + initial-context proof. See --help options in parseArgs below.
-// Run five counterbalanced A1/A2/B groups; baseline files are saved from the same parent.
-// Accept only identical context bytes, less allocation and CPU than both A arms,
-// and no material wall-time regression. No database, workspace I/O or model call.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

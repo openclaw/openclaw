@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { makeRegistryRun, useSubagentRegistryFixture } from "./subagent-registry-live.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -133,7 +133,6 @@ describe("subagent steer cleanup", () => {
       }
       const entered = createDeferred();
       const released = createDeferred();
-      // Hold the real FIFO without leaving a SQLite transaction open.
       const blocker = patchSessionEntryCore(
         visible,
         async () => {
@@ -166,7 +165,6 @@ describe("subagent steer cleanup", () => {
         try {
           await blocker;
           await fixture.settle();
-          // Settle the original untracked deletion too when the ownership assertion fails.
           await vi.waitFor(() => expect(loadExactSessionEntry(retired)).toBeUndefined());
         } finally {
           if (getActiveGatewayRootWorkCount() === 0) {

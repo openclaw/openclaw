@@ -1,4 +1,3 @@
-/** Materializes authored rows and finalizes catalog rows without credential resolution. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelRef } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeProviderCatalogModelIdForConfig } from "../config/model-input.js";
@@ -90,7 +89,6 @@ function normalizeProviderModelMap(
   return mutated ? next : providers;
 }
 
-/** Resolves authored aliases once, before discovery consumes configured model membership. */
 export function materializeConfiguredProviderCatalogModels(
   providers: ModelsConfig["providers"],
   options: ModelManifestNormalizationContext & { useListing?: boolean } = {},
@@ -104,7 +102,6 @@ export function materializeConfiguredProviderCatalogModels(
   );
 }
 
-/** Finalizes emitted rows without applying authored aliases to their identities. */
 export function normalizeProviderCatalogModelsForConfig(
   providers: ModelsConfig["providers"],
 ): ModelsConfig["providers"] {

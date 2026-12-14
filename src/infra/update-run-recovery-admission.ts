@@ -9,7 +9,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { pathEntryExists } from "./path-existence.js";
 import type { UpdateRecoveryAdmissionOptions } from "./update-run-recovery.js";
 
-/** Only interrupted physical publication refuses; saved updater history is not admission authority. */
 export async function assertUpdateRecoveryAdmission(
   options: UpdateRecoveryAdmissionOptions = {},
 ): Promise<void> {
@@ -21,7 +20,6 @@ export async function assertUpdateRecoveryAdmission(
   options.pluginCohort?.fence.assertCurrent();
 }
 
-/** Read facts in the fixed worker; live continuation authority never crosses that boundary. */
 export async function readUpdateRecoveryAdmissionFactsAsync(options: OpenClawStateDatabaseOptions) {
   const reply = await withArtifactPreservingStateReads(() =>
     executeExistingOpenClawStateRead(
@@ -33,12 +31,10 @@ export async function readUpdateRecoveryAdmissionFactsAsync(options: OpenClawSta
   return reply?.facts;
 }
 
-/** A restore directory beside the state database: evidence, unlike a failed listing. */
 export class InterruptedStateRestoreError extends Error {
   override name = "InterruptedStateRestoreError";
 }
 
-/** Check publication before an admitted row reader; false means the parent is absent. */
 export async function assertUpdateRecoveryDirectoryAdmission(
   databasePath: string,
 ): Promise<boolean> {
@@ -46,9 +42,6 @@ export async function assertUpdateRecoveryDirectoryAdmission(
   if (!(await pathEntryExists(parent))) {
     return false;
   }
-  // A family may hold the only original DB even when another canonical file
-  // exists. Locators confer no authority to inspect, repair, or retire it.
-  // Do not swallow discovery races or recreate an absent canonical database.
   const family = (await fs.readdir(parent)).find((name) => name.startsWith(".openclaw-restore-"));
   if (family) {
     throw new InterruptedStateRestoreError(

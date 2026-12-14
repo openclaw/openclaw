@@ -1,12 +1,3 @@
-// Development replay for the scheduled-run execution context.
-//
-// Copies a Gateway's state database and agent session databases into a private
-// temporary directory with SQLite's online backup, then, using only the copies,
-// builds each stored job's execution context and labels where it differs from
-// the decisions the existing code makes. The live databases are only read.
-//
-//   node --import tsx scripts/dev/cron-context-replay.mts [--state-dir ~/.openclaw]
-//     [--config <path>] [--json] [--emit-fixtures <file>]
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -110,8 +101,6 @@ function runSessionKeyFor(job: CronStoredJob, agentId: string) {
 
 type ParentRow = NonNullable<ScheduledAdmissionFacts["parentRow"]>;
 
-// Keeps the discriminators the builder reads from a stored operator source. A
-// source that does not decode stays undecodable, so the fixture keeps failing.
 function anonymizeOperatorSource(
   operatorSource: NonNullable<CronStoredJob["operatorSource"]>,
   agentId: string,
@@ -127,7 +116,6 @@ function anonymizeOperatorSource(
   const principal = snapshot.openclawIdPrincipal;
   const fixtureBase = {
     profileId: "profile-1",
-    // The builder reads the device kind and member role; identities are replaced.
     ...(principal
       ? {
           openclawIdPrincipal: {
@@ -183,7 +171,6 @@ function anonymizeOperatorSource(
   };
   return {
     executionRevision: "execution-1",
-    // A device-bound source has no parent conversation to relate.
     source:
       source.kind === "gateway"
         ? { ...shared, kind: "gateway" }
@@ -196,11 +183,6 @@ function anonymizeOperatorSource(
   };
 }
 
-/**
- * Replaces a parent row's private values while keeping how it relates to the
- * job's stored parent link: same or replaced session, same or changed lifecycle
- * revision, and whether its worktree still exists.
- */
 export function anonymizeParentRow(
   row: ParentRow | undefined,
   job: CronStoredJob,
@@ -226,7 +208,6 @@ export function anonymizeParentRow(
   };
 }
 
-// Long agent-turn creator snapshots reduce to whether automations was allowed.
 function anonymizeAgentToolsAllow(toolsAllow: string[]): string[] {
   if (toolsAllow.length <= 5) {
     return toolsAllow;
@@ -234,8 +215,6 @@ function anonymizeAgentToolsAllow(toolsAllow: string[]): string[] {
   return isRuntimeToolAllowed("automations", toolsAllow) ? ["read", "automations"] : ["read"];
 }
 
-// Every payload kind keeps its tool cap fields; prompts, text, argv and script
-// bodies become placeholders.
 function anonymizePayload(payload: CronStoredJob["payload"]): CronStoredJob["payload"] {
   const tools = {
     ...("toolsAllow" in payload && payload.toolsAllow
@@ -265,12 +244,6 @@ function anonymizePayload(payload: CronStoredJob["payload"]): CronStoredJob["pay
   return { kind: "command", argv: ["true"] };
 }
 
-/**
- * Fixture jobs keep the fields the builder and tool-cap resolver read;
- * identifiers, names, prompts, scripts and paths become stable placeholders, so
- * the shape stays a valid stored job. Equal session keys stay equal, so parent
- * and requester relationships survive.
- */
 export function anonymize(job: CronStoredJob, agentId: string, index: number): CronStoredJob {
   const keys = new Map<string, string>();
   const key = (value: string) => {
@@ -466,7 +439,6 @@ async function main() {
           owner = false;
           ownerCheck = "checked";
         } else {
-          // Operator-source and channel checks need the live Gateway's authority owners.
           owner = false;
           ownerCheck = "unverified";
         }

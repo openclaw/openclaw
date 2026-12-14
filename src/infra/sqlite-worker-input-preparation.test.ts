@@ -74,7 +74,6 @@ it.each(["handoff", "serialization failure"] as const)(
     if (mode === "serialization failure") {
       await expect(result).rejects.toBeInstanceOf(Error);
     } else {
-      // A dispatched command retains its byte charge until the worker replies.
       expect(() => broker.reserveInputPreparation(64 * MIB)).toThrow(overloaded);
       await expect(result).resolves.toMatchObject({ writes: 1 });
     }
@@ -144,7 +143,6 @@ it("joins captured input before drainage returns and refuses stale handoff", asy
     closed = true;
   });
   expect(() => broker.reserveInputPreparation(1)).toThrow(closedInput);
-  // This empty broker has only microtasks to settle before it waits for retained input.
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });

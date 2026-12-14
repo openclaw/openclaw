@@ -81,7 +81,7 @@ suite.define(() => {
               ...(selector.kind === "run" ? { executionLimit: 50 } : {}),
             });
             await page.getByRole("link", { name: "Back to sessions" }).click();
-            await page.getByRole("tab", { name: "Sessions" }).waitFor();
+            await page.locator("openclaw-activity-page .activity-feed__toolbar").waitFor();
             expect(await inspector.count()).toBe(0);
             await page.goBack();
             await assertReceipt(page, inspector);

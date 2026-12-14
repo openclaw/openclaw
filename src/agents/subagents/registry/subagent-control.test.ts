@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { mockSessionReplacementForStore } from "./subagent-control.leaf-mocks.test-support.js";
 // oxfmt-ignore
@@ -1112,7 +1111,6 @@ describe("controlled subagent cancellation races", () => {
           ? adminKill(runs[0]!.childSessionKey, storePath)
           : controlledKill([runs[0]!], storePath);
       try {
-        // The deadline starts after durable kill publication releases its mutation.
         await withinTest(
           awaitGateBeforeSettlement(
             mutationReleased.promise,

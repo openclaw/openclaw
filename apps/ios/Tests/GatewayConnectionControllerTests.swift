@@ -1351,6 +1351,12 @@ private func pendingHandoffDiagnostic(
             role: "node",
             token: "ambiguous-share-token",
             profile: .shareExtension)
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: shareIdentity.deviceId,
+            role: "node",
+            token: "scoped-share-token",
+            gatewayID: stableID,
+            profile: .shareExtension))
         _ = GatewayConnectionController(appModel: NodeAppModel(), startDiscovery: false, ingress: makeOrdinaryIngress())
 
         #expect(DeviceAuthStore.loadToken(
@@ -1365,8 +1371,23 @@ private func pendingHandoffDiagnostic(
         #expect(DeviceAuthStore.loadToken(
             deviceId: shareIdentity.deviceId,
             role: "node",
+            profile: .shareExtension)?.token == "ambiguous-share-token")
+        let skippedShareCleanup = await GatewayConnectionController.discardLegacyShareDeviceAuth(loadIdentity: {
+            #expect(!Thread.isMainThread)
+            return nil
+        })
+        #expect(skippedShareCleanup == 0)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: primaryIdentity.deviceId,
+            role: "node",
+            gatewayID: stableID)?.token == "legacy-primary-token")
+        #expect(await GatewayConnectionController.discardLegacyShareDeviceAuth() == 1)
+        #expect(await GatewayConnectionController.discardLegacyShareDeviceAuth() == 0)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: shareIdentity.deviceId,
+            role: "node",
             gatewayID: stableID,
-            profile: .shareExtension) == nil)
+            profile: .shareExtension)?.token == "scoped-share-token")
         #expect(DeviceAuthStore.loadToken(
             deviceId: shareIdentity.deviceId,
             role: "node",
@@ -1419,6 +1440,39 @@ private func pendingHandoffDiagnostic(
             gatewayID: rePairStableID) == nil)
         #expect(DeviceAuthStore.loadToken(deviceId: primaryIdentity.deviceId, role: "node") == nil)
         #expect(DeviceAuthStore.loadToken(deviceId: primaryIdentity.deviceId, role: "operator") == nil)
+    }
+
+    @Test @MainActor func `foreground frame schedules deferred Share cleanup`() async throws {
+        let temporaryState = try TemporaryOpenClawState()
+        defer { temporaryState.restore() }
+        _ = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive }))
+        let identity = try #require(DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension))
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: identity.deviceId,
+            role: "node",
+            token: "legacy-share-token",
+            profile: .shareExtension))
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: identity.deviceId,
+            role: "node",
+            token: "scoped-share-token",
+            gatewayID: "maintenance-gateway",
+            profile: .shareExtension))
+
+        let delegate = OpenClawAppDelegate()
+        delegate.scenePhaseChanged(.active)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: identity.deviceId, role: "node", profile: .shareExtension)?.token == "legacy-share-token")
+        await waitUntil {
+            DeviceAuthStore.loadToken(deviceId: identity.deviceId, role: "node", profile: .shareExtension) == nil
+        }
+        #expect(DeviceAuthStore.loadToken(deviceId: identity.deviceId, role: "node", profile: .shareExtension) == nil)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: identity.deviceId,
+            role: "node",
+            gatewayID: "maintenance-gateway",
+            profile: .shareExtension)?.token == "scoped-share-token")
     }
 
     @Test @MainActor func `successful setup handoff enables target scoped auth`() async throws {
@@ -3615,6 +3669,37 @@ private func pendingHandoffDiagnostic(
                 caps: ["screen", "camera"],
                 commands: ["notify", "location.get"],
                 permissions: ["screen": true]))
+    }
+
+    @Test @MainActor func `media authorization provider seeds initial registration`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        try await withUserDefaults(["gateway.autoconnect": false]) {
+            let snapshot = MediaAuthorizationSnapshot(
+                camera: .authorized,
+                microphone: .denied,
+                speechRecognition: .restricted)
+            var providerReads = 0
+            let appModel = NodeAppModel(
+                locationService: MockLocationService(authorizationStatus: .denied),
+                mediaAuthorizationProvider: {
+                    providerReads += 1
+                    return snapshot
+                })
+            defer { appModel.disconnectGateway() }
+            #expect(providerReads == 1)
+            #expect(appModel.mediaAuthorizationSnapshot == snapshot)
+
+            let controller = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+            let options = await controller.makeConnectOptions(
+                deviceAuthGatewayID: nil,
+                allowStoredDeviceAuth: false)
+            #expect(providerReads == 1)
+            for (permission, allowed) in snapshot.permissions {
+                #expect(options.permissions[permission] == allowed)
+            }
+            withExtendedLifetime(controller) {}
+        }
     }
 
     @Test @MainActor func `media authorization from an in-app prompt refreshes the registration`() async throws {

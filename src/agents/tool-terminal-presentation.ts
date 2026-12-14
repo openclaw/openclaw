@@ -1,7 +1,3 @@
-/**
- * Internal opt-in for deterministic terminal summaries from trusted built-in tools.
- * This is intentionally absent from the public AgentTool and Plugin SDK contracts.
- */
 import type { AgentToolResult } from "../../packages/agent-core/src/types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 

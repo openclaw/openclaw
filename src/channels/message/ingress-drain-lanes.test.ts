@@ -199,7 +199,6 @@ describe("channel ingress drain lanes", () => {
   it.each(["received", "id"] as const)(
     "reads only unhanded same-lane backlog in %s order",
     async (orderBy) => {
-      // State-worker admission must keep its immediate I/O turns while drain timers are held.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
       try {
         await withTempState(async (stateDir) => {
@@ -349,7 +348,6 @@ describe("channel ingress drain lanes", () => {
         };
         const listPending = queue.listPending.bind(queue);
         const listUnsettled = expectDefined(queue.listUnsettled?.bind(queue), "list unsettled");
-        // The split-read negative control loses the head between these same boundaries.
         vi.spyOn(queue, "listPending").mockImplementationOnce((options) =>
           afterSnapshot(listPending(options)),
         );
@@ -477,8 +475,6 @@ describe("channel ingress drain lanes", () => {
       const tailClaim = await queue.claim("tail");
       await queue.release(tailClaim!, { lastError: "boom", releasedAt: currentNow });
 
-      // Snapshot keeps the eligible head, then a sibling drainer settles it. The
-      // freed lane must not hand the still-delayed tail an early attempt.
       const snapshot = await queue.listUnsettled!({ orderBy: "received" });
       const headClaim = await queue.claim("head");
       expect(headClaim).not.toBeNull();

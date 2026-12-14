@@ -49,7 +49,6 @@ describeLive("Gateway exec loopback HTTP under the secret egress proxy", () => {
         },
       });
       instance = gateway;
-      // The default fixture can reuse stamped dist; this wrapper checks candidate freshness.
       const prepared = await gateway.cli(["--help"], { timeoutMs: 120_000 });
       expect(prepared.code, prepared.stderr).toBe(0);
       await gateway.startGateway();
@@ -180,7 +179,6 @@ async function startFixture() {
       });
       return;
     }
-    // curl deliberately ignores uppercase HTTP_PROXY; pass the injected grant explicitly.
     const command =
       'test -n "$HTTP_PROXY" && curl --proxy "$HTTP_PROXY" --noproxy "" --fail --silent --show-error ' +
       `${url}/ok`;

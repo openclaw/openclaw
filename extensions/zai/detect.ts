@@ -42,7 +42,6 @@ const PROBE_ENDPOINTS = [
 
 const UNSUPPORTED_MODEL_ERROR_CODES = new Set(["1211", "1311"]);
 
-/** Cap for the Z.AI probe error body; bounds untrusted error responses to avoid unbounded buffering/OOM. */
 const ZAI_DETECT_ERROR_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
 function isUnsupportedModelResult(result: ProbeResult): boolean {
@@ -71,7 +70,6 @@ export async function detectZaiEndpoint(params: {
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }): Promise<ZaiDetectedEndpoint | null> {
-  // Never auto-probe in vitest; it would create flaky network behavior.
   if (process.env.VITEST && !params.fetchFn) {
     return null;
   }
@@ -115,7 +113,6 @@ export async function detectZaiEndpoint(params: {
       let errorCode: string | undefined;
       let errorMessage: string | undefined;
       try {
-        // Invalid UTF-8 must not become an endpoint-classification signal.
         const json = await readProviderJsonResponse<{
           error?: { code?: unknown; message?: unknown };
           code?: unknown;
@@ -123,10 +120,7 @@ export async function detectZaiEndpoint(params: {
           message?: unknown;
         }>(res, "Z.AI endpoint check", {
           maxBytes: ZAI_DETECT_ERROR_BODY_MAX_BYTES,
-          // Resolve immediately before body consumption so headers and every
-          // body shape share one operation budget, including slow-drip streams.
           timeoutMs: resolveTimeoutMs,
-          // The probe's deadline owns the budget, including caller timeouts over 30s.
           chunkTimeoutMs: 0,
           onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
             new Error(`Z.AI check error body timed out after ${bodyTimeoutMs}ms`),
@@ -143,9 +137,7 @@ export async function detectZaiEndpoint(params: {
         if (typeof msg === "string") {
           errorMessage = msg;
         }
-      } catch {
-        // ignore malformed / stalled / oversized error bodies
-      }
+      } catch {}
 
       return { ok: false, status: res.status, errorCode, errorMessage };
     } catch {
@@ -186,9 +178,6 @@ export async function detectZaiEndpoint(params: {
       fallback: true,
     }));
 
-    // Probe Coding Plan GLM-5.4 before general GLM-5.2: post-Oct 2026 Coding Plan
-    // keys also receive 200 on /api/paas/v4 for glm-5.2 (routed to glm-5.3),
-    // while Standard keys get 403/1220 for glm-5.4 and fall through to general.
     const candidates = [...codingPrimary, ...general, ...coding51, ...coding47];
     switch (params.endpoint) {
       case "global":

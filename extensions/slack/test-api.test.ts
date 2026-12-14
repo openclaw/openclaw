@@ -1,4 +1,3 @@
-// Slack test API tests enforce the narrow private-QA runtime surface.
 import { describe, expect, it } from "vitest";
 import * as slackQaRuntime from "./test-api.js";
 

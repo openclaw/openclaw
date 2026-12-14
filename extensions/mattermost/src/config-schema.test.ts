@@ -53,7 +53,6 @@ describe("MattermostConfigSchema", () => {
     expect(MattermostConfigSchema.safeParse(config).success).toBe(true);
   });
 
-  // Legacy streaming shapes are Doctor inputs; runtime accepts the nested shape only.
   it.each([
     ['dmPolicy="open" without wildcard allowFrom', { dmPolicy: "open" }],
     ["scalar streaming", { streaming: "partial" }],

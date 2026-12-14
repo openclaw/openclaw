@@ -7,9 +7,6 @@ type SignInContext = {
   assertCurrent: () => void;
 };
 
-// The login gets the names a CLI sign-in needs and nothing else from the Gateway, so no
-// Gateway secret reaches it. The SSH and D-Bus names select the same credential store the
-// agent's ACP sessions use (keychain or keyring versus the CLI's own file).
 const SIGN_IN_ENV_NAMES = new Set([
   "HOME",
   "USER",
@@ -44,7 +41,6 @@ const SIGN_IN_ENV_NAMES = new Set([
   "PATHEXT",
 ]);
 const SIGN_IN_ENV_PREFIXES = ["LC_", "XDG_"];
-// The names acpx always passes to agents, even under an `agentProcessEnvAllow` list.
 const ESSENTIAL_ENV_NAMES = new Set([
   "PATH",
   "HOME",
@@ -70,15 +66,10 @@ const ESSENTIAL_ENV_NAMES = new Set([
   "APPDATA",
   "LOCALAPPDATA",
 ]);
-// A URL is complete only once whitespace follows it; output chunks can split it anywhere.
 const SIGN_IN_URL = /https:\/\/accounts\.google\.com\/\S+(?=\s)/u;
 const OUTPUT_LIMIT = 64 * 1024;
 
-/**
- * The agent environment policy, applied as for ACP agents: a configured allow list replaces
- * the sign-in names (plus the essential names), and a block list always removes names.
- */
-function signInEnvironment(policy: {
+export function nativeCliEnvironment(policy: {
   allow?: readonly string[];
   block?: readonly string[];
 }): NodeJS.ProcessEnv {
@@ -99,16 +90,11 @@ function signInEnvironment(policy: {
 function lastDiagnostic(output: string): string | undefined {
   const lines = output.split("\n");
   if (output.length === OUTPUT_LIMIT) {
-    lines.shift(); // A clipped first line may be part of the sign-in link.
+    lines.shift();
   }
   return lines.findLast((line) => line.trim() && !line.includes("://"))?.trim();
 }
 
-/**
- * Runs a native CLI's terminal sign-in: shows its sign-in link to the person, sends the
- * pasted code or address to the CLI, and waits for the CLI to save its own credential.
- * The link and the pasted text go only to the setup dialog and the CLI, never to a log.
- */
 export async function runNativeCliSignIn(params: {
   command: readonly string[];
   agentProcessEnvAllow?: readonly string[];
@@ -121,7 +107,7 @@ export async function runNativeCliSignIn(params: {
   const [command = "", ...args] = params.command;
   const child = spawnOomScoreAdjusted(command, args, {
     shell: false,
-    env: signInEnvironment({
+    env: nativeCliEnvironment({
       allow: params.agentProcessEnvAllow,
       block: params.agentProcessEnvBlock,
     }),
@@ -146,7 +132,6 @@ export async function runNativeCliSignIn(params: {
   const exited = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code) => {
-      // The pipes drain independently; a late stdout prompt must not replace a stderr error.
       lastLine = lastDiagnostic(output.stderr) || lastDiagnostic(output.stdout) || "";
       resolve(code);
     });
@@ -158,7 +143,6 @@ export async function runNativeCliSignIn(params: {
     }
     ctx.assertCurrent();
     await ctx.openUrl(first);
-    // A login that exits while the person is in the browser retires the question at once.
     const loginEnded = new AbortController();
     void exited.then(
       () => loginEnded.abort(),

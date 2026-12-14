@@ -1,4 +1,3 @@
-// Real child Gateway and real WebSocket authentication; no handler/client authority injection.
 import { randomUUID } from "node:crypto";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import {
@@ -98,8 +97,6 @@ export class SkillLibraryWireClient {
       onEvent?: (event: EventFrame) => void;
     } = {},
   ): Promise<{ client: SkillLibraryWireClient; hello: HelloOk }> {
-    // This socket acts as a synthetic same-host proxy: an actual Upgrade request reaches
-    // trusted-proxy auth with a non-loopback client address. Identity never enters RPC params.
     const origin = `http://127.0.0.1:${instance.port}`;
     const socket = new WebSocket(instance.url, {
       ...(options.email ? { origin } : {}),
@@ -148,7 +145,6 @@ export class SkillLibraryWireClient {
           mode: options.email ? "webchat" : "backend",
         },
         role: "operator",
-        // Deliberately request admin: the proxy scope cap must determine effective authority.
         scopes: ["operator.admin", "operator.read", "operator.write", "operator.pairing"],
         ...(!options.email ? { auth: { password: instance.gatewayToken } } : {}),
       });
@@ -235,7 +231,6 @@ export async function createSkillLibraryWireInstance(
         bind: "loopback",
         port: instance.port,
         trustedProxies: ["127.0.0.1", "::1"],
-        // The Gateway approves the local device and its initial command surface.
         nodes: { pairing: { autoApproveLocal: true } },
         auth: {
           mode: "trusted-proxy",

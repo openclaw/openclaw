@@ -47,13 +47,10 @@ it("selects the target session profile for internal command deliveries only", ()
       disableTools: false,
       bootstrapPromptWarningSignaturesSeen: [],
     });
-  // An unqualified turn in a session people talk to keeps the personal file out of the request.
   expect(run()).toMatchObject({
     bootstrapUserProfileId: undefined,
     sessionUserProfileId: undefined,
   });
-  // A spawned session's turns all start inside the Gateway: its hidden task (no provenance) keys
-  // the prompt series on the same selection as its later sessions_send turns.
   params.sessionEntry = { ...params.sessionEntry!, spawnedBy: "agent:main:parent" };
   expect(run()).toMatchObject({
     bootstrapUserProfileId: undefined,

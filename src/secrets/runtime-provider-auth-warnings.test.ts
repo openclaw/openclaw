@@ -1,4 +1,3 @@
-/** Tests warning replacement and recovery through provider-auth runtime refreshes. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

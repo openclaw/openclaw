@@ -141,7 +141,6 @@ function matchesRuntimePatchInput(
   ) {
     return false;
   }
-  // Update hunks may use a contextual @@ marker or omit the first marker entirely.
   return operation === "add"
     ? lines.includes("+runtime patch")
     : lines.includes(`-${RUNTIME_PATCH_DENIED_CONTENTS.trimEnd()}`) &&
@@ -540,7 +539,6 @@ export async function runRuntimeToolFixture(
       return nativeDetails;
     }
   }
-  // Effective tool discovery may advertise the native name. The cell runtime and scenario owner identify the native executor.
   const dynamicExposureIntentionallyExcluded = codexNativeWorkspace && !tools.has(toolName);
   const requireCodexNativePatchCoverage =
     codexNativeWorkspace && metadata.required && toolName === "apply_patch";
@@ -559,9 +557,15 @@ export async function runRuntimeToolFixture(
 
   const requireSearchEvidence =
     !env.mock && searchEvidence.needsSearchEvidence(env, metadata.capabilityLayer);
-  const discoveryPrompt = requireSearchEvidence
-    ? `First discover openclaw.${toolName} with native tool_search using query "openclaw ${toolName}". `
-    : "";
+  const requireCodeModeSearchEvidence =
+    !env.mock &&
+    env.runtimeId === "openclaw" &&
+    asBoolean(config.requireCodeModeSearchDiscovery) === true;
+  const discoveryPrompt = requireCodeModeSearchEvidence
+    ? `First discover ${toolName} with catalog.search using query "${toolName}". If search finds no match, still exercise the tool through an available fallback and report the failed discovery. `
+    : requireSearchEvidence
+      ? `First discover openclaw.${toolName} with native tool_search using query "openclaw ${toolName}". `
+      : "";
   const happyPrompt =
     normalizeOptionalString(config.happyPrompt) ??
     `tool search qa check target=${toolName}. Call exactly that tool once and then summarize.`;
@@ -572,8 +576,6 @@ export async function runRuntimeToolFixture(
   const failurePromptSnippet =
     normalizeOptionalString(config.failurePromptSnippet) ?? `failure target=${toolName}`;
   const happyPathOutputRequired = asBoolean(config.happyPathOutputRequired) ?? true;
-  // Private QA can expose an actual dynamic patch tool. Real Codex instead
-  // mirrors native file changes into linked apply_patch transcript evidence.
   const requireNativePatchTranscriptEvidence = !env.mock && requireCodexNativePatchCoverage;
   const requireTranscriptEvidence =
     metadata.required &&
@@ -633,8 +635,6 @@ export async function runRuntimeToolFixture(
       "..",
       RUNTIME_PATCH_DENIED_FILENAME,
     );
-    // Matching outside context makes failure evidence prove containment, not
-    // merely that apply_patch could not find a file or match a hunk.
     await fs.writeFile(deniedPatchPath, RUNTIME_PATCH_DENIED_CONTENTS, {
       encoding: "utf8",
       flag: "wx",
@@ -771,12 +771,11 @@ export async function runRuntimeToolFixture(
     );
   }
 
-  const discoveryDetails = requireSearchEvidence
-    ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, {
-        sessionKeys,
-        callIds: discoveryCallIds,
-        toolName,
-      })
-    : [];
+  const discoveryParams = { sessionKeys, callIds: discoveryCallIds, toolName };
+  const discoveryDetails = requireCodeModeSearchEvidence
+    ? await searchEvidence.requireCodeModeSearchDiscoveryDetails(env, discoveryParams)
+    : requireSearchEvidence
+      ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, discoveryParams)
+      : [];
   return [...plannedArgsDetails, ...discoveryDetails].join("\n");
 }

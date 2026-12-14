@@ -1,4 +1,3 @@
-// Exercise the shared Gateway mock wiring with real reply dispatchers.
 import "./test-helpers.mocks.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -77,7 +76,6 @@ describe("Gateway projected-dispatch mock ownership", () => {
       });
       try {
         await deliveryStarted.promise;
-        // Give a prematurely returned dispatch promise a turn to settle while delivery is held.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });

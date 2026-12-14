@@ -95,7 +95,6 @@ it("runs host-system scoped reads through hooks while preserving trusted managem
     parameters: Type.Object({ action: Type.String() }),
     execute,
   };
-  // The session copy has hook metadata; the turn's split must retain its own executor.
   const sessionTool = wrapToolWithBeforeToolCallHook(source, { runId: "session-hooks" });
   const split = resolveTurnToolSurface({
     turnTools: [source],
@@ -346,7 +345,6 @@ it.each([false, true])(
   },
 );
 
-// Codex and Agents API used to send a thrown tool's error text to the model at any size.
 it("bounds the error text an adapter sends to the model", async () => {
   const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
   const failure = await runAgentHarnessToolInvocation({

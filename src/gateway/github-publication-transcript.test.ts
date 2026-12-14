@@ -230,7 +230,6 @@ describe("GitHub publication transcript reporting", () => {
           message: { openclawGitHubPublicationStatus: "published" },
         });
         expect(JSON.stringify(reports[0])).toContain(publishedResult.url);
-        // The account source reads the same as Settings → Profile → GitHub accounts.
         expect(JSON.stringify(reports[0])).toContain("Using @agent-bot (Own account).");
         expect(markReportedAsync).toHaveBeenCalledTimes(2);
         expect(live).toHaveBeenCalledExactlyOnceWith(
@@ -405,7 +404,6 @@ describe("GitHub publication transcript reporting", () => {
         const events = await loadTranscriptEvents(identity);
         const messages = reportMessages(events, result.requestId, true);
         expect(messages).toHaveLength(1);
-        // A deferred report may be the only result after the agent has replied.
         expect(messages[0]).not.toMatchObject({ message: { phase: "commentary" } });
         expect(JSON.stringify(messages[0])).toContain(visibleText);
         expect(markReportedAsync).toHaveBeenCalledWith(result.requestId);

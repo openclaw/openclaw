@@ -9,7 +9,6 @@ export function expectCallCount(
   }
 }
 
-/** Always join fixture cleanup, preserving both failures when assertions and cleanup reject. */
 export async function withRunLoopCleanup(
   assertion: () => Promise<void>,
   cleanup: () => Promise<void>,

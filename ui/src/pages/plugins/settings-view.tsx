@@ -31,6 +31,7 @@ import "./custom-elements.ts";
 import type { InstalledPluginDetailTab } from "./detail-tabs.ts";
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
 import type { PluginInstallProgress } from "./install-progress.ts";
+import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import {
   renderPluginCapabilitySection,
   renderPluginContentCapabilities,
@@ -119,6 +120,7 @@ export type DetailProps = SharedProps &
       set: (name: string, blocked: boolean) => void;
     };
     onOpenTool?: (tool: PluginToolPreview) => void;
+    onOpenMcpServer: (server: PluginMcpPreview) => void;
     settingsHref?: string;
     inspection: PluginsInspectResult | null;
     inspectionRead: PluginDetailRead;
@@ -297,7 +299,7 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
       ) : props.tab === "configuration" ? (
         <SettingsPage wide={true} carapace={true}>
           <PluginNotices {...props} />
-          {/* config.get sends plugin config only to operator.admin; a form here would show defaults. */}
+          {}
           <Show
             when={hasOperatorAdminAccess(
               props.settingsContext.gateway.snapshot.hello?.auth ?? null,
@@ -343,7 +345,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
   const components = createMemo(() => props.inspection?.components);
   const mcpDescription = () => {
     const inspection = props.inspection;
-    // Only a single-purpose bundle's description can describe its individual server.
     if (
       !inspection ||
       !plugin().enabled ||
@@ -399,7 +400,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
     const onOpen =
       openTool && (description?.trim() || parameters?.length) ? () => openTool(tool) : undefined;
     const id = normalizeToolPolicyName(tool.id);
-    // A plugin id is a group selector. Never let one row edit a wildcard, core alias or plugin-wide block.
     if (
       !props.toolBlocks ||
       !/^[a-z0-9_-]+$/iu.test(tool.id) ||
@@ -447,7 +447,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
               }
               onChange={(allowed) => {
                 props.toolBlocks?.set(id, !allowed);
-                // Keep the saved value until the gateway acknowledges this change.
                 return false;
               }}
             />
@@ -604,6 +603,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
               mcpServers: components()?.mcpServers ?? catalog()?.detail.mcpServers ?? [],
               mcpServerDetails: catalog()?.detail.mcpServerDetails,
               mcpDescription: mcpDescription(),
+              onOpenMcpServer: props.onOpenMcpServer,
             })}
           </>
         }

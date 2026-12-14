@@ -272,7 +272,6 @@ function buildLine(input: CommandInput, markdown = false) {
   return line;
 }
 
-// Preserve the producer's order: terminal items precede the titled command output.
 function commandSequence(): CommandInput[] {
   const status = "failed";
   const family = (kind: string, title: string) =>
@@ -553,9 +552,8 @@ it("keeps the longest fitting whole-word prefix in rendered reasoning", async ()
     ];
     const text = words.join(" ");
     const prefix = words.slice(0, 7 + pick(3)).join(" ");
-    // Allow the prefix to fit exactly or leave space for only part of the next word.
     for (const extra of [0, 2 + pick(2)]) {
-      const maxLineChars = Array.from(prefix).length + 3 + extra; // Two italics markers and an ellipsis.
+      const maxLineChars = Array.from(prefix).length + 3 + extra;
       let rendered = "";
       const progress = createChannelProgressDraftCompositor({
         active: true,
@@ -737,7 +735,6 @@ const reasoningRow = (text: string) => ({
 it("keeps the reasoning burst open when its own projection is admitted as a line", async () => {
   const progress = createReasoningProgress({ toolProgress: true, maxLines: 8 });
   try {
-    // The raw text keeps the trailing space the display text drops.
     expect(progress.mergeReasoningProgress("Reading ")).toBe("Reading");
     await progress.pushToolProgress(reasoningRow("Reading"), {
       startImmediately: true,
@@ -745,7 +742,6 @@ it("keeps the reasoning burst open when its own projection is admitted as a line
     });
     expect(progress.mergeReasoningProgress("the handler")).toBe("Reading the handler");
 
-    // The opening tag survives admission so the delta that closes it still parses.
     expect(progress.mergeReasoningProgress("<think>Fresh", { snapshot: true })).toBe("Fresh");
     await progress.pushToolProgress(reasoningRow("Fresh"), {
       startImmediately: true,
@@ -753,7 +749,6 @@ it("keeps the reasoning burst open when its own projection is admitted as a line
     });
     expect(progress.mergeReasoningProgress(" snapshot</think>")).toBe("Fresh snapshot");
 
-    // Admitted work still delimits the burst.
     await progress.pushToolProgress("🛠️ ls", { startImmediately: true });
     expect(progress.mergeReasoningProgress("Next thought")).toBe("Next thought");
   } finally {

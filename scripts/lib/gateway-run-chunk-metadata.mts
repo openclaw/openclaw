@@ -20,14 +20,12 @@ export function createGatewayRunChunkMetadataPlugin(rootDir = process.cwd()) {
     generateBundle: {
       order: "post",
       handler(_options, bundle) {
-        // Module ownership survives chunk naming and minification; source-text markers do not.
         const chunks = Object.values(bundle).flatMap((chunk) =>
           chunk.type === "chunk" &&
           chunk.moduleIds.some((id) => id.replaceAll("\\", "/") === ownerModule)
             ? [{ fileName: chunk.fileName, sha256: hashChunk(chunk.code) }]
             : [],
         );
-        // Subset builds need not include the CLI. The complete build guard requires this file.
         if (chunks.length > 0) {
           this.emitFile({
             type: "asset",
