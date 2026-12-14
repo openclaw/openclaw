@@ -240,10 +240,12 @@ export async function startScribe(
       sessionKey,
       agentId,
       message: text,
-      toolBindings: {
-        knowledge_scribe:
-          setup.scribe === "conversations" || setup.scribe === "memory" ? scope : "source",
-      },
+      ...(setup.scribe !== "granola" && {
+        toolBindings: {
+          knowledge_scribe:
+            setup.scribe === "conversations" || setup.scribe === "memory" ? scope : "source",
+        },
+      }),
       idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
     });
     return;

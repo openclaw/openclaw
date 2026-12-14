@@ -52,7 +52,11 @@ export function scheduledKnowledgeScribeBindings(
   ) {
     return { scribeReaders: job.payload.scribeReaders ?? { skills: [] } };
   }
-  if (job?.payload.kind !== "agentTurn" || !job.declarationKey?.startsWith("knowledge:scribe:")) {
+  if (
+    job?.payload.kind !== "agentTurn" ||
+    !job.declarationKey?.startsWith("knowledge:scribe:") ||
+    job.declarationKey === "knowledge:scribe:granola"
+  ) {
     return undefined;
   }
   return {

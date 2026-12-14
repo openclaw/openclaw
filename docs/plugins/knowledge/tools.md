@@ -477,9 +477,9 @@ bytes from that read. Pass its returned `evidence` as an item in the claim's
 `evidence` array. Reading alone saves nothing. If the reference expires, read
 the file again and review the current contents before attaching it.
 
-Scribes cannot upload bytes through `knowledge_attach`. Extra upload fields
-are ignored when a valid reference is supplied. A Scribe with approved readers
-can cite only attachments from those reads in the current run.
+A Scribe with approved readers can cite only attachments from those reads
+in the current run. It cannot upload bytes through `knowledge_attach`. Extra
+upload fields are ignored when a valid reference is supplied.
 
 For a sandboxed **Learn from Notion** run, the fetch reference retains the
 sanitized Markdown that the Notion reader prepares. Knowledge uses the
@@ -493,7 +493,11 @@ Knowledge generates the manifest from verified page IDs, hashes and edit
 times for the same connection and run. Compare its hash with the CLI output
 before publishing.
 
-Outside Scribes, `knowledge_attach` accepts original source bytes. Send sequential base64 chunks
+**Learn from Granola** keeps its Code Mode upload path. Pass the meeting
+response and the transcript joined across pages directly from the connector
+to `knowledge_attach` as two separate originals.
+
+For programmatic uploads, send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
 attribution, byte offset, and `final` flag. The chunk size bounds each call, not
 the file. Retry identical chunks after an interruption. The completed receipt
