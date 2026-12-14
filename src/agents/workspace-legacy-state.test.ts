@@ -82,6 +82,25 @@ describe("legacy workspace reset cleanup", () => {
     return targetDir;
   }
 
+  it("limits state-dir legacy reset to the explicitly selected state root", async () => {
+    await fs.mkdir(workspaceDir, { recursive: true });
+    const selected = paths.stateDirAttestationPaths.find((candidate) =>
+      candidate.startsWith(`${stateDir}${path.sep}`),
+    )!;
+    const other = paths.stateDirAttestationPaths.find(
+      (candidate) => !candidate.startsWith(`${stateDir}${path.sep}`),
+    )!;
+    await writeCandidates([selected, other], "truncated marker\n");
+
+    const result = await removeLegacyWorkspaceStateForReset(
+      await prepareLegacyWorkspaceStateReset(workspaceDir, { stateDir }),
+    );
+
+    expect(result.warnings).toEqual([]);
+    await expectMissing([selected]);
+    await expect(fs.readFile(other, "utf8")).resolves.toBe("truncated marker\n");
+  });
+
   it("retains retired state when ownership expires during asynchronous validation", async () => {
     await fs.mkdir(workspaceDir, { recursive: true });
     const shortMarker = `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`;

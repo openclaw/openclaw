@@ -100,16 +100,12 @@ describe("uninstallCommand", () => {
         removeCompletionHooks: true,
       }),
     );
-    expect(removeWorkspaceDirs).toHaveBeenCalledWith(["/tmp/.openclaw/workspace"], runtime, {
-      dryRun: true,
-      preserveWorkspace: true,
-      retainedState: expect.any(Object),
-    });
+    expect(removeWorkspaceDirs).not.toHaveBeenCalled();
   });
 
-  it("continues state and app cleanup when retired workspace cleanup returns failures", async () => {
+  it("continues app cleanup when the state owner reports retired cleanup failure", async () => {
     using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    removeWorkspaceDirs.mockResolvedValueOnce(["retired state failed"]);
+    removeStateAndLinkedPaths.mockRejectedValueOnce(new Error("retired state failed"));
 
     await expectFailure({ state: true, app: true });
 

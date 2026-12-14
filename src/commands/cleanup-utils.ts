@@ -11,6 +11,7 @@ import {
   prepareLegacyWorkspaceStateReset,
   removeLegacyWorkspaceStateForReset,
 } from "../agents/workspace-legacy-state.js";
+import { resolveCanonicalWorkspacePathAsync } from "../agents/workspace-state-identity.js";
 import {
   deleteWorkspaceState,
   prepareWorkspaceStateDeletion,
@@ -372,13 +373,6 @@ async function removeEmptyStateAncestors(directories: readonly CleanupDirectoryI
   }
 }
 
-function linkedCleanupPaths(cleanup: CleanupResolvedPaths): string[] {
-  return [
-    cleanup.configInsideState ? undefined : cleanup.configPath,
-    cleanup.oauthInsideState ? undefined : cleanup.oauthDir,
-  ].filter((target): target is string => target !== undefined);
-}
-
 async function resolveStateCleanupLockPaths(lock: GatewayLockHandle): Promise<string[]> {
   return Promise.all(
     [...new Set([lock.lockPath, lock.stateLockPath])].map(resolveMoveToTrashSourcePath),
@@ -390,46 +384,114 @@ async function resolveLinkedCleanupPath(target: string, lockPaths: readonly stri
     return undefined;
   }
   const entry = await resolveMoveToTrashSourcePath(path.resolve(target));
+  assertCleanupEntryOutsideLocks(entry, target, lockPaths);
+  return entry;
+}
+
+function assertCleanupEntryOutsideLocks(
+  entry: string,
+  target: string,
+  lockPaths: readonly string[],
+) {
   if (lockPaths.some((lockPath) => isPathInside(entry, lockPath))) {
     throw new Error(
       `Cannot remove linked cleanup path ${shortenHomeInString(target)} because it contains an active state lock. Move the linked path outside the lock directory and retry.`,
     );
   }
-  return entry;
 }
 
-async function removeLinkedCleanupPaths(
+async function resolveSelectedStateEntries(
+  cleanup: CleanupResolvedPaths,
+  stateDir: string,
+  workspaceEntries: readonly string[],
+  lockPaths: readonly string[],
+): Promise<{ config?: string; credentials?: string; preservedCredentials: string[] }> {
+  const config = await resolveLinkedCleanupPath(cleanup.configPath, lockPaths);
+  if (config) {
+    const stat = await fs.lstat(config);
+    if (!stat.isFile() && !stat.isSymbolicLink()) {
+      throw new Error("Cannot remove the selected config because it is not a file or symlink.");
+    }
+  }
+  const candidate = await resolveLinkedCleanupPath(cleanup.oauthDir, []);
+  // Unpreserved in-state credentials are handled by the state walker already.
+  const credentials =
+    candidate &&
+    (!isPathInside(stateDir, candidate) ||
+      workspaceEntries.some((entry) => isPathInside(entry, candidate)))
+      ? candidate
+      : undefined;
+  if (credentials) {
+    assertCleanupEntryOutsideLocks(credentials, cleanup.oauthDir, lockPaths);
+    if (isUnsafeRemovalTarget(credentials)) {
+      throw new Error("Cannot remove credentials because the selected path is unsafe.");
+    }
+  }
+  if (
+    credentials &&
+    workspaceEntries.some(
+      (entry) => isPathInside(entry, credentials) && isPathInside(credentials, entry),
+    )
+  ) {
+    throw new Error(
+      "Cannot remove credentials because the credentials directory is also a preserved workspace. Select a separate credentials directory and retry.",
+    );
+  }
+  return {
+    config,
+    credentials,
+    preservedCredentials: credentials
+      ? workspaceEntries.filter((entry) => isPathInside(credentials, entry))
+      : [],
+  };
+}
+
+async function removeSelectedStateEntries(
+  selected: Awaited<ReturnType<typeof resolveSelectedStateEntries>>,
   cleanup: CleanupResolvedPaths,
   runtime: RuntimeEnv,
-  lockPaths: readonly string[],
+  dryRun: boolean,
   assertCurrent: () => void,
 ): Promise<void> {
-  for (const target of linkedCleanupPaths(cleanup)) {
-    const entry = await resolveLinkedCleanupPath(target, lockPaths);
+  if (selected.config) {
     assertCurrent();
-    if (entry && !(await removePath(entry, runtime, { label: target })).ok) {
-      throw new Error(`Failed to remove linked cleanup path: ${shortenHomeInString(target)}`);
+    if (dryRun) {
+      runtime.log(`[dry-run] remove ${shortenHomeInString(cleanup.configPath)}`);
+    } else {
+      try {
+        // Config is selected state even inside a workspace. Unlink only its
+        // entry so a replacement directory or symlink target cannot be erased.
+        await fs.unlink(selected.config);
+        runtime.log(`Removed ${shortenHomeInString(cleanup.configPath)}`);
+      } catch (error) {
+        if (!isMissingPathError(error)) {
+          throw error;
+        }
+      }
+    }
+  }
+  if (selected.credentials) {
+    assertCurrent();
+    const result = await removePathPreserving(
+      selected.credentials,
+      selected.preservedCredentials,
+      runtime,
+      { dryRun, label: cleanup.oauthDir },
+    );
+    if (!result.ok) {
+      throw new Error("Failed to remove the selected credentials directory.");
     }
   }
 }
 
-async function preservedRemovalEntries(
+async function resolveStateCleanupWorkspaces(
   targets: readonly string[],
   stateDir: string,
+  requestedStateDir: string,
   preserveDefaultWorkspaces: boolean,
-): Promise<string[]> {
-  const entries = await Promise.all(
-    targets.map(async (target) => {
-      const parent = await realpathViaExistingPrefix(path.dirname(target));
-      if (!parent) {
-        throw new Error(
-          `Cannot verify preserved path ${shortenHomeInString(target)}. Fix the path or its parent folder and retry.`,
-        );
-      }
-      return path.join(parent, path.basename(target));
-    }),
-  );
-  const preserved = new Set(entries.filter((entry) => isPathInside(stateDir, entry)));
+  dryRun: boolean,
+): Promise<{ workspaceDirs: string[]; entries: string[] }> {
+  const workspaceDirs = new Set(targets.map((target) => path.resolve(target)));
   // Default workspaces outlive config and roster cleanup. The reserved legacy
   // directory is not a workspace when it contains only attestation markers.
   if (preserveDefaultWorkspaces) {
@@ -456,10 +518,26 @@ async function preservedRemovalEntries(
       ) {
         continue;
       }
-      preserved.add(dir);
+      workspaceDirs.add(dir);
+      workspaceDirs.add(path.join(requestedStateDir, child.name));
     }
   }
-  return [...preserved];
+  const present = dryRun ? [...workspaceDirs] : await existingPaths([...workspaceDirs]);
+  const entries = await Promise.all(
+    present.map(async (target) => {
+      const parent = await realpathViaExistingPrefix(path.dirname(target));
+      if (!parent) {
+        throw new Error(
+          `Cannot verify preserved path ${shortenHomeInString(target)}. Fix the path or its parent folder and retry.`,
+        );
+      }
+      return [
+        path.join(parent, path.basename(target)),
+        await resolveCanonicalWorkspacePathAsync(target),
+      ];
+    }),
+  );
+  return { workspaceDirs: [...workspaceDirs], entries: [...new Set(entries.flat())] };
 }
 
 export async function removeStateAndLinkedPaths(
@@ -469,16 +547,21 @@ export async function removeStateAndLinkedPaths(
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
-  const requestedPreservePaths = opts?.dryRun
-    ? (opts.preservePaths ?? []).map((target) => path.resolve(target))
-    : await existingPaths(opts?.preservePaths ?? []);
+  const requestedPreservePaths = (opts?.preservePaths ?? []).map((target) => path.resolve(target));
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
-    const preservePaths = await preservedRemovalEntries(
+    const workspaces = await resolveStateCleanupWorkspaces(
       requestedPreservePaths,
       stateDir,
+      requestedStateDir,
       preserveDefaultWorkspaces,
+      true,
     );
+    const preservePaths = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
+    const selected = await resolveSelectedStateEntries(cleanup, stateDir, workspaces.entries, []);
+    if (preserveDefaultWorkspaces) {
+      await removePreservedWorkspaceState(workspaces.workspaceDirs, stateDir, runtime, true);
+    }
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
@@ -496,12 +579,8 @@ export async function removeStateAndLinkedPaths(
       runtime,
       { dryRun: true, label: cleanup.stateDir },
     );
-    let removed = stateRemoval.ok;
-    for (const target of linkedCleanupPaths(cleanup)) {
-      const result = await removePath(target, runtime, { dryRun: true, label: target });
-      removed &&= result.ok;
-    }
-    return removed;
+    await removeSelectedStateEntries(selected, cleanup, runtime, true, () => {});
+    return stateRemoval.ok;
   }
   if (isUnsafeRemovalTarget(requestedStateDir)) {
     runtime.error(`Refusing to remove unsafe path: ${shortenHomeInString(cleanup.stateDir)}`);
@@ -530,9 +609,6 @@ export async function removeStateAndLinkedPaths(
     }
     const lockPaths = await resolveStateCleanupLockPaths(lock);
     const lockDirs = [...new Set(lockPaths.map((lockPath) => path.dirname(lockPath)))];
-    for (const target of linkedCleanupPaths(cleanup)) {
-      await resolveLinkedCleanupPath(target, lockPaths);
-    }
     lock.assertCurrent();
     const databasePath = resolveOpenClawStateSqlitePath({
       ...process.env,
@@ -556,10 +632,19 @@ export async function removeStateAndLinkedPaths(
       prepareOpenClawStateDatabaseRemoval(databasePath, lock.assertCurrent),
     );
     removalAdmission = admission;
-    const preservePaths = await preservedRemovalEntries(
+    const workspaces = await resolveStateCleanupWorkspaces(
       requestedPreservePaths,
       stateDir,
+      requestedStateDir,
       preserveDefaultWorkspaces,
+      false,
+    );
+    const preservePaths = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
+    const selected = await resolveSelectedStateEntries(
+      cleanup,
+      stateDir,
+      workspaces.entries,
+      lockPaths,
     );
     const overlappingPreservePath = preservePaths.find((target) =>
       lockDirs.some((lockDir) => isPathInside(lockDir, target) || isPathInside(target, lockDir)),
@@ -567,6 +652,15 @@ export async function removeStateAndLinkedPaths(
     if (overlappingPreservePath) {
       throw new Error(
         `Cannot remove OpenClaw state while preserving ${shortenHomeInString(overlappingPreservePath)} because it overlaps the active state lock. Move the workspace outside the lock directory and retry.`,
+      );
+    }
+    if (preserveDefaultWorkspaces) {
+      // The same discovered identities own preservation and legacy cleanup;
+      // using only the vanished config roster would leave blocking claims.
+      await lock.run(() =>
+        removePreservedWorkspaceState(workspaces.workspaceDirs, stateDir, runtime, false, () =>
+          admission.assertCurrent(),
+        ),
       );
     }
     if (opts?.removeCompletionHooks) {
@@ -598,7 +692,7 @@ export async function removeStateAndLinkedPaths(
     }
 
     removalAdmission.assertCurrent();
-    await removeLinkedCleanupPaths(cleanup, runtime, lockPaths, lock.assertCurrent);
+    await removeSelectedStateEntries(selected, cleanup, runtime, false, lock.assertCurrent);
     if (preservePaths.length === 0) {
       removalAdmission.assertCurrent();
       await removeStateDirectoryAlias(requestedStateDir, stateDir, lock.assertCurrent);
@@ -656,6 +750,7 @@ async function removeWorkspaceEntries(
   workspaceDirs: readonly string[],
   runtime: RuntimeEnv,
   opts?: WorkspaceRemovalOptions,
+  legacyContext?: { stateDir: string; assertCurrent?: () => void },
 ): Promise<string[]> {
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {
@@ -671,7 +766,10 @@ async function removeWorkspaceEntries(
     const legacyLabel = `${workspace} (retired workspace state)`;
     const stateLabel = `${workspace} (workspace state)`;
     const legacyPlan = await attempt(legacyLabel, () =>
-      prepareLegacyWorkspaceStateReset(workspace),
+      prepareLegacyWorkspaceStateReset(
+        workspace,
+        legacyContext ? { stateDir: legacyContext.stateDir } : undefined,
+      ),
     );
     const statePlan = opts?.removeStateRows
       ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace))
@@ -687,7 +785,10 @@ async function removeWorkspaceEntries(
     }
     if (legacyPlan) {
       const legacyCleanup = await attempt(legacyLabel, () =>
-        removeLegacyWorkspaceStateForReset(legacyPlan, opts?.dryRun ? { dryRun: true } : undefined),
+        removeLegacyWorkspaceStateForReset(legacyPlan, {
+          dryRun: opts?.dryRun,
+          assertCurrent: legacyContext?.assertCurrent,
+        }),
       );
       if (legacyCleanup) {
         if (opts?.dryRun) {
@@ -706,6 +807,24 @@ async function removeWorkspaceEntries(
     }
   }
   return [...failures];
+}
+
+async function removePreservedWorkspaceState(
+  workspaceDirs: readonly string[],
+  stateDir: string,
+  runtime: RuntimeEnv,
+  dryRun: boolean,
+  assertCurrent?: () => void,
+): Promise<void> {
+  const failures = await removeWorkspaceEntries(
+    workspaceDirs,
+    runtime,
+    { dryRun, preserveWorkspace: true },
+    { stateDir, assertCurrent },
+  );
+  if (failures.length > 0) {
+    throw new Error(`Retired workspace state cleanup incomplete: ${failures.join(", ")}`);
+  }
 }
 
 export async function removeAgentSessions(

@@ -9,7 +9,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { LEGACY_WORKSPACE_ATTESTATION_HEADER } from "../agents/workspace-legacy-state.js";
+import {
+  LEGACY_WORKSPACE_ATTESTATION_HEADER,
+  resolveLegacyWorkspaceSourcePaths,
+  WORKSPACE_DOCTOR_CLAIM_SUFFIX,
+} from "../agents/workspace-legacy-state.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
 import * as gatewayLocks from "../infra/gateway-lock.js";
@@ -654,6 +658,63 @@ describe("cleanup path removals", () => {
     await remove({}, { preserveDefaultWorkspaces: true });
     await expect(fs.lstat(workspace).then((entry) => entry.isDirectory())).resolves.toBe(true);
   });
+
+  it.each(["config directory", "credentials workspace"] as const)(
+    "rejects %s overlap before removing owned legacy state",
+    async (kind) => {
+      const { tmpRoot, stateDir, env, configPath, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace-support");
+      const notes = path.join(workspace, "MEMORY.md");
+      await fs.mkdir(workspace);
+      await fs.writeFile(notes, "Retained workspace notes");
+      const source = resolveLegacyWorkspaceSourcePaths(workspace, {
+        env,
+        homedir: () => tmpRoot,
+      }).stateDirAttestationPaths[0]!;
+      const claim = `${source}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`;
+      await fs.mkdir(path.dirname(claim), { recursive: true });
+      await fs.writeFile(claim, "truncated owned claim");
+      const configDirectory = path.join(workspace, "config");
+      if (kind === "config directory") {
+        await fs.mkdir(configDirectory);
+      }
+
+      await expect(
+        remove(
+          kind === "config directory" ? { configPath: configDirectory } : { oauthDir: workspace },
+          { preserveDefaultWorkspaces: true },
+        ),
+      ).rejects.toThrow(
+        kind === "config directory" ? /not a file or symlink/ : /also a preserved workspace/,
+      );
+
+      await expect(fs.readFile(claim, "utf8")).resolves.toBe("truncated owned claim");
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+      await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+    },
+  );
+
+  it.each(["inside", "outside"] as const)(
+    "removes credentials while preserving a workspace %s the selected state root",
+    async (location) => {
+      const { tmpRoot, stateDir, remove } = await cleanupFixture();
+      const parent = location === "inside" ? path.join(stateDir, "workspace-main") : tmpRoot;
+      const credentials = path.join(parent, "credentials");
+      const workspace = path.join(credentials, "project");
+      const notes = path.join(workspace, "MEMORY.md");
+      const auth = path.join(credentials, "oauth.json");
+      await fs.mkdir(workspace, { recursive: true });
+      await fs.writeFile(notes, "Retained nested workspace notes");
+      await fs.writeFile(auth, "selected credentials");
+      const options = { preservePaths: [workspace], preserveDefaultWorkspaces: true };
+
+      await remove({ oauthDir: credentials }, { ...options, dryRun: true });
+      await expect(fs.readFile(auth, "utf8")).resolves.toBe("selected credentials");
+      await remove({ oauthDir: credentials }, options);
+      await expect(fs.lstat(auth)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained nested workspace notes");
+    },
+  );
 
   it.for(["workspace-support", "workspace-attestations"])(
     "preserves the %s symlink without following its target",

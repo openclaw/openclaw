@@ -6,6 +6,11 @@ import { pathToFileURL } from "node:url";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  assertWorkspaceStateMigrationReady,
+  resolveLegacyWorkspaceSourcePaths,
+  WORKSPACE_DOCTOR_CLAIM_SUFFIX,
+} from "../agents/workspace-legacy-state.js";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
 import {
   loadSessionEntry,
@@ -494,6 +499,144 @@ it.for(["directory", "regular file"] as const)(
     await expect(fs.lstat(link)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.lstat(contentPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readFile(externalNotes, "utf8")).resolves.toBe("External workspace notes");
+  },
+);
+
+it.for(["file", "symlink"] as const)(
+  "removes selected config %s inside a preserved workspace",
+  async (kind, context) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    const selectedConfig = state.statePath("workspace-settings", "openclaw.json");
+    const notes = state.statePath("workspace-settings", "MEMORY.md");
+    const externalConfig = state.path("external-config.json");
+    const config = JSON.stringify({ agents: { ownership: "explicit", entries: { main: {} } } });
+    await fs.mkdir(path.dirname(selectedConfig));
+    if (kind === "symlink") {
+      await fs.writeFile(externalConfig, config);
+      try {
+        await fs.symlink(externalConfig, selectedConfig, "file");
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+        ) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+    } else {
+      await fs.writeFile(selectedConfig, config);
+    }
+    await fs.writeFile(notes, "Retained settings workspace notes");
+    await fs.unlink(state.configPath);
+    state.envVars.OPENCLAW_CONFIG_PATH = selectedConfig;
+    state.env.OPENCLAW_CONFIG_PATH = selectedConfig;
+    state.applyEnv();
+    const runtime = quietRuntime();
+    const uninstall = (dryRun = false) =>
+      uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, dryRun });
+
+    await expect(uninstall(true)).resolves.toBeUndefined();
+    await expect(fs.access(selectedConfig)).resolves.toBeUndefined();
+    expect(
+      vi
+        .mocked(runtime.log)
+        .mock.calls.map(([message]) => message)
+        .join("\n"),
+    ).toContain("workspace-settings/openclaw.json".split("/").join(path.sep));
+    await expect(uninstall()).resolves.toBeUndefined();
+    await expect(fs.lstat(selectedConfig)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained settings workspace notes");
+    if (kind === "symlink") {
+      await expect(fs.readFile(externalConfig, "utf8")).resolves.toBe(config);
+    }
+  },
+);
+
+it.for([
+  { roster: "missing", alias: false },
+  { roster: "reduced", alias: false },
+  { roster: "missing", alias: true },
+] as const)(
+  "retires identity-matched legacy claims after roster=$roster, alias=$alias",
+  async ({ roster, alias }, context) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    let requestedStateDir = state.stateDir;
+    if (alias) {
+      requestedStateDir = state.path("state-alias");
+      try {
+        await fs.symlink(
+          state.stateDir,
+          requestedStateDir,
+          process.platform === "win32" ? "junction" : "dir",
+        );
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+        ) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+      state.envVars.OPENCLAW_STATE_DIR = requestedStateDir;
+      state.env.OPENCLAW_STATE_DIR = requestedStateDir;
+      state.applyEnv();
+    }
+    const workspace = path.join(requestedStateDir, "workspace-support");
+    const notes = path.join(workspace, "MEMORY.md");
+    await fs.mkdir(workspace);
+    await fs.writeFile(notes, "Support workspace notes");
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { main: {}, support: { workspace } } },
+    });
+    const runtime = quietRuntime();
+    const uninstall = (dryRun = false) =>
+      uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, dryRun });
+    await expect(uninstall()).resolves.toBeUndefined();
+    if (roster === "reduced") {
+      await state.writeConfig({ agents: { ownership: "explicit", entries: { main: {} } } });
+    }
+    const sources = resolveLegacyWorkspaceSourcePaths(workspace, {
+      env: { ...state.env, OPENCLAW_STATE_DIR: state.stateDir },
+      homedir: () => state.home,
+    });
+    const claims = sources.stateDirAttestationPaths
+      .filter((candidate) => candidate.startsWith(`${state.stateDir}${path.sep}`))
+      .map((source) => `${source}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`);
+    const foreign = state.statePath("workspace-attestations", `${"0".repeat(64)}.attested`);
+    await fs.mkdir(path.dirname(claims[0]!), { recursive: true });
+    for (const claim of claims) {
+      await fs.writeFile(claim, "truncated owned claim");
+    }
+    await fs.writeFile(foreign, "Unknown workspace content");
+    const readiness = () =>
+      assertWorkspaceStateMigrationReady({
+        workspaceDirs: [workspace],
+        env: state.env,
+        homedir: () => state.home,
+      });
+    expect(readiness).toThrow(/Legacy workspace setup state requires migration/);
+
+    await expect(uninstall(true)).resolves.toBeUndefined();
+    for (const claim of claims) {
+      await expect(fs.readFile(claim, "utf8")).resolves.toBe("truncated owned claim");
+    }
+    await expect(uninstall()).resolves.toBeUndefined();
+    for (const claim of claims) {
+      await expect(fs.lstat(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    await expect(fs.readFile(foreign, "utf8")).resolves.toBe("Unknown workspace content");
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Support workspace notes");
+    expect(readiness).not.toThrow();
   },
 );
 
