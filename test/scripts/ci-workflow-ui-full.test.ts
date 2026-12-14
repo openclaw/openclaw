@@ -96,12 +96,12 @@ it.each([
       expectDefined(result.outputs.ui_real_gateway_matrix, "real-Gateway matrix"),
     ) as { include: { test_groups_gzip_base64: string }[] };
     expect(
-      matrix.include
-        .flatMap((row) => plannedFiles(row.test_groups_gzip_base64))
-        .toSorted(),
+      matrix.include.flatMap((row) => plannedFiles(row.test_groups_gzip_base64)).toSorted(),
     ).toEqual(realGateway ? [...targets.real].toSorted() : []);
     expect(
-      plannedFiles(expectDefined(result.outputs.ui_e2e_test_groups_gzip_base64, "UI E2E inventory")),
+      plannedFiles(
+        expectDefined(result.outputs.ui_e2e_test_groups_gzip_base64, "UI E2E inventory"),
+      ),
     ).toEqual([...targets.mocked, ...(realGateway ? targets.real : [])]);
   },
 );
