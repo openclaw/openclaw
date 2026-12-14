@@ -760,8 +760,16 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(children()).toContain(child.key));
     const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
+    list
+      .mockResolvedValueOnce({
+        ...sessionsResult([...first.sessions, { key: "agent:main:cron:weekly", kind: "direct" }]),
+        hasMore: true,
+        nextOffset: 2,
+      })
+      .mockResolvedValueOnce({ ...sessionsResult([child]), hasMore: false, nextOffset: null });
     try {
       setSessionsShowCron(sidebar.sessionOrganizer, true);
+      await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.offset).toBe(2));
       await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledTimes(2));
       expect.soft(children()).toContain(child.key);
       await sidebar.sessionData.context.sessions.refreshList({

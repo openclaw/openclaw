@@ -361,6 +361,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     const previous = snapshot;
     snapshot = next;
     entry.error = next.error;
+    if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
+      for (const lookup of workers.values()) {
+        lookup.refresh?.();
+      }
+    }
     if (retained && next.pagination && next.pagination !== previous.pagination) {
       const { hasMore, nextOffset } = next.pagination;
       if (hasMore && typeof nextOffset === "number" && ordinaryCount(next) < keepCount) {
@@ -368,11 +373,6 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         return;
       }
       retained = undefined;
-    }
-    if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
-      for (const lookup of workers.values()) {
-        lookup.refresh?.();
-      }
     }
     entry.publish();
   }
