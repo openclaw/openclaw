@@ -142,6 +142,7 @@ export type OpenClawToolsOptions = {
   cronCreatorToolAllowlistCaptureRef?: CronToolOptions["creatorToolAllowlistCaptureRef"];
   resolveCronCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];
   currentChatType?: ChatType;
+  spawnRequesterChatType?: ChatType;
   sameChannelThreadRequired?: boolean;
   pairedNodeComputerUse?: PreparedPairedComputerUse;
   allowMediaInvokeCommands?: boolean;

@@ -98,7 +98,8 @@ vi.mock("../../../acp/runtime/session-meta-resume.js", async (importOriginal) =>
   readAcpResumeSessionOwner: (params: unknown) => hoisted.readAcpResumeSessionOwnerMock(params),
 }));
 
-vi.mock("../../../channels/plugins/index.js", () => ({
+vi.mock("../../../channels/plugins/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../channels/plugins/index.js")>()),
   getChannelPlugin: (channelId: string) => getLoadedChannelPluginForRead(channelId),
   getLoadedChannelPlugin: (channelId: string) => getLoadedChannelPluginForRead(channelId),
   listChannelPlugins: () => listLoadedChannelPlugins(),

@@ -77,58 +77,37 @@ function extractRequesterPeer(
   return { peerId: value || undefined, peerKind: inferredKind };
 }
 
-type TelegramTarget = {
-  chatId: string;
-  messageThreadId?: number;
-  directMessagesTopicId?: number;
-  chatType: "direct" | "group" | "unknown";
-};
-
 function isTelegramPrivateTopic(params: {
   requesterTo?: string;
   requesterThreadId?: string | number;
   requesterChatType?: ChatType;
   requesterSessionEntry?: Pick<SessionEntry, "chatType" | "delivery">;
 }): boolean {
-  const loc = resolveBundledPublicSurfaceLocation({
+  const location = resolveBundledPublicSurfaceLocation({
     dirName: "telegram",
     artifactBasename: "session-key-api.js",
   });
-  const api = loc
-    ? loadFacadeModuleAtLocationSync<{
-        normalizeTelegramOutboundTarget?: (v: string) => string;
-        parseTelegramTarget?: (v: string) => TelegramTarget;
-        parseTelegramThreadId?: (v?: string | number | null) => number | undefined;
-      }>({ location: loc })
-    : undefined;
-  const parse = (raw?: string) =>
-    raw?.trim() && api?.parseTelegramTarget
-      ? api.parseTelegramTarget(api.normalizeTelegramOutboundTarget?.(raw) ?? raw)
-      : undefined;
-  const parsed = parse(params.requesterTo);
-  const tid = api?.parseTelegramThreadId?.(params.requesterThreadId) ?? parsed?.messageThreadId;
-  if (parsed?.directMessagesTopicId !== undefined || tid === undefined || tid <= 0) {
+  if (!location) {
     return false;
-  }
-  const resolved =
-    parsed && parsed.chatType !== "unknown"
-      ? parsed.chatType
-      : normalizeChatType(params.requesterChatType);
-  if (resolved) {
-    return resolved === "direct";
   }
   const entry = params.requesterSessionEntry;
-  const ext = entry?.delivery?.kind === "external" ? entry.delivery : undefined;
-  if ((ext?.context.channel ?? ext?.origin.provider)?.trim().toLowerCase() !== "telegram") {
-    return false;
-  }
-  const session = parse(ext?.context.to ?? ext?.origin.to);
-  return (
-    (!parsed || session?.chatId.toLowerCase() === parsed.chatId.toLowerCase()) &&
-    (!parsed && session && session.chatType !== "unknown"
-      ? session.chatType
-      : normalizeChatType(entry?.chatType ?? ext?.origin.chatType)) === "direct"
-  );
+  const delivery = entry?.delivery;
+  const route = {
+    to: params.requesterTo,
+    threadId: params.requesterThreadId,
+    chatType: normalizeChatType(params.requesterChatType),
+    ...(delivery?.kind === "external" &&
+    (delivery.context.channel ?? delivery.origin.provider)?.trim().toLowerCase() === "telegram"
+      ? {
+          sessionTo: delivery.context.to ?? delivery.origin.to,
+          sessionChatType: normalizeChatType(entry?.chatType ?? delivery.origin.chatType),
+        }
+      : {}),
+  };
+  const api = loadFacadeModuleAtLocationSync<{
+    isTelegramPrivateTopicRoute: (params: typeof route) => boolean;
+  }>({ location });
+  return api.isTelegramPrivateTopicRoute(route);
 }
 
 export function resolveRequesterOriginForChild(params: {

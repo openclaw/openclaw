@@ -10,6 +10,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import * as openClawTools from "../agents/openclaw-tools.js";
 import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
 import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
 import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
@@ -236,6 +237,16 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     await commands.get("screen.snapshot")?.onDisconnect?.();
     transport.mockRestore();
   }
+});
+
+it("scopes the Gateway chat type to sessions_spawn", async () => {
+  using tools = vi.spyOn(openClawTools, "createOpenClawToolsAsync");
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  await resolveTools({ chatType: "direct" });
+  const options = tools.mock.calls[0]?.[0];
+  expect(options?.currentChatType).toBeUndefined();
+  expect(options?.spawnRequesterChatType).toBe("direct");
+  expect(spawn.mock.calls[0]?.[0]?.currentChatType).toBe("direct");
 });
 
 it("keeps the parent room when spawning from a threaded CLI turn", async () => {
