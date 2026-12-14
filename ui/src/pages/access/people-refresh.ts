@@ -4,6 +4,7 @@ export function observePeople(
   host: AccessHost,
   read: (isCurrent: () => boolean) => Promise<void>,
   isConnected = () => host.connection.connected,
+  onInvalidate?: () => void,
 ) {
   let disposed = false;
   let connected = isConnected();
@@ -30,7 +31,7 @@ export function observePeople(
     const current = generation;
     const isCurrent = () => !disposed && !host.signal.aborted && current === generation;
     const request = read(isCurrent).finally(() => {
-      if (!isCurrent()) {
+      if (inFlight !== request) {
         return;
       }
       inFlight = undefined;
@@ -45,6 +46,10 @@ export function observePeople(
   const stopEvents = host.onEvent("openclawId.people.changed", () => {
     if (disposed || !connected || host.signal.aborted) {
       return;
+    }
+    if (onInvalidate) {
+      generation += 1;
+      onInvalidate();
     }
     pending = true;
     cancelTimer();

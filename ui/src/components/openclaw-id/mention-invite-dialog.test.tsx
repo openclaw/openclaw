@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { renderedPickers } from "../../pages/access/role-picker.test-support.tsx";
+import type { Role } from "../../pages/access/types.ts";
 import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
 import {
   createApplicationGateway,
@@ -18,6 +19,8 @@ import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMentionInviteDialog } from "./mention-invite-dialog.tsx";
 
 const createInvite = vi.hoisted(() => vi.fn());
+const realInvites = () =>
+  vi.importActual<typeof import("../../pages/access/invites.ts")>("../../pages/access/invites.ts");
 // mock-isolation: the Control UI picker's menu is replaced by a select with the same selection contract.
 vi.mock("../solid/select-picker.tsx", async () => ({
   Picker: (await import("../../pages/access/role-picker.test-support.tsx")).TestPicker,
@@ -38,9 +41,9 @@ const guest = {
   defined: true,
   sessions: "invited",
   admin: false,
-};
+} satisfies Role;
 
-async function ownerLink(roles = [guest]) {
+async function ownerLink(roles: Role[] = [guest]) {
   const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
   return {
     linked: true,
@@ -189,6 +192,43 @@ it("offers only roles that can reach the mentioned session", async () => {
   );
 });
 
+it("replays a missing unconfirmed invite only with the confirmed role", async () => {
+  const link = await ownerLink();
+  const real = await realInvites();
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" })
+    .mockResolvedValue({ status: "missing" });
+  const gateway = "wss://gateway.example.test";
+  const invite = await real.createInvite(
+    request,
+    link,
+    "dana@example.test",
+    "guest",
+    false,
+    { placeholder: true },
+    gateway,
+  );
+  const original = structuredClone(request.mock.calls[0]);
+  for (const roles of [[], [{ ...guest, admin: true }]]) {
+    await expect(
+      real.retryInvitePublication(request, { ...link, roles }, gateway, invite),
+    ).rejects.toMatchObject({
+      code: roles.length ? "role_changed" : "role_undefined",
+    });
+  }
+  request.mockResolvedValueOnce({ status: "missing" }).mockResolvedValueOnce({ profileId: "dana" });
+  await expect(real.retryInvitePublication(request, link, gateway, invite)).resolves.toMatchObject({
+    publication: "ready",
+    profileId: "dana",
+    url: invite.url,
+  });
+  expect(request.mock.calls.filter(([, body]) => body.action === "register_invite")).toEqual([
+    original,
+    original,
+  ]);
+});
+
 it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action) => {
   const link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
@@ -211,9 +251,7 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
       : { status: "ready", profileId: "placeholder-dana" };
   });
   const client = createTestGatewayClient(request);
-  const real = await vi.importActual<typeof import("../../pages/access/invites.ts")>(
-    "../../pages/access/invites.ts",
-  );
+  const real = await realInvites();
   const clock = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 1, 12).getTime());
   let savedUrl = "";
   createInvite.mockImplementation(async (...args: Parameters<typeof real.createInvite>) => {
@@ -239,17 +277,26 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
     close.focus();
     await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
     expect(document.activeElement).toBe(close);
-    const copy = () => document.querySelector('button[aria-label="Copy link"]');
+    const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
     expect(copy()).not.toBeNull();
     const reserved = {
       ...link,
       invites: [{ inviteId: authority[1]!.inviteId, status: "pending" }],
     };
-    request.mockResolvedValueOnce({ link: reserved });
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText: () => writeText() } });
+    request.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
+    const previousCopy = copy()!;
     publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
-    await vi.waitFor(() => expect(copy()).toBeNull());
+    previousCopy.click();
+    expect(writeText).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(button("Update list")).toBeDefined());
+    expect(copy()).toBeNull();
+    request.mockResolvedValueOnce({ link: reserved });
+    button("Update list")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("already in use"));
     expect(document.querySelector(".ocid-access__url")).toBeNull();
-    expect(document.body.textContent).toContain("already in use");
+    expect(copy()).toBeNull();
     expect(button("Mention them")).toBeDefined();
     expect(document.activeElement).toBe(close);
     close.click();
@@ -304,6 +351,14 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
   expect(document.body.textContent).not.toContain("expires in 7 days");
   expect(document.body.textContent).toContain("expires Dec 8");
+  resolvePerson.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
+  publish({ ...connected, phase: "reconnecting", hello: null, selfUser: undefined });
+  publish(connected);
+  await vi.waitFor(() => expect(button("Update list")).toBeDefined());
+  expect(document.body.textContent).not.toContain("can't be mentioned");
+  button("Update list")!.click();
+  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(authority).toHaveLength(3);
   const writeText = vi.fn();
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   clock.mockReturnValue(new Date(2026, 11, 8, 12).getTime());

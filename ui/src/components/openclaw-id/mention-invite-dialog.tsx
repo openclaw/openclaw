@@ -73,7 +73,13 @@ export function showMentionInviteDialog(params: {
       const [created, setCreated] = createSignal<{
         invite: CreatedInvite;
         person: MentionPerson | undefined;
+        lookupError?: PeopleError;
       }>();
+      const [peopleState, setPeopleState] = createSignal<PeopleError | "refreshing" | null>(null);
+      const readError = () => {
+        const state = peopleState();
+        return state === "refreshing" ? null : (state ?? created()?.lookupError);
+      };
       let emailInput: HTMLInputElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
@@ -84,10 +90,17 @@ export function showMentionInviteDialog(params: {
         () => completionButton ?? closeButton,
         () => link()?.invites,
       );
+      let peopleCurrent: (() => boolean) | undefined;
+      const shareable = () =>
+        ownerBrowser() &&
+        !peopleState() &&
+        peopleCurrent?.() &&
+        created()?.invite.publication === "ready" &&
+        !inviteLink.ended();
       const guardCopy = nativeListener(
         "click",
         (event) => {
-          if (!latest(ownerBrowser) || !inviteLink.canUse()) {
+          if (!latest(shareable) || !inviteLink.canUse()) {
             event.stopImmediatePropagation();
           }
         },
@@ -99,7 +112,6 @@ export function showMentionInviteDialog(params: {
         roles().find((entry) => entry.defined && entry.sessions === "invited") ??
         roles()[0];
       const host = createAccessHost(params.context, lifetime.signal);
-      const [readError, setReadError] = createSignal<PeopleError | null>(null);
       let observer: ReturnType<typeof observePeople>;
       const connected = () => {
         const { client, phase, selfUser } = gateway.snapshot;
@@ -135,7 +147,7 @@ export function showMentionInviteDialog(params: {
             modal.finish(undefined);
             return;
           }
-          if (latest(ownerBrowser) === null) {
+          if (latest(ownerBrowser) === null || latest(created)?.lookupError) {
             if (invite?.publication === "ready") {
               await retainInvite(invite, isCurrent);
               if (!isCurrent()) {
@@ -145,21 +157,22 @@ export function showMentionInviteDialog(params: {
               emailInput?.focus();
             }
           }
+          peopleCurrent = isCurrent;
           setOwnerBrowser(Boolean(own));
           setLink(next);
-          setReadError(null);
+          setPeopleState(null);
         } catch (failure) {
           if (isCurrent()) {
             if (latest(created) && !isUnconfirmedInviteError(peopleErrorCode(failure))) {
               modal.finish(undefined);
               return;
             }
-            setReadError(peopleError(failure, latest(link) ? "refresh" : "load", host.redact));
+            setPeopleState(peopleError(failure, latest(link) ? "refresh" : "load", host.redact));
           }
         }
       };
       onSettled(() => {
-        observer = observePeople(host, read, connected);
+        observer = observePeople(host, read, connected, () => setPeopleState("refreshing"));
         return () => observer.dispose();
       });
       const existingMember = () => {
@@ -171,18 +184,23 @@ export function showMentionInviteDialog(params: {
           return;
         }
         let person: MentionPerson | undefined;
+        let lookupError: PeopleError | undefined;
         if (invite.publication !== "ready") {
           setError(inviteGuidance(invite.publication, (text) => text));
         } else {
           if (!invite.profileId) {
             throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
           }
-          person = await params
-            .resolvePerson(invite.email, invite.profileId)
-            .catch(() => undefined);
+          try {
+            person = await params.resolvePerson(invite.email, invite.profileId);
+          } catch (failure) {
+            if (isUnconfirmedInviteError(peopleErrorCode(failure))) {
+              lookupError = peopleError(failure, "refresh", host.redact);
+            }
+          }
         }
         if (isCurrent()) {
-          setCreated({ invite, person });
+          setCreated({ invite, person, lookupError });
         }
       };
       const finishAttempt = () => {
@@ -354,17 +372,13 @@ export function showMentionInviteDialog(params: {
               {(made) => (
                 <div class="ocid-access__link">
                   <p class="ocid-access__hint" role="status">
-                    {ownerBrowser()
+                    {ownerBrowser() && !peopleState()
                       ? t("chat.mentions.inviteCreated", { email: made().invite.email })
                       : readError()
                         ? null
                         : t("common.refreshing")}
                   </p>
-                  <Show
-                    when={
-                      ownerBrowser() && made().invite.publication === "ready" && !inviteLink.ended()
-                    }
-                  >
+                  <Show when={shareable()}>
                     <div
                       class="ocid-access__link-copy"
                       ref={elementRef(inviteLink.restoreOnRemoval)}
@@ -381,7 +395,7 @@ export function showMentionInviteDialog(params: {
                     <p class="ocid-access__hint">
                       {t("chat.mentions.inviteShare", { date: formatDay(made().invite.expiresAt) })}
                     </p>
-                    <Show when={!made().person}>
+                    <Show when={!made().person && !made().lookupError}>
                       <p class="ocid-access__role-notice" role="alert">
                         {t("chat.mentions.inviteNotMentionable")}
                       </p>
@@ -397,7 +411,9 @@ export function showMentionInviteDialog(params: {
                         !ownerBrowser() ||
                         made().invite.publication !== "ready" ||
                         (made().person &&
-                          (inviteLink.ended() || document.activeElement === closeButton))
+                          (peopleState() ||
+                            inviteLink.ended() ||
+                            document.activeElement === closeButton))
                       }
                     >
                       <button
