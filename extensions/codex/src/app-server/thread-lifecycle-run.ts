@@ -657,6 +657,15 @@ export async function startOrResumeThread(
     }
 
     assertReplacementAllowed("starting a fresh native thread");
+    // Only the reuse path defers a full render. Validate it before releasing or starting threads.
+    if (
+      params.historyDeltaItems !== undefined &&
+      typeof params.historyBootstrapItems === "function"
+    ) {
+      assert();
+      params.historyBootstrapItems = await params.historyBootstrapItems(assert);
+      assert();
+    }
     const requestContext = await prepareRequestContext();
     if (
       initialBoundThreadId &&

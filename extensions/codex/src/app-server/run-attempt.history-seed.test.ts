@@ -10,6 +10,7 @@ import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   assistantMessage,
   setupRunAttemptTestHooks,
@@ -511,6 +512,75 @@ it.each(["thread_bootstrap", "per_turn"] as const)(
     ).toEqual(before?.contextEngine?.projection);
   },
 );
+
+it("fits an appended suffix when acknowledged history exceeds the new turn allowance", async () => {
+  const { params, assemble } = seedParams();
+  const harness = selectedHarness();
+  params.authoredContextTokenCap = 50_000;
+  params.contextTokenBudget = 50_000;
+  const prefix = userMessage(original + "h".repeat(54_000), 1);
+  assemble.mockResolvedValue({ messages: [prefix], estimatedTokens: 13_500 });
+  const first = await runTurn(params, harness, "large-prefix");
+  expect(JSON.stringify(selectedItems(first))).toContain(original);
+
+  params.prompt = "p".repeat(54_000);
+  assemble.mockResolvedValue({
+    messages: [prefix, assistantMessage(appended, 2)],
+    estimatedTokens: 13_510,
+  });
+  const next = await runTurn(params, harness, "small-suffix");
+  expect(next.some(({ method }) => method === "thread/start")).toBe(false);
+  const injected = JSON.stringify(selectedItems(next));
+  expect(injected).toContain(appended);
+  expect(injected).not.toContain(original);
+});
+
+it("checks full history before replacing an unavailable thread", async () => {
+  const { params, assemble } = seedParams();
+  const harness = selectedHarness();
+  params.authoredContextTokenCap = 50_000;
+  params.contextTokenBudget = 50_000;
+  const prefix = userMessage(original + "h".repeat(54_000), 1);
+  assemble.mockResolvedValue({ messages: [prefix], estimatedTokens: 13_500 });
+  const first = await runTurn(params, harness, "large-prefix");
+  expect(JSON.stringify(selectedItems(first))).toContain(original);
+
+  params.prompt = "p".repeat(54_000);
+  assemble.mockResolvedValue({
+    messages: [prefix, assistantMessage(appended, 2)],
+    estimatedTokens: 13_510,
+  });
+  await harness.client.closeAndWait();
+  // A projection can predate the coverage marker that forbids replacement on resume failure.
+  const binding = await readCodexAppServerBinding(params.sessionFile);
+  if (!binding?.contextEngine?.projection) {
+    throw new Error("Expected a committed selected-history binding");
+  }
+  await writeCodexAppServerBinding(params.sessionFile, {
+    ...binding,
+    historyCoveredThrough: undefined,
+  });
+  const cold = createStartedThreadHarness(
+    async (method) => {
+      if (method === "thread/resume") {
+        throw new CodexAppServerRpcError(
+          { code: -32600, message: "no rollout found for thread id thread-selected-1" },
+          method,
+        );
+      }
+      return undefined;
+    },
+    { persistedThreads: [threadStartResult("thread-selected-1", { cwd: params.workspaceDir })] },
+  );
+  await expect(runTurn(params, cold, "missing-prefix")).rejects.toThrow(
+    "exceed their rendered allowance",
+  );
+  const methods = cold.requests.map(({ method }) => method);
+  expect(methods).toContain("thread/resume");
+  expect(methods).not.toContain("thread/start");
+  expect(methods).not.toContain("thread/inject_items");
+  expect(methods).not.toContain("turn/start");
+});
 
 it("resumes acknowledged history after a cold restart without reinjecting user items", async () => {
   const { params } = seedParams();

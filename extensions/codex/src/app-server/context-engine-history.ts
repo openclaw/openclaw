@@ -140,6 +140,10 @@ export async function prepareCodexContextEngineHistory(params: {
       tokenBudget: params.historyTokenBudget,
       prepareFileContext: projectionParams.prepareFileContext,
     });
+  const historyDeltaItems =
+    configured && selection?.prefixLength !== undefined && !projectionDecision.project
+      ? await buildSeed(messages.slice(selection.prefixLength))
+      : undefined;
   const historyBootstrapItems = !configured
     ? undefined
     : prepareSeed
@@ -154,11 +158,9 @@ export async function prepareCodexContextEngineHistory(params: {
           assertSeedCurrent();
           return buildSeed(seed);
         }
-      : await buildSeed(messages);
-  const historyDeltaItems =
-    configured && selection?.prefixLength !== undefined && !projectionDecision.project
-      ? await buildSeed(messages.slice(selection.prefixLength))
-      : undefined;
+      : historyDeltaItems !== undefined
+        ? () => buildSeed(messages)
+        : await buildSeed(messages);
   assertCurrent();
   return {
     projection,
