@@ -290,15 +290,17 @@ it.for([1, 2])(
 it.for([
   { opener: 61_000, tool: 0, fromEnd: 15_000 },
   { opener: 30_000, tool: 0, fromEnd: 45_000 },
+  { opener: 8, tool: 0, fromEnd: 55_000, earlier: 24_000 },
   { opener: 7_000, tool: 0, fromEnd: 5_800, compacted: true },
   { opener: 8, tool: 60_000, fromEnd: 15_000 },
   { opener: 3_000, tool: 30_000, fromEnd: 40_000 },
 ])(
   "keeps the latest correction on retry with $opener opener and $tool tool characters",
-  async ({ opener, tool, fromEnd, compacted }) => {
+  async ({ opener, tool, fromEnd, compacted, earlier }) => {
     const tail = "Use row 42.".padEnd(fromEnd, "y");
     const retryCaptions = [
       "Original".padEnd(opener, "a"),
+      ...(earlier ? ["First correction".padEnd(earlier, "c")] : []),
       tail.padStart(compacted ? 13_000 : 80_000, "b"),
     ].map((content, index) => {
       const reference = `[Image message ${index + 1}]`;
@@ -312,15 +314,17 @@ it.for([
         ...(compacted ? [{ role: "compactionSummary" as const, summary: "s".repeat(13_000) }] : []),
         retryCaptions[0]!.message,
         ...(tool ? [{ role: "toolResult" as const, content: "t".repeat(tool) }] : []),
-        retryCaptions[1]!.message,
+        ...retryCaptions.slice(1).map(({ message }) => message),
       ],
       retryCaptions,
       prompt: "Review the screenshots.",
       workspaceDir: ".",
       maxHistoryChars: compacted ? 12_288 : 64_000,
     });
-    expect(history?.openClawHistoryPrompt).toContain(tail + "\n[Image message 2]");
-    expect(history?.freshForkImageContext).toContain("Original");
+    expect(history?.openClawHistoryPrompt).toContain(
+      tail + "\n" + retryCaptions.at(-1)!.caption.reference,
+    );
+    expect(history?.freshForkImageContext).toContain(earlier ? "First correction" : "Original");
   },
 );
 

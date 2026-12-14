@@ -236,6 +236,7 @@ export async function prepareCliSessionHistoryInput(
   let freshForkImageContext: string | undefined;
   if (retryCaptions?.length) {
     const captions = retryCaptions.map(({ caption }) => caption);
+    let inlineBudget = tailBudget;
     let firstCaptionStart = 0;
     let oversized: { index: number; fromEnd: number } | undefined;
     for (let i = captions.length - 1; i >= 0; i--) {
@@ -246,15 +247,13 @@ export async function prepareCliSessionHistoryInput(
         continue;
       }
       const at = end - caption.reference.length;
-      const olderWindow =
-        i === 0 ? Math.min(tailBudget, MAX_CLI_SESSION_RESEED_HISTORY_CHARS) : tailBudget;
-      const limit = oversized ? Math.floor(olderWindow / 2) : tailBudget;
       const size = tailRaw.length + caption.content.length + 1;
-      if (size > limit && size - at + truncationMarker.length + 1 > limit) {
+      if (size > inlineBudget && size - at + truncationMarker.length + 1 > inlineBudget) {
         if (oversized) {
           continue;
         }
         oversized = { index: i, fromEnd: tailRaw.length - at };
+        inlineBudget = Math.floor(tailBudget / 4);
       } else {
         tailRaw = tailRaw.slice(0, at) + caption.content + "\n" + tailRaw.slice(at);
         captions[i] = { ...caption, content: "" };
@@ -600,7 +599,7 @@ function renderFreshForkImages(label: string, messages: ForkCaption[], keepTail 
       return truncateWithMarker(text, limit, { marker, reserve: 14, trimEnd: true });
     }
     const available = limit - marker.length;
-    const tail = Math.floor(available / 2);
+    const tail = Math.max(Math.floor(available / 2), available - MAX_CONTEXT_JSON_STRING_CHARS);
     return truncateUtf16Safe(text, available - tail) + marker + sliceUtf16Safe(text, -tail);
   };
   const captions = messages.map(({ role, content, reference, images }) => ({
