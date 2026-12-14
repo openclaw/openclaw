@@ -104,7 +104,7 @@ export async function prepareGitReinstall(params: {
     }
     throw new Error(
       output +
-        "\nCould not verify the requested Git revision and build for the next Gateway start. Run openclaw update status.",
+        "\nCould not verify the requested Git revision and build for the next Gateway start.",
     );
   }
 }

@@ -4037,7 +4037,10 @@ try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? 
 
 git_gateway_status_error() {
     ui_error "$1"
-    printf 'Run: OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q %s\n' "$2" "$3/dist/entry.js" "$4" >&2
+    local command
+    printf -v command 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q %s' "$2" "$3/dist/entry.js" "$4"
+    if [[ -n "${5:-}" ]]; then command="($5; $command)"; fi
+    printf 'Run: %s\n' "$command" >&2
 }
 
 prepare_stopped_git_gateway() {
@@ -4075,6 +4078,7 @@ prepare_stopped_git_gateway() {
             import path from "node:path";
             import { spawnSync } from "node:child_process";
             import { isDeepStrictEqual } from "node:util";
+            let recovery;
             try {
                 const [owner, revision, prefix, status, invocationCwd, checkout, before, helper] = process.argv.slice(1);
                 const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
@@ -4134,7 +4138,7 @@ prepare_stopped_git_gateway() {
                 const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");
                 const { applyCliProfileEnv, parseCliProfileArgs } = await import("./src/cli/profile.ts");
                 const { resolveStateDir } = await import("./src/config/paths.ts");
-                const { resolveOwnedManagedUpdateEnv, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
+                const { resolveOwnedManagedUpdateEnv, resolveServiceRecoveryContext, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
                     await import("./src/cli/update-cli/update-command-service-env.ts");
                 let runtime;
                 const saved = await readLaunchAgentProgramArguments(process.env, {
@@ -4157,25 +4161,25 @@ prepare_stopped_git_gateway() {
                     throw new Error("Could not match the saved Gateway release to its state directory.");
                 }
                 env.OPENCLAW_STATE_DIR = path.dirname(prefix);
+                recovery = () => resolveServiceRecoveryContext({processEnv: env, serviceEnv: env, invocationCwd: cwd}).command;
                 env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
                 const { resolveRecordedDaemonRuntime } = await import("./src/daemon/runtime-paths.ts");
                 const info = await resolveRecordedDaemonRuntime(runtime, env);
                 const engine = read(path.join(checkout, "package.json"))?.engines?.node;
                 if (info?.status !== "supported" || (info.runtime === "node" && engine &&
                     !(await import("semver")).default.satisfies(info.version || "", engine, {includePrerelease:true}))) {
-                    console.error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
-                    process.exit(1);
+                    throw new Error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
                 }
                 if (fs.existsSync(helper)) {
                     const { prepareGitReinstall } = await import("./" + helper);
                     await prepareGitReinstall({ checkout, revision, owner, prefix, runtime, cwd, env });
                 } else if (!(await matches())) {
                     const commit = selected();
-                    if (!commit || revision.startsWith(commit)) process.exit(1);
+                    if (!commit || revision.startsWith(commit)) throw new Error("The saved Gateway release does not match the requested build.");
                     const run = spawnSync(runtime,
                         [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
                         {cwd, env, stdio:["ignore",2,2]});
-                    if (run.status !== 0 || !(await matches())) process.exit(1);
+                    if (run.status !== 0 || !(await matches())) throw new Error("The installed updater did not prepare the requested build.");
                 }
                 const trial = read(path.join(prefix, "releases/.trial"));
                 const pending = trial?.phase === "pending" || (!trial?.phase && trial?.pending);
@@ -4190,10 +4194,11 @@ prepare_stopped_git_gateway() {
                 console.log("prepared");
             } catch (error) {
                 console.error(error.message);
+                if (recovery) console.log(recovery());
                 process.exitCode = 1;
             }
         ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir" "$checkout" "${gateway_status_before:-}" "$entry")"; then
-            git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status"
+            git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status" "$selection"
             return 1
         fi
     fi
