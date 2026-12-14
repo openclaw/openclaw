@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { getExpandedToolCards } from "../chat-thread.ts";
+import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import {
   footprintLayout,
   mountedVirtualizer,
@@ -95,6 +97,43 @@ describe("transcript layout callbacks", () => {
     } finally {
       layout.disconnect();
       current.dispose();
+    }
+  });
+
+  it("preserves cached row heights across viewport height changes and unrelated tool expansions", () => {
+    const scheduled = scheduledCallbacks(false);
+    const { layout, writeRows } = footprintLayout();
+    const mounted = mountedVirtualizer(layout, 250);
+    const originalInnerHeight = window.innerHeight;
+    const baseProps = {
+      sessionKey: "main",
+      loading: false,
+      widgetLayout: layout.rowLayout,
+    } as unknown as ChatThreadProps;
+    try {
+      layout.configureRows(baseProps, "start", false);
+      layout.persistRows(mounted.instance, false);
+      scheduled.takeFrame()();
+      scheduled.takeFrame()();
+      expect(writeRows).toHaveBeenCalledTimes(1);
+      const persisted = writeRows.mock.calls[0]![0];
+      layout.rowLayout = { readRows: () => persisted, writeRows };
+      expect(layout.rowMinimum(0)).toBe(250);
+
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 640 });
+      expect(layout.rowMinimum(0)).toBe(250);
+
+      getExpandedToolCards("main").set("toolmsg:unrelated", true);
+      layout.configureRows({ ...baseProps, widgetLayout: layout.rowLayout }, "start", false);
+      expect(layout.rowMinimum(0)).toBe(250);
+    } finally {
+      getExpandedToolCards("main").clear();
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: originalInnerHeight,
+      });
+      layout.disconnect();
+      mounted.dispose();
     }
   });
 });

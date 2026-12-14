@@ -18,6 +18,8 @@ registerCodeBlocksEnglish();
 const blockArtCopyPayloadPrefix = "openclaw:block-art-code:";
 const blockArtCodeBlockCopyPayloadEncoding = "block-art-json";
 const CODE_STICKY_ACTIONS_LINE_THRESHOLD = 300;
+const CODE_DEFERRED_HIGHLIGHT_LINE_THRESHOLD = 16;
+const CODE_DEFERRED_HIGHLIGHT_CHAR_THRESHOLD = 600;
 
 type Highlighter = typeof import("./markdown-highlight-runtime.ts").highlightCodeHtml;
 const [readHighlighter, setHighlighter] = createSignal<Highlighter | null | undefined>(undefined);
@@ -238,8 +240,13 @@ export function renderMarkdownCodeBlock(
   const interactive = renderEnv?.codeBlockInteraction === "interactive";
   const wrapOnly = renderEnv?.codeBlockInteraction === "wrap" && !blockArt;
   const { wrapperClass, hiddenLineCount, long } = markdownCodeBlockLayout(text, lang);
-  const deferredHighlight =
-    interactive && long && hiddenLineCount > 0 && highlight !== false && !blockArt;
+  const deferredHighlight = shouldDeferCodeHighlight(text, {
+    interactive,
+    long,
+    hiddenLineCount,
+    highlight,
+    blockArt,
+  });
   const highlighted =
     blockArt || highlight === false || deferredHighlight
       ? escapeHtml(text)
@@ -279,6 +286,31 @@ export function renderMarkdownCodeBlock(
     `${tree ? renderMarkdownJsonModes() : ""}${renderCodeBlockWrapButton()}${copyButton}`,
   );
   return `<div class="${wrapperClass}${tree ? " code-block-wrapper--json" : ""}${hiddenLineCount ? " is-collapsible" : ""}">${header}${tree}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div>${expandButton}</div>`;
+}
+
+export function shouldDeferCodeHighlight(
+  text: string,
+  options: {
+    interactive: boolean;
+    long: boolean;
+    hiddenLineCount: number;
+    highlight?: boolean;
+    blockArt?: boolean;
+  },
+): boolean {
+  if (!options.interactive || options.highlight === false || options.blockArt) {
+    return false;
+  }
+  if (options.long && options.hiddenLineCount > 0) {
+    return true;
+  }
+  if (typeof Worker !== "function") {
+    return false;
+  }
+  return (
+    text.length >= CODE_DEFERRED_HIGHLIGHT_CHAR_THRESHOLD ||
+    countCodeBlockLines(text) >= CODE_DEFERRED_HIGHLIGHT_LINE_THRESHOLD
+  );
 }
 
 export function markdownCodeBlockLayout(text: string, lang: string) {

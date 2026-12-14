@@ -570,17 +570,20 @@ it.each([
   },
 );
 
-it("prefetches older history from upward intent well before the top edge", async () => {
+it("stages older history on upward scroll and prepends without a second request at the edge", async () => {
   const { pane, state, request } = historyPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
   const scroll = scrollTo(pane, thread);
   pane.transcriptScrollTop = 1_400;
   scroll(1_300);
-  expect(request).not.toHaveBeenCalled();
-  scroll(1_200);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   expectOlderRequest(request, state.sessionKey);
+  expect(pane.history.loadingOlder).toBe(false);
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+  scroll(1_200);
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("loads when a layout correction, not the reader, lands a Home press at the edge", async () => {
@@ -594,10 +597,12 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   const scroll = scrollTo(pane, thread);
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
   scroll(1_250);
-  expect(request).not.toHaveBeenCalled();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+  expect(pane.history.loadingOlder).toBe(false);
   vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
   scroll(0);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])("joins an in-flight prefetch (tail refreshed=%s)", async (refresh) => {

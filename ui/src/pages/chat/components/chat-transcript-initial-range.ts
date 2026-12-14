@@ -34,6 +34,7 @@ export class TranscriptInitialRange {
   private viewportOnly = false;
   private cachedWindow = false;
   private forecastTimeout?: ReturnType<typeof setTimeout>;
+  private wheelFrame?: number;
 
   get reading(): boolean {
     return !this.pending && !this.viewportOnly;
@@ -422,9 +423,15 @@ export class TranscriptInitialRange {
     this.cancelPreparation?.();
     this.cancelPreparation = undefined;
     this.preparationIsIdle = false;
-    if (changed) {
-      this.refresh();
-      this.invalidate();
+    if (changed && this.wheelFrame === undefined) {
+      this.wheelFrame = requestAnimationFrame(() => {
+        this.wheelFrame = undefined;
+        if (!this.pendingWheel) {
+          return;
+        }
+        this.refresh();
+        this.invalidate();
+      });
     }
     this.scheduleForecastExpiry();
   }
@@ -433,6 +440,10 @@ export class TranscriptInitialRange {
     clearTimeout(this.forecastTimeout);
     this.forecastTimeout = setTimeout(() => {
       this.forecastTimeout = undefined;
+      if (this.wheelFrame !== undefined) {
+        cancelAnimationFrame(this.wheelFrame);
+        this.wheelFrame = undefined;
+      }
       this.pendingWheel = undefined;
       this.refresh();
       this.invalidate();
@@ -701,6 +712,10 @@ export class TranscriptInitialRange {
 
   disconnect(): void {
     clearTimeout(this.forecastTimeout);
+    if (this.wheelFrame !== undefined) {
+      cancelAnimationFrame(this.wheelFrame);
+      this.wheelFrame = undefined;
+    }
     this.pendingWheel = undefined;
     this.endWork = undefined;
     cancelLayout(this);

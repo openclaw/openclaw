@@ -122,7 +122,7 @@ class SessionPrefetcher {
     this.lastAttemptAt.clear();
   }
 
-  update(snapshot: SessionPrefetchSnapshot): void {
+  update(snapshot: SessionPrefetchSnapshot, immediate = false): void {
     const previous = this.snapshot;
     this.snapshot = snapshot;
     const running = this.running;
@@ -138,6 +138,7 @@ class SessionPrefetcher {
       this.lastAttemptAt.clear();
     }
     if (
+      immediate ||
       !previous ||
       previous.client !== snapshot.client ||
       previous.listRevision !== snapshot.listRevision ||
@@ -146,7 +147,7 @@ class SessionPrefetcher {
       previous.openSessionKeys.length !== snapshot.openSessionKeys.length ||
       previous.openSessionKeys.some((key, index) => key !== snapshot.openSessionKeys[index])
     ) {
-      this.schedule();
+      this.schedule(immediate ? 0 : SESSION_PREFETCH_INTENT_DELAY_MS);
     }
   }
 
@@ -373,15 +374,15 @@ export function createSessionPrefetch(
     context = undefined;
   }
 
-  function syncSnapshot(): void {
+  function syncSnapshot(immediate = false): void {
     const next = readContext();
     if (next !== context) {
       clearSubscriptions();
       context = next;
       if (context) {
         subscriptions = [
-          context.gateway.subscribe(syncSnapshot),
-          context.sessions.subscribe(syncSnapshot),
+          context.gateway.subscribe(() => syncSnapshot()),
+          context.sessions.subscribe(() => syncSnapshot()),
         ];
       }
     }
@@ -396,28 +397,31 @@ export function createSessionPrefetch(
     const openSessionKeys = panes.flatMap((pane) => (pane.sessionKey ? [pane.sessionKey] : []));
     const sessions = source.sessions;
     const connection = sessions.captureConnectionScope();
-    prefetcher.update({
-      client: connection?.client ?? null,
-      isCurrent: () =>
-        context === source &&
-        source.sessions === sessions &&
-        connection !== null &&
-        sessions.isConnectionScopeCurrent(connection),
-      listRevision: source.sessions.canonicalListRevision,
-      openSessionKeys,
-      intentSessionKey,
-      presentedTranscriptsReady: !panes.some(
-        (pane) => pane.presented !== false && pane.transcriptLoading === true,
-      ),
-      rows: source.sessions.state.result?.sessions ?? null,
-      snapshotHost: {
-        settings: source.gateway.connection,
-        client: source.gateway.snapshot.client,
-        assistantAgentId: source.gateway.snapshot.assistantAgentId,
-        agentsList: source.agents.state.agentsList,
-        hello: source.gateway.snapshot.hello,
+    prefetcher.update(
+      {
+        client: connection?.client ?? null,
+        isCurrent: () =>
+          context === source &&
+          source.sessions === sessions &&
+          connection !== null &&
+          sessions.isConnectionScopeCurrent(connection),
+        listRevision: source.sessions.canonicalListRevision,
+        openSessionKeys,
+        intentSessionKey,
+        presentedTranscriptsReady: !panes.some(
+          (pane) => pane.presented !== false && pane.transcriptLoading === true,
+        ),
+        rows: source.sessions.state.result?.sessions ?? null,
+        snapshotHost: {
+          settings: source.gateway.connection,
+          client: source.gateway.snapshot.client,
+          assistantAgentId: source.gateway.snapshot.assistantAgentId,
+          agentsList: source.agents.state.agentsList,
+          hello: source.gateway.snapshot.hello,
+        },
       },
-    });
+      immediate,
+    );
     prefetcher.connect();
   }
 
@@ -432,9 +436,10 @@ export function createSessionPrefetch(
       return;
     }
     const sessionKey = row?.dataset.sessionKey ?? null;
-    if (sessionKey !== intentSessionKey) {
+    const immediate = event.type === "pointerdown" && sessionKey !== null;
+    if (sessionKey !== intentSessionKey || immediate) {
       intentSessionKey = sessionKey;
-      syncSnapshot();
+      syncSnapshot(immediate);
     }
   }
 
@@ -445,9 +450,10 @@ export function createSessionPrefetch(
       paneRoot = root;
       paneListeners = new AbortController();
       const options = { signal: paneListeners.signal };
-      listen(paneRoot, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, syncSnapshot, options);
-      listen(paneRoot, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, syncSnapshot, options);
+      listen(paneRoot, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, () => syncSnapshot(), options);
+      listen(paneRoot, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, () => syncSnapshot(), options);
       listen(paneRoot, "pointerover", handleNavigationIntent, options);
+      listen(paneRoot, "pointerdown", handleNavigationIntent, options);
       listen(paneRoot, "focusin", handleNavigationIntent, options);
     }
     syncSnapshot();

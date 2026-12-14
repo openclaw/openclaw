@@ -327,10 +327,23 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !this.transcript.isProgrammaticScroll &&
       !this.transcript.isMaintenanceScroll
     ) {
-      this.recordReaderDirection(
+      const upward =
         viewport.scrollTop < previousScrollTop &&
-          viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight,
-      );
+        viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight;
+      this.recordReaderDirection(upward);
+      if (
+        upward &&
+        viewport.scrollTop > CHAT_HISTORY_PREFETCH_EDGE_PX &&
+        this.presented &&
+        this.visuallyPresented &&
+        document.visibilityState !== "hidden" &&
+        this.state?.connected &&
+        !this.historyAutoLoadBlocked &&
+        this.hasOlderMessages() &&
+        !parseCatalogSessionKey(this.state.sessionKey)
+      ) {
+        this.stageNextOlderPage(this.state);
+      }
     }
     this.evaluateHistoryEdge();
     this.state?.handleChatScroll(event);

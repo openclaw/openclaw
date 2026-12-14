@@ -44,7 +44,8 @@ let markdownCacheChars = 0;
 const preparedFragments = new Map<MarkdownCacheEntry, DocumentFragment>();
 const PREPARED_FRAGMENT_LIMIT = 32;
 export type MarkdownPrewarmMode = "html" | "idle-html" | "cold-fragment" | "fragment";
-export const HIGHLIGHTABLE_CODE_RE = /<pre><code(?! class="markdown-block-art")/u;
+export const HIGHLIGHTABLE_CODE_RE =
+  /<pre><code(?![^>]*data-code-highlight)(?! class="markdown-block-art")/u;
 
 export function appendMarkdownTruncationNotice(truncated: {
   text: string;
