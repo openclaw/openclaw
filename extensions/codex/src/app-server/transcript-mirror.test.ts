@@ -604,7 +604,6 @@ describe("mirrorTranscript", () => {
             }),
           ).rejects.toThrow("write owner unavailable");
         }
-        // Capture precedes the awaited append; the receipt must not acquire these bytes.
         await delta("B");
         const [first, second] = events().map((event) => event.occurrenceId);
         expect(first).toEqual(expect.any(String));

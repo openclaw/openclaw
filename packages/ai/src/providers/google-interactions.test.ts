@@ -96,7 +96,6 @@ describe("google-interactions provider", () => {
       cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
       headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
     };
-    // The Google wrapper passes perUserQuota through the simple options bag.
     const options = {
       apiKey: "plan-token",
       perUserQuota: true,
@@ -621,7 +620,6 @@ describe("google-interactions provider", () => {
     let cancelCalled = false;
     const encoder = new TextEncoder();
 
-    // ReadableStream that delivers a text delta and [DONE], then hangs forever unless cancelled
     const stream = makeStallingStream(
       [
         encoder.encode(
@@ -1068,7 +1066,6 @@ describe("google-interactions provider", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
   it.each(["requires_continuation", "in_progress", "a_future_status"])(
     "never reports a turn that ended with status %s as complete",
     async (status) => {

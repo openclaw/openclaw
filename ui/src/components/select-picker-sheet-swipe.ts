@@ -1,6 +1,5 @@
 import { bindSheetDismissGesture } from "../lib/motion/sheet-dismiss.ts";
 
-/** The composer can reuse this same surface for an anchored page after a swipe. */
 export function bindPickerSheetSwipe(
   surface: HTMLElement,
   handle: HTMLElement,

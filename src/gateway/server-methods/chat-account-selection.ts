@@ -76,7 +76,6 @@ export async function prepareChatAccountSelection(params: {
   };
 }
 
-/** The session owns this preference; it is not a receipt for the account that served a turn. */
 export function resolveChatAccountSelection(params: {
   authStore: AuthProfileStore;
   sessionEntry?: ChatMetadataSessionEntry;
@@ -101,8 +100,6 @@ export function resolveChatAccountSelection(params: {
   if (personal) {
     return { kind: "personal", authProfileId, label: personal.label, source };
   }
-  // Session access permits using its established selection, not inspecting
-  // another person's provider identity or discovering a credential locator.
   const rawDisplayName = params.ownerDisplayName?.trim();
   const displayName = rawDisplayName ? toUSVString(rawDisplayName) : undefined;
   return {

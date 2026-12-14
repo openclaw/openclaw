@@ -37,7 +37,6 @@ type NodeWorkerWorkspaceBindingIdentity = {
 export type NodeWorkerWorkspaceBindingResolver = ((
   binding: NodeWorkerWorkspaceBindingIdentity,
 ) => Promise<NodeWorkerWorkspaceBinding | undefined>) & {
-  /** Durable placement read for teardown; never resolves session or worktree state. */
   durableDeviceFolder?: (
     binding: NodeWorkerWorkspaceBindingIdentity,
   ) => Promise<string | undefined>;
@@ -58,7 +57,6 @@ type NodeWorkerWorkspaceDrainRequest = {
   isAuthorized: () => boolean;
 };
 
-/** Remote acknowledgements share one budget; native owners retain unconfirmed cleanup. */
 export async function stopNodeWorkerWorkspaceOwner(
   owner: {
     executionMode: WorkerExecutionMode;
@@ -72,14 +70,11 @@ export async function stopNodeWorkerWorkspaceOwner(
     name: string,
     operation: (request: NodeWorkerWorkspaceDrainRequest) => Promise<void>,
   ) => measureGatewayCloseStep(`shutdown.worker-environment.node-${name}`, () => operation(params));
-  // Stop native processes before joining queues they may hold. Remote-exec
-  // attachments retain their independently owned app processes across shutdown.
   const remoteStop =
     owner.executionMode === "worker-turn" && reason === undefined
       ? run("stop", stopNodeWorkerWorkspaceEnvironment)
       : undefined;
   const stopped = joinWorkerTunnelStops([remoteStop, owner.drainLocalWork?.()]);
-  // Older nodes can still drain workspace work when native environment stop is unavailable.
   const drain = () =>
     reason !== "provider-destroying" && reason !== "provider-destroyed"
       ? run("drain", drainNodeWorkerWorkspace)
@@ -123,7 +118,6 @@ export async function stopNodeWorkerWorkspaceOwner(
   }
 }
 
-/** Cancellation is only a request. This acknowledgement joins the node's physical workspace queue. */
 export async function drainNodeWorkerWorkspace(
   params: NodeWorkerWorkspaceDrainRequest,
 ): Promise<void> {
@@ -168,7 +162,6 @@ export async function drainNodeWorkerWorkspace(
   }
 }
 
-/** Retirement authorizes stopping only the exact old environment, never its replacement. */
 async function stopNodeWorkerWorkspaceEnvironment(
   params: NodeWorkerWorkspaceDrainRequest,
 ): Promise<void> {
@@ -205,7 +198,6 @@ async function stopNodeWorkerWorkspaceEnvironment(
   }
 }
 
-/** A restarted Gateway recovers cleanup scope from the durable attachment, not bundle metadata. */
 export async function restoreNodeWorkerWorkspaceDrainOwner(
   record: WorkerEnvironmentRecord,
   resolver?: Pick<NodeWorkerWorkspaceBindingResolver, "durableDeviceFolder">,
@@ -217,8 +209,6 @@ export async function restoreNodeWorkerWorkspaceDrainOwner(
   if (!sessionId || !record.nodeDeviceId) {
     return undefined;
   }
-  // Teardown can run after session and worktree admission closes, so its scope comes from the
-  // durable placement only. The node validates the folder again before it acts.
   const deviceFolder = await resolver?.durableDeviceFolder?.({
     environmentId: record.environmentId,
     ownerEpoch: record.ownerEpoch,

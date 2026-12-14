@@ -1,6 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
 
-// Native identity state with the optional checkpoint tables written before canonical adoption.
 export function seedNativeVersionZeroState(
   native: DatabaseSync,
   hasExistingLeaseTables: boolean,

@@ -888,7 +888,6 @@ it("joins the retained anchor reader when closing its original logical store pat
   const claimSoleCustody = () => {
     const raw = new DatabaseSync(scope.storePath);
     try {
-      // A retained WAL connection prevents sole custody even between read transactions.
       raw.exec("PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
     } finally {
       raw.close();

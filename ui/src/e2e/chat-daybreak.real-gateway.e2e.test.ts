@@ -220,7 +220,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
         agents: {
           defaults: {
             model: "openai/gpt-6.1-sol",
-            utilityModel: "", // Keep background utility calls out of chat dispatch receipts.
+            utilityModel: "",
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
@@ -537,7 +537,6 @@ suite.define(() => {
   }, 90_000);
 
   it("persists visible selections and refreshes queued requests on desktop", async () => {
-    // The subscription scenario owns its original route, independently of the configured-key case.
     const config = await call<{ hash: string }>("config.get", {});
     await call("config.patch", {
       baseHash: config.hash,
@@ -744,7 +743,6 @@ suite.define(() => {
             } else if (value) {
               await toggle.check();
             } else {
-              // Automatic is an owner-level reset; the picker now offers an explicit on/off choice.
               await evaluateControlUiContext(
                 page,
                 (context, sessionKey) =>
@@ -863,7 +861,6 @@ suite.define(() => {
           held.delete(first);
           reply(response, first);
           await expect.poll(() => receipts.length).toBe(first + 2);
-          // An automatic preference inherits the same Standard baseline as an explicit off.
           expect(receipts[first + 1]?.access).toEqual({ cyber: "standard" });
           expect((await row()).cyberAccessProgram).toBe(target || undefined);
           await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);

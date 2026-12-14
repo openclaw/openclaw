@@ -32,7 +32,6 @@ export function normalizeZalouserAllowEntry(entry: string): string {
 }
 
 export const zalouserIngressIdentity = {
-  // uidFrom arrives on the authenticated Zalo session, not from message content.
   authentication: "verified",
   normalize: (value: string) =>
     normalizeOptionalLowercaseString(normalizeZalouserAllowEntry(value)) || null,
@@ -192,7 +191,6 @@ export function createZalouserIngressMonitor(options: {
       failedMaxEntries: 1_000,
     },
     appendRetryDelaysMs: ZALOUSER_INGRESS_APPEND_RETRY_DELAYS_MS,
-    // Abort leaves the durable row replayable, so no reply bookkeeping remains owned here.
     deferredClaims: "settle-on-abort",
     drain: {
       orderBy: "received",

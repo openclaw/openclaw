@@ -2,14 +2,13 @@ import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion"
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
-// Saved session failures retain this guidance as text, including across reconnects.
+export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
+
 export const SESSION_REFRESH_GUIDANCE =
   "Your message didn't run because the conversation changed. Refresh the conversation, then send it again.";
 
-/** Run failure code: the harness runtime must be updated; clients may offer a new session elsewhere. */
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 
-/** The provider fact that ended a run, as the run's error observation classified it. */
 export type RunFailureCause = {
   provider: string;
   failoverReason?: string;
@@ -17,7 +16,6 @@ export type RunFailureCause = {
   code?: typeof HARNESS_UPDATE_REQUIRED_CODE;
 };
 
-/** A diagnostic-only display row owned by the settled run, not a model attempt. */
 export type RunFailureNotice = {
   runId: string;
   summary: string;
@@ -25,7 +23,6 @@ export type RunFailureNotice = {
   cause?: RunFailureCause;
 };
 
-// Provider ids and failover reason codes are short identifiers; anything longer is not one.
 const readCauseField = (value: unknown) =>
   typeof value === "string" && value.length <= 120 ? value.trim() || undefined : undefined;
 

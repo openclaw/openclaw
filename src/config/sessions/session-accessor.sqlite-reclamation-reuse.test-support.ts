@@ -102,7 +102,6 @@ export function observeNativeGenerationRetirement(databasePath: string) {
   return closes;
 }
 
-/** Observe actual native admission and reclamation receipts without replacing either owner. */
 export function observeReclamationLeaseReceipts(database: { agentId: string; path: string }) {
   let admittedLeaseId = readOpenClawAgentDatabaseWorkerLeaseReceipt(database.path).leaseId;
   let reclamationLeaseId: string | undefined;

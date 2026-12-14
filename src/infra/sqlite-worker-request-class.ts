@@ -1,7 +1,5 @@
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 
-// Keep this vocabulary below database contracts to avoid broker import cycles.
-// Keep caller-controlled SDK command names and suffixes out of metric labels.
 const operations = [
   "admit",
   "audit.events.list",
@@ -166,7 +164,6 @@ function classifySqliteWorkerExecute(commandType: string): string {
   return sqliteWorkerRequestClasses.has(family) ? family : "execute";
 }
 
-// Exact owner commands only: SDK callers may supply private suffixes.
 const coreCommands = new Set([
   "abortedPartial",
   "acceptIntent",
@@ -358,7 +355,6 @@ export function classifyWorkerRequest(commandType: unknown, commandInput?: unkno
     const publication = isRecord(commandInput) ? commandInput : undefined;
     const inner = publication && isRecord(publication.command) ? publication.command : undefined;
     const moduleUrl = publication?.moduleUrl;
-    // Bare commands such as claim also belong to other owners. Never log their module paths.
     if (
       commandType === "database.domain.publish" &&
       typeof moduleUrl === "string" &&

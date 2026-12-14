@@ -160,7 +160,6 @@ function coerceMiddlewareContentBlocks(value: unknown, depth: number): Middlewar
   ];
 }
 
-/** Older native runtimes wrap content in toolResult blocks. */
 function normalizeNativeToolResult(value: OpenClawAgentToolResult): OpenClawAgentToolResult {
   if (
     !Array.isArray(value.content) ||
@@ -252,7 +251,6 @@ export function createAgentToolResultMiddlewareApplier(
     if (handlersForRun.length === 0) {
       return undefined;
     }
-    // Retain confirmed delivery before middleware can change its presentation.
     const deliveredMessagingFallback = buildDeliveredMessagingFailureFallback(event, event.result);
     const fail = (message: string) => {
       log.warn(`[${ctx.runtime}] ${message} for ${truncateUtf16Safe(event.toolName, 120)}`);
@@ -262,8 +260,6 @@ export function createAgentToolResultMiddlewareApplier(
       );
     };
     try {
-      // Loaded middleware follows the SDK's by-reference value contract;
-      // only the legacy native content wrapper needs adaptation here.
       let current = normalizeNativeToolResult(event.result);
       for (const handler of handlersForRun) {
         const next = await handler({ ...event, result: current }, ctx);

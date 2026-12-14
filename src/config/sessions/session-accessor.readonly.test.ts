@@ -149,7 +149,6 @@ describe("session accessor readonly listing", () => {
     const entry = readExact({ ...scope, sessionKey: mixedKey })?.entry;
     expect(entry?.sessionId).toBe("mixed-session");
     expect(entry?.skillsSnapshot).toEqual(skillsSnapshot);
-    // Exact reads never resolve folded aliases or canonical-key alternatives.
     expect(readExact({ ...scope, sessionKey: mixedKey.toLowerCase() })).toBeUndefined();
     expect(listEntries(scope)).toEqual([
       { sessionKey: mixedKey, entry: expect.objectContaining({ sessionId: "mixed-session" }) },
@@ -444,7 +443,6 @@ describe("session accessor readonly listing", () => {
     expect(summary.recent.map(({ sessionKey }) => sessionKey)).toEqual(keys.slice(3, 5));
     expect(summary.byAgent.get(scope.agentId)?.recent).toEqual(summary.recent);
 
-    // Pending rows are still parsed outside the recent window, including their participants.
     updateNode(database.db, participantSessionKey, "entry_valid = 0");
     expect(() => readSummary(scope, options)).toThrow(SyntaxError);
   });
@@ -597,8 +595,6 @@ describe("session accessor readonly listing", () => {
       const afterRead = () => {
         events.push(exact ? "exact-read" : "fallback-read");
         if (exact) {
-          // Commit after SQLite finishes the exact read. The identity-only probe
-          // still requires a fallback, whose later row must replace that snapshot.
           runSqliteImmediateTransactionSync(external, () => {
             updateNode(
               external,

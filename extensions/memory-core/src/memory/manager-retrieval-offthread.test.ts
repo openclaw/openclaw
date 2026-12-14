@@ -9,14 +9,13 @@ import {
 } from "./manager-index.test-support.js";
 import { observeDatabaseReads } from "./manager-read-observation.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 const benchmark = process.env.OPENCLAW_MEMORY_RETRIEVAL_BENCH === "1";
 const baseline = process.env.OPENCLAW_MEMORY_RETRIEVAL_BENCH_PHASE === "baseline";
 const now = Date.parse("2026-09-01T00:00:00Z");
 
 function seedCorpus(db: DatabaseSync, chunks: number): void {
   const curated = Math.min(1024, chunks / 2);
-  // Ten chunks per source exercise the published schema and FTS without 50,000 file writes.
   db.exec(`CREATE TEMP TABLE retrieval_fixture (n INTEGER PRIMARY KEY, path TEXT, source TEXT);
     WITH RECURSIVE numbers(n) AS (
       SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n + 1 < ${chunks}
@@ -63,10 +62,7 @@ function sampleStats(samples: number[]) {
   };
 }
 
-const fixture = createManagerIndexFixture({
-  getMemorySearchManager,
-  closeAllMemorySearchManagers,
-});
+const fixture = createManagerIndexFixture(memoryIndex);
 
 it("offloads ranked retrieval and session-only metadata together", async () => {
   const cfg = fixture.createConfig({
@@ -75,7 +71,6 @@ it("offloads ranked retrieval and session-only metadata together", async () => {
     sessionMemory: true,
     minScore: 0,
   });
-  // Reconcile before seeding synthetic rows, which have no source transcripts.
   const manager = await fixture.getFreshManager(cfg, "default");
   await manager.sync({ reason: "test" });
   expect(manager.status().fts?.available).toBe(true);
@@ -101,7 +96,6 @@ it("offloads ranked retrieval and session-only metadata together", async () => {
   const golden: Record<string, unknown> = {};
   try {
     for (const operation of operations) {
-      // Warm the existing worker and prepared statements before timing steady state.
       observer.reset();
       const results = await operation.run();
       const warmupIterations = benchmark ? 10 : 1;

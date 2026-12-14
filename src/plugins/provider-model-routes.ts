@@ -1,4 +1,3 @@
-/** Generic adapter for provider-owned model route public artifacts. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   isDefaultAgentRuntimeId,
@@ -47,7 +46,6 @@ function currentProviderModelPolicyMetadata() {
   });
 }
 
-/** Doctor's source custody needs installed owners prepared before synchronous identity reads. */
 export async function prepareProviderModelPolicySurfaces(): Promise<void> {
   const metadata = currentProviderModelPolicyMetadata();
   if (metadata) {
@@ -55,7 +53,6 @@ export async function prepareProviderModelPolicySurfaces(): Promise<void> {
   }
 }
 
-/** Resolves policy through the bundled or selected trusted installed owner. */
 export function resolveProviderModelPolicySurface(
   providerId: string,
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">,
@@ -74,7 +71,6 @@ export function resolveProviderModelPolicySurface(
     : null;
 }
 
-/** Binds one provider's identity facts for an authored-row lookup. */
 export function createProviderModelCatalogIdNormalizer(
   providerId: string,
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">,
@@ -85,7 +81,6 @@ export function createProviderModelCatalogIdNormalizer(
     resolveProviderModelCatalogId({ provider, modelId, surface }) ?? modelId;
 }
 
-/** Resolves provider-owned catalog id equivalence without loading its runtime. */
 export function resolveProviderModelCatalogId(params: {
   provider: string;
   modelId: string;
@@ -121,7 +116,6 @@ function projectConfiguredModelRoute(model: ModelDefinitionConfig): ProviderMode
   };
 }
 
-/** Captures one provider artifact and config view for repeated row resolution. */
 export function createProviderModelRoutesResolver(params: {
   provider: string;
   capability?: string;
@@ -135,7 +129,6 @@ export function createProviderModelRoutesResolver(params: {
   if (!provider) {
     return () => null;
   }
-  // Use the selected metadata generation; runtime lookups must not discover plugins.
   const surface =
     params.surface === undefined ? resolveProviderModelPolicySurface(provider) : params.surface;
   const resolveModelRoutes = surface?.resolveModelRoutes;
@@ -167,7 +160,6 @@ export function createProviderModelRoutesResolver(params: {
       ? () => "present" as const
       : createModelProviderRouteOverrideResolver({
           provider,
-          // Runtime defaults are metadata, not authored request overrides.
           authoredConfig: params.config
             ? projectConfigOntoRuntimeSourceSnapshot(params.config)
             : undefined,
@@ -218,7 +210,6 @@ export function createProviderModelRoutesResolver(params: {
   };
 }
 
-/** Resolves one model route through its bundled provider public artifact. */
 export function resolveProviderModelRoutes(params: {
   provider: string;
   capability?: string;

@@ -508,9 +508,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     [undefined, true],
     [false, true],
     [true, false],
-    // A final message-tool answer reached the source before the watchdog fired.
     [true, false, true],
-    // A newer input steered in after that answer still needs one.
     [true, false, true, true],
   ] as const)(
     "sends the watchdog stall notice only as a last resort (continued=%s, notice=%s)",
@@ -567,8 +565,6 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     sessionStoreMocks.currentEntry = { sessionId: "active-session", updatedAt: Date.now() };
     const runState: ReplyOperationRunState = {};
     const dispatchParams = createVisibleDispatchParams(async () => {
-      // The turn queues behind pending follow-up work; the owner settles before
-      // dispatch reacquires the now-idle session for final delivery.
       runState.admission = { status: "accepted", mode: "followup" };
       activeOperation.complete();
       return undefined;

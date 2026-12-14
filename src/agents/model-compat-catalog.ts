@@ -89,7 +89,6 @@ export function modelTransportRoutesMatch(
   );
 }
 
-/** Returns one unambiguous physical catalog route for destructive config cleanup. */
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   catalogRoutes: readonly T[] | undefined,
   configuredRoute: ModelTransportRoute,

@@ -1,4 +1,3 @@
-// Covers plugin approval forwarding through channel capabilities.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -433,7 +432,6 @@ describe("plugin approval forwarding", () => {
       expect(deliver).toHaveBeenCalled();
       await forwarder.stop();
       deliver.mockClear();
-      // After stop, resolved should not deliver
       await forwarder.handlePluginApprovalResolved!({
         id: "plugin-req-1",
         decision: "deny",

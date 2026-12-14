@@ -43,6 +43,23 @@ it.each(["Code Mode", "Tool Search", "QuickJS"])(
   },
 );
 
+it("normalizes the query once across static blocks and nested settings on a warm miss", () => {
+  const options = {
+    schema: section("mcp", { server: object({ endpoint: field("Café endpoint") }) }),
+    uiHints: {},
+  };
+  expectBlocks(search("CAFE\u0301", options), { hash: "#config-section-mcp" });
+
+  const query = "missing-café-endpoint";
+  const normalize = vi.spyOn(String.prototype, "normalize");
+  try {
+    expect(search(query, options)).toEqual([]);
+    expect(normalize.mock.contexts.filter((value) => String(value) === query)).toHaveLength(1);
+  } finally {
+    normalize.mockRestore();
+  }
+});
+
 it("does not advertise hidden Lobsterdex choices while retaining the rest of tab icon settings", () => {
   setCurrentThemeBranding(resolveThemeBranding({ lobsterdex: false }));
   expect(search("Lobsterdex")).toEqual([]);

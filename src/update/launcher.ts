@@ -10,13 +10,9 @@ import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
 const LAUNCHER_FORMAT = 4;
-// Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
-// A reported healthy host needed 496 seconds for agent preparation before ready.
 const POST_UPGRADE_BUDGET_MS = 10 * 60 * 1000;
 
-// Frozen source: the config resolver is embedded so a failed release cannot block recovery.
-// Only the best-effort Windows console binding imports from the selected release.
 const LAUNCHER_SOURCE = String.raw`#!/usr/bin/env node
 // OpenClaw launcher format: ${LAUNCHER_FORMAT}
 import fs from "node:fs";

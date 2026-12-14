@@ -1,15 +1,18 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 
-const endMarker = "-- END TRAJECTORY ARCHIVE";
+const archiveStateSql = extractSqliteTableSchema(
+  OPENCLAW_AGENT_SCHEMA_SQL,
+  "trajectory_archive_state",
+);
 export const AGENT_TRAJECTORY_ARCHIVE_SQL = extractSqliteTableSchema(
   OPENCLAW_AGENT_SCHEMA_SQL,
   "trajectory_archive_runs",
-  { endMarker, includeEndMarker: false },
+  { endMarker: archiveStateSql },
 );
 
 export function withoutAgentTrajectoryArchive(schema: string): string {
-  return schema.replace(AGENT_TRAJECTORY_ARCHIVE_SQL + endMarker + "\n\n", "");
+  return schema.replace(`${AGENT_TRAJECTORY_ARCHIVE_SQL}\n\n`, "");
 }
 
 const postgresObjects =

@@ -2,7 +2,6 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-// Device token operations preserve the profile-row lifetime through worker commit.
 import type {
   PairedDeviceTokenIdentity,
   RevokeDeviceTokenResult,

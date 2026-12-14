@@ -90,7 +90,6 @@ beforeEach(async () => {
   );
   command = [process.execPath, fixture].map(quoteCliArg).join(" ");
   boundary.prepare.mockReset();
-  // Credential outcomes depend on child completion, not instrumented startup speed.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(performance, "now").mockReturnValue(0);
 });
@@ -328,7 +327,6 @@ printf 'stream input\\n' | gh args 'two words' 'two\nlines'`,
     Object.freeze(resolved.requestedEnv);
     boundary.prepare.mockImplementation(async ({ env }) => {
       expect(env.GH_TOKEN).toBe("");
-      // Rotation during async shell preparation must precede the private snapshot.
       await writeToken("synthetic-rotated-token");
     });
     const beforeSpawn = vi.fn(async () => {

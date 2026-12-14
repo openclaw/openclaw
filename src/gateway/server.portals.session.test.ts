@@ -86,7 +86,6 @@ describe("session portal fixture", () => {
     process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
     setRuntimeConfigSnapshot(loadGatewayTestConfig());
   });
-  // This inner hook joins the body before parent hooks reset shared Gateway state.
   afterEach(() => fixture.cleanup());
   it(
     "carries authenticated session previews through the node and retires access before persistence",
@@ -160,7 +159,6 @@ async function createSessionPortalProof() {
   const destinationPort = (destination.address() as AddressInfo).port;
   const runtimeFactory = vi.spyOn(workerStartup, "createGatewayWorkerEnvironmentRuntime");
   const serviceFactory = vi.spyOn(workerService, "createWorkerEnvironmentService");
-  // Packing an ambient dist/worker build costs tens of seconds and no part of this proof.
   vi.spyOn(workerBundles, "createWorkerBundleProducer").mockReturnValue({
     prepare: async () => ({
       install: "bundle",
@@ -204,7 +202,6 @@ async function createSessionPortalProof() {
       },
     );
   try {
-    // Worker startup is intentionally omitted by the minimal auth harness.
     process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
     gateway = await createGatewaySuiteHarness();
     await gateway.server.startupSettled;
@@ -252,7 +249,6 @@ async function createSessionPortalProof() {
       });
       const record = registry.registry.plugins[0]!;
       const liveRegistry = startup.getPluginRegistry();
-      // Adopt the validated provider instance into the real Gateway's cleanup owner.
       projectPluginContributions(registry.registry, record, liveRegistry);
       liveRegistry.plugins.push(record);
       adoptPluginRegistryRecords(liveRegistry);
@@ -313,7 +309,6 @@ async function createSessionPortalProof() {
               platform: NODE_CLIENT.platform,
             });
             deviceIdentityPath = paired.identityPath;
-            // Device identity approval and machine capability consent are separate grants.
             const pairing = await nodePairingWrites.requestNodePairing({
               nodeId: paired.identity.deviceId,
               platform: NODE_CLIENT.platform,
@@ -395,7 +390,6 @@ async function createSessionPortalProof() {
           portalCompletions.push(completion);
           track(completion);
         });
-        // Hello precedes pairing bookkeeping; this manual RPC does not use the node host's retry owner.
         await withinTest(nodeConnectionRecorded.promise, signal);
         const inventory = await rpcReq(node.socket, "node.runnerInventory.update", {
           protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE],

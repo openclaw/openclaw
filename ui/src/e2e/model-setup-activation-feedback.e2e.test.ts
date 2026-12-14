@@ -1,4 +1,3 @@
-// Real browser flow with a mocked Gateway; no Ollama server or model is used.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
@@ -150,7 +149,6 @@ suite.define(() => {
         await gateway.waitForRequest("models.authStatus");
         await page.getByText(ready, { exact: true }).waitFor();
 
-        // Revisit before the old reply: the abandoned loader must not own the new request.
         await page.goBack();
         await page.locator("[data-models-login-discover]").click();
         await page.locator('.oc-dialog__header h2:text-is("Available models")').waitFor();
@@ -358,7 +356,6 @@ suite.define(() => {
           await button(dialog, "Close").click();
           await expectCount(page.locator(".model-setup-discovery"), 1);
           if (outcome === "request rejection") {
-            // An unresolved transport result must not permit a repeated mutation.
             await setup.getByText(/The previous activation is unresolved/u).waitFor();
           }
           expect(await choose.isEnabled()).toBe(outcome === "provider timeout");

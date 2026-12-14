@@ -1,8 +1,3 @@
-/**
- * Internal exec workdir resolver.
- * Owns cwd selection and validation before exec approval, hooks, or
- * process launch can observe an invalid selected working directory.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -370,7 +365,6 @@ export async function resolveExecWorkdir(params: {
       );
     }
     const remoteCwd = readNonBlankString(params.workdir) ?? readNonBlankString(params.nodeCwd);
-    // Node-host cwd is forwarded verbatim; preserve whitespace (unlike local/sandbox).
     return remoteCwd ? { kind: "node", remoteCwd } : { kind: "node" };
   }
 
@@ -412,7 +406,6 @@ export async function resolveExecWorkdir(params: {
     if (!baseCwd) {
       return unavailable(defaultCwd);
     }
-    // Preserve filesystem traversal through symlinks and reject missing path segments.
     hostPath = `${baseCwd}${path.sep}${requestedCwd}`;
   }
   const resolved = await resolveExistingHostWorkdir(hostPath);

@@ -126,8 +126,6 @@ export async function handleAgentExecutionError(params: {
       () => params.modelPatch.fail(err),
       settlementTrace,
     );
-  // A failed candidate leaves its backstop pending; settlement takes it before later work.
-  // This keeps session-override failures from being mislabeled as model failures.
   const postCompactionModelFailure =
     params.state.postCompactionModelAttempted && params.state.pendingLifecycleTerminal
       ? true
@@ -162,7 +160,6 @@ export async function handleAgentExecutionError(params: {
     summaryAsTitle?: true;
     errorObservation?: RunFailureCause;
   }): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
-    // History can persist this terminal before the rendered reply is delivered.
     takePendingLifecycleTerminal().emit(
       "error",
       err,
@@ -218,7 +215,6 @@ export async function handleAgentExecutionError(params: {
     if (isCliPartialOutputRejected(abortError)) {
       turn.replyOperation?.fail("run_failed", abortError);
     }
-    // Preserve signal-owned timeout attribution; only normalized restart/supersession need metadata.
     const terminalMetadata = {
       ...(reason === "user" ? {} : { aborted: true, stopReason: reason }),
       ...(turn.replyOperation && !hasReplyOperationExecutionStarted(turn.replyOperation)
@@ -342,8 +338,6 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return { kind: "retry" };
   }
-  // The exhausted preflight is deliberate, even if its diagnostic cause looks
-  // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
   if (isAgentHarnessPreflightError(err)) {
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
       const text = renderUserFacingText(
@@ -400,7 +394,6 @@ export async function handleAgentExecutionError(params: {
     return { kind: "aborted", reason: "restart" };
   }
   if (findLocalWorkerTaskFailure(err)) {
-    // A provider-shaped wrapper does not change the work status of a local worker failure.
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
@@ -422,7 +415,6 @@ export async function handleAgentExecutionError(params: {
     config: params.runtimeConfig,
   });
   if (sharedText) {
-    // Keep the cause in the Gateway log; the channel gets only the shared notice.
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     return await settleFailure({ text: sharedText });
   }

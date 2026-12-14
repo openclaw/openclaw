@@ -173,7 +173,6 @@ it.each<[number, typeof executeSizeLabel, string]>([
 });
 
 it("every label-adding site routes through addLabelsWithinCap", () => {
-  // The helper owns the 100-label cap; a raw call bypasses that cap.
   const rawCalls = Object.values(workflow.jobs)
     .flatMap((job) => job.steps)
     .flatMap((step) => (step.with?.script ?? "").split("\n"))

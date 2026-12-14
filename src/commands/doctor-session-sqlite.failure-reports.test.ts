@@ -558,7 +558,6 @@ describe("runDoctorSessionSqlite", () => {
     let padding = limit - 1 - markerOffset - marker.length;
     expect(padding).toBeGreaterThanOrEqual(0);
 
-    // Fill earlier fields within their 500-unit caps to align the body boundary.
     for (let index = 0; index < messages.length; index += 1) {
       const length = Math.min(padding, 500);
       messages[index] = "x".repeat(length);

@@ -162,7 +162,6 @@ export function registerMattermostIngressDebounceTests(harness: {
         provider.close();
       }
       try {
-        // Emergency cleanup follows assertions; production stop must do its own cancellation.
         for (const { keys, collector } of collectors) {
           for (const key of keys) {
             collector.cancelKey(key);
@@ -376,7 +375,6 @@ export function registerMattermostIngressDebounceTests(harness: {
       await f.post(provider, { id: "dm-followup", message: "followup" });
       adoptFollowup = await f.join(followupAdoption.promise);
       expect(await f.queue.listClaims()).toEqual([expect.objectContaining({ id: "dm-followup" })]);
-      // Queue ownership must not block a newer input from reaching steering.
       await f.post(provider, { id: "dm-steer", message: "steer" });
       await f.join(adopted.get("steer")!.promise);
       expect(activeFinished).toBe(false);

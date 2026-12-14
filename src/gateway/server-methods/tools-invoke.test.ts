@@ -12,8 +12,6 @@ beforeEach(() => {
   invoke.mockResolvedValue({ ok: true, toolName: "sessions", result: {}, source: "core" } as never);
 });
 
-// A plugin or agent tool dispatches `tools.invoke` in process with least-privilege scopes and
-// its run's admitted authority; the run's grant decides the owner, the same as the owner's socket.
 it.each([
   { name: "owner socket", scopes: ["operator.admin"], run: undefined, owner: true },
   { name: "write socket", scopes: ["operator.write"], run: undefined, owner: false },

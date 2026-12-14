@@ -17,6 +17,9 @@ who contributed, with links to the source changes.
   <Card title="v2026.12.12" href="/releases/2026.12.12">
     Find chats by person or group, start a voice conversation without typing first and run or pause automations from the sidebar.
   </Card>
+  <Card title="v2026.12.11" href="/releases/2026.12.11">
+    Stability fixes for chats, updates, model selection, messaging, and automations, plus more reliable plugin and sandbox setup.
+  </Card>
   <Card title="v2026.12.10" href="/releases/2026.12.10">
     GPT-6.3 Astra fixes for ChatGPT subscriptions, context windows, speed selection, and audio transcription, plus Persistent reasoning.
   </Card>

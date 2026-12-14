@@ -136,7 +136,6 @@ async function fixture() {
       const first = request(firstPolicy);
       await entered.promise;
       const second = request(secondPolicy);
-      // The second request is admitted and waits on the first App thread start.
       await vi.waitFor(() => expect(second.prepareSession).toHaveBeenCalledOnce());
       await vi.advanceTimersByTimeAsync(0);
       return { first, second };
@@ -188,7 +187,6 @@ it("shares one cold native thread while isolating queued and warm requester limi
   expect(second.prepareSession).toHaveBeenCalledOnce();
   expect(warm.prepareSession).not.toHaveBeenCalled();
   expectSingleOwner();
-  // The App thread is memory-only; it never becomes the session binding.
   expect(f.bindingStore.read(f.identity)).toBeUndefined();
   expectLiveOwner();
   expect(methods()).not.toContain("turn/start");

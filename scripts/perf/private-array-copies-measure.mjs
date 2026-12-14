@@ -1,5 +1,3 @@
-// Site allocation proof, not a Gateway/GC benchmark. Run with node --expose-gc.
-// PR watcher scope checks are measured through session-pr-currency-measure.ts.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -43,7 +41,6 @@ async function load(root) {
   );
   const sort = sources.task.match(/return sessions\.(?:toSorted|sort)\([\s\S]*?\n {2}\);/g);
   assert.equal(sort?.length, 1, "expected one task result sort");
-  // Load the complete topology owner with its exact generation-selection dependencies.
   const generation = between(
     sources.generation,
     "function normalizeGeneration(",
@@ -63,7 +60,6 @@ export function taskSort(input) {
   ${sort[0]}
 }
 `);
-  // Heap sampling truncates data URLs; short file URLs retain exact owner attribution.
   const generatedFile = path.join(
     generatedRoot,
     `${createHash("sha256").update(code).digest("hex")}.mjs`,

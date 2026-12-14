@@ -1,7 +1,3 @@
-/**
- * Converts plugin manifest metadata into deterministic config UI metadata for docs, validation, and runtime schema.
- * When multiple plugin origins expose the same id/channel, the closest origin owns the surfaced schema.
- */
 import {
   hasSensitiveUrlHintTag,
   SENSITIVE_URL_HINT_TAG,
@@ -61,7 +57,6 @@ function assertChannelConfigSchemaTraversalDepth(
   }
 }
 
-/** Collects plugin config UI metadata with deterministic origin precedence and output ordering. */
 export function collectPluginSchemaMetadataCore(
   registry: PluginManifestRegistry,
 ): PluginUiMetadata[] {
@@ -79,7 +74,6 @@ export function collectPluginSchemaMetadataCore(
   for (const record of registry.plugins) {
     const current = deduped.get(record.id);
     const nextRank = PLUGIN_ORIGIN_PRIORITIES[record.origin]?.explicit ?? Number.MAX_SAFE_INTEGER;
-    // Prefer the closest install origin when the same plugin id appears in multiple registries.
     if (current && current.originRank <= nextRank) {
       continue;
     }
@@ -123,8 +117,6 @@ function prepareChannelConfigSchema(
     if (origin === "bundled") {
       throw error;
     }
-    // Deeply nested external manifests are rejected before validation. Surfacing the raw
-    // schema keeps metadata collection total and leaves the diagnostic to the validation owner.
     return schema;
   }
 }
@@ -143,7 +135,6 @@ function collectSelectedChannelOwners(
       continue;
     }
     for (const channelId of record.channels) {
-      // Runtime keeps the first eligible registration and diagnoses explicit duplicates.
       if (!selectedOwners.has(channelId)) {
         selectedOwners.set(channelId, record.id);
       }
@@ -152,7 +143,6 @@ function collectSelectedChannelOwners(
   return selectedOwners;
 }
 
-/** Collects per-channel config metadata with the plugin that supplied the selected schema. */
 export function collectChannelSchemaMetadataWithOwnership(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
@@ -170,8 +160,6 @@ export function collectChannelSchemaMetadataWithOwnership(
         continue;
       }
       const current = byChannelId.get(channelId);
-      // Root channel catalog metadata can fill labels/descriptions before a channel-specific
-      // config block appears, but it must not overwrite a closer-origin channel entry.
       if (!current || originRank <= current.originRank) {
         byChannelId.set(channelId, {
           id: channelId,
@@ -196,8 +184,6 @@ export function collectChannelSchemaMetadataWithOwnership(
         current.originRank < originRank &&
         (current.configSchema !== undefined || current.configUiHints !== undefined)
       ) {
-        // A closer-origin channel config owns schema/UI hints even if a farther plugin also
-        // advertises the same channel id.
         continue;
       }
       const configSchema = prepareChannelConfigSchema(
@@ -227,8 +213,6 @@ export function collectChannelSchemaMetadataWithOwnership(
           hint,
         ]),
       );
-      // Switching owners does not remove the previous owner's credentials.
-      // Keep sensitivity declarations while the selected owner supplies presentation and schema.
       for (const record of registry.plugins) {
         for (const [rawPath, hint] of Object.entries(
           record.channelConfigs?.[entry.id]?.uiHints ?? {},
@@ -255,7 +239,6 @@ export function collectChannelSchemaMetadataWithOwnership(
     });
 }
 
-/** Collects public per-channel config UI metadata without internal schema ownership. */
 export function collectChannelSchemaMetadataCore(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
@@ -266,7 +249,6 @@ export function collectChannelSchemaMetadataCore(
   );
 }
 
-/** Collects channel DM policy metadata without importing doctor/runtime command modules. */
 export function collectChannelDmPolicyMetadata(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
@@ -326,12 +308,15 @@ export function collectChannelDmPolicyMetadata(
       packageChannelId,
       ...Object.keys(record.channelConfigs ?? {}),
     ]) {
+      const isPackageChannel =
+        channelId === packageChannelId ||
+        (channelId !== undefined && record.packageChannel?.aliases?.includes(channelId));
       put(
         channelId,
         originRank,
         record.id,
-        channelId === packageChannelId ? dmAllowFromMode : undefined,
-        channelId === packageChannelId ? openDmRequiresAllowFromWildcard : undefined,
+        isPackageChannel ? dmAllowFromMode : undefined,
+        isPackageChannel ? openDmRequiresAllowFromWildcard : undefined,
       );
     }
   }

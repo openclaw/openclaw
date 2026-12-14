@@ -77,7 +77,6 @@ it("holds each Settings view's setting IDs to namespaces the plugin owns", () =>
     ok: true,
     manifest: { controlUi: settingsOf(owned) },
   });
-  // A view published before setting IDs keeps loading and declares none.
   expect(readManifest(settingsOf(undefined), undefined, ["custom"])).toMatchObject({
     ok: true,
     manifest: { controlUi: { settingsViews: [{ channelId: "custom", settings: {} }, {}] } },

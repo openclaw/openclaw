@@ -40,8 +40,6 @@ function prepareDeclarationBoundary({ options }: BuildContext) {
         ...options.dts,
         cwd: boundary.assert(options.dts.cwd ?? options.cwd),
         generator: "tsgo" as const,
-        // The bundler recognizes only stable 7.0 automatically. The compiler
-        // owner selects the checkout's pinned native executable for every build.
         tsgo: { ...options.dts.tsgo, path: resolveRepoToolBinPath("tsgo", { cwd: boundary.root }) },
       }
     : undefined;
@@ -121,7 +119,6 @@ function createNativeDeclarationPlugin(
   const emitOnly = cjsDts || dts.emitDtsOnly;
   return {
     name: "openclaw-native-declarations",
-    // Preserve the bundler's public output naming contract for declaration chunks.
     outputOptions: upstream.outputOptions,
     buildStart: {
       order: "pre",
@@ -216,7 +213,6 @@ function createNativeDeclarationPlugin(
     load: {
       order: "pre",
       handler(id) {
-        // Upstream resolution can retain a declared checkout alias on virtual IDs.
         const source =
           path.isAbsolute(id) && /\.(?:[cm]?ts|tsx|json)$/u.test(id) ? boundary.assert(id) : id;
         return emitted.get(source);

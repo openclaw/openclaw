@@ -1,5 +1,3 @@
-// Render contract between the transcript projection and the per-session
-// virtualizer host owned by the chat transcript owner.
 import type { JSX } from "@solidjs/web";
 import type { Virtualizer } from "@tanstack/virtual-core";
 import type { ApplicationContext } from "../../../app/context.ts";
@@ -17,7 +15,6 @@ import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 
-/** A reader-position restoration that is waiting for measurable transcript geometry. */
 export type ChatTranscriptPendingScrollOffset = {
   offset: number;
   observedMaxOffset?: number;
@@ -27,37 +24,25 @@ export type ChatTranscriptPendingScrollOffset = {
 };
 
 export type TranscriptCallbacks = {
-  /** Sidebar commits originate on the pane element, separate from its state owner. */
   geometryEventTarget?: HTMLElement;
   getComposerFloat?: () => HTMLElement | null;
   getComposerActivityLayout?: () => ComposerActivityLayout | null;
   onViewportResize?: () => void;
   deferInitialReveal?: () => boolean | void;
-  /** Explicit keys report direction; undefined reconciles geometry or neutral contact. */
   onReaderScroll?: (towardEnd?: boolean) => void;
-  /** Plain End uses the pane's manual Latest action and its follow policy. */
   onRequestEnd?: () => void;
   onNativeScroll?: (event: Event) => void;
-  /** The pane owns reader intent; geometry-only follow must honor that policy. */
   canFollowEnd?: () => boolean;
-  /** A queued send/latest command supersedes reader anchoring before its first frame. */
   hasPendingScrollCommand?: () => boolean;
 };
 
 export const CHAT_TRANSCRIPT_ESTIMATED_ROW_PX = 120;
-// Keep one measured neighbor on either side; farther rows are prepared
-// separately by TranscriptInitialRange.
 export const CHAT_TRANSCRIPT_OVERSCAN = 1;
-// Initial virtual rows can correct their estimates for several frames. Observe
-// the range for ~200ms before accepting a saved offset that remains unreachable.
 export const CHAT_TRANSCRIPT_SCROLL_RESTORE_STABLE_FRAMES = 12;
-// A committed short transcript can legitimately remain at maxOffset=0. Give
-// initial measurement one second before treating that zero range as final.
 export const CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES = 60;
 
 export type TranscriptHeader = {
   content: JSX.Element;
-  /** Fixed pixel height; becomes the virtualizer's scrollMargin so row offsets stay exact. */
   height: number;
 };
 
@@ -95,14 +80,12 @@ export type ChatTranscriptSession = {
     messageRowsByKey: ReadonlyMap<string, string>,
     source?: TranscriptProjectionSource,
   ): void;
-  /** Returns the sampled loaded message at or preceding the viewport midpoint. */
   activeMessageId(messageIds: readonly string[]): string | null;
   revealMessage(target: TranscriptMessageTarget): boolean;
   handleFocusIn(event: FocusEvent): void;
   handleFocusOut(event: FocusEvent): void;
 };
 
-/** Rows and lookup identities that must be promoted as one rendered projection. */
 export type TranscriptRenderSnapshot<T> = {
   rows: readonly TranscriptRow<T>[];
   renderRow: (row: TranscriptRow<T>) => TranscriptContent;
@@ -116,7 +99,6 @@ export type TranscriptRenderSnapshot<T> = {
   applicationContext?: ApplicationContext;
 };
 
-/** Session-owned deferred measurements after width changes and smooth scrolling. */
 export function createTranscriptPresentation(
   scrollElement: () => HTMLDivElement | null,
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
@@ -161,8 +143,6 @@ export function createTranscriptPresentation(
     },
     measureElement(element: HTMLElement, entry: ResizeObserverEntry | undefined) {
       if (entry && !resizeOffsetSynced) {
-        // Observer entries share one native reader position. Keep the virtualizer's
-        // accumulated correction between entries, including clamped scroll writes.
         resizeOffsetSynced = true;
         queueMicrotask(() => {
           resizeOffsetSynced = false;
@@ -175,7 +155,6 @@ export function createTranscriptPresentation(
     },
     measureInitialRows(messages: TranscriptMessageElements) {
       const applyRows = readConnectedRows();
-      // Bubble reads share the row pass's layout; publish only the accepted range.
       const applyRail = messages.prepareInitialLayout();
       return [applyRows?.() ?? false, applyRail] as const;
     },

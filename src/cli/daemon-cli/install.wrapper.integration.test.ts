@@ -175,7 +175,6 @@ beforeEach(async () => {
     vi.stubEnv(key, value);
   }
   await fs.mkdir(state);
-  // Keep migration pending, but create private files before emulating another platform.
   withDaemonRuntimePinStore(process.env, true, () => undefined);
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   mockSystemAccountHome();
@@ -190,7 +189,6 @@ beforeEach(async () => {
     path.join(state, "openclaw.json"),
     JSON.stringify({ gateway: { mode: "local", bind: "loopback", auth: { mode: "none" } } }),
   );
-  // Model an installed package, not an unowned dist-like path.
   await fs.writeFile(path.join(home, "package.json"), JSON.stringify({ name: "openclaw" }));
   entrypoint = path.join(home, "dist", "index.js");
   await fs.mkdir(path.dirname(entrypoint));

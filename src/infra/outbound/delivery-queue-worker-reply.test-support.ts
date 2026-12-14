@@ -5,7 +5,6 @@ import { vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { SqliteWorkerRequest } from "../sqlite-worker-contract.js";
 
-/** Hold one exact committed response without changing its database operation. */
 export function holdDeliveryQueueReply<T>(
   type:
     | "deliveryQueue.ack"

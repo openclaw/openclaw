@@ -56,7 +56,6 @@ it.each([
     expect(provenance).toMatch(/^process-v1:[a-f0-9]{64}$/);
     expect(readBoot).toHaveBeenCalledOnce();
 
-    // Unavailable boot identity cannot lend a live peer's admission.
     readBoot.mockReturnValue({ ...bootResult, stdout: Buffer.from("unavailable") });
     vi.resetModules();
     const unknownBoot = await import("./openclaw-agent-db-lease-provenance.js");
