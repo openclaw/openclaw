@@ -29,7 +29,6 @@ import {
   modelDefaultsActions,
   modelProviderErrorMessage,
   readModelBehaviorConfig,
-  type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import {
@@ -37,7 +36,7 @@ import {
   type ModelProviderAuthReconciler,
   type ModelProviderRefreshReason,
 } from "./core-load.ts";
-import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
+import { buildModelProviderPresentation } from "./data.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -74,6 +73,7 @@ export function createModelProviders(
     addProviderKey: "",
     addStartChat: null,
     defaultsDraft: null,
+    localModelChange: null,
     selectedAgentId: "",
     accountUsageRevision: 0,
   });
@@ -556,7 +556,7 @@ export function createModelProviders(
     setMessage,
     setAddProviderOpen,
   });
-  const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
+  const { closeKeyEditor, mutateApiKey, stageDefaults, localModelsView } = configActions;
 
   const providerData = createMemo(() => projection.read().data);
   const selectedAgentId = createMemo(() => projection.read().selectedAgentId);
@@ -624,17 +624,6 @@ export function createModelProviders(
     );
     const { configuredDefaults, cards, noSelectableAgents, rosterError, agentLabel, values } =
       presentation();
-    const stageDefaults = (
-      patch: Partial<DefaultsDraft>,
-      field: ModelDefaultsSaveField = "defaults",
-    ) => {
-      state.defaultsDraft = {
-        ...(state.defaultsDraft ?? configuredDefaults),
-        ...patch,
-      };
-      setMessage("defaults", null);
-      void saveDefaults(field);
-    };
     const advertised = isGatewayMethodAdvertised(gatewaySnapshot, "models.probe");
     const usageAvailable = isGatewayMethodAdvertised(gatewaySnapshot, "codex.accountUsage");
     const props = {
@@ -702,7 +691,10 @@ export function createModelProviders(
       onRenameProfile: profileActions.renameProfile,
       addStartChat: state.addStartChat,
       ...configActions.addProviderActions,
-      ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
+      ...modelDefaultsActions(
+        () => state.defaultsDraft ?? configuredDefaults,
+        (patch, field) => stageDefaults(configuredDefaults, patch, field),
+      ),
       onCatalogRetry: () => retryCatalog(),
       onDiscover: () => {
         setMessage("connection", null);
@@ -725,6 +717,7 @@ export function createModelProviders(
             (provider) => provider.loginOptions?.map((option) => option.id) ?? [],
           ) ?? [],
       },
+      localModels: localModelsView(props),
     };
   }
   return {

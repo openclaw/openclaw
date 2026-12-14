@@ -222,6 +222,14 @@ export async function prepareGatewayOperatorRunAuthority(
     invocationAuthority: input.invocationAuthority,
     sourceAuthority: input.sourceAuthority,
   };
+  const bindInvocation = (captured: PreparedGatewayOperatorRunAuthority) => {
+    try {
+      return retainGatewayOperatorInvocation(captured, params.invocationAuthority);
+    } catch (error) {
+      captured.release();
+      throw error;
+    }
+  };
   const inherited = params.client?.internal?.operatorRunAuthority;
   if (inherited !== undefined) {
     assertAdmittedRunOperatorAuthority(inherited);
@@ -241,10 +249,7 @@ export async function prepareGatewayOperatorRunAuthority(
             return inherited.modelPolicy;
           },
         });
-    return retainGatewayOperatorInvocation(
-      { authority, release: inherited.retain?.() ?? (() => {}) },
-      params.invocationAuthority,
-    );
+    return bindInvocation({ authority, release: inherited.retain?.() ?? (() => {}) });
   }
   const actor = resolveGatewayOperatorRoleActor(params.client);
   const client = params.client;
@@ -298,10 +303,7 @@ export async function prepareGatewayOperatorRunAuthority(
     client.internal?.isLocalClient === true &&
     !client.internal.agentRuntimeIdentity
   ) {
-    return retainGatewayOperatorInvocation(
-      await admitOwnerCredential(client, params.context, true),
-      params.invocationAuthority,
-    );
+    return bindInvocation(await admitOwnerCredential(client, params.context, true));
   }
   if (!client || (actor?.kind !== "operator" && !authenticatedOwner)) {
     return undefined;

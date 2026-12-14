@@ -19,7 +19,7 @@ export async function callAgentHandler(
   method: string,
   params: Record<string, unknown>,
   options: Pick<GatewayRequestHandlerOptions, "context"> &
-    Partial<Pick<GatewayRequestHandlerOptions, "client" | "hasCurrentClientAuthority">>,
+    Partial<Pick<GatewayRequestHandlerOptions, "client" | "hasCurrentClientAuthority" | "signal">>,
 ) {
   const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
   await handler({
