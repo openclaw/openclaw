@@ -87,7 +87,8 @@ export function prepareChatSessionAbort(
       sessionKey: params.sessionKey,
       sessionId: params.requiredSessionId ?? params.sessionId,
       includeSessionPreparation:
-        params.stopSource === "client-session" && params.requiredSessionId === undefined,
+        params.requiredSessionId === undefined &&
+        (params.stopSource === "client-session" || params.stopSource === "channel-user"),
       agentId: params.agentId,
     },
     acceptsRequest,

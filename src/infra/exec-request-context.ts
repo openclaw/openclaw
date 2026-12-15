@@ -283,12 +283,13 @@ export function adoptExecRequestSession(params: {
   }
 }
 
-export function bindExecRequestSessionTarget(target: {
-  agentId: string;
-  sessionKey: string;
-  storePath: string;
-  sessionId?: string;
-}): void {
+export function bindExecRequestSessionTarget(
+  target: {
+    agentId: string;
+    sessionKey: string;
+    initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+  } & ({ storePath: string; sessionId?: string } | { preparingSession: true }),
+): void {
   const active = state.context.getStore();
   if (
     !active ||
@@ -299,13 +300,14 @@ export function bindExecRequestSessionTarget(target: {
     throw new Error("Exec request physical session changed");
   }
   const previous = active.identity;
+  const binding = { preparingSession: undefined, ...target };
   for (const turn of state.turns) {
     if (turn.owners === active.owners && matchesExecRequestTurn(turn.identity, previous)) {
-      turn.identity = { ...turn.identity, ...target, preparingSession: undefined };
+      turn.identity = { ...turn.identity, ...binding };
     }
   }
   for (const owner of active.owners) {
-    owner.identity = Object.freeze({ ...owner.identity, ...target, preparingSession: undefined });
+    owner.identity = Object.freeze({ ...owner.identity, ...binding });
   }
 }
 

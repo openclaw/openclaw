@@ -6,6 +6,7 @@ import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js"
 
 export type SessionActionModelScope = Readonly<{
   pluginId: string;
+  ownerConnId?: string;
   target?: Readonly<{ agentId: string; sessionKey: string }>;
   captureOperator: (selected?: true) => Promise<CapturedSessionActionModelOperator>;
 }>;

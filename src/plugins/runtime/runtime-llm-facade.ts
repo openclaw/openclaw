@@ -51,15 +51,12 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
       }
       return runWithAsyncWorkResources(async (onAcquired) => {
         const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
-        const { release, stopTarget, ...operator } = await action
-          .captureOperator(selected ? true : undefined)
-          .catch((cause: unknown) => {
-            throw createLlmOperatorAuthorizationError(cause);
-          });
+        const identity = selected && {
+          ...selected,
+          preparingSession: true as const,
+          ownerConnId: action.ownerConnId,
+        };
         const resources = new DisposableStack();
-        if (release) {
-          resources.defer(release);
-        }
         onAcquired({ release: () => resources.dispose() });
         const assertNotAborted = (signal: AbortSignal | undefined) => {
           if (signal?.aborted && params.execution?.mode === "isolated-agent-runtime") {
@@ -68,6 +65,32 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
           signal?.throwIfAborted();
         };
         const complete = async (signal: AbortSignal | undefined) => {
+          const { release, stopTarget, ...operator } = await action
+            .captureOperator(selected ? true : undefined)
+            .catch((cause: unknown) => {
+              throw createLlmOperatorAuthorizationError(cause);
+            });
+          if (release) {
+            resources.defer(release);
+          }
+          assertNotAborted(signal);
+          if (identity && stopTarget) {
+            bindExecRequestSessionTarget({
+              ...("prepare" in stopTarget ? identity : stopTarget),
+              initiatingPersonalOperator: operator.authority,
+            });
+            if ("prepare" in stopTarget) {
+              const target = await stopTarget.prepare().catch(async (error: unknown) => {
+                if (params.execution?.mode !== "isolated-agent-runtime") {
+                  throw error;
+                }
+                const { mapLlmPreparationError } = await import("./runtime-llm-lifecycle-error.js");
+                throw mapLlmPreparationError(error, signal);
+              });
+              assertNotAborted(signal);
+              bindExecRequestSessionTarget(target);
+            }
+          }
           const llm = await loadLlm();
           assertNotAborted(signal);
           return llm.complete(
@@ -75,15 +98,9 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
             { ...source, action: { ...action, operator } },
           );
         };
-        if (!selected || !stopTarget) {
+        if (!identity) {
           return complete(params.signal);
         }
-        const identity = {
-          ...("prepare" in stopTarget
-            ? { ...selected, preparingSession: true as const }
-            : stopTarget),
-          initiatingPersonalOperator: operator.authority,
-        };
         const result = createDeferredCore<Awaited<ReturnType<typeof complete>>>();
         void trackAsyncWork(() =>
           withExecRequestTurn({ identity }, async () => {
@@ -95,22 +112,7 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
             if (signal?.aborted) {
               stop();
             }
-            const running = work.track(async () => {
-              assertNotAborted(signal);
-              if ("prepare" in stopTarget) {
-                const target = await stopTarget.prepare().catch(async (error: unknown) => {
-                  if (params.execution?.mode !== "isolated-agent-runtime") {
-                    throw error;
-                  }
-                  const { mapLlmPreparationError } =
-                    await import("./runtime-llm-lifecycle-error.js");
-                  throw mapLlmPreparationError(error, signal);
-                });
-                assertNotAborted(signal);
-                bindExecRequestSessionTarget(target);
-              }
-              return complete(signal);
-            });
+            const running = work.track(() => complete(signal));
             void running.then(result.resolve, result.reject);
             const settlement = AsyncWorkScope.runWhenAllIdle(
               () => [work],

@@ -25,8 +25,12 @@ import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
-import { invokeAbort } from "../../gateway/server-methods/chat.abort-authorization.test-helpers.js";
-import { createChatAbortContext } from "../../gateway/server-methods/chat.abort.test-helpers.js";
+import { handleChatAbortRequest } from "../../gateway/server-methods/chat-abort-handler.js";
+import { handleChatSend } from "../../gateway/server-methods/chat-send-handler.js";
+import {
+  createChatAbortContext,
+  invokeChatAbortHandler,
+} from "../../gateway/server-methods/chat.abort.test-helpers.js";
 import { readGatewayRequestMutationAuthority } from "../../gateway/server-methods/session-mutation-guards.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -856,6 +860,8 @@ it("binds an authorized session action through the lazy SDK without enabling ove
 });
 
 it.each([
+  ["operator", "direct"],
+  ["typed-stop", "direct"],
   ["preparation", "direct"],
   ["preparation", "isolated"],
   ["rejected-preparation", "direct"],
@@ -875,7 +881,8 @@ it.each([
     };
     const authority = operator();
     const preparationError = new SessionMutationFactsUnavailableError();
-    const prepares = phase === "preparation" || phase === "rejected-preparation";
+    const prepares =
+      phase === "preparation" || phase === "rejected-preparation" || phase === "typed-stop";
     const loaded = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const teardown = new AbortController();
@@ -909,6 +916,18 @@ it.each([
         );
       });
     });
+    const pause = async () => {
+      getAsyncWorkSignal()?.addEventListener("abort", () => resume.resolve(), { once: true });
+      loaded.resolve();
+      await resume.promise;
+    };
+    const prepare = async () => {
+      await pause();
+      if (phase === "rejected-preparation") {
+        throw preparationError;
+      }
+      return target;
+    };
     const pending = withPluginRuntimeGatewayRequestScope(
       { pluginId: "knowledge", isWebchatConnect: () => false },
       () =>
@@ -916,24 +935,12 @@ it.each([
           {
             pluginId: "knowledge",
             target: selected,
-            captureOperator: async () => ({
-              authority,
-              stopTarget: prepares
-                ? {
-                    prepare: async () => {
-                      getAsyncWorkSignal()?.addEventListener("abort", () => resume.resolve(), {
-                        once: true,
-                      });
-                      loaded.resolve();
-                      await resume.promise;
-                      if (phase === "rejected-preparation") {
-                        throw preparationError;
-                      }
-                      return target;
-                    },
-                  }
-                : target,
-            }),
+            captureOperator: async () => {
+              if (phase === "operator") {
+                await pause();
+              }
+              return { authority, stopTarget: prepares ? { prepare } : target };
+            },
           },
           () =>
             createRuntimeLlmFacade(() => cfg).complete({
@@ -957,7 +964,7 @@ it.each([
       ).cancel();
       captureExecRequestCancellation(target, () => false).cancel();
       expect(signal?.aborted ?? false).toBe(false);
-      if (mode === "direct" && (phase === "preparation" || phase === "provider")) {
+      if (mode === "direct" && phase !== "loading" && phase !== "rejected-preparation") {
         const fixture = { scenario: "minimal", prepareProfileCatalog: true } as const;
         await withOpenClawTestState(fixture, async () => {
           const config = { agents: { entries: { main: {}, work: {} } } };
@@ -966,12 +973,21 @@ it.each([
           const previous = { ...target, sessionId: "previous" };
           await withExecRequestTurn({ identity: previous }, async () => {
             const other = captureExecRequestOwners(previous)?.[0];
-            const respond = await invokeAbort({
-              sessionKey: selected.sessionKey,
-              connId: "admin",
-              deviceId: "admin-device",
-              scopes: ["operator.admin"],
-              context: createChatAbortContext({ getRuntimeConfig: () => config }),
+            const respond = await invokeChatAbortHandler({
+              handler:
+                phase === "typed-stop"
+                  ? (options) =>
+                      handleChatSend({
+                        ...options,
+                        params: { ...selected, message: "/stop", idempotencyKey: "stop" },
+                      })
+                  : handleChatAbortRequest,
+              request: selected,
+              client: { connId: "admin", connect: { scopes: ["operator.admin"] } },
+              context: createChatAbortContext({
+                getRuntimeConfig: () => config,
+                getSessionEventSubscriberConnIds: () => new Set(),
+              }),
             });
             expect(other?.signal.aborted).toBe(false);
             if (signal) {

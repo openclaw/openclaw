@@ -209,6 +209,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             {
               pluginId,
               target,
+              ownerConnId: client?.connId,
               captureOperator: async (selected) => {
                 action.client.assertCurrent();
                 const sharing =
