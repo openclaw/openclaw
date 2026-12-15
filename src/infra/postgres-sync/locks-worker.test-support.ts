@@ -38,7 +38,7 @@ export type PostgresLockWorkerInput = Record<
     | "receipt"
     | "raw";
   receiptScope?: string;
-  rollback?: boolean;
+  rollback?: "statement" | "commit";
   lockTimeoutMs?: number;
   renewals?: Array<{ scope: string; key: string; owner: string; leaseMs: number }>;
   holdStatement?: boolean;
@@ -144,28 +144,40 @@ try {
       const owner = { port: receiptPort };
       const rollback = new Error("Roll back held writer");
       try {
-        withSqliteWorkerOperationAdmission(owner, () =>
-          db.runTransaction(
-            () => {
-              withSqliteDatabaseWriteScope(db, [receiptScope], () =>
-                db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id),
-              );
-              deferSqliteWorkerCommitReceipt(db, { id: input.id });
-              post("read");
-              wait(2);
-              if (input.rollback) {
-                throw rollback;
-              }
-            },
-            { concurrent: true },
-          ),
-        );
-      } catch (error) {
-        if (error !== rollback) {
-          throw error;
+        try {
+          withSqliteWorkerOperationAdmission(owner, () =>
+            db.runTransaction(
+              () => {
+                withSqliteDatabaseWriteScope(db, [receiptScope], () => {
+                  db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id);
+                  if (input.rollback === "commit") {
+                    db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id);
+                  }
+                });
+                deferSqliteWorkerCommitReceipt(db, { id: input.id });
+                post("read");
+                wait(2);
+                if (input.rollback === "statement") {
+                  throw rollback;
+                }
+              },
+              { concurrent: true },
+            ),
+          );
+        } catch (error) {
+          const expectedCommitFailure =
+            input.rollback === "commit" &&
+            error instanceof Error &&
+            "errcode" in error &&
+            error.errcode === 2067;
+          if (error !== rollback && !expectedCommitFailure) {
+            throw error;
+          }
         }
-      } finally {
+        post("transaction");
+        wait(3);
         settleSqliteWorkerOperationContext(owner, "completed");
+      } finally {
         receiptPort.close();
       }
     } else if (input.mode === "raw") {

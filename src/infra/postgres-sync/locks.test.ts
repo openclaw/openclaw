@@ -23,7 +23,7 @@ import type { PostgresLockWorkerInput } from "./locks-worker.test-support.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
 
 const { connection, client: admin, directories, prefix } = usePostgresTestHarness("locks");
-type Event = "ready" | "admission" | "statement" | "read" | "done";
+type Event = "ready" | "admission" | "statement" | "read" | "transaction" | "done";
 type Message = {
   event: Event;
   before?: string;
@@ -41,6 +41,7 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
     admission: Promise.withResolvers<Message>(),
     statement: Promise.withResolvers<Message>(),
     read: Promise.withResolvers<Message>(),
+    transaction: Promise.withResolvers<Message>(),
     done: Promise.withResolvers<Message>(),
   };
   const url = resolveRuntimeWorkerUrl(postgresLockTestEntrypoint);
@@ -96,12 +97,15 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
         worker.release(index);
       }
     }
-    await Promise.all(closing.map((worker) => worker.exited));
-    for (const worker of closing) {
-      await worker.finish();
-    }
-    for (const anchor of anchors.splice(0)) {
-      anchor.close();
+    try {
+      await Promise.all(closing.map((worker) => worker.exited));
+    } finally {
+      for (const worker of closing) {
+        await worker.finish();
+      }
+      for (const anchor of anchors.splice(0)) {
+        anchor.close();
+      }
     }
   });
 
@@ -161,14 +165,19 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
   });
 
   it.each([
-    { sameScope: false, rollback: false },
-    { sameScope: true, rollback: false },
-    { sameScope: false, rollback: true },
-    { sameScope: true, rollback: true },
-  ])(
+    { sameScope: false, rollback: undefined },
+    { sameScope: true, rollback: undefined },
+    { sameScope: false, rollback: "statement" },
+    { sameScope: true, rollback: "statement" },
+    { sameScope: false, rollback: "commit" },
+    { sameScope: true, rollback: "commit" },
+  ] as const)(
     "isolates out-of-order shared-writer receipts and cache tokens ($sameScope, $rollback)",
     async ({ sameScope, rollback }) => {
       const identity = await fixture();
+      await admin.query(
+        `ALTER TABLE "${identity.schema}".events ADD UNIQUE (id) DEFERRABLE INITIALLY DEFERRED`,
+      );
       const scopes = ["first", "second", "untouched"];
       const releaseScopes = retainSqliteDatabaseWriteScopesForPath(identity.path, scopes);
       assert(releaseScopes);
@@ -186,6 +195,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
           id: "first",
           receiptScope: "first",
           holdStatement: true,
+          holdRead: true,
           rollback,
           lockTimeoutMs: 1_000,
         });
@@ -195,6 +205,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
           id: "second",
           receiptScope: sameScope ? "first" : "second",
           holdStatement: true,
+          holdRead: true,
           lockTimeoutMs: 1_000,
         });
         workers.push(first, second);
@@ -209,8 +220,8 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
         expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
 
         second.release(2);
-        await second.wait("done");
-        expect(second.receipts()).toEqual([{ id: "second" }]);
+        await second.wait("transaction");
+        await expect.poll(() => second.receipts()).toEqual([{ id: "second" }]);
         expect(first.receipts()).toEqual([]);
         const afterSecond = scopes.map(token);
         expect(afterSecond[sameScope ? 0 : 1]).not.toBe(before[sameScope ? 0 : 1]);
@@ -220,10 +231,17 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
           { id: "second" },
         ]);
 
+        second.release(3);
+        await second.wait("done");
         first.release(2);
+        await first.wait("transaction");
+        await expect.poll(() => first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
+        first.release(3);
         await first.wait("done");
         expect(first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
         expect(second.receipts()).toEqual([{ id: "second" }]);
+        expect(token("first")).toEqual(expect.any(String));
+        expect(token("first")).not.toBe(before[0]);
         expect(token("first")).not.toBe(afterSecond[0]);
         expect(token("second")).toBe(afterSecond[1]);
         expect(token("untouched")).toBe(before[2]);
