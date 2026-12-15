@@ -365,15 +365,15 @@ export function enqueueSessionEventForHost(
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: handoff
-        ? async () => {
-            await handoff(assertCurrent, source);
-            if (source !== "transport") {
-              start(runId);
-            }
-          }
-        : bootstrapStart,
+      onReady: handoff ? undefined : bootstrapStart,
     });
+    if (handoff) {
+      assertCurrent();
+      await handoff(assertCurrent, source);
+      if (source !== "transport") {
+        start(runId);
+      }
+    }
   };
   const onStarted = (runId: string) => {
     if (!beforeNoticeExposure) {

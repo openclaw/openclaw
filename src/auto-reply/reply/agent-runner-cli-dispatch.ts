@@ -462,12 +462,9 @@ async function runCliAgentWithLifecycleInternal(
       ...params.runParams,
       ...(params.deferLifecycleStartUntilExecution
         ? {
-            beforePrompt: async (source) => {
+            beforePrompt: async () => {
               if (params.runParams.beforePrompt) {
-                await params.runParams.beforePrompt(source);
-              }
-              if (source === "transport") {
-                return;
+                await params.runParams.beforePrompt();
               }
               if (!lifecycleStarted) {
                 params.runParams.abortSignal?.throwIfAborted();

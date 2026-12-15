@@ -129,7 +129,7 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
-  beforePrompt?: (source?: "transport") => Promise<void>;
+  beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
     provider?: string;

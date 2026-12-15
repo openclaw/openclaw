@@ -11,7 +11,7 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { scheduledNoticeStarts } from "../../infra/scheduled-notice.js";
+import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -125,18 +125,13 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
-  return params.timing.measure("model_fallback", () =>
+  const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
-        onDispatch:
-          eventExecution &&
-          (async () => {
-            await beforePrompt?.();
-            eventExecution.onStarted(params.runId);
-          }),
+        onDispatch: () => eventExecution?.onStarted(params.runId),
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
@@ -361,7 +356,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             signalExecutionPhaseForTyping: signalExecutionPhaseForCandidate,
             prepareAgentRunStart: runStart.prepareAgentRunStart,
             notifyAgentRunStart: runStart.notifyAgentRunStart,
-            beforePrompt,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
                 if (beforePrompt) {
@@ -454,7 +448,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           }
         }
       },
-    }),
+    });
+  return params.timing.measure("model_fallback", () =>
+    withScheduledNoticePrompt(params.runId, beforePrompt, runCandidates),
   );
 }
 

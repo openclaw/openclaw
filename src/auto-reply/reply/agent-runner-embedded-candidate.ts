@@ -10,7 +10,6 @@ import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
-import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { markReplyOperationGlobalLaneWaitProgress } from "../../sessions/session-controller.js";
 import {
@@ -379,9 +378,7 @@ export async function runEmbeddedFallbackCandidate(
             : undefined,
         };
       };
-      return withScheduledNoticePrompt(params.runId, params.beforePrompt, () =>
-        runEmbeddedAgent(embeddedRunParams),
-      );
+      return runEmbeddedAgent(embeddedRunParams);
     });
     const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);
     attemptCompactionCount = Math.max(attemptCompactionCount, resultCompactionCount);

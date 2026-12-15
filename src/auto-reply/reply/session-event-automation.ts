@@ -119,13 +119,14 @@ export async function prepareScheduledAutomationStart(params: {
   signal: AbortSignal;
   prepareCurrent: () => Promise<void>;
   admission: ScheduledAutomationAdmission;
-  onReady?: () => void | Promise<void>;
+  onReady?: () => void;
 }): Promise<void> {
   const { automation, admission } = params;
   for (;;) {
     const decision = automation?.beforeStart?.(params.operation());
     if (decision === undefined || decision === true) {
-      return params.onReady?.();
+      params.onReady?.();
+      return;
     }
     admission.admissionDeferredReason = typeof decision === "string" ? decision : undefined;
     if (admission.admissionDeferredReason === "busy" && automation?.waitForIdle) {

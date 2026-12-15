@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecute,
@@ -448,8 +449,9 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
-    if (run.beforePrompt) {
-      await run.beforePrompt("transport");
+    const prepare = scheduledNoticePrompt(run.runId);
+    if (prepare) {
+      await prepare("transport");
     }
     const execution = params.execute({
       command,

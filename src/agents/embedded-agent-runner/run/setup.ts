@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { withGuardedFetchRequestAuthority } from "../../../infra/net/fetch-request-authority.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readClaimingHookAdmission } from "../../../plugins/hook-claim-admission.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -135,7 +136,7 @@ export function resolveAgentHarnessRunAdmissionError(params: {
 export async function resolveHookModelSelection(
   params: ModelRoutingAuthority & {
     prompt: string;
-    onDispatch?: () => void | Promise<void>;
+    onDispatch?: () => void;
     attachments?: PluginHookBeforeModelResolveAttachment[];
     provider: string;
     modelId: string;
@@ -162,17 +163,23 @@ export async function resolveHookModelSelection(
     assertCurrent();
     await params.awaitSessionDiffBaseline?.();
     assertCurrent();
-    if (params.onDispatch && hookRunner.hasHooks("before_model_resolve")) {
-      await params.onDispatch();
+    const runId = params.hookContext?.runId;
+    const prepare = runId && scheduledNoticePrompt(runId);
+    if (prepare && hookRunner.hasHooks("before_model_resolve")) {
+      await prepare();
       assertCurrent();
     }
     try {
       const event: PluginHookBeforeModelResolveEvent = params.attachments
         ? { prompt: params.prompt, attachments: params.attachments }
         : { prompt: params.prompt };
-      modelResolveOverride = await withGuardedFetchRequestAuthority(assertCurrent, () =>
-        hookRunner.runBeforeModelResolve(event, params.hookContext),
-      );
+      const run = () => {
+        if (hookRunner.hasHooks("before_model_resolve")) {
+          params.onDispatch?.();
+        }
+        return hookRunner.runBeforeModelResolve(event, params.hookContext);
+      };
+      modelResolveOverride = await withGuardedFetchRequestAuthority(assertCurrent, run);
     } catch (hookErr) {
       log.warn(`before_model_resolve hook failed: ${String(hookErr)}`);
     }

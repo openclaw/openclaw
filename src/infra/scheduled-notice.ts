@@ -11,11 +11,12 @@ export const scheduledNoticeStarts = new WeakMap<
   (runId: string, source?: "transport") => Promise<void>
 >();
 
-const prompts = new AsyncLocalStorage<{ runId: string; prepare: () => Promise<void> }>();
+type PreparePrompt = (source?: "transport") => Promise<void>;
+const prompts = new AsyncLocalStorage<{ runId: string; prepare: PreparePrompt }>();
 
 export function withScheduledNoticePrompt<T>(
   runId: string,
-  prepare: (() => Promise<void>) | undefined,
+  prepare: PreparePrompt | undefined,
   run: () => T,
 ): T {
   return prepare ? prompts.run({ runId, prepare }, run) : run();

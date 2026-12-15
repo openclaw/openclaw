@@ -12,6 +12,7 @@ import {
   resolveEventSessionKeyForPolicy,
   resolveEventSessionRoutingPolicy,
 } from "../../infra/event-session-routing.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
 import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
@@ -515,11 +516,12 @@ export async function executeCliProcess(params: {
           assertProcessCurrent,
         );
         const { prepareCredentialUse } = context.preparedBackend;
-        const prepareSubmission = runParams.beforePrompt
+        const beforePrompt = scheduledNoticePrompt(runParams.runId);
+        const prepareSubmission = beforePrompt
           ? async (stage?: "launcher") => {
               await prepareCredentialUse?.();
               if (stage !== "launcher") {
-                await runParams.beforePrompt?.("transport");
+                await beforePrompt("transport");
               }
             }
           : prepareCredentialUse;

@@ -12,7 +12,6 @@ import {
   withAgentRunLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../../infra/exec-request-context.js";
-import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   buildHandledBeforeAgentReplyPayloads,
   runBeforeAgentReplyForTurn,
@@ -469,10 +468,8 @@ async function runEmbeddedAgentForSession(
                 trigger: params.trigger,
                 event: { cleanedBody: params.prompt },
                 context: hookCtx,
-                onDispatch: async () => {
-                  await scheduledNoticePrompt(params.runId)?.();
-                  notifyExecutionPhase("before_agent_reply", { provider, model: modelId });
-                },
+                onDispatch: () =>
+                  notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
                 onDeclined: () =>
                   notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
                 onProgress: noteLaneTaskProgress,

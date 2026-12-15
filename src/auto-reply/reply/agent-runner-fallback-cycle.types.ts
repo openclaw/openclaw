@@ -56,7 +56,6 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
     signalExecutionPhaseForTyping: NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>;
     prepareAgentRunStart: () => void | Promise<void>;
     notifyAgentRunStart: (transcriptStart?: PreparedReplyTranscriptStart | null) => void;
-    beforePrompt?: (source?: "transport") => Promise<void>;
     notifyScheduledExecutionStarted: (
       lifecycleBackstop: AgentLifecycleTerminalBackstop,
       resolveSessionKey: () => string | undefined,
