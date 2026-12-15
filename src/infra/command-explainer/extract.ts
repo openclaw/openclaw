@@ -18,7 +18,7 @@ import {
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
 import {
   resolveCommandOperators,
-  type CommandOperatorSource,
+  followingOperator,
   type RecordedCommandStep,
 } from "./topology.js";
 import {
@@ -39,7 +39,7 @@ import type {
 type MutableExplanation = {
   shapes: Set<CommandShape>;
   commands: RecordedCommandStep[];
-  operatorSources: CommandOperatorSource[];
+  following: Map<string, ReturnType<typeof followingOperator>>;
   risks: CommandRisk[];
   hasParseError: boolean;
   remainingNodes: number;
@@ -563,6 +563,7 @@ function visitNode(
       }
       if (step.executable) {
         output.commands.push(step);
+        output.following.set(commandId, followingOperator(node));
         const wrapperPayload = recordCommandRisks(parsed, span, output);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
           throw new CommandExplanationWorkLimitError(
@@ -573,11 +574,6 @@ function visitNode(
           const wrapperTree = state.parse(wrapperPayload.command);
           const wrapperSpanBase = wrapperPayload.spanBase;
           try {
-            output.operatorSources.push({
-              context: "wrapper-payload",
-              parentCommandId: commandId,
-              source: wrapperPayload.command,
-            });
             if (wrapperTree.rootNode.hasError) {
               output.hasParseError = true;
               output.risks.push({
@@ -670,7 +666,7 @@ export async function explainShellCommand(
     const output: MutableExplanation = {
       shapes: new Set(),
       commands: [],
-      operatorSources: [],
+      following: new Map(),
       risks: [],
       hasParseError: tree.rootNode.hasError,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
@@ -682,7 +678,7 @@ export async function explainShellCommand(
       spanBase: ROOT_SPAN_BASE,
     });
     const topLevelCommands = output.commands.filter((command) => command.context === "top-level");
-    const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
+    const operators = resolveCommandOperators(output.commands, output.following);
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],

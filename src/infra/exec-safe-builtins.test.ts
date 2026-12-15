@@ -130,6 +130,17 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
+    it.each([
+      ["true # first | second\nfalse", "newline-sequence"],
+      ["true | false", "pipe"],
+      ["true && false", "and"],
+      ["true || false", "or"],
+      ["sh -c 'true; false'", "sequence"],
+    ] as const)("reads directory planning operators from syntax: %s", async (source, kind) => {
+      const explanation = await explainShellCommand(source);
+      expect(explanation.operators?.map((op) => op.kind)).toEqual([kind]);
+    });
+
     it("distinguishes indirect status for directory planning", async () => {
       const explanation = await explainShellCommand("! true");
       expect(explanation.topLevelCommands[0]?.indirectStatus).toBe(true);

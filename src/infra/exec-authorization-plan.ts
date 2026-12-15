@@ -359,7 +359,7 @@ function groupsFromSteps(params: {
     }
     const previousCommandId = previous.step.id;
     const operator = previousCommandId ? operatorByFromCommandId.get(previousCommandId) : undefined;
-    if (operator === "pipe" || operatorByFromCommandId.size === 0) {
+    if (operator === "pipe") {
       current.push(entry);
       continue;
     }
