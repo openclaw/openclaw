@@ -13,6 +13,7 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
+import { readSerializedModelRequestProperty } from "../transports/model-request-body.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
@@ -405,7 +406,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           sessionId,
         );
         const bodyJson = JSON.stringify(activeAttempt.request);
-        dispatchedServiceTier = normalizeOpenAIServiceTier(activeAttempt.request.service_tier);
+        dispatchedServiceTier = readCodexRequestServiceTier(bodyJson);
         const canCompressSseBody =
           model.provider === "openai" && !sseHeaders.has("content-encoding");
         const compressedBody = canCompressSseBody ? compressRequestBodyZstd(bodyJson) : null;
@@ -593,6 +594,13 @@ function resolveCodexServiceTier(
     return requestServiceTier;
   }
   return responseServiceTier ?? requestServiceTier;
+}
+
+function readCodexRequestServiceTier(
+  bodyJson: string,
+): ResponseCreateParamsStreaming["service_tier"] | undefined {
+  const tier = readSerializedModelRequestProperty(bodyJson, "service_tier");
+  return tier === "fast" ? tier : normalizeOpenAIServiceTier(tier);
 }
 
 type CodexProviderRefusalCategory = "bio" | "cyber" | "misalignment";
@@ -1099,8 +1107,9 @@ async function processWebSocketStream(
       options?.signal?.throwIfAborted();
       lifecycle.assertCurrent();
     }
-    const requestServiceTier = normalizeOpenAIServiceTier(requestBody.service_tier);
-    socket.send(JSON.stringify({ type: "response.create", ...requestBody }));
+    const bodyJson = JSON.stringify({ type: "response.create", ...requestBody });
+    const requestServiceTier = readCodexRequestServiceTier(bodyJson);
+    socket.send(bodyJson);
     onRequestSent?.(requestBody);
     const terminal = await processStream(
       acceptedEvents(),

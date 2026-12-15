@@ -86,6 +86,16 @@ class ModelRequestJson {
     return this.json.length;
   }
 }
+
+export function readSerializedModelRequestProperty(json: string, property: string): unknown {
+  for (const [key, value] of new ModelRequestJson(json).members()) {
+    if (key === property) {
+      return JSON.parse(value.json);
+    }
+  }
+  return undefined;
+}
+
 type FinalizeModelRequestPayload = (payload: unknown) => unknown;
 
 type ModelRequestBodyState = {

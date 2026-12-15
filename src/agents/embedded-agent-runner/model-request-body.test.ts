@@ -9,6 +9,7 @@ import {
   modelRequestBodyState,
   prepareModelRequestBody,
   encodedModelRequestBodyStream,
+  readSerializedModelRequestProperty,
 } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -33,6 +34,22 @@ afterEach(() => {
   resetDiagnosticEventsForTest();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+it("reads a root request field without reparsing the entire payload", () => {
+  const wire = JSON.stringify({
+    input: [{ service_tier: "nested", content: 'quoted " text, [brackets] and 🦊' }],
+    service_tier: "fast",
+  });
+  const parse = vi.spyOn(JSON, "parse");
+  expect(readSerializedModelRequestProperty(wire, "service_tier")).toBe("fast");
+  expect(parse).not.toHaveBeenCalledWith(wire);
+  expect(
+    readSerializedModelRequestProperty(
+      JSON.stringify({ input: [{ service_tier: "nested" }] }),
+      "service_tier",
+    ),
+  ).toBeUndefined();
 });
 
 it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async (count) => {
