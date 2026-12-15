@@ -3,7 +3,7 @@ import type {
   PortalListResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { WRITE_SCOPE } from "../../gateway/operator-scopes.js";
+import { ADMIN_SCOPE, WRITE_SCOPE } from "../../gateway/operator-scopes.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -113,15 +113,17 @@ export function createAvailablePortalTools(
         if (path !== undefined && !path.startsWith("/")) {
           throw new ToolInputError("path must start with /");
         }
+        const openParams = {
+          ...environment,
+          port,
+          ...(title !== undefined ? { title } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(path !== undefined ? { path } : {}),
+        };
         const portal = await callInProcessGatewayTool<PortalSummary>(
           target ? "portal.session.open" : "portal.open",
-          {
-            ...environment,
-            port,
-            ...(title !== undefined ? { title } : {}),
-            ...(description !== undefined ? { description } : {}),
-            ...(path !== undefined ? { path } : {}),
-          },
+          openParams,
+          target ? undefined : { scopes: [ADMIN_SCOPE] },
         );
         target?.assertCurrent();
         return formatPortalResult({ action: "open", result: portal });
