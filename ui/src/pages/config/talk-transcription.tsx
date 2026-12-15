@@ -76,6 +76,7 @@ type TranscriptionOption = {
   description: string;
   badgeText?: string;
   setup?: "plugins" | "models";
+  setupProvider?: string;
   ready?: boolean;
 };
 
@@ -83,7 +84,6 @@ function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
   saved: string,
   modelCapabilities: ModelAuthStatusResult["providerCapabilities"],
-  preferredProviderId: string | undefined,
 ): TranscriptionOption[] {
   const hasKeyOwner = Boolean(catalog?.keyOwnerAgentId);
   const media = catalog?.source === MEDIA_UNDERSTANDING;
@@ -99,22 +99,24 @@ function transcriptionOptions(
       )?.id ??
       saved;
   }
-  const voiceNotesDescription = media
-    ? catalog.ready === false
-      ? t("talkPage.transcription.voiceNotesNotReady")
-      : talkRowState(catalog, preferredProviderId).description
-    : t("talkPage.transcription.voiceNotesHint");
+  // The catalog describes the saved route, not edits in the voice notes form.
+  const voiceNotesDescription =
+    !media || catalog.ready === undefined
+      ? t("talkPage.transcription.voiceNotesHint")
+      : !catalog.ready
+        ? t("talkPage.transcription.voiceNotesNotReady")
+        : catalog.activeProvider
+          ? t("talkPage.transcription.talkUses", {
+              provider: providerDisplayLabel(catalog.activeProvider),
+            })
+          : t("talkPage.transcription.readyWithoutProvider");
+  const automatic: TranscriptionOption = {
+    value: "",
+    label: t("talkPage.revamp.defaultValue"),
+    description: t("talkPage.transcription.automaticHint"),
+  };
   const choices: TranscriptionOption[] = [
-    {
-      value: "",
-      label: t("talkPage.revamp.defaultValue"),
-      description:
-        !selected && media
-          ? voiceNotesDescription
-          : !selected && catalog?.source && catalog.source !== "talk" && catalog.activeProvider
-            ? talkRowState(catalog, preferredProviderId).description
-            : t("talkPage.transcription.automaticHint"),
-    },
+    automatic,
     {
       value: MEDIA_UNDERSTANDING,
       label: t("talkPage.transcription.useVoiceNotes"),
@@ -167,6 +169,23 @@ function transcriptionOptions(
     }
     choices.push(option);
   }
+  if (!selected && media) {
+    automatic.description = voiceNotesDescription;
+  } else if (!selected && catalog?.source && catalog.source !== "talk") {
+    const active = choices.find((choice) => choice.value === catalog.activeProvider);
+    if (catalog.ready === false) {
+      automatic.description = catalog.activeProvider
+        ? t("talkPage.transcription.inheritedNotReady", {
+            provider: active?.label ?? providerDisplayLabel(catalog.activeProvider),
+            guidance: active?.description ?? t("talkPage.transcription.unavailableProvider"),
+          })
+        : t("talkPage.transcription.noneReady");
+      automatic.setup = active?.setup;
+      automatic.setupProvider = active?.value;
+    } else if (catalog.activeProvider) {
+      automatic.description = talkRowState(catalog, undefined).description;
+    }
+  }
   if (!choices.some((choice) => choice.value === selected)) {
     choices.push({
       value: selected,
@@ -181,7 +200,6 @@ function transcriptionOptions(
 }
 
 function TalkProviderPicker(props: {
-  preferredProviderId?: string;
   catalog: CatalogState;
   configObject: Record<string, unknown>;
   disabled: boolean;
@@ -194,7 +212,7 @@ function TalkProviderPicker(props: {
     "";
   const keyOwner = () => loaded()?.keyOwnerAgentId;
   const options = createMemo(() =>
-    transcriptionOptions(loaded(), value(), props.modelCapabilities, props.preferredProviderId),
+    transcriptionOptions(loaded(), value(), props.modelCapabilities),
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
@@ -239,9 +257,14 @@ function TalkProviderPicker(props: {
                   disabled={props.disabled}
                   onClick={() => {
                     if (setup() === "models") {
-                      navigateToModelProvider(context, keyOwner() ?? null, selected().value, {
-                        connect: true,
-                      });
+                      navigateToModelProvider(
+                        context,
+                        keyOwner() ?? null,
+                        selected().setupProvider ?? selected().value,
+                        {
+                          connect: true,
+                        },
+                      );
                     } else {
                       context.navigate("plugin-settings");
                     }
@@ -483,7 +506,6 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
           fallback={<TalkRow catalog={props.catalog} preferredProviderId={preferredProviderId()} />}
         >
           <TalkProviderPicker
-            preferredProviderId={preferredProviderId()}
             modelCapabilities={props.modelCapabilities}
             catalog={props.catalog}
             configObject={props.configObject}

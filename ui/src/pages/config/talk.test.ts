@@ -951,9 +951,13 @@ describe("Talk settings page revamp", () => {
     expect(withoutRoute.page.textContent).not.toContain(t("talkPage.provider.routeApiKey"));
   });
 
-  it.each([true, false])(
-    "reports the effective voice-note route in the writable picker (ready=%s)",
-    async (ready) => {
+  it.each([
+    { ready: true, activeProvider: "openai" },
+    { ready: true, activeProvider: undefined },
+    { ready: false, activeProvider: undefined },
+  ])(
+    "reports the effective voice-note route in the writable picker ($ready, $activeProvider)",
+    async ({ ready, activeProvider }) => {
       const { page } = await readyTalk({
         schema: {
           properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
@@ -963,7 +967,7 @@ describe("Talk settings page revamp", () => {
           transcription: {
             source: "media-understanding",
             ready,
-            activeProvider: ready ? "openai" : undefined,
+            activeProvider,
             providers: [],
           },
         }),
@@ -981,9 +985,63 @@ describe("Talk settings page revamp", () => {
           expect(picker?.params.options[0]).toMatchObject({
             value: provider,
             description: ready
-              ? t("talkPage.transcription.talkUsesFallback", { provider: "OpenAI" })
+              ? activeProvider
+                ? t("talkPage.transcription.talkUses", { provider: "OpenAI" })
+                : t("talkPage.transcription.readyWithoutProvider")
               : t("talkPage.transcription.voiceNotesNotReady"),
           });
+        });
+      }
+    },
+  );
+
+  it.each(["deepgram", undefined])(
+    "explains unavailable automatic dictation (%s)",
+    async (activeProvider) => {
+      const navigate = vi.fn();
+      const { page } = await readyTalk({
+        navigate,
+        schema: {
+          properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+        },
+        modelAuthStatus: {
+          ts: 1,
+          providers: [],
+          providerCapabilities: [
+            { provider: "deepgram", apiKeySupported: true, quickApiKeySetup: true },
+          ],
+        },
+        catalogRequest: (_, catalog) => ({
+          ...catalog,
+          transcription: {
+            source: activeProvider ? "streaming" : "streaming-auto",
+            keyOwnerAgentId: "main",
+            ready: false,
+            activeProvider,
+            providers: [
+              { id: "deepgram", label: "Deepgram", configured: false, authRoute: "api-key" },
+            ],
+          },
+        }),
+      });
+      page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+      flush();
+      const picker = [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find(
+        (row) => row.params.options.some((item) => item.value === "media-understanding"),
+      );
+      expect(picker?.params.options[0]).toMatchObject({
+        value: "",
+        description: activeProvider
+          ? t("talkPage.transcription.inheritedNotReady", {
+              provider: "Deepgram",
+              guidance: t("talkPage.transcription.checkKey"),
+            })
+          : t("talkPage.transcription.noneReady"),
+      });
+      if (activeProvider) {
+        picker?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn")?.click();
+        expect(navigate).toHaveBeenCalledWith("model-providers", {
+          search: "?provider=deepgram&connect=1",
         });
       }
     },

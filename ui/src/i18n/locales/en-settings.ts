@@ -536,6 +536,8 @@ const enSettings = {
       voiceNotesNotReady: "Check the voice notes model.",
       voiceNotesHint: "Use the same audio model as voice notes.",
       automaticHint: "Let the Gateway choose a provider.",
+      inheritedNotReady: "{provider} isn’t ready. {guidance}",
+      noneReady: "No provider is ready for automatic selection. Choose a provider to set it up.",
       untested: "Setup found · Not tested",
       localSetup: "Check local setup in Plugins.",
       noKeyOwner: "Choose a system agent before adding a provider key.",
