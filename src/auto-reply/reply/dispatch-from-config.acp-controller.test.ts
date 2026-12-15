@@ -455,6 +455,77 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     },
   );
 
+  it.for([
+    { cut: "restart", adopted: 0, abandoned: 0 },
+    { cut: "stop", adopted: 1, abandoned: 0 },
+    { cut: "agent start failure", adopted: 1, abandoned: 0 },
+    { cut: "dispatch failure", adopted: 0, abandoned: 1 },
+  ] as const)(
+    "settles a waiting command cut off between its turn and the prompt: $cut",
+    async ({ cut, adopted, abandoned }, { signal }) => {
+      mockAcpSession(acpKey);
+      const harness = createGatedRuntime();
+      acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime: harness.runtime });
+      const busy = dispatchTo(acpKey, "busy");
+      await withinTest(harness.entered("busy", busy), signal);
+      const deferred = createDeferred();
+      const reached = createDeferred();
+      const abort = new AbortController();
+      const lifecycle = {
+        onAdopted: vi.fn(async () => {}),
+        onAbandoned: vi.fn(),
+        onDeferred: () => deferred.resolve(),
+        onDeferredHeartbeat: vi.fn(),
+        deferredHeartbeatIntervalMs: 1,
+      };
+      if (cut === "dispatch failure") {
+        hooks.runReplyDispatch.mockRejectedValueOnce(new Error("fixture dispatch failed"));
+      }
+      vi.spyOn(manager, "runTurn").mockImplementationOnce(async (input) => {
+        reached.resolve();
+        if (cut === "agent start failure") {
+          throw new Error("fixture agent did not start");
+        }
+        await new Promise((resolve) => {
+          input.signal?.addEventListener("abort", resolve);
+        });
+        input.signal?.throwIfAborted();
+      });
+      const body = "/compact";
+      const work = dispatchReplyFromConfig({
+        ctx: buildTestCtx({
+          Provider: "discord",
+          Surface: "discord",
+          SessionKey: acpKey,
+          CommandAuthorized: true,
+          Body: body,
+          RawBody: body,
+          CommandBody: body,
+          BodyForAgent: body,
+          MessageSid: "m-cut",
+        }),
+        cfg,
+        dispatcher: createDispatcher(),
+        replyOptions: { turnAdoptionLifecycle: lifecycle, abortSignal: abort.signal },
+      });
+      const settled = Promise.allSettled([work]);
+      await withinTest(deferred.promise, signal);
+      harness.release("busy");
+      await withinTest(busy, signal);
+      if (cut === "restart" || cut === "stop") {
+        await withinTest(reached.promise, signal);
+        expect(lifecycle.onAdopted).not.toHaveBeenCalled();
+        lifecycle.onDeferredHeartbeat.mockClear();
+        await vi.waitFor(() => expect(lifecycle.onDeferredHeartbeat).toHaveBeenCalled());
+        abort.abort(cut === "restart" ? createAgentRunRestartAbortError() : undefined);
+      }
+      await withinTest(settled, signal);
+      expect(lifecycle.onAdopted).toHaveBeenCalledTimes(adopted);
+      expect(lifecycle.onAbandoned).toHaveBeenCalledTimes(abandoned);
+      expect(harness.started).toEqual(["busy"]);
+    },
+  );
+
   it.each(["tool result", "thought", "noise"] as const)(
     "tracks ACP reply progress when the backend emits %s",
     async (activity) => {

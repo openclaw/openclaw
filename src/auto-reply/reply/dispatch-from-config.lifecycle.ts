@@ -85,6 +85,8 @@ export function createDispatchReplyOperationCoordinator(
   let dispatchLifecycleAbortController: AbortController | undefined;
   let preDispatchLifecycleInterrupted = false;
   let dispatchResetTriggered = false;
+  let deferredSource: TurnAdoptionLifecycle | undefined;
+  let stopDeferredHeartbeat: (() => void) | undefined;
   const dispatchLifecycleWork = {
     owner: new Set<Promise<void>>(),
     delivery: new Set<Promise<void>>(),
@@ -205,6 +207,29 @@ export function createDispatchReplyOperationCoordinator(
       );
     }
     return await work;
+  };
+
+  const settleDeferredSource = async <T>(dispatch: () => Promise<T>): Promise<T> => {
+    const isUnsettled = () =>
+      !params.turnAdoptionState?.adopted &&
+      !deferredSource?.abortSignal?.aborted &&
+      ![readReplySourceInput(params.replyOptions), dispatchReplyOperation].some((owner) =>
+        isAgentRunRestartAbortReason(owner?.abortSignal.reason),
+      );
+    try {
+      const result = await dispatch();
+      if (deferredSource && isUnsettled()) {
+        await params.turnAdoption?.adopt();
+      }
+      return result;
+    } catch (error) {
+      if (deferredSource && isUnsettled()) {
+        await deferredSource.onAbandoned?.();
+      }
+      throw error;
+    } finally {
+      stopDeferredHeartbeat?.();
+    }
   };
 
   const ensureDispatchReplyOperation = async (
@@ -344,7 +369,6 @@ export function createDispatchReplyOperationCoordinator(
       return { status: "ready" };
     }
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;
-    let deferredSource: TurnAdoptionLifecycle | undefined;
     if (input && phase === "dispatch" && allowQueuePreparation) {
       while (!mailboxClaim) {
         if (input.abortSignal.aborted || input.retirementRequested) {
@@ -395,38 +419,28 @@ export function createDispatchReplyOperationCoordinator(
           assertCurrent: assertRequestCurrent,
         });
         const selected = claimSessionControllerTask(input, () => {}, replyTurnKind);
-        deferredSource = forwardsToAcp ? params.replyOptions?.turnAdoptionLifecycle : undefined;
-        deferredSource?.onDeferred?.();
-        const stopHeartbeat = startFollowupRunPreAdoptionHeartbeatWithCustody(
-          { turnAdoptionLifecycle: deferredSource },
-          () => ({}),
-          input.abortSignal,
-        );
+        if (forwardsToAcp && !deferredSource) {
+          deferredSource = params.replyOptions?.turnAdoptionLifecycle;
+          deferredSource?.onDeferred?.();
+          stopDeferredHeartbeat = startFollowupRunPreAdoptionHeartbeatWithCustody(
+            { turnAdoptionLifecycle: deferredSource },
+            () => ({}),
+            input.abortSignal,
+          );
+        }
         try {
           using _ = observeDiagnosticsTimelinePhases("reply.admission.mailbox_wait");
           mailboxClaim = await selected;
         } catch (error) {
           if (input.abortSignal.aborted) {
-            if (
-              deferredSource &&
-              !deferredSource.abortSignal?.aborted &&
-              !isAgentRunRestartAbortReason(input.abortSignal.reason)
-            ) {
-              await params.turnAdoption?.adopt();
-            }
             return { status: "aborted" };
           }
           throw error;
-        } finally {
-          stopHeartbeat?.();
         }
       }
     }
     let admission: Awaited<ReturnType<typeof admitReplyTurn>>;
     try {
-      if (deferredSource) {
-        await params.turnAdoption?.adopt();
-      }
       admission = await admitReplyTurn({
         mailboxClaim,
         operatorAuthority: params.replyOptions?.operatorAuthority,
@@ -732,6 +746,7 @@ export function createDispatchReplyOperationCoordinator(
     observeDeliveryProgress,
     releasePreDispatchLifecycleAdmission,
     runWithDispatchLifecycleAdmission,
+    settleDeferredSource,
     throwIfDispatchOperationAborted,
     trackDispatchLifecycleWork,
   };

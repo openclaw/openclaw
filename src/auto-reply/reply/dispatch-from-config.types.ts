@@ -82,6 +82,7 @@ export type DispatchReplyOperationCoordinatorParams = {
   resolveOperationExpectedSessionId: () => string | undefined;
   routeThreadId?: string | number;
   turnAdoption?: { adopt: () => Promise<void> };
+  turnAdoptionState?: { adopted: boolean };
 };
 
 export type DispatchReplyFromConfig = (

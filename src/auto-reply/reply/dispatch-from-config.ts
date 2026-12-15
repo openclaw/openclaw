@@ -201,6 +201,8 @@ async function dispatchReplyFromConfigInner(
     }
   };
   const runWithRegistry = () =>
-    withPluginRuntimeRegistryScope(gathered.state.pluginRegistry, execute);
+    withPluginRuntimeRegistryScope(gathered.state.pluginRegistry, () =>
+      gathered.state.settleDeferredSource(execute),
+    );
   return runtime.lease ? await runtime.lease.run(runWithRegistry) : await runWithRegistry();
 }
