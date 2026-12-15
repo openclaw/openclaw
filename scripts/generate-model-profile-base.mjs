@@ -125,14 +125,14 @@ function resolveAudioDefaults(profile, prepared, association) {
     : { inputAudio: transcription.inputAudio, segmentation: transcription.segmentation };
 }
 
-/** @param {readonly ProfileSource[]} sources */
-export async function generateModelProfileModules(sources = profileSources) {
+/** @param {readonly ProfileSource[]} [sources] */
+export async function generateModelProfileModules(sources) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
   const yaml = readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8");
   const base = parseAgentProfileV2Yaml(yaml);
-  const entries = sources.map(([exportStem, source, association]) => ({
+  const entries = (sources ?? profileSources).map(([exportStem, source, association]) => ({
     exportStem,
     source,
     association,
@@ -164,6 +164,13 @@ export async function generateModelProfileModules(sources = profileSources) {
 
   const manifestDefaults = [];
   const tables = new Map();
+  const publicIds = sources ? undefined : [`${base.metadata.namespace}/${base.metadata.name}`];
+  if (publicIds) {
+    tables.set(`${profileDir}/public-ids.generated.ts`, {
+      exportName: "BUILT_IN_MODEL_PROFILE_IDS",
+      rows: publicIds,
+    });
+  }
   tables.set("src/plugins/provider-manifest-defaults.generated.ts", {
     exportName: "PROVIDER_MANIFEST_MODEL_DEFAULTS",
     rows: manifestDefaults,
@@ -208,6 +215,8 @@ export async function generateModelProfileModules(sources = profileSources) {
       );
       continue;
     }
+    const profileId = `${namespace}/${name}`;
+    publicIds?.push(profileId);
     const target = `${profileDir}/${name}.generated.ts`;
     if (outputs.has(target)) {
       throw new Error(`Duplicate model profile output ${target} from ${source}`);
@@ -253,7 +262,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       throw new Error(`Duplicate manifest default for ${model} in ${path} from ${source}`);
     }
     manifestDefaults.push({
-      profileId: `${namespace}/${name}`,
+      profileId,
       pluginId: manifest.id,
       providerCatalogEntry: manifest.providerCatalogEntry,
       provider,

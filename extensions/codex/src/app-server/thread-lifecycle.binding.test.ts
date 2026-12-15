@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resumeThread } from "../command-handler-bindings.js";
 import { createCodexCommandHost } from "../command-host.test-support.js";
 import * as commandRpc from "../command-rpc.js";
+import { buildCodexThreadModelReport } from "./attempt-context.js";
 import {
   claimCodexAppServerLiveThread,
   ensureCodexAppServerClientRuntime,
@@ -78,6 +79,7 @@ import {
   releaseCodexAppServerBindingSubscription,
   withCodexAppServerThreadMutation,
 } from "./thread-ownership.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import { buildThreadResumeParams } from "./thread-requests.js";
 
 function createFixedThreadRequest(threadId: string, methods: string[]) {
@@ -3404,13 +3406,23 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding?.pluginAppPolicyContext).toEqual(pluginAppPolicyContext);
   });
 
-  it("preserves the bound auth profile when resume params omit authProfileId", async () => {
+  it.each([
+    { name: "confirmed identity", model: "gpt-5.4-codex", provider: "openai", status: "resolved" },
+    {
+      name: "missing provider",
+      model: "gpt-5.4-codex",
+      provider: undefined,
+      status: "native-deferred",
+    },
+    { name: "null provider", model: "gpt-5.4-codex", provider: null, status: "native-deferred" },
+    { name: "changed model", model: "gpt-5.5", provider: "openai", status: "native-deferred" },
+  ])("preserves the bound auth profile and reports $name on resume", async (response) => {
     const { sessionFile, workspaceDir } = createPaths();
     await writeCodexAppServerBinding(sessionFile, {
       threadId: "thread-existing",
       cwd: workspaceDir,
       model: "gpt-5.4-codex",
-      modelProvider: "openai",
+      modelProvider: response.provider == null ? undefined : "openai",
       authProfileId: "openai:bound",
     });
     const params = createParams(sessionFile, workspaceDir);
@@ -3432,7 +3444,16 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const fixture = await createLeasedCodexLifecycleHarness({
       agentDir: params.agentDir,
       persistedThreads: ["thread-existing"],
-      respond: createFixedThreadRequest("thread-existing", ["thread/resume"]),
+      respond: createLifecycleRequest(async (method) => {
+        if (method === "thread/resume") {
+          return {
+            ...threadStartResult("thread-existing"),
+            model: response.model,
+            modelProvider: response.provider,
+          };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      }),
     });
     const binding = await startOrResumeThread({
       client: fixture.client,
@@ -3442,5 +3463,18 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
     expect(binding.authProfileId).toBe("openai:bound");
     expect(binding.modelProvider).toBeUndefined();
+    const profile = prepareCodexThreadPrompt(params, {
+      provider: "openai",
+      modelId: "gpt-5.4-codex",
+    }).modelProfile;
+    expect(buildCodexThreadModelReport(binding, profile)).toMatchObject({
+      provider: response.provider ?? undefined,
+      model: response.model,
+      modelProfile: { status: response.status },
+    });
+    const persisted = await readCodexAppServerBinding(sessionFile);
+    expect(persisted?.authProfileId).toBe("openai:bound");
+    expect(persisted?.modelProvider).toBeUndefined();
+    expect(persisted).not.toHaveProperty("admittedModelIdentity");
   });
 });

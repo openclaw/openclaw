@@ -31,6 +31,7 @@ import { addSession, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import * as referencePaths from "../../docs-path.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -229,6 +230,32 @@ async function preparePermissionPrompt({
 
 describe("buildAttemptSystemPrompt", () => {
   registerParityHostLifecycle();
+
+  it("keeps the admitted profile on permission refresh after a config change", async () => {
+    const config = { agents: { defaults: { modelProfile: "openclaw/base" } } };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      provider: "openai",
+      modelId: "gpt-5.6-luna",
+      workspaceDir: "/tmp/openclaw",
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.6-luna",
+        workspaceDir: "/tmp/openclaw",
+        prepared: true,
+      },
+    });
+    config.agents.defaults.modelProfile = "fixture/not-installed";
+    const result = await preparePermissionPrompt({ attemptOverrides: { runtimePlan, config } });
+    const expected = {
+      status: "resolved",
+      profileId: "openclaw/base",
+      selectionSource: "defaults-explicit",
+    };
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+    await result.refreshSystemPrompt(result.prepared.systemPromptText, [result.read]);
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+  });
 
   it("prepares current public links without materializing saved prompt snapshots", async () => {
     await withOpenClawTestState({ label: "prompt-link-projection" }, async ({ env }) => {

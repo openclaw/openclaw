@@ -706,6 +706,145 @@ it("hydrates context metadata only for emitted usage rows while aggregating ever
   });
 });
 
+it("bounds saved profile diagnostics in context hydration and usage replies", async () => {
+  await withUsageState(async (state) => {
+    type Report = NonNullable<SessionEntry["systemPromptReport"]>;
+    const timestamp = Date.now() - 60_000;
+    const normal = {
+      status: "resolved" as const,
+      profileId: "openclaw/openai-gpt-5",
+      selectionSource: "class",
+      ancestry: [{ profileId: "openclaw/base" }],
+      origins: [
+        {
+          field: "/behavior/chat/prompt/instructions",
+          profileId: "openclaw/gpt-5",
+          kind: "profile" as const,
+          inherited: true,
+        },
+      ],
+      diagnostics: [{ profileId: "openclaw/base", reason: "mismatch:canonicalModelId" }],
+      truncated: false,
+    };
+    const privateProfile = {
+      ...normal,
+      profileId: "openclaw/private-name",
+      selectionSource: "private-selection",
+      prompt: "private-prompt",
+      ancestry: Array.from({ length: 40 }, () => ({
+        profileId: "openclaw/private-name",
+        packIdentity: "/private/pack",
+      })),
+      origins: Array.from({ length: 40 }, () => ({
+        field: "/behavior/chat/prompt/sectionReplacements/private-name",
+        profileId: "openclaw/private-name",
+        kind: "profile" as const,
+        inherited: true,
+        packIdentity: "/private/pack",
+      })),
+      diagnostics: Array.from({ length: 40 }, () => ({
+        profileId: "openclaw/private-name",
+        reason: "private-reason".repeat(100),
+      })),
+    };
+    const fixtures: Array<{ name: string; report: Report; expected?: Report["modelProfile"] }> = [
+      {
+        name: "normal",
+        report: { ...contextReport(timestamp), modelProfile: normal },
+        expected: normal,
+      },
+      {
+        name: "private",
+        report: { ...contextReport(timestamp), modelProfile: privateProfile },
+        expected: {
+          status: "resolved",
+          profileId: "[redacted]",
+          selectionSource: "[redacted]",
+          ancestry: Array.from({ length: 32 }, () => ({ profileId: "[redacted]" })),
+          origins: Array.from({ length: 32 }, () => ({
+            field: "[redacted]",
+            profileId: "[redacted]",
+            kind: "profile" as const,
+            inherited: true,
+          })),
+          diagnostics: Array.from({ length: 32 }, () => ({
+            profileId: "[redacted]",
+            reason: "[redacted]",
+          })),
+          truncated: true,
+        },
+      },
+      {
+        name: "invalid",
+        report: {
+          ...contextReport(timestamp),
+          modelProfile: { ...privateProfile, ancestry: null } as unknown as Report["modelProfile"],
+        },
+      },
+      {
+        name: "estimate",
+        report: { ...contextReport(timestamp), source: "estimate", modelProfile: privateProfile },
+      },
+      {
+        name: "deferred",
+        report: {
+          ...contextReport(timestamp),
+          modelProfile: {
+            status: "native-deferred",
+            prompt: "private-prompt",
+          } as Report["modelProfile"],
+        },
+        expected: { status: "native-deferred" },
+      },
+      { name: "unattributed", report: contextReport(timestamp) },
+    ];
+    for (const fixture of fixtures) {
+      const sessionId = `usage-profile-${fixture.name}`;
+      await seedUsage(
+        state,
+        sessionScope(state, "main", `agent:main:${sessionId}`),
+        sessionId,
+        7,
+        timestamp,
+        { systemPromptReport: fixture.report },
+      );
+    }
+    await warmUsage(["main"]);
+    const selected = await usageSessionSelection.selectUsageSessions({
+      config: getRuntimeConfig(),
+      projection: await sessionRows.ready(),
+      agentId: "main",
+      specificKey: null,
+      groupingMode: "instance",
+      startMs: 0,
+      endMs: Date.now(),
+    });
+    await usageSessionSelection.loadUsageSessionContext(selected);
+    const check = (rows: Array<{ sessionId?: string; contextWeight?: Report | null }>) => {
+      expect(rows).toHaveLength(fixtures.length);
+      for (const fixture of fixtures) {
+        const report = rows.find(
+          (row) => row.sessionId === `usage-profile-${fixture.name}`,
+        )?.contextWeight;
+        expect(report).toEqual({ ...fixture.report, modelProfile: fixture.expected });
+        expect(JSON.stringify(report)).not.toMatch(/private-|\/private\/|packIdentity/u);
+      }
+    };
+    check(selected);
+    for (const projection of [{}, { projection: "overview" }]) {
+      const result = await readUsage({
+        agentId: "main",
+        range: "all",
+        includeContextWeight: true,
+        ...projection,
+      });
+      check(result.sessions);
+      expect(result.totals.totalTokens).toBe(fixtures.length * 7);
+      expect(result.sessions.every((row) => row.hasContextWeight)).toBe(true);
+    }
+  });
+});
+
 it("reads selected reports from the physical owner of shared-store sentinels and qualified rows", async () => {
   await withOpenClawTestState({ label: "usage-shared-context" }, async (state) => {
     const storePath = state.statePath("shared.sqlite");

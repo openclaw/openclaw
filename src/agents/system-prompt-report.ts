@@ -9,6 +9,8 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import type { BootstrapInjectionStat } from "./bootstrap-budget.types.js";
+import type { PreparedModelProfile } from "./model-profile.types.js";
+import { buildModelProfileReport } from "./system-prompt-profile-report.js";
 import { compactCatalogForSkillRead } from "./system-prompt-skills.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 type PromptReportTool = { name: string; parameters: unknown; description?: string; label?: string };
@@ -175,6 +177,7 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
 export function buildSystemPromptReport(params: {
   source: SessionSystemPromptReport["source"];
   generatedAt: number;
+  modelProfile?: PreparedModelProfile;
   sessionId?: string;
   sessionKey?: string;
   provider?: string;
@@ -201,6 +204,9 @@ export function buildSystemPromptReport(params: {
   return {
     source: params.source,
     generatedAt: params.generatedAt,
+    ...(params.source === "run" && params.modelProfile
+      ? { modelProfile: buildModelProfileReport(params.modelProfile) }
+      : {}),
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     provider: params.provider,

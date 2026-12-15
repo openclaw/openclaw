@@ -185,7 +185,10 @@ export function buildCodexThreadConfiguration(
     buildCodexThreadGenericInstructions(params, { ...options, config }),
     options.refreshableInstructions,
   );
-  options.onDeveloperInstructions?.(developerInstructions);
+  options.onDeveloperInstructions?.(
+    developerInstructions,
+    options.preparedRuntimePrompt?.modelProfile,
+  );
   return {
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options.appServer.sessionRoot

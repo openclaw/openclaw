@@ -19,6 +19,7 @@ import { selectModelCatalogRuntimeEntry } from "../../agents/model-catalog-view.
 import { resolveModelContextWindowProfile } from "../../agents/model-context-window.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import { readModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
@@ -81,6 +82,34 @@ const LATEST_RUN_MAX_MESSAGES = 200;
 const LATEST_RUN_MAX_BYTES = 1024 * 1024;
 const formatBudgetTokens = (tokens: number) =>
   formatCompactTokenCount(tokens, { trimTrailingZero: true });
+
+function formatModelProfile(report: SessionSystemPromptReport, detailed: boolean): string[] {
+  if (report.source !== "run") {
+    return [];
+  }
+  const profile = report.modelProfile;
+  if (profile?.status !== "resolved") {
+    return [`Model profile: ${profile?.status ?? "unavailable"} (no selection recorded)`];
+  }
+  const lines = [`Model profile (admitted): ${profile.profileId} · ${profile.selectionSource}`];
+  if (detailed) {
+    if (profile.ancestry.length) {
+      const ancestry = profile.ancestry.map((entry) => entry.profileId).join(" → ");
+      lines.push(`Profile ancestry: ${ancestry}`);
+    }
+    for (const origin of profile.origins) {
+      const kind = origin.inherited ? `${origin.kind}, inherited` : origin.kind;
+      lines.push(`Profile origin: ${origin.field} ← ${origin.profileId} (${kind})`);
+    }
+    for (const diagnostic of profile.diagnostics) {
+      lines.push(`Profile diagnostic: ${diagnostic.profileId}: ${diagnostic.reason}`);
+    }
+    if (profile.truncated) {
+      lines.push("Profile metadata truncated.");
+    }
+  }
+  return lines;
+}
 
 function formatContextBudget(params: {
   report: SessionSystemPromptReport;
@@ -165,6 +194,8 @@ function formatContextBudget(params: {
   }
   if (report.source === "estimate") {
     lines.push("", "Estimated: no run has been recorded for this session yet.");
+  } else if (report.modelProfile) {
+    lines.push(...formatModelProfile(report, false));
   }
   lines.push("", "More: /context list · /context detail · /context map · /context json");
   return lines.join("\n");
@@ -271,7 +302,7 @@ async function resolveContextReport(
 ): Promise<SessionSystemPromptReport> {
   const runReport = resolveRunContextReport(params);
   if (runReport) {
-    return runReport;
+    return { ...runReport, modelProfile: readModelProfileReport(runReport) };
   }
 
   const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
@@ -571,6 +602,7 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     `Bootstrap max/total: ${bootstrapTotalLabel}`,
     sandboxLine,
     systemPromptLine,
+    ...formatModelProfile(report, detailed),
     ...(bootstrapWarningLines.length ? ["", ...bootstrapWarningLines] : []),
     "",
     "Injected workspace files:",
