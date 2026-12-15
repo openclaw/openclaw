@@ -581,6 +581,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
   if (
     result.status === "completed" &&
     params.bridgeDispatch.toolCallStarted &&
+    !params.runtime.hasValueDeliveryImage &&
     !hasVisibleCellOutput(output, result.value)
   ) {
     warnings.push(

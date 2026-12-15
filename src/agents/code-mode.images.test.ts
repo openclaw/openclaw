@@ -335,6 +335,29 @@ it("gates dispatched computer calls on the target approval and delivers each fra
 });
 
 it.each(["exec", "wait"] as const)(
+  "counts native image-only output across %s",
+  async (delivery) => {
+    const fixture = desktop();
+    const harness = createCatalogCodeModeHarness([fixture.computer]);
+    refs.push(harness.catalogRef);
+    const first = await harness.execute(
+      `await computer({ action: "screenshot" }); ${delivery === "wait" ? "await yield_control();" : ""}`,
+    );
+    expect(first.content.some((block) => block.type === "image")).toBe(true);
+    expect(resultDetails(first).status).toBe(delivery === "wait" ? "waiting" : "completed");
+    const completed =
+      delivery === "wait"
+        ? await harness.tools[1]!.execute("resume", { runId: resultDetails(first).runId })
+        : first;
+    expect(resultDetails(completed).status).toBe("completed");
+    expect(resultDetails(completed).warnings).toBeUndefined();
+    if (delivery === "wait") {
+      expect(completed.content.some((block) => block.type === "image")).toBe(false);
+    }
+  },
+);
+
+it.each(["exec", "wait"] as const)(
   "drains multi-image value results once into the delivering %s row before clicking",
   async (delivery) => {
     const fixture = desktop();
