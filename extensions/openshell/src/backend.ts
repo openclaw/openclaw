@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
+import { normalizeMemoryArtifactRelativePath } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
@@ -280,6 +281,10 @@ class OpenShellSandboxBackendImpl {
     if (!worker || !workspace || !isOpenShellRemotePathInside(workspace.remoteRoot, remotePath)) {
       return undefined;
     }
+    const relativePath = normalizeMemoryArtifactRelativePath(
+      path.posix.relative(workspace.remoteRoot, remotePath),
+    );
+    if (!relativePath) return undefined;
     const fileTransfer = asOptionalRecord(
       this.params.config.plugins?.entries?.["file-transfer"]?.config,
     );
@@ -315,7 +320,7 @@ class OpenShellSandboxBackendImpl {
     return {
       version: 1 as const,
       id: JSON.stringify(["node", identity.deviceId, workspace.remoteRoot]),
-      relativePath: path.posix.relative(workspace.remoteRoot, remotePath),
+      relativePath,
     };
   }
 

@@ -1,3 +1,4 @@
+export { normalizeMemoryArtifactRelativePath } from "../memory/memory-artifact-path.js";
 export { createWorkspaceAttachmentPreparer } from "../agents/workspace-attachment-preparer.js";
 export {
   isWorkspaceAccessUnavailableError,

@@ -8,7 +8,7 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
-import { resolveSessionAgentId } from "./agent-scope.js";
+import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "./agent-scope.js";
 import {
   bindAssembledAgentToolActionDescriptor,
   copyAgentToolMetadata,
@@ -172,7 +172,9 @@ export function* assembleOpenClawCodingTools(
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
   const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
     mutationRoot: sandboxRoot ?? workspaceRoot,
-    workspaceDir: sandbox?.agentWorkspaceDir ?? workspaceRoot,
+    workspaceDir: options?.config
+      ? resolveAgentWorkspaceDir(options.config, executionAgentId)
+      : (sandbox?.agentWorkspaceDir ?? workspaceRoot),
     resolveHostPath: sandboxFsBridge
       ? (filePath) =>
           resolveSandboxHostFileIdentity({

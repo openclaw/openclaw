@@ -156,7 +156,9 @@ A sandbox that can mutate that canonical resource implements
 `SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus
 the canonical workspace-relative path. The remote-shell bridge delegates this to
 its runtime's `resolveMemoryResource(remotePath, signal)` callback after resolving
-the actual remote path. Disposable sandbox copies omit the callback. OpenShell
+the actual remote path. Use `normalizeMemoryArtifactRelativePath` from
+`agent-workspace-runtime` to reject unrelated paths before any identity probe.
+Disposable sandbox copies omit the callback. OpenShell
 verifies the configured canonical workspace against the node identity inside the
 selected sandbox before returning the File Transfer resource ID. Equal paths on
 different transports do not establish that they are the same resource.

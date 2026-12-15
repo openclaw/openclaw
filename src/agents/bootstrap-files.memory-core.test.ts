@@ -77,7 +77,7 @@ it.runIf(process.platform !== "win32")(
       const bridgeFor = (remoteRoot: string) =>
         createRemoteShellSandboxFsBridge({
           sandbox: createSandboxTestContext({
-            overrides: { workspaceDir: taskWorkspace, agentWorkspaceDir: host },
+            overrides: { workspaceDir: taskWorkspace, agentWorkspaceDir: taskWorkspace },
           }),
           runtime: {
             remoteWorkspaceDir: remoteRoot,
@@ -118,7 +118,7 @@ it.runIf(process.platform !== "win32")(
           sandbox: createSandboxTestContext({
             overrides: {
               workspaceDir: taskWorkspace,
-              agentWorkspaceDir: host,
+              agentWorkspaceDir: taskWorkspace,
               containerWorkdir: "/workspace",
               fsBridge: selectedBridge,
             },

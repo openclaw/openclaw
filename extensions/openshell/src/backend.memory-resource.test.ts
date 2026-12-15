@@ -70,6 +70,9 @@ it("identifies only the configured canonical workspace on the selected node", as
       cfg: createOpenShellBackendSandboxConfig(),
     })) as OpenShellSandboxBackend;
     const resolve = backend.resolveMemoryResource!;
+    const callsBefore = sandboxMocks.runSshSandboxCommand.mock.calls.length;
+    expect(await resolve("/agent/canonical/src/main.ts")).toBeUndefined();
+    expect(sandboxMocks.runSshSandboxCommand.mock.calls.length).toBe(callsBefore);
     expect(await resolve("/sandbox/MEMORY.md")).toBeUndefined();
     expect(await resolve("/agent/canonical/MEMORY.md")).toEqual({
       version: 1,
