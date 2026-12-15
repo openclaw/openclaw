@@ -174,15 +174,15 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     run &&
     (!trial.reported || run.status === "running" || !run.verification.coreReady)
   ) {
-    const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();
-    if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
+    if (trial.outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
       return;
     }
-    if (outcome.status === "succeeded") {
-      await (await import("./launcher.js"))
-        .writeLauncher(prefix)
-        .catch((error: unknown) => log.warn(`Could not refresh the launcher: ${String(error)}`));
+    if (trial.outcome.status === "succeeded") {
+      const { writeLauncher } = await import("./launcher.js");
+      await writeLauncher(prefix).catch((e: unknown) =>
+        log.warn(`Launcher refresh failed: ${String(e)}`),
+      );
       await attachInstallerGitWrapper(trial.previous, prefix);
     }
     if (!trial.reported) {
@@ -199,7 +199,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       booted: true,
       serviceRunning: true,
       coreReady: true,
-      ...(outcome.status === "succeeded" ? { versionMatch: true } : {}),
+      ...(trial.outcome.status === "succeeded" ? { versionMatch: true } : {}),
     });
     if (!finished) {
       return;
