@@ -10,8 +10,8 @@ import type { ParticipationToolRefusal } from "./participation-ceiling.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-export type ParticipationAccessOutcome =
-  | { status: "allowed" }
+type ParticipationAccessOutcome =
+  | { status: "allowed"; forSession: boolean }
   | {
       status:
         | "denied"
@@ -97,7 +97,7 @@ export async function requestParticipationToolAccess(params: {
     }
     if (result?.decision === "allow-once" || result?.decision === "allow-always") {
       answered = true;
-      return { status: "allowed" };
+      return { status: "allowed", forSession: result.decision === "allow-always" };
     }
     if (result?.decision === "deny") {
       answered = true;

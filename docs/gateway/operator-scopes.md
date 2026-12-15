@@ -562,7 +562,12 @@ search or `dispatch_action` are refused rather than held.
   permission mode, file root and exec limits. It isn't offered for tools that
   carry their own authority: Gateway owner-only tools, `session_project`,
   `automations` and `github_publish`. Those requests offer only Allow once
-  and Deny.
+  and Deny. Because the grant covers the tool rather than one set of arguments,
+  a `before_tool_call` hook that changes the call's arguments doesn't open a
+  second request, but the changed call still has to fit the operations the
+  participant's other policies admit. The Control UI and the terminal UI offer
+  **Allow for this session**; the iPhone and Android apps offer Allow once and
+  Deny.
 - **Deny** returns a refusal, and the call does not run.
 - With no answer within two minutes, the call returns a refusal saying access
   was requested with no response. The expired request stays in approval history

@@ -61,17 +61,15 @@ export async function hasParticipantSessionToolGrant(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
-  sessionId: string;
   profileId: string;
   tool: string;
 }): Promise<boolean> {
   const read = await prepareSessionMutationFacts(params);
   try {
     const target = read.readCurrent(params.cfg).target;
-    if (!target || target.entry.sessionId !== params.sessionId) {
-      throw new Error("The session changed before access could be requested.");
-    }
-    return listSessionParticipantGrantedTools(target.entry, params.profileId).includes(params.tool);
+    return target
+      ? listSessionParticipantGrantedTools(target.entry, params.profileId).includes(params.tool)
+      : false;
   } finally {
     read.release();
   }
@@ -81,7 +79,6 @@ export async function recordParticipantSessionToolGrant(params: {
   context: GatewayRequestContext;
   agentId: string;
   sessionKey: string;
-  sessionId: string;
   profileId: string;
   tool: string;
   grantedBy: string;
@@ -98,8 +95,8 @@ export async function recordParticipantSessionToolGrant(params: {
     const readTarget = () => {
       params.assertCurrent();
       const target = read.readCurrent(context.getRuntimeConfig()).target;
-      if (!target || target.entry.sessionId !== params.sessionId) {
-        throw new Error("The session changed before access could be allowed for it.");
+      if (!target) {
+        throw new Error("This session was not found, so access was not allowed for it.");
       }
       return target;
     };
@@ -121,7 +118,6 @@ export async function recordParticipantSessionToolGrant(params: {
         );
       }
       const { changed } = await updateSessionParticipantToolGrants(scope, {
-        expectedSessionId: params.sessionId,
         change: {
           kind: "add",
           grant: {
@@ -154,7 +150,6 @@ export async function clearParticipantSessionToolGrants(
   assertCurrent: () => void,
 ): Promise<boolean> {
   const { changed } = await updateSessionParticipantToolGrants(grantScope(target), {
-    expectedSessionId: target.entry.sessionId,
     change: { kind: "remove", person },
     assertCurrent,
   });
@@ -170,7 +165,6 @@ export async function revokeParticipantSessionToolGrant(params: {
 }): Promise<{ changed: boolean; stop?: ReturnType<typeof stopWorkStartedBy> }> {
   const { context, target, person, tool } = params;
   const { changed } = await updateSessionParticipantToolGrants(grantScope(target), {
-    expectedSessionId: target.entry.sessionId,
     change: { kind: "remove", person, tool },
     assertCurrent: params.assertCurrent,
   });

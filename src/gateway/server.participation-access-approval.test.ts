@@ -173,12 +173,8 @@ it("holds a participant's call outside their access for the session creator", as
       expect(detail).not.toMatch(/[\u2066\u202E]/u);
       expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
       expect(detail.endsWith("…[truncated]")).toBe(true);
-      expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
-      expect(allowCard.request.scope).toEqual({
-        kind: "participant-session-grant",
-        participant: "Carol",
-        tool: "write",
-      });
+      expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(allowCard.request).not.toHaveProperty("scope");
       expect(allowCard.request).not.toHaveProperty("hasReviewEvidence");
       const updatedCard = await vi.waitFor(() =>
         expectDefined(
@@ -193,16 +189,24 @@ it("holds a participant's call outside their access for the session creator", as
       );
       expect(updatedCard.payload).toMatchObject({
         canDecide: true,
-        request: { detail, hasReviewEvidence: true, allowedDecisions: ["allow-once", "allow-always", "deny"] },
+        request: {
+          detail,
+          hasReviewEvidence: true,
+          scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+          allowedDecisions: ["allow-once", "allow-always", "deny"],
+        },
       });
       type Listed = { id: string; request: Record<string, unknown> }[];
       const releasedList = await sender.request<Listed>("plugin.approval.list", {}, { signal });
       const updatedList = await updated.request<Listed>("plugin.approval.list", {}, { signal });
-      expect(releasedList.find(({ id }) => id === allowCard.id)?.request).not.toHaveProperty(
-        "hasReviewEvidence",
-      );
+      const releasedListed = releasedList.find(({ id }) => id === allowCard.id)?.request;
+      expect(releasedListed).not.toHaveProperty("hasReviewEvidence");
+      expect(releasedListed).not.toHaveProperty("scope");
+      expect(releasedListed?.allowedDecisions).toEqual(["allow-once", "deny"]);
       expect(updatedList.find(({ id }) => id === allowCard.id)?.request).toMatchObject({
         hasReviewEvidence: true,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
       });
       const released = await sender.request<{
         approval: { presentation: Record<string, unknown> };
@@ -215,8 +219,9 @@ it("holds a participant's call outside their access for the session creator", as
       ).toEqual([]);
       expect(released.approval.presentation).toMatchObject({
         detail,
-        allowedDecisions: ["allow-once", "allow-always", "deny"],
+        allowedDecisions: ["allow-once", "deny"],
       });
+      expect(released.approval.presentation).not.toHaveProperty("scope");
       type Replay = {
         approvalReplay?: { approvals: { id: string; presentation: Record<string, unknown> }[] };
       };
@@ -231,7 +236,14 @@ it("holds a participant's call outside their access for the session creator", as
       const releasedReplay = await replayed(sender);
       expect(releasedReplay).toMatchObject({ detail });
       expect(releasedReplay).not.toHaveProperty("hasReviewEvidence");
-      expect(await replayed(updated)).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(releasedReplay).not.toHaveProperty("scope");
+      expect(releasedReplay?.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(await replayed(updated)).toMatchObject({
+        detail,
+        hasReviewEvidence: true,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
+      });
       expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
         false,
       );
@@ -253,7 +265,11 @@ it("holds a participant's call outside their access for the session creator", as
         { id: allowCard.id, includeReviewEvidence: true, includeParticipation: true },
         { signal },
       );
-      expect(pending.approval.presentation).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(pending.approval.presentation).toMatchObject({
+        detail,
+        hasReviewEvidence: true,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      });
       expect(pending.canDecide).toBe(true);
       const shown = JSON.parse(expectDefined(pending.reviewEvidence, "full arguments")) as {
         content: string;
@@ -429,7 +445,8 @@ it("allows a participant's tool for the session from their next message", async 
   };
   await withInvitedGuestGateway(
     signal,
-    async ({ sender, invited, alice, carol, providerReplies, state }) => {
+    async (fixture) => {
+      const { sender, invited, alice, carol, providerReplies, state } = fixture;
       const { key } = await sender.request<{ key: string }>(
         "sessions.create",
         { agentId: "main", label: "Session grants", visibility: "shared", permissionMode: "full" },
@@ -541,6 +558,27 @@ it("allows a participant's tool for the session from their next message", async 
           actions: ["revoke"],
         }),
       ]);
+      const updated = await fixture.connectCreator(
+        "creator-updated-device",
+        [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE],
+        () => {},
+      );
+      type History = {
+        items: { id: string; decision?: string; presentation: Record<string, unknown> }[];
+      };
+      const granted = async (client: typeof sender) =>
+        (await client.request<History>("approval.history", {}, { signal })).items.find(
+          ({ id }) => id === grantCard.id,
+        );
+      const releasedHistory = await granted(sender);
+      expect(releasedHistory).toMatchObject({
+        decision: "allow-always",
+        presentation: { allowedDecisions: ["allow-once", "allow-always", "deny"] },
+      });
+      expect(releasedHistory?.presentation).not.toHaveProperty("scope");
+      expect((await granted(updated))?.presentation).toMatchObject({
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      });
 
       script = [
         (response) => writeToolCall(response, "write", { path: file("next.txt"), content: "NEXT" }),

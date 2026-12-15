@@ -13,7 +13,7 @@ vi.mock("../../state/user-profile-list.js", async (importOriginal) => ({
 
 const fixture = useTempSessionsFixture("openclaw-participant-tool-grants-");
 
-it("keeps participant tool grants only for the session id they were written under", async () => {
+it("keeps participant tool grants only for the transcript they were written under", async () => {
   const scope = { sessionKey: "agent:main:grants", storePath: fixture.storePath() };
   const entry = { sessionId: "first", updatedAt: Date.now() };
   await patchSessionEntryCore(scope, () => entry, {
@@ -23,7 +23,6 @@ it("keeps participant tool grants only for the session id they were written unde
   });
   const grant = (tool: string) =>
     updateSessionParticipantToolGrants(scope, {
-      expectedSessionId: "first",
       change: {
         kind: "add",
         grant: { profileId: "carol", tool, grantedBy: "alex", grantedAt: 1 },
@@ -41,7 +40,6 @@ it("keeps participant tool grants only for the session id they were written unde
   ]);
   await expect(
     updateSessionParticipantToolGrants(scope, {
-      expectedSessionId: "first",
       change: { kind: "remove", person: "carol", tool: "exec" },
       assertCurrent: () => {},
     }),
@@ -49,6 +47,8 @@ it("keeps participant tool grants only for the session id they were written unde
 
   await patchSessionEntryCore(scope, (current) => ({ ...current, sessionId: "second" }));
   expect(loadSessionEntry(scope)?.participantToolGrants).toBeUndefined();
-  await expect(grant("read")).rejects.toThrow("session changed");
   expect(listSessionParticipantGrantedTools(loadSessionEntry(scope), "carol")).toEqual([]);
+  await expect(grant("read")).resolves.toEqual({ changed: true, removed: [] });
+  expect(loadSessionEntry(scope)?.participantToolGrants?.sessionId).toBe("second");
+  expect(listSessionParticipantGrantedTools(loadSessionEntry(scope), "carol")).toEqual(["read"]);
 });

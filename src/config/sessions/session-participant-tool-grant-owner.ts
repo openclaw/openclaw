@@ -25,7 +25,7 @@ export function listSessionParticipantGrantedTools(
   ];
 }
 
-export type SessionParticipantToolGrantChange =
+type SessionParticipantToolGrantChange =
   | { kind: "add"; grant: SessionParticipantToolGrant }
   | { kind: "remove"; person: string; tool?: string };
 
@@ -60,7 +60,6 @@ function applyGrantChange(
 export async function updateSessionParticipantToolGrants(
   scope: SessionAccessScope,
   params: {
-    expectedSessionId: string;
     change: SessionParticipantToolGrantChange;
     assertCurrent: () => void;
   },
@@ -72,9 +71,6 @@ export async function updateSessionParticipantToolGrants(
     scope,
     (entry) => {
       inspected = true;
-      if (entry.sessionId !== params.expectedSessionId) {
-        throw new Error("session changed before participant tool grant change");
-      }
       if (entry.incognito === true) {
         if (params.change.kind === "add") {
           throw new Error("Incognito sessions do not keep participant tool grants.");
@@ -96,7 +92,7 @@ export async function updateSessionParticipantToolGrants(
     sessionEntryCommitGuardOptions(params.assertCurrent),
   );
   if (!inspected) {
-    throw new Error("session changed before participant tool grant change");
+    throw new Error("The session was not found, so its participant tool grants were not changed.");
   }
   return { changed, removed };
 }

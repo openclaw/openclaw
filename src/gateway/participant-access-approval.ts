@@ -83,12 +83,11 @@ export async function requestParticipantToolAccess(params: {
       cfg: context.getRuntimeConfig(),
       agentId: runtime.agentId,
       sessionKey: participation.sessionKey,
-      sessionId,
       profileId: participation.participantProfileId,
       tool,
     });
   } catch {
-    reject("This session changed before access could be requested.");
+    reject("This session's participant access could not be read, so access was not requested.");
     return true;
   }
   if (granted) {
@@ -164,7 +163,6 @@ export async function requestParticipantToolAccess(params: {
         context,
         agentId: runtime.agentId,
         sessionKey: participation.sessionKey,
-        sessionId,
         profileId: participation.participantProfileId,
         tool,
         grantedBy: creatorProfileId,

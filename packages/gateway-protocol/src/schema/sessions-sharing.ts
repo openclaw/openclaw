@@ -214,8 +214,5 @@ export type SessionMemberToolGrant = Static<typeof SessionMemberToolGrantSchema>
 export type SessionMemberToolGrantRevokeParams = Static<
   typeof SessionMemberToolGrantRevokeParamsSchema
 >;
-export type SessionMemberToolGrantRevokeResult = Static<
-  typeof SessionMemberToolGrantRevokeResultSchema
->;
 export type SessionSharingEvent = Static<typeof SessionSharingEventSchema>;
 export type SessionSharingEvidenceEvent = Static<typeof SessionSharingEvidenceEventSchema>;

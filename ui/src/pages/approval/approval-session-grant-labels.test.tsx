@@ -32,7 +32,7 @@ const page = {
     systemAgentEvidenceUnavailable: false,
   }),
   setHeading: () => {},
-  hasApprovalGrantAccess: () => true,
+  canDecide: () => true,
   hasGatewayConnection: () => true,
   resolvingDecision: () => null,
   resolveApproval: vi.fn(async () => {}),

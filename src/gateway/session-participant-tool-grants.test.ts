@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
+import { holdParticipationTool } from "../agents/participation-access-hold.js";
 import {
   filterParticipationTools,
-  holdParticipationTool,
   type ParticipationCeiling,
 } from "../agents/participation-ceiling.js";
 import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
@@ -17,8 +17,11 @@ vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
   readResidentUserProfileId: () => undefined,
 }));
 
-const requestAccess = vi.hoisted(() => vi.fn(async () => ({ status: "allowed" as const })));
-vi.mock("../agents/participation-access-request.js", () => ({
+const requestAccess = vi.hoisted(() =>
+  vi.fn(async () => ({ status: "allowed" as const, forSession: false })),
+);
+vi.mock("../agents/participation-access-request.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/participation-access-request.js")>()),
   requestParticipationToolAccess: requestAccess,
 }));
 

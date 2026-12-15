@@ -189,8 +189,6 @@ export function runExclusiveSharingMutation<T>(
   lifecycleStorePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  // Sharing and lifecycle mutations share one exact-row fence so authorization
-  // cannot change between archive's stop and commit boundaries.
   return runSessionMutation({
     diagnosticLabel: "sharing",
     target: captureSessionTarget({
