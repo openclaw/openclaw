@@ -178,9 +178,12 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(approval, "identified", labels)).toEqual({
       title: "Launch",
-      body: "Needs your approval.",
+      body: "Review this request in OpenClaw.",
     });
-    expect(renderNotificationCopy(approval, "private", labels).title).toBe("Approval requested");
+    expect(renderNotificationCopy(approval, "private", labels)).toEqual({
+      title: "Approval requested",
+      body: "Review this request in OpenClaw.",
+    });
     expect(
       renderNotificationCopy(
         approvalNotificationIntent({ approvalId: "a/1", terminal: true, canReceive: () => true }),
@@ -529,9 +532,11 @@ describe("detailed notification content", () => {
       canReceive: () => true,
       ...(detail ? { detail } : {}),
     });
-    expect(renderNotificationCopy(intent, "identified").body).toBe("Needs your approval.");
+    expect(renderNotificationCopy(intent, "identified").body).toBe(
+      "Review this request in OpenClaw.",
+    );
     expect(renderNotificationCopy(intent, "detailed").body).toBe(
-      "Needs your approval.\nCommand: pnpm test --filter gateway",
+      "Review this request in OpenClaw.\nCommand: pnpm test --filter gateway",
     );
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
       "Command: echo `date` *.log",
