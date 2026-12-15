@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
-import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
@@ -44,6 +43,8 @@ type ProfileCatalog = {
   modelId: string;
 };
 
+type ProfileRow = { id: string; compat?: { defaultThinkingLevel?: string } };
+
 function expectNoPrivateMarkers(value: unknown): void {
   if (value === null || typeof value !== "object") {
     return;
@@ -75,7 +76,7 @@ export async function expectPublishedProfileDefaults(
   assert(reference.ok);
   const before = reference.manifest;
   await using cache = createPluginCache();
-  await withPluginCache(cache, async () => {
+  const checkInstalledRows = await withPluginCache(cache, async () => {
     const loaded = loadPluginManifest(root);
     if (!loaded.ok) {
       throw new Error(loaded.error);
@@ -90,7 +91,7 @@ export async function expectPublishedProfileDefaults(
     );
     expect(target.compat?.defaultThinkingLevel).toBe(level);
     const expectedCompat = Object.fromEntries(models.map(({ id, compat }) => [id, compat]));
-    const checkRows = (rows: readonly Pick<ModelCatalogModel, "id" | "compat">[]) => {
+    const checkRows = (rows: readonly ProfileRow[]) => {
       expect(rows.map(({ id }) => id).toSorted()).toEqual(
         Object.keys(params.expectedDefaults).toSorted(),
       );
@@ -179,8 +180,9 @@ export async function expectPublishedProfileDefaults(
     expect(JSON.stringify(packaged)).toBe(packageBytes);
     expect(raw).toStrictEqual(rawBefore);
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(sourceBytes);
+    return checkRows;
   });
-  await expectInstalledProfileDefault({ ...params, level });
+  await expectInstalledProfileDefault({ ...params, level, checkInstalledRows });
 }
 
 function writeModule(root: string, entry: string, source: string) {
@@ -194,7 +196,11 @@ async function expectInstalledProfileDefault({
   provider: providerId,
   modelId,
   level,
-}: ProfileCatalog & { level: string }): Promise<void> {
+  checkInstalledRows,
+}: ProfileCatalog & {
+  level: string;
+  checkInstalledRows: (rows: readonly ProfileRow[]) => void;
+}): Promise<void> {
   const sourcePackageDir = path.join(repoRoot, "extensions", pluginDir);
   const sourcePlan = resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir: sourcePackageDir });
   assert(sourcePlan);
@@ -293,13 +299,13 @@ async function expectInstalledProfileDefault({
       expect(target.compat?.defaultThinkingLevel).toBe(level);
       const provider = buildEffectiveManifestProviderConfig(rows);
       expect(provider?.models.find((row) => row.id === target.id)?.compat).toEqual(target.compat);
+      assert(provider);
+      checkInstalledRows(rows);
+      checkInstalledRows(provider.models);
       const declared = installed.modelCatalog?.providers?.[providerId];
       assert(declared);
       expect(declared).toStrictEqual(source.manifest.modelCatalog?.providers?.[providerId]);
-      for (const row of [...declared.models, ...rows]) {
-        expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
-        expect(Object.getOwnPropertySymbols(row.compat ?? {})).toEqual([]);
-      }
+      checkInstalledRows(declared.models);
       expect(
         resolveThinkingSelectionForModel({
           provider: providerId,
