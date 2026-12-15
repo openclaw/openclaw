@@ -203,6 +203,7 @@ export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
   requireEffective?: boolean;
   requireLoadedCommand?: boolean;
+  requireExclusiveState?: true;
   loadForInspection?: GatewayServiceReadOptions["loadForInspection"];
   systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"];
   validateEnvBeforeStatusRead?: (

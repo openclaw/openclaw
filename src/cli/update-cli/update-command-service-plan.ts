@@ -358,6 +358,7 @@ export function readGatewayServiceStateForUpdate(
       env,
       requireEffective: true,
       requireLoadedCommand: true,
+      requireExclusiveState: true,
       loadForInspection,
       validateEnvBeforeStatusRead: assertGatewayServiceManagementAllowedForUpdate,
       timeoutMs,
