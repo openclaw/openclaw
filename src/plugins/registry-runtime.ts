@@ -5,7 +5,7 @@ import { readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DecisionEvaluateOptions } from "../decisions/execution-types.js";
 import {
-  createPluginBlobRuntimeStore,
+  createPluginBlobStore,
   type OpenBlobStoreOptions,
 } from "../plugin-state/plugin-blob-store.js";
 import { createPluginStateRuntimeStores } from "../plugin-state/plugin-state-store.js";
@@ -237,7 +237,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return {
             ...baseState,
             openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) =>
-              createPluginBlobRuntimeStore<TMetadata>(pluginId, options, assertStateRuntimeCurrent),
+              createPluginBlobStore<TMetadata>(pluginId, options, assertStateRuntimeCurrent),
             ...createPluginStateRuntimeStores(pluginId, assertStateRuntimeCurrent, () =>
               capturePluginStateOperationModuleSource(
                 getPluginInstance(record),

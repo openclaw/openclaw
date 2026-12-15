@@ -341,7 +341,7 @@ keep the existing synchronous fallback.
     while the drain still owns the claim, shutdown reports the error and retains
     that ownership.
 
-    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, and `openChannelIngressDrain` are available to every loaded plugin, including workspace plugins, `plugins.load.paths`, and linked installs. The retained `openKeyedStore` and `openSyncKeyedStore` compatibility openers have the same availability. The runtime binds each handle to the calling plugin instance and namespace. After a successor is published or that instance retires, old keyed and Blob handles and openers reject new operations, even while an admitted invocation of the old generation drains. Keyed and Blob writes check the plugin instance once, when they start, and a queued write checks it when it leaves the queue for the SQLite writer. Once admitted, replacement alone does not roll back the write; database authority and bound action or session checks still apply at commit. The existing writer ordering lets a successor's later write win, and committed writes keep their results. Namespace option consistency remains unchanged during replacement and staged activation. Existing quotas, retention and overflow policies, scope checks, and worker ownership still apply. This requires no provenance repair or data migration.
+    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, and `openChannelIngressDrain` are available to every loaded plugin, including workspace plugins, `plugins.load.paths`, and linked installs. The retained `openKeyedStore` and `openSyncKeyedStore` compatibility openers have the same availability. The runtime binds each handle to the calling plugin instance and namespace. After a successor is published or that instance retires, old keyed and Blob handles and openers reject new operations, even while an admitted invocation of the old generation drains. Keyed and Blob operations check plugin lifetime when they start, including when queued work reaches the writer. Once admitted, replacement alone does not roll back the write; database authority and bound action or session checks still apply at commit. The existing writer ordering lets a successor's later write win, and committed writes keep their results. Namespace option consistency remains unchanged during replacement and staged activation. Existing quotas, retention and overflow policies, scope checks, and worker ownership still apply. This requires no provenance repair or data migration.
 
     `plugins inspect` and startup provenance warnings still report trust information. Trust remains required for hook agent turns and Gateway scope elevation; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused) for those capabilities.
 
@@ -449,7 +449,8 @@ without requiring a separate action; its optional authority adds the action's
 revocation checks. Worker completion includes committed fact installation.
 
 `observe` and a comparison conflict return observations without committing the
-requested mutation; they also require current authority when returning that data.
+requested mutation. Returning that data still requires current action authority.
+Plugin replacement alone does not discard an admitted read or conflict result.
 
 A refusal before the commit grant rolls back the mutation. Once commit is
 authorized, later revocation does not turn the settled write into a refusal.

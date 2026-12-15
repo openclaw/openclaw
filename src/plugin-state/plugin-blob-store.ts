@@ -218,7 +218,7 @@ function createPluginBlobStoreInternal<TMetadata>(
   };
 }
 
-export function createPluginBlobRuntimeStore<TMetadata>(
+export function createPluginBlobStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   assertActive: () => void,

@@ -234,31 +234,12 @@ async function registerRegistryEntries<T extends { id: string }>(params: {
   );
 }
 
-async function deletePersistentEntry<T extends { id: string }>(params: {
-  id: string;
-  openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
-}): Promise<boolean> {
-  const state = getDiscordComponentRegistryPersistenceState();
-  state.persistentRegistryDisabled = false;
-  const store = params.openStore(state);
-  if (!store) {
-    return false;
-  }
-  try {
-    await store.delete(params.id);
-    return true;
-  } catch (error) {
-    disablePersistentComponentRegistry(state, error);
-    return false;
-  }
-}
-
 function resolveComponentConsumptionIds(entry: DiscordComponentEntry): string[] {
   if (!entry.consumptionGroupId) {
     return [entry.id];
   }
   const ids = entry.consumptionGroupEntryIds?.filter((id) => typeof id === "string" && id) ?? [];
-  return ids.length > 0 ? uniqueStrings(ids) : [entry.id];
+  return uniqueStrings([entry.id, ...ids]);
 }
 
 async function resolvePersistentRegistryEntry<T extends { id: string }>(params: {
@@ -349,7 +330,8 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
   return discordComponentRegistryState.withRegistryLock(async () => {
     const entries = discordComponentRegistryState.componentEntries;
     const entry = await resolveRegistryEntry({
-      ...params,
+      id: params.id,
+      consume: false,
       entries,
       openStore: getPersistentComponentStore,
     });
@@ -359,21 +341,22 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
     const ids = resolveComponentConsumptionIds(entry);
     const durableIds = ids.filter((id) => {
       const sibling = entries.get(id);
-      return (
-        id !== params.id &&
-        (!sibling || !discordComponentRegistryState.memoryOnlyEntries.has(sibling))
-      );
+      return !sibling || !discordComponentRegistryState.memoryOnlyEntries.has(sibling);
     });
-    const settled = await Promise.all(
-      durableIds.map((id) => deletePersistentEntry({ id, openStore: getPersistentComponentStore })),
-    );
-    if (!settled.every(Boolean)) {
-      if (!entries.has(params.id)) {
-        entries.set(params.id, entry);
+    if (durableIds.length) {
+      const state = getDiscordComponentRegistryPersistenceState();
+      state.persistentRegistryDisabled = false;
+      const store = getPersistentComponentStore(state);
+      if (!store) {
+        return null;
       }
-      return null;
+      try {
+        await store.deleteKeys!(durableIds);
+      } catch (error) {
+        disablePersistentComponentRegistry(state, error);
+        return null;
+      }
     }
-    entries.delete(params.id);
     for (const id of ids) {
       entries.delete(id);
     }

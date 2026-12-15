@@ -29,7 +29,7 @@ vi.mock("../infra/tmp-openclaw-dir.js", async (importOriginal) => ({
 }));
 vi.mock("../plugin-state/plugin-blob-store.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugin-state/plugin-blob-store.js")>();
-  return { ...actual, createPluginBlobRuntimeStore: vi.fn(actual.createPluginBlobRuntimeStore) };
+  return { ...actual, createPluginBlobStore: vi.fn(actual.createPluginBlobStore) };
 });
 
 afterEach(() => {
@@ -68,8 +68,8 @@ it.each([false, true])(
         registerTestPlugin({ registry: builder, config, record, register }),
       );
       markPluginRegistryActive(builder.registry);
-      const opened = vi.mocked(blobs.createPluginBlobRuntimeStore).mock.results.at(-1);
-      const openedArgs = vi.mocked(blobs.createPluginBlobRuntimeStore).mock.calls.at(-1);
+      const opened = vi.mocked(blobs.createPluginBlobStore).mock.results.at(-1);
+      const openedArgs = vi.mocked(blobs.createPluginBlobStore).mock.calls.at(-1);
       assert(openedArgs, "Diffs did not open its registered Blob namespace");
       assert(opened?.type === "return", "Diffs did not open its registered Blob store");
       const store = opened.value;

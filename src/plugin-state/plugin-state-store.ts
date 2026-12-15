@@ -211,7 +211,6 @@ function createAsyncKeyedStore<T>(
     assertPluginActive?.();
     assertActive?.();
   };
-  assertStoreActive();
   const scope = {
     pluginId: prepared.pluginId,
     namespace: prepared.namespace,

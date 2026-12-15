@@ -126,11 +126,8 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     assertActive?.();
     assertCurrent?.();
   };
-  const assertAdmission = () => {
-    assertPluginActive?.();
-    assertActionCurrent();
-  };
-  assertAdmission?.();
+  assertPluginActive?.();
+  assertActionCurrent();
   const databasePath =
     capturedContext?.admission.databasePath ?? resolveOpenClawStateSqlitePath(env ?? process.env);
   const description = pluginStateWorkerOperations[command.type];
@@ -169,7 +166,8 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     }
     if (order?.ready) {
       await order.ready;
-      assertAdmission?.();
+      assertPluginActive?.();
+      assertActionCurrent();
     }
     const readOperation =
       typedCommand.type === "pluginState.executeOperation" &&
@@ -211,6 +209,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             ]
           : [typedCommand.input];
       if (scopes.length <= PLUGIN_STATE_RESIDENT_NAMESPACES) {
+        let waitedForNamespace = false;
         for (const scope of scopes) {
           const loading = ensurePluginStateNamespace(identity, scope, async (maxBytes) => {
             const loader = pluginStateWorkerOperations["pluginState.loadNamespace"];
@@ -241,6 +240,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             }
           });
           if (loading) {
+            waitedForNamespace = true;
             try {
               await loading;
             } catch (error) {
@@ -263,8 +263,11 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
               throw error;
             }
             operationStarted = true;
-            assertAdmission?.();
+            assertActionCurrent();
           }
+        }
+        if (waitedForNamespace) {
+          assertPluginActive?.();
         }
         const rows = scopes.map((scope) =>
           typedCommand.type === "pluginState.clearRuntimeHealth" ||
@@ -279,7 +282,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           operationStarted = true;
           context.admission.assertCurrent();
           assertStateDatabaseReadAllowed(databasePath);
-          assertAdmission?.();
+          assertActionCurrent();
           const view = rows[0]!;
           const postgres = context.databaseEngineSelection?.effectiveEngines.state === "postgres";
           switch (typedCommand.type) {
@@ -409,13 +412,14 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           signal,
           current: true,
           preferIndependentWarmRead: true,
+          admitRead: assertPluginActive,
           mapError(error, phase) {
             operationStarted = phase === "read";
             return error;
           },
         },
       );
-      assertAdmission?.();
+      assertActionCurrent();
       if (!reply) {
         return missing!();
       }
@@ -451,10 +455,25 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       return result.value as PluginStateWorkerRequests[Key]["output"];
     };
     if (missing) {
+      const needsRead =
+        typedCommand.type === "pluginState.executeOperation" &&
+        !typedCommand.input.namespaceSnapshots;
       const result = await runOpenClawStateWorkerOperation(context, operation, {
         signal,
         existingOnly: true,
-        assertCurrent: assertAdmission,
+        assertCurrent: assertActionCurrent,
+        createAdmission:
+          needsRead && assertPluginActive
+            ? () => {
+                assertPluginActive();
+                return {
+                  nativeLocations: [databasePath],
+                  admission: createSqliteWorkerOperationAdmission(() => {
+                    throw new Error("Read-only plugin state operations cannot write");
+                  }),
+                };
+              }
+            : undefined,
       });
       assertActive?.();
       return result === undefined ? missing() : result;
@@ -505,7 +524,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       return existingOnly.missing();
     }
     if (isObservation?.(result)) {
-      assertAdmission?.();
+      assertActionCurrent();
     }
     return result;
   } catch (error) {
@@ -637,9 +656,9 @@ export async function lookupManyPluginStateInWorker(
 ): Promise<Array<Result<unknown, PluginStateStoreError>>> {
   const { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal, ...input } =
     params;
-  assertPluginActive?.();
-  params.assertActive?.();
   if (input.keys.length === 0) {
+    assertPluginActive?.();
+    assertActive?.();
     return [];
   }
   input.keys = [...input.keys];

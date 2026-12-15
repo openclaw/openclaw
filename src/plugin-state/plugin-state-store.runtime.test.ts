@@ -11,7 +11,10 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as mutationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import type { OpenClawConfig, OpenClawPluginToolContext } from "../plugin-sdk/plugin-entry.js";
-import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
+import {
+  preparePluginStateGuard,
+  preparePluginStateRead,
+} from "../plugin-sdk/plugin-state-runtime.js";
 import { createPluginStateKeyedStore as createPublishedPluginStateKeyedStore } from "../plugin-sdk/plugin-state-store-runtime.js";
 import {
   createPluginStateKeyedStoreForTests,
@@ -604,6 +607,94 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
+
+  it("returns an admitted comparison conflict when the plugin retires", async ({
+    state: _state,
+  }) => {
+    const previous = setup("comparison-retirement");
+    const store = previous.runtime.openKeyedStoreV2<string>(keyedOptions);
+    const { comparison } = await store.observe!("key");
+    await store.register("key", "current");
+    replacementAdmission.observe = (stage) => {
+      if (stage === "transaction") {
+        markPluginRegistryRetired(previous.registry.registry);
+      }
+    };
+    try {
+      await expect(
+        store.compareAndApply!("key", comparison, { operation: "update", action: "keep" }),
+      ).resolves.toMatchObject({ status: "conflict", current: { value: "current" } });
+      await expect(store.lookup("key")).rejects.toThrow(/runtime is no longer active/u);
+    } finally {
+      replacementAdmission.observe = undefined;
+    }
+  });
+
+  it("keeps pending successor values out of retired guard predicates", async ({
+    state: _state,
+  }) => {
+    const previous = setup("guard-retirement");
+    const options = { ...keyedOptions, overflowPolicy: "reject-new" as const };
+    const old = previous.runtime.openKeyedStore<string>(options);
+    await old.register("key", "before");
+    const observed: (string | undefined)[] = [];
+    const guard = await preparePluginStateGuard(old, "key", (value) => observed.push(value));
+    markPluginRegistryRetired(previous.registry.registry);
+    const next = setup(previous.record.id).runtime.openKeyedStore<string>(options);
+    const current = await next.observe!("key");
+    const pending = next.compareAndApply!("key", current.comparison, {
+      operation: "update",
+      action: "set",
+      value: "successor",
+    });
+    try {
+      expect(() => guard!.assertCurrent()).toThrow(/runtime is no longer active/u);
+      expect(observed).toEqual([]);
+    } finally {
+      guard?.release();
+      await pending;
+    }
+    await expect(preparePluginStateRead(old, "key")).rejects.toThrow(
+      /runtime is no longer active/u,
+    );
+  });
+
+  it("refuses a Blob read waiting for storage when the plugin retires", async ({
+    state: _state,
+  }) => {
+    const access = await import("../infra/gateway-state-owner.js");
+    const previous = setup("pending-blob");
+    const store = previous.runtime.openBlobStore<string>(blobOptions);
+    await store.register("key", new Uint8Array([1]), "before");
+    const started = createDeferredCore();
+    const release = createDeferredCore();
+    const prepare = access.prepareStateDatabaseReadAccess;
+    const gate = vi
+      .spyOn(access, "prepareStateDatabaseReadAccess")
+      .mockImplementationOnce(async (admission) => {
+        started.resolve();
+        await release.promise;
+        return prepare(admission);
+      });
+    const pending = store.lookup("key");
+    try {
+      await started.promise;
+      markPluginRegistryRetired(previous.registry.registry);
+      const next = setup(previous.record.id).runtime.openBlobStore<string>(blobOptions);
+      await next.register("key", new Uint8Array([2]), "successor");
+      release.resolve();
+      await expect(pending).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          message: expect.stringMatching(/runtime is no longer active/u),
+        }),
+      });
+    } finally {
+      release.resolve();
+      gate.mockRestore();
+      await Promise.allSettled([pending]);
+    }
+  });
+
   it.for([true, false])(
     "refuses fresh state work while a superseded managed invocation drains (global=%s)",
     async (activateGlobalSideEffects, { state: _state }) => {

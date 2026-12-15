@@ -439,7 +439,7 @@ describe("discord component registry", () => {
       register: vi.fn().mockResolvedValue(undefined),
       lookup: vi.fn(),
       consume: vi.fn(),
-      delete: vi.fn(),
+      deleteKeys: vi.fn(),
     };
   }
 

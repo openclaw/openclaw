@@ -71,7 +71,11 @@ function store<T extends { id: string }>() {
       rows.delete(id);
       return row;
     },
-    delete: async (id: string) => rows.delete(id),
+    deleteKeys: async (ids: readonly string[]) => {
+      for (const id of ids) {
+        rows.delete(id);
+      }
+    },
   } satisfies DiscordRegistryStore<T>;
 }
 
@@ -120,10 +124,10 @@ it.each([false, true])(
       registry.componentEntries.clear();
     }
     const deleted = gate();
-    const remove = components.delete;
-    vi.spyOn(components, "delete").mockImplementation(async (id) => {
+    const remove = components.deleteKeys;
+    vi.spyOn(components, "deleteKeys").mockImplementation(async (ids) => {
       await deleted.wait();
-      return remove(id);
+      await remove(ids);
     });
     const first = track(resolveComponent({ id: "confirm" }));
     let sibling: Promise<DiscordComponentEntry | null> | undefined;

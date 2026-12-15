@@ -271,7 +271,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         preparedEmptyShortcut ||= result.emptyShortcut === true;
         validUntil = result.validUntil;
         if (writes.length === 0) {
-          assertActive();
+          assertActionCurrent();
         }
         const receipt = {
           // SAFETY: The registered handler owns this discriminated operation's output contract.

@@ -285,7 +285,6 @@ it("delivers a persisted modal only once across a failed delete and replacement"
   await a.dispose();
   const b = f.instance();
   const second = await b.run(() => resolveModal({ id: "once" }));
-  expect([first, second].filter(Boolean)).toHaveLength(1);
   expect(first).toBeNull();
   expect(other).toBeNull();
   expect(second).toMatchObject({ id: "once" });
@@ -325,6 +324,7 @@ it.each([false, true])(
     } finally {
       db.exec("DROP TRIGGER reject_discord_component_delete");
     }
+    clearProjection();
     expect(await a.run(() => resolveComponent({ id: "confirm", consume: false }))).toMatchObject({
       id: "confirm",
     });
@@ -332,8 +332,6 @@ it.each([false, true])(
     const b = f.instance();
     const second = await b.run(() => resolveComponent({ id: "cancel" }));
     const nextSingle = await b.run(() => resolveComponent({ id: "single" }));
-    expect([first, second].filter(Boolean)).toHaveLength(1);
-    expect([single, nextSingle].filter(Boolean)).toHaveLength(1);
     expect(first).toBeNull();
     expect(single).toBeNull();
     expect(second).toMatchObject({ id: "cancel" });
