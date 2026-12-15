@@ -1086,7 +1086,7 @@ jobs:
 
       - name: Checkout trusted CI harness
         if: ${{ steps.checkout_ref.outputs.sha != github.workflow_sha }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: &ci_checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: *workflow_sha
           path: .ci-harness
@@ -1426,7 +1426,7 @@ jobs:
 
       - name: Ensure preflight base commit
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        uses: ./.ci-harness/.github/actions/ensure-base-commit
+        uses: &ci_ensure_base_commit ./.ci-harness/.github/actions/ensure-base-commit
         with:
           base-sha: *diff_base
           fetch-ref: &base_fetch_ref ${{ github.event_name == 'push' && github.ref_name || github.event.pull_request.base.ref }}
@@ -1579,7 +1579,7 @@ jobs:
 
       - name: Restore exact dependency cache
         if: steps.runner_profile.outputs.effective_runner_backend != 'boat' && steps.runner_profile.outputs.placement_runner_backend != 'github' && !contains(fromJSON('["hybrid","runson"]'), steps.runner_profile.outputs.placement_runner_backend) && github.repository == 'openclaw/openclaw' && steps.manifest.outputs.run_node == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: &ci_setup_node_env ./.ci-harness/.github/actions/setup-node-env
         with:
           cache-mode: ${{ steps.candidate_trust.outputs.cache_mode }}
           dependency-cache: "true"
@@ -1597,7 +1597,7 @@ jobs:
     steps:
       - name: Checkout
         if: github.event_name != 'workflow_dispatch' || inputs.target_ref == ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *ci_checkout
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -1623,7 +1623,7 @@ jobs:
 
       - name: Checkout trusted CI harness
         if: steps.security_harness.outputs.reused != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *ci_checkout
         with:
           ref: *workflow_sha
           path: .ci-harness
@@ -1659,7 +1659,7 @@ jobs:
 
       - name: Ensure security base commit
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        uses: ./.ci-harness/.github/actions/ensure-base-commit
+        uses: *ci_ensure_base_commit
         with:
           base-sha: *diff_base
           fetch-ref: *base_fetch_ref
@@ -1721,7 +1721,7 @@ jobs:
       - name: Setup protocol coverage compatibility dependencies
         id: protocol_dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.checkout_revision != github.workflow_sha }}
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
           install-bun: "false"
@@ -1793,7 +1793,7 @@ jobs:
       - name: Setup differential guard dependencies
         id: guard_setup
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: restore
           install-bun: "false"
@@ -1802,7 +1802,7 @@ jobs:
         id: guard_ripgrep
         if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.OPENCLAW_CI_ON_PUSH != 'true' }}
         timeout-minutes: 10
-        uses: ./.ci-harness/.github/actions/setup-ripgrep
+        uses: &ci_setup_ripgrep ./.ci-harness/.github/actions/setup-ripgrep
 
       - name: Check main push ratchets and protocol additions
         if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && steps.guard_ripgrep.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.OPENCLAW_CI_ON_PUSH != 'true' }}
@@ -1814,7 +1814,7 @@ jobs:
       - name: Setup pinned Bun for main push regressions
         id: push_test_bun
         if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: &ci_setup_test_bun ./.ci-harness/.github/actions/setup-test-bun
         with:
           cache-mode: restore
 
@@ -1849,7 +1849,7 @@ jobs:
       - &build_artifacts_node_setup
         name: Setup Node environment
         id: node_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: &cache_mode ${{ needs.preflight.outputs.cache_mode }}
           install-bun: "true"
@@ -1882,7 +1882,7 @@ jobs:
       - name: Restore dist build cache
         id: dist_build_cache
         if: needs.preflight.outputs.cache_mode != 'off'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: &ci_cache_restore actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             dist/
@@ -1911,7 +1911,7 @@ jobs:
       - name: Save build-all cache
         if: ${{ success() && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && !inputs.release_gate && needs.preflight.outputs.candidate_trust == 'main' && needs.preflight.outputs.cache_write_allowed == 'true' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.frozen_target != 'true' && needs.preflight.outputs.compatibility_target != 'true' && steps.dist_build.outcome == 'success' && steps.node_setup.outputs.build-all-cache-key != '' }}
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: &ci_cache_save actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .artifacts/build-all-cache
           key: ${{ steps.node_setup.outputs.build-all-cache-key }}
@@ -2165,7 +2165,7 @@ jobs:
         id: built_worker_cache
         if: ${{ !cancelled() && steps.built_verification_ready.outcome == 'success' && needs.preflight.outputs.cache_mode != 'off' && runner.os == 'Linux' && ((needs.preflight.outputs.run_proof_tier == 'true' && needs.preflight.outputs.run_checks == 'true') || needs.preflight.outputs.run_checks_node_core_dist == 'true' || needs.preflight.outputs.run_built_source_verifiers == 'true') }}
         continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: .artifacts/vitest-worker-cache/run-cache-0
           key: ${{ github.repository }}-vitest-workers-built-v1-protected-${{ steps.node_setup.outputs.node-toolchain-cache-key }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2488,7 +2488,7 @@ jobs:
       - &linux_node_setup_step
         name: Setup Node environment
         id: node_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           install-bun: "false"
@@ -2562,7 +2562,7 @@ jobs:
       - *linux_node_checkout_step
       - name: Setup Node environment
         id: node_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           node-version: "24.22.1"
@@ -2582,7 +2582,7 @@ jobs:
       - name: Setup pinned Bun test runtime
         id: ui_bun
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && contains(fromJSON('["bun-all","dual-all"]'), needs.preflight.outputs.ui_test_runtime_policy) }}
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
@@ -2670,7 +2670,7 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           node-version: "24.22.1"
@@ -2896,7 +2896,7 @@ jobs:
       - *linux_node_checkout_step
       - name: Setup Node environment
         id: node_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           node-version: "24.22.1"
@@ -3099,7 +3099,7 @@ jobs:
       - *linux_node_checkout_step
       - name: Setup Node environment
         id: node_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           node-version: "24.22.1"
@@ -3182,7 +3182,7 @@ jobs:
       - name: Install ripgrep for baseline ratchets
         if: runner.os == 'Linux'
         timeout-minutes: 10
-        uses: ./.ci-harness/.github/actions/setup-ripgrep
+        uses: *ci_setup_ripgrep
 
       - name: Run baseline ratchets
         timeout-minutes: 12
@@ -3279,7 +3279,7 @@ jobs:
         run: *prepare_ratchet_merge
 
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
@@ -3290,7 +3290,7 @@ jobs:
       - name: Setup pinned Bun parity runtime
         id: bun_setup
         if: startsWith(matrix.task, 'release-lint-')
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
@@ -3452,7 +3452,7 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: *owned_checkout_run
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           install-bun: "false"
@@ -3499,7 +3499,7 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           install-bun: "false"
@@ -3510,7 +3510,7 @@ jobs:
         id: runtime-download
         if: needs.qa-smoke-runtime.outputs.artifact_id != '' && needs.qa-smoke-runtime.outputs.attempt == github.run_attempt
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: &ci_download_artifact actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.qa-smoke-runtime.outputs.artifact_id }}
           path: .artifacts/ci-qa-runtime
@@ -3692,7 +3692,7 @@ jobs:
       - *linux_node_checkout_step
       - &contract_node_setup_step
         name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           install-bun: "false"
@@ -3772,7 +3772,7 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
@@ -3838,7 +3838,7 @@ jobs:
           findmnt -T /tmp -o TARGET,SOURCE,FSTYPE
 
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
@@ -3860,7 +3860,7 @@ jobs:
 
       - name: Setup pinned Bun test runtime
         if: matrix.requires_bun == true
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
@@ -3895,7 +3895,7 @@ jobs:
       - name: Restore docs i18n Go cache
         id: docs-i18n-go-cache
         if: matrix.requires_go == true && needs.preflight.outputs.cache_mode != 'off'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: ${{ steps.docs-i18n-go-cache-key.outputs.paths }}
           key: ${{ steps.docs-i18n-go-cache-key.outputs.key }}
@@ -3906,7 +3906,7 @@ jobs:
 
       - name: Checkout trusted Node shard runner
         if: ${{ hashFiles('scripts/ci-run-node-test-shard.mts') == '' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *ci_checkout
         with:
           ref: *workflow_sha
           path: .ci-workflow
@@ -3943,7 +3943,7 @@ jobs:
       - name: Install ripgrep for native grep tests
         if: matrix.requires_ripgrep == true && runner.os == 'Linux'
         timeout-minutes: 10
-        uses: ./.ci-harness/.github/actions/setup-ripgrep
+        uses: *ci_setup_ripgrep
 
       - name: Install strace for the Code Mode thread test
         if: matrix.requires_strace == true && runner.os == 'Linux'
@@ -4029,7 +4029,7 @@ jobs:
       - name: Download adaptive CI priors
         if: ${{ github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.run_id, '0'))) }}
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: *ci_download_artifact
         with:
           name: ci-adaptive-priors-${{ github.run_id }}-${{ github.run_attempt }}
           path: .artifacts
@@ -4120,7 +4120,7 @@ jobs:
 
       - name: Save docs i18n Go cache
         if: always() && matrix.requires_go == true && needs.preflight.outputs.cache_write_allowed == 'true' && steps.docs-i18n-go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: ${{ steps.docs-i18n-go-cache-key.outputs.paths }}
           key: ${{ steps.docs-i18n-go-cache.outputs.cache-primary-key }}
@@ -4146,13 +4146,13 @@ jobs:
       - *linux_node_checkout_step
       - name: Ensure extension lint comparison base
         if: github.event_name == 'pull_request' && contains(fromJSON('["affected","full"]'), fromJSON(needs.preflight.outputs.check_plan_input_json).extensionLintMode)
-        uses: ./.ci-harness/.github/actions/ensure-base-commit
+        uses: *ci_ensure_base_commit
         with:
           base-sha: ${{ needs.preflight.outputs.diff_base_revision }}
           fetch-ref: ${{ github.event.pull_request.base.ref }}
       - name: Setup Node environment
         id: check_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
@@ -4205,7 +4205,7 @@ jobs:
       - name: Setup Node environment
         if: steps.npm-lock-scope.outputs.skip != 'true'
         id: check_setup
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with: &semantic_node_inputs
           semantic-checks: "true"
           cache-mode: *cache_mode
@@ -4215,7 +4215,7 @@ jobs:
       - name: Setup pinned Bun parity runtime
         id: bun_setup
         if: matrix.task == 'lint'
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
@@ -4235,7 +4235,7 @@ jobs:
 
       - name: Cache extension package boundary artifacts for hosted lint
         if: needs.preflight.outputs.cache_mode != 'off' && matrix.task == 'lint' && steps.extension-boundary-inputs.outputs.enabled == 'true' && (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid')
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: &ci_sdk_declarations ./.ci-harness/.github/actions/sdk-declarations
         with: &sdk_main_restore_inputs
           mode: restore-main
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
@@ -4325,24 +4325,24 @@ jobs:
       - *linux_node_checkout_step
       - &semantic_node_setup_step
         name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with: *semantic_node_inputs
 
       - name: Setup pinned Bun parity runtime
         id: bun_setup
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
       - name: Cache extension package boundary artifacts for hosted core lint
         id: sdk-boundary-cache
         if: (needs.preflight.outputs.shared_sdk_declarations != 'true' || (!matrix.lint_selection_json && matrix.requires_sdk_declarations != true)) && toJSON(matrix.requires_sdk_declarations) != 'false' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.runner_profile == 'github' && !inputs.release_gate
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with: *sdk_main_restore_inputs
 
       - name: Restore this run's prepared SDK for selected extension lint
         if: needs.preflight.outputs.shared_sdk_declarations == 'true' && matrix.requires_sdk_declarations == true
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with:
           mode: restore-run
           artifact-id: ${{ needs.check-extension-package-boundary.outputs.artifact_id }}
@@ -4412,7 +4412,7 @@ jobs:
         name: Save hosted SDK boundary cache
         if: success() && runner.environment == 'github-hosted' && matrix.stripe == 1 && !matrix.lint_selection_json
         continue-on-error: true
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with: &sdk_main_save_inputs
           mode: save-main
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
@@ -4443,7 +4443,7 @@ jobs:
       - &plain_node_setup_step
         name: Setup Node environment
         id: node-env
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
@@ -4451,19 +4451,19 @@ jobs:
 
       - name: Setup pinned Bun parity runtime
         id: bun_setup
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
 
       - name: Restore extension package boundary artifacts
         id: sdk-boundary-cache
         if: needs.preflight.outputs.shared_sdk_declarations != 'true'
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with: *sdk_main_restore_inputs
 
       - name: Restore this run's prepared SDK
         if: needs.preflight.outputs.shared_sdk_declarations == 'true'
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with:
           mode: restore-run
           artifact-id: ${{ needs.check-extension-package-boundary.outputs.artifact_id }}
@@ -4563,13 +4563,13 @@ jobs:
       - *linux_node_checkout_step
       - name: Ensure additional check comparison base
         if: (matrix.group == 'extension-package-boundary' && github.event_name == 'pull_request') || (matrix.group == 'plugin-sdk-api-diff' && github.event_name == 'workflow_dispatch')
-        uses: ./.ci-harness/.github/actions/ensure-base-commit
+        uses: *ci_ensure_base_commit
         with:
           base-sha: *ci_diff_base
           fetch-ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || github.event.repository.default_branch }}
       - name: Ensure Plugin SDK API diff head commit
         if: matrix.group == 'plugin-sdk-api-diff' && github.event_name == 'workflow_dispatch'
-        uses: ./.ci-harness/.github/actions/ensure-base-commit
+        uses: *ci_ensure_base_commit
         with:
           base-sha: ${{ needs.preflight.outputs.diff_head_revision }}
           fetch-ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_gate && format('refs/pull/{0}/merge', inputs.pull_request_number) || github.event_name == 'pull_request' && github.event.pull_request.base.ref || github.event.repository.default_branch }}
@@ -4578,7 +4578,7 @@ jobs:
       - name: Setup pinned Bun parity runtime
         id: bun_setup
         if: matrix.group == 'boundaries'
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: *cache_mode
 
@@ -4591,7 +4591,7 @@ jobs:
       - name: Cache extension package boundary artifacts
         id: extension-package-boundary-cache
         if: needs.preflight.outputs.cache_mode != 'off' && matrix.group == 'extension-package-boundary' && steps.extension-boundary-inputs.outputs.enabled == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: &boundary_paths |
             packages/plugin-sdk/dist
@@ -4606,7 +4606,7 @@ jobs:
       - name: Restore shared SDK declarations
         id: sdk-boundary-cache
         if: matrix.group == 'extension-package-boundary'
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with: *sdk_main_restore_inputs
 
       - name: Run additional check shard
@@ -4644,7 +4644,7 @@ jobs:
       - name: Save compiled extension package boundary artifacts
         if: ${{ success() && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && !inputs.release_gate && needs.preflight.outputs.candidate_trust == 'main' && needs.preflight.outputs.cache_write_allowed == 'true' && needs.preflight.outputs.cache_mode != 'off' && needs.preflight.outputs.frozen_target != 'true' && needs.preflight.outputs.compatibility_target != 'true' && matrix.group == 'extension-package-boundary' && steps.extension-boundary-inputs.outputs.enabled == 'true' && steps.extension-package-boundary-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: *boundary_paths
           key: ${{ steps.extension-package-boundary-cache.outputs.cache-primary-key }}
@@ -4652,7 +4652,7 @@ jobs:
       - name: Save shared SDK declarations
         if: success() && matrix.group == 'extension-package-boundary'
         continue-on-error: true
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with: *sdk_main_save_inputs
 
       - name: Upload Plugin SDK API diff
@@ -4676,16 +4676,16 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Ensure boundary comparison base
-        uses: ./.ci-harness/.github/actions/ensure-base-commit
+        uses: *ci_ensure_base_commit
         with:
           base-sha: ${{ needs.preflight.outputs.diff_base_revision }}
           fetch-ref: ${{ github.event.pull_request.base.ref }}
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with: *semantic_node_inputs
       - name: Restore shared SDK declarations
         id: prepare_sdk
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with: *sdk_main_restore_inputs
       - name: Check selected package boundaries
         if: ${{ !cancelled() && steps.prepare_sdk.outcome == 'success' }}
@@ -4701,7 +4701,7 @@ jobs:
       - name: Publish this run's prepared SDK
         id: publish-sdk
         if: ${{ !cancelled() && steps.prepare_sdk.outcome == 'success' }}
-        uses: ./.ci-harness/.github/actions/sdk-declarations
+        uses: *ci_sdk_declarations
         with:
           mode: publish-run
 
@@ -4772,7 +4772,7 @@ jobs:
       - name: Setup pinned Bun parity runtime
         id: bun_setup
         if: needs.preflight.outputs.run_format_check == 'true'
-        uses: ./.ci-harness/.github/actions/setup-test-bun
+        uses: *ci_setup_test_bun
         with:
           cache-mode: *cache_mode
 
@@ -5098,7 +5098,7 @@ jobs:
       - name: Setup Node environment for Apple assets
         id: macos-node-assets
         if: matrix.phase != 'mlx' && hashFiles('scripts/prepare-apple-mermaid.mjs') != ''
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache-mode: off
@@ -5143,7 +5143,7 @@ jobs:
         name: Restore Apple Mermaid assets
         if: steps.apple-mermaid-inputs.outputs.key != '' && needs.preflight.outputs.cache_mode != 'off'
         id: apple-mermaid-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: apps/shared/mermaid/assets
           key: apple-mermaid-v1-${{ steps.apple-mermaid-inputs.outputs.key }}
@@ -5167,7 +5167,7 @@ jobs:
         if: steps.apple-mermaid-inputs.outputs.key != '' && steps.apple-mermaid-cache.outputs.cache-hit != 'true' && needs.preflight.outputs.cache_write_allowed == 'true' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule"]'), github.event_name)
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: apps/shared/mermaid/assets
           key: ${{ steps.apple-mermaid-cache.outputs.cache-primary-key }}
@@ -5238,7 +5238,7 @@ jobs:
       - name: Restore SwiftPM cache
         id: swiftpm-cache
         if: needs.preflight.outputs.cache_mode != 'off'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: ~/Library/Caches/org.swift.swiftpm
           key: ${{ runner.os }}-swiftpm-${{ hashFiles('apps/macos/Package.resolved') }}
@@ -5248,7 +5248,7 @@ jobs:
       - name: Restore Swift build directory cache
         id: swift-build-cache
         if: contains(fromJSON('["release","tests"]'), matrix.phase) && needs.preflight.outputs.cache_mode != 'off'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: apps/macos/.build
           key: ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-${{ hashFiles('apps/macos/Sources/**', 'apps/macos/Tests/**', 'apps/shared/**/Sources/**', 'apps/swabble/Sources/**') }}
@@ -5424,7 +5424,7 @@ jobs:
       - name: Download runtime for native policy tests
         id: native-runtime-download
         if: ${{ !cancelled() && steps.swift-test-build.outcome == 'success' && matrix.phase == 'tests' && hashFiles('apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift') != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: *ci_download_artifact
         with:
           artifact-ids: ${{ env.NATIVE_RUNTIME_ARTIFACT_ID }}
           merge-multiple: true
@@ -5516,7 +5516,7 @@ jobs:
       - name: Setup bundled recovery runtime build
         id: recovery-runtime-setup
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && hashFiles('scripts/test-macos-app-host.sh') != '' && steps.swift-test-build.outputs.debug-tests-built == 'true' && steps.swift-test.outcome == 'success' }}
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache-mode: *cache_mode
@@ -5603,7 +5603,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         if: matrix.phase == env.MACOS_PRIMARY_PHASE && needs.preflight.outputs.cache_write_allowed == 'true' && steps.swiftpm-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.allowed == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: ~/Library/Caches/org.swift.swiftpm
           key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
@@ -5629,7 +5629,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(steps.record-swift-build-cache-metadata.outputs.minutes || '2') }}
         if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && ((env.HISTORICAL_TARGET == 'true' && steps.swift-cache-budget.outputs.allowed == 'true') || (steps.record-swift-build-cache-metadata.outcome == 'success' && steps.record-swift-build-cache-metadata.outputs.minutes > 0))
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: apps/macos/.build
           key: ${{ steps.swift-build-cache.outputs.cache-primary-key }}
@@ -5698,7 +5698,7 @@ jobs:
         if: &ios_cache_enabled steps.ios-cache-inputs.outputs.xcode != '' && needs.preflight.outputs.cache_mode != 'off'
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with: &ios_packages_cache_inputs
           path: &ios_packages_cache_paths apps/ios/build/SourcePackages
           key: ios-source-packages-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-inputs.outputs.xcode }}-${{ hashFiles('apps/ios/**/Package.resolved', 'apps/ios/project.yml', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}
@@ -5706,7 +5706,7 @@ jobs:
       - name: Restore Watch RTC build inputs
         id: watch-rtc-cache
         if: *ios_cache_enabled
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with: &watch_rtc_cache_inputs
           path: &watch_rtc_cache_paths |
             ~/.cargo/registry
@@ -5719,7 +5719,7 @@ jobs:
       - name: Restore iOS test build products
         id: ios-build-cache
         if: steps.ios-cache-inputs.outputs.xcode != '' && needs.preflight.outputs.cache_mode != 'off' && matrix.phase == 'tests' && env.IOS_MAIN_TIER == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: &ios_build_cache_paths |
             ~/Library/Developer/Xcode/DerivedData/OpenClaw-*/Build
@@ -5940,7 +5940,7 @@ jobs:
         if: steps.ios-cache-inputs.outputs.xcode != '' && steps.ios-packages-cache.outputs.cache-hit != 'true' && needs.preflight.outputs.cache_write_allowed == 'true' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule"]'), github.event_name)
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: *ios_packages_cache_paths
           key: ${{ steps.ios-packages-cache.outputs.cache-primary-key }}
@@ -5949,7 +5949,7 @@ jobs:
         if: steps.ios-cache-inputs.outputs.xcode != '' && steps.watch-rtc-cache.outputs.cache-hit != 'true' && needs.preflight.outputs.cache_write_allowed == 'true' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule"]'), github.event_name)
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: *watch_rtc_cache_paths
           key: ${{ steps.watch-rtc-cache.outputs.cache-primary-key }}
@@ -6072,7 +6072,7 @@ jobs:
         if: needs.preflight.outputs.cache_write_allowed == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.record-ios-build-cache-metadata.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: *ios_build_cache_paths
           key: ${{ steps.ios-build-cache.outputs.cache-primary-key }}
@@ -6127,7 +6127,7 @@ jobs:
       - *select_xcode_step
 
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: "off"
           install-bun: "false"
@@ -6164,7 +6164,7 @@ jobs:
         if: *ios_cache_enabled
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with: *watch_rtc_cache_inputs
 
       - name: Restore screenshot source packages
@@ -6172,7 +6172,7 @@ jobs:
         if: *ios_cache_enabled
         continue-on-error: true
         timeout-minutes: 3
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with: *ios_packages_cache_inputs
 
       - name: Capture iPhone, iPad, and Watch screenshots
@@ -6269,7 +6269,7 @@ jobs:
         run: *ensure_node_run
 
       - name: Download iOS screenshot capture evidence
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: *ci_download_artifact
         with:
           name: ios-release-screenshot-capture-${{ needs.preflight.outputs.checkout_revision }}
           # A single artifact extracts directly into path, without a name subdirectory.
@@ -6342,7 +6342,7 @@ jobs:
 
       - &android_toolchain_checkout_step
         name: Checkout CI Android toolchain action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *ci_checkout
         with:
           ref: ${{ github.workflow_sha }}
           path: .ci-harness
@@ -6353,7 +6353,7 @@ jobs:
 
       - name: Setup Node environment for native resources
         if: needs.preflight.outputs.use_compatible_android_ci != 'true'
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           install-bun: "false"
@@ -6361,7 +6361,7 @@ jobs:
 
       - name: Setup Android toolchain
         id: android-toolchain
-        uses: ./.ci-harness/.github/actions/setup-android-toolchain
+        uses: &ci_setup_android ./.ci-harness/.github/actions/setup-android-toolchain
         with:
           cache-mode: &android_cache_write ${{ needs.preflight.outputs.cache_write_allowed == 'true' && 'read-write' || needs.preflight.outputs.cache_mode }}
           gradle-cache-key: ${{ matrix.task }}
@@ -6370,7 +6370,7 @@ jobs:
       - name: Restore Robolectric Maven cache
         id: robolectric-cache
         if: startsWith(matrix.task, 'test-') && needs.preflight.outputs.cache_mode != 'off'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_restore
         with:
           path: /var/tmp/openclaw-robolectric-m2
           key: ${{ github.repository }}-robolectric-m2-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.task }}-${{ hashFiles('apps/android/**/*.gradle*', 'apps/android/**/gradle-wrapper.properties', 'apps/android/gradle/libs.versions.toml', 'apps/android/**/src/test*/**') }}
@@ -6497,7 +6497,7 @@ jobs:
 
       - name: Save Robolectric Maven cache
         if: success() && startsWith(matrix.task, 'test-') && needs.preflight.outputs.cache_write_allowed == 'true' && steps.robolectric-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *ci_cache_save
         with:
           path: /var/tmp/openclaw-robolectric-m2
           key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
@@ -6515,7 +6515,7 @@ jobs:
       - *android_toolchain_checkout_step
 
       - name: Setup Node environment for native resources
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
           install-bun: "false"
@@ -6523,7 +6523,7 @@ jobs:
 
       - name: Setup Android screenshot toolchain
         id: android-toolchain
-        uses: ./.ci-harness/.github/actions/setup-android-toolchain
+        uses: *ci_setup_android
         with:
           cache-mode: *cache_mode
           install-screenshot-emulators: "true"
@@ -6586,7 +6586,7 @@ jobs:
       - *android_toolchain_checkout_step
 
       - name: Setup Node environment for native resources
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           # A full workspace store competes with the emulator image for hosted disk.
           cache-mode: "off"
@@ -6594,7 +6594,7 @@ jobs:
           install-deps: "false"
 
       - name: Setup Android toolchain
-        uses: ./.ci-harness/.github/actions/setup-android-toolchain
+        uses: *ci_setup_android
         with:
           cache-mode: *cache_mode
           gradle-cache-mode: *android_cache_write
@@ -6771,7 +6771,7 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Setup Node environment
-        uses: ./.ci-harness/.github/actions/setup-node-env
+        uses: *ci_setup_node_env
         with:
           build-all-cache-scope: full
           cache-mode: *cache_mode
@@ -6959,7 +6959,7 @@ jobs:
       failures_json: ${{ steps.report.outputs.failures_json }}
     steps:
       - name: Checkout CI failure reporter
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *ci_checkout
         with:
           # Fork event snapshots can predate the reporter; use the current trusted base.
           ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.sha || github.event.pull_request.base.ref }}
@@ -7166,6 +7166,7 @@ jobs:
       - control-ui-i18n
       - checks-fast-core
       - checks-baseline-ratchets
+      - qa-smoke-runtime
       - qa-smoke-ci-profile
       - checks-fast-plugin-contracts-shard
       - checks-fast-channel-contracts-shard
@@ -7223,7 +7224,7 @@ jobs:
         run: *owned_checkout_run
       - *build_artifacts_node_setup
       - name: Download built artifacts for verification
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: *ci_download_artifact
         with:
           artifact-ids: ${{ needs.build-artifacts.outputs.verification_dist_id }}
           path: ${{ runner.temp }}
