@@ -12,7 +12,10 @@ export function buildDocumentationSection(params: {
   );
   const localDocs =
     docsPath &&
-    (params.readToolName || params.availableTools.has("exec") || params.availableTools.has("grep"));
+    (params.readToolName ||
+      params.availableTools.has("read") ||
+      params.availableTools.has("exec") ||
+      params.availableTools.has("grep"));
   const docsUnavailable = !localDocs && !webRetrieval && (params.sandboxed || Boolean(docsPath));
   const capabilityChecks = [
     params.availableTools.has("session_status")

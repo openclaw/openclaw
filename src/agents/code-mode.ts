@@ -9,7 +9,10 @@ import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
 import type { CodeModeCatalogBinding } from "./code-mode-catalog.js";
@@ -189,16 +192,24 @@ export function buildCodeModeCatalogPrompt(
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const { descriptors, prompts } = getToolSearchCatalogDescriptors(catalog);
-  const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
-  const cacheKey = `code-mode:${swarmEnabled}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  const refused = new Set(
+    catalog.filter((entry) => !isAgentToolExecutionAvailable(entry.tool)).map((entry) => entry.id),
+  );
+  const callable = (entry: { id: string }) => !refused.has(entry.id);
+  const available = refused.size ? catalog.filter(callable) : catalog;
+  const swarmEnabled = isCodeModeSwarmAvailable(
+    { ...ctx, toolExecutionAllow: undefined },
+    available,
+  );
+  const cacheKey = `code-mode:${swarmEnabled}:${JSON.stringify([...refused])}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
   const cached = prompts.get(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
-  const namespacePrompt = describeCodeModeNamespacesForPrompt(descriptors);
-  const hasMcp = catalog.some((entry) => entry.source === "mcp") ?? false;
+  const hasMcp = available.some((entry) => entry.source === "mcp");
+  const namespacePrompt = hasMcp ? describeCodeModeNamespacesForPrompt(descriptors) : "";
   const apiGuidance =
-    catalog.length > 0 || swarmEnabled
+    available.length > 0 || swarmEnabled
       ? " Read types with `API.list(prefix?)` and `API.read(path)`; read returns `{ path, description, content, bytes }`, not a string. Use `.content` for declaration text. Native tools: `tools/`. Types are documentation; write plain JavaScript."
       : "";
   const mcpGuidance = hasMcp
@@ -207,12 +218,12 @@ export function buildCodeModeCatalogPrompt(
   const swarmGuidance = swarmEnabled
     ? " Swarm globals `agents.run`, `phase`, and `log` support orchestration when this run permits spawning; read `agents.d.ts` for types and orchestration idioms."
     : "";
-  const hasNodes = catalog.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID) ?? false;
+  const hasNodes = available.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID);
   const nodesGuidance = hasNodes
     ? "\n- nodes: paired Gateway nodes; nodes.list(), (await nodes.get(id)).invoke(command, params)\n"
     : "";
   const hasSkillTool = (name: string) =>
-    catalog.some((entry) => entry.source === "openclaw" && entry.name === name);
+    available.some((entry) => entry.source === "openclaw" && entry.name === name);
   const skillsGuidance =
     (hasSkillTool("skills_search")
       ? " Installed skills: use `await skills.search(query, limit)` to find relevant skills. `await skills.list()` lists up to 20 entries; pass an offset for later pages."
@@ -220,7 +231,8 @@ export function buildCodeModeCatalogPrompt(
     (hasSkillTool("skills_read")
       ? " Use `await skills.read(name)` for complete installed skill instructions. A known exact name can be read directly. For local skill companions use `await skills.read(name, relativePath)`; restricted placements are instruction-only."
       : "");
-  const bindings = getPreparedCodeModeCatalogBindings(catalog);
+  const allBindings = getPreparedCodeModeCatalogBindings(catalog);
+  const bindings = refused.size ? allBindings.filter(callable) : allBindings;
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
   const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
   const shellGuidance = shellTool

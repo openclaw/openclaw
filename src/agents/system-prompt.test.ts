@@ -502,6 +502,22 @@ describe("buildAgentSystemPrompt", () => {
     );
   });
 
+  it.each([false, true])(
+    "recognizes local documentation access through a deferred reader (Code Mode=%s)",
+    (codeModeActive) => {
+      expectPromptText(
+        renderPrompt({
+          docsPath: "/docs",
+          codeModeActive,
+          toolNames: codeModeActive ? ["exec", "wait"] : ["dispatch_action"],
+          capabilityToolNames: ["read"],
+        }),
+        ["read docs first.", "check the local docs."],
+        ["docs could not be checked", "read docs first (`read`"],
+      );
+    },
+  );
+
   it("uses a callable reader instead of a visible but denied skill tool", () => {
     const params = { toolNames: ["read", "skills_read"], skillsPrompt: SKILLS };
     expectPromptText(

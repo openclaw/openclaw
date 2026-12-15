@@ -18,6 +18,7 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
@@ -393,6 +394,29 @@ it("keeps tool schemas stable across run catalogs", () => {
     );
   };
   expect(serializeRun("second", "lookup")).toBe(serializeRun("first", "exec"));
+});
+
+it("keeps Code Mode recommendations scoped to executable bindings across identical schemas", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness(
+    ["read", "exec", "edit", "skills_read"].map((name) => createStubTool(name)),
+  );
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current?.entries ?? [];
+  const allowed = buildCodeModeCatalogPrompt(ctx, entries);
+  const restricted = buildCodeModeCatalogPrompt(
+    ctx,
+    entries.map((entry) =>
+      entry.name === "read"
+        ? entry
+        : { ...entry, tool: markAgentToolExecutionUnavailable({ ...entry.tool }) },
+    ),
+  );
+  for (const hint of ["Use the shell tool", "for file changes", "await skills.read(name)"]) {
+    expect(allowed).toContain(hint);
+    expect(restricted).not.toContain(hint);
+  }
+  expect(restricted).toContain("- read ");
+  expect(buildCodeModeCatalogPrompt(ctx, entries)).toBe(allowed);
 });
 
 it("keeps core signatures visible when the catalog overflows", () => {
