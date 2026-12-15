@@ -11,9 +11,11 @@ waived by success on another surface.
 packaging or publish gate: npm preflight, prepack, `release-check`, and
 `release:prep` never consult live npm dist-tags, so another release moving
 `latest` or `beta` cannot invalidate a validated candidate. Refresh it on
-`main` (stable closeout or a normal PR) from every release in the supported
+`main` (stable closeout or a normal PR) by appending missing releases in the supported
 upgrade window with `pnpm update:compat:gen --registry-release <version>`,
-repeating `--registry-release` for every supported version. This mode downloads
+repeating `--registry-release` only for missing versions. Keep recorded rows intact:
+regeneration can restore deliberately pruned aliases. Run `pnpm update:compat:check`
+against the built candidate to verify historical bridges and tag coverage. The generator downloads
 the exact registry tarball URL, verifies its published `dist.integrity`, and
 unpacks it without npm installation or freshness policy. For an already
 downloaded and verified artifact, use
