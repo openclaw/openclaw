@@ -603,33 +603,26 @@ describe("chat view notice integration", () => {
   describe("cloud worker disk-space notice", () => {
     it("updates persistent disk guidance and clears it after recovery", async () => {
       const container = createComposerContainer();
-      renderChatInto(container, {
-        diskSpace: { status: "warning", availableBytes: 400, totalBytes: 1_000, observedAtMs: 1 },
+      const selector = ".chat-cloud-disk-space-notice";
+      const showDiskSpace = (diskSpace: TopbarProps["diskSpace"]) =>
+        renderChatInto(container, { diskSpace });
+      showDiskSpace({ status: "warning", availableBytes: 400, totalBytes: 1_000, observedAtMs: 1 });
+      await waitForElement(container, selector, "disk-space notice");
+      showDiskSpace({
+        status: "critical",
+        availableBytes: 50 * 1024 * 1024,
+        totalBytes: 10 * 1024 * 1024 * 1024,
+        observedAtMs: 1_000,
       });
-      await waitForElement(container, ".chat-cloud-disk-space-notice", "disk-space notice");
-      renderChatInto(container, {
-        diskSpace: {
-          status: "critical",
-          availableBytes: 50 * 1024 * 1024,
-          totalBytes: 10 * 1024 * 1024 * 1024,
-          observedAtMs: 1_000,
-        },
-      });
-      const notice = requireElement(
-        container,
-        ".chat-cloud-disk-space-notice",
-        "disk-space notice",
-      );
+      const notice = requireElement(container, selector, "disk-space notice");
       expect(notice.getAttribute("role")).toBe("alert");
       expect(notice.textContent).toContain("Cloud session disk space is critically low");
       expect(notice.textContent).toContain("The agent may stop if it can’t write files.");
       expect(notice.querySelector("svg")).not.toBeNull();
       expect(notice.querySelector("button")).toBeNull();
       expect(notice.closest(".chat-topbar-notices")).not.toBeNull();
-      renderChatInto(container, {
-        diskSpace: { status: "ok", availableBytes: 800, totalBytes: 1_000, observedAtMs: 2 },
-      });
-      expect(container.querySelector(".chat-cloud-disk-space-notice")).toBeNull();
+      showDiskSpace({ status: "ok", availableBytes: 800, totalBytes: 1_000, observedAtMs: 2 });
+      expect(container.querySelector(selector)).toBeNull();
     });
   });
 });

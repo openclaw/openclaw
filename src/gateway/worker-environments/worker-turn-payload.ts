@@ -15,6 +15,7 @@ import {
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import {
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
@@ -30,6 +31,16 @@ import {
   resolveFinalAssistantRawText,
   resolveReportedModelRef,
 } from "../../agents/embedded-agent-runner/run/helpers.js";
+import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
+  OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+} from "../../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
+import {
+  createCutOffSummaryNotice,
+  createTruncatedReplyNotice,
+} from "../../agents/embedded-agent-runner/run/terminal-notices.js";
+import { createToolFailureWarningPayload } from "../../agents/embedded-agent-runner/run/tool-error-warning.js";
+import { resolveEmbeddedToolResultFormat } from "../../agents/embedded-agent-runner/tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
   createUsageAccumulator,
@@ -43,6 +54,12 @@ import {
 } from "../../agents/harness/context-engine-lifecycle.js";
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
 import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
+import {
+  createMissingReplyNotice,
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+  shouldDeliverMissingReplyNotice,
+} from "../../agents/reply-completion.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -458,10 +475,50 @@ export async function finalizeWorkerTurnResult(
     .slice(baseIndex + 1)
     .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
   const finishing = workerTurnFailed ? params.takeFinishingOutcome() : undefined;
-  const workerFailure = workerTurnFailed
-    ? new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
-    : undefined;
-  if (workerFailure && finishing?.replayInvalid) {
+  const toolResults = workerMessages.filter(
+    (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
+      message.role === "toolResult",
+  );
+  const missingAnswer =
+    runtimeResult.status === "failed" &&
+    runtimeResult.reason === "turn-failed" &&
+    !runtimeResult.toolFailure &&
+    !finishing?.replayInvalid &&
+    !params.signal.aborted
+      ? runtimeResult.missingAnswer
+      : undefined;
+  const missingAnswerText =
+    missingAnswer === "missing-after-side-effects"
+      ? MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+      : missingAnswer === "missing"
+        ? MISSING_REPLY_NOTICE_TEXT
+        : missingAnswer === "output-limit"
+          ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT
+          : undefined;
+  // An unanswered tool failure reads like the Gateway host's own warning, without replay.
+  // Silent completions keep it only on scheduled turns, as on the Gateway host.
+  const toolFailureWarningPayload =
+    (runtimeResult.status === "failed" ||
+      (runtimeResult.status === "completed" && turn.trigger === "cron")) &&
+    runtimeResult.toolFailure
+      ? createToolFailureWarningPayload({
+          lastToolError: runtimeResult.toolFailure,
+          hasUserFacingReply: false,
+          runId: turn.runId,
+          verboseLevel: turn.verboseLevel,
+          useMarkdown: resolveEmbeddedToolResultFormat(turn) === "markdown",
+        })
+      : undefined;
+  const toolFailureWarning = workerTurnFailed ? toolFailureWarningPayload?.text : undefined;
+  const workerFailure =
+    workerTurnFailed && !missingAnswerText
+      ? toolFailureWarning
+        ? new WorkerTurnExecutionError(toolFailureWarning, {
+            cause: new AgentRunTerminalNoticeError(toolFailureWarning),
+          })
+        : new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
+      : undefined;
+  if (workerFailure && (finishing?.replayInvalid || toolFailureWarning)) {
     recordModelFallbackStop(workerFailure);
   }
   const reply = workerFailure
@@ -573,12 +630,31 @@ export async function finalizeWorkerTurnResult(
     ...params.modelRef,
     assistant: lastAssistant,
   });
-  const toolResults = workerMessages.filter(
-    (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
-      message.role === "toolResult",
-  );
+  const cutoffOutcome =
+    runtimeResult.status === "completed" ? runtimeResult.cutoffOutcome : undefined;
+  const replyPayloads = reply.text || reply.mediaUrl || reply.mediaUrls?.length ? [reply] : [];
+  const cutoffNotice =
+    replyPayloads.length && preparedReply.terminalReply.disposition !== "silent"
+      ? cutoffOutcome === "summary"
+        ? createCutOffSummaryNotice()
+        : cutoffOutcome === "partial"
+          ? createTruncatedReplyNotice(turn)
+          : undefined
+      : undefined;
+  // A replay-safe output-limit stop is an error reply that configured fallback may retry.
+  const payloads = missingAnswerText
+    ? missingAnswer === "output-limit"
+      ? [{ text: missingAnswerText, isError: true }]
+      : shouldDeliverMissingReplyNotice(turn)
+        ? [createMissingReplyNotice(missingAnswerText)]
+        : []
+    : cutoffNotice
+      ? [...replyPayloads, cutoffNotice]
+      : !workerTurnFailed && toolFailureWarningPayload
+        ? [...replyPayloads, toolFailureWarningPayload]
+        : replyPayloads;
   const result: EmbeddedAgentRunResult = {
-    ...(reply.text || reply.mediaUrl || reply.mediaUrls?.length ? { payloads: [reply] } : {}),
+    ...(payloads.length ? { payloads } : {}),
     meta: {
       durationMs,
       systemPromptReport: promptContext.systemPromptReport,
@@ -589,10 +665,29 @@ export async function finalizeWorkerTurnResult(
         model: reportedModelRef.model,
         ...usageMeta,
       },
-      stopReason: terminal.message.stopReason,
-      finalAssistantVisibleText: rawText === undefined ? undefined : text,
-      finalAssistantRawText: rawText,
-      terminalReply: preparedReply.terminalReply,
+      stopReason: cutoffOutcome === "summary" ? "length" : terminal.message.stopReason,
+      ...(missingAnswerText
+        ? {
+            ...(missingAnswer === "missing-after-side-effects" ? { replayInvalid: true } : {}),
+            error: {
+              kind: "incomplete_turn" as const,
+              message: missingAnswerText,
+              fallbackSafe: missingAnswer === "output-limit",
+            },
+          }
+        : cutoffOutcome === "summary"
+          ? {
+              error: {
+                kind: "incomplete_turn" as const,
+                message: CUT_OFF_SUMMARY_NOTICE_TEXT,
+                fallbackSafe: false,
+                terminalPresentation: false,
+              },
+            }
+          : {}),
+      finalAssistantVisibleText: rawText === undefined || missingAnswerText ? undefined : text,
+      finalAssistantRawText: missingAnswerText ? undefined : rawText,
+      terminalReply: missingAnswerText ? { disposition: "empty" } : preparedReply.terminalReply,
       ...(toolResults.length
         ? {
             toolSummary: {

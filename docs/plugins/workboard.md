@@ -210,8 +210,17 @@ for sessions someone is watching in the Control UI, and a terminal digest when a
 observed run ends. Sessions nobody watches have no health, so they match only run
 and pull-request rules. Reads follow the current caller's session visibility; board specs and
 pins follow the Gateway's trusted-operator model. Interactive edits are admitted
-under the caller's live authority immediately before the write. Draft and
-incognito sessions never enter a Sessions board or its facts reads.
+under the caller's live authority immediately before the write. Agent tools require explicitly
+submitted session references to be readable, including references already saved on a board.
+Trusted operator edits validate new references and retain existing picks when their facts
+are temporarily unavailable.
+Agent tools receive the dock's `agentSessionKey` only when their session policy
+allows reading it.
+An edit that omits unreadable saved references preserves them. Sandboxed agents
+can recall eligible shared sessions created by the authenticated requester when
+the current conversation is private, subject to the same session and
+agent-to-agent policies as the core history tool. Draft and incognito sessions
+never enter a Sessions board or its facts reads.
 
 New Sessions boards use these columns, in this order:
 
@@ -304,7 +313,10 @@ columns, rules, scope, or pins using these tools:
 
 These three tools are available to every agent once the plugin is enabled; unlike
 the card tools they need no `tools.allow` entry, so the Board agent works out of
-the box. Omit `boardId` only when exactly one Sessions board exists. The dock attaches page
+the box. Read and move follow the calling agent's [session-tool visibility](/concepts/session-tool),
+including `tools.sessions.visibility` and `tools.agentToAgent`. Sessions outside
+that scope cannot be read or pinned, including by the Board agent.
+Omit `boardId` only when exactly one Sessions board exists. The dock attaches page
 context to the conversation, but plugin tools do not receive that context as a
 structured argument. With several Sessions boards, the agent must pass the board
 id from that context or from `workboard_boards`.
@@ -360,7 +372,8 @@ Labels after the 12th distinct one are ignored without being checked, so an over
 position does not cause an error.
 When creating cards (for example with `workboard_create`), `parents` (card ids, up to 120 characters
 each) and `skills` (up to 80 characters each) accept at most 20 distinct entries; more
-are rejected.
+are rejected. You can use the full ID or a unique prefix for each parent. If a prefix
+matches more than one card, use a longer prefix or the full ID.
 
 Cards also carry compact metadata:
 
@@ -701,10 +714,12 @@ An archived worker session is a separate pre-claim refusal: dispatch also
 attempts to write recovery guidance to the card's worker log, without using a
 retry. Restore the worker session to continue it.
 
-If a worker cannot be started after a card is claimed, Workboard blocks the
-card, clears the claim, records the run-start failure, and appends a worker
-log line - visible in the Control UI, CLI JSON, agent tools, and card
-diagnostics.
+If a worker fails to start after Workboard claims the card, check `startFailures`
+in that dispatch's JSON output for the reason. If Workboard records the block,
+it clears the claim and saves the reason in the card comments. To read the error
+for a blocked attempt later, reopen the card, select **Details**, and find the
+attempt under **Technical details**. This failure does not add a separate
+worker-log entry.
 
 ### Entry points
 

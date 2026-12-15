@@ -65,7 +65,6 @@ export async function materializeRuntimeProcessScriptFileAsync() { return value;
       "fixture-dependency@1.0.0/node_modules/fixture-dependency",
     );
     put(path.join(dependency, "package.json"), '{"type":"module","main":"index.js"}');
-    // A comment-like string must survive; only bundler provenance is disposable.
     put(
       path.join(dependency, "index.js"),
       'export const value = "// keep this /node_modules/path";',

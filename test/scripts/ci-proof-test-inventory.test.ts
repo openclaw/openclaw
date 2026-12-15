@@ -37,7 +37,6 @@ it("defers unmapped Control UI E2E files while preserving existing inventory cla
 
   expect(isPrExemptRuntimeTestFile(file)).toBe(true);
   expect(listPrExemptRuntimeTestFiles(cwd)).toEqual([file]);
-  // The UI selector retains this smoke file independently of its older exemption.
   expect(isPrExemptRuntimeTestFile("ui/src/e2e/control-ui-route-readiness.e2e.test.ts")).toBe(true);
   expect(
     isPrExemptRuntimeTestFile("ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts"),

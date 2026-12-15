@@ -41,6 +41,7 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
+import { releaseInheritedStdin } from "./service-child-stdio.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
 declare const WORKER_DEPLOY_BUILD: boolean;
@@ -595,6 +596,7 @@ export function runServiceChildGroupAnchor(): void {
         subreaper?.retainSpawnedChild(command.pid, command);
       }
       await once(command, "spawn");
+      releaseInheritedStdin(next);
     } catch (error) {
       await reportStartupFailure(error);
       return;

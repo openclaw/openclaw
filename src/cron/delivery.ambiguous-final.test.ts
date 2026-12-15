@@ -595,7 +595,12 @@ describe("automation results after an ambiguous transport failure", () => {
             : {
                 queued: ["failure-alert"],
                 dispatched: [
-                  { to: "!alerts:example", text: expect.stringContaining("delivery failed") },
+                  {
+                    to: "!alerts:example",
+                    text: expect.stringContaining(
+                      "finished, but OpenClaw couldn’t deliver the result.",
+                    ),
+                  },
                 ],
                 committedAtDispatch: [
                   { deliveryStatus: "not-delivered", notificationStatus: "unknown" },

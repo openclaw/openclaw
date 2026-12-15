@@ -156,6 +156,68 @@ function archiveRow(kind: "published" | "pending") {
 }
 
 describe("reset canonical sessions", () => {
+  it.each(["sessions", "newer-state"] as const)(
+    "previews the config-selected state for %s without publishing its environment",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const selectedState = state.path("selected-state");
+        const defaultState = path.join(state.home, ".openclaw");
+        const selectedStore = path.join(
+          selectedState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        const defaultStore = path.join(
+          defaultState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        for (const [stateDir, storePath, sessionId] of [
+          [selectedState, selectedStore, "selected-preview"],
+          [defaultState, defaultStore, "default-decoy"],
+        ] as const) {
+          await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+            await seedTranscript(sessionScope(state, "main", storePath), sessionId);
+            await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+          });
+        }
+        const stateDatabase = path.join(selectedState, "state", "openclaw.sqlite");
+        if (kind === "newer-state") {
+          await fs.mkdir(path.dirname(stateDatabase), { recursive: true });
+          using db = new DatabaseSync(stateDatabase);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_STATE_DIR: selectedState } },
+          agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
+        });
+        const before = await snapshotFiles(state.root);
+        const { runtime, log, error } = silentRuntime();
+
+        await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
+          await reset(runtime, true);
+          expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+        });
+
+        const output = log.mock.calls.flat().join("\n");
+        expect(error).not.toHaveBeenCalled();
+        expect(output).not.toContain(path.relative(state.home, defaultStore));
+        if (kind === "sessions") {
+          expect(output).toContain(selectedStore);
+          expect(output).toContain("agent:main:chat");
+        } else {
+          expect(output).toContain(`Skipping ${stateDatabase} (schema 9999;`);
+          expect(output).toContain("[dry-run] Partial reset only; nothing was removed.");
+          expect(output).not.toContain("remove session history");
+        }
+        expect(await snapshotFiles(state.root)).toEqual(before);
+      }),
+  );
+
   it.each(["default", "custom"])(
     "previews and removes %s session history while preserving unrelated state",
     (store) =>

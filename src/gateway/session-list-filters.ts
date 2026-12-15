@@ -127,6 +127,7 @@ export type SessionListFilterParams = {
     entries: (profileId: string) => Iterable<SessionEntryPair>;
   };
   profilePass?: { kind: "facets" } | { kind: "rows"; id: string | undefined };
+  collectPeopleCandidates?: boolean;
 };
 
 export function resolveIndexedSessionListProfile(
@@ -565,7 +566,7 @@ export function filterSessionEntries(
     const storeKey = target.storeKey ?? key;
     if (
       selection.isCronRun ||
-      (opts.excludeCron === true && selection.isCron) ||
+      (opts.excludeCron === true && (selection.isCron || entry.createdVia === "cron")) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
@@ -761,7 +762,7 @@ export function filterSessionEntries(
   }
 
   const facet =
-    opts.includePeople && !facetsOnly && !profileRows
+    opts.includePeople && !facetsOnly && !profileRows && !params.collectPeopleCandidates
       ? projectSessionPeopleFacet(people, selectedProfileId)
       : undefined;
   if (activityPulse && pulsePeople) {

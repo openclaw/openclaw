@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
 import type { PromptMode, SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
@@ -182,6 +183,7 @@ export type AgentCommandOpts = {
   modelRun?: boolean;
   promptMode?: PromptMode;
   acpTurnSource?: "manual_spawn";
+  configuredAcpTarget?: ConfiguredAcpTarget;
   suppressPromptPersistence?: boolean;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };

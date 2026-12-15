@@ -26,6 +26,18 @@ afterEach(async () => {
   await resetComposerFixture();
 });
 
+function createPaneComposer(pane: ReturnType<typeof createRefreshChatPane>["pane"]) {
+  const container = createComposerContainer();
+  const draw = () => {
+    pane.render();
+    const props = pane.chatProps;
+    assert(props);
+    renderComposerInto(container, props);
+    return props;
+  };
+  return { container, draw };
+}
+
 function createRecoveringComposer(draft: string) {
   let recoveryReady = false;
   const client = createGatewayBrowserClientFixture();
@@ -36,22 +48,21 @@ function createRecoveringComposer(draft: string) {
   state.currentSessionId = null;
   state.chatMessage = draft;
   state.handleSendChat = vi.fn();
-  const container = createComposerContainer();
+  const { container, draw: drawComposer } = createPaneComposer(pane);
   const draw = () => {
-    pane.render();
-    assert(pane.chatProps);
-    renderComposerInto(container, pane.chatProps);
+    const props = drawComposer();
     const input = container.querySelector<HTMLTextAreaElement>("textarea");
     const send = container.querySelector<HTMLButtonElement>(".chat-send-btn--send");
     assert(input);
     assert(send);
-    return { input, send, props: pane.chatProps };
+    return { input, send, props };
   };
   return {
     pane,
     state,
     context,
     container,
+    drawComposer,
     draw,
     finishRecovery: () => {
       recoveryReady = true;
@@ -173,7 +184,8 @@ it("explains an unresolved initial turn while offline without blocking the outbo
 it.each(["Keep this suggestion", "/stop"])(
   "keeps suggestion submission independent of chat recovery: %s",
   async (draft) => {
-    const { pane, state, context, container, mockSuggestion } = createSuggestionComposer(draft);
+    const { pane, state, context, container, drawComposer, mockSuggestion } =
+      createSuggestionComposer(draft);
     state.sessionKey = "agent:main:suggestion-recovery";
     pane.presence.update({
       presence: [
@@ -188,10 +200,7 @@ it.each(["Keep this suggestion", "/stop"])(
       { key: state.sessionKey, kind: "direct", visibility: "suggest", sharingRole: "viewer" },
     ]);
     try {
-      pane.render();
-      const props = pane.chatProps;
-      assert(props);
-      renderComposerInto(container, props);
+      const props = drawComposer();
       const send = container.querySelector<HTMLButtonElement>(".chat-send-btn--send");
       assert(send);
       expect(props.suggestionComposer).toBe(true);
@@ -213,7 +222,7 @@ it.each(["Keep this suggestion", "/stop"])(
 it.each(["send", "suggest", "read"] as const)(
   "routes invited %s composition with one identity and read-only scope",
   async (access) => {
-    const { pane, state, context, container, mockSuggestion, finishRecovery } =
+    const { pane, state, context, container, drawComposer, mockSuggestion, finishRecovery } =
       createSuggestionComposer("Review the plan");
     finishRecovery();
     pane.presence.update({ presence: [{ user: { id: "viewer" }, ts: 1 }] });
@@ -236,10 +245,7 @@ it.each(["send", "suggest", "read"] as const)(
     ]);
     const request = mockSuggestion();
     try {
-      pane.render();
-      const props = pane.chatProps;
-      assert(props);
-      renderComposerInto(container, props);
+      const props = drawComposer();
       const input = container.querySelector<HTMLTextAreaElement>("textarea");
       expect(input?.disabled).toBe(access === "read");
       if (access === "send") {
@@ -293,12 +299,7 @@ it.each([
   state.sessionsResult = sessionsResult([row]);
   state.chatMessage = "Keep this draft";
   state.handleSendChat = vi.fn();
-  const container = createComposerContainer();
-  const draw = () => {
-    pane.render();
-    assert(pane.chatProps);
-    renderComposerInto(container, pane.chatProps);
-  };
+  const { container, draw } = createPaneComposer(pane);
   try {
     draw();
     const input = container.querySelector<HTMLTextAreaElement>("textarea");
@@ -443,13 +444,7 @@ it.each([
     const historyRow = state.sessionsResult.sessions[0];
     state.handleSendChat = vi.fn();
     const pending = refreshChatMetadata(state);
-    const container = createComposerContainer();
-    const draw = () => {
-      pane.render();
-      assert(pane.chatProps);
-      renderComposerInto(container, pane.chatProps);
-      return pane.chatProps;
-    };
+    const { container, draw } = createPaneComposer(pane);
     try {
       const initial = draw();
       await waitForSolid(() =>

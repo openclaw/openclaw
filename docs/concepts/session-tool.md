@@ -87,7 +87,7 @@ do not yield expecting one.
   succeeds but startup fails, `runError` reports the failure and the session remains
   available. Inspect that session before retrying creation.
 
-`sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
+By default, `sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
 Any turn that can start a visible spawn can create a session, including a channel
 turn from a sender without a linked operator profile. The new session records the
 requesting session as its parent and inherits its sandbox requirement and permission
@@ -123,6 +123,61 @@ Use `sessions_spawn` for actual delegated helpers. Hidden children are the defau
 needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-up
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
+
+### Let one agent start sessions as you
+
+**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
+Give this permission only to an agent you trust to act as you.
+
+Start the Gateway with the ID of one existing agent you trust, such as `research`.
+OpenClaw rejects agents whose creation record names another agent or a template
+as the creator. If the record is missing, OpenClaw accepts your explicit choice
+at startup. This includes agents installed with Template Add that have no such record.
+
+```sh
+openclaw gateway run --dangerously-allow-sessions-as-user research
+```
+
+As an administrator, start from a top-level chat you created with that agent.
+It must have no parent or spawning session. A chat an agent started on your
+behalf cannot grant this permission again, even if it has no parent. A new
+chat opened from another conversation can still have a parent. To create
+a chat without one, run
+this command and open the chat identified by the returned `key`.
+
+```sh
+openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
+```
+
+Ask the agent directly to start work. On eligible requests, `sessions_create`
+starts a top-level session as you by default. The worker uses its own tools,
+model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
+from the first message. The agent can include a `message` or use the returned
+`sessionKey` with `sessions_send` to send the brief later. Later sends still
+follow [session visibility](#visibility) and messaging rules. A top-level
+worker has no parent link, so `tree` visibility can leave it out of reach.
+If the coordinator cannot message the worker later, include the brief in
+`message` when creating the chat.
+
+For both top-level chats and child chats, stopping the coordinator cancels
+an opening message the worker hasn't accepted yet. A saved chat stays
+available even if it's empty. Once the worker accepts the message, stop
+the worker in its own chat to cancel the work.
+
+If your coordinator plugin relies on a parent link for follow-ups or restart
+recovery, leave the startup option off until the plugin can track workers by
+the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
+to create a child session using normal delegation rules. The child keeps a
+parent link. A named worker can still use tools the coordinator lacks if
+the host grants them.
+
+Omit `user` when acting as the owner. A coordinator running in a sandbox
+cannot start a session as you. The same applies if someone steers the
+coordinator during the turn or the request comes from another session.
+In these cases, omitting `asUser` requests a child under normal delegation
+rules. Set `asUser: true` to require a top-level session and get an error
+if the coordinator cannot create one. To turn the feature off, restart
+the Gateway without the flag.
 
 ## Listing and reading sessions
 
@@ -203,9 +258,13 @@ session before display filtering and pagination. It is not a visible-message or
 runnable-job count. `items.length` is the visible count on this page. An empty
 `items` array can still have `nextBefore`; follow it to inspect older entries.
 Missing `nextBefore` means the inspected raw window is exhausted, not that all
-retained inputs were executable. Pending metadata neither authorizes replay nor
-blocks unrelated work. Execution still requires current admission and exact
-input custody.
+retained inputs were executable.
+
+When available, `pendingInputs.queuedCount` reports how many chat inputs the
+Gateway observed waiting in the queue, not just those on this page. A missing
+count means unknown. Zero does not rule out an active run or other unfinished
+work. Pending metadata neither authorizes replay nor blocks unrelated work.
+Execution still requires current admission and exact input custody.
 
 The returned view is intentionally bounded:
 

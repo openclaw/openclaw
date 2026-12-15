@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { SKILL_RESOURCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
-import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -13,6 +16,7 @@ import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runne
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { resolveReplyExpectation } from "../../agents/reply-completion.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
@@ -522,13 +526,18 @@ export async function executeWorkerTurn(
           : undefined;
       const assertInputAdmitted = bindWorkerTurnCapabilities(params.placements, params.turnClaim, {
         observeModel,
-        execApproval: prepareWorkerExecApproval({ exec, turn, manager, signal, placement }),
+        execApproval: prepareWorkerExecApproval({ exec, turn, signal, placement }),
         toolSurface: toolRuntime,
         prepareReplyMedia,
         inference: inference ? (...args) => runPrepared(() => inference(...args)) : undefined,
         admitTurn: workerAdmission
-          ? (request, assertCurrent, recordApproval) =>
-              admitTurn(request, assertCurrent, recordApproval)
+          ? async (request, assertCurrent, recordApproval) => {
+              const result = await admitTurn(request, assertCurrent, recordApproval);
+              return result.outcome === "allow" &&
+                protocolFeatures.includes(WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE)
+                ? { ...result, replyExpectation: resolveReplyExpectation(turn) }
+                : result;
+            }
           : undefined,
       });
       const connectionIdentity = {

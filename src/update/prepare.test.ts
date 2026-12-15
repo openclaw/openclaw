@@ -433,7 +433,8 @@ process.exit(result.status ?? 1);
         path.join(packedRoot, "production.mjs"),
         `import fs from 'node:fs'; import runtime from 'fixture-runtime';
          if (process.env.OPENCLAW_UPDATE_IN_PROGRESS) process.exit(7);
-         if (${runtime === "node"} && (!process.noDeprecation || process.env.npm_config_registry !== 'https://fixture.invalid/')) throw Error('Operator settings lost');
+         if (${runtime === "node"} && !process.noDeprecation) throw Error('Node setting lost');
+         if (${runtime === "node"} && process.env.npm_config_registry !== 'https://fixture.invalid/') throw Error('Fixture registry lost');
          fs.writeFileSync(${JSON.stringify(installed)}, runtime);`,
       );
       const archive = path.join(root, "openclaw.tgz");
@@ -455,11 +456,22 @@ if (args[0] === 'pack') {
   if ('devDependencies' in manifest || 'workspaces' in manifest || 'prepare' in manifest.scripts) process.exit(10);
   if (fs.existsSync('pnpm-workspace.yaml')) process.exit(13);
   if (manifest.dependencies['fixture-runtime'] !== ${JSON.stringify(`file:${stock}`)} || manifest.scripts.postinstall !== 'node production.mjs') process.exit(11);
-  require('node:child_process').execFileSync(process.execPath, ['production.mjs']);
+  require('node:child_process').execFileSync('node', ['production.mjs'], { stdio: 'inherit' });
 }
 `;
       await executable("npm", installScript);
-      const runner = runtime === "bun" ? await executable("bun", installScript) : node;
+      let runner = node;
+      if (runtime === "bun") {
+        const bunBin = path.join(root, "bun-bin");
+        await fs.mkdir(bunBin);
+        runner = path.join(bunBin, "bun");
+        await fs.rename(await executable("bun", installScript), runner);
+        await fs.writeFile(
+          path.join(bunBin, "node"),
+          `#!${node}\nconsole.error("The Bun lifecycle used the unsupported Node");\nprocess.exit(1);\n`,
+          { mode: 0o755 },
+        );
+      }
       if (source === "override") {
         vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
       }
@@ -495,7 +507,7 @@ if (args[0] === 'pack') {
           SystemRoot: process.env.SystemRoot,
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
           NODE_OPTIONS: "--no-deprecation",
-          PREFIX: root,
+          npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
         },
@@ -528,6 +540,81 @@ if (args[0] === 'pack') {
       );
     },
   );
+});
+
+describe("Windows staging rename resilience", () => {
+  it("retries the staged package rename when Windows briefly locks it", async () => {
+    const packedRoot = path.join(root, "packed", "package");
+    await fs.mkdir(packedRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packedRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.11.21", type: "module" }),
+    );
+    const archive = path.join(root, "openclaw.tgz");
+    await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const prefix = path.join(staging, "npm-prefix");
+    const releaseRoot = path.join(staging, "openclaw");
+    const stagedSource = path.join(prefix, "node_modules", "openclaw");
+    const realRename = fs.rename.bind(fs);
+    const runCommand = processExec.runCommandWithTimeout;
+    let injected = false;
+    let stagingRenameAttempts = 0;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const result = await runCommand(argv, options);
+      if (result.code === 0 && argv.includes("install")) {
+        if (process.platform !== "win32") {
+          // Unix npm nests global installs under lib/node_modules; Windows npm already uses node_modules.
+          await realRename(
+            path.join(prefix, "lib", "node_modules"),
+            path.join(prefix, "node_modules"),
+          );
+        }
+        vi.stubGlobal("process", { ...process, platform: "win32" });
+      }
+      return result;
+    });
+    vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (from === stagedSource && to === releaseRoot) {
+        stagingRenameAttempts++;
+        if (!injected) {
+          injected = true;
+          throw Object.assign(new Error("EPERM: operation not permitted, rename"), {
+            code: "EPERM",
+          });
+        }
+      }
+      return realRename(from, to);
+    });
+    try {
+      const result = await preparePackage({
+        spec: "openclaw@2026.11.21",
+        archivePath: archive,
+        staging,
+        npm: [requireNodeTool("npm")],
+        node,
+        timeoutMs: 10_000,
+        env: {
+          HOME: root,
+          PATH: process.env.PATH,
+          npm_config_offline: "true",
+          npm_config_cache: path.join(root, "cache"),
+        },
+      });
+      if (!result.ok) {
+        throw new Error(result.stderrTail);
+      }
+      expect(injected).toBe(true);
+      expect(stagingRenameAttempts).toBe(2);
+      expect(result).toMatchObject({ ok: true, releaseRoot, version: "2026.11.21" });
+      expect(
+        JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")).version,
+      ).toBe("2026.11.21");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("package release conversion", () => {

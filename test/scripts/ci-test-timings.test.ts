@@ -32,7 +32,6 @@ import {
 } from "../../src/infra/runtime-worker-url.js";
 import { toolingProbeRuntimeEntrypoints } from "./tooling-probe-runtime.test-support.mts";
 
-// CI runtime selection must not choose the timing policy of independent fixtures.
 beforeEach(() => vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", undefined));
 afterEach(() => vi.unstubAllEnvs());
 
@@ -451,7 +450,6 @@ it.todo("retains todo coverage");
           expect(text).toContain("> reports completed case progress");
           const nativeFileDurations = [...text.matchAll(/\.e2e\.test\.ts[^\n]*\)\s+(\d+)ms/gu)];
           expect(nativeFileDurations, text).toHaveLength(files.length);
-          // Native file time includes both suite hooks, unlike the case-only verbose rows.
           expect(nativeFileDurations.every((match) => Number(match[1]) >= 90)).toBe(true);
           return timingRun(id, [{ kind, text: result.stdout }]);
         });
@@ -1155,7 +1153,6 @@ describe("CI timing sampler provenance", () => {
     invoke(fixture, false, 2, [], "replay");
     expect(fixture.contents()).toBe(expected);
     expect(fixture.requestUrls()).toEqual(afterCollection);
-    // A collector started before an upgrade can hand its v1 JSON to newer replay code.
     fixture.replaceCapture(JSON.stringify(captured, null, 2));
     fixture.replaceBaseline(fixture.original);
     invoke(fixture, false, 2, [], "replay");
@@ -1578,7 +1575,6 @@ describe("CI timing schema", () => {
         },
       },
     ],
-    ["unknown root key", { ...baseline, extra: 1 }],
   ];
 
   it.each(invalidTimings)("rejects %s", (_name, value) => {

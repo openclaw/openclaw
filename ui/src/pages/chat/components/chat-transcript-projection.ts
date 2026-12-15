@@ -557,18 +557,6 @@ export function projectChatTranscript(
     });
   }
   const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
-  const contextDependencies = {
-    onRetryRun: props.onRetryRun,
-    retryTimer: props.retryTimer,
-    onStartNewSession: props.onStartNewSession,
-    failureActionsRunId: props.failureActionsRunId,
-    modelCatalog: props.modelCatalog,
-    displayFacts: props.displayFacts,
-    replyMessageAccess: props.replyMessageAccess,
-    sessionKey: props.sessionKey,
-    currentAgentId: props.currentAgentId,
-    fullMessageAgentId: props.fullMessageAgentId,
-  };
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
@@ -583,7 +571,7 @@ export function projectChatTranscript(
       return [
         liveStatusSignature(item),
         item.kind === "stream" || item.key === liveItem?.key ? resolveLiveStream : undefined,
-        ...transcriptContextDependencies(item, loadedReplySources, contextDependencies, presented),
+        ...transcriptContextDependencies(item, loadedReplySources, props, presented),
         ...(pendingSteerForMessage
           ? groups.flatMap((group) =>
               group.messages.map(({ message }) => pendingSteerForMessage(message)),
@@ -739,7 +727,7 @@ export function projectChatTranscript(
         transcriptRows,
         renderRow,
         latestTranscriptAnnouncement(collapsedItems, liveItem),
-        props.announceTranscript !== false && !search.open && !props.loading,
+        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

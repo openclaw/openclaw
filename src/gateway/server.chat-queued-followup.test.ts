@@ -25,6 +25,7 @@ import { dispatchInboundMessageMock, onceMessage, rpcReq } from "./test-helpers.
 
 const CHAT_RESPONSE_TIMEOUT_MS = 10_000;
 const ANSWER = "late answer arrived over the live WebSocket";
+const TOOL_SUMMARY = "run_command (completed): Command output: ok";
 const completedOutcome = { kind: "completed" as const };
 const canvasCompleted = { ...completedOutcome, allowCanvasOnly: true as const };
 const prompt = "queue a reply while the previous run is active";
@@ -188,6 +189,7 @@ describe("queued WebChat follow-up delivery", () => {
           registerAgentRunContext(followupRunId, { sessionKey: "main" });
           registerAgentRunContext(followupRunId, { completionSource: "reply-dispatch" });
           options?.onAgentRunStart?.(followupRunId);
+          await reply({ kind: "progress", toolResult: true }, [{ text: TOOL_SUMMARY }]);
           if (canvasOnly || name === "abort") {
             emit("tool", {
               phase: "result",
@@ -271,6 +273,7 @@ describe("queued WebChat follow-up delivery", () => {
             expect(completed.payload?.message).toBeUndefined();
           }
           expect(terminalFrames).toHaveLength(1);
+          expect(JSON.stringify([deltaFrames, terminalFrames])).not.toContain(TOOL_SUMMARY);
           if (completion.kind === "failed" || completion.kind === "aborted") {
             const liveMessage = deltaFrames.reduce<unknown>(
               (previous, event) => mergeChatStreamMessage(previous, event),

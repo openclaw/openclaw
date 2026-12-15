@@ -33,7 +33,6 @@ export const CI_MANIFEST_FIXTURE_TARGETS = {
   windows: Array.from({ length: 5 }, (_, index) => `test/windows-part-${index + 1}.test.ts`),
 };
 
-// Shared by both generated planners so their rows have the same defaults.
 const nodeRowSource = `
   const nodeRow = (name, fields = {}) => ({
     checkName: name, requiresDist: false,
@@ -214,8 +213,6 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       );
     }
     copyFixtures(options.changedPlannerDependencies ?? []);
-    // The manifest packs grouped Node rows through the target's codec and the
-    // shard runner unpacks them; targets that predate the codec omit it.
     if (options.nodeTestGroupsCodec ?? true) {
       copyFixture("scripts/lib/ci-node-test-groups-codec.mts");
     }
@@ -374,8 +371,6 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
           reexport("detectChangedLanes, detectChangedLanesForPaths", "scripts/changed-lanes.mts"),
         );
       }
-      // Substitute the native compiler inventory, retaining canonical graph selection
-      // and stripe placement. Native inspection has its own owner-boundary proof.
       writeFixture(
         "scripts/run-tsgo-core-test-shards.mts",
         `

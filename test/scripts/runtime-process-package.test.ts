@@ -20,7 +20,6 @@ it("packs every core runtime process without exposing the portable worker graph"
     "dist/process/supervisor/service-child-group-anchor-lineage-fixture.mjs",
   ];
   const archivePath = `dist/worker-artifacts/${"a".repeat(64)}.tar.gz`;
-  // Only the file-selection boundary is under test; no build or lifecycle scripts run.
   const fixturePaths = [
     ...runtimePaths,
     ...WORKER_BUNDLE_ARTIFACT_PATHS.map((entry) => `dist/worker/${entry}`),
