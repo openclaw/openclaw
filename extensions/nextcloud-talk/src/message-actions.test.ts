@@ -47,6 +47,9 @@ it("scopes discovery to a specific account instead of another configured account
     "send",
     "react",
   ]);
+  expect(actions.describeMessageTool({ cfg: multi, accountId: "work" })?.singleLiteralText).toBe(
+    true,
+  );
   expect(actions.describeMessageTool?.({ cfg: multi, accountId: "empty" })).toBeNull();
 });
 

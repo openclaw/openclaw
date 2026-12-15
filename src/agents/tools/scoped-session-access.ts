@@ -33,6 +33,8 @@ export function resolveSessionToolTargetAgentId(params: {
   }).sessionAgentId;
 }
 
+export class SessionAccessTargetChangedError extends Error {}
+
 export async function runWithScopedSessionAccess<T>(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -68,7 +70,9 @@ export async function runWithScopedSessionAccess<T>(params: {
             { expectedSessionId },
           )
         ) {
-          throw new Error(`Session "${params.targetSessionKey}" changed after access was granted.`);
+          throw new SessionAccessTargetChangedError(
+            `Session "${params.targetSessionKey}" changed after access was granted.`,
+          );
         }
       },
     );

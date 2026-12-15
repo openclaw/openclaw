@@ -107,6 +107,242 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  it.each(["local", "gateway"] as const)(
+    "refuses an unplannable run before invoking a %s custom send",
+    async (mode) => {
+      const handleAction = vi.fn();
+      const sendText = vi.fn();
+      const request = vi.fn();
+      registerTestChatPlugin(
+        { deliveryMode: "direct", sendText },
+        {
+          actions: {
+            describeMessageTool: () => ({
+              actions: ["send"],
+              singleLiteralText: true,
+            }),
+            handleAction,
+            resolveExecutionMode: () => mode,
+          },
+        },
+      );
+      await expect(
+        runMessageAction({
+          params: { message: "hello", accountId: "default" },
+          gateway: {
+            request,
+            clientName: GATEWAY_CLIENT_NAMES.CLI,
+            mode: GATEWAY_CLIENT_MODES.CLI,
+          },
+          beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
+        }),
+      ).rejects.toThrow(
+        "This adapter cannot verify single-post delivery. Nothing was posted; omit run for a plain send.",
+      );
+      expect(handleAction).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "routes opted-in posts through core text, not a custom send (dispatch callback: %s)",
+    async (dispatch) => {
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
+      const handleAction = vi.fn(async (ctx: { onPlatformSendDispatch?: () => Promise<void> }) => {
+        if (dispatch) {
+          await ctx.onPlatformSendDispatch?.();
+        }
+        return {
+          content: [{ type: "text" as const, text: "sent" }],
+          details: { ok: true, messageId: "custom" },
+        };
+      });
+      registerTestChatPlugin(
+        { deliveryMode: "direct", chunker: (text) => [text], sendText },
+        {
+          actions: {
+            describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+            supportsAction: ({ action }) => action === "send",
+            handleAction,
+          },
+        },
+      );
+      const params = { message: "agenda", accountId: "default" };
+      await expect(runMessageAction({ params: { ...params } })).resolves.toMatchObject({
+        handledBy: "plugin",
+      });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(sendText).not.toHaveBeenCalled();
+      const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
+      await expect(runMessageAction({ params, beforeTextSend })).resolves.toMatchObject({
+        handledBy: "core",
+        deliveredText: "agenda",
+      });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(sendText).toHaveBeenCalledOnce();
+      expect(sendText.mock.calls[0]?.[0]).toMatchObject({
+        text: "agenda",
+        requireExactTarget: true,
+      });
+    },
+  );
+
+  it("uses the direct adapter rather than forwarding a run to a custom Gateway action", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
+    const handleAction = vi.fn();
+    const request = vi.fn();
+    const prepareSendPayload = vi.fn();
+    registerTestChatPlugin(
+      { deliveryMode: "direct", chunker: (text) => [text], sendText },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+          resolveExecutionMode: () => "gateway",
+          prepareSendPayload,
+          handleAction,
+        },
+      },
+    );
+    await expect(
+      runMessageAction({
+        params: { message: "agenda", accountId: "default" },
+        gateway: { request, clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+        beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
+      }),
+    ).resolves.toMatchObject({ handledBy: "core", deliveredText: "agenda" });
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(prepareSendPayload).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
+  it("lets the send owner prepare direct text but rejects a split run before posting", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
+    const handleAction = vi.fn();
+    registerTestChatPlugin(
+      {
+        deliveryMode: "direct",
+        textChunkLimit: 4,
+        chunker: (text, limit) => [text.slice(0, limit), text.slice(limit)].filter(Boolean),
+        sendText,
+      },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+          prepareSendPayload: async ({ payload }) => payload,
+          handleAction,
+        },
+      },
+    );
+    const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
+    const params = { message: "abcdef", accountId: "default" };
+    const onDeliveryIntent = vi.fn();
+    await expect(
+      runMessageAction({ params, beforeTextSend, onDeliveryIntent, requireQueuePersistence: true }),
+    ).rejects.toThrow("required durable delivery");
+    await expect(runMessageAction({ params, beforeTextSend, onDeliveryIntent })).rejects.toThrow(
+      "in one post",
+    );
+    expect(onDeliveryIntent).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+    await expect(
+      runMessageAction({ params: { ...params, message: "abc" }, beforeTextSend, onDeliveryIntent }),
+    ).resolves.toMatchObject({ deliveredText: "abc" });
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(onDeliveryIntent).not.toHaveBeenCalled();
+    await runMessageAction({ params, onDeliveryIntent });
+    expect(onDeliveryIntent).toHaveBeenCalledOnce();
+    expect(sendText).toHaveBeenCalledTimes(3);
+    expect(sendText.mock.calls.map(([ctx]) => ctx.requireExactTarget)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
+  it("requires literal text support on the selected account even for one unchanged chunk", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "plain-1", "channel:abc"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", chunker: (text) => [text], sendText },
+      {
+        config: {
+          listAccountIds: () => ["work", "other"],
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
+        actions: {
+          describeMessageTool: ({ accountId }) => ({
+            actions: ["send"],
+            singleLiteralText: accountId === "work",
+          }),
+        },
+      },
+    );
+    const params = { message: "user[Thu 2026-07-02] review the agenda", accountId: "other" };
+    const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
+    await expect(runMessageAction({ params, beforeTextSend })).rejects.toThrow("omit run");
+    expect(sendText).not.toHaveBeenCalled();
+    await runMessageAction({ params });
+    expect(sendText).toHaveBeenCalledOnce();
+    await runMessageAction({ params: { ...params, accountId: "work" }, beforeTextSend });
+    expect(sendText).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects adapter-owned splitting before run but still sends ordinary Slack text", async () => {
+    const sendText = registerSlackTextPlugin();
+    const input = {
+      cfg: { channels: { slack: { enabled: true, textChunkLimit: 8 } } },
+      params: {
+        channel: "slack",
+        target: "channel:C123",
+        accountId: "default",
+        message: "alpha <<",
+      },
+    };
+    await expect(
+      runMessageAction({
+        ...input,
+        beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
+      }),
+    ).rejects.toThrow("omit run");
+    expect(sendText).not.toHaveBeenCalled();
+    await runMessageAction(input);
+    expect(sendText).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the run post text-only when automatic speech is enabled", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
+    const sendMedia = vi.fn();
+    registerTestChatPlugin(
+      {
+        deliveryMode: "direct",
+        chunker: (text) => [text],
+        sendText,
+        sendMedia,
+      },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+        },
+      },
+    );
+    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
+      mediaUrl: "file:///tmp/voice.ogg",
+      audioAsVoice: true,
+    });
+    const result = await runMessageAction({
+      cfg: { channels: { testchat: { enabled: true } }, tts: { auto: "always" } } as OpenClawConfig,
+      params: { message: "Please review the prepared agenda.", accountId: "default" },
+      beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
+    expect(sendMedia).not.toHaveBeenCalled();
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ deliveredText: "Please review the prepared agenda." });
+  });
+
   it("keeps throwing core delivery failures for non-CLI callers", async () => {
     const sendText = vi.fn().mockRejectedValue(new Error("provider rejected the message"));
     registerTestChatPlugin({ deliveryMode: "direct", sendText });
@@ -190,6 +426,77 @@ describe("runMessageAction core send routing", () => {
       text: "hello",
       mediaUrl: "https://example.com/file.txt",
     });
+  });
+
+  it.each([
+    { source: "inline", message: "[[reply_to:42]] agenda" },
+    { source: "explicit", message: "agenda", replyTo: "42" },
+    { source: "implicit", message: "agenda" },
+    { source: "adapter", message: "agenda" },
+  ])("rejects the $source reply parent only for run", async ({ source, ...params }) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "channel:abc"));
+    const bind = vi.fn();
+    registerTestChatPlugin(
+      {
+        deliveryMode: "direct",
+        chunker: (text) => [text],
+        sendText,
+        normalizePayload:
+          source === "adapter" ? ({ payload }) => ({ ...payload, replyToId: "42" }) : undefined,
+      },
+      { actions: { describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }) } },
+    );
+    const input = {
+      params: { ...params, accountId: "default" },
+      toolContext:
+        source === "implicit"
+          ? {
+              currentChannelProvider: "testchat",
+              currentChannelId: "channel:abc",
+              currentMessageId: "42",
+              replyToMode: "all" as const,
+            }
+          : undefined,
+    };
+    await expect(
+      runMessageAction({ ...input, beforeTextSend: { bind, validate: vi.fn() } }),
+    ).rejects.toThrow("Nothing was posted");
+    expect(bind).toHaveBeenCalledTimes(source === "adapter" ? 1 : 0);
+    expect(sendText).not.toHaveBeenCalled();
+
+    await runMessageAction(input);
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(mockFirstRecordArg(sendText, "ordinary reply")).toMatchObject({
+      text: "agenda",
+      replyToId: "42",
+    });
+  });
+
+  it("explains how to recover from a resolved thread before posting", async () => {
+    const sendText = vi.fn();
+    const bind = vi.fn();
+    registerTestChatPlugin(
+      { deliveryMode: "direct", chunker: (text) => [text], sendText },
+      {
+        actions: { describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }) },
+        threading: { resolveAutoThreadId: () => "topic-1" },
+      },
+    );
+    await expect(
+      runMessageAction({
+        params: { message: "agenda", accountId: "default" },
+        toolContext: {
+          currentChannelProvider: "testchat",
+          currentChannelId: "channel:abc",
+          currentThreadTs: "topic-1",
+        },
+        beforeTextSend: { bind, validate: vi.fn() },
+      }),
+    ).rejects.toThrow(
+      "Nothing was posted; post to a bound group without a reply target or thread, or omit run for a plain send.",
+    );
+    expect(bind).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
   });
 
   it("preserves an explicit provider reply target with its canonical thread root", async () => {

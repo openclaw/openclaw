@@ -2,6 +2,7 @@ import { validateAgentParams, formatValidationErrors } from "@openclaw/gateway-p
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
@@ -47,6 +48,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
 import {
@@ -56,11 +58,13 @@ import {
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
+import { SessionAccessTargetChangedError } from "./scoped-session-access.js";
 import * as sessionsSendExecutor from "./sessions-send-executor.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import { SessionsSendToolSchema } from "./sessions-send-tool.schema.js";
+import { PostedSessionReply } from "./sessions-send-tool.types.js";
 
 vi.mock("./sessions-send-tool.a2a.js", () => ({
   runSessionsSendA2AFlow: vi.fn(async () => {}),
@@ -270,6 +274,93 @@ describe("sessions_send dispatch admission", () => {
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
   });
+
+  it("delivers the started turn's answer to a supplied conversation", async () => {
+    const callGateway = mockAgentGateway(async (request) => {
+      expect(
+        validateAgentParams(request.params),
+        formatValidationErrors(validateAgentParams.errors),
+      ).toBe(true);
+      return { runId };
+    });
+    const replyDestination = { channel: "telegram", to: "group:42", accountId: "ops" };
+    const result = await execute(createTool({ callGateway, replyDestination }), "destination");
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({
+        ...replyDestination,
+        sessionKey: targetSessionKey,
+        deliver: true,
+        sourceReplyDeliveryMode: "automatic",
+        inputProvenance: expect.objectContaining({
+          kind: "inter_session",
+          sourceSessionKey: requesterSessionKey,
+        }),
+      }),
+    ]);
+  });
+
+  it("keeps user-supplied reply destinations out of ordinary session input", async () => {
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const result = await execute(createTool({ callGateway }), "plain-with-route", {
+      replyDestination: { channel: "nextcloud-talk", to: "unselected", accountId: "work" },
+      deliver: true,
+    });
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({ deliver: false, sourceReplyDeliveryMode: "message_tool_only" }),
+    ]);
+  });
+
+  it.each(["target-session", "superseded"])(
+    "protects a posted group reply against replaced session %s",
+    async (sessionId) => {
+      const callGateway = mockAgentGateway(async () => ({ runId }));
+      const tool = wrapToolWithBeforeToolCallHook(createTool({ callGateway }), { config });
+      const args = {
+        sessionKey: targetSessionKey,
+        message: "Request",
+        mode: "followup",
+        timeoutSeconds: 0,
+      };
+      const destination = {
+        channel: "nextcloud-talk",
+        accountId: "work",
+        to: "nextcloud-talk:example",
+      };
+      const prepare = getInternalToolExecutionPreparer(tool);
+      if (!prepare) {
+        throw new Error("Expected wrapped preparation");
+      }
+      const prepared = await prepare({
+        toolCallId: "posted",
+        args,
+        executionArgs: [new PostedSessionReply(targetSessionKey, sessionId, destination)],
+      });
+      try {
+        if (prepared.kind !== "ready") {
+          throw new Error("Expected a prepared dispatch");
+        }
+        const gate = prepared.execute();
+        if (sessionId === "superseded") {
+          await expect(gate).rejects.toBeInstanceOf(SessionAccessTargetChangedError);
+          expect(requestParams(callGateway, "agent")).toHaveLength(0);
+          return;
+        }
+        expect((await gate).details).toMatchObject({ status: "accepted" });
+        expect(requestParams(callGateway, "agent")).toEqual([
+          expect.objectContaining({
+            ...destination,
+            deliver: true,
+            sourceReplyDeliveryMode: "automatic",
+            sessionKey: targetSessionKey,
+          }),
+        ]);
+      } finally {
+        prepared.dispose();
+      }
+    },
+  );
 
   it("delivers a long message without a description in full", async () => {
     const message = "🦞".repeat(300) + "\nend of brief";

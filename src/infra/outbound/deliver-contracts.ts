@@ -182,6 +182,7 @@ type OutboundChannelContext = {
 };
 
 export type ChannelHandlerParams = OutboundChannelContext & {
+  requireExactTarget?: boolean;
   agentId?: string;
   sessionKey?: string;
   replyToId?: string | null;
@@ -273,6 +274,7 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   "deliveryQueueOwner"
 > & {
   deliveryQueueOwner?: QueuedDeliveryOwner;
+  validateSingleTextPost?: (text: string) => void;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
   sessionGeneration?: ChatRef;

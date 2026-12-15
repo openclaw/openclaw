@@ -648,7 +648,10 @@ export function resolveAgentAccountId(value?: string): string | undefined {
 }
 
 export function buildMessageToolDescription(actions: string[] | undefined): string {
-  const baseDescription = "Send/manage channel messages.";
+  const baseDescription =
+    !actions?.length || actions.includes("send")
+      ? "Send/manage channel messages. Plain send only posts. To ask another supported bound group to answer there, use run=true with channel, target and short text; requires sessions_send."
+      : "Send/manage channel messages.";
   if (actions && actions.length > 0) {
     const sortedActions = sortUniqueStrings(actions);
     const description = `${baseDescription} Supports actions: ${sortedActions.join(", ")}.`;

@@ -26,12 +26,16 @@ import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import {
   assertOutboundHandoffCurrent,
   findOutboundHandoffRejectedError,
+  rejectUnsupportedTextPost,
 } from "./deliver-handoff.js";
 import {
   resolveOutboundDurableFinalDeliverySupport,
   type OutboundDeliveryResult,
 } from "./deliver.js";
-import type { ConversationDeliveryTarget } from "./delivery-completion.js";
+import {
+  resolveConfirmedDeliveryEvidence,
+  type ConversationDeliveryTarget,
+} from "./delivery-completion.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
   isUnsettledGatewayRequestTimeout,
@@ -102,6 +106,7 @@ type MessageSendParams = Pick<
     | "requesterSenderE164"
   > & {
     content: string;
+    singleTextPost?: { validate: (text: string) => void; confirm: () => void };
     requesterSessionKey?: string;
     session?: OutboundSessionContext;
     channel?: string;
@@ -328,6 +333,17 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       });
     const requireUnknownSendReconciliation =
       params.requireUnknownSendReconciliation ?? params.queuePolicy === "required";
+    if (
+      params.singleTextPost &&
+      (params.queuePolicy === "required" ||
+        requireUnknownSendReconciliation ||
+        params.deliveryCompletion ||
+        params.completionRetention)
+    ) {
+      throw new Error(
+        "Run cannot use required durable delivery. Nothing was posted; omit run for a queued send.",
+      );
+    }
     if (requireUnknownSendReconciliation) {
       const support = await resolveOutboundDurableFinalDeliverySupport({
         cfg,
@@ -396,11 +412,32 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
           ? { onPlatformSendDispatch: params.onPlatformSendDispatch }
           : {}),
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-        skipQueue: params.skipQueue,
+        skipQueue: params.singleTextPost ? true : params.skipQueue,
         ...(params.onDeliveredPayload ? { onDeliveredPayload: params.onDeliveredPayload } : {}),
       },
       params.conversationDeliveryTarget,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      params.singleTextPost?.validate,
     );
+    if (params.singleTextPost && send.status === "sent") {
+      const [outcome] = send.payloadOutcomes ?? [];
+      if (
+        send.payloadOutcomes?.length === 1 &&
+        outcome?.status === "sent" &&
+        outcome.reportedPlacement?.targets.length &&
+        send.results.length === 1 &&
+        resolveConfirmedDeliveryEvidence(
+          { results: send.results, payloadCount: 1, payloadOutcomes: [outcome] },
+          { channel, to: params.to },
+        )
+      ) {
+        params.singleTextPost.confirm();
+      }
+    }
     const sendMayHaveReachedRecipient = durableMessageBatchMayHaveReachedRecipient(send);
     const handoffRejection =
       send.status === "failed" && !sendMayHaveReachedRecipient
@@ -444,6 +481,9 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     };
   }
 
+  if (params.singleTextPost) {
+    rejectUnsupportedTextPost();
+  }
   return await callMessageGateway<{ messageId: string }>({
     gateway: params.gateway,
     method: "send",

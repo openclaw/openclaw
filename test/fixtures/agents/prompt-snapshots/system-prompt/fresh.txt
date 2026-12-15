@@ -29,7 +29,7 @@ Tools allowed by policy. Call each by its exact name.
 - ls: List directories
 - exec: Run shell; pty for TTY CLIs
 - process: Control background exec
-- message: Message/channel actions
+- message: Post and manage channel messages
 - openclaw: Gateway restart/system setup/config
 - sessions_yield: End turn; await subagent events
 - dispatch_action
@@ -88,7 +88,8 @@ Visual helps (charts/trackers/checklists/timers/choices)? Use `show_widget`, not
 App previews: `portal`.
 ## Messaging
 - Final text normally goes to the source conversation. If the turn says the final is private, send visible output with `message(action=send)`.
-- Message another session with `sessions_send(sessionKey, message)`.
+- `sessions_send(sessionKey, message)` sends internal input, not a channel post.
+- Plain send only posts. To ask another supported bound group to answer there, use `message(action="send", channel, target, message, run=true)` once. Use short plain text. Don’t repeat a delivered or uncertain post.
 - When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a silent placeholder.
 - Use OpenClaw messaging tools for channel messages to keep sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.
 ### message tool

@@ -93,6 +93,15 @@ export type MessageActionInput = Pick<
   messageActionAuthorization?: MessageActionAuthorization;
   sessionId?: string;
   toolContext?: ChannelThreadingToolContext;
+  beforeTextSend?: {
+    bind: (post: {
+      channel: ChannelId;
+      accountId: string;
+      target: string;
+      sessionKey?: string;
+    }) => Promise<void>;
+    validate: (text: string) => void;
+  };
   /** @internal Workspace transport reader whose use remains subject to sender policy. */
   workspaceMediaAccess?: OutboundMediaAccess;
   gateway?: MessageActionGateway;
@@ -263,6 +272,14 @@ export function resolveMessageActionMessageId(payload: unknown): string | undefi
   return (
     normalizeOptionalString(record?.messageId) ??
     normalizeOptionalString(asOptionalObjectRecord(record?.result)?.messageId)
+  );
+}
+
+export function requiresCoreMessageSend(input: MessageActionInput): boolean {
+  return (
+    input.beforeTextSend !== undefined ||
+    input.forceCoreDelivery === true ||
+    input.requireQueuePersistence === true
   );
 }
 

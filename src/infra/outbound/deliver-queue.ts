@@ -81,6 +81,7 @@ export async function runOutboundDelivery(
 ): Promise<OutboundDeliveryResult[]> {
   return await runOutboundDeliveryInternal({
     ...params,
+    validateSingleTextPost: undefined,
     conversationDeliveryTarget: undefined,
     onDeliveryBatch: undefined,
     sessionGeneration: undefined,

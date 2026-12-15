@@ -76,6 +76,24 @@ Send-capable plugins declare what they can render through message capabilities:
   `divider`, `chart`, `table`, `buttons`, `select`)
 - `delivery-pin` for pinned-delivery requests
 
+Return `singleLiteralText: true` from `describeMessageTool` only for accounts
+whose direct text adapter exposes `outbound.chunker` and lets core resolve a
+text limit. Core must be able to plan exactly one unchanged plain-text unit.
+A transport that handles splitting internally without exposing a chunker
+cannot opt in, even for short messages.
+
+Send that unit verbatim, without splitting or rewriting it. For these posts
+the host uses the core text adapter directly with `requireExactTarget: true`, not a
+custom `send` action or its payload preparation. Do not follow redirects or
+forward the request to another recipient. If the service explicitly confirms
+creation at that exact destination but issues no message ID, the adapter can
+return an empty message ID, no platform IDs, and `target.acknowledgedWithoutId: true`
+on the reported target. A missing response, ambiguous success or placeholder ID
+is not confirmation. Omit the opt-in if the adapter cannot
+guarantee both the final body and target. This is not permission to start a
+session. Only `send` with `run=true` requires it; ordinary sends keep their
+existing rendering and queue behavior.
+
 Core decides whether to render the presentation natively or degrade it to text.
 Do not expose unapproved provider-native UI escape hatches from the generic
 message tool. Deprecated SDK helpers for legacy native schemas remain exported

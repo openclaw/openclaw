@@ -37,7 +37,7 @@ export const nextcloudTalkMessageActions: ChannelMessageActionAdapter = {
       return null;
     }
     const actions: ChannelMessageActionName[] = ["send", "react"];
-    return { actions };
+    return { actions, singleLiteralText: true };
   },
 
   supportsAction: ({ action }) => action === "react",

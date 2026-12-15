@@ -173,6 +173,9 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     silent: optionalBooleanSchema(),
     forceDocument: optionalBooleanSchema("Send media as document; no compression."),
     asDocument: optionalBooleanSchema("Alias for forceDocument."),
+    run: optionalBooleanSchema(
+      "With send, post short plain text to another supported group and request a separate turn whose answer goes there. Needs sessions_send. No automatic retry. Do not repeat a delivered post.",
+    ),
   };
   if (options.includeClawHub) {
     props.clawhub = Type.Optional(

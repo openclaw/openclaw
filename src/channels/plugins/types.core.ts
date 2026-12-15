@@ -64,6 +64,7 @@ export type ChannelMessageToolSchemaContribution = {
 };
 
 export type ChannelMessageToolDiscovery = {
+  singleLiteralText?: boolean;
   actions?: readonly ChannelMessageActionName[] | null;
   capabilities?: readonly ChannelMessageCapability[] | null;
   schema?: ChannelMessageToolSchemaContribution | ChannelMessageToolSchemaContribution[] | null;

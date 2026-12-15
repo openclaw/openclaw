@@ -5,6 +5,7 @@ import {
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { withGroupThreadTurn } from "../../auto-reply/group-thread-context.js";
+import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import { resolveReactionMessageId } from "../../channels/plugins/actions/reaction-message-id.js";
 import type {
   ChannelMessageActionContext,
@@ -13,6 +14,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   clearBootEchoContextForSession,
@@ -22,6 +24,7 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type {
   MessageActionInput,
   MessageActionResult,
@@ -31,6 +34,10 @@ import {
   workspaceConfig,
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
 import type { HookResult } from "../../plugins/hook-runner-types.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
@@ -38,8 +45,12 @@ import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
+import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { isDeliveredMessageToolOnlySourceReplyResult } from "../embedded-agent-message-tool-source-reply.js";
 import { resolveSettledTurnFinalizationRequest } from "../embedded-agent-runner/run/incomplete-turn-recovery.js";
@@ -56,6 +67,7 @@ import {
   registerMessageChannel,
   stubMessageSecrets,
 } from "./message-tool-execution.test-support.js";
+import { SessionAccessTargetChangedError } from "./scoped-session-access.js";
 
 type MessageSendingHookResult = HookResult<"message_sending">;
 
@@ -395,6 +407,384 @@ function sentIdempotencyKey(
     | undefined;
   return request?.params?.idempotencyKey;
 }
+
+it("runs the bound session only after a settled, opted-in send", async ({ onTestFinished }) => {
+  onTestFinished(resetPluginRuntimeStateForTest);
+  await withOpenClawTestState({ prefix: "send-run-" }, async (state) => {
+    const channel = "nextcloud-talk",
+      accountId = "work",
+      to = "nextcloud-talk:reviewroom";
+    const sessionKey = "agent:main:nextcloud-talk:group:reviewroom";
+    const storePath = state.agentDir() + "/openclaw-agent.sqlite";
+    const config = { session: { store: storePath }, channels: { [channel]: { enabled: true } } };
+    setRuntimeConfigSnapshot(config);
+    const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
+      nextcloudTalkPlugin: ChannelPlugin;
+    }>({ pluginId: channel, artifactBasename: "api.js" });
+    const post = vi.fn(
+      async (): Promise<{ channel: string; messageId: string; roomId?: string }> => ({
+        channel,
+        messageId: "1",
+        roomId: "reviewroom",
+      }),
+    );
+    registerMessageChannel({
+      ...createChannelTestPluginBase({
+        id: channel,
+        capabilities: { chatTypes: ["group"] },
+        config: {
+          listAccountIds: () => [accountId],
+          defaultAccountId: () => accountId,
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
+      }),
+      messaging: nextcloudTalkPlugin.messaging,
+      actions: {
+        describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+      },
+      outbound: { deliveryMode: "direct", chunker: (text) => [text], sendText: post },
+    });
+    await replaceSessionEntry(
+      { agentId: "main", storePath, sessionKey },
+      {
+        sessionId: "bound",
+        updatedAt: 1,
+        chatType: "group",
+        delivery: {
+          kind: "external",
+          route: { channel, accountId, target: { to } },
+          context: { channel, accountId, to },
+          origin: { provider: channel, accountId, to, chatType: "group" },
+        },
+      },
+    );
+    const sessionsSend = vi.fn(async (_id: string, _args: unknown) =>
+      jsonResult({ status: "accepted" }),
+    );
+    const tool = createMessageTool({
+      config,
+      agentId: "main",
+      agentSessionKey: "agent:main:main",
+    });
+    const sender = { ...tool, name: "sessions_send", label: "Sessions", execute: sessionsSend };
+    const args = { action: "send", channel, target: to, message: "Review the agenda." };
+    await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:main", assertToolAllowed: vi.fn() },
+      async () => {
+        await tool.execute("plain", args);
+        expect(sessionsSend).not.toHaveBeenCalled();
+        const stable = JSON.stringify(tool.parameters);
+        expect(tool.parameters).toHaveProperty("properties.run");
+        finalizeAgentToolAvailability([tool, sender]);
+        await expect(tool.execute("raw", { ...args, run: true })).rejects.toThrow("sessions_send");
+        const wrapped = wrapToolWithBeforeToolCallHook(sender, { config });
+        for (const restricted of [true, false, false, true]) {
+          finalizeAgentToolAvailability([tool, wrapped], {
+            toolExecutionAllow: restricted ? ["message"] : ["message", "sessions_send"],
+          });
+          expect(JSON.stringify(tool.parameters)).toBe(stable);
+          if (restricted) {
+            await expect(tool.execute("limited", { ...args, run: true })).rejects.toThrow(
+              "sessions_send",
+            );
+          } else {
+            await expect(
+              tool.execute("allowed", { ...args, run: true, message: "x".repeat(281) }),
+            ).rejects.toThrow("shorten the request");
+          }
+        }
+        finalizeAgentToolAvailability([tool]);
+        expect(JSON.stringify(tool.parameters)).toBe(stable);
+        await expect(tool.execute("filtered", { ...args, run: true })).rejects.toThrow(
+          "sessions_send",
+        );
+        finalizeAgentToolAvailability([tool, wrapped]);
+        expect(JSON.stringify(tool.parameters)).toBe(stable);
+        await expect(
+          tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
+        ).rejects.toThrow("shorten the request or omit run");
+        await expect(
+          tool.execute("explicit-thread", { ...args, run: true, threadId: "topic-1" }),
+        ).rejects.toThrow(
+          "Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
+        );
+        const postsBeforeMissing = post.mock.calls.length;
+        await expect(
+          tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
+        ).rejects.toThrow(
+          new Error(
+            "Run needs one already bound conversation. Nothing was posted; choose a different bound group or omit run for a plain send.",
+          ),
+        );
+        expect(post).toHaveBeenCalledTimes(postsBeforeMissing);
+        expect(sessionsSend).not.toHaveBeenCalled();
+        await expect(
+          tool.execute("voice", {
+            ...args,
+            run: true,
+            message: args.message + " [[audio_as_voice]]",
+          }),
+        ).rejects.toThrow("single text post");
+        await expect(
+          tool.execute("table", {
+            ...args,
+            run: true,
+            message: "| Task | Owner |\n| --- | --- |\n| Agenda | Sam |",
+          }),
+        ).rejects.toThrow("without tables");
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            { hookName: "message_sending", handler: () => ({ content: "x".repeat(281) }) },
+          ]),
+        );
+        try {
+          await expect(tool.execute("expanded", { ...args, run: true })).rejects.toThrow(
+            "shorten the request or omit run",
+          );
+        } finally {
+          resetGlobalHookRunner();
+        }
+        await expect(
+          tool.execute("spoiler", { ...args, run: true, message: "Review ||draft||" }),
+        ).rejects.toThrow("spoilers");
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            { hookName: "message_sending", handler: () => ({ cancel: true }) },
+          ]),
+        );
+        try {
+          const cancelled = await tool.execute("suppressed", { ...args, run: true });
+          expect(cancelled.details).toMatchObject({
+            post: "not_posted",
+            session: "not_started",
+            notice: expect.stringContaining("Nothing was posted"),
+          });
+          expect(sessionsSend).not.toHaveBeenCalled();
+        } finally {
+          resetGlobalHookRunner();
+        }
+        const metadata = [
+          markInboundContextLabel("Conversation info:"),
+          "```json",
+          JSON.stringify({ chat_id: "group:test", sender_id: "test-sender" }),
+          "```",
+        ].join("\n");
+        const filtered = await tool.execute("early", { ...args, message: metadata, run: true });
+        expect(filtered.details).toMatchObject({
+          status: "suppressed",
+          reason: "inbound_metadata_echo",
+          post: "not_posted",
+          session: "not_started",
+        });
+        const plain = await tool.execute("early-plain", { ...args, message: metadata });
+        expect(plain.details).not.toHaveProperty("post");
+        expect(plain.details).not.toHaveProperty("session");
+        expect(sessionsSend).not.toHaveBeenCalled();
+        expect(post).toHaveBeenCalledOnce();
+        const result = await tool.execute("opt-in", {
+          ...args,
+          target: "room:reviewroom",
+          message: "<think>private</think>" + args.message,
+          run: true,
+        });
+        expect(result.details).toMatchObject({ post: "confirmed", session: "accepted" });
+        expect(sessionsSend.mock.calls[0]?.slice(0, 2)).toEqual([
+          "opt-in:run",
+          { sessionKey, message: args.message, mode: "followup", timeoutSeconds: 0 },
+        ]);
+        expect(post).toHaveBeenCalledBefore(sessionsSend);
+        for (const patch of [
+          { message: "different text" },
+          { sessionKey: "agent:main:nextcloud-talk:group:elsewhere" },
+        ]) {
+          const change = vi.fn(() => ({ params: patch }));
+          initializeGlobalHookRunner(
+            createMockPluginRegistry([{ hookName: "before_tool_call", handler: change }]),
+          );
+          try {
+            const adjusted = await tool.execute("changed-" + Object.keys(patch)[0], {
+              ...args,
+              run: true,
+              message: "Keep the post unchanged.",
+            });
+            expect(change).toHaveBeenCalledOnce();
+            expect(adjusted.details).toMatchObject({
+              post: "confirmed",
+              session: "not_started",
+              notice: expect.stringMatching(/do not repeat/i),
+            });
+            expect(sessionsSend).toHaveBeenCalledOnce();
+          } finally {
+            resetGlobalHookRunner();
+          }
+        }
+        post.mockResolvedValueOnce({ channel, messageId: "2", roomId: "differentroom" });
+        const mismatch = await tool.execute("mismatch", {
+          ...args,
+          run: true,
+          message: "No turn for this receipt.",
+        });
+        expect(mismatch.details).toMatchObject({
+          post: "unconfirmed",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        post.mockResolvedValueOnce({ channel, messageId: "unlocated" });
+        const unlocated = await tool.execute("id-only", {
+          ...args,
+          run: true,
+          message: "A post without a room receipt.",
+        });
+        expect(unlocated.details).toMatchObject({
+          post: "unconfirmed",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        post.mockResolvedValueOnce({ channel, messageId: "unknown" });
+        const unconfirmed = await tool.execute("unknown", {
+          ...args,
+          run: true,
+          message: "Second agenda.",
+        });
+        expect(unconfirmed.details).toMatchObject({ post: "unconfirmed", session: "not_started" });
+        const reset = Object.assign(new Error("connection dropped"), { code: "ECONNRESET" });
+        post.mockRejectedValueOnce(reset);
+        const dropped = await tool.execute("lost-ack", {
+          ...args,
+          run: true,
+          message: "Review the follow-up.",
+        });
+        expect(dropped.details).toMatchObject({
+          post: "unconfirmed",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        post.mockRejectedValueOnce(Object.assign(new Error("upstream error"), { status: 502 }));
+        const proxy = await tool.execute("proxy", {
+          ...args,
+          run: true,
+          message: "Review the proxy case.",
+        });
+        expect(proxy.details).toMatchObject({
+          post: "unconfirmed",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        post.mockRejectedValueOnce(
+          Object.assign(new Error("permission denied"), {
+            status: 403,
+            deliveryStatus: "rejected",
+          }),
+        );
+        const denied = await tool.execute("refused", {
+          ...args,
+          run: true,
+          message: "Rejected post.",
+        });
+        expect(denied.details).toMatchObject({
+          post: "not_posted",
+          session: "not_started",
+          notice: expect.stringContaining("permission denied"),
+        });
+        post.mockRejectedValueOnce(
+          new PlatformMessageNotDispatchedError("blocked before request", {
+            cause: new Error("network policy"),
+          }),
+        );
+        const blocked = await tool.execute("network-policy", {
+          ...args,
+          run: true,
+          message: "Check the delivery.",
+        });
+        expect(blocked.details).toMatchObject({
+          post: "not_posted",
+          session: "not_started",
+          notice: expect.stringContaining("blocked before request"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        vi.spyOn(messageActionRunner, "runMessageAction").mockRejectedValueOnce(reset);
+        await expect(tool.execute("before-dispatch", { ...args, run: true })).rejects.toThrow(
+          "connection dropped",
+        );
+        vi.mocked(messageActionRunner.runMessageAction).mockResolvedValueOnce({
+          kind: "send",
+          action: "send",
+          channel,
+          to,
+          accountId,
+          handledBy: "core",
+          dryRun: false,
+          payload: { ok: false, sentBeforeError: true, messageId: "part-1" },
+          sendResult: {
+            channel,
+            to,
+            via: "direct",
+            mediaUrl: null,
+            deliveryStatus: "partial_failed",
+          },
+        });
+        const partial = await tool.execute("partial", { ...args, run: true });
+        expect(partial.details).toMatchObject({
+          post: "partial",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        sessionsSend.mockRejectedValueOnce(
+          new SessionAccessTargetChangedError("private stale session key"),
+        );
+        const replaced = await tool.execute("replaced", {
+          ...args,
+          run: true,
+          message: "Check the latest agenda.",
+        });
+        expect(replaced.details).toMatchObject({
+          post: "confirmed",
+          session: "not_started",
+          notice: expect.stringContaining("destination session changed"),
+        });
+        expect(JSON.stringify(replaced.details)).not.toContain("private stale session key");
+        sessionsSend.mockRejectedValueOnce(new Error("unclassified after dispatch"));
+        const uncertain = await tool.execute("uncertain", {
+          ...args,
+          run: true,
+          message: "Check remaining work.",
+        });
+        expect(uncertain.details).toMatchObject({ post: "confirmed", session: "unknown" });
+        const calls = sessionsSend.mock.calls.length;
+        const acknowledged = {
+          channel,
+          messageId: "",
+          target: { kind: "room", id: "reviewroom", acknowledgedWithoutId: true },
+        } as const;
+        for (const receipt of [
+          { ...acknowledged, target: { kind: "room", id: "reviewroom" } },
+          { ...acknowledged, roomId: "wrongroom" },
+          { ...acknowledged, target: { ...acknowledged.target, id: "wrongroom" } },
+          { ...acknowledged, messageId: "unknown" },
+          { ...acknowledged, outcome: "not_sent" },
+        ]) {
+          post.mockResolvedValueOnce(receipt);
+          const refused = await tool.execute("no-proof", { ...args, run: true });
+          expect(refused.details).toMatchObject({ session: "not_started" });
+        }
+        expect(sessionsSend).toHaveBeenCalledTimes(calls);
+        post.mockResolvedValueOnce(acknowledged);
+        const created = await tool.execute("created-without-id", { ...args, run: true });
+        expect(created.details).toMatchObject({ post: "confirmed", session: "accepted" });
+        expect(sessionsSend).toHaveBeenCalledTimes(calls + 1);
+        expect(sessionsSend.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+          "created-without-id:run",
+          expect.objectContaining({ message: args.message, sessionKey }),
+        ]);
+      },
+    );
+  });
+});
 
 describe("message tool queued gateway delivery", () => {
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {

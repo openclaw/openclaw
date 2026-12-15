@@ -32,6 +32,7 @@ import type { NormalizedOutboundPayload } from "./deliver.js";
 import {
   createChannelActionContext,
   messageActionRequesterMediaContext,
+  requiresCoreMessageSend,
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
 import { collectActionMediaSourceHints } from "./message-action-params.js";
@@ -167,9 +168,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     params.bestEffort === false || params.ctx.input.requireQueuePersistence
       ? "required"
       : "best_effort";
-  const requiresCoreDelivery =
-    params.ctx.input.forceCoreDelivery === true ||
-    params.ctx.input.requireQueuePersistence === true;
+  const requiresCoreDelivery = requiresCoreMessageSend(params.ctx.input);
   const channelPlugin = params.ctx.channelPlugin;
   const prepareSendPayload =
     !requiresCoreDelivery && channelPlugin.outbound
@@ -287,10 +286,22 @@ export async function executeSendAction(params: SendActionParams): Promise<{
       ? materializeMessagePresentationFallback({ payload: corePayload, text: params.message })
       : params.message;
   const deliveredPayloads: NormalizedOutboundPayload[] = [];
+  const textPost = params.ctx.input.beforeTextSend;
+  let placementConfirmed = !textPost;
   const result = await sendMessage({
     cfg: params.ctx.cfg,
     to: params.to,
     content: message,
+    ...(textPost
+      ? {
+          singleTextPost: {
+            validate: textPost.validate,
+            confirm: () => {
+              placementConfirmed = true;
+            },
+          },
+        }
+      : {}),
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
@@ -344,6 +355,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     onDeliveredPayload: (payload) => deliveredPayloads.push(payload),
   });
   const deliveredText =
+    placementConfirmed &&
     result.deliveryStatus === "sent" &&
     deliveredPayloads.every(
       (payload) => payload.mediaUrls.length === 0 && payload.audioAsVoice !== true,

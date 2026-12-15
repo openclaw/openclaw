@@ -14,6 +14,7 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
+import { resolveMessageActionDiscoveryForPluginAsync } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -48,6 +49,7 @@ import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
+  requiresCoreMessageSend,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -440,6 +442,34 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     resolveReplyTransport: channelPlugin.threading?.resolveReplyTransport,
     replyToIsExplicit: initialReply?.source === "explicit",
   });
+  if (input.beforeTextSend) {
+    if (
+      dryRun ||
+      !accountId ||
+      initialReply != null ||
+      resolvedThreadId != null ||
+      sendPayload.asVoice ||
+      sendPayload.mediaUrls?.length ||
+      sendPayload.mediaUrl
+    ) {
+      throw new Error(
+        "Run requires a single text post. Nothing was posted; post to a bound group without a reply target or thread, or omit run for a plain send.",
+      );
+    }
+    const discovery = await resolveMessageActionDiscoveryForPluginAsync({
+      pluginId: channelPlugin.id,
+      actions: channelPlugin.actions,
+      action,
+      context: { cfg, accountId, agentId },
+      includeCapabilities: true,
+    });
+    if (!discovery.singleLiteralText) {
+      throw new Error(
+        "This destination does not support starting a session after posting. Nothing was posted; omit run for a plain send or use sessions_send separately.",
+      );
+    }
+    input.beforeTextSend.validate(sendPayload.message);
+  }
   const outboundRoute =
     agentId && !dryRun
       ? await resolveOutboundSessionRoute({
@@ -455,6 +485,15 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
+  if (input.beforeTextSend && accountId) {
+    await input.beforeTextSend.bind({
+      channel,
+      accountId,
+      target: to,
+      sessionKey: outboundRoute?.sessionKey,
+    });
+    throwIfAborted(abortSignal);
+  }
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }
@@ -483,7 +522,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   throwIfAborted(abortSignal);
 
   let ttsPayload = sendPayload.payload;
-  if (!dryRun) {
+  if (!dryRun && !input.beforeTextSend) {
     const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
@@ -539,8 +578,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
     });
 
-  const requiresCoreDelivery =
-    input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+  const requiresCoreDelivery = requiresCoreMessageSend(input);
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&

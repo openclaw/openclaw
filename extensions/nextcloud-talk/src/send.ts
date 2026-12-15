@@ -1,4 +1,5 @@
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -65,6 +66,7 @@ async function postNextcloudTalkBot(params: {
   path: string;
   payload: object;
   signedValue: string;
+  requireExactTarget?: boolean;
   auditContext: string;
   beforeRequest?: () => void;
 }) {
@@ -73,13 +75,16 @@ async function postNextcloudTalkBot(params: {
     body: params.signedValue,
     secret,
   });
+  const url = `${baseUrl}/ocs/v2.php/apps/spreed/api/v1/bot/${params.path}`;
   const guarded = await fetchWithSsrFGuard({
-    url: `${baseUrl}/ocs/v2.php/apps/spreed/api/v1/bot/${params.path}`,
+    url,
     beforeRequest: params.beforeRequest,
+    ...(params.requireExactTarget ? { maxRedirects: 0 } : {}),
     init: {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...(params.requireExactTarget ? { Accept: "application/json" } : {}),
         "OCS-APIRequest": "true",
         "X-Nextcloud-Talk-Bot-Random": random,
         "X-Nextcloud-Talk-Bot-Signature": signature,
@@ -92,7 +97,15 @@ async function postNextcloudTalkBot(params: {
     ),
     timeoutMs: NEXTCLOUD_TALK_SEND_TIMEOUT_MS,
   });
-  return { ...guarded, signature };
+  return {
+    ...guarded,
+    signature,
+    confirmedEndpoint:
+      params.requireExactTarget === true &&
+      guarded.finalUrl === url &&
+      !guarded.response.redirected &&
+      (!guarded.response.url || guarded.response.url === new URL(url).href),
+  };
 }
 
 export async function sendMessageNextcloudTalk(
@@ -102,6 +115,7 @@ export async function sendMessageNextcloudTalk(
     silent?: boolean;
     onPlatformSendDispatch?: () => Promise<void>;
     assertDirectAdapterHandoff?: () => void;
+    requireExactTarget?: boolean;
   },
 ): Promise<NextcloudTalkSendResult> {
   const context = resolveNextcloudTalkSendContext(opts);
@@ -120,7 +134,8 @@ export async function sendMessageNextcloudTalk(
   const message = convertMarkdownTables(text.trim(), tableMode);
 
   await opts.onPlatformSendDispatch?.();
-  const { response, release, signature } = await postNextcloudTalkBot({
+  let attempted = false;
+  const { response, release, signature, confirmedEndpoint } = await postNextcloudTalkBot({
     context,
     path: `${roomToken}/message`,
     payload: {
@@ -129,8 +144,26 @@ export async function sendMessageNextcloudTalk(
       ...(opts.silent ? { silent: true } : {}),
     },
     signedValue: message,
-    beforeRequest: opts.assertDirectAdapterHandoff,
+    requireExactTarget: opts.requireExactTarget,
+    beforeRequest: opts.requireExactTarget
+      ? () => {
+          opts.assertDirectAdapterHandoff?.();
+          attempted = true;
+        }
+      : opts.assertDirectAdapterHandoff,
     auditContext: "nextcloud-talk-send",
+  }).catch((error: unknown) => {
+    if (
+      !opts.requireExactTarget ||
+      attempted ||
+      error instanceof PlatformMessageNotDispatchedError
+    ) {
+      throw error;
+    }
+    throw new PlatformMessageNotDispatchedError(
+      error instanceof Error ? error.message : "Talk could not start the request.",
+      { cause: error },
+    );
   });
 
   try {
@@ -152,22 +185,59 @@ export async function sendMessageNextcloudTalk(
         errorMsg = `Nextcloud Talk send failed: ${errorBody}`;
       }
 
-      throw new Error(errorMsg);
+      const failure = new Error(errorMsg);
+      if (opts.requireExactTarget) {
+        Object.defineProperty(failure, "status", { value: status });
+        if (status === 401 || status === 403 || status === 404) {
+          Object.defineProperty(failure, "deliveryStatus", { value: "rejected" });
+        }
+      }
+      throw failure;
     }
 
     let messageId = "unknown";
+    let acceptedInRoom = false;
+    let acknowledgedWithoutId = false;
     let timestamp: number | undefined;
     try {
       const data = await readProviderJsonResponse<{
         ocs?: {
-          data?: {
+          meta?: { status?: string; statuscode?: number };
+          data?: null | {
+            token?: string;
+            roomToken?: string;
+            conversationId?: string;
             id?: number | string;
             timestamp?: number;
           };
         };
       }>(response, "Nextcloud Talk send");
-      if (data.ocs?.data?.id != null) {
-        messageId = String(data.ocs.data.id);
+      const posted = data.ocs?.data;
+      const meta = data.ocs?.meta;
+      const directRoom = confirmedEndpoint && /^[a-zA-Z0-9_-]+$/u.test(roomToken);
+      if (!opts.requireExactTarget) {
+        if (posted?.id != null) {
+          messageId = String(posted.id);
+          acceptedInRoom = true;
+        }
+      } else if (
+        directRoom &&
+        response.status === 201 &&
+        meta?.status === "ok" &&
+        meta.statuscode === 201 &&
+        posted === null
+      ) {
+        messageId = "";
+        acknowledgedWithoutId = true;
+      } else if (typeof posted?.id === "string" || typeof posted?.id === "number") {
+        messageId = String(posted.id);
+        acceptedInRoom =
+          directRoom &&
+          (meta?.status === undefined || meta.status === "ok") &&
+          (meta?.statuscode === undefined || meta.statuscode === response.status) &&
+          [posted.token, posted.roomToken, posted.conversationId].every(
+            (value) => value === undefined || value === roomToken,
+          );
       }
       if (typeof data.ocs?.data?.timestamp === "number") {
         timestamp = data.ocs.data.timestamp;
@@ -184,6 +254,9 @@ export async function sendMessageNextcloudTalk(
     return {
       messageId,
       roomToken,
+      ...(acknowledgedWithoutId
+        ? { target: { kind: "room", id: roomToken, acknowledgedWithoutId: true } }
+        : {}),
       receipt: createMessageReceiptFromOutboundResults({
         results:
           receiptMessageId && receiptMessageId !== "unknown"
@@ -191,7 +264,7 @@ export async function sendMessageNextcloudTalk(
                 {
                   channel: "nextcloud-talk",
                   messageId: receiptMessageId,
-                  conversationId: roomToken,
+                  ...(acceptedInRoom ? { conversationId: roomToken } : {}),
                 },
               ]
             : [],

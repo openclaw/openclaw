@@ -7,6 +7,14 @@ export class OutboundHandoffRejectedError extends PlatformMessageNotDispatchedEr
   }
 }
 
+export function rejectUnsupportedTextPost(): never {
+  throw new OutboundHandoffRejectedError(
+    new Error(
+      "Run requires direct text delivery in one post. Nothing was posted; shorten the message or omit run.",
+    ),
+  );
+}
+
 export function findOutboundHandoffRejectedError(
   error: unknown,
 ): OutboundHandoffRejectedError | undefined {
