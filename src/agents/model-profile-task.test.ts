@@ -88,6 +88,10 @@ describe("task-aware model profiles", () => {
     expect(decision.profileId).toBe(baseId);
     expect(decision.context).toEqual(context);
     expect(decision.behavior).toBeUndefined();
+    expect(decision.diagnostics).toContainEqual({
+      profileId: "openclaw/qwen-4-max",
+      reason: "openclaw/qwen-4-max:mismatch:task",
+    });
     expect(decision).not.toHaveProperty("toolSearch");
     expectFallbackStop(() => resolveBuiltInTaskProfile(context, { agent: "openclaw/qwen-4-max" }));
   });
@@ -100,6 +104,10 @@ describe("task-aware model profiles", () => {
     expect(chat.resolved.profileId).toBe(baseId);
     expect(chat.resolved.common?.behavior?.chat?.prompt?.instructions).toEqual({
       text: "Chat only.",
+    });
+    expect(chat.resolved.origins).toMatchObject({
+      "/behavior/chat/prompt/instructions": { profileId: baseId },
+      "/behavior/synthesis/voice": { profileId: baseId },
     });
     expect(chat.toolSearch.defaults.enabled).toBe(true);
 
@@ -118,6 +126,14 @@ describe("task-aware model profiles", () => {
     expectTypeOf(decision).not.toExtend<PreparedModelProfile>();
     expectTypeOf(decision).not.toExtend<PreparedTaskModelProfile<"speech-synthesis">>();
     expect(decision.behavior?.reasoning).toBe("off");
+    expect(Object.keys(decision.origins).sort()).toEqual([
+      "/behavior/decision/reasoning",
+      "/behavior/decision/requirements/capabilities",
+    ]);
+    expect(decision.origins["/behavior/decision/reasoning"]).toMatchObject({
+      profileId: leafId,
+      inherited: false,
+    });
     expect(decision).not.toHaveProperty("resolved");
     expect(decision).not.toHaveProperty("common");
     expect(decision).not.toHaveProperty("ownerSections");
@@ -141,6 +157,34 @@ describe("task-aware model profiles", () => {
     expect(error).toBe(failure);
   });
 
+  it("stops the fallback loop when a requirement check throws a rate-limit object", async () => {
+    const { runWithModelFallback } = await import("./model-fallback-runner.js");
+    const refusal = { status: 429 };
+    const attempted: string[] = [];
+    const result = runWithModelFallback({
+      cfg: undefined,
+      provider: route.providerId,
+      model: route.canonicalModelId,
+      manifestPlugins: [],
+      fallbacksOverride: ["fixture/other"],
+      run: async (providerId, canonicalModelId) => {
+        attempted.push(`${providerId}/${canonicalModelId}`);
+        return resolve(
+          { providerId, canonicalModelId, runtime: route.runtime, task: "decision" },
+          {
+            supportsRequirements() {
+              // oxlint-disable-next-line typescript/only-throw-error -- A route check can throw a plain provider response.
+              throw refusal;
+            },
+          },
+        );
+      },
+    });
+    await expect(result).rejects.toSatisfy(isRecordedModelFallbackStop);
+    await expect(result).rejects.toMatchObject({ cause: refusal, status: 429 });
+    expect(attempted).toEqual(["fixture/shared"]);
+  });
+
   it("maps speech-synthesis to the inherited synthesis block with immutable origins", () => {
     const context = { ...route, task: "speech-synthesis" } as const;
     expectFallbackStop(() => resolve(context, { supportsRequirements: () => false }));
@@ -159,6 +203,7 @@ describe("task-aware model profiles", () => {
       inherited: true,
     });
     expect(Object.isFrozen(origin)).toBe(true);
+    expect(Object.isFrozen(speech.origins)).toBe(true);
     expect(Object.isFrozen(speech.behavior)).toBe(true);
     expect(Object.isFrozen(speech)).toBe(true);
   });
@@ -179,6 +224,7 @@ describe("task-aware model profiles", () => {
     const missing = resolve({ ...route, task: "decision" }, { defaults: baseId });
     expect(missing.selection.source).toBe("defaults-explicit");
     expect(missing.behavior).toBeUndefined();
+    expect(missing.origins).toEqual({});
     expect(missing).not.toHaveProperty("toolSearch");
   });
 

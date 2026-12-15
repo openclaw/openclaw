@@ -1,3 +1,4 @@
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import {
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
@@ -114,7 +115,8 @@ export function prepareOpenClawModelProfiles(
       }
     }
 
-    const behavior = resolved.common?.behavior?.[task === "speech-synthesis" ? "synthesis" : task];
+    const behaviorKey = task === "speech-synthesis" ? "synthesis" : task;
+    const behavior = resolved.common?.behavior?.[behaviorKey];
     const requirements = behavior?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
       throw new Error(
@@ -125,8 +127,10 @@ export function prepareOpenClawModelProfiles(
     }
 
     if (task !== "chat") {
-      // A shared profile can also carry chat prompts and owner settings. Hand
-      // other consumers only their selected behavior and resolution evidence.
+      const prefix = `/behavior/${behaviorKey}/`;
+      const origins = Object.fromEntries(
+        Object.entries(resolved.origins).filter(([path]) => path.startsWith(prefix)),
+      );
       return Object.freeze({
         task,
         behavior,
@@ -134,7 +138,7 @@ export function prepareOpenClawModelProfiles(
         context: resolved.context,
         selection: resolved.selection,
         ancestry: resolved.ancestry,
-        origins: resolved.origins,
+        origins: Object.freeze(origins),
         diagnostics: resolved.diagnostics,
       });
     }
@@ -177,12 +181,9 @@ export function prepareOpenClawModelProfiles(
   function resolveOpenClawModelProfile(context: ModelProfileContext, selection?: ProfileSelection) {
     try {
       return resolveTask(context, selection);
-    } catch (error) {
-      // Neither a selection failure nor a failed requirement check is a model
-      // outage. Keep the original error identity across the fallback boundary.
-      if (error instanceof Error) {
-        recordModelFallbackStop(error);
-      }
+    } catch (cause) {
+      const error = toErrorObject(cause, "Model profile resolution failed.");
+      recordModelFallbackStop(error);
       throw error;
     }
   }
