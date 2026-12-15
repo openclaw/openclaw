@@ -507,37 +507,30 @@ describe("prepared reply routing", () => {
       if (success) {
         receipt.parts.at(-1)!.kind = "media";
       }
-      fixtures.register({
-        deliveryMode: "direct",
-        sendPayloadGroupsMedia: true,
-        deliveryCapabilities: { durableFinal: { payload: true } },
-        sendText: async () => results[0]!,
-        sendMedia: async () => results[0]!,
-        sendPayload: async ({ onDeliveryResult }) => {
-          for (const r of results) {
-            await onDeliveryResult?.(r);
-          }
-          if (success) {
-            return { ...results[0]!, receipt };
-          }
-          throw createChannelPartialDeliveryError(refused(), {
-            visibleReplySent: true,
-            receipt,
-            content: accepted ?? text,
-            mediaProgress: {
-              accepted: 1,
-              attempted: accepted ? 1 : 2,
-              ...(mode === "uncertain D" || mode.endsWith("gap")
-                ? {
-                    captionPages: (mode === "uncertain D"
-                      ? [true, true, false, true]
-                      : [true, false, true]
-                    ).map((sent) => ({ length: 1, accepted: sent })),
-                  }
-                : {}),
-            },
-          });
-        },
+      recordSends(async (_, onDeliveryResult) => {
+        for (const r of results) {
+          await onDeliveryResult?.(r);
+        }
+        if (success) {
+          return { ...results[0]!, receipt };
+        }
+        throw createChannelPartialDeliveryError(refused(), {
+          visibleReplySent: true,
+          receipt,
+          content: accepted ?? text,
+          mediaProgress: {
+            accepted: 1,
+            attempted: accepted ? 1 : 2,
+            ...(mode === "uncertain D" || mode.endsWith("gap")
+              ? {
+                  captionPages: (mode === "uncertain D"
+                    ? [true, true, false, true]
+                    : [true, false, true]
+                  ).map((sent) => ({ length: 1, accepted: sent })),
+                }
+              : {}),
+          },
+        });
       });
       const { delivered } = await routeFiles(text);
       expect(delivered).toHaveBeenCalledExactlyOnceWith(
@@ -689,6 +682,81 @@ describe("prepared reply routing", () => {
     );
     return calls;
   }
+  it("keeps a partial caption with the queue that owns its send plan", async () => {
+    const caption = vi.fn(async () => message("duplicate"));
+    fixtures.register({
+      deliveryMode: "direct",
+      sendText: caption,
+      sendMedia: async ({ onDeliveryResult, onPlatformSendDispatch }) => {
+        await onPlatformSendDispatch?.();
+        const file = message("file");
+        await onDeliveryResult?.(file);
+        throw createChannelPartialDeliveryError(refused(), {
+          visibleReplySent: true,
+          content: "",
+          receipt: createMessageReceiptFromOutboundResults({ results: [file], kind: "media" }),
+          mediaProgress: { accepted: 1, attempted: 1 },
+        });
+      },
+    });
+    const plugin = getActivePluginRegistry()?.channels.find(
+      ({ plugin: entry }) => entry.id === "matrix",
+    )?.plugin;
+    assert(plugin);
+    plugin.message = {
+      id: "matrix",
+      durableFinal: {
+        capabilities: { text: true, media: true, reconcileUnknownSend: true },
+        automaticUnknownSendReconciliation: true,
+        reconcileUnknownSend: async () => ({
+          status: "unresolved",
+          error: "pending",
+          retryable: true,
+        }),
+      },
+    };
+    const result = await routePreparedReply({
+      ...destination,
+      assertCurrent: () => {},
+      plan: prepare({ text: "caption", mediaUrls: [one] }),
+      onFinalDelivery: () => "recover",
+    });
+    expect(caption).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, delivered: true, queueCustody: "held" });
+  });
+  it("does not replay an unidentified file beside a known caption", async () => {
+    const calls = recordSends(async () => {
+      const rows = [message("unknown"), { ...message("caption-42"), content: "ABC" }];
+      const receipt = createMessageReceiptFromOutboundResults({ results: rows, kind: "text" });
+      receipt.parts[0]!.kind = "media";
+      return { ...rows[1]!, receipt };
+    }, false);
+    await sessionDelivery().deliver({ text: "ABC", mediaUrls: [one] }, "final");
+    expect(calls).toHaveLength(1);
+  });
+  it.each(["first only", "both", "neither"])(
+    "checks independent retry placements (%s)",
+    async (mode) => {
+      const calls = recordSends(async (n) => {
+        if (n === 1) {
+          return message("elsewhere", otherRoom);
+        }
+        if (n === 2) {
+          throw refused();
+        }
+        return mode === "both" || (mode === "first only" && n === 3)
+          ? message(String(n))
+          : { channel: "matrix", messageId: String(n) };
+      }, false);
+      const sent = sessionDelivery().deliver({ text: "ABC", mediaUrls: [one, two] }, "final");
+      if (mode === "first only") {
+        await expect(sent).rejects.toThrow();
+      } else {
+        await sent;
+      }
+      expect(calls.flatMap((call) => call.files)).toEqual([one, two, one, two]);
+    },
+  );
   it.each(["declined file", "unknown identity"])("respects a per-file %s", async (mode) => {
     const declined = mode === "declined file";
     const calls = recordSends(async (n, _, url) => {
@@ -721,6 +789,7 @@ describe("prepared reply routing", () => {
     ["missing group", [one, two], "ABC", [one, two]],
     ["group", [one, two], "B", [two]],
     ["unplaced retry", [one, two], "ABC", [one, two], true],
+    ["short retry", [one, two], "ABC", [one, two], true],
     ["ambiguous", [one]],
     ["refused", [one]],
   ])(
@@ -728,7 +797,7 @@ describe("prepared reply routing", () => {
     async (mode, mediaUrls, text, files = [], unconfirmed = false) => {
       const misplaced = mode === "misplaced file";
       const lone = mode === "only file misplaced" || mode.startsWith("wrong");
-      const missing = mode === "missing group" || mode === "unplaced retry";
+      const missing = mode === "missing group" || mode.endsWith(" retry");
       const calls = recordSends(async (n, onDeliveryResult) => {
         if (n > 1) {
           if (missing) {
@@ -740,7 +809,7 @@ describe("prepared reply routing", () => {
             return {
               ...first,
               receipt: createMessageReceiptFromOutboundResults({
-                results: [first, second],
+                results: mode === "short retry" ? [first] : [first, second],
                 kind: "media",
               }),
             };
@@ -805,7 +874,9 @@ describe("prepared reply routing", () => {
         { text: "ABC", mediaUrls },
         mode === "block" ? "block" : "final",
       );
-      if (unconfirmed || text === undefined) {
+      if (unconfirmed) {
+        await expect(sent).rejects.toThrow("Check the original conversation before sending again");
+      } else if (text === undefined) {
         await expect(sent).rejects.toThrow();
       } else {
         await sent;
@@ -821,27 +892,18 @@ describe("prepared reply routing", () => {
   );
 
   it("does not reapply the sending hook to a recovered footer", async () => {
-    const calls: string[] = [];
-    fixtures.register({
-      deliveryMode: "direct",
-      sendMedia: async ({ text, onDeliveryResult }) => {
-        calls.push(text);
-        const rows = [
-          { ...message("file"), content: "ABC" },
-          { ...message("footer", otherRoom), content: "Reviewed" },
-        ];
-        for (const r of rows) {
-          await onDeliveryResult?.(r);
-        }
-        const receipt = createMessageReceiptFromOutboundResults({ results: rows, kind: "text" });
-        receipt.parts[0]!.kind = "media";
-        return { ...rows[0]!, receipt };
-      },
-      sendText: async ({ text }) => {
-        calls.push(text);
-        return message("retry");
-      },
-    });
+    const calls = recordSends(async (_, onDeliveryResult) => {
+      const rows = [
+        { ...message("file"), content: "ABC" },
+        { ...message("footer", otherRoom), content: "Reviewed" },
+      ];
+      for (const r of rows) {
+        await onDeliveryResult?.(r);
+      }
+      const receipt = createMessageReceiptFromOutboundResults({ results: rows, kind: "text" });
+      receipt.parts[0]!.kind = "media";
+      return { ...rows[0]!, receipt };
+    }, false);
     const registry = getActivePluginRegistry();
     assert(registry);
     const handler = vi.fn(({ content }: { content: string }) => ({
@@ -849,13 +911,10 @@ describe("prepared reply routing", () => {
     }));
     addTestHook({ registry, pluginId: "review", hookName: "message_sending", handler });
     initializeGlobalHookRunner(registry);
-    try {
-      await sessionDelivery().deliver({ text: "ABC", mediaUrls: [one] }, "final");
-      expect(calls).toEqual(["ABC Reviewed", "Reviewed"]);
-      expect(handler).toHaveBeenCalledTimes(1);
-    } finally {
-      resetGlobalHookRunner();
-    }
+    onTestFinished(resetGlobalHookRunner);
+    await sessionDelivery().deliver({ text: "ABC", mediaUrls: [one] }, "final");
+    expect(calls.map((call) => call.text)).toEqual(["ABC Reviewed", "Reviewed"]);
+    expect(handler).toHaveBeenCalledTimes(1);
   });
   it.each(["withheld", "unadopted", "controls", "failed controls"])(
     "keeps partial recovery on the original route (%s)",

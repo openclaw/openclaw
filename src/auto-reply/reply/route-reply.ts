@@ -20,11 +20,11 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import {
-  hasConflictingMediaPlacement,
   mediaResultsByOutcome,
   type RoutedDeliveryEvidence,
 } from "../../infra/outbound/delivery-media-results.js";
 import {
+  hasConflictingMediaPlacement,
   resolveDeliveryPlacementEvidence,
   type DeliveryPlacementEvidence,
 } from "../../infra/outbound/delivery-placement-evidence.js";
@@ -382,7 +382,9 @@ async function routeReplyOperation(
       if (!part || part === "rejected") {
         return part;
       }
-      return hasConflictingMediaPlacement(part, channelId) ? ("rejected" as const) : placed(part);
+      return hasConflictingMediaPlacement(part, channelId, outcome.placement)
+        ? ("rejected" as const)
+        : placed(part);
     });
   const receiptRoute = (receipt?: MessageReceipt) => {
     const recipients = listMessageReceiptSourceTargets(receipt);
@@ -662,9 +664,10 @@ async function routeReplyOperation(
         summarizeVisibleRouteReplyDelivery(retry.results).delivered &&
         !retry.payloadOutcomes?.some((item) => item.status !== "sent" || item.incompleteReason) &&
         retryRoute &&
-        (!retryFiles ||
-          (retryFiles.length === remaining.mediaUrls?.length &&
-            retryFiles.every((route) => route === intended)))
+        (retryFiles
+          ? retryFiles.length === remaining.mediaUrls?.length &&
+            retryFiles.every((file) => file === intended)
+          : (remaining.mediaUrls?.length ?? 0) <= 1)
       ) {
         params.onFinalDelivery?.({ status: "confirmed", route: retryRoute });
         return { ok: true, delivered: true };
@@ -682,7 +685,7 @@ async function routeReplyOperation(
         ok: false,
         delivered: false,
         ambiguous: true,
-        error: "Could not confirm delivery to the original conversation.",
+        error: "Delivery was not confirmed. Check the original conversation before sending again.",
       };
     };
     if (send.status === "failed" || send.status === "partial_failed") {
@@ -698,7 +701,9 @@ async function routeReplyOperation(
       if (queueCustody === "held" && !ambiguous && !rejectedPart) {
         evidence = undefined;
       }
-      if (findPlatformMessageRejectedError(send.error) && !evidence?.media) {
+      if (queueCustody === "held" && evidence?.reconciling) {
+        params.onFinalDelivery?.({ status: "pending", route: intended });
+      } else if (findPlatformMessageRejectedError(send.error) && !evidence?.media) {
         params.onFinalDelivery?.({ status: "rejected" });
       } else if (ambiguous || queueCustody === "held" || rejectedPart) {
         reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);

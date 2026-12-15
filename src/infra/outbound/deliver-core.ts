@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
@@ -388,6 +389,7 @@ export async function deliverOutboundPayloadsCore(
           media: mediaResults,
           files: payloadSummary.mediaUrls,
           approvedText: payloadSummary.text,
+          reconciling: params.requiredUnknownSendReconciliation,
           ...facts,
         });
       }
@@ -645,8 +647,7 @@ export async function deliverOutboundPayloadsCore(
             facts.captionPages ??= resolved?.captionPages;
             facts.embeddedCaption ??= resolved?.embeddedCaption;
             mediaResults.push(
-              !isConcreteDeliveryMessageId(resolveReceiptSourceId(delivery)) &&
-                (recorded || results.length === resultIndex)
+              !recorded && results.length === resultIndex
                 ? "rejected"
                 : (resolved?.media[0] ?? placement),
             );
@@ -804,7 +805,16 @@ export async function deliverOutboundPayloadsCore(
                 facts.caption === "missing" &&
                 mediaProgress.captionPages?.at(-1)?.accepted === false
               ) {
-                facts.pendingCaptionData = mediaProgress.pendingCaptionData;
+                const approved = asOptionalRecord(effectivePayload?.channelData?.[channel]);
+                const pending = asOptionalRecord(mediaProgress.pendingCaptionData?.[channel]);
+                if (approved && pending) {
+                  const fields = Object.keys(pending).filter((key) => Object.hasOwn(approved, key));
+                  if (fields.length) {
+                    facts.pendingCaptionData = {
+                      [channel]: Object.fromEntries(fields.map((key) => [key, approved[key]])),
+                    };
+                  }
+                }
               }
               acceptedByReceipt = true;
               mediaResults = resolved.media;

@@ -1073,69 +1073,27 @@ signal also reaches the binary transfer where the caller supplies one.
 
 ## Report partial attachment delivery
 
-When an adapter sends files in order, include `mediaProgress` in the partial-delivery
-error if you know both counts. Set `accepted` to the number of consecutive files
-the provider accepted from the start. If the provider refused leading files
-and acknowledged replacement text instead, set `replaced` to that file count.
-Count `accepted` from the first file after those replacements. Never count a
-replacement as an accepted file. Set `attempted` to the number of files
-through the failed request. Count each file even when several share one message
-ID. Include replaced files in `attempted`. Separate caption pages don't
-increase any file count. If only text arrived, report zero accepted files.
-The acknowledged text can settle without blocking a retry of unsent files.
+For an ordered send, include `mediaProgress` in the partial-delivery error when you know both file counts.
 
-If the provider can accept later caption pages after a refusal, report
-`mediaProgress.captionPages` in request order. Each entry records `length`
-in UTF-16 code units and whether the provider `accepted` that page.
-Include refused pages. Report the accepted pages in order as `content`.
-OpenClaw checks the lengths and accepted text against the source caption.
-Omit the page list if rendering changed the text or the outcome is uncertain.
+- `attempted` counts files through the failed request, including replacements. Count each file even if several share a message ID.
+- `replaced` counts leading files the provider refused and replaced with acknowledged text.
+- `accepted` counts consecutive accepted files after those replacements. Use zero when only text arrived. Caption pages never increase file counts.
 
-If the final page was refused before dispatch, an adapter can also report
-`mediaProgress.pendingCaptionData`. Include only the approved channel data for
-controls that were never sent. A session event can then retry that caption
-with its controls without attaching another copy to a page that arrived.
+Without these counts, the group can be retried or withheld as a whole. A permanent refusal can block the group. If the queue still owns a recoverable provider plan, leave reconciliation with the original transactions.
 
-Omit `mediaProgress` if either count is unknown. OpenClaw then makes one retry
-decision for the whole grouped reply. For a retryable failure with recorded
-progress, a matching destination can suppress the entire retry. Conflicting
-destinations can leave the entire reply eligible, including files that arrived.
-A permanent refusal can block retry of the whole group.
+### Record each physical message
 
-Record each accepted message in `receipt.parts`.
+In `receipt.parts`, give each message its zero-based `index` in send order across all kinds. Use `media` for files, `voice` for native voice notes and `text` for separate caption pages. Report the actual conversation and `threadId` when available. Set `platformMessageId` to the provider's ID and use that same `messageId` in progress callbacks. Never invent IDs for files in a shared post.
 
-- Use `kind: "media"` for a file or `kind: "voice"` for a native voice note.
-  Use `kind: "text"` for each separate caption
-  page. Keep the provider's order. Set `index` to the zero-based position among
-  **all** parts. A photo, a caption page, and a second photo have indexes 0, 1,
-  and 2.
-- Give each part its actual `platformMessageId`. Use the same ID as `messageId`
-  in progress records. OpenClaw needs a distinct ID for each accepted file to
-  distinguish files across destinations. Never invent an ID for a shared post.
-- Record the actual conversation and, when applicable, `threadId` for each part.
-  Leave unknown fields unset. A missing destination doesn't establish where a
-  part arrived.
+OpenClaw checks each file independently on the first send and on recovery. When any part reports a room or thread, another file needs its own evidence for that field. A file with unknown placement or identity stays out of automatic replay. A file placed in a different room can be retried even when its caption arrived.
 
-When a receipt reports rooms or threads, OpenClaw checks each accepted file
-separately. If the file's identity or destination is unknown, OpenClaw excludes
-it from automatic retry. A caption page or another file can't establish where
-the file arrived, even if the receipt names only one room.
-For example, if the receipt places the file here and its separate caption
-elsewhere, only the caption needs a retry. This also applies to a single
-`sendMedia` request that returns a compound receipt before a later file fails,
-or one that throws a partial-delivery error with valid `mediaProgress`.
+### Track captions separately
 
-If a file event carries the beginning of a caption, report that chunk as the
-event's `content` in the delivery progress callback. OpenClaw can retry that
-prefix when the file went elsewhere and every continuation reached the chat.
+Report an embedded caption prefix as the file event's `content` in the progress callback. If later pages can succeed after a refusal, include every request in `mediaProgress.captionPages`, in order. Give each page its UTF-16 `length` and boolean `accepted` result. Set the error's `content` to the accepted text in order. Omit the list when rendering changed the source text or a request's outcome is uncertain.
 
-OpenClaw checks each caption page separately. If the receipt reports rooms or
-threads, a page missing that information has unknown placement. A different
-page can't establish where it arrived. When the reported chunks match the source
-exactly and their destinations are known, retry includes only the missing
-chunks. When the split or a destination is uncertain, retry may repeat a
-page that arrived. If the provider permanently refused the caption
-itself, OpenClaw doesn't retry it.
+If the final page was refused before dispatch, `mediaProgress.pendingCaptionData` can carry approved controls that were never sent. The channel can then send those controls with the missing caption.
+
+With exact source boundaries and known placements, recovery sends only missing chunks. An uncertain split or destination can repeat an accepted caption page. A permanent caption refusal prevents replay of that caption.
 
 ## Scheduled channel administration
 
