@@ -930,6 +930,10 @@ extension OpenClawChatView {
         desktopActionGroup: ChatAssistantRunGroup?) -> some View
     {
         switch row {
+        #if os(iOS)
+        case let .message(message) where message.createdAutomations != nil:
+            if let jobs = message.createdAutomations { ChatCreatedAutomationsContent(jobs: jobs) }
+        #endif
         case let .message(message):
             self.messageRow(
                 for: message,

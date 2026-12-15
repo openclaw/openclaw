@@ -205,6 +205,15 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
+            .environment(\.openClawCreatedAutomations) { jobs in
+                let gatewayID = self.appModel.isLocalChatFixtureEnabled
+                    ? ScreenshotFixtureMode.gatewayID : self.appModel.chatTranscriptCacheGatewayID
+                return AnyView(TranscriptAutomationCard(
+                    jobs: jobs,
+                    gatewayID: gatewayID,
+                    presentingDetail: self.linkedAutomation != nil,
+                    open: { self.linkedAutomation = .init(id: $0, gatewayID: gatewayID) }))
+            }
             .environment(
                 \.openClawForwardedSession,
                 self.selectLinkedSession == nil ? nil : { self.linkedSession = $0 })
@@ -215,13 +224,15 @@ struct ChatProTab: View {
                     return .handled
                 }
                 guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
-                self.linkedAutomation = AutomationLinkTarget(id: job)
+                self.linkedAutomation = AutomationLinkTarget(
+                    id: job,
+                    gatewayID: self.appModel.chatTranscriptCacheGatewayID)
                 return .handled
             })
             .task(id: self.linkedSession) { await self.openLinkedSession() }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
-                    AutomationsScreen(gatewayID: self.appModel.chatTranscriptCacheGatewayID, initialJobID: link.id)
+                    AutomationsScreen(gatewayID: link.gatewayID, initialJobID: link.id)
                         .id(self.appModel.operatorAuthorityGeneration)
                 }
             }

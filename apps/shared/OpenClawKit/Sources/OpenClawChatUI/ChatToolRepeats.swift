@@ -311,6 +311,7 @@ struct ChatTranscriptPresentation {
                   case let .message(input) = full.rows[row], input.id == history.messages[cut].id
             else { return nil }
             let messages = history.messages[..<cut]
+            guard !messages.contains(where: { $0.installerAutomationReceipt != nil }) else { return nil }
             self.messageCount = cut
             self.rowCount = row
             self.boundary = input.id
@@ -545,6 +546,9 @@ extension ChatToolRepeats {
         _ messages: [OpenClawChatMessage],
         searchActive: Bool) -> (messages: [OpenClawChatMessage], repeats: Self)
     {
+        #if os(iOS)
+        let messages = ChatCreatedAutomations.project(messages)
+        #endif
         let merged = ChatTranscriptRow.retiringDispatchEnvelopes(in: ChatTranscriptRow.mergeToolResults(in: messages))
         #if os(iOS)
         let repeats = searchActive ? Self.none : Self.project(merged)
