@@ -179,12 +179,12 @@ function readBrowserPageJson<T>(
   path: string,
   opts: BrowserActionOptions,
   query: Record<string, string | number | boolean | undefined>,
-  timeoutMs = 20000,
+  timeoutMs?: number,
 ): Promise<T> {
   return requestBrowserJson(baseUrl, path, {
     query,
     profile: opts.profile,
-    timeoutMs: browserClientTimeout(baseUrl, timeoutMs, timeoutMs),
+    timeoutMs: browserClientTimeout(baseUrl, timeoutMs, 20000),
     signal: opts.signal,
   });
 }

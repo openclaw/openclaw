@@ -41,7 +41,9 @@ it.each(["cancel", "timeout"])("settles a stalled selector probe on %s", async (
   const controller = new AbortController();
   const pending = readText({ ...target, signal: controller.signal });
   const rejected = expect(pending).rejects.toThrow(
-    reason === "cancel" ? "cancel text" : /timed out/i,
+    reason === "cancel"
+      ? "cancel text"
+      : /timed out after 20000ms\. Run a new snapshot to see current page elements, or try a different selector\./,
   );
   try {
     await probe.started;
@@ -131,7 +133,11 @@ it("maps a deadline-aborted selector read to a structured operation failure", as
             "abort",
             () =>
               reject(
-                new DOMException("Page text extraction timed out after 20000ms", "AbortError"),
+                new DOMException(
+                  "Page text extraction timed out after 20000ms. " +
+                    "Run a new snapshot to see current page elements, or try a different selector.",
+                  "AbortError",
+                ),
               ),
             { once: true },
           );
@@ -141,7 +147,9 @@ it("maps a deadline-aborted selector read to a structured operation failure", as
   const pending = readText({ ...target, selector: "#absent" });
   const assertion = expect(pending).rejects.toMatchObject({
     name: "BrowserActionError",
-    message: "Page text extraction timed out after 20000ms",
+    message:
+      "Page text extraction timed out after 20000ms. " +
+      "Run a new snapshot to see current page elements, or try a different selector.",
   });
   try {
     await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
