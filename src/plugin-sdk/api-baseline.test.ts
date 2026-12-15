@@ -338,6 +338,39 @@ it("reports public types resolved from each revision's dependency declarations",
   expect(text).toContain(`Acknowledgement digest: \`${acknowledgement(diff)}\``);
 });
 
+it("shows changed adapter declarations before large additions truncate the review", () => {
+  const text = report({
+    digest: "a".repeat(64),
+    entrypointsAdded: [],
+    entrypointsRemoved: [],
+    exports: [
+      {
+        after: { closureHash: "b".repeat(64), declaration: "x".repeat(70_000), kind: "type" },
+        before: null,
+        change: "added",
+        declarationChanges: [
+          ...Array.from({ length: 41 }, (_, i) => ({
+            name: `Added${i}`,
+            before: null,
+            after: "type Added = string",
+          })),
+          {
+            name: "Socket",
+            before: 'on(event: "pong"): void',
+            after: 'on(event: "pong" | "ping"): void',
+          },
+        ],
+        entrypoint: "fixture",
+        exportName: "Added",
+        importSpecifier: "openclaw/plugin-sdk/fixture",
+      },
+    ],
+  });
+  expect(text).toContain("summary truncated");
+  expect(text).toContain('on(event: "pong"): void');
+  expect(text).toContain('on(event: "pong" | "ping"): void');
+});
+
 it("bounds reports by UTF-8 bytes without splitting multibyte text", () => {
   const diff: PluginSdkApiDiff = {
     digest: "a".repeat(64),

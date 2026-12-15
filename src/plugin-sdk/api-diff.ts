@@ -398,6 +398,7 @@ function collectDeclarationReportChanges(
   }
   return [...grouped.values()].toSorted(
     (left, right) =>
+      Number(left.before === null) - Number(right.before === null) ||
       compareText(left.name, right.name) ||
       compareText(left.before ?? "", right.before ?? "") ||
       compareText(left.after ?? "", right.after ?? ""),
@@ -446,7 +447,6 @@ export function formatPluginSdkApiDiffReport(params: {
 
   for (const [kind, title] of [
     ["removed", "Exports removed"],
-    ["added", "Exports added"],
     ["signature", "Signatures changed"],
   ] as const) {
     appendExportChanges(
@@ -458,6 +458,10 @@ export function formatPluginSdkApiDiffReport(params: {
   const reachable = collectDeclarationReportChanges(diff.exports);
   if (reachable.length > 0) {
     lines.push("", `## Reachable declarations changed (${reachable.length})`);
+    lines.push(
+      "",
+      "Review existing adapter and input types for compatibility, even when no export was removed.",
+    );
     for (const change of reachable.slice(0, REPORT_ITEM_LIMIT)) {
       lines.push("", `- \`${change.name}\``);
       appendText(lines, "before", change.before);
@@ -467,6 +471,12 @@ export function formatPluginSdkApiDiffReport(params: {
       lines.push("", `… ${reachable.length - REPORT_ITEM_LIMIT} more reachable declarations`);
     }
   }
+
+  appendExportChanges(
+    lines,
+    "Exports added",
+    diff.exports.filter((change) => change.change === "added"),
+  );
 
   const report = `${lines.join("\n")}\n`;
   if (Buffer.byteLength(report, "utf8") <= REPORT_BYTE_LIMIT) {
