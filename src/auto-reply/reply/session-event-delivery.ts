@@ -129,6 +129,9 @@ async function prepareSessionEventDelivery(
     let result: Awaited<ReturnType<typeof routeReply>>;
     const report: NonNullable<RouteReplyParams["onFinalDelivery"]> = (outcome) => {
       record?.(outcome);
+      if (outcome.status !== "rejected" && outcome.pendingCaptionData) {
+        return params.onFinalDelivery?.(outcome);
+      }
       record = undefined;
     };
     const onFinalDelivery = retained ? report : params.onFinalDelivery;
@@ -212,7 +215,11 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return;
       }
-      const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent, retained);
+      const deliverReply = await prepareSessionEventDelivery(
+        route,
+        params.assertCurrent,
+        params.options.followupWake?.withholdAnswer ? undefined : retained,
+      );
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =

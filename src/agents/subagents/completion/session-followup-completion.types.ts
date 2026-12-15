@@ -37,6 +37,7 @@ export type FollowupReply = AgentWaitResult & {
   streamedParts?: readonly FollowupStreamedPart[];
 };
 export type FollowupExecWake = {
+  readonly withholdAnswer: boolean;
   ready: Promise<void>;
   start(
     runId: string,

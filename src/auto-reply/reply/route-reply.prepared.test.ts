@@ -851,6 +851,112 @@ describe("prepared reply routing", () => {
       clearRuntimeConfigSnapshot();
     }
   });
+  it.each(["withheld", "controls"])(
+    "keeps partial recovery on the original route (%s)",
+    async (mode) => {
+      const calls: { to: string; files: string[]; text: string; controls?: unknown }[] = [];
+      const controls = { matrix: { buttons: ["Continue"] } };
+      const withheld = mode === "withheld";
+      const send: NonNullable<ChannelOutboundAdapter["sendPayload"]> = async ({
+        payload,
+        to,
+        onDeliveryResult,
+      }) => {
+        calls.push({
+          to,
+          files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+          text: payload.text ?? "",
+          controls: payload.channelData,
+        });
+        if (calls.length > 1) {
+          return message("delivered");
+        }
+        const sent = message("file");
+        await onDeliveryResult?.(sent);
+        const receipt = createMessageReceiptFromOutboundResults({ results: [sent], kind: "media" });
+        throw createChannelPartialDeliveryError(refused(), {
+          visibleReplySent: true,
+          content: withheld ? "ABC" : "",
+          receipt,
+          mediaProgress: {
+            accepted: 1,
+            attempted: withheld ? 2 : 1,
+            ...(withheld
+              ? {}
+              : { pendingCaptionData: controls, captionPages: [{ length: 3, accepted: false }] }),
+          },
+        });
+      };
+      fixtures.register(
+        {
+          deliveryMode: "direct",
+          sendPayloadGroupsMedia: true,
+          deliveryCapabilities: { durableFinal: { payload: true } },
+          sendPayload: send,
+          sendText: async ({ text, to }) => {
+            calls.push({ to, text, files: [] });
+            return message("retry");
+          },
+          sendMedia: async ({ to, mediaUrl, text }) => {
+            calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] });
+            return message("retry");
+          },
+        },
+        {
+          messaging: {
+            hasStructuredReplyPayload: ({ payload }) => Boolean(payload.channelData?.matrix),
+          },
+        },
+      );
+      const scope = { agentId: "main", sessionKey: "agent:main:matrix:direct:report" };
+      const wake = {
+        ready: Promise.resolve(),
+        start: () => undefined,
+        release: () => {},
+        withholdAnswer: withheld,
+      };
+      setRuntimeConfigSnapshot({});
+      try {
+        const delivery = createSessionEventReplyDelivery({
+          ...scope,
+          options: { ...scope, source: "exec", deliveryContext: room, followupWake: wake },
+          signal: new AbortController().signal,
+          target: () => undefined,
+          route: () => room,
+          prepareCurrent: async () => {},
+          assertCurrent: () => {},
+          assertEffectCurrent: () => {},
+          sourceReplyDelivered: () => false,
+        });
+        const payload = {
+          text: "ABC",
+          mediaUrls: withheld ? [one, two] : [one],
+          ...(withheld ? {} : { channelData: controls }),
+        };
+        const failed = await delivery.deliver(payload, "final").then(
+          () => false,
+          () => true,
+        );
+        expect(calls.slice(1)).toEqual([
+          {
+            to: room.to,
+            text: withheld ? "" : "ABC",
+            files: withheld ? [two] : [],
+            controls: withheld ? undefined : controls,
+          },
+        ]);
+        expect(failed).toBe(false);
+        if (!withheld) {
+          expect(delivery.finalParts?.[0]?.delivery).toMatchObject({
+            status: "confirmed",
+            route: room,
+          });
+        }
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

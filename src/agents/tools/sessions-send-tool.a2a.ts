@@ -106,7 +106,7 @@ function remainingStreamText(
       ranges: part.delivery?.status === "pending" ? part.delivery.captionRanges : undefined,
     };
   });
-  const starts = spans.map((span) => span.from);
+  const starts = new Set(spans.map((span) => span.from));
   let offset = 0;
   let limitToMatched = streamedOnly;
   for (const block of blocks) {
@@ -139,7 +139,7 @@ function remainingStreamText(
       if (
         end > from &&
         end < chars.length &&
-        !starts.includes(end) &&
+        !starts.has(end) &&
         /[\p{L}\p{N}]$/u.test(candidate) &&
         /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
       ) {
@@ -170,35 +170,32 @@ function remainingStreamText(
       return originalEnd === undefined ? approvedEnd : Math.max(originalEnd, approvedEnd ?? 0);
     };
     let end: number | undefined;
-    for (const from of [offset, ...starts]) {
-      if (from < offset) {
+    const interior =
+      stream !== undefined &&
+      (!fallback || blocks.every((part) => part.assistantMessageIndex === stream));
+    for (const span of spans) {
+      if (span.end <= offset) {
         continue;
       }
-      end = matchAt(from);
-      if (end !== undefined) {
-        offset = from;
-        break;
-      }
-    }
-    if (end === undefined && stream !== undefined && !fallback && source.length) {
-      for (const span of spans) {
-        if (span.owner !== stream) {
+      const first = Math.max(span.from, offset);
+      const limit = interior && span.owner === stream && source.length ? span.end : first + 1;
+      for (let pos = first; pos < limit; pos++) {
+        if (
+          pos !== first &&
+          /[\p{L}\p{N}]$/u.test(chars[pos - 1] ?? "") &&
+          /^[\p{L}\p{N}]/u.test(chars[pos] ?? "")
+        ) {
           continue;
         }
-        for (let pos = Math.max(offset, span.from) + 1; pos < span.end; pos++) {
-          if (!/^\s/u.test(chars[pos] ?? "")) {
-            continue;
-          }
-          const next = matchAt(pos);
-          if (next !== undefined && next <= span.end) {
-            offset = pos;
-            end = next;
-            break;
-          }
-        }
-        if (end !== undefined) {
+        const next = matchAt(pos);
+        if (next !== undefined && (pos === first || next <= span.end)) {
+          offset = pos;
+          end = next;
           break;
         }
+      }
+      if (end !== undefined) {
+        break;
       }
     }
     if (end === undefined) {

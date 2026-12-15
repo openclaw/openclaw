@@ -190,6 +190,9 @@ export class SessionFollowupCompletion<
     let remaining = available.length;
     const wake: CommandWake = {
       ready: predecessor.settled.promise,
+      get withholdAnswer() {
+        return owner.withholdAnswer;
+      },
       get active() {
         return (
           owner.execution === predecessor &&

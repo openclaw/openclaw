@@ -110,6 +110,7 @@ it("keeps a command wake private through a subsequent child yield", async () => 
   if (!finish) {
     throw new Error("Command did not start");
   }
+  expect("withholdAnswer" in wake && wake.withholdAnswer).toBe(true);
   const child = await yieldCohort("wake", 1, finish);
   const next = successor(child);
   await owner.prepareSuccessor(next);

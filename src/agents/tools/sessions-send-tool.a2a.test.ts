@@ -339,20 +339,52 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     );
     expect(calls).toMatchObject([{ message: text }]);
   });
-  it.each(["veto", "rewrite"] as const)("respects a %s before punctuation", async (mode) => {
-    const text = "Download Hidden. Done";
-    const calls = await retry(
-      text,
-      [
-        mode === "veto"
-          ? block("Hidden", rejected, 5)
-          : { ...block("Hidden", undefined, 5), approvedText: "Revised" },
-      ],
-      [{ text, assistantMessageIndex: 5 }],
-    );
-    expect(calls).toMatchObject([
-      { message: mode === "veto" ? "Download. Done" : "Download Revised. Done" },
+  it.each(["veto", "rewrite", "parenthesized veto", "parenthesized rewrite"] as const)(
+    "respects a %s before punctuation",
+    async (mode) => {
+      const parens = mode.startsWith("parenthesized");
+      const text = parens ? "Download (Hidden). Done" : "Download Hidden. Done";
+      const calls = await retry(
+        text,
+        [
+          mode.endsWith("veto")
+            ? block("Hidden", rejected, 5)
+            : { ...block("Hidden", undefined, 5), approvedText: "Revised" },
+        ],
+        [{ text, assistantMessageIndex: 5 }],
+      );
+      if (parens) {
+        expect(calls).toMatchObject([
+          {
+            message: mode.endsWith("rewrite")
+              ? "Download (Revised). Done"
+              : expect.not.stringContaining("Hidden"),
+          },
+        ]);
+        return;
+      }
+      expect(calls).toMatchObject([
+        { message: mode.endsWith("veto") ? "Download. Done" : "Download Revised. Done" },
+      ]);
+    },
+  );
+  it("respects confirmed words after an insertion in a terminal-only final", async () => {
+    const calls = await retry("alpha middle beta", [
+      block("alpha", sent, 5),
+      block("beta", sent, 5),
     ]);
+    expect(calls).toMatchObject([{ message: "middle" }]);
+  });
+  it("matches the earliest owned occurrence before a later part start", async () => {
+    const calls = await retry(
+      "Intro alpha hidden alpha",
+      [block("alpha", sent, 5), block("hidden", rejected, 5)],
+      [
+        { text: "Intro alpha hidden", assistantMessageIndex: 5 },
+        { text: "alpha", assistantMessageIndex: 5 },
+      ],
+    );
+    expect(calls).toMatchObject([{ message: "Intro" }, { message: "alpha" }]);
   });
   it("keeps an independent rewrite separate from a longer word", async () => {
     const text = "Building finished";
