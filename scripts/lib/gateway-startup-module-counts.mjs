@@ -5,15 +5,24 @@ import { fileURLToPath } from "node:url";
 
 /** @param {string} url @param {string} [root] Measured source or package root. */
 export function classifyLoadedModule(url, root) {
-  const pathname =
+  const relativePath =
     root === undefined
-      ? new URL(url).pathname
-      : `/${path.relative(root, fileURLToPath(url)).split(path.sep).join("/")}`;
+      ? undefined
+      : path.relative(root, fileURLToPath(url)).split(path.sep).join("/");
+  const withinRoot =
+    relativePath !== undefined &&
+    relativePath !== ".." &&
+    !relativePath.startsWith("../") &&
+    !path.isAbsolute(relativePath);
+  const pathname = withinRoot ? `/${relativePath}` : new URL(url).pathname;
   const dependency = pathname.split("/node_modules/").at(-1);
   if (dependency !== pathname) {
     return dependency.startsWith("@")
       ? dependency.split("/").slice(0, 2).join("/")
       : dependency.split("/")[0];
+  }
+  if (root !== undefined && !withinRoot) {
+    return "core";
   }
   // Gateway benchmarks may target an external --entry without knowing its root.
   const extension =

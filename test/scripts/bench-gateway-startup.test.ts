@@ -97,12 +97,17 @@ it("attributes source and built extension modules while preserving unique file c
 
 it("ignores dependency directories above the measured package root", () => {
   const root = path.resolve("node_modules", "openclaw");
-  const ledger = ["src/entry.ts", "extensions/openai/index.ts", "node_modules/dependency/index.js"]
+  const ledger = [
+    "src/entry.ts",
+    "extensions/openai/index.ts",
+    "node_modules/dependency/index.js",
+    "../hoisted/index.js",
+  ]
     .map((name) => JSON.stringify({ url: pathToFileURL(path.join(root, name)).href }))
     .join("\n");
   expect(summarizeGatewayModuleLoads(ledger, root)).toEqual({
-    files: 3,
-    groups: { core: 1, "extensions/openai": 1, dependency: 1 },
+    files: 4,
+    groups: { core: 1, "extensions/openai": 1, dependency: 1, hoisted: 1 },
   });
 });
 
