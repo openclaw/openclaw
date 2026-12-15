@@ -21,8 +21,12 @@ type ActiveSkillEnvEntry = {
 
 const activeSkillEnvEntries = new Map<string, ActiveSkillEnvEntry>();
 
-export function getActiveSkillEnvKeysCore(): ReadonlySet<string> {
-  return new Set(activeSkillEnvEntries.keys());
+export function getActiveSkillEnvOverlay(): Record<string, string> {
+  const overlay: Record<string, string> = {};
+  for (const [key, active] of activeSkillEnvEntries) {
+    overlay[key] = active.value;
+  }
+  return overlay;
 }
 
 function acquireActiveSkillEnvKey(key: string, value: string): boolean {
@@ -36,7 +40,6 @@ function acquireActiveSkillEnvKey(key: string, value: string): boolean {
     active = { value, count: 1 };
     activeSkillEnvEntries.set(key, active);
   }
-  process.env[key] = active.value;
   return true;
 }
 
@@ -47,13 +50,9 @@ function releaseActiveSkillEnvKey(key: string) {
   }
   active.count -= 1;
   if (active.count > 0) {
-    if (process.env[key] === undefined) {
-      process.env[key] = active.value;
-    }
     return;
   }
   activeSkillEnvEntries.delete(key);
-  delete process.env[key];
 }
 
 function isAlwaysBlockedSkillEnvKey(key: string): boolean {
