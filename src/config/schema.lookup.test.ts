@@ -308,9 +308,12 @@ describe("plugin config schema lookup", () => {
           type: "object",
           additionalProperties: false,
           properties: { host: { type: "string" } },
+          anyOf: [{ properties: { alias: { type: "string" } } }],
         },
+        locked: { type: "object", properties: { name: { type: "string" } }, allOf: [false] },
       },
       properties: {
+        locked: { $ref: "#/$defs/locked" },
         accounts: {
           type: "object",
           additionalProperties: {
@@ -339,6 +342,16 @@ describe("plugin config schema lookup", () => {
     expect(classifyConfigSchemaPathSegment(response, ["accounts", "main", "user"], "name")).toBe(
       null,
     );
+    expect(lookupConfigSchema(response, "accounts.main.alias")?.schema).toEqual({
+      type: "string",
+      not: {},
+    });
+    expect(lookupConfigSchema(response, ".")?.children[0]).toMatchObject({
+      key: "locked",
+      hasChildren: false,
+    });
+    expect(lookupConfigSchema(response, "locked")?.schema).toEqual({ type: "object", not: {} });
+    expect(classifyConfigSchemaPathSegment(response, ["locked"], "name")).toBeNull();
   });
 
   it("prefers declared fields to record fallbacks across references and unions", () => {
@@ -381,6 +394,12 @@ describe("plugin config schema lookup", () => {
             ...Array.from({ length: 300 }, () => ({ $ref: "#/$defs/other" })),
           ],
         },
+        nested: {
+          anyOf: [
+            { allOf: [{ properties: { name: { $ref: "#/$defs/name" } } }] },
+            ...Array.from({ length: 300 }, () => ({ $ref: "#/$defs/other" })),
+          ],
+        },
       },
     });
 
@@ -390,6 +409,10 @@ describe("plugin config schema lookup", () => {
     });
     expect(lookupConfigSchema(response, "entry.id")?.schema).toEqual({ type: "integer" });
     expect(classifyConfigSchemaPathSegment(response, ["entry"], "name")).toBe("property");
+    expect(lookupConfigSchema(response, "nested.name")?.schema).toEqual({
+      type: "string",
+      minLength: 1,
+    });
   });
 
   it("applies every allOf branch that constrains a referenced field", () => {
@@ -407,12 +430,27 @@ describe("plugin config schema lookup", () => {
         },
         watch: { type: "object", properties: { pollSeconds: { type: "integer", minimum: 15 } } },
       },
-      properties: { account: { $ref: "#/$defs/account" } },
+      properties: {
+        account: { $ref: "#/$defs/account" },
+        shared: {
+          allOf: [
+            { $ref: "#/$defs/account" },
+            {
+              $ref: "#/$defs/account",
+              properties: { watch: { properties: { pollSeconds: { minimum: 90 } } } },
+            },
+          ],
+        },
+      },
     });
 
     expect(lookupConfigSchema(response, "account.watch.pollSeconds")?.schema).toEqual({
       type: "integer",
       minimum: 60,
+    });
+    expect(lookupConfigSchema(response, "shared.watch.pollSeconds")?.schema).toEqual({
+      type: "integer",
+      minimum: 90,
     });
     expect(
       lookupConfigSchema(response, "account")?.children.map(({ key, required }) => [key, required]),

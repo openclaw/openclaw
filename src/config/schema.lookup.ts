@@ -6,7 +6,6 @@ import type { ConfigUiHints } from "./schema.hints.js";
 import {
   combineLookupSchemaNodes,
   createLookupExpansionBudget,
-  expandLookupConjuncts,
   LOOKUP_SCHEMA_COMPOSITION_KEYS,
   MAX_LOOKUP_REFERENCED_NODES,
   lookupSchemaHasChildren,
@@ -56,8 +55,6 @@ const LOOKUP_SCHEMA_BOOLEAN_KEYS = new Set([
   "writeOnly",
 ]);
 const MAX_LOOKUP_PATH_SEGMENTS = 32;
-const LOOKUP_SCHEMA_ALTERNATIVE_KEYS = ["anyOf", "oneOf"] as const;
-type LookupCompositionKey = (typeof LOOKUP_SCHEMA_COMPOSITION_KEYS)[number];
 const LOOKUP_SCHEMA_NESTED_FORM_DEPTH = 4;
 
 type ConfigSchemaLookupChild = ProtocolConfigSchemaLookupResult["children"][number];
@@ -104,7 +101,6 @@ function findLookupChild<T>(
   segment: string,
   resolveChild: (child: unknown) => T | null,
   resolveVariants: (variants: JsonSchemaObject[]) => T | null,
-  compositionKeys: readonly LookupCompositionKey[] = LOOKUP_SCHEMA_COMPOSITION_KEYS,
 ): T | null {
   const properties = schema.properties;
   if (properties && Object.hasOwn(properties, segment)) {
@@ -124,15 +120,13 @@ function findLookupChild<T>(
     return resolveChild(items);
   }
 
-  const variants = compositionKeys
-    .flatMap((key) => {
-      const entries: unknown = schema[key];
-      return Array.isArray(entries) ? entries : [];
-    })
-    .flatMap((entry): JsonSchemaObject[] => {
-      const variant = asSchemaObject(entry);
-      return variant ? [variant] : [];
-    });
+  const variants = LOOKUP_SCHEMA_COMPOSITION_KEYS.flatMap((key) => {
+    const entries: unknown = schema[key];
+    return Array.isArray(entries) ? entries : [];
+  }).flatMap((entry): JsonSchemaObject[] => {
+    const variant = asSchemaObject(entry);
+    return variant ? [variant] : [];
+  });
   const resolved = variants.length > 0 ? resolveVariants(variants) : null;
   if (resolved) {
     return resolved;
@@ -157,15 +151,11 @@ function resolveLookupChildNode(
   seen = new Set<JsonSchemaObject>(),
   budget = createLookupExpansionBudget(),
 ): LookupSchemaNode | null {
-  if (seen.has(node.identity)) {
-    return null;
-  }
-  const conjuncts = expandLookupConjuncts(node, budget);
-  if (lookupSchemaRejectsAll(conjuncts)) {
+  if (seen.has(node.identity) || lookupSchemaRejectsAll(node)) {
     return null;
   }
   const visited = new Set(seen).add(node.identity);
-  const children = conjuncts.parts.map(({ schema, referenceRoot }) =>
+  const children = node.parts.map(({ schema, referenceRoot }) =>
     findLookupChild(
       schema,
       segment,
@@ -192,12 +182,18 @@ function resolveLookupChildNode(
         }
         return null;
       },
-      LOOKUP_SCHEMA_ALTERNATIVE_KEYS,
     ),
   );
   const child = combineLookupSchemaNodes(children);
-  const rejected = conjuncts.parts.some(
-    (part, index) => !children[index] && part.schema.additionalProperties === false,
+  const rejected = node.parts.some(
+    ({ schema }) =>
+      schema.additionalProperties === false &&
+      !findLookupChild(
+        schema,
+        segment,
+        () => true,
+        () => null,
+      ),
   );
   return child && rejected
     ? { ...child, parts: [...child.parts, { schema: { not: {} }, referenceRoot: null }] }
@@ -506,11 +502,10 @@ function buildLookupChildren(
   resolveReloadMetadata?: ConfigSchemaReloadMetadataResolver,
 ): ConfigSchemaLookupChild[] {
   const children: ConfigSchemaLookupChild[] = [];
-  const conjuncts = expandLookupConjuncts(node, createLookupExpansionBudget());
-  if (lookupSchemaRejectsAll(conjuncts)) {
+  if (lookupSchemaRejectsAll(node)) {
     return children;
   }
-  const required = new Set(conjuncts.parts.flatMap(({ schema }) => schema.required ?? []));
+  const required = new Set(node.parts.flatMap(({ schema }) => schema.required ?? []));
 
   const pushChild = (key: string, child: LookupSchemaNode | null, isRequired: boolean) => {
     if (!child) {
@@ -531,14 +526,12 @@ function buildLookupChildren(
     });
   };
 
-  const keys = new Set(
-    conjuncts.parts.flatMap(({ schema }) => Object.keys(schema.properties ?? {})),
-  );
+  const keys = new Set(node.parts.flatMap(({ schema }) => Object.keys(schema.properties ?? {})));
   for (const key of keys) {
-    pushChild(key, resolveLookupChildNode(conjuncts, key), required.has(key));
+    pushChild(key, resolveLookupChildNode(node, key), required.has(key));
   }
 
-  const wildcards = conjuncts.parts.map(({ schema, referenceRoot }) => {
+  const wildcards = node.parts.map(({ schema, referenceRoot }) => {
     const wildcardSchema =
       (schema.additionalProperties &&
       typeof schema.additionalProperties === "object" &&
@@ -547,7 +540,7 @@ function buildLookupChildren(
         : null) ?? resolveItemsSchema(schema);
     return wildcardSchema ? resolveLookupSchemaNode(wildcardSchema, referenceRoot) : null;
   });
-  const closed = conjuncts.parts.some(
+  const closed = node.parts.some(
     (part, index) => !wildcards[index] && part.schema.additionalProperties === false,
   );
   pushChild("*", closed ? null : combineLookupSchemaNodes(wildcards), false);

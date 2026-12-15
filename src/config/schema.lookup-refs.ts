@@ -105,6 +105,7 @@ export function resolveLookupSchemaNode(
   schema: unknown,
   referenceRoot: JsonSchemaObject | null = null,
   budget?: LookupExpansionBudget,
+  expandedMembers = new Set<unknown>(),
 ): LookupSchemaNode | null {
   let current = toLookupSchema(schema);
   if (!current) {
@@ -130,7 +131,28 @@ export function resolveLookupSchemaNode(
       (definitionsKey !== "$defs" && definitionsKey !== "definitions") ||
       name === undefined
     ) {
-      return { parts: [{ schema: current, referenceRoot: root }, ...siblings], identity };
+      const parts: LookupSchemaPart[] = [];
+      for (const part of [{ schema: current, referenceRoot: root }, ...siblings]) {
+        const { allOf, ...rest } = part.schema;
+        if (!Array.isArray(allOf)) {
+          parts.push(part);
+          continue;
+        }
+        parts.push({ schema: rest, referenceRoot: part.referenceRoot });
+        for (const member of allOf) {
+          if (!expandedMembers.has(member)) {
+            expandedMembers.add(member);
+            const memberNode = resolveLookupSchemaNode(
+              member,
+              part.referenceRoot,
+              budget,
+              expandedMembers,
+            );
+            parts.push(...(memberNode?.parts ?? []));
+          }
+        }
+      }
+      return { parts, identity };
     }
     const definitions =
       root && Object.hasOwn(root, definitionsKey) ? asSchemaObject(root[definitionsKey]) : null;
@@ -170,29 +192,6 @@ export function combineLookupSchemaNodes(
 
 export function lookupSchemaType(node: LookupSchemaNode): JsonSchemaObject["type"] {
   return node.parts.find((part) => part.schema.type !== undefined)?.schema.type;
-}
-
-export function expandLookupConjuncts(
-  node: LookupSchemaNode,
-  budget?: LookupExpansionBudget,
-  seen = new Set<JsonSchemaObject>([node.identity]),
-): LookupSchemaNode {
-  const parts = node.parts.flatMap((part) => {
-    const { allOf, ...rest } = part.schema;
-    if (!Array.isArray(allOf)) {
-      return [part];
-    }
-    const members = allOf.flatMap((member) => {
-      const memberNode = resolveLookupSchemaNode(member, part.referenceRoot, budget);
-      if (!memberNode || seen.has(memberNode.identity)) {
-        return [];
-      }
-      seen.add(memberNode.identity);
-      return expandLookupConjuncts(memberNode, budget, seen).parts;
-    });
-    return [{ schema: rest, referenceRoot: part.referenceRoot }, ...members];
-  });
-  return { parts, identity: node.identity };
 }
 
 export function lookupSchemaRejectsAll(node: LookupSchemaNode): boolean {
