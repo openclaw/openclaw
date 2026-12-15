@@ -320,6 +320,7 @@ export async function initializeDurableProcesses(
     const session = createProcessSession({
       ...record,
       startedByTaskRunId: restoreTask ? task : undefined,
+      taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,
       pendingStdoutChars: 0,
       pendingStderrChars: 0,

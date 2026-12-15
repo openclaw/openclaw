@@ -448,6 +448,9 @@ function endedSubagentTask(entry: SubagentRunRecord) {
     if (session.startedByTaskRunId !== undefined) {
       return belongsToTask(session, taskRunId, scopes);
     }
+    if (session.taskOwnershipChecked) {
+      return false;
+    }
     const launch = session.startedByRunId;
     if (launch) {
       const scope = session.sessionKey ?? session.scopeKey;
@@ -468,6 +471,7 @@ function endedSubagentTask(entry: SubagentRunRecord) {
     }
     return (
       legacy &&
+      (!launch || !isSameSubagentTask(entry, { runId: entry.runId })) &&
       session.startedAt <= endedAt &&
       session.scopeKey !== undefined &&
       legacyScopes.has(session.scopeKey)

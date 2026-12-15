@@ -298,6 +298,7 @@ export async function runExecProcess({
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
         startedByTaskRunId: task?.taskRunId,
+        taskOwnershipChecked: Boolean(taskCleanup),
         pendingSubagentTask: task?.pendingTask,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),

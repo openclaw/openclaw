@@ -540,8 +540,8 @@ it
   45_000,
 );
 
-it.each(["original-run", "intermediate-run"])(
-  "retains legacy commands from %s after continuation",
+it.each(["original-run", "intermediate-run", "continued-run"])(
+  "reports only matching legacy commands from %s",
   (launch) => {
     const childSessionKey = "agent:main:subagent:legacy-continuation";
     const endedAt = Date.now();
@@ -554,13 +554,15 @@ it.each(["original-run", "intermediate-run"])(
       command.sessionKey = childSessionKey;
       command.scopeKey = childSessionKey;
       command.startedByRunId = commandRun;
-      command.startedByTaskRunId = id === "other-command" ? "other-task" : undefined;
+      if (launch !== "continued-run" && id === "other-command") {
+        command.startedByTaskRunId = "other-task";
+      }
       addSession(command);
       markBackgrounded(command);
     }
     seedSubagentRunForReadTest({
       runId: "continued-run",
-      taskRunId: "original-run",
+      taskRunId: launch === "continued-run" ? undefined : "original-run",
       childSessionKey,
       childAgentId: "main",
       spawnMode: "run",

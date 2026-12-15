@@ -716,6 +716,21 @@ for (const mode of ["restart", "task end", "follow-up restart"]) {
           stopEndedSubagentProcesses({ runIds: [runId] });
         }
         if (mode === "follow-up restart") {
+          const owner = subagentRuns.get(runId)!;
+          subagentRuns.delete(runId);
+          seedSubagentRunForReadTest({
+            runId: "unrelated",
+            childSessionKey: sessionKey,
+            childAgentId: "main",
+            spawnMode: "run",
+            endedAt: Date.now(),
+            outcome: { status: "ok" },
+          });
+          assert.equal(
+            describeReadyEndedSubagentCommands(subagentRuns.get("unrelated")),
+            undefined,
+          );
+          subagentRuns.set(runId, owner);
           const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
           await tool.execute("refresh", { action: "list" });
         }

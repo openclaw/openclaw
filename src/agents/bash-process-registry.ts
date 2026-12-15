@@ -77,6 +77,7 @@ export interface ProcessSession {
   };
   startedByRunId?: string;
   startedByTaskRunId?: string;
+  taskOwnershipChecked?: boolean;
   pendingSubagentTask?: {
     taskRunId: string;
     runtimeKey: object;

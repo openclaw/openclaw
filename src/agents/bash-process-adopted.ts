@@ -75,6 +75,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
     startedByTaskRunId: parent.startedByTaskRunId,
+    taskOwnershipChecked: parent.taskOwnershipChecked,
     pendingSubagentTask: parent.pendingSubagentTask,
     agentId: parent.agentId,
     cleanupMs: parent.cleanupMs,
