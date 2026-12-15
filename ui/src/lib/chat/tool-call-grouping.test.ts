@@ -192,10 +192,7 @@ describe("summarizeToolGroup", () => {
       kind: "subagent-delivery",
       status: "failed",
     });
-    const second = prepared("delivery:2", "Couldn’t deliver subagent result", {
-      kind: "subagent-delivery",
-      status: "failed",
-    });
+    const second = { ...first, itemId: "delivery:2" };
     expect(summarizeToolGroup([first])).toBe("Couldn’t deliver subagent result");
     expect(summarizeToolGroup([first, second])).toBe("Couldn’t deliver subagent results");
   });

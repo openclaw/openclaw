@@ -126,11 +126,7 @@ it.each([100, 101, 107])(
     const entries = (start: number, end: number) =>
       Array.from({ length: end - start + 1 }, (_, index) => {
         const seq = start + index;
-        return message("assistant", `History entry ${seq}`, {
-          id: `history-${seq}`,
-          seq,
-          transcriptPosition: { source: "history", rawSeq: seq },
-        });
+        return historyMessage("assistant", `history-${seq}`, seq, `History entry ${seq}`);
       });
     const end = openingStart + 23;
     const row = {
@@ -416,8 +412,12 @@ it.each([
 
 const historySession = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
 
-function historyPosition(id: string, seq: number) {
-  return { id, seq, transcriptPosition: { source: "history", rawSeq: seq } };
+function historyPosition(id: string, seq: number, source = "history") {
+  return { id, seq, transcriptPosition: { source, rawSeq: seq } };
+}
+
+function historyMessage(role: "user" | "assistant", id: string, seq: number, text: string) {
+  return message(role, text, historyPosition(id, seq));
 }
 
 function compaction(seq: number) {
@@ -447,17 +447,14 @@ async function loadAfterCursorReset(
 }
 
 it("keeps an overlapping loaded history window when compaction advances its leaf", async () => {
-  const prompt = message(
-    "user",
-    "Keep the verified discussion visible.",
-    historyPosition("prompt", 100),
-  );
-  const answer = message(
+  const prompt = historyMessage("user", "prompt", 100, "Keep the verified discussion visible.");
+  const answer = historyMessage(
     "assistant",
+    "answer",
+    101,
     "The earlier verification is complete.",
-    historyPosition("answer", 101),
   );
-  const tool = message("assistant", "Inspecting the next check.", historyPosition("tool", 102));
+  const tool = historyMessage("assistant", "tool", 102, "Inspecting the next check.");
   const compact = compaction(103);
   const row = {
     ...historySession,
@@ -497,8 +494,8 @@ it("keeps an overlapping loaded history window when compaction advances its leaf
 });
 
 it("recovers a paged held window when the compaction tail starts at an unheld tool result", async () => {
-  const prompt = message("user", "Keep the deployment context", historyPosition("prompt", 2000));
-  const call = message("assistant", "Running the check", historyPosition("call", 2001));
+  const prompt = historyMessage("user", "prompt", 2000, "Keep the deployment context");
+  const call = historyMessage("assistant", "call", 2001, "Running the check");
   const result = {
     role: "toolResult",
     content: "Check passed",
@@ -551,7 +548,7 @@ it.each(["relocated branch activity", "rewrite generation"])(
   "replaces stale physical history after %s",
   async (change) => {
     const positioned = (id: string, rawSeq: number, source = "before") =>
-      message("assistant", id, { id, seq: rawSeq, transcriptPosition: { source, rawSeq } });
+      message("assistant", id, historyPosition(id, rawSeq, source));
     const anchor = positioned("B", 2);
     const activity = {
       role: "toolResult",
