@@ -550,6 +550,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       const issue =
         getPluginCache().discoveryPermissionPolicy === "preserve"
           ? checkPathStatAndPermissions({
+              env,
               source: manifest.manifestPath,
               rootDir: params.rootRealPath ?? params.dir,
               origin: params.origin,
