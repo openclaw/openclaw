@@ -426,7 +426,6 @@ async function publishPage(
       new Date(row.createdAt).toISOString(),
     );
     fingerprint ??= (await runtime.client.call("catalog", access)).ontologyFingerprint;
-    // Keep even a whitespace-only final attachment before publishing the row receipt.
     const sources = [];
     for (const { source, parts } of claimsFor(row)) {
       const original = await attachSavedMemory(runtime, access, source, attribution, signal);

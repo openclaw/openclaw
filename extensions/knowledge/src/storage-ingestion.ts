@@ -164,8 +164,6 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
   if (plan.memoryImportRows) {
     return plan.memoryImportRows;
   }
-  // Older whole originals use the row request ID as the attachment ID. Verify it
-  // against retained evidence before treating an unmarked group as an import.
   if (!plan.records?.length || !plan.members) {
     return undefined;
   }
@@ -223,8 +221,6 @@ export class StorageIngestion extends StorageLifecycle {
     if (latest?.state === "accepted" && this.acceptedImport(access, latest.requestId)) {
       return true;
     }
-    // A published group can contain only part of a row. Its terminal request
-    // may publish in a later group, even after other writes in this vault.
     const scope = scopeKey(access.scope);
     return this.store.withDatabase((db) => {
       const groups = getNodeSqliteKysely<StorageTables>(db)
@@ -262,7 +258,6 @@ export class StorageIngestion extends StorageLifecycle {
       return [];
     }
     const rows = this.acceptedImport(access, latest.requestId);
-    // A group containing only intermediate passages still needs publication.
     if (!rows || this.resume(access, latest.requestId).state !== "published") {
       throw blocked();
     }
