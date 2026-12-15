@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
   copyInternalToolResultState,
@@ -26,7 +25,11 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
-import { isCodeModeTruncationMarker, takeRetainedCodeModeValue } from "./code-mode-json.js";
+import {
+  codeModeOutputValue,
+  isCodeModeTruncationMarker,
+  takeRetainedCodeModeValue,
+} from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
@@ -294,15 +297,7 @@ function renderCompletedText(
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return runtime?.ownToolText(text) ?? text;
   };
-  const parts = (result.output ?? []).map((entry) =>
-    render(
-      isRecord(entry) && entry.type === "text"
-        ? entry.text
-        : isRecord(entry) && entry.type === "json"
-          ? entry.value
-          : entry,
-    ),
-  );
+  const parts = (result.output ?? []).map((entry) => render(codeModeOutputValue(entry)));
   if (result.value !== null && result.value !== undefined) {
     parts.push(render(result.value));
   }

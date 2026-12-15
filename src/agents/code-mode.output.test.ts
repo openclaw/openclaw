@@ -146,6 +146,13 @@ describe("Code Mode output provenance", () => {
       status: "completed",
       warnings: [expect.stringContaining("Check for effects before retrying")],
     });
+    const emptyText = await h.execute(`await save_row({}); text("");`, "empty-text");
+    expect(resultText(emptyText)).toContain("Check for effects before retrying");
+    expect(resultDetails(emptyText).output).toEqual([{ type: "text", text: "" }]);
+    const blank = await h.execute(`await save_row({}); text("  "); json("");`, "blank");
+    expect(resultText(blank)).toContain("Check for effects before retrying");
+    const emptyValue = await h.execute(`await save_row({}); return "";`, "empty-value");
+    expect(resultText(emptyValue)).toContain("Check for effects before retrying");
     expect(resultText(await h.execute(`return null;`, "empty"))).toBe("(no output)");
     expect(resultText(await h.execute(`json(await save_row({}));`, "emit"))).toBe('{"saved":true}');
     clearToolSearchCatalog(h.ctx);

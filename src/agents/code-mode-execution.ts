@@ -23,6 +23,8 @@ import type {
 import { runCodeModeExecutor } from "./code-mode-executor.js";
 import {
   captureCodeModeValue,
+  codeModeOutputValue,
+  type CodeModeJsonSource,
   CodeModeOutputState,
   EMPTY_CODE_MODE_OUTPUT,
 } from "./code-mode-json.js";
@@ -392,6 +394,27 @@ async function resumeCodeModeExecution(
   }
 }
 
+function hasVisibleCellOutput(output: CodeModeOutputState, value: CodeModeJsonSource): boolean {
+  if (value.kind === "prefix" || (value.json !== "null" && !value.json.startsWith('"'))) {
+    return true;
+  }
+  if (value.json !== "null" && String(JSON.parse(value.json)).trim()) {
+    return true;
+  }
+  const { count, source } = output.source;
+  if (count === 0 || source.kind === "prefix") {
+    return count > 0;
+  }
+  const entries: unknown = JSON.parse(source.json);
+  return (
+    Array.isArray(entries) &&
+    entries.some((entry: unknown) => {
+      const part = codeModeOutputValue(entry);
+      return typeof part !== "string" || part.trim().length > 0;
+    })
+  );
+}
+
 async function settleCodeModeResult(params: CodeModeSettlementContext) {
   let result = params.result;
   const pending = params.pending ?? [];
@@ -558,8 +581,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
   if (
     result.status === "completed" &&
     params.bridgeDispatch.toolCallStarted &&
-    result.value.json === "null" &&
-    output.source.count === 0
+    !hasVisibleCellOutput(output, result.value)
   ) {
     warnings.push(
       "The cell called tools but returned no result. Check for effects before retrying.",
