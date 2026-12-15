@@ -135,7 +135,6 @@ describe("security audit install metadata findings", () => {
   });
 
   afterAll(async () => {
-    // Fixture writers and audit readers share one SQLite owner; close it before removing files.
     await closeOpenClawStateDatabaseAsync();
     if (fixtureRoot) {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
@@ -234,7 +233,6 @@ describe("security audit install metadata findings", () => {
       },
       async () => {
         const findings = await runInstallMetadataAudit({}, stateDir);
-        // Persistence drops blank resolved versions and sorts plugin IDs before the audit reads them.
         expect(reads).toEqual([
           path.join(stateDir, "extensions", "empty-version"),
           pluginPath,

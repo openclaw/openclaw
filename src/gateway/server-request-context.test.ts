@@ -7,6 +7,11 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import {
+  resetGatewayWorkAdmission,
+  runWithGatewayShutdownCleanupAdmission,
+} from "../process/gateway-work-admission.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
@@ -31,6 +36,7 @@ import { createGatewayRequestContext } from "./server-request-context.js";
 import {
   makeContextParams,
   makeCronState,
+  makeDeviceClient,
   makeGatewayClient,
 } from "./server-request-context.test-support.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
@@ -44,14 +50,6 @@ vi.mock("./server/health-state.js", () => ({
   getHealthVersion: vi.fn(() => 1),
   incrementPresenceVersion: vi.fn(() => 1),
 }));
-
-function makeDeviceClient(connId: string, deviceId: string, role = "primary") {
-  return {
-    connId,
-    connect: { device: { id: deviceId }, role },
-    socket: { close: vi.fn() },
-  };
-}
 
 describe("createGatewayRequestContext", () => {
   it("keeps startup observation bound to copied contexts after transport context loss", async () => {
@@ -142,6 +140,28 @@ describe("createGatewayRequestContext", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("tracks shutdown cleanup chain executions into the caller scope after connection work drains", async () => {
+    const connectionWork = new AsyncWorkScope();
+    await connectionWork.drain();
+    const context = createGatewayRequestContext(
+      makeContextParams({
+        connectionWork: { track: (run) => connectionWork.track(run) },
+      }),
+    );
+    await expect(context.trackExecution(() => Promise.resolve("external"))).rejects.toThrow(
+      "Async work scope is closed",
+    );
+    try {
+      await expect(
+        runWithGatewayShutdownCleanupAdmission(() =>
+          context.trackExecution(() => Promise.resolve("cleanup")),
+        ),
+      ).resolves.toBe("cleanup");
+    } finally {
+      resetGatewayWorkAdmission();
+    }
   });
 
   it("prepares every recipient before the real merge's first notification and contains resolution failure", async () => {

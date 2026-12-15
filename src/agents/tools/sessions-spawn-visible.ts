@@ -464,6 +464,7 @@ export async function maybeSpawnVisibleSession(
         ...(group ? { category: group } : {}),
         model: resolvedModelRef,
         ...(thinkingOverrideRaw ? { thinkingLevel: initialSessionPatch.thinkingLevel } : {}),
+        ...(params.raw.fastMode !== undefined ? { fastMode: params.raw.fastMode } : {}),
         ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
         ...(placement ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
         timeoutMs:

@@ -7,7 +7,6 @@ import {
   resolveProviderSystemPromptContribution,
   transformProviderSystemPrompt,
 } from "../../../plugins/provider-runtime.js";
-import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
@@ -32,10 +31,11 @@ import {
 } from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
+import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
-import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagent-system-prompt.js";
+import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
@@ -370,44 +370,18 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
   const extraPrompt = splitExtraSystemPrompt(attempt);
-  const subagent = isSubagentSessionKey(attempt.sessionKey);
-  let subagentInstructions: string | undefined;
-  if (subagent && attempt.sessionKey) {
-    const [
-      { getSubagentDepthFromSessionStoreInWorker },
-      { getLatestSubagentRunByChildSessionKey },
-    ] = await Promise.all([
-      import("../../subagents/spawn/subagent-depth.js"),
-      import("../../subagents/registry/subagent-registry-read.js"),
-    ]);
-    const [childDepth, recordedRun] = await Promise.all([
-      preparedSessionEntry?.spawnDepth ??
-        getSubagentDepthFromSessionStoreInWorker(attempt.sessionKey, {
-          cfg: attempt.config,
-          agentId: params.setup.sessionAgentId,
-        }),
-      getLatestSubagentRunByChildSessionKey(attempt.sessionKey, params.setup.sessionAgentId),
-    ]);
-    subagentInstructions = buildSubagentStandingInstructions({
-      childDepth,
-      maxSpawnDepth: attempt.config?.agents?.defaults?.subagents?.maxSpawnDepth,
-      spawnMode:
-        recordedRun?.spawnMode ?? (attempt.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
-    });
-  }
-  const persistent =
-    subagentInstructions &&
-    (extraPrompt.persistent === subagentInstructions ||
-      extraPrompt.persistent?.startsWith(`${subagentInstructions}\n\n`))
-      ? extraPrompt.persistent.slice(subagentInstructions.length).trimStart()
-      : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
       ? [buildCurrentTurnInstructions(extraPrompt.turn, supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
-    subagentInstructions,
-    persistent,
+    await withSubagentStandingInstructions({
+      sessionKey: attempt.sessionKey,
+      agentId: params.setup.sessionAgentId,
+      config: attempt.config,
+      spawnDepth: preparedSessionEntry?.spawnDepth,
+      persistent: extraPrompt.persistent,
+    }),
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
 
@@ -531,10 +505,11 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }),
         ...turnInstructions,
       ];
-      if (readRunOperatorAuthority(attempt)?.participationCeiling) {
+      const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
+      if (participationCeiling) {
         fragments.push({
           kind: "runtime-instruction",
-          text: "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
+          text: formatParticipationAccessNote(participationCeiling),
         });
       }
       const runGrantedTools = runGrantedToolsListed

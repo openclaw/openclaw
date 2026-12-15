@@ -239,7 +239,6 @@ describe("ChannelWizard", () => {
     expect(view.container.textContent).toContain("send a WhatsApp message to");
     expect(view.container.textContent).not.toContain("Your agent got your message");
     expect(buttonLabels(view.container)).not.toContain("Open chat");
-    // A group message or a failed dispatch still moves the transport timestamp.
     view.update({
       whatsappAccounts: [
         {
@@ -321,7 +320,6 @@ describe("ChannelWizard", () => {
     const reason = "pending DM access request no longer exists";
     const view = renderWizard(whatsappDone, {
       ...props,
-      // The channel owner records why approval failed and reports that nothing changed.
       onWhatsAppAllow: vi.fn(async () => {
         view.update({ pairingError: reason });
         return false;

@@ -190,7 +190,6 @@ it("separates Code Mode isolate GC and replaces live memory gauges at each sampl
           external: 50,
           arrayBuffers: 20,
         },
-        // Slot overflow still contributes to script totals; native-only samples lack buffers.
         { script: "code-mode-node.worker.js", heapUsed: 10, heapTotal: 20, external: 50 },
       ],
     }),
@@ -207,7 +206,6 @@ openclaw_worker_external_bytes{script="code-mode-node.worker.js"} 400
 openclaw_worker_array_buffers_bytes{script="code-mode-node.worker.js"} 120`);
   expectMetrics(before)(`openclaw_code_mode_worker_memory_bytes{kind="external",slot="1"} 300
 openclaw_code_mode_worker_memory_bytes{kind="array_buffers",slot="2"} 20`);
-  // Retirement or stale sampling removes gauges; slot reuse keeps cumulative GC counts.
   metrics.record(
     memorySample({
       workerHeaps: [

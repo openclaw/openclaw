@@ -554,6 +554,62 @@ describe("operation-owned watchdog through controller admission", () => {
     watchdog.close();
   });
 
+  it("reports cleanup exhausted only when no cleanup expiry is still due", async () => {
+    let phase: "active" | "terminal" = "active";
+    const expireCleanup = vi.fn(() => "blocked" as const);
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    await tickAt(watchdog, abortMs);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    expect(await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS)).toEqual({
+      action: "blocked",
+      reason: "cleanup_pending",
+    });
+    expect(expireCleanup).toHaveBeenCalledOnce();
+    expect(watchdog.isCleanupExhausted()).toBe(true);
+    watchdog.close();
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+
+    const unfinished = watchdogFixture({});
+    unfinished.attachAttempt({ assertCurrent() {} });
+    await tickAt(unfinished, abortMs * 2);
+    expect(unfinished.isCleanupExhausted()).toBe(true);
+    unfinished.close();
+  });
+
+  it("does not report cleanup exhausted while a cleanup expiry is still running", async () => {
+    let phase: "active" | "terminal" = "active";
+    const hung = createDeferredCore<SessionWatchdogEffectResult>();
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup: () => hung.promise,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    await tickAt(watchdog, abortMs);
+    void tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS);
+    await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS * 2);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    hung.resolve("blocked");
+    await vi.waitFor(() => expect(watchdog.isCleanupExhausted()).toBe(true));
+    watchdog.close();
+  });
+
   it("uses actual approval expiry and revocation, without a second timeout", async () => {
     const { operation, cancel } = running();
     const expiry = abortMs * 3;

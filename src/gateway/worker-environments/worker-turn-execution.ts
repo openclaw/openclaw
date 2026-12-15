@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { SKILL_RESOURCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
-import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -13,6 +16,7 @@ import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runne
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { resolveReplyExpectation } from "../../agents/reply-completion.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
@@ -35,6 +39,7 @@ import {
   assertWorkerTurnInputAdmitted,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
+import { WorkerRunnerCapacityError } from "./tunnel-contract.js";
 import {
   loadWorkerConfiguredMcpTools,
   selectWorkerMcpAppGrant,
@@ -94,6 +99,7 @@ export async function executeWorkerTurn(
     assertRunCurrent: () => void;
     onTerminal: () => void;
     onReply: (result: EmbeddedAgentRunResult) => void;
+    bindToolAuthorityRoute?: (route: { provider: string; model: string }) => Promise<void>;
   },
 ) {
   const { placement, turn: input } = params;
@@ -195,6 +201,8 @@ export async function executeWorkerTurn(
       turn,
       assertCurrent: assertContextCurrent,
     });
+    assertContextCurrent();
+    await params.bindToolAuthorityRoute?.({ provider: modelRef.provider, model: modelRef.model });
 
     assertContextCurrent();
     const credential = await waitForTurnOperation({
@@ -217,9 +225,9 @@ export async function executeWorkerTurn(
     assertContextCurrent();
     await recoverWorkspaceBeforeTurn({ ...params, turn, tunnel, signal: turn.abortSignal });
     assertContextCurrent();
+    const nodeSupervisor = Boolean(environment.nodeDeviceId) && environment.sshEndpoint === null;
     const portalAvailable =
-      Boolean(environment.nodeDeviceId) &&
-      environment.sshEndpoint === null &&
+      nodeSupervisor &&
       (await params.environments.supportsNodePortal?.(
         placement.environmentId,
         placement.activeOwnerEpoch,
@@ -523,8 +531,13 @@ export async function executeWorkerTurn(
         prepareReplyMedia,
         inference: inference ? (...args) => runPrepared(() => inference(...args)) : undefined,
         admitTurn: workerAdmission
-          ? (request, assertCurrent, recordApproval) =>
-              admitTurn(request, assertCurrent, recordApproval)
+          ? async (request, assertCurrent, recordApproval) => {
+              const result = await admitTurn(request, assertCurrent, recordApproval);
+              return result.outcome === "allow" &&
+                protocolFeatures.includes(WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE)
+                ? { ...result, replyExpectation: resolveReplyExpectation(turn) }
+                : result;
+            }
           : undefined,
       });
       const connectionIdentity = {
@@ -723,31 +736,6 @@ export async function executeWorkerTurn(
       const handoffAbort = new AbortController();
       let handoffPending: Promise<void> | undefined;
       let dispatchReady = false;
-      const onDispatchReady = () => {
-        if (dispatchReady) {
-          return;
-        }
-        dispatchReady = true;
-        params.onHandoff(
-          environment.nodeDeviceId && environment.sshEndpoint === null
-            ? { requiresTerminalReceipt: true }
-            : undefined,
-        );
-        turn.onExecutionPhase?.({ phase: "process_spawned", backend });
-        handoffPending = (async () => {
-          try {
-            if (!(await params.environments.acknowledgeCredentialDelivery(credential))) {
-              handoffAbort.abort(
-                new Error("Cloud worker credential owner changed during process handoff"),
-              );
-            }
-          } catch (error) {
-            handoffAbort.abort(
-              new Error("Cloud worker credential handoff failed", { cause: error }),
-            );
-          }
-        })();
-      };
       let processResult: Awaited<ReturnType<NonNullable<typeof tunnel.launchTurn>>>;
       try {
         processResult = await tunnel.launchTurn({
@@ -757,13 +745,36 @@ export async function executeWorkerTurn(
           timeoutMs: turn.timeoutMs,
           credentialExpiresAtMs: credential.expiresAtMs,
           signal: AbortSignal.any([githubGrant?.signal ?? signal, handoffAbort.signal]),
-          onDispatchReady,
+          onDispatchReady: () => {
+            if (dispatchReady) {
+              return;
+            }
+            dispatchReady = true;
+            params.onHandoff(nodeSupervisor ? { requiresTerminalReceipt: true } : undefined);
+            turn.onExecutionPhase?.({ phase: "process_spawned", backend });
+            handoffPending = (async () => {
+              try {
+                if (!(await params.environments.acknowledgeCredentialDelivery(credential))) {
+                  handoffAbort.abort(
+                    new Error("Cloud worker credential owner changed during process handoff"),
+                  );
+                }
+              } catch (cause) {
+                handoffAbort.abort(new Error("Cloud worker credential handoff failed", { cause }));
+              }
+            })();
+          },
         });
+      } catch (error) {
+        if (error instanceof WorkerRunnerCapacityError) {
+          turn.releaseUnstartedProbe?.();
+        }
+        throw error;
       } finally {
         mcpQuestions.dispose();
         await handoffPending;
       }
-      if (environment.nodeDeviceId && environment.sshEndpoint === null) {
+      if (nodeSupervisor) {
         params.onTerminal();
       }
       handoffAbort.signal.throwIfAborted();

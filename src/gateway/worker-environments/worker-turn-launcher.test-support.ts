@@ -204,6 +204,13 @@ export const reconcileUnchangedLocalWorkspace: WorkerTurnTunnelHandle["reconcile
 export async function acknowledgeCompletedWorkerTurn(
   claim: WorkerSessionTurnClaim,
   transcriptLeafId: string | undefined,
+  evidence: {
+    cutoffOutcome?: "partial" | "summary";
+    status?: "failed";
+    reason?: "turn-failed";
+    toolFailure?: { toolName: string; executionStarted: boolean; validationErrorSummary?: string };
+    missingAnswer?: "missing" | "missing-after-side-effects" | "output-limit";
+  } = {},
 ): Promise<SpawnResult> {
   const leafId = expectDefined(transcriptLeafId, "persisted worker transcript leaf");
   await createWorkerSessionPlacementGate(placements).updateAckCursors({
@@ -216,6 +223,7 @@ export async function acknowledgeCompletedWorkerTurn(
       status: "completed",
       transcriptLeafId: leafId,
       transcriptNextSeq: (placements.get(SESSION_ID)?.lastTranscriptAckCursor ?? 0) + 1,
+      ...evidence,
     }),
   });
 }

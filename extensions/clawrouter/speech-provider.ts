@@ -50,7 +50,6 @@ function readConfig(raw: Record<string, unknown>, path: string) {
     speed: raw.speed,
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat,
-    // An explicit profile is terminal; it must not fall back to an env or inline key.
     profileId: normalizeOptionalString(raw.profileId),
   };
 }
@@ -79,7 +78,6 @@ export function buildClawRouterSpeechProvider(
       store = await ensureAuthProfileStoreAsync(resolveDefaultAgentDir(cfg), {
         allowKeychainPrompt: false,
       });
-      // The generic explicit-profile resolver locks identity, not provider ownership.
       if (!listProfilesForProvider(store, "clawrouter").includes(config.profileId)) {
         throw new Error("Selected speech auth profile is unavailable for ClawRouter");
       }
@@ -363,9 +361,7 @@ export function buildClawRouterSpeechProvider(
         ? []
         : VOICES.map((voice) => ({ id: voice, name: voice }));
     },
-    // Legacy synchronous callers cannot inspect the capability-scoped credential store.
     isConfigured: () => false,
-    // Readiness is credential availability, not a grant: the service authorizes each POST.
     isConfiguredAsync: async ({ cfg, providerConfig }) => {
       try {
         await resolveAuth(cfg ?? {}, providerConfig);

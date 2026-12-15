@@ -1,4 +1,3 @@
-// Normalizes parameter keys while preserving user-visible whitespace where needed.
 import { lowercasePreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 
 function toSnakeCaseKey(key: string): string {

@@ -1,4 +1,3 @@
-// Hosted media provider live runner and QA Lab evidence producer.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

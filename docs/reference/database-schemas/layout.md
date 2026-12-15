@@ -293,6 +293,13 @@ pass examines at most 128 archive records and 65,536 transcript rows, resuming b
 session ID and event sequence. Discovery wraps after the final archive; restarting
 the process resets its position. Newly archived transcripts are cleaned immediately.
 Cleanup still commits in batches of at most 256 rows and yields between batches.
+After one uninterrupted pass over every file archive finds nothing to clean,
+discovery pauses for that database for up to six hours. Archiving or a restore
+attempt in the Gateway, a change in the number of file archives or their newest
+archive time, a replaced database file, or a process restart resumes it on the
+next maintenance pass. A pass that fails, finds cleanup work, or leaves a sweep
+unfinished never starts the pause. Archiving, externalization, and
+other maintenance keep running every minute while discovery is paused.
 
 The default archive directory is
 `~/.openclaw/agents/<agentId>/sessions/cold/`, with filenames

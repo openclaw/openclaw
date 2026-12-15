@@ -202,7 +202,6 @@ function confirmationArgs(fixture: Fixture) {
   ];
 }
 async function command(fixture: Fixture, args: string[]) {
-  // Volume lookups coalesce within one synchronous turn; recovery starts a new one.
   await Promise.resolve();
   const output = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
@@ -371,7 +370,10 @@ posixIt.each(legacyRefusals)(
     const before = fixture.read();
     const lockCount = injected.recoveryLocksCreated;
     await refused(fixture, args, reason);
-    expectRetained(fixture, before, lockCount);
+    expectRetained(fixture, before, defect === "live users" ? undefined : lockCount);
+    if (defect === "live users") {
+      expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
+    }
   },
 );
 
@@ -384,7 +386,8 @@ posixIt("rejects receipt changes during awaited user inspection", async () => {
     changedBytes = changeOwner(fixture);
   };
   await refused(fixture, args, "staging receipt changed during live-user inspection");
-  expectRetained(fixture, changedBytes, 0);
+  expectRetained(fixture, changedBytes);
+  expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
   expect(JSON.parse(changedBytes!)).not.toHaveProperty("operatorConfirmation");
 });
 
@@ -427,7 +430,10 @@ posixIt.each(["inspect", "recover"])(
     });
     expect(digest(fixture.read())).toBe(originalDigest);
     expect(fixture.stat().mtimeNs).toBeGreaterThan(bootTimeNs);
-    expectRetained(fixture, before, 0);
+    expectRetained(fixture, before, operation === "inspect" ? 0 : undefined);
+    if (operation === "recover") {
+      expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
+    }
   },
 );
 

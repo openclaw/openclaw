@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { runBtwSideQuestion } from "../../agents/btw.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
@@ -165,6 +165,31 @@ describe("handleBtwCommand", () => {
       requesterSenderId: "sender-1",
       toolContext: { currentChannelProvider: "whatsapp" },
     });
+  });
+
+  it("keeps a long side question's reply authority until the command settles", async () => {
+    const params = activeParams();
+    let lookup: Parameters<typeof resolveMessageActionTurnCapability>[0] | undefined;
+    let resolvedMidRun: ReturnType<typeof resolveMessageActionTurnCapability>;
+    const startedAt = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    onTestFinished(() => clock.mockRestore());
+    runBtwSideQuestionMock.mockImplementation(async (input) => {
+      lookup = {
+        token: input.messageActionTurnCapability,
+        agentId: "main",
+        runId: input.authorityRunId,
+        sessionKey: params.sessionKey,
+        sessionId: "session-1",
+      };
+      clock.mockReturnValue(startedAt + 16 * 60_000);
+      resolvedMidRun = resolveMessageActionTurnCapability(lookup);
+      return { text: "slow answer" };
+    });
+    expectReply(await run(params), "slow answer", "what changed?");
+    expect(lookup?.token).toEqual(expect.any(String));
+    expect(resolvedMidRun).toBeDefined();
+    expect(resolveMessageActionTurnCapability(lookup!)).toBeUndefined();
   });
 
   it("does not mint current-turn context for Gateway chat with an explicit origin", async () => {

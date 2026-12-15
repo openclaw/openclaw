@@ -49,8 +49,6 @@ it("reuses packages across QA modes while rebuilding changed inputs, corrupt out
     vi.stubEnv(TSDOWN_CACHE_PENDING_ENV, pending);
     return { pending, configs: cacheTsdownRuntimeConfigs(configurations()) };
   };
-  // A small compiler-host fixture supplies watch membership, writes the output,
-  // and signals success through the same plugin/hooks contract as tsdown.
   const complete = async (configs: UserConfig[]) => {
     for (const config of configs) {
       const name = path.basename(path.dirname(config.outDir!));
@@ -87,7 +85,6 @@ it("reuses packages across QA modes while rebuilding changed inputs, corrupt out
         output(name),
         watched.map((file) => fs.readFileSync(file, "utf8")).join("\n"),
       );
-      // tsdown copies assets after bundling without adding them to its chunk inventory.
       if (name === "copied") {
         fs.copyFileSync(copySource(), copiedOutput());
       }

@@ -635,6 +635,9 @@ export async function recordUpdatePackageCompletion(
   }
   result.steps = [...result.steps, step];
   if (!retained) {
+    if (result.status === "ok") {
+      await transaction.afterVerifiedCommit?.();
+    }
     return;
   }
   if (result.status !== "ok" && !result.recovery?.packageRollbackVerified) {
@@ -648,6 +651,9 @@ export async function recordUpdatePackageCompletion(
       step.stderrTail ?? "Package backup completion was not verified.",
       { cause: cleanupFailure },
     );
+  }
+  if (result.status === "ok") {
+    await transaction.afterVerifiedCommit?.();
   }
 }
 

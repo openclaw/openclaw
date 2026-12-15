@@ -20,9 +20,6 @@ import {
   THREAD_TS,
 } from "./dispatch.native-stream.test-support.js";
 
-// A quiet native card stays visibly alive through long silent work, survives
-// Slack ending its stream, and always ends in a terminal state.
-
 const QUIET_PROGRESS = {
   nativeTaskCards: true,
   style: "card",
@@ -50,7 +47,6 @@ type TestSession = {
   pendingText: string;
 };
 
-/** A new session per stream message, each stamped with the fake clock at start. */
 function trackStreamSessions() {
   const sessions: Array<{ session: TestSession; startedAt: number; stoppedAt?: number }> = [];
   startSlackStreamMock.mockImplementation(async () => {
@@ -76,7 +72,6 @@ function trackStreamSessions() {
   return sessions;
 }
 
-/** Slack ends the stream under the next append, as an expired stream does. */
 const endStreamOnNextAppend = {
   kind: "checkpoint" as const,
   run: async () => {
@@ -97,6 +92,32 @@ function summaryRowTitles(messages: NativeStreamCall[][]): string[] {
     .map((chunk) => String(chunk.title));
 }
 
+it("releases the progress timer when a queued turn settles during stream startup", async () => {
+  vi.useFakeTimers();
+  await dispatchNativeProgressScenario({ progress: QUIET_PROGRESS, events: [] });
+  const reply = harness.capturedReplyOptions;
+  await reply?.onQueuedFollowupAdmitted?.();
+
+  const opening = Promise.withResolvers<TestSession>();
+  startSlackStreamMock.mockReturnValueOnce(opening.promise);
+  const update = reply?.onItemEvent?.({ progressText: "Checking the follow-up" });
+  await settle.run();
+  expect(startSlackStreamMock).toHaveBeenCalledOnce();
+
+  const closing = reply?.onQueuedFollowupSettled?.("completed", false);
+  opening.resolve({
+    channel: "C123",
+    threadTs: THREAD_TS,
+    stopped: false,
+    delivered: true,
+    pendingText: "",
+  });
+  await Promise.all([update, closing]);
+
+  expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("keeps a quiet card alive through an 11-minute silent tool and ends it Completed", async () => {
   vi.useFakeTimers();
   const sessions = trackStreamSessions();
@@ -108,12 +129,10 @@ it("keeps a quiet card alive through an 11-minute silent tool and ends it Comple
 
   const messages = expectStreamMessages();
   expect(messages.length).toBeGreaterThanOrEqual(2);
-  // Every stream message is finished before Slack closes it at about 600 s.
   for (const { startedAt, stoppedAt } of sessions) {
     expect(stoppedAt).toBeDefined();
     expect((stoppedAt ?? Infinity) - startedAt).toBeLessThan(600_000);
   }
-  // The summary row names the running command and how long it has run.
   const titles = summaryRowTitles(messages);
   expect(titles).toContainEqual(expect.stringMatching(/sleep 660 · 1m$/u));
   expect(titles).toContainEqual(expect.stringMatching(/sleep 660 · 10m/u));
@@ -134,7 +153,6 @@ it("opens a new stream when Slack ends the current one mid-turn and ends it Comp
   });
 
   const messages = expectStreamMessages(2);
-  // The ended stream gets no stop; the card and the answer continue below it.
   expect(sessions[0]?.stoppedAt).toBeUndefined();
   expect(sessions[1]?.stoppedAt).toBeDefined();
   const last = messages[1] ?? [];
@@ -409,7 +427,6 @@ it("posts a visible Failed card when the failed turn's closeout cannot reach its
     finalPayload: { text: "The command failed.", isError: true },
   });
 
-  // The error reply posts normally; the card's Failed append hits the ended stream.
   expect(deliverRepliesMock).toHaveBeenCalledOnce();
   expect(stopSlackStreamMock).not.toHaveBeenCalled();
   expect(draft.update).toHaveBeenCalledOnce();

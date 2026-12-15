@@ -257,6 +257,48 @@
   ],
   "sqliteTables": [
     {
+      "name": "session_transcript_fts",
+      "columns": [
+        {
+          "name": "text",
+          "type": ""
+        },
+        {
+          "name": "session_id",
+          "type": ""
+        },
+        {
+          "name": "message_id",
+          "type": ""
+        },
+        {
+          "name": "role",
+          "type": ""
+        },
+        {
+          "name": "timestamp",
+          "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "session_transcript_fts_config",
+      "columns": [
+        {
+          "name": "k",
+          "type": ""
+        },
+        {
+          "name": "v",
+          "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
       "name": "session_transcript_fts_content",
       "columns": [
         {
@@ -288,27 +330,30 @@
       "identities": []
     },
     {
-      "name": "session_transcript_fts",
+      "name": "session_transcript_fts_data",
       "columns": [
         {
-          "name": "text",
-          "type": ""
+          "name": "id",
+          "type": "INTEGER"
         },
         {
-          "name": "session_id",
-          "type": ""
+          "name": "block",
+          "type": "BLOB"
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "session_transcript_fts_docsize",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
         },
         {
-          "name": "message_id",
-          "type": ""
-        },
-        {
-          "name": "role",
-          "type": ""
-        },
-        {
-          "name": "timestamp",
-          "type": ""
+          "name": "sz",
+          "type": "BLOB"
         }
       ],
       "pk": [],
@@ -334,6 +379,17 @@
       "identities": []
     },
     {
+      "name": "standing_intents_fts",
+      "columns": [
+        {
+          "name": "trigger_keywords",
+          "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
       "name": "standing_intents_fts_config",
       "columns": [
         {
@@ -343,6 +399,21 @@
         {
           "name": "v",
           "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "standing_intents_fts_data",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "block",
+          "type": "BLOB"
         }
       ],
       "pk": [],
@@ -381,77 +452,6 @@
       ],
       "pk": [],
       "identities": []
-    },
-    {
-      "name": "standing_intents_fts_data",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "block",
-          "type": "BLOB"
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "standing_intents_fts",
-      "columns": [
-        {
-          "name": "trigger_keywords",
-          "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "session_transcript_fts_data",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "block",
-          "type": "BLOB"
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "session_transcript_fts_docsize",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "sz",
-          "type": "BLOB"
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "session_transcript_fts_config",
-      "columns": [
-        {
-          "name": "k",
-          "type": ""
-        },
-        {
-          "name": "v",
-          "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
     }
   ],
   "triggers": [
@@ -459,8 +459,8 @@
       "name": "session_conversations_route_context_invalidate_after_update",
       "table": "session_conversations",
       "range": [
-        9770,
-        10153
+        9936,
+        10319
       ]
     },
     {
@@ -491,32 +491,32 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        33749,
-        33932
+        33915,
+        34098
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        30879,
-        31126
+        31045,
+        31292
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        30662,
-        30877
+        30828,
+        31043
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        31128,
-        31504
+        31294,
+        31670
       ]
     }
   ],

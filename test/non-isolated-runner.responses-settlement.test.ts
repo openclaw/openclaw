@@ -13,7 +13,6 @@ import {
 import { responsesProducerFixtureFiles } from "./non-isolated-runner.responses-fixtures.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-// This fixture needs production runtime workers, prepared before the settlement deadline.
 const workers = createVitestWorkerRun(createRunnerFixtureEnv(), undefined, "runtime");
 afterAll(() => workers.dispose());
 try {

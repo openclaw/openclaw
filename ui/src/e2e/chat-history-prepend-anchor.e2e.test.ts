@@ -71,7 +71,6 @@ suite.define(() => {
     const recallPrompt = async (key: "ArrowUp" | "ArrowDown", text: string) => {
       await textarea.press(key);
       const caret = key === "ArrowUp" ? 0 : text.length;
-      // The recalled text commits before its next-frame caret restoration.
       await expect
         .poll(() =>
           textarea.evaluate((input: HTMLTextAreaElement) => [
@@ -174,7 +173,6 @@ suite.define(() => {
         match: { sessionKey: "agent:main:main", cursor: "older-activity-72" },
       });
       await waitForChatScrollIdle(page);
-      // Let virtualization settle, then anchor the same retained bubble before delivery.
       const anchor = thread.locator(".chat-bubble").filter({ hasText: "Retained message 0." });
       await expect.poll(() => anchor.isVisible()).toBe(true);
       await page.keyboard.press("Home");
@@ -219,7 +217,6 @@ suite.define(() => {
         thread.dispatchEvent(new Event("scroll"));
       };
       if (start && momentum) {
-        // Model browsers that release momentum through idle, not scrollend.
         thread.addEventListener("scrollend", (event) => event.stopImmediatePropagation(), {
           capture: true,
         });
@@ -235,7 +232,6 @@ suite.define(() => {
           ...(start ? { touches: contact, targetTouches: contact } : {}),
         }),
       );
-      // End-contact movement, release and momentum stay in one browser task.
       if (momentum) {
         move(start ? 20 : 10);
       }
@@ -315,7 +311,6 @@ suite.define(() => {
         await page.mouse.wheel(0, -1_000_000);
         await waitForRequests(gateway, "chat.history", 1);
         if (manual) {
-          // Failed auto-loading exposes retry without another upward gesture.
           await gateway.rejectDeferred("chat.history", {
             message: "History temporarily unavailable",
           });
@@ -341,7 +336,7 @@ suite.define(() => {
         await gateway.resolveDeferred("chat.history");
         await expect.poll(() => historyMessageCount(pane)).toBe(loadedCount);
         if (activeTouch) {
-          await twoFrames(page); // Let the projection commit before checking touch deferral.
+          await twoFrames(page);
           expect(
             await scrollTop(),
             "a history prepend must not write the scroll offset during an active touch",
@@ -349,7 +344,6 @@ suite.define(() => {
           await thread.evaluate(touchGesture, { start: false, momentum });
         }
         await waitForChatScrollIdle(page);
-        // Require the fetched page to reach the viewport, not just pane state.
         await expect.poll(scrollTop).toBeGreaterThan(heldOffset + (momentum ? 40 : 0) + 100);
         const frames = await probe.evaluate((stop) => stop());
         await probe.dispose();
@@ -426,7 +420,6 @@ suite.define(() => {
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
           await thread.getByText("Initial streamed output.", { exact: false }).waitFor();
-          // Bring earlier history into the viewport beside the long live tail.
           const tailHeight = await thread
             .locator(".chat-virtual-row:not([data-prepared-row])")
             .last()
@@ -435,9 +428,6 @@ suite.define(() => {
           await page.mouse.wheel(0, -tailHeight);
           await page.getByText("Synthetic message 72.", { exact: true }).waitFor();
           await waitForChatScrollIdle(page);
-          // A large end jump mounts only the arriving viewport. Return through
-          // ordinary reader scrolling so the real above-fold overscan row is
-          // measured before its delayed media contraction below.
           const returnStep = await thread.evaluate((element) => element.clientHeight / 2);
           for (
             let remaining = (await position()).distance;
@@ -449,7 +439,6 @@ suite.define(() => {
           }
           await expect.poll(async () => (await position()).distance).toBeLessThanOrEqual(8);
 
-          // Force a delayed media measurement in an overscan row above the viewport.
           await thread.evaluate((element) => {
             const top = element.getBoundingClientRect().top;
             const row = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")].find(
@@ -468,7 +457,6 @@ suite.define(() => {
           await waitForChatScrollIdle(page);
           const expanded = await position();
 
-          // One task exposes maintenance offset as reader movement; separate tasks do not.
           await page.evaluate(
             ({ sessionKey: eventSessionKey, runId: eventRunId, message }) => {
               document.getElementById("follow-delayed-measurement")!.remove();

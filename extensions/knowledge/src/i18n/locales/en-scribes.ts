@@ -1,9 +1,11 @@
-/** English Knowledge copy for scribes and their start dialog; merged by `en.ts`. */
 export default {
   scribes: {
     status: {
       available: "Available",
       starting: "Starting",
+      importing: "Importing",
+      waiting: "Waiting for a reply",
+      stopped: "Stopped",
       on: "On",
       paused: "Disabled",
       attention: "Needs attention",
@@ -27,6 +29,12 @@ export default {
       event: "When Knowledge maintenance asks",
     },
     settingUp: "Setting up in its session",
+    slowReply: "The assistant didn’t reply in time.",
+    stop: "Stop",
+    importStopped: "Import stopped.",
+    nothingStopped: "Nothing was stopped. Open the session to see what happened.",
+    stopUnconfirmed: "Couldn’t confirm whether the import stopped. Check the session.",
+    stopFailed: "Couldn’t stop the import. Try again or open the session.",
     sessionArchived: "Its session is archived. Repair restores it.",
     sessionDeleted: "Its session was deleted. Repair starts a new one.",
     lastRunAt: "Last run {time}",

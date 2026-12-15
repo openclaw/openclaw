@@ -28,11 +28,8 @@ export type SessionState = {
   error: string | null;
   startupPending?: boolean;
   deletedSessions: readonly { key: string; agentId?: string; retireBeforeRevision: number }[];
-  /** Gateway-owned custom group catalog in display order. */
   groups: readonly string[];
-  /** New Session defaults associated with each gateway-owned group. */
   groupSettings: readonly SessionGroupSettings[];
-  /** Gateway-owned sidebar section order; pinned is intentionally absent. */
   sectionOrder: readonly string[];
 };
 
@@ -62,7 +59,6 @@ export type SessionListOptions = SchemaContract<
 > & {
   source?: SessionsListParams["source"];
   backgroundOnly?: boolean;
-  /** Physical read size for a managed window that needs every page enriched. */
   pageSize?: number;
   archivedFilter?: SessionArchivedFilter;
   append?: boolean;
@@ -70,7 +66,6 @@ export type SessionListOptions = SchemaContract<
 
 export type SessionRefreshOptions = SessionListOptions & {
   force?: boolean;
-  // Sidebar startup hydration must not block session creation or drop the open session.
   backgroundHydrate?: boolean;
 };
 
@@ -84,13 +79,9 @@ export type SessionListSnapshot = Pick<
   SessionState,
   "result" | "agentId" | "loading" | "error" | "startupPending"
 > & {
-  /** Outcome of the latest settled managed-list read, including suppressed availability errors. */
   readSucceeded?: boolean;
-  /** A typed temporary list failure leaves the sibling child window usable. */
   retryableError?: boolean;
-  /** Accepted server-window membership before local visibility and generation filters. */
   pagination?: Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & {
-    /** Gateway sample time when this read covered the prefix from offset zero. */
     prefixSampledAt?: number;
     count: number;
   };
@@ -101,7 +92,6 @@ export type SessionRowTarget = Readonly<{ key: string; agentId: string }>;
 export type SessionRowObservation = {
   readonly row: GatewaySessionRow | null;
   readonly sessionId: string | null;
-  /** False until this owner accepts a row or confirms its absence. */
   readonly hasObserved: boolean;
   isCurrent: () => boolean;
   captureReconcile: () => (
@@ -112,13 +102,11 @@ export type SessionRowObservation = {
 
 export type SessionRowEventListener = (
   event: GatewayEventFrame,
-  /** Rejected generations can wake recovery but cannot mutate transcript or lifecycle state. */
   result: SessionChangedRowResult & { generationRejected?: true },
 ) => void;
 
 export type SessionRowListener = (
   row: GatewaySessionRow | null,
-  /** This retiring registration still owns delivery of the captured frame. */
   notification?: { eventPending: true },
 ) => void;
 

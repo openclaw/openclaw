@@ -1,4 +1,3 @@
-/** Type-only runtime bridge for original TypeScript compiled into the standalone image. */
 export function createStandaloneSourceGlobals() {
   return `import type { Dirent, PathLike, Stats } from "node:fs";
 import type { createRequire } from "node:module";

@@ -52,7 +52,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Direct helpers retain undefined-vs-empty compat semantics hidden by discovery.
 describe("lmstudio-models", () => {
   const asFetch = (mock: unknown) => mock as typeof fetch;
   const baseUrl = "http://localhost:1234/v1";
@@ -199,7 +198,6 @@ describe("lmstudio-models", () => {
       input: ["text"],
       contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
       contextTokens: LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH,
-      // Half of the 64,000-token JIT load window stays available for the prompt.
       maxTokens: 32_000,
     });
     for (const index of [1, 3]) {

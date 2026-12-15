@@ -48,6 +48,8 @@ Use `status` for the detailed inventory: config path, docs/source paths, local C
 
 OpenClaw uses the same reference discovery as regular agents: in a Git checkout it points at local `docs/` and the source tree; in an npm install it uses bundled docs and links to [https://github.com/openclaw/openclaw](https://github.com/openclaw/openclaw), with guidance to check source when docs are not enough.
 
+The npm package includes the plugin inventory and reference pages with authored guidance. The documentation site has the full set of generated plugin references. [Plugin inventory](/plugins/plugin-inventory)
+
 ## Explain an error without a model
 
 In the OpenClaw TUI, type `explain error:` followed by the error message. If you
@@ -236,7 +238,7 @@ Plugin uninstall refuses a
 plugin that backs the active inference route; exit OpenClaw and run
 `openclaw plugins uninstall <id>` from a terminal.
 
-Approval is given in your own words: unambiguous replies ("yes", "sure", "go ahead", "not now") resolve from a fixed list. When the configured route supports a separate completion call, other replies can be classified from only your message and the pending proposal — never by the conversation model itself, which cannot self-approve. Unclassified or ambiguous replies keep the proposal pending and the conversation asks again.
+The host resolves approval and decline phrases from a fixed list, such as "yes", "sure", "go ahead", "no", and "not now". A reply such as "No, use Europe/Rome instead" declines the pending change and continues with the new request. Other replies can ask questions or propose a replacement, but no model completion can authorize a write. While a proposal remains pending, OpenClaw shows its current host-owned description and Yes/No question again.
 
 ### Change history
 
@@ -371,10 +373,10 @@ messages — including command-looking text and questions such as "why did my
 gateway stop?" — go to the AI, which can map the request to a typed operation
 through the `openclaw` tool.
 
-When a mutation is pending, only unambiguous approval or decline phrases from a
-closed list are resolved without inference. Ambiguous consent goes to a
-separate configured completion call; if that call cannot resolve it, the
-mutation remains unapproved. Structured
+When a mutation is pending, the host accepts approval or decline only from a
+fixed list of phrases. Other replies return to the conversation without
+authorizing the mutation; any pending proposal keeps its current Yes/No
+question. Structured
 wizard fields and exact host navigation are UI controls, not natural-language
 operation parsing. One secret-hygiene exception is especially important: an
 exact `config set` on a sensitive path (tokens, keys, passwords) never reaches

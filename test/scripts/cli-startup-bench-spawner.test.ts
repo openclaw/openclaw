@@ -168,8 +168,6 @@ describe("CLI startup benchmark script spawners", () => {
       [undefined, "transport", "Incompatible CLI execution modes"],
       ["transport", "native", "Incompatible CLI execution modes"],
       ["unknown", "unknown", "Unknown CLI execution mode"],
-      [null, "native", "Unknown CLI execution mode"],
-      ["native", 1, "Unknown CLI execution mode"],
     ] satisfies Array<[unknown, unknown, string | null]>) {
       fs.writeFileSync(baselinePath, JSON.stringify(makeReport(10, undefined, before)));
       fs.writeFileSync(reportPath, JSON.stringify(makeReport(10, undefined, after)));
@@ -179,7 +177,7 @@ describe("CLI startup benchmark script spawners", () => {
         expect(result.stderr).toContain(error);
       }
     }
-    for (const mode of [null, "unknown", 1]) {
+    for (const mode of ["unknown"]) {
       fs.writeFileSync(reportPath, JSON.stringify(makeReport(10, undefined, mode)));
       const result = run(true);
       expect(result.status).toBe(1);

@@ -75,7 +75,6 @@ export async function runAttachmentEntries(
   const attempts: MediaUnderstandingModelDecision[] = [];
   const failedEntries: string[] = [];
   let processing: MediaAttachmentProcessing = "omitted";
-  // The first failure is the one the operator summary reports, so the marker keeps the same one.
   let failed: MediaAttachmentDisposition | undefined;
   const recordFailure = async (
     entry: MediaUnderstandingModelConfig,
@@ -125,7 +124,6 @@ export async function runAttachmentEntries(
         continue;
       }
       const result = attempt.value;
-      // Successful empty CLI/API output was processed; unavailable auth was not.
       processing = "completed";
       if (result?.text) {
         const decision = buildModelDecision({ entry, entryType, outcome: "success" });

@@ -73,7 +73,6 @@ export type ExecApprovalCardProps = {
   canGrant: boolean;
   error: string | null;
   variant: "inline" | "modal";
-  /** The mobile composer opts in using native mobile presentation facts, not pane width. */
   presentation?: "mobile";
   queueCount?: number;
   pendingCount?: number;
@@ -347,7 +346,6 @@ function ExecApprovalCardContent(
   );
   const decisions = createMemo(() => {
     const eligible = resolveApprovalDecisions(active());
-    // Right-aligned footers keep the primary decision at the trailing edge.
     const order =
       props.variant === "modal" || active().kind === "exec" ? MODAL_DECISION_ORDER : undefined;
     return order ? order.filter((item) => eligible.includes(item)) : eligible;
@@ -389,7 +387,6 @@ function ExecApprovalCardContent(
         ? "execApproval.agentStartWatcher"
         : "execApproval.agentChangeWatcher"
       : "execApproval.agentRunCommand";
-  // Split the translation template before inserting names so parameter text stays literal.
   const title = () =>
     (commandAgent()
       ? t(commandTitleKey(), {

@@ -326,7 +326,6 @@ describe("dreaming view", () => {
 
     expectElement(container, ".dreams__lobster svg");
 
-    // The sleeper is the seeded pet cameo: eyes closed, pupils hidden.
     const closedEyes = container.querySelector<SVGGElement>(".dreams__lobster .lob-eye-closed");
     expect(closedEyes?.style.opacity).toBe("1");
     const openEyes = container.querySelector<SVGGElement>(".dreams__lobster .lob-eye-open");
@@ -343,7 +342,6 @@ describe("dreaming view", () => {
     );
     expect(container.querySelector(".hub-tab")).toBeNull();
 
-    // The sweep's order, as words with a state: one next-run time covers all three.
     const phases = [...container.querySelectorAll(".dreams-controls__phase")].map((phase) => ({
       name: compactText(phase),
       off: phase.classList.contains("dreams-controls__phase--off"),
@@ -362,7 +360,6 @@ describe("dreaming view", () => {
     toggle.checked = false;
     toggle.dispatchEvent(new Event("change", { bubbles: true }));
     expect(onSetEnabled).toHaveBeenCalledWith(false);
-    // The switch waits for the confirmation instead of claiming the change.
     expect(toggle.checked).toBe(true);
 
     container

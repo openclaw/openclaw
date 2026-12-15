@@ -329,7 +329,7 @@ describe("buildAttemptSystemPrompt", () => {
               runId: `prefix-${kind}-run`,
               childSessionKey,
               childAgentId: "main",
-              spawnMode,
+              spawnMode: "session",
               endedAt: 2,
             });
           }
@@ -377,7 +377,8 @@ describe("buildAttemptSystemPrompt", () => {
           } else {
             for (const rule of [
               "## Rules",
-              "Your final reply is the task result.",
+              "When the task is done, your final reply is the task result.",
+              "finish independent work, then stop and say exactly what you need.",
               "Schedule only when tasked and allowed.",
               kind === "leaf"
                 ? "You are a leaf worker and cannot spawn children."
@@ -386,9 +387,12 @@ describe("buildAttemptSystemPrompt", () => {
             ]) {
               expect(system).toContain(rule);
             }
-            expect(system.includes("This session may end once you finish; that is normal.")).toBe(
-              spawnMode === "run",
-            );
+            expect(system).not.toContain("This session may end once you finish");
+            expect(
+              JSON.stringify(payload.messages).includes(
+                "This session may end once you finish; that is normal.",
+              ),
+            ).toBe(spawnMode === "run");
             expect(system).not.toContain("apply only to this turn");
             expect(system).not.toContain("Inspect synthetic inputs.");
             expect(system.match(/(?<!#)# Subagent Context/g)).toHaveLength(1);

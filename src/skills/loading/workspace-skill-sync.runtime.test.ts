@@ -27,7 +27,6 @@ import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
-// These tests publish resource revisions explicitly; passive scans would race reuse assertions.
 const isolatedConfig = {
   plugins: { allow: ["skill-workshop"] },
   skills: { load: { watch: false } },
@@ -257,7 +256,6 @@ describe("syncWorkspaceSkills", () => {
     try {
       await sync(source, target, { skillsSnapshot, assertCurrent });
       expect(fsync).not.toHaveBeenCalled();
-      // Includes setup and publication; read-only traversal must not double the mutation budget.
       if (process.platform !== "win32") {
         expect(assertCurrent.mock.calls.length).toBeLessThan(120);
       }
@@ -600,7 +598,6 @@ describe("syncWorkspaceSkills", () => {
     const skillsSnapshot = await buildSnapshot(source);
     await sync(source, initialTarget, { skillsSnapshot });
     if (cold) {
-      // Retain the on-disk result without a process-local entry for this destination.
       await fs.rename(skillPath(initialTarget), skillPath(target));
     }
     const unchanged = path.join(targetSkill, "scripts/unchanged.txt");
@@ -741,7 +738,6 @@ describe("syncWorkspaceSkills", () => {
       const outsideFile = path.join(outsideDir, "SKILL.md");
       await writeFiles(staleDir, { "SKILL.md": "# Stale\n", "references/old.txt": "old" }, 0o444);
       await fs.writeFile(outsideFile, "outside", { mode: 0o444 });
-      // Pin the linked target mode independently of the caller's umask.
       await fs.chmod(outsideFile, 0o444);
       for (const dir of [staleDir, targetSkills]) {
         await fs.symlink(outsideDir, path.join(dir, "linked-directory"));
