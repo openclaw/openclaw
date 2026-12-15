@@ -1,10 +1,14 @@
 export const AUTOMATIONS_TOOL_NAME = "automations";
 
+const PERSONAL_EDITS = ["list", "get", "update"] as const;
+const PERSONAL_CREATION = [...PERSONAL_EDITS, "plan", "add"] as const;
+
+export function personalAutomationActions(allowCreation: boolean): readonly string[] {
+  return allowCreation ? PERSONAL_CREATION : PERSONAL_EDITS;
+}
+
 export const isPersonalAutomationAction = (action: string, allowCreation: boolean) =>
-  action === "list" ||
-  action === "get" ||
-  action === "update" ||
-  (allowCreation && (action === "plan" || action === "add"));
+  personalAutomationActions(allowCreation).includes(action);
 
 export const CRON_SCOPED_READ_ACTIONS: readonly string[] = ["list", "get", "runs"];
 

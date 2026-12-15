@@ -19,6 +19,7 @@ const availabilityBindings = new WeakMap<
   object,
   {
     binding?: AgentToolAvailabilityBinding;
+    catalog?: { actions: readonly string[]; description: string };
     executionDenied?: true;
     runPolicyDenied?: true;
   }
@@ -30,6 +31,21 @@ export function bindAgentToolAvailability<T extends object>(
 ): T {
   availabilityBindings.set(tool, { binding });
   return tool;
+}
+
+export function bindAgentToolCatalogActions(
+  tool: AnyAgentTool,
+  actions: readonly string[],
+  description: string,
+) {
+  availabilityBindings.set(tool, {
+    ...availabilityBindings.get(tool),
+    catalog: { actions, description },
+  });
+}
+
+export function getAgentToolCatalogActions(tool: object) {
+  return availabilityBindings.get(tool)?.catalog;
 }
 
 export function getAgentToolAvailabilityBinding(

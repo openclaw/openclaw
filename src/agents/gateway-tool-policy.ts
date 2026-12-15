@@ -27,7 +27,7 @@ function isExecutableTool(tool: GatewayToolPolicyTarget): tool is AnyAgentTool {
   );
 }
 
-function policyActions(policy: GatewayToolPolicyConfig, name: string): string[] | undefined {
+export function policyActions(policy: GatewayToolPolicyConfig, name: string): string[] | undefined {
   const lists = Object.entries(policy.actions ?? {})
     .filter(([key]) => normalizeToolPolicyName(key) === name)
     .map(([, actions]) => actions);
@@ -36,7 +36,7 @@ function policyActions(policy: GatewayToolPolicyConfig, name: string): string[] 
     : undefined;
 }
 
-function narrowActions(
+export function narrowActions(
   tool: GatewayToolPolicyTarget,
   actions: readonly string[],
 ): TSchema | undefined {

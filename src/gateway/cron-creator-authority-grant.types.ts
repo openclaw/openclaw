@@ -24,6 +24,7 @@ export type CronCreatorAuthorityRunScope = {
   readonly managementEntitlement?: CronManagementEntitlement;
   readonly personalProfileId?: string;
   readonly personalEditsOnly?: true;
+  readonly queuedPersonalEditor?: true;
   readonly callerScopedCreation?: true;
   readonly isCurrent?: () => boolean;
   active: boolean;
