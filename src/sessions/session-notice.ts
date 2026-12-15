@@ -94,10 +94,6 @@ export async function postSessionNotice(
     config: OpenClawConfig;
     pluginId: string;
     pluginOwner?: { assertCurrent?: () => void };
-    resolvedDelivery?: {
-      target: { channel: string; to: string; accountId?: string; threadId?: string | number };
-      onFailure: (error: unknown) => void;
-    };
   },
 ): Promise<PostSessionNoticeResult> {
   const { config, generation, notice, idempotencyKey } = params;
@@ -119,10 +115,7 @@ export async function postSessionNotice(
     }
   };
   const { agentId, sessionKey } = generation;
-  const route =
-    params.deliver && !params.resolvedDelivery
-      ? await extractDeliveryInfo(sessionKey, { cfg: config })
-      : undefined;
+  const route = params.deliver ? await extractDeliveryInfo(sessionKey, { cfg: config }) : undefined;
   const current = await readCurrentEntry(generation, (entry) => {
     if (
       entry?.sessionId !== generation.sessionId ||
@@ -141,7 +134,7 @@ export async function postSessionNotice(
   if (!current) {
     return { status: "skipped", reason: "session-changed" };
   }
-  const target = params.resolvedDelivery?.target ?? route?.deliveryContext;
+  const target = route?.deliveryContext;
   const channel = target?.channel ? normalizeMessageChannel(target.channel) : undefined;
   const planned =
     channel &&
@@ -168,8 +161,7 @@ export async function postSessionNotice(
   if (delivery) {
     assertCurrent();
     try {
-      const { durableMessageBatchMayHaveReachedRecipient, sendDurableMessageBatchCore } =
-        await import("../channels/message/runtime.js");
+      const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
       const send = await sendDurableMessageBatchCore(
         {
           cfg: config,
@@ -193,9 +185,6 @@ export async function postSessionNotice(
         undefined,
         chatRef(generation),
       );
-      if (send.status === "failed" && !durableMessageBatchMayHaveReachedRecipient(send)) {
-        params.resolvedDelivery?.onFailure(send.error);
-      }
       if (send.status === "failed" || send.status === "partial_failed") {
         throw send.error;
       }

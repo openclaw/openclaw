@@ -13,7 +13,9 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
+import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isOutboundDeliveryError } from "../infra/outbound/deliver-types.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
@@ -66,6 +68,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   admittedReasoning?: true;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
+  deliveryRetryOwner?: "caller";
   jobName?: string;
   tts?: { auto?: TtsAutoMode };
   inspectionUrl?: string;
@@ -222,6 +225,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
           assertTranscriptCurrent: fence?.assertCurrent,
           identity,
           bestEffort: params.bestEffort === true,
+          deliveryRetryOwner: params.deliveryRetryOwner,
           durability: params.bestEffort === true ? "best_effort" : "required",
           ...(id
             ? {
@@ -283,7 +287,14 @@ export async function sendCronAnnouncePayloadStrict(params: {
         },
         cronRunReceipt,
       );
-      if (durableMessageBatchMayHaveReachedRecipient(result)) {
+      if (
+        durableMessageBatchMayHaveReachedRecipient(result) ||
+        (params.deliveryRetryOwner === "caller" &&
+          result.status === "failed" &&
+          (!isOutboundDeliveryError(result.error) ||
+            result.error.queueCustody !== "released" ||
+            !isProvenDeliveryNotSentError(result.error)))
+      ) {
         reachRecipient();
       } else if (!recipientReached) {
         params.onDeliveryState?.("not-delivered");

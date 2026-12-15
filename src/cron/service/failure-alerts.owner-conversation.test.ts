@@ -213,97 +213,114 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
   });
 });
 
-it.each(["send off", "unavailable channel", "bound account", "rejected", "uncertain"] as const)(
-  "settles a bound session notice with its approved route: %s",
-  async (scenario) => {
-    await withOwnerConversation(async ({ cfg, transcript }) => {
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey, storePath: cfg.session.store },
-        {
-          sessionId: "owner-session",
-          updatedAt: 2,
-          sendPolicy: scenario === "send off" ? "deny" : undefined,
-          delivery: normalizeSessionDeliveryState({
-            context: {
-              channel: scenario === "unavailable channel" ? "no-such-channel" : "telegram",
-              to: "12345",
-            },
-          }),
-        },
-      );
-      const registry = captureActivePluginRegistrySnapshot();
-      try {
-        const sendText = vi.fn(async () => {
-          if (scenario === "rejected") {
-            throw new PlatformMessageNotDispatchedError("recipient unavailable", {
-              cause: new Error("refused"),
-              retryable: false,
-            });
-          }
-          if (scenario === "uncertain") {
-            throw Object.assign(new Error("response lost"), { code: "ECONNRESET" });
-          }
-          return { channel: "telegram", messageId: "ack" };
-        });
-        installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
-        const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
-        const sent = sendGatewayCronFailureAlert({
-          job: {
-            ...cronNotificationJob(
-              makeCronJob({
-                id: "watcher",
-                agentId: "main",
-                sessionTarget: "isolated",
-                delivery: { mode: "none" },
-              }),
-            ),
-            noticeSessionKey: sessionKey,
+it.each([
+  "send off",
+  "unavailable channel",
+  "bound account",
+  "rejected",
+  "retryable",
+  "no acknowledgment",
+  "uncertain",
+] as const)("settles a bound session notice with its approved route: %s", async (scenario) => {
+  await withOwnerConversation(async ({ cfg, transcript }) => {
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: cfg.session.store },
+      {
+        sessionId: "owner-session",
+        updatedAt: 2,
+        sendPolicy: scenario === "send off" ? "deny" : undefined,
+        delivery: normalizeSessionDeliveryState({
+          context: {
+            channel: scenario === "unavailable channel" ? "no-such-channel" : "telegram",
+            to: "12345",
           },
-          routing: {},
-          payload: { text: "Sign in again. Check what changed." },
-          channel: "last",
-          mode: "announce",
-          onDeliverySettled,
-          deps: createCliDeps(),
-          logger: createNoopLogger(),
-          resolveCronAgent: () => ({
-            agentId: "main",
-            cfg: {
-              ...cfg,
-              bindings: [
-                { agentId: "main", match: { channel: "telegram", accountId: "bound-bot" } },
-              ],
-            },
-          }),
-        });
-        if (scenario === "rejected" || scenario === "uncertain") {
-          await expect(sent).rejects.toThrow();
-          expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-              status: scenario === "rejected" ? "not-delivered" : "unknown",
+        }),
+      },
+    );
+    const registry = captureActivePluginRegistrySnapshot();
+    try {
+      const sendText = vi.fn(async () => {
+        if (scenario === "rejected" || scenario === "retryable") {
+          throw new PlatformMessageNotDispatchedError("recipient unavailable", {
+            cause: new Error("refused"),
+            retryable: scenario === "retryable",
+          });
+        }
+        if (scenario === "uncertain") {
+          throw Object.assign(new Error("response lost"), { code: "ECONNRESET" });
+        }
+        return { channel: "telegram", messageId: scenario === "no acknowledgment" ? "" : "ack" };
+      });
+      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+      const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
+      const sent = sendGatewayCronFailureAlert({
+        job: {
+          ...cronNotificationJob(
+            makeCronJob({
+              id: "watcher",
+              agentId: "main",
+              sessionTarget: "isolated",
+              delivery: { mode: "none" },
             }),
-          );
-          return;
+          ),
+          noticeSessionKey: sessionKey,
+        },
+        routing: {},
+        payload: { text: "Sign in again. Check what changed." },
+        channel: "last",
+        mode: "announce",
+        onDeliverySettled,
+        deps: createCliDeps(),
+        logger: createNoopLogger(),
+        resolveCronAgent: () => ({
+          agentId: "main",
+          cfg: {
+            ...cfg,
+            bindings: [{ agentId: "main", match: { channel: "telegram", accountId: "bound-bot" } }],
+          },
+        }),
+      });
+      if (scenario === "rejected" || scenario === "retryable" || scenario === "uncertain") {
+        await expect(sent).rejects.toThrow();
+        expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            status: scenario === "uncertain" ? "unknown" : "not-delivered",
+          }),
+        );
+        if (scenario === "retryable") {
+          await expect(sent).rejects.toMatchObject({ queueCustody: "released" });
+          const { loadPendingDeliveries } =
+            await import("../../infra/outbound/delivery-queue.test-helpers.js");
+          expect(await loadPendingDeliveries()).toEqual([]);
         }
-        await sent;
-        if (scenario === "bound account") {
-          expect(sendText).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ to: "12345", accountId: "bound-bot" }),
-          );
-        } else {
-          expect(sendText).not.toHaveBeenCalled();
-        }
-        expect(await transcript()).toContain("Sign in again. Check what changed.");
-        expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
-          status: "delivered",
-          delivered: true,
-        });
-      } finally {
-        restoreActivePluginRegistrySnapshot(registry);
+        return;
       }
-    });
-  },
-);
+      await sent;
+      if (scenario === "no acknowledgment") {
+        expect(await transcript()).toContain("Sign in again. Check what changed.");
+        expect(sendText).toHaveBeenCalledOnce();
+        expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ status: "unknown" }),
+        );
+        return;
+      }
+      if (scenario === "bound account") {
+        expect(sendText).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ to: "12345", accountId: "bound-bot" }),
+        );
+      } else {
+        expect(sendText).not.toHaveBeenCalled();
+      }
+      expect(await transcript()).toContain("Sign in again. Check what changed.");
+      expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
+        status: "delivered",
+        delivered: true,
+      });
+    } finally {
+      restoreActivePluginRegistrySnapshot(registry);
+    }
+  });
+});
 
 it.each(["sent", "refused"] as const)(
   "settles the isolated failure alert from its owner's native send (%s)",

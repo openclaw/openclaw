@@ -326,6 +326,31 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     },
   );
 
+  it("does not start a bound notice send after its session read exceeds the deadline", async () => {
+    vi.useFakeTimers();
+    const entered = createVoidDeferred();
+    const release = createVoidDeferred();
+    const key = "agent:main:owner";
+    mocks.loadGatewaySessionEntryReadOnlyInWorker.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { entry: { sessionId: "owner-session" }, canonicalKey: key };
+    });
+    const pending = sendGatewayCronFailureAlert({
+      job: { ...announceJob(), noticeSessionKey: key },
+      channel: "last",
+      to: undefined,
+    });
+    const result = pending.catch((error: unknown) => error);
+    await awaitGateBeforeSettlement(entered.promise, pending, "notice settled before session read");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await result).toBeInstanceOf(Error);
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.sendCronAnnouncePayloadStrict).not.toHaveBeenCalled();
+    expect(onDeliverySettled).toHaveBeenCalledOnce();
+  });
+
   it("records non-delivery when admission refuses a failure alert", async () => {
     markGatewayRestartDraining();
     await expect(sendGatewayCronFailureAlert({})).rejects.toThrow("Gateway is restarting");
