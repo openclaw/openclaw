@@ -561,6 +561,112 @@ it("keeps a bracketed reference basename on single-slot edits", async () => {
   });
 });
 
+it.each([
+  { label: "slash", fileName: "nested/name.png" },
+  { label: "backslash", fileName: "nested\\name.png" },
+  { label: "control char", fileName: "name\u0001.png" },
+  { label: "dot", fileName: "." },
+  { label: "dot-dot", fileName: ".." },
+])("rejects an unsupported supplied basename ($label) before upload", async ({ fileName }) => {
+  await expect(
+    generateImage(
+      {
+        workflow: workflow("", { "7": { inputs: { image: "" } } }),
+        inputImageNodeId: "7",
+      },
+      "unsafe reference name",
+      {
+        inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png", fileName }],
+      },
+    ),
+  ).rejects.toThrow("is not supported");
+  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+});
+
+it("uses the MIME fallback name only when no reference name is supplied", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(fetchGuardJson({ name: "input.png" }));
+  mockLocalImageResponses();
+
+  await generateImage(
+    {
+      workflow: workflow("", { "7": { inputs: { image: "" } } }),
+      inputImageNodeId: "7",
+    },
+    "unnamed reference",
+    {
+      inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png" }],
+    },
+  );
+
+  const uploadForm = fetchRequest(1).init?.body;
+  if (!(uploadForm instanceof FormData)) {
+    throw new Error("expected Comfy upload request body to be FormData");
+  }
+  expect((uploadForm.get("image") as File).name).toBe("input.png");
+  expect(parseJsonBody(2)).toEqual({
+    prompt: workflow("unnamed reference", { "7": { inputs: { image: "input.png" } } }),
+  });
+});
+
+it.each(["refs [1]", "../escape", "org/team"])(
+  "uses the bare returned name for a cloud upload with subfolder metadata %j",
+  async (subfolder) => {
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(fetchGuardJson({ name: "upload.png", subfolder, type: "input" }))
+      .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "cloud-subfolder" }))
+      .mockResolvedValueOnce(fetchGuardJson({ status: "completed" }))
+      .mockResolvedValueOnce(
+        fetchGuardJson({
+          "cloud-subfolder": { outputs: { "9": { images: [{ filename: "generated.png" }] } } },
+        }),
+      )
+      .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("png-data"), "image/png"));
+
+    const result = await generateImage(
+      {
+        workflow: workflow("", { "7": { inputs: { image: "" } } }),
+        inputImageNodeId: "7",
+        mode: "cloud",
+        apiKey: "cloud-test-key",
+      },
+      "cloud subfolder metadata",
+      {
+        inputImages: [
+          { buffer: Buffer.from("source"), mimeType: "image/png", fileName: "upload.png" },
+        ],
+      },
+    );
+
+    expect(result.images[0]?.buffer).toEqual(Buffer.from("png-data"));
+    expect(parseJsonBody(2)).toEqual({
+      prompt: workflow("cloud subfolder metadata", { "7": { inputs: { image: "upload.png" } } }),
+      extra_data: { api_key_comfy_org: "cloud-test-key" },
+    });
+  },
+);
+
+it("rejects an unsafe local upload subfolder before submission", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(
+    fetchGuardJson({ name: "upload.png", subfolder: "../escape" }),
+  );
+
+  await expect(
+    generateImage(
+      {
+        workflow: workflow("", { "7": { inputs: { image: "" } } }),
+        inputImageNodeId: "7",
+      },
+      "local subfolder escape",
+      {
+        inputImages: [
+          { buffer: Buffer.from("source"), mimeType: "image/png", fileName: "upload.png" },
+        ],
+      },
+    ),
+  ).rejects.toThrow("unsafe subfolder");
+  expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(1);
+});
+
 it("runs the default workflow for a non-default model suffix without a model map", async () => {
   mockLocalImageResponses("suffix-default");
   const result = await comfyProviders.image.generateImage({
@@ -577,38 +683,6 @@ it("runs the default workflow for a non-default model suffix without a model map
     },
   });
   expect(result.model).toBe("comfy/example-suffix");
-});
-
-it("does not reject valid explicit bindings because of a stale legacy slot", async () => {
-  fetchWithSsrFGuardMock.mockResolvedValueOnce(fetchGuardJson({ name: "upload.png" }));
-  mockLocalImageResponses("stale-legacy");
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "binding wins over stale legacy slot",
-    cfg: buildComfyConfig({
-      image: {
-        workflow: {
-          "6": { inputs: { text: "", "images.image_1": ["7", 0] } },
-          "7": { inputs: { image: "" } },
-          "9": { inputs: {} },
-        },
-        promptNodeId: "6",
-        inputImageNodeId: "99",
-        inputImageBindings: [{ nodeId: "7", targetInputName: "images.image_1" }],
-        outputNodeId: "9",
-      },
-    }),
-    inputImages: [
-      { buffer: Buffer.from("fixture"), mimeType: "image/png", fileName: "upload.png" },
-    ],
-  });
-
-  const submitted = parseJsonBody(2).prompt as Record<string, { inputs: Record<string, unknown> }>;
-  expect(submitted["7"]?.inputs.image).toBe("upload.png");
-  expect(submitted["6"]?.inputs["images.image_1"]).toEqual(["7", 0]);
-  expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(4);
 });
 
 it.each([1, 3, 10])("maps %i ordered uploads into the configured slots", async (count) => {
@@ -651,106 +725,6 @@ it.each([1, 3, 10])("maps %i ordered uploads into the configured slots", async (
     Array.from({ length: count }, (_, index) => `server-${index + 1}.png`),
   );
   expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(count + 3);
-});
-
-it.each([1, 3, 10])(
-  "binds only %i supplied references into a ten-slot bindings graph",
-  async (count) => {
-    for (let index = 0; index < count; index += 1) {
-      fetchWithSsrFGuardMock.mockResolvedValueOnce(
-        fetchGuardJson({ name: `ref-${index + 1}.png` }),
-      );
-    }
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(fetchGuardJson({ prompt_id: `bindings-edit-${count}` }))
-      .mockResolvedValueOnce(
-        fetchGuardJson({
-          [`bindings-edit-${count}`]: {
-            outputs: { "99": { images: [{ filename: "edited.png", type: "output" }] } },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("edited-data"), "image/png"));
-
-    const bindings = Array.from({ length: 10 }, (_, index) => ({
-      nodeId: String(20 + index),
-      targetInputName: `images.image_${index + 1}`,
-    }));
-    const sourceNodes = Object.fromEntries(
-      bindings.map((binding) => [
-        binding.nodeId,
-        { inputs: { image: "placeholder-do-not-load.png" } },
-      ]),
-    );
-    const targetInputs = Object.fromEntries(
-      bindings.map((binding) => [binding.targetInputName, [binding.nodeId, 0]]),
-    );
-
-    await comfyProviders.image.generateImage({
-      provider: "comfy",
-      model: "workflow",
-      prompt: "compose supplied refs",
-      cfg: buildComfyConfig({
-        image: {
-          workflow: {
-            "16": { inputs: { text: "", ...targetInputs } },
-            ...sourceNodes,
-            "99": { inputs: {} },
-          },
-          promptNodeId: "16",
-          inputImageBindings: bindings,
-          outputNodeId: "99",
-        },
-      }),
-      inputImages: Array.from({ length: count }, (_, index) => ({
-        buffer: Buffer.from(`fixture-${index}`),
-        mimeType: "image/png",
-      })),
-    });
-
-    const submitted = parseJsonBody(count + 1).prompt as Record<
-      string,
-      { inputs: Record<string, unknown> }
-    >;
-    expect(submitted["16"]?.inputs.text).toBe("compose supplied refs");
-    for (let index = 0; index < 10; index += 1) {
-      const binding = bindings[index]!;
-      const targetValue = submitted["16"]?.inputs[binding.targetInputName];
-      if (index < count) {
-        expect(targetValue).toEqual([binding.nodeId, 0]);
-        expect(submitted[binding.nodeId]?.inputs.image).toBe(`ref-${index + 1}.png`);
-      } else {
-        expect(targetValue).toEqual([binding.nodeId, 0]);
-        expect(submitted[binding.nodeId]?.inputs.image).toBe("placeholder-do-not-load.png");
-      }
-    }
-    expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(count + 3);
-  },
-);
-
-it("keeps binding targets intact on text-only requests", async () => {
-  mockLocalImageResponses("text-only-bindings");
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "no references",
-    cfg: buildComfyConfig({
-      image: {
-        workflow: {
-          "6": { inputs: { text: "", images_image_1: ["20", 0] } },
-          "20": { inputs: { image: "original.png" } },
-          "9": { inputs: {} },
-        },
-        promptNodeId: "6",
-        inputImageBindings: [{ nodeId: "20", targetInputName: "images_image_1" }],
-        outputNodeId: "9",
-      },
-    }),
-  });
-
-  const submitted = parseJsonBody(1).prompt as Record<string, { inputs: Record<string, unknown> }>;
-  expect(submitted["6"]?.inputs.images_image_1).toEqual(["20", 0]);
-  expect(submitted["20"]?.inputs.image).toBe("original.png");
 });
 
 it("reuses the last uploaded reference in unused LoadImage slots", async () => {
@@ -838,93 +812,6 @@ it("requires reference slots for edit requests before network work", async () =>
 });
 
 it.each([
-  {
-    label: "missing source node",
-    workflow: { "16": { inputs: { text: "" } }, "99": { inputs: {} } },
-    bindings: [{ nodeId: "20", targetInputName: "images.image_1" }],
-    error: 'missing node "20"',
-  },
-  {
-    label: "missing source input",
-    workflow: {
-      "16": { inputs: { text: "" } },
-      "20": { inputs: {} },
-      "99": { inputs: {} },
-    },
-    bindings: [{ nodeId: "20", targetInputName: "images.image_1" }],
-    error: 'source node "20" is missing input "image"',
-  },
-  {
-    label: "missing target node",
-    workflow: {
-      "16": { inputs: { text: "" } },
-      "20": { inputs: { image: "" } },
-      "99": { inputs: {} },
-    },
-    bindings: [{ nodeId: "20", targetNodeId: "17", targetInputName: "images.image_1" }],
-    error: 'missing node "17"',
-  },
-  {
-    label: "target without inputs",
-    workflow: {
-      "16": { inputs: { text: "" } },
-      "17": {},
-      "20": { inputs: { image: "" } },
-      "99": { inputs: {} },
-    },
-    bindings: [{ nodeId: "20", targetNodeId: "17", targetInputName: "images.image_1" }],
-    error: 'node "17" is missing an inputs object',
-  },
-])(
-  "rejects $label bindings before network work",
-  async ({ workflow: workflowConfig, bindings, error }) => {
-    await expect(
-      generateWithEditConfig({
-        workflow: workflowConfig,
-        promptNodeId: "16",
-        inputImageBindings: bindings,
-        outputNodeId: "99",
-      }),
-    ).rejects.toThrow(error);
-    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-  },
-);
-
-it.each([
-  {
-    label: "duplicate effective source",
-    bindings: [
-      { nodeId: "20", targetInputName: "images.image_1" },
-      { nodeId: "20", inputName: "image", targetInputName: "images.image_2" },
-    ],
-    error: "duplicates an effective source binding",
-  },
-  {
-    label: "duplicate effective target",
-    bindings: [
-      { nodeId: "20", targetInputName: "images.image_1" },
-      { nodeId: "21", targetNodeId: "16", targetInputName: "images.image_1" },
-    ],
-    error: "duplicates an effective target binding",
-  },
-])("rejects $label before network work", async ({ bindings, error }) => {
-  await expect(
-    generateWithEditConfig({
-      workflow: {
-        "16": { inputs: { text: "" } },
-        "20": { inputs: { image: "" } },
-        "21": { inputs: { image: "" } },
-        "99": { inputs: {} },
-      },
-      promptNodeId: "16",
-      inputImageBindings: bindings,
-      outputNodeId: "99",
-    }),
-  ).rejects.toThrow(error);
-  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-});
-
-it.each([
   { label: "non-array", value: "7" },
   { label: "empty", value: [] },
   { label: "non-string entry", value: ["7", 8] },
@@ -943,23 +830,6 @@ it.each([
       outputNodeId: "9",
     }),
   ).rejects.toThrow("inputImageNodeIds");
-  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
-});
-
-it("rejects an invalid upload type before network work", async () => {
-  await expect(
-    generateWithEditConfig({
-      workflow: {
-        "6": { inputs: { text: "" } },
-        "7": { inputs: { image: "" } },
-        "9": { inputs: {} },
-      },
-      promptNodeId: "6",
-      inputImageNodeId: "7",
-      inputImageUploadType: "temporary",
-      outputNodeId: "9",
-    }),
-  ).rejects.toThrow('inputImageUploadType must be either "input" or "temp"');
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
 
@@ -993,61 +863,6 @@ it("rejects upload responses with unsafe or inconsistent metadata", async () => 
     }),
   ).rejects.toThrow("unsafe filename");
   expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(2);
-});
-
-it("uploads temp references with unique opaque names and injects annotated paths", async () => {
-  fetchWithSsrFGuardMock
-    .mockResolvedValueOnce(
-      fetchGuardJson({ name: "first.png", subfolder: "session-a", type: "temp" }),
-    )
-    .mockResolvedValueOnce(fetchGuardJson({ name: "second.png", type: "temp" }))
-    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "temp-edit" }))
-    .mockResolvedValueOnce(
-      fetchGuardJson({
-        "temp-edit": {
-          outputs: { "9": { images: [{ filename: "edited.png", type: "output" }] } },
-        },
-      }),
-    )
-    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("edited-data"), "image/png"));
-
-  await comfyProviders.image.generateImage({
-    provider: "comfy",
-    model: "workflow",
-    prompt: "temp refs",
-    cfg: buildComfyConfig({
-      image: {
-        workflow: {
-          "6": { inputs: { text: "" } },
-          "7": { inputs: { image: "" } },
-          "8": { inputs: { image: "" } },
-          "9": { inputs: {} },
-        },
-        promptNodeId: "6",
-        inputImageNodeIds: ["7", "8"],
-        inputImageUploadType: "temp",
-        outputNodeId: "9",
-      },
-    }),
-    inputImages: [1, 2].map((index) => ({
-      buffer: Buffer.from(`fixture-${index}`),
-      mimeType: "image/png",
-      fileName: "same-private-name.png",
-    })),
-  });
-
-  const forms = [fetchRequest(1).init?.body, fetchRequest(2).init?.body];
-  expect(forms.every((form) => form instanceof FormData)).toBe(true);
-  expect(forms.map((form) => (form as FormData).get("type"))).toEqual(["temp", "temp"]);
-  const uploadNames = forms.map((form) => ((form as FormData).get("image") as File).name);
-  expect(uploadNames[0]).not.toBe(uploadNames[1]);
-  expect(uploadNames).not.toContain("same-private-name.png");
-  expect(parseJsonBody(3)).toMatchObject({
-    prompt: {
-      "7": { inputs: { image: "session-a/first.png [temp]" } },
-      "8": { inputs: { image: "second.png [temp]" } },
-    },
-  });
 });
 
 it("uploads distinct same-basename references collision-free in input mode", async () => {
@@ -1187,4 +1002,84 @@ it("runs the music workflow for a non-default model suffix", async () => {
     prompt: { "3": { inputs: { text: "music prompt" } }, "18": { inputs: {} } },
   });
   expect(result.tracks[0]?.buffer).toEqual(Buffer.from("audio-data"));
+});
+
+it("keeps a shared image slot list out of the video reference mapping", async () => {
+  fetchWithSsrFGuardMock
+    .mockResolvedValueOnce(fetchGuardJson({ name: "video-ref.png" }))
+    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "video-slots" }))
+    .mockResolvedValueOnce(
+      fetchGuardJson({
+        "video-slots": {
+          outputs: { "21": { videos: [{ filename: "clip.mp4", type: "output" }] } },
+        },
+      }),
+    )
+    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("video-data"), "video/mp4"));
+
+  const result = await comfyProviders.video.generateVideo({
+    provider: "comfy",
+    model: "workflow",
+    prompt: "video with a reference",
+    cfg: buildComfyConfig({
+      workflow: {
+        "12": { inputs: { text: "" } },
+        "7": { inputs: { image: "" } },
+        "21": { inputs: {} },
+      },
+      promptNodeId: "12",
+      inputImageNodeIds: ["71", "72"],
+      video: {
+        promptNodeId: "12",
+        inputImageNodeId: "7",
+        outputNodeId: "21",
+      },
+    }),
+    inputImages: [{ buffer: Buffer.from("ref"), mimeType: "image/png", fileName: "video-ref.png" }],
+  });
+
+  expect(result.videos[0]?.buffer).toEqual(Buffer.from("video-data"));
+  const submitted = parseJsonBody(2).prompt as Record<string, { inputs: Record<string, unknown> }>;
+  expect(submitted["7"]?.inputs.image).toBe("video-ref.png");
+  expect(Object.keys(submitted)).not.toContain("71");
+});
+
+it("keeps a shared image slot list out of the music reference mapping", async () => {
+  fetchWithSsrFGuardMock
+    .mockResolvedValueOnce(fetchGuardJson({ name: "music-ref.png" }))
+    .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "music-slots" }))
+    .mockResolvedValueOnce(
+      fetchGuardJson({
+        "music-slots": {
+          outputs: { "18": { audio: [{ filename: "track.flac", type: "output" }] } },
+        },
+      }),
+    )
+    .mockResolvedValueOnce(fetchGuardResponse(Buffer.from("audio-data"), "audio/flac"));
+
+  const result = await comfyProviders.music.generateMusic({
+    provider: "comfy",
+    model: "workflow",
+    prompt: "music with a reference",
+    cfg: buildComfyConfig({
+      workflow: {
+        "3": { inputs: { text: "" } },
+        "7": { inputs: { image: "" } },
+        "18": { inputs: {} },
+      },
+      promptNodeId: "3",
+      inputImageNodeIds: ["71", "72"],
+      music: {
+        promptNodeId: "3",
+        inputImageNodeId: "7",
+        outputNodeId: "18",
+      },
+    }),
+    inputImages: [{ buffer: Buffer.from("ref"), mimeType: "image/png", fileName: "music-ref.png" }],
+  });
+
+  expect(result.tracks[0]?.buffer).toEqual(Buffer.from("audio-data"));
+  const submitted = parseJsonBody(2).prompt as Record<string, { inputs: Record<string, unknown> }>;
+  expect(submitted["7"]?.inputs.image).toBe("music-ref.png");
+  expect(Object.keys(submitted)).not.toContain("71");
 });

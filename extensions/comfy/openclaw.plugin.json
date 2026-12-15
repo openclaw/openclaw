@@ -207,9 +207,6 @@
         "seedNodeId",
         "seedInputName",
         "inputImageNodeId",
-        "inputImageNodeIds",
-        "inputImageBindings",
-        "inputImageUploadType",
         "inputImageInputName",
         "outputNodeId"
       ]
@@ -281,29 +278,6 @@
       "inputImageNodeId": {
         "type": "string"
       },
-      "inputImageNodeIds": {
-        "type": "array",
-        "minItems": 1,
-        "maxItems": 10,
-        "items": { "type": "string", "minLength": 1 }
-      },
-      "inputImageBindings": {
-        "type": "array",
-        "minItems": 1,
-        "maxItems": 10,
-        "items": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["nodeId", "targetInputName"],
-          "properties": {
-            "nodeId": { "type": "string", "minLength": 1 },
-            "inputName": { "type": "string", "minLength": 1 },
-            "targetNodeId": { "type": "string", "minLength": 1 },
-            "targetInputName": { "type": "string", "minLength": 1 }
-          }
-        }
-      },
-      "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
       "inputImageInputName": {
         "type": "string"
       },
@@ -335,24 +309,7 @@
             "maxItems": 10,
             "items": { "type": "string", "minLength": 1 }
           },
-          "inputImageBindings": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 10,
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["nodeId", "targetInputName"],
-              "properties": {
-                "nodeId": { "type": "string", "minLength": 1 },
-                "inputName": { "type": "string", "minLength": 1 },
-                "targetNodeId": { "type": "string", "minLength": 1 },
-                "targetInputName": { "type": "string", "minLength": 1 }
-              }
-            }
-          },
           "inputImageInputName": { "type": "string" },
-          "inputImageUploadType": { "type": "string", "enum": ["input", "temp"] },
           "outputNodeId": { "type": "string" },
           "pollIntervalMs": { "type": "integer", "minimum": 100 },
           "timeoutMs": { "type": "integer", "minimum": 1000 }

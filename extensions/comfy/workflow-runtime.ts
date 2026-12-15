@@ -101,13 +101,6 @@ type ComfySourceImage = {
   fileName?: string;
 };
 
-type ComfyInputImageBinding = {
-  nodeId: string;
-  inputName?: string;
-  targetNodeId?: string;
-  targetInputName: string;
-};
-
 const UPLOADED_BASENAME_UNSAFE_CHARS = new RegExp(String.raw`[/\\\u0000-\u001f\u007f]`, "u");
 const UPLOADED_SUBFOLDER_SEGMENT_UNSAFE_CHARS = new RegExp(
   String.raw`[\\[\]\u0000-\u001f\u007f]`,
@@ -166,82 +159,6 @@ function readConfigStringArray(config: ComfyProviderConfig, key: string): string
   });
 }
 
-function readInputImageBindings(config: ComfyProviderConfig): ComfyInputImageBinding[] | undefined {
-  const value = config.inputImageBindings;
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!Array.isArray(value) || value.length < 1 || value.length > 10) {
-    throw new Error("Comfy inputImageBindings must contain between 1 and 10 bindings");
-  }
-  return value.map((entry, index) => {
-    if (!isRecord(entry)) {
-      throw new Error(`Comfy inputImageBindings[${index}] must be an object`);
-    }
-    if (
-      typeof entry.nodeId !== "string" ||
-      !entry.nodeId.trim() ||
-      typeof entry.targetInputName !== "string" ||
-      !entry.targetInputName.trim()
-    ) {
-      throw new Error(
-        `Comfy inputImageBindings[${index}] requires nonempty string nodeId and targetInputName`,
-      );
-    }
-    const readOptionalString = (key: "inputName" | "targetNodeId"): string | undefined => {
-      const optionalValue = entry[key];
-      if (optionalValue === undefined) {
-        return undefined;
-      }
-      if (typeof optionalValue !== "string" || !optionalValue.trim()) {
-        throw new Error(`Comfy inputImageBindings[${index}].${key} must be a nonempty string`);
-      }
-      return optionalValue.trim();
-    };
-    return {
-      nodeId: entry.nodeId.trim(),
-      targetInputName: entry.targetInputName.trim(),
-      inputName: readOptionalString("inputName"),
-      targetNodeId: readOptionalString("targetNodeId"),
-    };
-  });
-}
-
-function validateDistinctInputImageBindings(params: {
-  bindings: readonly ComfyInputImageBinding[];
-  promptNodeId: string;
-  defaultInputName: string;
-}): void {
-  const sources = new Set<string>();
-  const targets = new Set<string>();
-  for (const [index, binding] of params.bindings.entries()) {
-    const source = JSON.stringify([binding.nodeId, binding.inputName ?? params.defaultInputName]);
-    if (sources.has(source)) {
-      throw new Error(`Comfy inputImageBindings[${index}] duplicates an effective source binding`);
-    }
-    sources.add(source);
-    const target = JSON.stringify([
-      binding.targetNodeId ?? params.promptNodeId,
-      binding.targetInputName,
-    ]);
-    if (targets.has(target)) {
-      throw new Error(`Comfy inputImageBindings[${index}] duplicates an effective target binding`);
-    }
-    targets.add(target);
-  }
-}
-
-function resolveInputImageUploadType(config: ComfyProviderConfig): "input" | "temp" {
-  const value = config.inputImageUploadType;
-  if (value === undefined) {
-    return "input";
-  }
-  if (value !== "input" && value !== "temp") {
-    throw new Error('Comfy inputImageUploadType must be either "input" or "temp"');
-  }
-  return value;
-}
-
 function resolveComfyMode(config: ComfyProviderConfig): ComfyMode {
   return normalizeOptionalString(config.mode) === "cloud" ? "cloud" : "local";
 }
@@ -297,10 +214,6 @@ export function resolveComfyImageReferenceSlots(params: { cfg?: OpenClawConfig }
 }
 
 function countComfyImageInputSlots(config: ComfyProviderConfig): number {
-  const bindings = readInputImageBindings(config);
-  if (bindings) {
-    return Math.min(10, bindings.length);
-  }
   const nodeIds = readConfigStringArray(config, "inputImageNodeIds");
   if (nodeIds) {
     return Math.min(10, new Set(nodeIds).size);
@@ -353,26 +266,16 @@ function setWorkflowInput(
 
 function validateInputImageWorkflowMappings(params: {
   workflow: ComfyWorkflow;
-  bindings?: readonly ComfyInputImageBinding[];
-  nodeIds?: readonly string[];
-  promptNodeId: string;
+  nodeIds: readonly string[];
   defaultInputName: string;
 }): void {
-  const sources =
-    params.bindings?.map((binding) => ({
-      nodeId: binding.nodeId,
-      inputName: binding.inputName ?? params.defaultInputName,
-    })) ?? (params.nodeIds ?? []).map((nodeId) => ({ nodeId, inputName: params.defaultInputName }));
-  for (const source of sources) {
-    const inputs = getWorkflowInputs(params.workflow, source.nodeId);
-    if (!Object.hasOwn(inputs, source.inputName)) {
+  for (const nodeId of params.nodeIds) {
+    const inputs = getWorkflowInputs(params.workflow, nodeId);
+    if (!Object.hasOwn(inputs, params.defaultInputName)) {
       throw new Error(
-        `Comfy workflow source node "${source.nodeId}" is missing input "${source.inputName}"`,
+        `Comfy workflow source node "${nodeId}" is missing input "${params.defaultInputName}"`,
       );
     }
-  }
-  for (const binding of params.bindings ?? []) {
-    getWorkflowInputs(params.workflow, binding.targetNodeId ?? params.promptNodeId);
   }
 }
 
@@ -597,21 +500,21 @@ async function uploadInputImage(params: {
   image: ComfySourceImage;
   mode: ComfyMode;
   capability: ComfyCapability;
-  uploadType: "input" | "temp";
   collisionFree: boolean;
 }): Promise<string> {
   const extension = `.${extensionForMime(params.image.mimeType)?.slice(1) || "bin"}`;
-  const requestedFileName =
-    params.uploadType === "temp"
-      ? `openclaw-${randomUUID()}${extension}`
-      : resolveInputUploadFileName(params.image.fileName, extension, params.collisionFree);
+  const requestedFileName = resolveInputUploadFileName(
+    params.image.fileName,
+    extension,
+    params.collisionFree,
+  );
   const form = new FormData();
   form.set(
     "image",
     new Blob([bufferToBlobPart(params.image.buffer)], { type: params.image.mimeType }),
     requestedFileName,
   );
-  form.set("type", params.uploadType);
+  form.set("type", "input");
   form.set("overwrite", "true");
 
   const uploadHeaders = new Headers(params.headers);
@@ -637,22 +540,16 @@ async function uploadInputImage(params: {
     throw new Error("Comfy image upload response must be an object");
   }
   const uploadedName = validateUploadedBasename(payload.filename ?? payload.name);
-  const subfolder = validateUploadedSubfolder(payload.subfolder);
-  if (payload.type !== undefined && payload.type !== params.uploadType) {
-    throw new Error(
-      `Comfy image upload response type must match requested type "${params.uploadType}"`,
-    );
+  if (payload.type !== undefined && payload.type !== "input") {
+    throw new Error('Comfy image upload response type must match requested type "input"');
   }
   // Comfy Cloud returns subfolder as organizational metadata, not a storage
   // path, so cloud graph references use the bare name (docs.comfy.org API
-  // reference for POST /api/upload/image).
-  const graphReference =
-    params.mode === "cloud"
-      ? uploadedName
-      : subfolder
-        ? `${subfolder}/${uploadedName}`
-        : uploadedName;
-  return params.uploadType === "temp" ? `${graphReference} [temp]` : graphReference;
+  // reference for POST /api/upload/image). Local subfolders are real storage
+  // paths and are validated before being joined into the graph reference.
+  const subfolder =
+    params.mode === "cloud" ? undefined : validateUploadedSubfolder(payload.subfolder);
+  return subfolder ? `${subfolder}/${uploadedName}` : uploadedName;
 }
 
 function resolveInputUploadFileName(
@@ -661,17 +558,34 @@ function resolveInputUploadFileName(
   collisionFree: boolean,
 ): string {
   const normalized = normalizeOptionalString(fileName);
-  const legacyName =
-    normalized && !UPLOADED_BASENAME_UNSAFE_CHARS.test(normalized)
-      ? normalized
-      : `input${extension}`;
-  if (!collisionFree) {
-    return legacyName;
+  if (normalized !== undefined && !isSupportedUploadBasename(normalized)) {
+    throw new Error(
+      `Comfy reference file name "${normalized}" is not supported: upload names must not contain path separators or control characters`,
+    );
   }
-  const dot = legacyName.lastIndexOf(".");
-  const stem = dot > 0 ? legacyName.slice(0, dot) : legacyName;
-  const suffix = dot > 0 ? legacyName.slice(dot) : extension;
+  const baseName = normalized ?? `input${extension}`;
+  if (!collisionFree) {
+    return baseName;
+  }
+  const dot = baseName.lastIndexOf(".");
+  const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
+  const suffix = dot > 0 ? baseName.slice(dot) : extension;
   return `${stem}-${randomUUID().slice(0, 8)}${suffix}`;
+}
+
+function isSupportedUploadBasename(value: string): boolean {
+  return value !== "." && value !== ".." && !UPLOADED_BASENAME_UNSAFE_CHARS.test(value);
+}
+
+function assertSupportedReferenceNames(images: readonly ComfySourceImage[]): void {
+  for (const image of images) {
+    const normalized = normalizeOptionalString(image.fileName);
+    if (normalized !== undefined && !isSupportedUploadBasename(normalized)) {
+      throw new Error(
+        `Comfy reference file name "${normalized}" is not supported: upload names must not contain path separators or control characters`,
+      );
+    }
+  }
 }
 
 export async function runComfyWorkflow(params: {
@@ -691,6 +605,9 @@ export async function runComfyWorkflow(params: {
   if (inputImages.length > 10) {
     throw new Error("Comfy workflows support at most 10 input images");
   }
+  // Reject unsupported supplied names before any upload so a failed request
+  // never writes a server file under a coerced fallback name.
+  assertSupportedReferenceNames(inputImages);
   const capabilityConfig = getComfyCapabilityConfig(config, params.capability);
   const mode = resolveComfyMode(capabilityConfig);
   const promptNodeId = normalizeOptionalString(capabilityConfig.promptNodeId);
@@ -698,7 +615,13 @@ export async function runComfyWorkflow(params: {
     throw new Error("plugins.entries.comfy.config.promptNodeId is required");
   }
   const promptInputName = normalizeOptionalString(capabilityConfig.promptInputName) ?? "text";
-  const configuredInputImageNodeIds = readConfigStringArray(capabilityConfig, "inputImageNodeIds");
+  // Ordered reference slots are image-scoped: video and music keep the
+  // single-reference inputImageNodeId mapping, so a shared (root-level)
+  // inputImageNodeIds never selects slots for sibling capabilities.
+  const configuredInputImageNodeIds =
+    params.capability === "image"
+      ? readConfigStringArray(capabilityConfig, "inputImageNodeIds")
+      : undefined;
   const inputImageNodeId = normalizeOptionalString(capabilityConfig.inputImageNodeId);
   const legacySingleSlot =
     configuredInputImageNodeIds === undefined && inputImageNodeId !== undefined;
@@ -706,29 +629,16 @@ export async function runComfyWorkflow(params: {
     configuredInputImageNodeIds ?? (inputImageNodeId ? [inputImageNodeId] : []);
   const inputImageInputName =
     normalizeOptionalString(capabilityConfig.inputImageInputName) ?? "image";
-  const inputImageBindings = readInputImageBindings(capabilityConfig);
-  if (inputImageBindings) {
-    validateDistinctInputImageBindings({
-      bindings: inputImageBindings,
-      promptNodeId,
-      defaultInputName: inputImageInputName,
-    });
-  }
-  if (inputImageBindings === undefined && inputImages.length > 0) {
-    const distinctSlotCount = new Set(inputImageNodeIds).size;
-    if (distinctSlotCount < inputImageNodeIds.length) {
+  if (inputImages.length > 0) {
+    if (new Set(inputImageNodeIds).size < inputImageNodeIds.length) {
       throw new Error("Comfy inputImageNodeIds must not contain duplicate node IDs");
     }
+    if (inputImageNodeIds.length < inputImages.length) {
+      throw new Error(
+        `Comfy edit requests: inputImageNodeIds must contain at least ${inputImages.length} node IDs (configured ${inputImageNodeIds.length})`,
+      );
+    }
   }
-  const configuredInputSlots = inputImageBindings?.length ?? new Set(inputImageNodeIds).size;
-  if (inputImages.length > 0 && configuredInputSlots < inputImages.length) {
-    const mappingName = inputImageBindings ? "inputImageBindings" : "inputImageNodeIds";
-    const mappingUnit = inputImageBindings ? "entries" : "node IDs";
-    throw new Error(
-      `Comfy edit requests: ${mappingName} must contain at least ${inputImages.length} ${mappingUnit} (configured ${configuredInputSlots})`,
-    );
-  }
-  const inputImageUploadType = resolveInputImageUploadType(capabilityConfig);
   const seedNodeId = normalizeOptionalString(capabilityConfig.seedNodeId);
   const seedInputName = normalizeOptionalString(capabilityConfig.seedInputName) ?? "seed";
   const outputNodeId = normalizeOptionalString(capabilityConfig.outputNodeId);
@@ -744,20 +654,12 @@ export async function runComfyWorkflow(params: {
   const workflow = await loadComfyWorkflow(capabilityConfig);
 
   if (inputImages.length > 0) {
-    if (inputImageBindings) {
-      validateInputImageWorkflowMappings({
-        workflow,
-        bindings: inputImageBindings,
-        promptNodeId,
-        defaultInputName: inputImageInputName,
-      });
-    } else if (legacySingleSlot) {
+    if (legacySingleSlot) {
       getWorkflowInputs(workflow, inputImageNodeId!);
     } else {
       validateInputImageWorkflowMappings({
         workflow,
         nodeIds: inputImageNodeIds,
-        promptNodeId,
         defaultInputName: inputImageInputName,
       });
     }
@@ -821,9 +723,8 @@ export async function runComfyWorkflow(params: {
   const remainingMs = () => resolveComfyRemainingMs(deadline, timeoutMs);
 
   const uploadedNames: string[] = [];
-  const collisionFreeUploads = inputImageUploadType === "input" && inputImages.length > 1;
+  const collisionFreeUploads = inputImages.length > 1;
   for (const [index, inputImage] of inputImages.entries()) {
-    const binding = inputImageBindings?.[index];
     const uploadedName = await uploadInputImage({
       baseUrl,
       headers,
@@ -835,25 +736,13 @@ export async function runComfyWorkflow(params: {
       image: inputImage,
       mode,
       capability: params.capability,
-      uploadType: inputImageUploadType,
       collisionFree: collisionFreeUploads,
     });
     uploadedNames.push(uploadedName);
-    setWorkflowInput(
-      workflow,
-      binding?.nodeId ?? inputImageNodeIds[index]!,
-      binding?.inputName ?? inputImageInputName,
-      uploadedName,
-    );
-    if (binding) {
-      setWorkflowInput(workflow, binding.targetNodeId ?? promptNodeId, binding.targetInputName, [
-        binding.nodeId,
-        0,
-      ]);
-    }
+    setWorkflowInput(workflow, inputImageNodeIds[index]!, inputImageInputName, uploadedName);
   }
 
-  if (inputImageBindings === undefined && uploadedNames.length > 0) {
+  if (uploadedNames.length > 0) {
     const lastUploadedName = uploadedNames[uploadedNames.length - 1]!;
     for (let index = uploadedNames.length; index < inputImageNodeIds.length; index += 1) {
       const nodeId = inputImageNodeIds[index]!;

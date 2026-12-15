@@ -296,40 +296,31 @@ reference image through `inputImageNodeId` / `inputImageInputName`:
 
 ### Image reference slots
 
-The `image` section supports two ways of placing uploaded reference images into the graph:
+The `image` section supports reference slots that place uploaded reference images into the graph:
 
-| Key                    | Required                  | Default   | Description                                                                              |
-| ---------------------- | ------------------------- | --------- | ---------------------------------------------------------------------------------------- |
-| `inputImageNodeId`     | Yes (single-slot form)    | --        | Node ID that receives the uploaded reference image (legacy single-slot form).            |
-| `inputImageNodeIds`    | Yes (multiple references) | --        | Ordered array of 1-10 LoadImage node IDs; reference `N` is assigned to slot `N`.         |
-| `inputImageBindings`   | No                        | --        | Array of 1-10 explicit `{nodeId, inputName?, targetNodeId?, targetInputName}` bindings.  |
-| `inputImageUploadType` | No                        | `"input"` | `"input"` uploads to the persistent input folder; `"temp"` uploads to temporary storage. |
+| Key                 | Required                  | Default | Description                                                                      |
+| ------------------- | ------------------------- | ------- | -------------------------------------------------------------------------------- |
+| `inputImageNodeId`  | Yes (single-slot form)    | --      | Node ID that receives the uploaded reference image (legacy single-slot form).    |
+| `inputImageNodeIds` | Yes (multiple references) | --      | Ordered array of 1-10 LoadImage node IDs; reference `N` is assigned to slot `N`. |
 
-Positional slots (`inputImageNodeId` / `inputImageNodeIds`) write the uploaded file name into the
-`inputImageInputName` input (default `"image"`) of each configured node. When fewer images are
-supplied than configured positional slots, the remaining LoadImage slots reuse the last uploaded
-reference so every downstream node keeps its required input. Duplicate slot IDs are rejected before
-any upload.
+Slot mapping writes the uploaded file name into the `inputImageInputName` input (default `"image"`)
+of each configured node. When fewer images are supplied than configured slots, the remaining
+LoadImage slots reuse the last uploaded reference so every downstream node keeps its required
+input. Duplicate slot IDs are rejected before any upload.
 
-Explicit bindings (`inputImageBindings`) wire each uploaded image from a source LoadImage node into
-a specific consumer input, for graphs whose image inputs are not named `image` or live on nodes
-other than the prompt node. A supplied reference replaces the configured edge for that target
-input; targets of unsupplied bindings keep the graph's original value. Binding source and target
-pairs must be distinct.
+Reference slot mapping is image-scoped: it does not change the single-reference mappings of the
+`video` and `music` sections, which keep using their own `inputImageNodeId`.
+
+Upload naming: each reference is uploaded under its file basename. A basename containing path
+separators or control characters is rejected before upload, so the request fails and no file is
+written to the server. A reference with no name uses the MIME-derived `input.<ext>` fallback.
+When a request carries more than one reference, each upload uses a unique `<basename>-<suffix>`
+name so distinct files with the same basename do not overwrite each other; the server-returned
+names are written into the graph.
 
 A single-reference request that uses the legacy `inputImageNodeId` inserts the uploaded name into
 the node's input before submission even when the workflow does not already contain that key, so
 pre-existing one-reference configs keep working unchanged.
-
-### Upload modes
-
-- `input` (default): files are uploaded to the ComfyUI input folder under the reference file's
-  basename. When a request carries more than one reference, each upload uses a unique
-  `<basename>-<suffix>` name so distinct files with the same basename do not overwrite each other;
-  the server-returned name is written into the graph. Single-reference uploads keep the plain
-  basename.
-- `temp`: files are uploaded with unique opaque names under temporary storage and written into the
-  graph with the ComfyUI `[temp]` annotation, for servers where reference files should not persist.
 
 In cloud mode, the `subfolder` returned by the upload endpoint is organizational metadata, not a
 storage path, so graph references use the bare file name. In local mode, a returned subfolder is a
@@ -357,9 +348,12 @@ real storage path and is included in the graph reference (`subfolder/name`).
     }
     ```
 
-    **Reference-image editing example:**
+    **Multi-reference editing example:**
 
-    To enable image editing with an uploaded reference image, add `inputImageNodeId` to your image config:
+    To run edits with several reference images, configure the ordered reference slots in the
+    `image` section of the plugin config (Comfy graph keys live in
+    `plugins.entries.comfy.config` because the strict `models.providers` schema does not accept
+    them, as established by [PR #63058](https://github.com/openclaw/openclaw/pull/63058)):
 
     ```json5
     {
@@ -370,7 +364,7 @@ real storage path and is included in the graph reference (`subfolder/name`).
               image: {
                 workflowPath: "./workflows/edit-api.json",
                 promptNodeId: "6",
-                inputImageNodeId: "7",
+                inputImageNodeIds: ["71", "72"],
                 inputImageInputName: "image",
                 outputNodeId: "9",
               },
@@ -382,7 +376,8 @@ real storage path and is included in the graph reference (`subfolder/name`).
     ```
 
     Run an edit from the CLI. Each `--file` is an ordered reference; the first fills the first
-    configured slot, the second the next, and so on:
+    configured slot, the second the next, and so on. The example above is configured for exactly
+    the two references the command supplies:
 
     ```bash
     openclaw infer image edit \
@@ -392,8 +387,8 @@ real storage path and is included in the graph reference (`subfolder/name`).
       --file ./references/detail.png
     ```
 
-    For multi-slot graphs, configure `inputImageNodeIds` (or `inputImageBindings`) so each
-    reference lands on the intended node.
+    Single-reference graphs keep the legacy form: configure `inputImageNodeId` (one slot) and pass
+    a single `--file`.
 
   </Accordion>
 
