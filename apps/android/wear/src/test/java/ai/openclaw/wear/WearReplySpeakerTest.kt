@@ -75,6 +75,10 @@ class WearReplySpeakerTest {
       speaker.speak("Interrupted reply")
       speaker.awaitWork()
       val request = shadowOf(manager).lastAudioFocusRequest
+      val utterance = speaker.talkTestField("activeUtterance") as String
+      shadowOf(engine).utteranceProgressListener.onStart(utterance)
+      speaker.awaitWork()
+      assertTrue(speaker.isSpeaking.value)
 
       request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
       speaker.awaitWork()

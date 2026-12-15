@@ -56,10 +56,10 @@ class WearAudioFocusControllerTest {
     assertTrue(controller.request())
     val first = shadowOf(manager).lastAudioFocusRequest
     first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
-    controller.abandon()
     shadowOf(manager).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
 
     assertFalse("a lost request must not be reported as held", controller.request())
+    controller.abandon()
   }
 
   @Test
