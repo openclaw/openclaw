@@ -419,11 +419,12 @@ export const contract = defineFeatureContract({
     create_claim: {
       kind: "action",
       description:
-        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
+        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. No claim overwrite or lifecycle mutation. Only the agent tool may omit requestId. Redelivery of the same tool call in the same run reuses the generated ID. A new call can duplicate the claim. To retry after a lost receipt, supply a fresh lowercase UUID on the first call and reuse it with identical input.",
       input: Type.Object(
-        { ...ClaimInput.properties, requestId: Type.Optional(ClaimInput.properties.requestId) },
+        { ...ClaimInput.properties, requestId: Type.Optional(requestId) },
         { additionalProperties: false },
       ),
+      direct: { input: ClaimInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
     },
@@ -740,7 +741,6 @@ type FullOutputs = {
   extract_section: typeof Receipt;
   save_page: typeof Receipt;
   remember: typeof RememberOutput;
-  create_claim: typeof Receipt;
   create_relationship: typeof Receipt;
   correct: typeof Receipt;
   withdraw: typeof Receipt;

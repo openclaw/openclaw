@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -191,7 +192,7 @@ it("keeps scribe progress in the private store's database, not the vault", async
 });
 
 it("replays one claim call and gives an independent save its own receipt", async () => {
-  const { attach, call, context, tool } = await registered();
+  const { actions, attach, call, context, tool } = await registered();
   const input = {
     ...sourcedEvent,
     expectedOntologyFingerprint: (await tool("knowledge_status")).ontologyFingerprint,
@@ -212,6 +213,12 @@ it("replays one claim call and gives an independent save its own receipt", async
   await expect(save("first", { body: "Changed." })).rejects.toThrow(/different payload/);
   expect((await save("retry", { requestId: first.requestId })).id).toBe(first.id);
   expect((await save("new")).id).not.toBe(first.id);
+  const request = { requestId: randomUUID() };
+  const saved = await save("original", request);
+  expect(await save("lost-receipt", request)).toEqual(saved);
+  const schema = actions.get("create_claim").schema;
+  expect(Check(schema, { ...input, ...request })).toBe(true);
+  expect(Check(schema, input)).toBe(false);
 });
 
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
