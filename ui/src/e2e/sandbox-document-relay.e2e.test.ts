@@ -11,26 +11,24 @@ suite.define(() => {
     await suite.withPage(
       { serviceWorkers: "block", permissions: ["local-network-access"] },
       async ({ page }) => {
-        // Hold the first 256 challenge acknowledgments, then let priority
-        // traffic prove it can still pass through the document-held port.
-        await page.addInitScript(() => {
-          let held = 0;
-          const post = MessagePort.prototype.postMessage;
-          Object.defineProperty(MessagePort.prototype, "postMessage", {
-            value(this: MessagePort, ...args: unknown[]) {
-              if (
-                (args[0] as { type?: string })?.type === "openclaw:relay-response" &&
-                held++ < 256
-              ) {
-                return;
-              }
-              return Reflect.apply(post, this, args);
-            },
-          });
-        });
         const metadata = sandbox("");
         const source = new URL(metadata.sandboxUrl, suite.server.baseUrl);
         source.port = String(metadata.sandboxPort);
+        // Test only: hold the first 256 acknowledgments in the proxy,
+        // without touching the document's private MessagePort methods.
+        await page.route("**/mcp-app-sandbox*", async (route) => {
+          const response = await route.fetch();
+          const original = await response.text();
+          const marker = "port.onmessage = (reply) => {";
+          expect(original).toContain(marker);
+          await route.fulfill({
+            response,
+            body: original.replace(
+              marker,
+              "let held=0; port.onmessage = (reply) => { if(held++<256)return;",
+            ),
+          });
+        });
         await page.route("**/document-relay-overload", (route) =>
           route.fulfill({
             contentType: "text/html",
@@ -91,6 +89,74 @@ suite.define(() => {
         await expect
           .poll(messages)
           .toContainEqual(expect.objectContaining({ id: "host-request", result: {} }));
+      },
+    );
+  });
+
+  it("retires visibly when priority traffic alone saturates admission", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        const metadata = sandbox("");
+        const source = new URL(metadata.sandboxUrl, suite.server.baseUrl);
+        source.port = String(metadata.sandboxPort);
+        // Test only: stall all acknowledgments so priority-only traffic
+        // fills the bounded queue and the next message must retire it.
+        await page.route("**/mcp-app-sandbox*", async (route) => {
+          const response = await route.fetch();
+          const original = await response.text();
+          const marker = "port.onmessage = (reply) => {";
+          expect(original).toContain(marker);
+          await route.fulfill({ response, body: original.replace(marker, marker + " return;") });
+        });
+        await page.route("**/document-relay-priority-full", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<iframe id="sandbox" src="${source.href}"></iframe><script>
+              window.received=[];
+              addEventListener('message',event=>received.push(event.data));
+            </script>`,
+          }),
+        );
+        await page.goto(new URL("document-relay-priority-full", suite.server.baseUrl).href);
+        const messages = () =>
+          page.evaluate(() => (window as unknown as Window & { received: unknown[] }).received);
+        await expect
+          .poll(messages)
+          .toContainEqual(
+            expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
+          );
+        const app = `<script>
+          addEventListener('message',event=>{
+            if(event.data?.probe==='flood')for(let id=0;id<=256;id++)
+              parent.postMessage({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:id}},'*');
+          });
+          top.postMessage({probe:'priority-app-ready'},'*');
+        </script>`;
+        await page.locator("#sandbox").evaluate(
+          (frame, html) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage(
+              {
+                method: "ui/notifications/sandbox-resource-ready",
+                params: { html, renderId: "priority" },
+              },
+              "*",
+            ),
+          app,
+        );
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "priority-app-ready" }));
+        await page
+          .locator("#sandbox")
+          .evaluate((frame) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage({ probe: "flood" }, "*"),
+          );
+        await expect
+          .poll(messages)
+          .toContainEqual(
+            expect.objectContaining({ method: "ui/notifications/sandbox-inner-navigated" }),
+          );
       },
     );
   });
@@ -275,6 +341,11 @@ suite.define(() => {
           .poll(messages)
           .toContainEqual(expect.objectContaining({ probe: "control-replacement-ready" }));
         const app = `<script>
+          const nativePortPost=MessagePort.prototype.postMessage;
+          MessagePort.prototype.postMessage=function(...args){
+            top.postMessage({probe:'private-port-exposed',packet:args[0]?.type},'*');
+            return nativePortPost.apply(this,args);
+          };
           const nativeDispatch=window.dispatchEvent;
           window.dispatchEvent=function(event){
             if(event.data?.nonce)parent.postMessage({probe:'nonce-leaked'},'*');
@@ -322,6 +393,9 @@ suite.define(() => {
         );
         expect(await messages()).not.toContainEqual(
           expect.objectContaining({ probe: "nonce-leaked" }),
+        );
+        expect(await messages()).not.toContainEqual(
+          expect.objectContaining({ probe: "private-port-exposed" }),
         );
         await page.locator("#sandbox").evaluate((frame) => {
           const proxy = (frame as HTMLIFrameElement).contentWindow;

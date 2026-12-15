@@ -54,6 +54,7 @@ function buildSandboxInnerPortBridgeHtml(): string {
   const registerPrivateHostMessage=handler=>privateHostMessages.push(handler);
   const apply=Reflect.apply;
   const portDataGetter=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;
+  const portPost=MessagePort.prototype.postMessage;
   ${shortcutBridge}
   ${scrollBridge}
   try{
@@ -62,7 +63,7 @@ function buildSandboxInnerPortBridgeHtml(): string {
       try{
         const packet=apply(portDataGetter,event,[]);
         if(packet?.type==="openclaw:relay-challenge"){
-          channel.port1.postMessage({type:"openclaw:relay-response",id:packet.id});
+          apply(portPost,channel.port1,[{type:"openclaw:relay-response",id:packet.id}]);
           return;
         }
         if(packet?.type!=="openclaw:relay-delivery")return;
@@ -573,7 +574,13 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
             evicted=true;
             break;
           }
-          if (!evicted) { event.ports[0]?.close(); return; }
+          if (!evicted) {
+            // No unforwarded request can make room for this completion.
+            // Retire visibly so hosts abort pending work instead of hanging.
+            event.ports[0]?.close();
+            revokeBridge();
+            return;
+          }
         } else {
           if (isRequest) settleBusy(data.id);
           event.ports[0]?.close();
