@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
-import { normalizeMemoryArtifactRelativePath } from "openclaw/plugin-sdk/agent-workspace-runtime";
+import {
+  listAgentWorkspaceMemoryResourceIds,
+  normalizeMemoryArtifactRelativePath,
+} from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
@@ -298,7 +301,20 @@ class OpenShellSandboxBackendImpl {
       relativePath: string;
     }> = [];
     const roots = new Map<string, string | undefined>();
-    for (const value of Object.values(asOptionalRecord(fileTransfer?.workspaces) ?? {})) {
+    const retained = (await listAgentWorkspaceMemoryResourceIds()).flatMap((id) => {
+      const parsed: unknown = safeParseJson(id);
+      return Array.isArray(parsed) &&
+        parsed.length === 3 &&
+        parsed[0] === "node" &&
+        typeof parsed[1] === "string" &&
+        typeof parsed[2] === "string"
+        ? [{ nodeId: parsed[1], remoteRoot: parsed[2] }]
+        : [];
+    });
+    for (const value of [
+      ...Object.values(asOptionalRecord(fileTransfer?.workspaces) ?? {}),
+      ...retained,
+    ]) {
       const configured = asOptionalRecord(value);
       if (
         typeof configured?.remoteRoot !== "string" ||

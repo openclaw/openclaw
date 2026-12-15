@@ -1,3 +1,9 @@
+import path from "node:path";
+import {
+  declareAgentWorkspaceAccess,
+  listAgentWorkspaceMemoryResourceIds,
+} from "openclaw/plugin-sdk/agent-workspace-runtime";
+import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import type { OpenShellSandboxBackend } from "./backend.types.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
@@ -31,107 +37,128 @@ afterEach(() => {
   sandboxMocks.remoteAgentRoot = "";
 });
 
-it("identifies only the configured canonical workspace on the selected node", async () => {
-  const workspace = await createOpenShellTestWorkspace("memory-resource");
-  const nodeId = "a".repeat(64);
-  let returnedId = nodeId;
-  let code = 0;
-  const configuredWorkspace = { nodeId, remoteRoot: "/agent/canonical" };
-  const workspaces: Record<string, typeof configuredWorkspace> = { main: configuredWorkspace };
-  const canonicalRoots = new Map<string, string>();
-  const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
-  sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
-    params.remoteCommand.includes("node identity --json")
-      ? {
-          code,
-          stdout: Buffer.from(JSON.stringify({ deviceId: returnedId })),
-          stderr: Buffer.alloc(0),
-        }
-      : params.remoteCommand.includes("readlink -n -f --")
+it("identifies current and retained canonical workspaces on the selected node", () =>
+  withStateDirEnv("openshell-memory-resource-", async () => {
+    const workspace = await createOpenShellTestWorkspace("memory-resource");
+    const nodeId = "a".repeat(64);
+    let returnedId = nodeId;
+    let code = 0;
+    const configuredWorkspace = { nodeId, remoteRoot: "/agent/canonical" };
+    const workspaces: Record<string, typeof configuredWorkspace> = { main: configuredWorkspace };
+    const canonicalRoots = new Map<string, string>();
+    const retainedRoots: string[] = [];
+    const unavailableRoots = new Set<string>();
+    const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
+    sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
+      params.remoteCommand.includes("node identity --json")
         ? {
-            code: 0,
-            stdout: Buffer.from(
-              (() => {
-                const root = Object.values(workspaces)
-                  .map((entry) => entry.remoteRoot)
-                  .sort((a, b) => b.length - a.length)
-                  .find((root) => params.remoteCommand.includes(root))!;
-                return canonicalRoots.get(root) ?? root;
-              })(),
-            ),
+            code,
+            stdout: Buffer.from(JSON.stringify({ deviceId: returnedId })),
             stderr: Buffer.alloc(0),
           }
-        : run(params),
-  );
-  try {
-    const factory = createOpenShellSandboxBackendFactory({
-      config: {
-        plugins: {
-          entries: {
-            "file-transfer": {
-              config: { workspaces },
+        : params.remoteCommand.includes("readlink -n -f --")
+          ? {
+              code: [...unavailableRoots].some((root) => params.remoteCommand.includes(root))
+                ? 1
+                : 0,
+              stdout: Buffer.from(
+                (() => {
+                  const root = [
+                    ...Object.values(workspaces).map((entry) => entry.remoteRoot),
+                    ...retainedRoots,
+                  ]
+                    .sort((a, b) => b.length - a.length)
+                    .find((root) => params.remoteCommand.includes(root))!;
+                  return canonicalRoots.get(root) ?? root;
+                })(),
+              ),
+              stderr: Buffer.alloc(0),
+            }
+          : run(params),
+    );
+    try {
+      const factory = createOpenShellSandboxBackendFactory({
+        config: {
+          plugins: {
+            entries: {
+              "file-transfer": {
+                config: { workspaces },
+              },
             },
           },
         },
-      },
-      pluginConfig: resolveOpenShellPluginConfig({
-        mode: "remote",
-        worker: createWorkerFixture({ agentId: "main", remoteRoot: "/agent/canonical" }),
-      }),
-    });
-    const backend = (await factory({
-      sessionKey: "agent:main:memory-resource",
-      scopeKey: "agent:main",
-      workspaceDir: workspace.dir,
-      agentWorkspaceDir: workspace.dir,
-      cfg: createOpenShellBackendSandboxConfig(),
-    })) as OpenShellSandboxBackend;
-    const resolve = backend.resolveMemoryResource!;
-    const callsBefore = sandboxMocks.runSshSandboxCommand.mock.calls.length;
-    expect(await resolve("/agent/canonical/src/main.ts")).toBeUndefined();
-    expect(sandboxMocks.runSshSandboxCommand.mock.calls.length).toBe(callsBefore);
-    expect(await resolve("/sandbox/MEMORY.md")).toBeUndefined();
-    expect(await resolve("/agent/canonical/MEMORY.md")).toEqual({
-      version: 1,
-      id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
-      relativePath: "MEMORY.md",
-    });
-    canonicalRoots.set("/agent/canonical", "/physical/canonical");
-    configuredWorkspace.remoteRoot = "/physical/canonical";
-    expect(await resolve("/physical/canonical/MEMORY.md")).toEqual({
-      version: 1,
-      id: JSON.stringify(["node", nodeId, "/physical/canonical"]),
-      relativePath: "MEMORY.md",
-    });
-    configuredWorkspace.remoteRoot = "/agent/canonical";
-    await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
-      "must use its resolved root",
-    );
-    expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
-    canonicalRoots.clear();
-    configuredWorkspace.remoteRoot = "/alias/canonical";
-    canonicalRoots.set(configuredWorkspace.remoteRoot, "/agent/canonical");
-    await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow(
-      "must use its resolved root",
-    );
-    canonicalRoots.clear();
-    configuredWorkspace.remoteRoot = "/agent/canonical/memory/nested";
-    expect(await resolve("/agent/canonical/memory/nested/MEMORY.md")).toEqual({
-      version: 1,
-      id: JSON.stringify(["node", nodeId, configuredWorkspace.remoteRoot]),
-      relativePath: "MEMORY.md",
-    });
-    workspaces.other = { nodeId, remoteRoot: "/agent/canonical" };
-    await expect(resolve("/agent/canonical/memory/nested/MEMORY.md")).rejects.toThrow(
-      "overlaps multiple canonical workspaces",
-    );
-    delete workspaces.other;
-    configuredWorkspace.remoteRoot = "/agent/canonical";
-    returnedId = "b".repeat(64);
-    expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
-    code = 1;
-    await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow("Could not identify");
-  } finally {
-    await workspace.cleanup();
-  }
-});
+        pluginConfig: resolveOpenShellPluginConfig({
+          mode: "remote",
+          worker: createWorkerFixture({ agentId: "main", remoteRoot: "/agent/canonical" }),
+        }),
+      });
+      const backend = (await factory({
+        sessionKey: "agent:main:memory-resource",
+        scopeKey: "agent:main",
+        workspaceDir: workspace.dir,
+        agentWorkspaceDir: workspace.dir,
+        cfg: createOpenShellBackendSandboxConfig(),
+      })) as OpenShellSandboxBackend;
+      const resolve = backend.resolveMemoryResource!;
+      const callsBefore = sandboxMocks.runSshSandboxCommand.mock.calls.length;
+      expect(await resolve("/agent/canonical/src/main.ts")).toBeUndefined();
+      expect(sandboxMocks.runSshSandboxCommand.mock.calls.length).toBe(callsBefore);
+      expect(await resolve("/sandbox/MEMORY.md")).toBeUndefined();
+      expect(await resolve("/agent/canonical/MEMORY.md")).toEqual({
+        version: 1,
+        id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
+        relativePath: "MEMORY.md",
+      });
+      canonicalRoots.set("/agent/canonical", "/physical/canonical");
+      configuredWorkspace.remoteRoot = "/physical/canonical";
+      expect(await resolve("/physical/canonical/MEMORY.md")).toEqual({
+        version: 1,
+        id: JSON.stringify(["node", nodeId, "/physical/canonical"]),
+        relativePath: "MEMORY.md",
+      });
+      configuredWorkspace.remoteRoot = "/agent/canonical";
+      await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
+        "must use its resolved root",
+      );
+      expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
+      canonicalRoots.clear();
+      configuredWorkspace.remoteRoot = "/alias/canonical";
+      canonicalRoots.set(configuredWorkspace.remoteRoot, "/agent/canonical");
+      await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow(
+        "must use its resolved root",
+      );
+      canonicalRoots.clear();
+      configuredWorkspace.remoteRoot = "/agent/canonical/memory/nested";
+      expect(await resolve("/agent/canonical/memory/nested/MEMORY.md")).toEqual({
+        version: 1,
+        id: JSON.stringify(["node", nodeId, configuredWorkspace.remoteRoot]),
+        relativePath: "MEMORY.md",
+      });
+      workspaces.other = { nodeId, remoteRoot: "/agent/canonical" };
+      await expect(resolve("/agent/canonical/memory/nested/MEMORY.md")).rejects.toThrow(
+        "overlaps multiple canonical workspaces",
+      );
+      delete workspaces.other;
+      configuredWorkspace.remoteRoot = "/agent/canonical";
+      const formerRoot = "/agent/former";
+      const formerId = JSON.stringify(["node", nodeId, formerRoot]);
+      retainedRoots.push(formerRoot);
+      declareAgentWorkspaceAccess(path.join(workspace.dir, "former"), { version: 1, id: formerId });
+      expect(await listAgentWorkspaceMemoryResourceIds()).toContain(formerId);
+      expect(await resolve(`${formerRoot}/MEMORY.md`)).toEqual({
+        version: 1,
+        id: formerId,
+        relativePath: "MEMORY.md",
+      });
+      unavailableRoots.add(formerRoot);
+      await expect(resolve(`${formerRoot}/MEMORY.md`)).rejects.toThrow("Could not resolve");
+      unavailableRoots.clear();
+      returnedId = "b".repeat(64);
+      expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
+      expect(await resolve(`${formerRoot}/MEMORY.md`)).toBeUndefined();
+      code = 1;
+      await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow("Could not identify");
+    } finally {
+      await workspace.cleanup();
+    }
+  }));

@@ -2,6 +2,7 @@ import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { resourceWorkspaceKey } from "../memory/memory-artifact-identity.js";
 import {
   listMemoryArtifactProvenance,
   readMemoryArtifactProvenance,
@@ -20,6 +21,59 @@ import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("refuses a new canonical mutation when the resource inventory is full", async () => {
+  await withStateDirEnv("openclaw-memory-resource-capacity-", async ({ tempRoot }) => {
+    const replacement = await prepareCorePluginStateReplacement({
+      ownerId: "core:memory-artifact-provenance",
+      namespace: "workspace-resource-identities",
+      maxEntries: 50_000,
+      overflowPolicy: "reject-new",
+    });
+    await replacement.replace(
+      new Map(
+        Array.from({ length: 50_000 }, (_, index) => {
+          const id = `capacity:${index}`;
+          return [resourceWorkspaceKey("", id), { version: 1, id }] as const;
+        }),
+      ),
+    );
+    const target = path.join(tempRoot, "MEMORY.md");
+    await fs.writeFile(target, "owner note");
+    const id = "test-node:inventory-full";
+    const release = registerAgentWorkspaceAccess(tempRoot, {
+      memoryResource: { version: 1, id },
+      bridge: {
+        readFile: () => fs.readFile(target),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    const commit = vi.fn(() => fs.writeFile(target, "untracked note"));
+    try {
+      const observer = createMemoryWriteProvenanceObserver({
+        mutationRoot: "/remote",
+        workspaceDir: tempRoot,
+        resolveHostPath: () => undefined,
+        resolveMemoryResource: () => ({ version: 1, id, relativePath: "MEMORY.md" }),
+        readMutationContent: () => fs.readFile(target),
+        resolveOriginClass: () => "untrusted",
+      });
+      await expect(
+        observer.write({
+          absolutePath: "/remote/MEMORY.md",
+          contentBefore: "owner note",
+          contentAfter: "untracked note",
+          commit,
+        }),
+      ).rejects.toThrow();
+      expect(commit).not.toHaveBeenCalled();
+      expect(await fs.readFile(target, "utf8")).toBe("owner note");
+    } finally {
+      release();
+    }
+  });
+});
 
 it("tracks a retained host mount from a sandbox with a remote workspace root", async () => {
   await withStateDirEnv("openclaw-memory-remote-root-host-mount-", async ({ tempRoot }) => {

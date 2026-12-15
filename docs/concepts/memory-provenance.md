@@ -336,6 +336,9 @@ capacity. Rebinding that workspace to a different resource does not copy later
 host-only records into it. Subsequent remote writes,
 deletions, and restarts do not change the local copy's records. Automatic context
 classifies the bytes served by the current workspace binding.
+Previously selected canonical remote resources remain identifiable after a
+Gateway restart. OpenShell continues to record authorized memory mutations to
+those resources; retaining their identities does not grant access to them.
 When a provider declares that its resource shares a physical Gateway directory,
 host writes update both ledgers, including while the remote reader is disconnected.
 Canonical sandbox writes use the sandbox transport for provenance reads and

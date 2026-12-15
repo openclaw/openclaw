@@ -154,6 +154,13 @@ when no remote resource is bound yet. Each canonical resource
 inherits that snapshot; later rebindings cannot import newer host-only records.
 Writes and deletions are then tracked independently of Gateway-local files.
 
+The provenance owner retains admitted resource IDs in its bounded SQLite state.
+`listAgentWorkspaceMemoryResourceIds()` admits current declarations and returns
+the retained IDs, including resources no workspace currently selects. Providers
+may use their own ID format to recognize formerly selected resources after a
+Gateway restart. These IDs grant no file, node, or workspace-read access. An
+inventory-capacity failure stops a new resource's mutation before file effects.
+
 When the resource is physically shared with the Gateway, include an absolute
 `hostRoot` in that same descriptor. The provider owns this assertion: it must
 identify the physical host directory serving the resource, not a local copy or
@@ -180,7 +187,7 @@ different transports do not establish that they are the same resource.
 The observer resolves an identified resource against all registered workspaces,
 including a destination owned by another agent. It reads and settles mutations through that sandbox's own
 authorized transport, so a disconnected workspace-reading transport does not
-block a reachable sandbox. OpenShell resolves the configured File Transfer roots
+block a reachable sandbox. OpenShell resolves current and retained File Transfer roots
 in the selected sandbox and rejects aliases; configure the resolved roots required
 by File Transfer. If a memory path belongs to multiple canonical roots on that
 node, the mutation fails before changing the file. This keeps both providers'

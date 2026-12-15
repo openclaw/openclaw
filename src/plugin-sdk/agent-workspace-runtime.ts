@@ -6,6 +6,7 @@ export {
   declareAgentWorkspaceAccess,
   registerAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
+  listAgentWorkspaceMemoryResourceIds,
   prepareAgentWorkspaceAttachments,
   type AgentWorkspaceAccess,
   type AgentWorkspaceMemoryResourceV1,

@@ -198,7 +198,10 @@ export function createMemoryWriteProvenanceObserver(params: {
     if (!identified || identified.version !== 1) return targets;
     const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
     if (!relativePath) return targets;
-    const resource = await prepareAgentWorkspaceMemoryResourceById(identified.id);
+    const resource = await prepareAgentWorkspaceMemoryResourceById(
+      identified.id,
+      params.workspaceDir,
+    );
     if (!resource) return targets;
     const { resourceId, workspaceDir } = resource;
     if (resource.hostRoot) {

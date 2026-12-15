@@ -14,6 +14,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { retainMemoryArtifactResourceIdentity } from "./memory-artifact-provenance-store.js";
 import {
   clearMemoryArtifactProvenance as clear,
   listMemoryArtifactProvenance as list,
@@ -49,6 +50,25 @@ const test = it.extend<{ tempRoot: string; address: Address }>({
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
+});
+
+test("uses a durable resource identity without restoring a workspace binding", async ({
+  address,
+}) => {
+  const resourceId = "test-node:inventory-only";
+  await retainMemoryArtifactResourceIdentity(resourceId);
+  const content = "retained resource quarantine";
+  await write({ ...address, resourceId }, "", content, 1, "untrusted");
+  const { createHash } = await import("node:crypto");
+  expect(
+    (
+      await read({
+        ...address,
+        resourceId,
+        fileHash: createHash("sha256").update(content).digest("hex"),
+      })
+    )?.originClass,
+  ).toBe("untrusted");
 });
 
 test("does not import later host-only quarantine into a different remote resource", async ({

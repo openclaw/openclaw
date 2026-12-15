@@ -184,6 +184,7 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
           resourceId: resource.id,
         });
       }
+      await owner.retainMemoryArtifactResourceIdentity(resource.id);
     },
   );
   resource.preparation = { revision, promise: preparation };
@@ -243,14 +244,32 @@ export async function prepareAgentWorkspaceMemoryResourceIdentity(
   expectedResourceId: string,
 ): Promise<string | undefined> {
   const resource = memoryResources.get(expectedResourceId);
-  if (!resource) return undefined;
-  await prepareMemoryResource(resource);
-  return expectedResourceId;
+  if (resource) {
+    await prepareMemoryResource(resource);
+    return expectedResourceId;
+  }
+  const owner = await import("../memory/memory-artifact-provenance-store.js");
+  return (await owner.hasMemoryArtifactResourceIdentity(expectedResourceId))
+    ? expectedResourceId
+    : undefined;
 }
 
-export async function prepareAgentWorkspaceMemoryResourceById(resourceId: string) {
+export async function listAgentWorkspaceMemoryResourceIds(): Promise<string[]> {
+  await prepareMemoryResources(new Set(memoryResources.keys()));
+  const owner = await import("../memory/memory-artifact-provenance-store.js");
+  return owner.listMemoryArtifactResourceIdentities();
+}
+
+export async function prepareAgentWorkspaceMemoryResourceById(
+  resourceId: string,
+  fallbackWorkspaceDir: string,
+) {
   const resource = memoryResources.get(resourceId);
-  if (!resource) return undefined;
+  if (!resource) {
+    return (await prepareAgentWorkspaceMemoryResourceIdentity(resourceId))
+      ? { workspaceDir: path.resolve(fallbackWorkspaceDir), resourceId, hostRoot: undefined }
+      : undefined;
+  }
   const matches = [...bindings].filter(([, binding]) => binding.memoryResource.id === resourceId);
   const selected = matches.find(([, binding]) => binding.active) ?? matches[0];
   const workspaceDir = selected?.[0] ?? resource.workspaceDir;
@@ -273,7 +292,7 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
     const relativePath = normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));
     const targetKey = JSON.stringify([id, relativePath]);
     if (!relativePath || seen.has(targetKey)) continue;
-    const resource = await prepareAgentWorkspaceMemoryResourceById(id);
+    const resource = await prepareAgentWorkspaceMemoryResourceById(id, hostRoot);
     if (!resource) continue;
     seen.add(targetKey);
     targets.push({ workspaceDir: resource.workspaceDir, hostRoot, resourceId: id, relativePath });

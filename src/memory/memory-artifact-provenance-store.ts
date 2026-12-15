@@ -34,6 +34,51 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
 const resourceInitializations = new Map<string, Promise<void>>();
 const legacySnapshots = new Map<string, Promise<void>>();
 
+function openMemoryArtifactResourceIdentities() {
+  return createCorePluginStateKeyedStore<{ version: 1; id: string }>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: "workspace-resource-identities",
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
+}
+
+function validateResourceIdentity(key: string, value: { version: 1; id: string }) {
+  if (
+    value?.version !== 1 ||
+    typeof value.id !== "string" ||
+    !value.id.trim() ||
+    value.id.length > 4096 ||
+    value.id.includes("\0") ||
+    resourceWorkspaceKey("", value.id) !== key
+  ) {
+    throw new Error("Invalid stored workspace memory resource identity");
+  }
+  return value.id;
+}
+
+export async function retainMemoryArtifactResourceIdentity(resourceId: string): Promise<void> {
+  const key = resourceWorkspaceKey("", resourceId);
+  const value = { version: 1 as const, id: resourceId };
+  validateResourceIdentity(key, value);
+  const store = openMemoryArtifactResourceIdentities();
+  await store.registerIfAbsent(key, value);
+  const stored = await store.lookup(key);
+  if (!stored || validateResourceIdentity(key, stored) !== resourceId)
+    throw new Error("Workspace memory resource identity changed");
+}
+
+export async function hasMemoryArtifactResourceIdentity(resourceId: string): Promise<boolean> {
+  const key = resourceWorkspaceKey("", resourceId);
+  const value = await openMemoryArtifactResourceIdentities().lookup(key);
+  return value !== undefined && validateResourceIdentity(key, value) === resourceId;
+}
+
+export async function listMemoryArtifactResourceIdentities(): Promise<string[]> {
+  const entries = await openMemoryArtifactResourceIdentities().entries();
+  return entries.map(({ key, value }) => validateResourceIdentity(key, value));
+}
+
 export function openMemoryArtifactProvenanceStore(resourceId: string | null = null) {
   return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
