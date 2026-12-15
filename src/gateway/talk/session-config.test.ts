@@ -119,6 +119,44 @@ it("keeps the selected agent's saved profile usable before Models publication", 
   }
 });
 
+it.each(["token", "oauth"] as const)(
+  "does not use %s credentials as dictation API keys",
+  async (auth) => {
+    const provider = mocks.providers[0]!;
+    const lookup = vi
+      .spyOn(provider, "isConfiguredAsync")
+      .mockImplementation(async (ctx) => Boolean(await ctx.resolveModelApiKey?.()));
+    const configFor = (apiKey: ModelProviderConfig["apiKey"]) => ({
+      talk: { agentId: "voice", transcription: { provider: provider.id } },
+      models: {
+        providers: {
+          [provider.id]: { baseUrl: "https://provider.example", apiKey, auth, models: [] },
+        },
+      },
+    });
+    const config = configFor("not-an-api-key");
+    try {
+      for (const source of [
+        configFor({ source: "file", provider: "default", id: "/key" }),
+        config,
+      ]) {
+        setRuntimeConfigSnapshot(config, source);
+        await expect(
+          resolveConfiguredRealtimeTranscriptionProvider({
+            config,
+            agentId: "voice",
+            configuredProviderId: provider.id,
+            providerConfigs: {},
+          }),
+        ).rejects.toThrow("not configured");
+      }
+    } finally {
+      resetConfigRuntimeState();
+      lookup.mockRestore();
+    }
+  },
+);
+
 it("distinguishes a resolved file key from an unavailable profile with the same name", async () => {
   const provider = mocks.providers[0]!;
   const lookup = vi

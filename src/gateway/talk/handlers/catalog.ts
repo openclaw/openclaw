@@ -74,6 +74,7 @@ type TalkCatalogSnapshot = Awaited<ReturnType<typeof buildTalkCatalog>>;
 type TalkCatalogEntry = {
   snapshot?: TalkCatalogSnapshot;
   revision?: readonly unknown[];
+  modelRevision?: number;
   refreshAfter: number;
   pending?: Promise<void>;
   ready?: Promise<void>;
@@ -126,6 +127,10 @@ function readTalkCatalog(
     config,
     allowSynchronousPolicyRead: false,
   });
+  const modelRevision = usesTranscriptionModelKey(config)
+    ? getPreparedModelFactsRevision()
+    : undefined;
+  const modelsPublished = modelRevision !== undefined && modelRevision !== entry.modelRevision;
   const revision = [
     config,
     getRuntimeConfigSnapshotMetadata()?.revision,
@@ -133,14 +138,14 @@ function readTalkCatalog(
     getPluginRegistryVersion(registry),
     metadataSnapshot,
     getRuntimeAuthProfileStoreCredentialsRevision(),
-    usesTranscriptionModelKey(config) ? getPreparedModelFactsRevision() : undefined,
     getActiveSecretsRuntimeSnapshotRevisionState(),
     isSecretOwnerAvailable("capability", "talk:speech"),
     isSecretOwnerAvailable("capability", "talk:realtime"),
   ];
   if (
     !entry.pending &&
-    (Date.now() >= entry.refreshAfter ||
+    (modelsPublished ||
+      Date.now() >= entry.refreshAfter ||
       !entry.revision?.every((value, index) => value === revision[index]))
   ) {
     const retained = entry;
@@ -158,6 +163,7 @@ function readTalkCatalog(
       }
     };
     retained.revision = revision;
+    retained.modelRevision = modelRevision;
     retained.refreshAfter = started + CATALOG_REFRESH_MS;
     let reachDeadline = () => {};
     const deadlineReached = new Promise<void>((resolve) => {
@@ -220,7 +226,10 @@ function readTalkCatalog(
         retained.refreshAfter = Date.now() + 1_000;
       }
     });
-    retained.ready = Promise.race([retained.pending, deadlineReached]);
+    retained.ready =
+      !retained.snapshot || (modelsPublished && !retained.snapshot.transcription.ready)
+        ? Promise.race([retained.pending, deadlineReached])
+        : undefined;
   }
   return entry;
 }
@@ -547,14 +556,7 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
       }
     };
     const awaitCatalog = async () => {
-      const entry = readTalkCatalog(context, config, catalogParams);
-      if (
-        entry &&
-        (!entry.snapshot ||
-          (!entry.snapshot.transcription.ready && usesTranscriptionModelKey(config)))
-      ) {
-        await entry.ready;
-      }
+      await readTalkCatalog(context, config, catalogParams)?.ready;
     };
     if (!catalogParams.sessionKey) {
       if (!operatorScopeSatisfied("operator.read", client?.connect.scopes ?? [])) {

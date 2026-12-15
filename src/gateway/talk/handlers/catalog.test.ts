@@ -93,8 +93,8 @@ describe("talk.catalog handler", () => {
     mocks.listRealtimeVoiceProviders.mockReturnValue([]);
   });
 
-  it("reports dictation ready on the first read after Models publishes", async () => {
-    let published = false;
+  function unavailableDictation() {
+    let available = false;
     const config: OpenClawConfig = {
       talk: { transcription: { provider: "stream" } },
       models: {
@@ -107,17 +107,43 @@ describe("talk.catalog handler", () => {
         id: "stream",
         label: "Stream",
         isConfigured: () => false,
-        isConfiguredAsync: async () => published,
+        isConfiguredAsync: async () => available,
         createSession: () => {
           throw new Error("Unexpected session");
         },
       },
     ]);
-    const read = () => invokeTalkHandler("talk.catalog", { config, context });
+
+    return {
+      read: () => invokeTalkHandler("talk.catalog", { config, context }),
+      enable: () => {
+        available = true;
+      },
+    };
+  }
+
+  it("reports dictation ready on the first read after Models publishes", async () => {
+    const { read, enable } = unavailableDictation();
     expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: false }) });
-    published = true;
+    enable();
     notifyPreparedModelRuntimePublication({ phase: "published" });
     expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: true }) });
+  });
+
+  it("serves the cached dictation result during a routine refresh", async () => {
+    const { read, enable } = unavailableDictation();
+    expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: false }) });
+    enable();
+    const now = Date.now() + 31_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: false }) });
+      await vi.waitFor(async () => {
+        expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: true }) });
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("reports an explicit media path as unavailable without a configured audio model", async () => {

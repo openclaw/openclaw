@@ -10,6 +10,7 @@ import {
   assertRuntimeProviderSecretOwnerAvailable,
   resolveManagedSecretRefRuntimeProviderAuth,
 } from "../../agents/model-auth-runtime-config.js";
+import { resolveDirectProviderCredentialMode } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { resolveTalkSessionAgentId } from "../../talk/agent-target.js";
 import { readPreparedGatewayModelCatalogOwnerSnapshot } from "../server-model-catalog.js";
@@ -59,6 +60,11 @@ export async function resolveTalkModelApiKey(
   const managed = resolveManagedSecretRefRuntimeProviderAuth({ cfg, provider });
   if (managed) {
     return managed.mode === "api-key" ? managed.apiKey : undefined;
+  }
+  if (
+    resolveDirectProviderCredentialMode({ cfg, provider, inferredMode: "api-key" }) !== "api-key"
+  ) {
+    return undefined;
   }
   const binding = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
   return binding.kind === "literal" ? binding.apiKey : undefined;
