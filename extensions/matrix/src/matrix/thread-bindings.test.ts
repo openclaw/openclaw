@@ -713,6 +713,33 @@ describe("matrix thread bindings", () => {
     ).toBe("agent:ops:subagent:replacement");
   });
 
+  it("binds with the lifetime requested in metadata and reports it after a later change", async () => {
+    const manager = await createBindingManager({ idleTimeoutMs: 24 * 60 * 60 * 1000, maxAgeMs: 0 });
+    const bound = await getSessionBindingService().bind({
+      targetSessionKey: "agent:ops:subagent:child",
+      targetKind: "subagent",
+      conversation: currentThreadConversation({}),
+      placement: "current",
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 0, label: "kept" },
+    });
+    const stored = manager.listBySessionKey("agent:ops:subagent:child")[0];
+    expect(stored).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0, label: "kept" });
+    expect(stored?.metadata).not.toHaveProperty("idleTimeoutMs");
+    expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+
+    setMatrixThreadBindingIdleTimeoutBySessionKey({
+      accountId: "ops",
+      targetSessionKey: "agent:ops:subagent:child",
+      idleTimeoutMs: 60_000,
+    });
+    await vi.waitFor(async () => {
+      const resolved = await getSessionBindingService().resolveByConversationAsync(
+        currentThreadConversation({}),
+      );
+      expect(resolved?.metadata?.idleTimeoutMs).toBe(60_000);
+    });
+  });
+
   it("updates lifecycle windows by session key and refreshes activity", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-06T10:00:00.000Z"));

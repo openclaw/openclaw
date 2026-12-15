@@ -42,8 +42,6 @@ const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
 let bindFailure: string | undefined;
-let lifetimeFailure = false;
-const lifecycle = new Map<string, { idleTimeoutMs?: number; maxAgeMs?: number }>();
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
 beforeEach(() => {
@@ -51,8 +49,6 @@ beforeEach(() => {
   records.length = 0;
   bindFailure = undefined;
   resetMock.mockClear();
-  lifetimeFailure = false;
-  lifecycle.clear();
   testing.resetSessionBindingAdaptersForTests();
   setActivePluginRegistry(
     createTestRegistry([
@@ -64,40 +60,6 @@ beforeEach(() => {
             id: channel,
             capabilities: { chatTypes: ["direct", "group"], nativeCommands: true },
           }),
-          conversationBindings: {
-            setIdleTimeoutBySessionKeyAsync: async ({
-              targetSessionKey,
-              idleTimeoutMs,
-            }: {
-              targetSessionKey: string;
-              idleTimeoutMs: number;
-            }) =>
-              records
-                .filter((r) => !lifetimeFailure && r.targetSessionKey === targetSessionKey)
-                .map((r) => {
-                  lifecycle.set(r.targetSessionKey, {
-                    ...lifecycle.get(r.targetSessionKey),
-                    idleTimeoutMs,
-                  });
-                  return { boundAt: r.boundAt, lastActivityAt: r.boundAt, idleTimeoutMs };
-                }),
-            setMaxAgeBySessionKeyAsync: async ({
-              targetSessionKey,
-              maxAgeMs,
-            }: {
-              targetSessionKey: string;
-              maxAgeMs: number;
-            }) =>
-              records
-                .filter((r) => r.targetSessionKey === targetSessionKey)
-                .map((r) => {
-                  lifecycle.set(r.targetSessionKey, {
-                    ...lifecycle.get(r.targetSessionKey),
-                    maxAgeMs,
-                  });
-                  return { boundAt: r.boundAt, lastActivityAt: r.boundAt, maxAgeMs };
-                }),
-          },
         },
       },
     ]),
@@ -232,36 +194,6 @@ it("keeps the current session when the private binding cannot be created", async
   });
 });
 
-it.each([
-  ["no earlier binding", undefined],
-  ["an earlier binding", "agent:main:focus"],
-])(
-  "restores the DM's route when the private lifetime cannot be kept, with %s",
-  async (_, previousTarget) => {
-    await withOpenClawTestState({ label: "private-command-lifetime" }, async (state) => {
-      const cfg = configWithWorkspace(state.workspaceDir);
-      await state.writeConfig(cfg);
-      setRuntimeConfigSnapshot(cfg);
-      if (previousTarget) {
-        records.push({
-          bindingId: "binding-previous",
-          targetSessionKey: previousTarget,
-          targetKind: "session",
-          conversation: { channel, accountId: "default", conversationId: "user-1" },
-          status: "active",
-          boundAt: 1,
-        });
-      }
-      lifetimeFailure = true;
-      const result = await handlePrivateCommand(params("/private on", cfg), true);
-      expect(result?.reply?.text).toContain("Your current session is unchanged.");
-      expect(records.map((record) => record.targetSessionKey)).toEqual(
-        previousTarget ? [previousTarget] : [],
-      );
-    });
-  },
-);
-
 it("returns a DM that was bound to another session to that session on /private off", async () => {
   await withOpenClawTestState({ label: "private-command-return-binding" }, async (state) => {
     const cfg = configWithWorkspace(state.workspaceDir);
@@ -274,13 +206,14 @@ it("returns a DM that was bound to another session to that session on /private o
       conversation: { channel, accountId: "default", conversationId: "user-1" },
       status: "active",
       boundAt: 1,
-      metadata: { label: "focus" },
+      metadata: { label: "focus", idleTimeoutMs: 3_600_000, webhookToken: "hook-token" },
     });
     const on = params("/private on", cfg, { SessionKey: "agent:main:focus" });
     expect((await handlePrivateCommand(on, true))?.reply?.text).toContain(
       "Started a private session",
     );
     const privateKey = records[0]!.targetSessionKey;
+    expect(JSON.stringify(records[0]!.metadata)).not.toContain("hook-token");
     const off = params("/private off", cfg, { SessionKey: privateKey });
     off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
     expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
@@ -289,7 +222,7 @@ it("returns a DM that was bound to another session to that session on /private o
     expect(records).toEqual([
       expect.objectContaining({
         targetSessionKey: "agent:main:focus",
-        metadata: { label: "focus" },
+        metadata: { label: "focus", idleTimeoutMs: 3_600_000 },
       }),
     ]);
     expect(resetMock).not.toHaveBeenCalled();
@@ -385,7 +318,6 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
       privateReturnSessionKey: dmKey,
     });
     expect(loadSessionEntryReadOnly({ storePath, sessionKey: dmKey })?.sessionId).toBe("dm-before");
-    expect(lifecycle.get(privateKey)).toEqual({ idleTimeoutMs: 0, maxAgeMs: 0 });
     const privateEntry = loadSessionEntryReadOnly({ storePath, sessionKey: privateKey });
     expect(privateEntry?.privateSession).toBe(true);
     expect(privateEntry?.displayName).toBe("Private session");

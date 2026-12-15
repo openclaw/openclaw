@@ -67,6 +67,12 @@ async function sendBindingMessage(params: {
   return result.messageId || null;
 }
 
+function requestedDurationMs(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : fallback;
+}
+
 export function createMatrixSessionBindingAdapter(
   params: { cfg: OpenClawConfig; accountId: string; client: MatrixClient },
   {
@@ -170,7 +176,11 @@ export function createMatrixSessionBindingAdapter(
         (existing.targetKind === "subagent") === (input.targetKind === "subagent")
           ? existing
           : undefined;
-      const metadata = {
+      const {
+        idleTimeoutMs: _storedIdleTimeoutMs,
+        maxAgeMs: _storedMaxAgeMs,
+        ...metadata
+      }: Record<string, unknown> = {
         ...(previous
           ? {
               agentId: previous.agentId,
@@ -237,8 +247,8 @@ export function createMatrixSessionBindingAdapter(
         boundBy: normalizeOptionalString(metadata.boundBy) || "system",
         boundAt: now,
         lastActivityAt: now,
-        idleTimeoutMs: defaults.idleTimeoutMs,
-        maxAgeMs: defaults.maxAgeMs,
+        idleTimeoutMs: requestedDurationMs(input.metadata?.idleTimeoutMs, defaults.idleTimeoutMs),
+        maxAgeMs: requestedDurationMs(input.metadata?.maxAgeMs, defaults.maxAgeMs),
         metadata,
       };
       await mutateBindings(

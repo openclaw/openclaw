@@ -56,6 +56,11 @@ export function fromSessionBindingInput(params: {
       ? existing
       : undefined;
 
+  const {
+    idleTimeoutMs: _storedIdleTimeoutMs,
+    maxAgeMs: _storedMaxAgeMs,
+    ...storedMetadata
+  } = { ...previous?.metadata, ...metadata };
   const record: TelegramThreadBindingRecord = {
     accountId: params.accountId,
     conversationId: params.input.conversationId,
@@ -66,10 +71,7 @@ export function fromSessionBindingInput(params: {
     boundBy: normalizeOptionalString(metadata.boundBy) ?? previous?.boundBy,
     boundAt: now,
     lastActivityAt: now,
-    metadata: {
-      ...previous?.metadata,
-      ...metadata,
-    },
+    metadata: storedMetadata,
   };
 
   for (const key of ["idleTimeoutMs", "maxAgeMs"] as const) {

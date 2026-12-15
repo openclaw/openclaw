@@ -380,6 +380,19 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toMatchObject([lifecycle]);
   });
 
+  it("reports a binding's current lifetime after a setter changes the one it was bound with", async () => {
+    const manager = await createManager({ accountId: "bound-lifetime" });
+    const targetSessionKey = "agent:main:subagent:bound-lifetime";
+    const bound = await bind(manager.accountId, targetSessionKey, {
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 0 },
+    });
+    expect(bound.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+    await setIdleTimeout({ accountId: manager.accountId, targetSessionKey, idleTimeoutMs: 60_000 });
+    expect(
+      getSessionBindingService().resolveByConversation(bound.conversation)?.metadata,
+    ).toMatchObject({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
+  });
+
   it("rechecks later expiry candidates after a synchronous SDK touch", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     installThreadBindingStore(fixture.store, true);

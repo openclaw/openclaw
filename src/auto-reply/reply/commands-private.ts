@@ -1,10 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
-  setChannelConversationBindingMaxAgeBySessionKeyAsync,
-} from "../../channels/plugins/conversation-bindings.js";
-import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -103,9 +98,8 @@ async function startPrivateSession(
   if (!created.ok) {
     return failedSwitch("on", created.error.message, "Your current session is unchanged.");
   }
-  let binding: SessionBindingRecord;
   try {
-    binding = await bindings.bind({
+    await bindings.bind({
       targetSessionKey: created.key,
       targetKind: "session",
       placement: "current",
@@ -121,36 +115,6 @@ async function startPrivateSession(
     });
   } catch (error) {
     return failedSwitch("on", formatErrorMessage(error), "Your current session is unchanged.");
-  }
-  const lifecycle = getChannelPlugin(conversation.channel)?.conversationBindings;
-  if (lifecycle?.setIdleTimeoutBySessionKeyAsync || lifecycle?.setIdleTimeoutBySessionKey) {
-    const pin = {
-      channelId: conversation.channel,
-      targetSessionKey: created.key,
-      accountId: conversation.accountId,
-    };
-    const idle = await setChannelConversationBindingIdleTimeoutBySessionKeyAsync({
-      ...pin,
-      idleTimeoutMs: 0,
-    });
-    const maxAge = await setChannelConversationBindingMaxAgeBySessionKeyAsync({
-      ...pin,
-      maxAgeMs: 0,
-    });
-    if (idle.length === 0 || maxAge.length === 0) {
-      await (previous
-        ? restoreBinding(conversation, returnBindingOf(previous))
-        : bindings.unbind({
-            bindingId: binding.bindingId,
-            scope: binding.conversation,
-            reason: "private-on-failed",
-          }));
-      return failedSwitch(
-        "on",
-        "the private binding could not be kept until /private off",
-        "Your current session is unchanged.",
-      );
-    }
   }
   return commandReply(PRIVATE_ON_REPLY);
 }
@@ -199,11 +163,13 @@ async function closePrivateSession(
 type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata">;
 
 function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
-  return {
-    targetSessionKey: record.targetSessionKey,
-    targetKind: record.targetKind,
-    ...(record.metadata ? { metadata: record.metadata } : {}),
-  };
+  const {
+    lastActivityAt: _lastActivityAt,
+    webhookId: _webhookId,
+    webhookToken: _webhookToken,
+    ...metadata
+  } = record.metadata ?? {};
+  return { targetSessionKey: record.targetSessionKey, targetKind: record.targetKind, metadata };
 }
 
 function readReturnBinding(value: unknown): ReturnBinding | undefined {

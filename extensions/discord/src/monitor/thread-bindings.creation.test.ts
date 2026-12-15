@@ -285,6 +285,29 @@ it("refreshes legacy ACP-coerced ordinary bindings without dropping target metad
   });
 });
 
+it("binds a DM with the lifetime requested in metadata", async () => {
+  const manager = await createTestThreadBindingManager();
+  const targetSessionKey = "agent:main:private:lifetime";
+  try {
+    const bound = await service.bind({
+      targetSessionKey,
+      targetKind: "session",
+      conversation,
+      placement: "current",
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 0, label: "private" },
+    });
+    expect(manager.getByThreadId("user:123")).toMatchObject({
+      idleTimeoutMs: 0,
+      maxAgeMs: 0,
+      label: "private",
+    });
+    expect(manager.getByThreadId("user:123")?.metadata).not.toHaveProperty("idleTimeoutMs");
+    expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+  } finally {
+    await manager.unbindBySessionKey({ targetSessionKey, sendFarewell: false });
+  }
+});
+
 it("forwards classification facts/current authority and refuses native creation on failure", async () => {
   await createTestThreadBindingManager();
   const assertCurrent = vi.fn();
