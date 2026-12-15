@@ -64,7 +64,25 @@ async function main() {
   }
   for (const { pnpmArgs, receipts } of [
     {
-      pnpmArgs: ["test", handoff, "--maxWorkers=1", "--reporter=verbose"],
+      pnpmArgs: isolated
+        ? [
+            "exec",
+            "node",
+            "scripts/run-vitest.mjs",
+            "--isolated-image",
+            (await import("./lib/vitest-isolated.mts")).isolatedControlUiImage,
+            "--isolated-runtime=" +
+              (await import("./lib/test-runtime.mts")).resolveTestRuntime(env),
+            "run",
+            "--config",
+            "test/vitest/vitest.ui.config.ts",
+            "--configLoader",
+            "runner",
+            handoff,
+            "--maxWorkers=1",
+            "--reporter=verbose",
+          ]
+        : ["test", handoff, "--maxWorkers=1", "--reporter=verbose"],
       receipts: ["handoff/unchanged", "handoff/stopped", "handoff/replaced"],
     },
     {
