@@ -207,6 +207,10 @@ it.each([
               throw new Error("Missing registered decision SDK");
             }
             await import("./decision-inference.js");
+            await harness.warmRegisteredDecisionProvider(registry, "openrouter", {
+              id: modelId,
+              baseUrl,
+            });
             const options = () =>
               harness.decisionOptions({
                 agentId: "main",
