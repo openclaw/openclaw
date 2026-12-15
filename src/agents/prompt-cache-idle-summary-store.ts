@@ -85,13 +85,19 @@ export function restoreHeldIdleSummary(params: {
   const { key, target, entry, row } = params;
   const current = held.get(key, target);
   const stored = entry?.idleSummary;
+  // Settings that turn idle summaries off retire a held or stored one even when no request
+  // boundary runs; a summary mid-append settles through its own recovery.
+  if (isIdleSummaryDisabled(params.config) && !current?.pendingAppend) {
+    if (current) {
+      held.discard(key, current);
+    }
+    if (!current?.row && isStoredIdleSummary(stored)) {
+      void write(row, { idleSummary: undefined });
+    }
+    return undefined;
+  }
   if (current || !target || !isStoredIdleSummary(stored)) {
     return current;
-  }
-  // Settings that turn idle summaries off retire a stored one even when no request boundary runs.
-  if (isIdleSummaryDisabled(params.config)) {
-    void write(row, { idleSummary: undefined });
-    return undefined;
   }
   // The request boundary checks it against the transcript and settings before applying it, and
   // discards it otherwise.

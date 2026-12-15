@@ -561,6 +561,24 @@ describe("idle return", () => {
     );
   });
 
+  it("measures the threshold by the final request's prompt, not the turn's billed total", () => {
+    const history = session();
+    // Several iterations billed 160k in total; the final request sent 100k.
+    Object.assign(history.at(-1)!, {
+      usage: {
+        ...Reflect.get(history.at(-1)!, "usage"),
+        contextUsage: { state: "available", promptTokens: 100_000, totalTokens: 101_000 },
+      },
+    });
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...history, userTurn("hi")], history.length, later)).toBeUndefined();
+    // Without a measurement the billed prompt still decides.
+    Object.assign(history.at(-1)!, {
+      usage: { ...Reflect.get(history.at(-1)!, "usage"), contextUsage: undefined },
+    });
+    expect(idleView([...history, userTurn("hi")], history.length, later)?.idle).toBe(true);
+  });
+
   it("keeps the full history when the last prompt was small", () => {
     const history = session();
     large(history.at(-1)!, 120_000);

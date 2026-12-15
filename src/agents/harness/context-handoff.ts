@@ -13,6 +13,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
+import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Hard ceiling for a switch view. */
 const HANDOFF_CEILING_BYTES = 64_000;
@@ -659,9 +660,9 @@ export function selectSwitchView(params: {
     ) {
       return false;
     }
-    const usage = reply.usage;
-    const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
-    if (promptTokens < idleReturn.minPromptTokens) {
+    // The final request's prompt, not the turn's billed total across its iterations.
+    const promptTokens = deriveContextPromptTokens({ lastCallUsage: normalizeUsage(reply.usage) });
+    if (promptTokens === undefined || promptTokens < idleReturn.minPromptTokens) {
       return false;
     }
     const lifetimeMs = params.cacheLifetimeMs(

@@ -2584,8 +2584,19 @@ describe("keep-warm eligibility", () => {
           expect(restored.source.entryId).toBe(stillHeld.source.entryId);
           expect(restored.result.summary).toBe(stillHeld.result.summary);
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
-          // Discarding it leaves the row too.
-          promptCacheKeepWarmState.held.discard(key, restored);
+          // Compaction turned off while the Gateway runs: the next request drops the held
+          // summary and its row.
+          const disabled = { agents: { defaults: { compaction: { enabled: false } } } };
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           await vi.waitFor(async () =>
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );
@@ -2598,7 +2609,7 @@ describe("keep-warm eligibility", () => {
               target,
               entry: stored,
               row: sessionRow,
-              config: { agents: { defaults: { compaction: { enabled: false } } } },
+              config: disabled,
             }),
           ).toBeUndefined();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
