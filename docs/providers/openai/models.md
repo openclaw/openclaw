@@ -12,8 +12,8 @@ sidebarTitle: "Models"
 ## GPT-6.2 Astra and Sol
 
 Select `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol` explicitly. Both support
-OpenAI Platform API keys and eligible paid ChatGPT/Codex subscriptions (Plus,
-Pro, Enterprise, and Edu); the selected account catalog decides availability.
+OpenAI Platform API keys and paid ChatGPT/Codex subscriptions. The selected
+account catalog decides availability.
 Adding support does not change an existing model, auth order, or default.
 
 Both accept text and images, with a 1,050,000-token physical context window,
@@ -144,23 +144,23 @@ and [Codex runtime behavior](/plugins/codex-harness/runtime-behavior#automatic-d
 The chat and new-session model controls show a single **Daybreak** toggle when
 the selected model and runtime advertise **Daybreak Blue** or **Daybreak Red**
 for the account. Turning Daybreak off selects **Standard**. A model that requires Daybreak keeps the
-toggle on and disables it once its program is selected. If a saved selection
-needs a different Daybreak program, turn on Daybreak to apply the model's program
-in the same chat. Switching models in the Control UI updates the saved choice
-to the destination's advertised Daybreak program or clears it if the destination
-advertises none. Before sending a turn, the Control UI also repairs a saved choice
-when the catalog confirms it no longer applies. When discovery data is missing
-and the model selection stays the same, the toggle is hidden and existing chat
-and draft choices are preserved. Saved preferences remain scoped to the
-authenticated user and agent.
+toggle on and disables it once its program is selected. Unsupported Daybreak
+choices stay hidden. Model changes, new-session drafts, and turn preparation
+repair incompatible choices using the selected account's model and runtime
+capabilities. Standard-only models select Standard explicitly, rather than
+re-inheriting an incompatible default. Missing discovery data preserves existing
+choices; it does not grant Daybreak access. Saved preferences remain scoped to
+the authenticated user and agent.
 
 An unset session choice follows the configured model/agent Access default. Without
-a configured default, supported OpenAI routes use Standard, except that a model whose
-advertised programs exclude Standard uses its one Daybreak program: cyber models
-advertise only Daybreak Red, so they default to Red. An explicit session
+a configured default, supported OpenAI routes use Standard. Compatibility repair
+only downgrades to a lower permitted level (`daybreak_red` to `daybreak_blue` or
+`standard`, `daybreak_blue` to `standard`); it never escalates to Daybreak Red or
+upgrades an incompatible lower selection. Models that advertise only Daybreak Red
+require an explicit Daybreak Red selection. A compatible session
 choice overrides the default. An explicit empty model setting
-`accessPrograms: {}` retains provider/native inheritance. A stale saved choice
-can fail before submission. Follow the error's guidance for the selected model.
+`accessPrograms: {}` retains provider/native inheritance. Unknown or unavailable
+account capabilities retain existing access checks; they do not grant access.
 
 The session choice survives `/new` and session reset, and is inherited by a fork
 unless replaced. Changes affect the next admitted turn, not an already-running
@@ -169,12 +169,12 @@ requester's saved Access; pass
 [`cyberAccessProgram`](/tools/subagents/tool-reference#tool-parameters) to choose
 a program for the child explicitly.
 
-Daybreak applies only to OpenAI models. When a chat with a saved Blue or Red
-choice runs a different provider, for example after a model change, a fallback,
-or a Claude CLI turn, that turn uses Standard and the chat shows a one-time
-notice. The saved choice is kept and applies again when the chat returns to an
-OpenAI model. OpenAI models still fail visibly when their runtime or account
-cannot use the selected program.
+Daybreak applies only to OpenAI models. A different provider or CLI turn uses
+Standard while preserving the saved choice for a return to OpenAI. CLI runtimes
+keep their native settings. Automatic Access changes produce a one-time **System**
+notice, for example: “Access level `blue` not available on this model, falling back
+to `standard`.” The notice survives reload and stays out of model context.
+Unknown capabilities retain existing access checks.
 
 An operator admitted with `operator.admin` can use eligible programs when the role
 omits `accessPrograms`. An explicit
@@ -191,8 +191,8 @@ Codex uses its supported turn-scoped access-program parameter. This OpenClaw
 integration supports explicit native programs with ChatGPT subscription and
 Platform API-key authentication. The managed Codex runtime enables API-key access
 programs by default; an explicitly disabled native feature remains authoritative.
-Native Codex checks its authenticated `model/list` access-program metadata before
-submitting a Daybreak turn. A stale saved selection fails visibly before submission.
+Native Codex checks authenticated `model/list` capabilities and repairs incompatible
+saved selections before submission.
 
 Entitlement comes only from authenticated `available_access_programs.cyber`
 metadata (or native Codex's `availableAccessPrograms.cyber`), scoped to the selected
@@ -225,14 +225,13 @@ the provider enforces entitlement on every actual request.
 For the OpenClaw runtime on an official OpenAI Platform or ChatGPT subscription
 Responses endpoint, set the selected
 model's `params.accessPrograms.cyber` to `standard`, `daybreak_blue`, or
-`daybreak_red`. Omitting the setting defaults supported routes to Standard, or to
-the model's one advertised Daybreak program when the account's metadata for that
-model excludes Standard; use
+`daybreak_red`. Omitting the setting defaults supported routes to Standard; use
 `accessPrograms: {}` to retain OpenAI's model/account/project defaults. Neither `accessPrograms` nor `cyber` accepts
 `null`. Native Codex also accepts this model setting on ChatGPT authentication,
 with the session override taking precedence. This setting never grants access.
-An explicit incompatible program or missing entitlement returns the provider
-error; OpenClaw does not silently switch to standard safeguards.
+Known incompatible higher choices downgrade with a System notice. Missing entitlement
+and lower selections on Red-only models still fail; compatibility repair never escalates
+or grants access.
 
 Daybreak and speed are separate request settings. For example, an approved
 account using the publicly documented GPT-6.1 Sol route can request:

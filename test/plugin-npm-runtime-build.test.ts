@@ -67,7 +67,6 @@ function readSource(packageDir: string, file: string) {
 function copyPluginBuildFixture(plugin: string) {
   const source = path.join(repoRoot, "extensions", plugin);
   const packageDir = path.join(tempDirs.make("openclaw-plugin-runtime-package-"), plugin);
-  // Source packages are also pnpm dependencies; never rebuild their shared dist during tests.
   fs.cpSync(source, packageDir, {
     recursive: true,
     filter: (file) => !["dist", "node_modules"].includes(path.basename(file)),
@@ -180,7 +179,6 @@ it.for([
       });
 
       const plan = await buildRuntime(packageDir);
-      // Published runtime proof must not inherit Vitest's source SDK aliases.
       const tsconfigPath = path.join(packageDir, "tsconfig.native.json");
       writeJsonFile(tsconfigPath, {});
       const loaded = await command.run(
@@ -459,8 +457,6 @@ it("builds msteams startup runtime surfaces as CommonJS files", async () => {
     exports: {},
   };
   const require = createRequire(import.meta.url);
-  // Execute the emitted URL expressions and load companions through the host SDK;
-  // hashed inventory chunks are private, while the setup entry remains stable.
   runInNewContext(fs.readFileSync(setupEntryPath, "utf8"), {
     __filename: setupEntryPath,
     __dirname: plan.outDir,

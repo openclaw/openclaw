@@ -8,7 +8,6 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
   spawnCommand,
 }));
 
-// Each case models a new CLI process with its own captured Podman discovery.
 beforeEach(() => {
   vi.resetModules();
 });
@@ -138,8 +137,6 @@ it.each([
             runtime,
           );
 
-        // Global listing still reports target mismatches; selection must not turn a
-        // selected runtime's failed target validation into permission to remove it.
         await expect(sandboxListCommand({ browser: false, json: true }, runtime)).rejects.toThrow(
           "active Podman connection changed",
         );

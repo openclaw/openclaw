@@ -68,7 +68,6 @@ const source = (snapshot: OperatorRunRecoverySnapshot) => ({
   snapshot,
 });
 
-/** Real durable cron owner; only OS process execution is replaced by the watcher fixture. */
 function createCron(storePath: string) {
   return new CronService({
     storePath,
@@ -196,13 +195,7 @@ it("refuses the next native process while retaining sandbox stream payload admis
         {
           operatorSource: source(captured.snapshot),
           streamSandbox: makeCronStreamSandboxTarget({
-            operator: {
-              profileId: profile.id,
-              scopes: ["operator.write"],
-              assignedRole: "isolated",
-              githubLogin: null,
-              gatewayAccessGrant: null,
-            },
+            operatorSource: { kind: "gateway", snapshot: captured.snapshot },
           }),
         },
       );
@@ -352,7 +345,6 @@ it("retains admitted stream grants across payload edits and recovery, but reauth
         {
           operatorSource: source(second.snapshot),
           operatorSourceExecutionRevision: revision,
-          // Even a supplied private snapshot cannot replace the process outside an exec edge.
           streamOperatorSource: second.snapshot,
         },
       );
@@ -409,7 +401,6 @@ it("retains admitted stream grants across payload edits and recovery, but reauth
         stored.state.streamSourceIdentity,
       );
 
-      // A current ordinary Gateway owner may replace the original OCID grant at enable.
       const enabled = await recovered.update(
         stored.id,
         { enabled: true },
@@ -560,7 +551,6 @@ it.each(["revoked", "unavailable"] as const)(
           return;
         }
 
-        // The real owner observes a normal supervised exit, releases its scope, then retries.
         expectDefined(fixture.fake.exits[0], "supervised process exit")(exitResult());
         await settle();
         await fixture.watchers.start(created);

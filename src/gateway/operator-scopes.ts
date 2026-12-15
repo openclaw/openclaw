@@ -40,7 +40,6 @@ export function hasGatewayAdminScope(
   return client?.connect?.scopes?.includes(ADMIN_SCOPE) ?? false;
 }
 
-/** Narrows untrusted auth-token scope entries to the gateway's closed scope set. */
 export function isOperatorScope(value: unknown): value is OperatorScope {
   return typeof value === "string" && KNOWN_OPERATOR_SCOPES.has(value);
 }
@@ -54,7 +53,6 @@ export function normalizeOperatorScopeList(
   return [...new Set(scopes.filter(isOperatorScope))];
 }
 
-/** Authenticated UI administration is separate from browser identity and local execution. */
 export function isGatewayUiAdmin(
   client:
     | {

@@ -1,7 +1,3 @@
-// Warm cron preparation: only synthetic process state, no Gateway or worker load claim.
-// Run: node --import ./scripts/tsx.mjs scripts/perf/cron-store-context-measure.ts
-// Use --module <absolute baseline state.ts> for an unchanged owner with resolved imports.
-// Repeat with --allocations; sampled runs are not CPU evidence. Default: 5 x 5,000 calls.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";

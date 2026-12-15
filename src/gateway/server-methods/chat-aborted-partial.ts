@@ -9,6 +9,8 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { broadcastChatError } from "./chat-broadcast.js";
@@ -24,7 +26,6 @@ export type ChatAbortSessionSnapshot = Result<
   unknown
 >;
 
-/** Prepare fallible transcript metadata before synchronous cancellation can signal a producer. */
 export async function prepareChatAbortSessionSnapshot(
   params: Parameters<typeof loadGatewaySessionEntryReadOnlyInWorker>[0],
 ): Promise<ChatAbortSessionSnapshot> {
@@ -42,7 +43,6 @@ export type QueuedCollectorAbortOutcome = Result<
   ErrorShape
 >;
 
-/** Retain a failed save when a later cancellation or terminal write also fails. */
 export function abortedPartialPersistenceError(
   error: unknown,
   warning: string | undefined,
@@ -56,7 +56,6 @@ export function abortedPartialPersistenceError(
     : new Error(message, { cause: error });
 }
 
-/** Settle already accepted persistence even when a later cancellation effect failed. */
 export async function settleChatAbortPersistence(
   finish: () => Promise<void>,
   failure: { error: unknown } | undefined,
@@ -76,7 +75,6 @@ export async function settleChatAbortPersistence(
   }
 }
 
-/** Snapshot the stopped reply and the session incarnation it belongs to. */
 export function captureAbortedPartial(params: {
   runId: string;
   sessionKey: string;
@@ -99,8 +97,6 @@ export function captureAbortedPartial(params: {
     if (entry?.sessionId !== params.sessionId) {
       throw new Error("Aborted partial transcript session changed before persistence");
     }
-    // Snapshot the incarnation the write targets. Reset can keep the SID, and
-    // the guarded writer rechecks both facts inside its commit transaction.
     return {
       runId,
       abortOrigin,
@@ -114,23 +110,15 @@ export function captureAbortedPartial(params: {
         storePath,
         config: cfg,
         message: params.text,
-        idempotencyKey: `${runId}:assistant`,
+        idempotencyKey: chatAbortMessageKey(runId),
         abortMeta: { aborted: true, origin: abortOrigin, runId },
       },
     } as const;
   } catch (error) {
-    // Preparation is fallible metadata I/O, never a prerequisite for cancellation.
     return { runId, abortOrigin, ok: false, error } as const;
   }
 }
 
-/**
- * Arms one fallback save for a stopped reply when the run's producer starts, so every Stop
- * route (Stop, `/stop`, access loss, parent cascade, reset) keeps the streamed partial without
- * each one capturing it. The save waits for the producer, so a native transcript row wins
- * (the transcript owner skips the fallback when the run already has a settled reply). Only
- * direct aborts save: a restart resumes or owns its own write, and a timeout owns its outcome.
- */
 export function armAbortedPartialFallback(params: {
   context: Pick<
     GatewayRequestContext,
@@ -144,11 +132,9 @@ export function armAbortedPartialFallback(params: {
   >;
   runId: string;
   entry: RpcSourceRef;
-  /** The live producer; its signal or the source input's signal may carry the abort. */
   producer: {
     abortSignal: AbortSignal;
     completed: Promise<unknown>;
-    /** Lets the producer's owner join the save into its own terminal settlement. */
     onSave?: (save: Promise<unknown>) => void;
   };
 }): void {
@@ -162,14 +148,12 @@ export function armAbortedPartialFallback(params: {
     if (fired) {
       return;
     }
-    // Each signal is judged by its own reason: restarts and timeouts own their outcome.
     if (!isAgentRunDirectAbortReason(reason)) {
       return;
     }
     fired = true;
     disarm();
     try {
-      // Abort listeners run inside cancellation, before the Stop path clears this buffer.
       const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
       if (!text?.trim()) {
         return;
@@ -178,12 +162,9 @@ export function armAbortedPartialFallback(params: {
       const target = entry.input.target;
       const abortOrigin: ChatAbortOrigin =
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
-      // Resolves to the user-visible warning when the partial was not saved.
-      const save = context.trackExecution(async () => {
+      const savePartial = async () => {
         let warning: string | undefined;
         try {
-          // Session mutations wait for this source work, so the incarnation read here is
-          // still the stopped run's own (a reset rotates only after the save settles).
           const session = prepareChatAbortSessionSnapshot({
             cfg: context.getRuntimeConfig(),
             key: sessionKey,
@@ -215,7 +196,6 @@ export function armAbortedPartialFallback(params: {
           const { persistAbortedPartial } = await import("./chat-transcript-persistence.js");
           warning = await persistAbortedPartial({ context, snapshot, producerSettled: true });
         } catch (error) {
-          // A failed save never turns a clean Stop into a source failure.
           context.logGateway.warn(
             `chat.abort deferred transcript append failed: ${formatErrorMessage(error)}`,
           );
@@ -239,13 +219,12 @@ export function armAbortedPartialFallback(params: {
           }
         }
         return warning;
-      });
+      };
+      const save = context.trackExecution(() => runInDetachedAsyncContext(savePartial));
       entry.adapter.abortedPartialSave = save;
-      // The source settles only after this save, so reset, delete and the next turn wait for it.
       trackSessionControllerSourceWork(entry.input, save);
       producer.onSave?.(save);
     } catch (error) {
-      // Saving the partial is never a prerequisite for cancellation.
       context.logGateway.warn(`chat.abort partial capture failed: ${formatErrorMessage(error)}`);
     }
   };
@@ -259,7 +238,6 @@ export function armAbortedPartialFallback(params: {
       signal.removeEventListener("abort", listener);
     }
   };
-  // A finished producer published its own terminal; a later abort has nothing to save.
   void producer.completed.then(disarm, disarm);
 }
 

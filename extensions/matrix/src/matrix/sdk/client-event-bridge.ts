@@ -22,8 +22,6 @@ export function registerMatrixClientBridge(params: {
   let initialSyncComplete = false;
   const joinTransitions = new WeakSet<MatrixEvent>();
   params.client.on(RoomEvent.MyMembership, (room, membership, previousMembership) => {
-    // The SDK records transitions before raw events. Missing prev_content alone
-    // cannot distinguish a new join from state replay or a profile update.
     if (!initialSyncComplete || membership !== "join" || previousMembership === "join") {
       return;
     }
@@ -73,10 +71,8 @@ export function registerMatrixClientBridge(params: {
     }
   });
 
-  // Some SDK invite transitions are surfaced as room lifecycle events instead of raw timeline events.
   params.client.on(ClientEvent.Room, params.emitMembershipForRoom);
   params.client.on(ClientEvent.Sync, (state, prevState, data) => {
-    // CATCHUP can precede the first successful sync after startup connection errors.
     initialSyncComplete ||= state === SyncState.Prepared || state === SyncState.Syncing;
     const error = data?.error;
     const fromCache = data?.fromCache === true;

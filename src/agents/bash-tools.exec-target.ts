@@ -20,7 +20,6 @@ export function resolveRequestedExecTarget(params: { host?: unknown; node?: unkn
   return "node";
 }
 
-/** Returns true when a per-call target override is allowed by configured policy. */
 export function isRequestedExecTargetAllowed(params: {
   configuredTarget: ExecTarget;
   requestedTarget: ExecTarget;
@@ -34,7 +33,6 @@ export function isRequestedExecTargetAllowed(params: {
   );
 }
 
-/** Resolves configured/requested/elevated exec target into an effective host. */
 export function resolveExecTarget(params: {
   configuredTarget?: ExecTarget;
   requestedTarget?: ExecTarget | null;
@@ -53,7 +51,6 @@ export function resolveExecTarget(params: {
       new Error("Elevated execution is unavailable because this session requires a sandbox."),
     );
   }
-  // Session isolation outranks every agent, session, and request-scoped host preference.
   const configuredTarget = sandboxRequired ? "auto" : (params.configuredTarget ?? "auto");
   const requestedTarget =
     params.requestedTarget === "auto" ? null : (params.requestedTarget ?? null);
@@ -103,7 +100,6 @@ export function resolveExecTarget(params: {
   };
 }
 
-// Preparation and execution must interpret elevation identically before host policy runs.
 export function resolveExecElevatedMode(
   defaults: ExecToolDefaults | undefined,
   requested: unknown,
@@ -135,11 +131,14 @@ export function resolveExecHost(
   }).effectiveHost;
 }
 
-/** Foreground cancellation joins the local supervisor; remote/detached work has another owner. */
 export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): boolean {
   try {
     const params = asNonArrayRecord(args);
-    if (params.background === true) {
+    if (
+      params.background === true ||
+      defaults?.allowBackground === false ||
+      defaults?.processToolAvailabilityRef?.value === false
+    ) {
       return false;
     }
     const host = resolveExecHost(params, defaults);
@@ -148,7 +147,6 @@ export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): bo
       (host === "sandbox" && Boolean(defaults?.sandbox?.prepareProcessCleanup))
     );
   } catch {
-    // The execution owner reports target-policy refusals through the normal tool result.
     return false;
   }
 }

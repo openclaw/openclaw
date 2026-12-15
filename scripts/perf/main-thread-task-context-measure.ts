@@ -1,13 +1,3 @@
-/**
- * node --expose-gc --import tsx scripts/perf/main-thread-task-context-measure.ts
- *   --baseline /path/to/baseline-owner.ts --fixture /path/to/synthetic-workspace
- * Five serial A1/B/A2 controls; --allocations measures sampled bytes separately.
- * --scenario named-promises --concurrency 20 --stores 21 models busy async contexts.
- * --max-owner-bytes 2 with --allocations checks the candidate continuation allocation budget.
- * --stall-ms 1200 instead injects native staging delay and reports real CPU samples.
- * Run native profiling in an isolated child with a timeout (Darwin profiler risk).
- * The baseline owner must retain its source imports. No production data is read.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
@@ -84,7 +74,6 @@ if (values.allocations) {
 }
 try {
   if (stallMs) {
-    // Instrument only this isolated probe's native owner; never mutate the package on disk.
     const native: {
       getNativeBinding(name: string): { createStagedFile: (...args: unknown[]) => unknown };
     } = await import(new URL("native.js", import.meta.resolve("@openclaw/fs-safe/root")).href);

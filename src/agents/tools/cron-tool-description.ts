@@ -1,6 +1,5 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
-// Example quoted in the description: a quiet check, one model turn only on a change.
 const TRIGGER_EXAMPLE = `{action:"add",job:{name:"Site watch",schedule:{kind:"every",everyMs:300000},trigger:{script:"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"},payload:{kind:"agentTurn",message:"Tell the user the site check result below."}}}`;
 
 export function buildCronToolDescription(params: {
@@ -10,7 +9,6 @@ export function buildCronToolDescription(params: {
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
   allowCommandJobs?: boolean;
-  /** A Gateway or owner-agent default destination routes announce jobs that name no route. */
   defaultDestinationConfigured?: boolean;
 }): string {
   if (params.selfRemoveOnly) {
@@ -57,7 +55,7 @@ SCHEDULE: for local times use the requested zone or this turn's sender_time_zone
 
 TARGET: "current" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). "isolated" = fresh session. "main" = heartbeat lane with payload {kind:"systemEvent",text}. "session:<key>" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget "session:<your session key from Runtime>" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated "session:<name>". Pacing {min?,max?} + next_check in:"15m" inside the run sets a dynamic cadence.
 
-DELIVERY: omitted = announce the final result to ${resultRoute}. channel/to/accountId/threadId pick another destination; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
+DELIVERY: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
 
 AUTHORING: keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.
 

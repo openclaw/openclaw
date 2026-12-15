@@ -25,6 +25,7 @@ import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SQLITE_WORKER_MAX_RESULT_BYTES } from "../infra/sqlite-worker-contract.js";
 import { holdForeignWriter } from "../infra/sqlite-worker-shared-state-admission.test-support.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
   appendMemoryHostEvent,
   readMemoryHostEventRecords,
@@ -34,6 +35,7 @@ import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support
 import { createDeferredCore } from "../shared/deferred.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
+import * as stateReader from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -57,6 +59,7 @@ import {
 import { PLUGIN_STATE_NAMESPACE_MAX_BYTES } from "./plugin-state-store.kernel.js";
 import { seedPluginStateEntriesForTests } from "./plugin-state-store.test-helpers.js";
 import { PluginStateStoreError } from "./plugin-state-store.types.js";
+import { listPluginStateInKeyRangeInWorker } from "./plugin-state-worker-client.js";
 import { executePluginStateCommand } from "./plugin-state.worker.js";
 
 const it = stateTest("plugin-state-worker");
@@ -136,7 +139,6 @@ it.for([false, true])(
       expect(await store.lookup("key")).toBe("persisted");
     }
     const databasePath = resolveOpenClawStateSqlitePath(state.env);
-    // Deliberate disk corruption without a host reader: inspection must use private durable bytes.
     const writer = new DatabaseSync(databasePath);
     try {
       writer
@@ -183,7 +185,6 @@ it("checks cross-namespace leases in the write transaction", async ({ state }) =
       conditions: [{ namespace: "head", key: "writer", comparison }],
     });
 
-  // The released synchronous writer can replace a lease after async preparation.
   const legacy = syncKeyedStore<string>("lease-test", "head", { ...options });
   legacy.register("writer", "replacement-owner");
   expect(await link(lease.comparison)).toEqual({ status: "conflict", current: previous });
@@ -460,7 +461,6 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
         throw new Error("Plugin operation settled before worker dispatch");
       }),
     ]);
-    // The dispatched operation must revalidate authority after acquiring the native writer.
     owner.revoke();
     foreign.release();
     await expect(pending).resolves.toMatchObject({
@@ -477,7 +477,6 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
     owner.restore();
   }
   expect(await store.lookup("workspace")).toBe("owner");
-  // Claim the actual writer lock before closing the worker to prove refusal rolled back.
   const nextOwner = holdForeignWriter(captured);
   nextOwner.close();
   await expect(execute()).resolves.toEqual({ status: "applied" });
@@ -621,7 +620,6 @@ it.for(["created_at", "expires_at"] as const)(
     expect(() => sync.entries()).toThrowError(expect.objectContaining(corrupt));
     await expect(store.entries()).rejects.toMatchObject(corrupt);
 
-    // Raw fault injection starts a new owner lifecycle, outside the publication contract.
     await closeOpenClawStateDatabaseAsync();
     updateRow(pluginId, namespace, "unsafe", column, 9223372036854775807n);
     const { db } = openOpenClawStateDatabase();
@@ -643,7 +641,9 @@ it.for(["created_at", "expires_at"] as const)(
   },
 );
 
-it("returns complete entries and bulk values beyond a broker frame", async ({ state: _state }) => {
+it("rejects oversized enumeration while preserving keyed and bulk reads", async ({
+  state: _state,
+}) => {
   const namespace = "large-reads";
   const payloadBytes = 900_000;
   const count = Math.ceil(SQLITE_WORKER_MAX_RESULT_BYTES / payloadBytes) + 1;
@@ -664,9 +664,12 @@ it("returns complete entries and bulk values beyond a broker frame", async ({ st
   await closeOpenClawStateDatabaseAsync();
   const store = openStore<string>("slack", namespace, { maxEntries: count });
   const observation = observeHostDataSql();
-  const entries = await store.entries();
-  expect(serialize(entries).byteLength).toBeGreaterThan(SQLITE_WORKER_MAX_RESULT_BYTES);
-  expect(entries.map((entry) => entry.value)).toEqual(values);
+  await expect(store.entries()).rejects.toMatchObject({
+    code: "PLUGIN_STATE_LIMIT_EXCEEDED",
+    operation: "entries",
+    message: expect.stringContaining("key range"),
+  });
+  await expect(store.lookup(keys[0]!)).resolves.toBe(values[0]);
   const request = [...keys.toReversed(), keys[0]!];
   const results = await store.lookupMany(request);
   expect(serialize(results).byteLength).toBeGreaterThan(SQLITE_WORKER_MAX_RESULT_BYTES);
@@ -674,6 +677,53 @@ it("returns complete entries and bulk values beyond a broker frame", async ({ st
     [...values.toReversed(), values[0]].map((value) => ({ ok: true, value })),
   );
   expectNoSql(observation.calls);
+});
+
+it("reports worker memory exhaustion as a read failure", async ({ state: _state }) => {
+  const namespace = "worker-memory";
+  seed("slack", namespace, [{ key: "entry", value: "available" }]);
+  const cause = new WorkerTaskError("Worker terminated", "unavailable", {
+    cause: Object.assign(new Error("JS heap out of memory"), {
+      code: "ERR_WORKER_OUT_OF_MEMORY",
+    }),
+  });
+  vi.spyOn(stateReader, "executeExistingOpenClawStateRead").mockRejectedValueOnce(cause);
+  const store = openStore<string>("slack", namespace);
+  await expect(withArtifactPreservingStateReads(() => store.entries())).rejects.toMatchObject({
+    code: "PLUGIN_STATE_READ_FAILED",
+    operation: "entries",
+    message: "The plugin state worker exceeded its memory limit.",
+    cause,
+  });
+});
+
+it("keeps filtered pages readable across values SQLite JSON cannot match exactly", async ({
+  state: _state,
+}) => {
+  const scope = { pluginId: "slack", namespace: "deep-json" };
+  const nested: unknown = JSON.parse(`${"[".repeat(1_001)}null${"]".repeat(1_001)}`);
+  seed(scope.pluginId, scope.namespace, [
+    { key: "a", value: { nested, threadId: "other" } },
+    { key: "b", value: { nested, threadId: "target" } },
+    { key: "c", value: { threadId: "\ud800" } },
+    { key: "d", value: { "threadId\u0000alias": "other", threadId: "nul-key" } },
+  ]);
+  const range = {
+    ...scope,
+    keyStartInclusive: "a",
+    keyEndExclusive: "e",
+    limit: 1,
+    valueFilter: { path: "$.threadId", equals: "target" },
+  };
+  const run = (params: typeof range) =>
+    listPluginStateInKeyRangeInWorker(params).then((entries) => entries.map(({ key }) => key));
+  await expect(run(range)).resolves.toEqual(["b"]);
+  await expect(
+    run({ ...range, valueFilter: { ...range.valueFilter, equals: "\ud800" } }),
+  ).resolves.toEqual(["c"]);
+  await expect(
+    run({ ...range, valueFilter: { ...range.valueFilter, equals: "nul-key" } }),
+  ).resolves.toEqual(["d"]);
 });
 
 it("preserves ordered claims, scalar equality, expiry, and corrupt JSON errors", async ({
@@ -761,6 +811,33 @@ it("bounds cold namespace payloads without dropping physically present expired r
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL complete plugin-state views", () => {
   useMixedAgentPair("postgres", "postgres");
+
+  it("pages matching values across rows PostgreSQL cannot represent as jsonb", async () => {
+    const scope = { pluginId: "pg-namespace", namespace: "filtered" };
+    withEngineStoreAdmission(() =>
+      seed(scope.pluginId, scope.namespace, [
+        { key: "a", value: { binding: { threadId: "other" }, instructions: "\u0000" } },
+        { key: "b", value: { binding: { threadId: "target" }, instructions: "\ud800" } },
+        { key: "c", value: { binding: { threadId: "target" } } },
+        { key: "d", value: { binding: { threadId: "other" }, instructions: "\u0000" } },
+        { key: "e", value: { binding: { threadId: "target\u0000suffix" } } },
+      ]),
+    );
+    const range = {
+      ...scope,
+      keyStartInclusive: "a",
+      keyEndExclusive: "f",
+      limit: 1,
+      valueFilter: { path: "$.binding.threadId", equals: "target" },
+    };
+    const run = (params: typeof range & { order?: "desc" }) =>
+      listPluginStateInKeyRangeInWorker(params).then((entries) => entries.map(({ key }) => key));
+    await expect(run(range)).resolves.toEqual(["b"]);
+    await expect(run({ ...range, order: "desc" })).resolves.toEqual(["c"]);
+    await expect(
+      run({ ...range, valueFilter: { ...range.valueFilter, equals: "target\u0000suffix" } }),
+    ).resolves.toEqual(["e"]);
+  });
 
   it("bounds cold buffered loads and serves committed writes and operation snapshots without rereads", async () => {
     const scope = { pluginId: "pg-namespace", namespace: "bounded" };

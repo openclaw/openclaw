@@ -37,7 +37,6 @@ it.each([
   const databasePath = createTempDatabasePath("CREATE TABLE probe(value);");
   const stagingRoot = tempDirs.make("sqlite-snapshot-capacity-");
   const original = fs.readFileSync(databasePath);
-  // Advertise the reported database size without allocating or reading gigabytes in this fixture.
   const stat = fs.statSync.bind(fs);
   vi.spyOn(fs, "statSync").mockImplementation((...args) => {
     const result = stat(...args);
@@ -104,20 +103,17 @@ it.each(["overwrite WAL", "WAL-only growth"] as const)(
     const statfs = vi
       .spyOn(fs, "statfsSync")
       .mockReturnValue(Object.assign({}, space, { bsize: 1, bavail: logicalBytes - pageSize }));
-    // A native image includes pages committed only to WAL, not just current main-file bytes.
     await expect(
       prepareSqliteReadOnlyLocationInProcess(databasePath, stagingRoot),
     ).rejects.toBeInstanceOf(SqliteSnapshotCapacityError);
     expect(fs.readdirSync(stagingRoot)).toEqual([]);
 
     statfs.mockReturnValue(Object.assign({}, space, { bsize: 1, bavail: availableBytes }));
-    // A physical family copy still needs space for every retained WAL frame.
     await expect(
       prepareSqliteReadOnlyCopyInProcess(databasePath, stagingRoot),
     ).rejects.toBeInstanceOf(SqliteSnapshotCapacityError);
     expect(fs.readdirSync(stagingRoot)).toEqual([]);
 
-    // The same volume has room for both the logical native image and its compacted output.
     await createVerifiedSqliteSnapshot({ sourcePath: databasePath, targetPath });
     using snapshot = new sqlite.DatabaseSync(targetPath, { readOnly: true });
     expect(

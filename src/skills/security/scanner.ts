@@ -9,7 +9,8 @@ import { FsSafeError, readLocalFileSafely } from "../../infra/fs-safe.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { statIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../security/scan-paths.js";
-import { collectCapabilityCalls } from "./capability-references.js";
+import { escapeRegExp } from "../../shared/regexp.js";
+import { type CodeRegion, findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
 
 const LITERAL_SECRET_PATTERN =
   /\b(?:sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])|-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----\r?\n(?=(?:[A-Za-z0-9+/=]\r?\n?){48,}-----END \1-----)(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----/;
@@ -58,6 +59,8 @@ const SCANNABLE_EXTENSIONS = new Set([
   ".tsx",
 ]);
 
+const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown"]);
+
 const DEFAULT_MAX_SCAN_FILES = 500;
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LINE_RULE_FINDINGS_PER_RULE = 32;
@@ -81,6 +84,17 @@ type CollectedScannableFiles = {
 
 export function isScannable(filePath: string): boolean {
   return SCANNABLE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
+function findMarkdownCodePayloads(source: string): CodeRegion[] | undefined {
+  try {
+    return findCodeRegions(source, { includeFenceBounds: true }).map((region) => ({
+      start: region.fence?.openEnd ?? region.start,
+      end: region.fence?.closeStart ?? region.end,
+    }));
+  } catch {
+    return undefined;
+  }
 }
 
 function fileScanIdentity({ dev, ino, size, mtimeMs, ctimeMs }: Stats): FileScanIdentity {
@@ -108,12 +122,10 @@ type LineRule = {
   severity: SkillScanSeverity;
   message: string;
   pattern: RegExp;
-  /** If set, the rule only fires when the *full source* also matches this pattern. */
   requiresContext?: RegExp;
 };
 
 type SourceRule = LineRule & {
-  /** If set, secondary context must be within this many lines of the primary match. */
   requiresContextWindowLines?: number;
 };
 
@@ -122,7 +134,6 @@ const LINE_RULES: LineRule[] = [
     ruleId: "dangerous-exec",
     severity: "critical",
     message: "Shell command execution detected (child_process)",
-    // Capture the method in group 1 for direct calls and group 2 for computed calls.
     pattern:
       /\b(exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(|["'](exec|execSync|spawn|spawnSync|execFile|execFileSync)["']\s*\]\s*\(/,
     requiresContext: /child_process/,
@@ -209,11 +220,76 @@ const SKILL_CONTENT_RULES: SourceRule[] = [
   },
 ];
 
-// Retain the conventional child_process names alongside proven namespace aliases.
+const CHILD_PROCESS_EXEC_METHODS = new Set([
+  "exec",
+  "execSync",
+  "spawn",
+  "spawnSync",
+  "execFile",
+  "execFileSync",
+]);
+
+type ChildProcessBindings = {
+  methodAliases: Set<string>;
+  namespaceAliases: Set<string>;
+};
+
+function collectChildProcessBindings(source: string): ChildProcessBindings {
+  const methodAliases = new Set<string>();
+  const namespaceAliases = new Set<string>();
+
+  const esmNamed = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["']/g;
+  const esmDefault = /\bimport\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
+  const esmNamespace = /\bimport\s*\*\s*as\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
+  const cjsDestructured =
+    /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
+  const cjsNamespace =
+    /\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
+
+  const collectSpecifiers = (specText: string): void => {
+    for (const rawSpec of specText.split(",")) {
+      const spec = rawSpec.trim();
+      const asMatch = spec.match(/^(\w+)\s+(?:as)\s+(\w+)$/) ?? spec.match(/^(\w+)\s*:\s*(\w+)$/);
+      if (asMatch?.[1] && asMatch[2]) {
+        if (CHILD_PROCESS_EXEC_METHODS.has(asMatch[1])) {
+          methodAliases.add(asMatch[2]);
+        }
+      }
+    }
+  };
+
+  for (const pattern of [esmNamed, cjsDestructured]) {
+    for (const match of source.matchAll(pattern)) {
+      collectSpecifiers(expectDefined(match[1], "child_process import specifiers"));
+    }
+  }
+  for (const pattern of [esmDefault, esmNamespace, cjsNamespace]) {
+    for (const match of source.matchAll(pattern)) {
+      namespaceAliases.add(expectDefined(match[1], "child_process namespace"));
+    }
+  }
+
+  return { methodAliases, namespaceAliases };
+}
+
+function matchAliasedChildProcessCalls(line: string, methodAliases: Set<string>): number[] {
+  const calls: number[] = [];
+  for (const alias of methodAliases) {
+    const pattern = new RegExp(`(?<![\\w.])${escapeRegExp(alias)}\\s*\\(`, "g");
+    for (const callMatch of line.matchAll(pattern)) {
+      calls.push(callMatch.index);
+    }
+  }
+  return calls.toSorted((a, b) => a - b);
+}
+
 const LITERAL_NAMESPACE_RECEIVERS = new Set(["cp", "childProcess", "child_process"]);
 
-function isBenignMemberExecMatch(line: string, match: RegExpExecArray): boolean {
-  // group 1 = direct call command, group 2 = computed-member command.
+function isBenignMemberExecMatch(
+  line: string,
+  match: RegExpExecArray,
+  namespaceAliases: Set<string>,
+): boolean {
   const command = match[1] ?? match[2];
   if (!command) {
     return false;
@@ -221,18 +297,17 @@ function isBenignMemberExecMatch(line: string, match: RegExpExecArray): boolean 
 
   const matchIndex = match.index;
   const charAtMatch = line[matchIndex];
-  let receiverText: string | undefined;
-  // Computed calls require a known receiver for every watched method;
-  // direct calls require it only for .exec, excluding RegExp.exec.
+  let receiver: string | undefined;
   if (charAtMatch === '"' || charAtMatch === "'") {
-    receiverText = line.slice(0, matchIndex).match(/^([\s\S]*?)\s*\[\s*$/)?.[1];
+    receiver = line.slice(0, matchIndex).match(/(\w+)\s*\[\s*$/)?.[1];
   } else if (command === "exec" && matchIndex > 0 && line[matchIndex - 1] === ".") {
-    receiverText = line.slice(0, matchIndex - 1);
+    receiver = line.slice(0, matchIndex - 1).match(/(\w+)\s*$/)?.[1];
   } else {
     return false;
   }
-  const receiver = receiverText?.match(/(\w+)\s*$/)?.[1];
-  return !receiver || !LITERAL_NAMESPACE_RECEIVERS.has(receiver);
+  return (
+    !receiver || (!namespaceAliases.has(receiver) && !LITERAL_NAMESPACE_RECEIVERS.has(receiver))
+  );
 }
 
 function stripCommentsForHeuristics(source: string): string {
@@ -310,8 +385,6 @@ function findSourceRuleMatch(params: {
     return null;
   }
 
-  // Multiline rules cannot match any one line. Preserve the actual match start
-  // so stored findings point at the dangerous text instead of file metadata.
   let line = 1;
   for (let i = 0; i < sourceMatch.index; i++) {
     if (params.source.charCodeAt(i) === 10) {
@@ -325,13 +398,19 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
   const findings: SkillScanFinding[] = [];
   const lines = source.split("\n");
   const heuristicSource = stripCommentsForHeuristics(source);
+  const markdownCode = MARKDOWN_EXTENSIONS.has(path.extname(filePath).toLowerCase())
+    ? findMarkdownCodePayloads(source)
+    : undefined;
 
-  const capabilityCalls = collectCapabilityCalls(source, filePath);
+  const { methodAliases, namespaceAliases } = collectChildProcessBindings(heuristicSource);
 
   for (const rule of LINE_RULES) {
     if (rule.requiresContext && !rule.requiresContext.test(source)) {
       continue;
     }
+
+    const proseExempt = markdownCode && rule.ruleId === "dynamic-code-execution";
+    let lineOffset = 0;
 
     let acceptedMatches = 0;
     let omittedMatches = 0;
@@ -359,9 +438,12 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           rule.pattern.flags.includes("g") ? rule.pattern.flags : `${rule.pattern.flags}g`,
         ),
       );
-      const literalMatchIndexes = new Set<number>();
+      const literalDangerousExecIndexes = new Set<number>();
       for (const match of matches) {
-        if (rule.ruleId === "dangerous-exec" && isBenignMemberExecMatch(line, match)) {
+        if (
+          rule.ruleId === "dangerous-exec" &&
+          isBenignMemberExecMatch(line, match, namespaceAliases)
+        ) {
           continue;
         }
 
@@ -372,16 +454,29 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           }
         }
 
+        if (
+          proseExempt &&
+          match[0].startsWith("eval") &&
+          !isInsideCode(lineOffset + match.index, markdownCode)
+        ) {
+          continue;
+        }
+
         addFinding(line, i + 1);
-        literalMatchIndexes.add(match.index);
+        if (rule.ruleId === "dangerous-exec") {
+          literalDangerousExecIndexes.add(match.index);
+        }
       }
 
-      // Aliases follow literal matches; don't emit a call twice if both patterns match.
-      for (const column of capabilityCalls.get(rule.ruleId)?.get(i + 1) ?? []) {
-        if (!literalMatchIndexes.has(column)) {
+      if (rule.ruleId === "dangerous-exec" && methodAliases.size > 0) {
+        for (const index of matchAliasedChildProcessCalls(line, methodAliases)) {
+          if (literalDangerousExecIndexes.has(index)) {
+            continue;
+          }
           addFinding(line, i + 1);
         }
       }
+      lineOffset += line.length + 1;
     }
     if (lastOmittedLine !== undefined) {
       findings.push({
@@ -423,7 +518,6 @@ function scanSourceRules(
       file: filePath,
       line: match.line,
       message: rule.message,
-      // Scanner output is user-visible; redact the whole evidence line if any rule sees a key.
       evidence:
         rule.ruleId === "literal-secret"
           ? "[REDACTED CREDENTIAL]"
@@ -531,7 +625,6 @@ async function scanFileWithCache(
   }
 
   try {
-    // Explicitly included entrypoints may be symlinked outside the scan directory.
     const { buffer, stat } = await readLocalFileSafely({
       filePath: await fs.realpath(filePath),
       maxBytes: maxFileBytes,

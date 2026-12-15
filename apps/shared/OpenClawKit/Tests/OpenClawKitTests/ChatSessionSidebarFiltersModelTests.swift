@@ -22,7 +22,7 @@ struct ChatSessionSidebarFiltersModelTests {
                 groups: groups,
                 includeEmptyGroups: query.isEmpty,
                 query: query).map { section in
-                [section.id] + ChatSessionSidebarModel.rows(section.nodes) { _ in true }.map { "\($0.depth):\($0.id)" }
+                [section.id] + section.outline.map { "\($0.depth):\($0.id)" }
             }
         }
         #expect(projection(groups, query: "") == [

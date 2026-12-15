@@ -1,8 +1,6 @@
 import { asRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { Tool } from "../types.js";
 
-// Gemini 2.5 can emit MALFORMED_FUNCTION_CALL for Python keyword parameters.
-// Only function parameters are renamed; nested objects are user data.
 const PYTHON_KEYWORDS = new Set(
   (
     "False None True and as assert async await break class continue def del elif else except " +

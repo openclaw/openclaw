@@ -3,7 +3,6 @@ import { getSessionControllerEntryForOperation } from "../sessions/session-contr
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-/** Capture the interrupted execution's source, never a later steering participant. */
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {

@@ -2,8 +2,6 @@ import type { Locator } from "playwright";
 
 export type RenderedColor = { red: number; green: number; blue: number; alpha: number };
 
-// Pass directly to Playwright evaluate: CSS Color 4 and transition Oklab values
-// need the browser's sRGB conversion, not numeric extraction from their syntax.
 export function resolveRenderedColors(
   colors: Record<string, string>,
 ): Record<string, RenderedColor> {

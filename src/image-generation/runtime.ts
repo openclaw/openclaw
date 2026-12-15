@@ -4,6 +4,7 @@ import {
 } from "../../packages/media-generation-core/src/normalization.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "../agents/model-selection-resolve.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -37,19 +38,16 @@ export function resolveImageGenerationModelCapabilities(
   );
 }
 
-/** Dependency seam used by image-generation runtime tests and plugin host callers. */
 type ImageGenerationRuntimeDeps = {
   getProvider?: typeof getImageGenerationProvider;
   listProviders?: typeof listImageGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "warn">;
-  /** The requester's admitted authority for tool and Gateway callers. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateImageParams, GenerateImageRuntimeResult } from "./runtime-types.js";
 
-/** Lists image-generation providers visible for the current config. */
 export function listRuntimeImageGenerationProviders(
   params?: { config?: OpenClawConfig },
   deps: ImageGenerationRuntimeDeps = {},
@@ -152,7 +150,6 @@ async function runImageGeneration(
             `${candidate.model} does not support size, aspectRatio, or resolution overrides.`,
           );
         }
-        // An empty resolution list means this model accepts no resolution, like supportsResolution: false.
         const supportsResolution =
           supportsGeometry !== false &&
           modeCapabilities.supportsResolution !== false &&
@@ -190,8 +187,11 @@ async function runImageGeneration(
           ignoredOverrides.push({ key: "background", value: background });
           background = undefined;
         }
-        // Providers receive only supported overrides. Ignored/normalized values
-        // are returned to callers so user-facing replies can explain adjustments.
+        const primary = params.agentId
+          ? resolveNativeModelPrimary(params.cfg, params.agentId)
+          : undefined;
+        const defaultModel =
+          params.agentId && !primary ? resolveDefaultModelForAgent(params) : undefined;
         const result: ImageGenerationResult = await provider.generateImage({
           provider: candidate.provider,
           model: candidate.model,
@@ -200,7 +200,9 @@ async function runImageGeneration(
           agent: params.agentId
             ? {
                 id: params.agentId,
-                primary: resolveNativeModelPrimary(params.cfg, params.agentId),
+                primary:
+                  primary ??
+                  (defaultModel ? `${defaultModel.provider}/${defaultModel.model}` : undefined),
                 fallbacks: resolveConfiguredModelFallbacks(params),
               }
             : undefined,
@@ -246,7 +248,6 @@ async function runImageGeneration(
         if (params.size && sentSize && /^\d+x\d+$/.test(sentSize)) {
           const { getImageMetadata } = await import("../media/media-services.js");
           for (const image of result.images) {
-            // Keep a completed image even when its dimensions cannot be inspected.
             const dimensions = await getImageMetadata(image.buffer).catch(() => null);
             if (dimensions && `${dimensions.width}x${dimensions.height}` !== sentSize) {
               ignoredOverrides.push({ key: "size", value: params.size });

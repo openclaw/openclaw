@@ -1,4 +1,3 @@
-// Process-local registry for model-proposed follow-up tasks.
 import { randomUUID } from "node:crypto";
 import type {
   TaskSuggestion,
@@ -16,8 +15,6 @@ const suggestions = new Map<string, TaskSuggestionRecord>();
 let retainedSuggestionBytes = 0;
 
 function retainedBytesForSuggestion(suggestion: TaskSuggestion): number {
-  // Account for one array delimiter per record. Keeping one extra byte free
-  // covers the surrounding brackets in the list response.
   return Buffer.byteLength(JSON.stringify(suggestion)) + 1;
 }
 
@@ -35,8 +32,6 @@ function planTaskSuggestionEvictions(
   let projectedCount = suggestions.size + 1;
   let projectedBytes = retainedSuggestionBytes + suggestionBytes + 1;
   const planned: Array<[string, TaskSuggestionRecord, number]> = [];
-  // Accepted replay is best-effort and evicted before unseen pending work;
-  // completed entries must not displace suggestions awaiting operator action.
   for (const status of ["dismissed", "accepted", "pending"] as const) {
     for (const [taskId, record] of suggestions) {
       if (
@@ -60,7 +55,6 @@ function planTaskSuggestionEvictions(
     : null;
 }
 
-/** Records one suggestion without starting work. IDs intentionally vanish on restart. */
 export function createTaskSuggestion(
   params: TaskSuggestionsCreateParams,
 ): CreateTaskSuggestionResult {
@@ -81,7 +75,6 @@ export function createTaskSuggestion(
   }
   const evictedPendingSuggestions: Array<Pick<TaskSuggestion, "id" | "sessionKey" | "agentId">> =
     [];
-  // Commit only a complete plan; failed admissions must not discard state.
   for (const [taskId, record, bytes] of plannedEvictions) {
     retainedSuggestionBytes -= bytes;
     suggestions.delete(taskId);
@@ -94,7 +87,6 @@ export function createTaskSuggestion(
   return { status: "created", suggestion, evictedPendingSuggestions };
 }
 
-/** Lists newest suggestions first, optionally scoped to their source chat. */
 export function listTaskSuggestions(params: TaskSuggestionsListParams): TaskSuggestion[] {
   return [...suggestions.values()]
     .filter((record) => record.status === "pending")
@@ -107,7 +99,6 @@ export function listTaskSuggestions(params: TaskSuggestionsListParams): TaskSugg
     .toReversed();
 }
 
-/** Returns the authoritative source session before task-id-only authorization. */
 export function getTaskSuggestion(
   taskId: string,
 ): Pick<TaskSuggestion, "id" | "sessionKey" | "agentId"> | undefined {
@@ -119,7 +110,6 @@ type TaskSuggestionAcceptance =
   | { status: "accepted"; sessionKey: string }
   | { status: "accepting" | "dismissed" | "missing" };
 
-/** Claims one suggestion before any privileged worktree/session side effects begin. */
 export function beginTaskSuggestionAcceptance(taskId: string): TaskSuggestionAcceptance {
   const record = suggestions.get(taskId);
   if (!record) {
@@ -135,7 +125,6 @@ export function beginTaskSuggestionAcceptance(taskId: string): TaskSuggestionAcc
   return { status: "claimed", suggestion: record.suggestion };
 }
 
-/** Restores a claim when session creation fails before an acceptance result exists. */
 export function cancelTaskSuggestionAcceptance(taskId: string): TaskSuggestion | undefined {
   const record = suggestions.get(taskId);
   if (record?.status === "accepting") {
@@ -145,7 +134,6 @@ export function cancelTaskSuggestionAcceptance(taskId: string): TaskSuggestion |
   return undefined;
 }
 
-/** Retires a claimed suggestion when partial side effects cannot be rolled back safely. */
 export function abandonTaskSuggestionAcceptance(taskId: string): boolean {
   const record = suggestions.get(taskId);
   if (record?.status !== "accepting") {
@@ -155,7 +143,6 @@ export function abandonTaskSuggestionAcceptance(taskId: string): boolean {
   return true;
 }
 
-/** Retains the created session key so retries return the same accepted task. */
 export function completeTaskSuggestionAcceptance(taskId: string, sessionKey: string): void {
   const record = suggestions.get(taskId);
   if (record?.status === "accepting") {
@@ -163,7 +150,6 @@ export function completeTaskSuggestionAcceptance(taskId: string, sessionKey: str
   }
 }
 
-/** Dismisses only a pending suggestion; accepted or in-flight tasks stay immutable. */
 export function dismissTaskSuggestion(taskId: string): boolean {
   const record = suggestions.get(taskId);
   if (record?.status !== "pending") {

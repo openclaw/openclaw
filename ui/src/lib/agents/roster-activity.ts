@@ -11,7 +11,6 @@ import {
 } from "../sessions/session-key.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar, selectableAgentsList } from "./display.ts";
 
-/** Shared identity and activity in configured roster order. */
 export function agentRosterCards(
   roster: AgentsListResult | undefined,
   rows: readonly GatewaySessionRow[],

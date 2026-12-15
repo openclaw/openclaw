@@ -20,12 +20,10 @@ type RecordFields = Record<string, unknown> & { seq: number };
 type UsageRow = { usage: string; ts: number | null; prior_user?: number | null };
 type StagedRecord = [number, string, string | null, number | null, number, number, string | null];
 
-// SQLite TEXT does not round-trip embedded NULs or lone UTF-16 surrogates as JS strings.
 function key(id: string | null): string | null {
   return id === null ? null : JSON.stringify(id);
 }
 
-/** Only navigation and parsed usage facts enter scratch, never transcript payloads. */
 export function createSqliteUsageSelection(database: DatabaseSync, checkProgress?: () => void) {
   // sqlite-allow-raw: disposable schema and prepared primitives for the bulk navigation scan.
   database.exec(`
@@ -53,14 +51,16 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
     staged = [];
     stagedBytes = 0;
   };
-  const append = (seq: number, event: unknown) => {
+  const append = (seq: number, event: unknown, projectedUsage?: ParsedTranscriptEntry | null) => {
     const fields: RecordFields = { seq };
-    const usage = isRecord(event) ? parseUsageCostTranscriptRecord(event) : null;
+    const usage =
+      projectedUsage === undefined && isRecord(event)
+        ? parseUsageCostTranscriptRecord(event)
+        : projectedUsage;
     let canonical = false;
     if (isRecord(event)) {
       projectUsageScanFields(event, fields);
       canonical = isCanonicalSessionTranscriptEntry(fields);
-      // An ill-typed property may matter by presence, but its contents do not.
       for (const name of ["id", "parentId", "targetId", "appendParentId", "appendMode"] as const) {
         if (
           Object.hasOwn(fields, name) &&
@@ -123,7 +123,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
 
   return {
     append,
-    /** Prove the suffix can continue the existing saved branch and timing cursor. */
     continuation(previousLeafId?: string) {
       flush();
       let visibleLeafId = previousLeafId;
@@ -152,7 +151,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         ),
       };
     },
-    select() {
+    select(mode: "rollup" | "timeline" | "visibility") {
       flush();
       const lookup = prepare("SELECT parent FROM nodes WHERE id = ? AND control = 1");
       const exists = prepare("SELECT 1 FROM nodes WHERE id = ?");
@@ -221,8 +220,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         });
       });
       checkProgress?.();
-      // A final id has precisely one parent. Walk from roots (including missing parents),
-      // so a cycle and all its descendants are excluded without a per-path visited set.
       // sqlite-allow-raw: indexed native reachability over the private scratch.
       database.exec(`
         CREATE INDEX children ON nodes(parent);
@@ -239,15 +236,13 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         SELECT seq, depth, prior_user, last_user FROM tree;
       `);
       checkProgress?.();
-      // Each claim stops at an already marked ancestor. First claim therefore gives
-      // the billed path order without visiting a shared prefix again for every seed.
       const claim = (column: "first_seed" | "inherited", missing: string) =>
         prepare(`
         WITH RECURSIVE path(seq, parent) AS (
           SELECT n.seq, n.parent FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND ${missing}
           UNION ALL
           SELECT n.seq, n.parent FROM path p JOIN nodes n ON n.id = p.parent
-          JOIN reachable f USING (seq) WHERE ${missing}
+          JOIN reachable f ${mode === "rollup" ? "USING (seq)" : "ON f.seq = n.seq"} WHERE ${missing}
         )
         UPDATE reachable SET ${column} = ? WHERE seq IN (SELECT seq FROM path)
       `);
@@ -256,6 +251,23 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       const leaf = key(nav.leafId);
       // sqlite-allow-raw: bulk selection uses the same billing phases as memory sessions.
       database.exec("CREATE UNIQUE INDEX final_node_sequence ON nodes(seq)");
+      if (mode === "visibility") {
+        runTranscriptSelectionScratchTransaction(database, () => bill.run(leaf, 0));
+        const hasPath =
+          prepare(
+            "SELECT 1 FROM reachable f JOIN nodes n USING (seq) WHERE f.first_seed = 0 AND n.control = 0 LIMIT 1",
+          ).get() !== undefined;
+        return {
+          visibleLeafId: nav.leafId ?? undefined,
+          entries: usageEntries("SELECT usage, ts FROM records WHERE 0"),
+          timing: undefined,
+          visibility: hasPath
+            ? ("active" as const)
+            : nav.hasLeafControl
+              ? ("empty" as const)
+              : ("flat" as const),
+        };
+      }
       const mask = prepare(`
         INSERT INTO membership (kind, id)
         SELECT 2, r.supersedes FROM reachable f JOIN nodes n USING (seq) JOIN records r USING (seq)
@@ -291,6 +303,32 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
             checkProgress?.();
             inherit.run(key(id), 1);
           },
+          markInheritedCopies() {
+            const copies = prepare(`
+              SELECT r.seq, n.id, r.supersedes FROM records r JOIN nodes n USING (seq)
+              WHERE r.supersedes IS NOT NULL ORDER BY r.seq
+            `);
+            const inheritedOrCopied = prepare(`
+              SELECT 1 FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND f.inherited = 1
+              UNION ALL SELECT 1 FROM membership WHERE kind = 3 AND id = ? LIMIT 1
+            `);
+            const copied = prepare(
+              "INSERT INTO membership (kind, id) VALUES (3, ?) ON CONFLICT (kind, id) DO NOTHING",
+            );
+            const inheritCopy = prepare("UPDATE reachable SET inherited = 1 WHERE seq = ?");
+            let walked = 0;
+            type Copy = { seq: number; id: string; supersedes: string };
+            // SAFETY: the walk selects INTEGER seq and non-null key(string) id and supersedes.
+            for (const row of copies.iterate() as Iterable<Copy>) {
+              if (walked++ % 1024 === 0) {
+                checkProgress?.();
+              }
+              if (inheritedOrCopied.get(row.supersedes, row.supersedes) !== undefined) {
+                copied.run(row.id);
+                inheritCopy.run(row.seq);
+              }
+            }
+          },
         }),
       );
       let timing: UsageRollupTiming | undefined;
@@ -304,6 +342,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       }
       return {
         timing,
+        visibility: undefined,
         visibleLeafId: nav.leafId ?? undefined,
         entries: usageEntries(
           flat

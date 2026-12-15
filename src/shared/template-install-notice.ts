@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AutomationCreationSlot } from "./automation-creation.js";
 import type { AutomationSavedDefinition } from "./automation-saved-definition.js";
 
-/** Installer facts, not recommendations or model-authored assistant content. */
 export type TemplatePluginInstallNotice = {
   type: "template_plugin_install";
   pluginId: string;
@@ -13,7 +12,6 @@ export type TemplatePluginInstallNotice = {
   official?: boolean;
 } & ({ status: "installed" } | { status: "error"; error?: string });
 
-/** Read structured transcript receipts; never infer installation facts from assistant text. */
 export function readTemplatePluginInstallNotice(
   value: unknown,
 ): TemplatePluginInstallNotice | undefined {

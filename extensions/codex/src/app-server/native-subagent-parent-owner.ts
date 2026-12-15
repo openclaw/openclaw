@@ -47,7 +47,6 @@ export type NativeParentRegistration = Pick<
     | "configurationQualification"
     | "isTurnYielded"
   > & {
-    /** Explicit undefined records System; omission leaves model custody unknown. */
     modelSource?: NativeModelSource;
     assertCurrent?: () => void;
     assertCurrentAsync?: () => Promise<void>;
@@ -87,8 +86,6 @@ export function canNativeParentConsumeCompletion(state: ParentState, turnId?: st
   const bound = owners.find((owner) => owner.turnId === turnId);
   const candidates = bound ? [bound] : owners.filter((owner) => !owner.turnId);
   const owner = candidates.length === 1 ? candidates[0] : undefined;
-  // Native input queues without starting a turn. Keep unconsumed completions
-  // pending for detached delivery when the foreground owner can no longer run.
   return Boolean(
     owner &&
     !owner.modelExecutionSettled &&
@@ -121,7 +118,6 @@ export function observeNativeParentTurn(
   }
 }
 
-/** Registers one foreground admission without owning later admissions to the same thread. */
 export async function registerNativeSubagentParent(
   input: NativeParentRegistration,
   dependencies: ParentDependencies,
@@ -185,7 +181,6 @@ export async function registerNativeSubagentParent(
   let interruptedTurnId: string | undefined;
   const cancelUnqualifiedRoot = () => {
     owner.modelExecutionCancelled = true;
-    // Disposal releases guards without turning client closure into explicit cancellation.
     if (dependencies.isClosed()) {
       return;
     }
@@ -275,7 +270,6 @@ export async function registerNativeSubagentParent(
     .restore(state, owner)
     .then(() => dependencies.submissions.drain(registeredState))
     .then(() => dependencies.assignments.restore(state, owner))
-    // Recovery can enqueue binding writes; settle them before the caller's effect guard.
     .then(() => dependencies.assignments.drain(registeredState));
   let registered = true;
   let settlement: Promise<void> | undefined;
@@ -286,7 +280,6 @@ export async function registerNativeSubagentParent(
       if (!registered || !isCurrent() || registeredState.owners.get(ownerKey) !== owner) {
         throw new Error("Codex native submission parent registration is no longer current");
       }
-      // Native children inherit this hook command, but their receipts belong to their own sender.
       if (receipt.senderThreadId && receipt.senderThreadId !== parentThreadId) {
         return;
       }
@@ -388,7 +381,6 @@ export async function registerNativeSubagentParent(
       notifyNativeModelSourceWaiters(registeredState);
       dependencies.prune(registeredState);
       settlement = (async () => {
-        // A confirmed close can enqueue writes after unregister starts.
         await Promise.allSettled([ready, ...dependencies.closes.settlements(registeredState)]);
         await Promise.allSettled([dependencies.submissions.drain(registeredState)]);
         await Promise.allSettled([dependencies.assignments.drain(registeredState)]);
@@ -402,7 +394,6 @@ export async function registerNativeSubagentParent(
   };
 }
 
-/** Projects retained native observations; it never creates sessions or execution authority. */
 export function readNativeSubagentObservations(
   request: NativeSubagentsReadRequest,
   dependencies: {
@@ -438,7 +429,6 @@ export function readNativeSubagentObservations(
     const state =
       (current?.nativeTurnId === turnId ? current?.nativeTurnState : undefined) ??
       (turnId ? known.observedTurns.get(turnId)?.state : undefined);
-    // A discovered child without an observed turn is not evidence of running or completion.
     if (!state) {
       continue;
     }
@@ -457,8 +447,6 @@ export function readNativeSubagentObservations(
   return { coverage: "live", children, truncated };
 }
 
-// This requester still owns these completions across native parent-thread rotation.
-// This completion query is separate from read-only observations of terminal turns.
 export function listNativePendingChildren(
   parents: readonly ParentState[],
   children: ReadonlyMap<string, ChildState>,
@@ -479,7 +467,6 @@ export function listNativePendingChildren(
     ) {
       continue;
     }
-    // Codex V2 names a child by its agent path; V1 by the thread id in the run id.
     const label = [...(knownChildren.get(child.childThreadId)?.agentPaths ?? [])].find(
       (path) => path !== child.childThreadId,
     );

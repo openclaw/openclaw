@@ -14,7 +14,6 @@ import { replaceSubagentRunAfterSteerCore } from "./subagent-registry.js";
 import { getSubagentRunByChildSessionKey as latestRun } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-/** Live successor admission retains the control suite's physical stores and authority fixture. */
 export function registerSuccessorAdmissionControlTests({
   addRun,
   runFixture,
@@ -118,7 +117,6 @@ export function registerSuccessorAdmissionControlTests({
         });
         expect(adopted).toBeDefined();
         if (exact) {
-          // A live successor uses its own admission, not recovery adoption of a kill-claimed row.
           expect(
             await successorAdmission?.run(() =>
               replaceSubagentRunAfterSteerCore({

@@ -13,11 +13,6 @@ import { resolveSessionEventAgentScope } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { prepareProjectedSessionSharing, isGatewayAdmin } from "./session-sharing.js";
 
-/**
- * Session-scoped viewers (for example guests) see who is online and active, never
- * device, network, connection, or email details. One row per source row keeps
- * presence delta keys aligned; rows without a resolved profile carry no person.
- */
 function projectPersonPresence(row: SystemPresence, visible: ReadonlySet<string>): SystemPresence {
   const user = row.user?.identity
     ? {
@@ -39,7 +34,6 @@ function projectPersonPresence(row: SystemPresence, visible: ReadonlySet<string>
   };
 }
 
-/** Roster objects are immutable for one publication; authority is checked for every recipient. */
 export function createPresenceRecipientProjection(params: {
   cfg: OpenClawConfig;
   presence: SystemPresence[];
@@ -129,7 +123,6 @@ export function createPresenceRecipientProjection(params: {
       isMember: (target, identityId) =>
         params.projection?.hasMembership(target.storePath, target.storeKey, identityId) ?? false,
     });
-    // Memory actors have independent lifetimes; their watches must stay live.
     const audience =
       currentRevision && !hasMemoryWatches ? `${detail}:${sharing.getCacheKey()}` : undefined;
     const cached = audience === undefined ? undefined : audiences.get(audience);

@@ -1,6 +1,3 @@
-// Granted owner-device capabilities: an owner device may grant only what it holds, re-adding a
-// listed device never raises its caps (R may grant anything), and the K_gw-signed snapshot
-// carries each owner device's granted caps.
 import { describe, expect, it } from "vitest";
 import { fingerprint } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";
@@ -17,7 +14,6 @@ const LIMITED: OwnerCapability[] = ["approve_device", "bind"];
 type World = Awaited<ReturnType<typeof buildWorld>>;
 type Key = World["device1"];
 
-// `approver` signs a certificate for `device` granting `caps` and submits it over the tunnel.
 async function grant(
   state: AuthorityState,
   approver: Key["signer"],
@@ -32,7 +28,6 @@ async function grant(
   );
 }
 
-// Adds `device` with `caps` approved by R and returns the new state.
 async function addLimited(world: World, device: Key, caps: OwnerCapability[]) {
   const result = await grant(world.state, world.root, device, caps);
   if (!result.ok) {
@@ -80,12 +75,9 @@ describe("granted owner-device capabilities", () => {
       throw new Error(`refused: ${added.code}`);
     }
     const state = added.state;
-    // device1 approved the device and holds every cap, so the grant is within its own caps, but
-    // above the device's.
     await expect(
       grant(state, world.device1.signer, limited, ["approve_device", "bind", "invite"]),
     ).resolves.toMatchObject({ ok: false, code: "caps_escalation", state });
-    // A device re-adding itself cannot escalate either.
     await expect(
       grant(state, limited.signer, limited, ["approve_device", "bind", "invite"]),
     ).resolves.toMatchObject({ ok: false, code: "caps_escalation" });

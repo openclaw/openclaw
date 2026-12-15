@@ -53,7 +53,6 @@ export function registerInstallRootTransitionTests(getFixture: () => InstallRoot
   ] as const)(
     "refreshes a verified installed root with $scenario",
     async ({ scenario, mode, allowed }) => {
-      // These cases test service transitions, not host I/O against the readiness deadline.
       vi.spyOn(performance, "now").mockReturnValue(0);
       const { root, run, mocks, serviceNodeRunner } = getFixture();
       const replacementCli = scenario === "CLI already uses replacement install";
@@ -233,7 +232,6 @@ export function registerPluginMaintenanceTests(getFixture: () => PluginMaintenan
   it.each(["git", "npm"] as const)(
     "delegates %s activation and post-handoff Doctor after newer config is stamped",
     async (mode) => {
-      // These cases test version guards, not host I/O against the readiness deadline.
       vi.spyOn(performance, "now").mockReturnValue(0);
       const { root, run, mocks, writeConfig } = getFixture();
       const entry = path.join(root, "dist", "index.js");
@@ -293,7 +291,6 @@ export function registerPluginMaintenanceTests(getFixture: () => PluginMaintenan
       expect(mocks.start).not.toHaveBeenCalled();
       expect(mocks.restart).not.toHaveBeenCalled();
       expect(mocks.doctor).not.toHaveBeenCalled();
-      // The old adapter still refuses the same config: delegation must not weaken its guard.
       await expect(service.restart({ env: state.env, stdout: process.stdout })).rejects.toThrow(
         "older than the config",
       );
@@ -314,7 +311,6 @@ export function registerPluginMaintenanceTests(getFixture: () => PluginMaintenan
           expect.objectContaining({ cwd: root }),
         ],
       ]);
-      // Delegation must leave the stale parent's destructive-action guard intact.
       await expect(service.stop({ env: state.env, stdout: process.stdout })).rejects.toThrow(
         "older than the config",
       );

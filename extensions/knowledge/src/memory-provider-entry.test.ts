@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { writeFile, readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
+import { selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -16,13 +16,22 @@ import {
   useTestTempDirs,
   defaultOrder,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
+
+it("accepts reset-note filenames for checks and checkpoints", () => {
+  const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };
+  const schema = contract.operations.memory_import_progress;
+  expect(Check(schema.input, { operation: "check", files: [file] })).toBe(true);
+  expect(Check(schema.input, { operation: "complete", file })).toBe(true);
+  expect(Check(schema.output, { completed: [file.path] })).toBe(true);
+});
 
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -30,19 +39,15 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
-        },
+        registerTool,
       },
     }).api,
   );
   expect(factories.size).toBe(
     Object.values<FeatureOperation>(contract.operations).filter((o) => o.tool).length,
   );
-  // Exercise the factories the host calls, not just the names in the manifest. Even
-  // the old UI's exact run-ID format cannot select a Scribe on its own.
   const sessionKey = "agent:main:dock:scribe";
-  const listed = (scope?: string) =>
+  const listed = (scope?: unknown) =>
     [...factories.values()]
       .flatMap(
         (factory) =>
@@ -62,6 +67,9 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   }
   expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
   expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
+  expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(
+    listed("memory").filter((name) => name !== "knowledge_remember"),
+  );
   expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
     "knowledge_grep",
@@ -73,7 +81,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
     capability!.providerRuntime.open({ cfg: {}, agentId: "main", context: {} }),
   ).rejects.toThrow(/authority/);
   expect(capability!.promptBuilder({ availableTools: new Set() })).toStrictEqual([]);
-  // Page-State upkeep guidance appears only when the agent can edit pages.
   const tools = ["knowledge_grep", "knowledge_remember", "knowledge_record", "knowledge_save_page"];
   const prompt = (t: string[]) =>
     capability!.promptBuilder({ availableTools: new Set(t) }).join("\n");
@@ -81,7 +88,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toContain(
     "knowledge-capture",
   );
-  // The capture rule applies to page edits even without knowledge_remember.
   const pageOnly = prompt([
     "knowledge_grep",
     "knowledge_record",
@@ -91,7 +97,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   ]);
   expect(pageOnly).toContain("knowledge-capture");
   expect(pageOnly).not.toMatch(/knowledge_remember/);
-  // Writes are on by default, so the provider owns the pre-compaction flush.
   expect(capability!.providerFlushPlanResolver({}).persistenceToolNames).toStrictEqual([
     "knowledge_remember",
     "knowledge_save_page",
@@ -99,7 +104,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
 });
 
 it("entry registers without reading the host runtime, as CLI metadata loading requires", () => {
-  // The host's CLI-metadata runtime throws on any property read.
   const runtime: any = new Proxy(
     {},
     {
@@ -109,8 +113,6 @@ it("entry registers without reading the host runtime, as CLI metadata loading re
     },
   );
   let capability: any;
-  // CLI metadata loading hands registration a deliberately partial API; no single
-  // OpenClawPluginApi assertion accepts it (the shared service/session helpers are narrower).
   plugin.register({
     id: "knowledge",
     pluginConfig: {},
@@ -135,7 +137,6 @@ it("flush plan provides tool persistence only for writable real vaults", async (
     "knowledge_record",
     "knowledge_ontology",
   ]);
-  // Host-owned scheduling, path and model fields stay unset.
   expect(Object.keys(plan).toSorted(defaultOrder)).toStrictEqual([
     "lookupToolNames",
     "persistenceToolNames",
@@ -247,7 +248,6 @@ it("grep and lookup expose empty and usable evidence for Active Memory", async (
       factories.set(options!.name, factory);
     },
   });
-  // The feature adapter must expose the page count in both transcript details and JSON text.
   const assertCount = async (name: any, input: any, count: any, total: any) => {
     const tool = factories.get(name)(f.tool.tool),
       result = await tool.execute(randomUUID(), input);
@@ -300,10 +300,7 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   ).rejects.toThrow(/Invalid automatic recall input/);
   await f.recall(saved, { summary: "approved", projects: ["x".repeat(500)] });
   const metadata = (await f.current(saved.id, { metadataView: "full" })).metadata;
-  // f.recall above wrote an approved recall block.
   const recall = metadata!.recall as Record<string, unknown>;
-  // Many individually bounded records still exceed one response; use authored
-  // synthetic fixtures to exercise the production scan/worker/provider chain.
   for (let n = 0; n < 35; n++) {
     const id = randomUUID();
     const m = {
@@ -330,7 +327,6 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   const limited = await provider.candidates({ kind: "project", limit: 1 });
   expect(limited.hits.length).toBe(1);
   expect(limited.coverage).toBe("partial");
-  // A huge manually-authored key must fail closed, never reach automatic recall.
   const id = randomUUID(),
     m = {
       ...metadata,
@@ -345,4 +341,95 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(invalid.coverage).toBe("partial");
   expect(withinBudget(invalid)).toBeTruthy();
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
+});
+
+it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
+  const f = await memoryFixture(tempDirs);
+  const workspace = tempDirs.make("knowledge-daily-notes-");
+  const text = "Orchidglass release notes require two signatures.";
+  const file = {
+    path: "memory/2026-12-07.md",
+    sha256: createHash("sha256").update(text).digest("hex"),
+  };
+  await mkdir(path.join(workspace, "memory"));
+  await writeFile(path.join(workspace, file.path), text);
+  await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
+  const checkpoints = new Map<string, string>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      register: checkpoints.set.bind(checkpoints),
+    }),
+  });
+  Object.assign(f.tool.tool, {
+    workspaceDir: workspace,
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+      knowledge_memory_import_progress: ({
+        completion,
+      }: {
+        completion?: { readReceipt?: string };
+      }) => completion?.readReceipt === "read",
+    },
+  });
+  const check = { operation: "check" } as const;
+  expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
+  });
+  await expect(
+    f.service.memory_import_progress(
+      { operation: "check", files: [{ path: "MEMORY.md" }] },
+      f.tool,
+    ),
+  ).rejects.toThrow(/not selected/);
+  const complete = { operation: "complete" as const, file };
+  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+    /without a source outcome/,
+  );
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, result: { ...result, excerpt: "From a different file." } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/does not occur/);
+  expect(checkpoints.size).toBe(0);
+  await expect(
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [] });
+  const facts = async () =>
+    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
+  expect(await facts()).toHaveLength(0);
+  await expect(
+    f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [], saved: 1 });
+  expect(checkpoints.size).toBe(0);
+  const verified = { ...complete, result, readReceipt: "read" };
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+  });
+  expect(await facts()).toHaveLength(1);
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+    unchanged: true,
+  });
+  expect([...checkpoints.values()]).toEqual([file.sha256]);
+});
+
+it("continues a selected directory after the last returned filename", async () => {
+  const notes = Array.from(
+    { length: 101 },
+    (_, i) => `memory/${new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10)}.md`,
+  );
+  const page = (cursor?: string) =>
+    selectedMemoryFilePage({ kind: "memory", sources: ["daily-notes"] }, cursor, async () =>
+      notes.toReversed(),
+    );
+  const first = await page();
+  expect(first.paths).toHaveLength(100);
+  expect(await page(first.nextCursor)).toEqual({ paths: [notes[100]], nextCursor: undefined });
 });

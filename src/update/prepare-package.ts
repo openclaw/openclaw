@@ -1,15 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
+import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
-import {
-  readPackageManagerProbeValue,
-  resolveNpmGlobalPrefixLayoutFromPrefix,
-} from "../infra/update-npm-prefix.js";
+import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
 
@@ -40,13 +39,19 @@ export async function preparePackage(params: {
     ...baseEnv,
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
-  // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
-  const run = async (argv: string[], cwd: string) => {
+  const remaining = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      throw new Error("Update preparation exceeded its deadline.");
+    }
+    return ms;
+  };
+  const run = async (argv: string[], cwd: string, commandEnv = env) => {
     const result = await runCommandWithTimeout(argv, {
       cwd,
-      baseEnv: env,
-      timeoutMs: Math.max(1, deadline - Date.now()),
+      baseEnv: commandEnv,
+      timeoutMs: remaining(),
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
@@ -56,7 +61,6 @@ export async function preparePackage(params: {
   };
   let reason = "package-install-failed";
   try {
-    await fs.mkdir(params.staging, { recursive: true });
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
@@ -64,7 +68,6 @@ export async function preparePackage(params: {
         [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
         params.staging,
       );
-      // The owned staging directory, not npm's potentially large/truncated stdout, owns the archive.
       const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
@@ -76,7 +79,7 @@ export async function preparePackage(params: {
     }
     const manifestPath = path.join(releaseRoot, "package.json");
     let manifestBytes: Buffer;
-    const archive = { archivePath, timeoutMs: Math.max(1, deadline - Date.now()) };
+    const archive = { archivePath, timeoutMs: remaining() };
     if (bun) {
       await fs.mkdir(releaseRoot);
       await extractArchive({
@@ -90,7 +93,6 @@ export async function preparePackage(params: {
       manifestBytes = await fs.readFile(manifestPath);
       await fs.rm(archivePath);
     } else {
-      // Admit the whole archive before npm can run any package's install scripts.
       await inspectTarArchive(archive);
       manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
         maxBytes: 1024 * 1024,
@@ -112,11 +114,10 @@ export async function preparePackage(params: {
     if (!version) {
       throw new Error("Prepared package has no package version.");
     }
-    // Bun is admitted by its SQLite capability contract in preflight, not engines.node.
     if (!bun && manifest.engines?.node) {
       const runtime = await runCommandWithTimeout([params.node, "--version"], {
         baseEnv: env,
-        timeoutMs: Math.max(1, deadline - Date.now()),
+        timeoutMs: remaining(),
         killProcessTree: true,
       });
       if (
@@ -133,8 +134,6 @@ export async function preparePackage(params: {
     }
     await params.onStep?.("install", "in_progress");
     if (bun) {
-      // Root dev peers and checkout workspaces do not belong to the published runtime.
-      // Preserve runtime install scripts, but not development/prepare hooks.
       let changed =
         Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
       delete manifest.devDependencies;
@@ -148,77 +147,71 @@ export async function preparePackage(params: {
       if (changed) {
         await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       }
-      // Bun also imports checkout workspaces from pnpm's configuration.
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
-      // Bun rejects --production with --trust.
-      await run([params.node, "install", "--trust"], releaseRoot);
+      const lifecycleNode = await resolveNodeRuntimeExecutableAsync({
+        env,
+        pathCommand: true,
+        deadline,
+      });
+      await run(
+        [params.node, "install", "--trust"],
+        releaseRoot,
+        lifecycleNode ? withNodeRuntimePath(env, lifecycleNode) : env,
+      );
     } else {
-      // A global install in our private prefix keeps all dependencies under the package.
-      // Installing in the extracted project instead lets npm replace its bundled bytes.
       const prefix = path.join(params.staging, "npm-prefix");
       await fs.mkdir(prefix);
-      const npmVersion = readPackageManagerProbeValue(
-        await run([...params.npm, "--version"], prefix),
+      if (process.platform === "win32") {
+        const npmVersion = readPackageManagerProbeValue(
+          await run([...params.npm, "--version"], prefix),
+        );
+        if (satisfies(npmVersion, "12.0.0 - 12.0.2")) {
+          throw new Error(
+            `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
+          );
+        }
+      }
+      const spec = `file:${path.resolve(archivePath)}`;
+      const dependencies = { openclaw: spec };
+      await fs.writeFile(
+        path.join(prefix, "package.json"),
+        JSON.stringify({ private: true, dependencies, allowScripts: { [spec]: true } }),
       );
-      const policy = resolveNpmLifecyclePolicy(npmVersion);
-      if (!policy) {
-        throw new Error("Unable to determine the npm version for package installation.");
-      }
-      if (process.platform === "win32" && satisfies(npmVersion, "12.0.0 - 12.0.2")) {
-        // npm/cli#9914 (12.1.0) fixed matching --allow-scripts against Windows archive paths.
-        throw new Error(
-          `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
-        );
-      }
-      // Only the default global npmrc moves with --prefix. Use two synthetic paths outside
-      // staging: npm rejects release UUIDs in config-get output as possible secrets.
-      const probePrefix = path.join(
-        path.parse(path.resolve(prefix)).root,
-        "openclaw-npm-config-probe",
+      await fs.writeFile(
+        path.join(prefix, "package-lock.json"),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { dependencies },
+            "node_modules/openclaw": { ...manifest, resolved: spec },
+          },
+        }),
       );
-      const globalConfigAt = async (location: string) =>
-        readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", location],
-            prefix,
-          ),
-        );
-      let globalConfig = await globalConfigAt(probePrefix);
-      if (
-        globalConfig === path.join(probePrefix, "etc", "npmrc") &&
-        (await globalConfigAt(path.join(probePrefix, "other"))) !== globalConfig
-      ) {
-        // A global npmrc can set prefix itself (Fedora's sets /usr/local). Ask for the
-        // prefix *before* loading that file.
-        const ownerPrefix = readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],
-            prefix,
-          ),
-        );
-        globalConfig = path.join(ownerPrefix, "etc", "npmrc");
-      }
-      const spec = path.resolve(archivePath);
       await run(
         [
           ...params.npm,
           "install",
-          "--global",
-          "--prefix",
-          prefix,
-          "--globalconfig",
-          globalConfig,
+          "--global=false",
+          "--location=project",
+          "--workspaces=false",
+          "--install-strategy=shallow",
+          "--package-lock",
           "--omit=dev",
           "--no-fund",
           "--no-audit",
           "--ignore-scripts=false",
-          ...npmInstallScriptsAllowArgs(spec, prefix, policy),
-          spec,
         ],
         prefix,
+        Object.fromEntries(
+          Object.entries(env).filter(([key]) => !/^npm_config_allow[-_]scripts$/iu.test(key)),
+        ),
       );
-      const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
-      await fs.rename(path.join(globalRoot, "openclaw"), releaseRoot);
+      await renameStagedNpmPackageRoot(
+        path.join(prefix, "node_modules", "openclaw"),
+        releaseRoot,
+        process.platform,
+        deadline,
+      );
       await fs.rm(prefix, { recursive: true });
       await fs.rm(archivePath);
     }

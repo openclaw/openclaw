@@ -1,4 +1,3 @@
-// Live OpenAI AgentSession coverage for repeated automatic compaction and long-context opt-in.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -45,10 +44,9 @@ const STRESS_PROFILE = FULL_CONTEXT
   : {
       contextTokens: 48_000,
       keepRecentTokens: 4_000,
-      // Build pressure across turns without overflowing the first complete runner request.
       chunkChars: 60_000,
       maxTurns: 8,
-      maxOutputTokens: 8_192,
+      maxOutputTokens: 4_096,
       providerTimeoutMs: 2 * 60 * 1000,
       testTimeoutMs: 10 * 60 * 1000,
     };
@@ -241,9 +239,6 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         storePath: join(agentDir, "openclaw-agent.sqlite"),
       };
       ownedDatabasePaths.add(sessionTarget.storePath);
-      // The model must reproduce this marker verbatim after a model-written compaction summary.
-      // A short random token keeps the proof unguessable without testing 36-character UUID
-      // copy fidelity, which GPT-5.6 occasionally garbles.
       const marker = `TOOL-MEMORY-${randomBytes(4).toString("hex").toUpperCase()}`;
       const tailMarker = `SYNTHETIC-END-${randomUUID()}`;
       const sourceFile = join(workspaceDir, "synthetic-context.txt");
@@ -261,8 +256,6 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         maxTokens: 1_024,
       };
       const config: OpenClawConfig = {
-        // This proof owns compaction and SQLite replay only. Avoid spending its bounded model
-        // publication window on unrelated workspace-plugin discovery under release-runner load.
         plugins: { enabled: false, slots: { memory: "none" } },
         models: {
           providers: {
@@ -322,8 +315,6 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
             thinkLevel: "low",
             timeoutMs: 2 * 60 * 1000,
             runId,
-            // The proof needs raw read output in tool history. Code Mode lets the model keep
-            // file data in guest state (for example a session-store entry) instead.
             codeModeOverride: false,
             disableTools: !allowRead,
             ...(allowRead ? { toolsAllow: ["read"] } : {}),
@@ -358,7 +349,6 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         );
         const seeded = await reopen();
         const history = seeded.buildSessionContext().messages;
-        // A rejected call (for example offset 0) may precede the retry that supplies the file.
         const suppliedText = history
           .flatMap((message) =>
             message.role === "toolResult" && message.toolName === "read" && !message.isError
@@ -387,8 +377,7 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         if (usage?.state !== "available") {
           throw new Error("seed turn did not report provider context usage");
         }
-        // A smaller configured window creates real host pressure without a large provider request.
-        modelDefinition.contextTokens = Math.max(8_000, usage.totalTokens + 1_024);
+        modelDefinition.contextTokens = Math.max(8_000, Math.ceil((usage.totalTokens * 4) / 3));
         expect(modelDefinition.contextTokens).toBeLessThan(48_000);
         await rm(sourceFile);
         await run("compact", "Reply exactly with the durable verification marker from the file.");
@@ -439,7 +428,6 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
       const filename = `${color}-${randomUUID()}`;
       const wordPair = createSessionSlug().replace("-", " ");
       const { contextChunk, session, reopen, run } = await createLiveSession(filename);
-      // Only the real tool result supplies the filename. No model has to transcribe the UUID.
       try {
         await session.prompt(
           `Remember the two-word project nickname: ${wordPair}. Apply the prepared patch, then reply only STORED.`,
@@ -447,7 +435,6 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
       } finally {
         session.dispose();
       }
-      // The runner owns automatic compaction at the request boundary, not AgentSession.
       let sessionManager = await reopen();
 
       let maximumObservedPromptTokens = 0;
@@ -517,12 +504,13 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
       expect(recallPayload).toMatchObject({
         input: expect.arrayContaining([
           expect.objectContaining({
-            content: [
+            role: "user",
+            content: expect.arrayContaining([
               {
                 type: "input_text",
                 text: expect.stringContaining(filename),
               },
-            ],
+            ]),
           }),
         ]),
       });

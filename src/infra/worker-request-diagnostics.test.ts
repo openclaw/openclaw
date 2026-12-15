@@ -30,7 +30,6 @@ it.each([
 ])(
   "names the worker loop state behind a $deliveryMs ms delivery",
   async ({ deliveryMs, reported }) => {
-    // Timing stamps exist only while an exporter consumes them.
     const stop = onWorkerRequestMetrics(() => {});
     try {
       const loop = workerLoop();

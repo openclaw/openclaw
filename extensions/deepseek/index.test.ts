@@ -50,9 +50,12 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
   const configured = applyDeepSeekConfig({ models: { mode: "replace" } });
   const standalone = buildDeepSeekProvider();
   expect(standalone.models).toBe(DEEPSEEK_MODEL_CATALOG);
-  expect(manifest.modelCatalog.providers.deepseek.models[0]?.compat).not.toHaveProperty(
-    "defaultThinkingLevel",
-  );
+  const flash = expectDefined(manifest.modelCatalog.providers.deepseek.models[0], "Flash row");
+  expect(flash).toMatchObject({
+    id: "deepseek-v4-flash",
+    compat: { defaultThinkingLevel: "high" },
+  });
+  expect(Object.getOwnPropertySymbols(flash.compat)).toEqual([]);
   expect(standalone.models.map((row) => row.id)).toEqual([
     "deepseek-v4-flash",
     "deepseek-v4-pro",
@@ -64,7 +67,8 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
       manifest.modelCatalog.providers.deepseek.models.find((entry) => entry.id === row.id),
       "DeepSeek manifest model",
     );
-    expect(row).toMatchObject({ ...raw, compat: { ...raw.compat, defaultThinkingLevel: "high" } });
+    expect(row).toMatchObject(raw);
+    expect(row.compat).toStrictEqual(raw.compat);
   }
 
   expect(standalone.models.map((model) => model.compat?.defaultThinkingLevel)).toEqual([
@@ -198,7 +202,6 @@ it("keeps catalog cancellation unavailable without substituting static models", 
     expect(catalogFetch).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
   } finally {
-    // The uncancelled follower joins parsing and cache publication, not just transport release.
     responseReady.resolve();
     await settled;
   }
@@ -330,4 +333,33 @@ it("publishes configured DeepSeek models through plugin-owned catalog augmentati
   expect(provider.augmentModelCatalog?.({ config } as never)).toEqual([
     { ...model, provider: "deepseek" },
   ]);
+});
+
+it("shapes thinking for a listed DeepSeek reasoning row the bundled catalog does not name", async () => {
+  const seen: Array<Record<string, unknown>> = [];
+  const streamFn: StreamFunction<"openai-completions"> = (streamModel, _context, options) => {
+    const payload: Record<string, unknown> = { model: streamModel.id, messages: [] };
+    options?.onPayload?.(payload, streamModel);
+    seen.push(payload);
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => stream.end());
+    return stream;
+  };
+  const wrapped = expectDefined(
+    createDeepSeekV4ThinkingWrapper(streamFn as never, "high" as never),
+    "DeepSeek thinking wrapper",
+  );
+  const base = {
+    api: "openai-completions",
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+  };
+  await wrapped(
+    { ...base, id: "deepseek-v5-preview", reasoning: true } as never,
+    { messages: [] },
+    {},
+  );
+  await wrapped({ ...base, id: "deepseek-chat", reasoning: false } as never, { messages: [] }, {});
+  expect(seen[0]).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "high" });
+  expect(seen[1]).not.toHaveProperty("thinking");
 });

@@ -1,12 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-inspection-measure.ts
- *   --root /scratch/inspection --seed
- * Alternate --base-file .local/lane2391/inspection-base.ts and current source; --estimate includes sizes.
- * --profile is an output prefix. One sample/process, natural warm caches; import/seed/verification excluded.
- * Two A/A controls then five AB pairs: identical paths/bytes, lower median/p95 wall time and Git spawns,
- * no >20% CPU/allocation regression. Sampled allocation includes collected objects; Linux includes child CPU.
- * Native Git/fs owner only, no Gateway. Other OSes report process CPU. Synthetic 65,880 × 33,333 bytes.
- */
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

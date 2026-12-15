@@ -327,7 +327,6 @@ describe("runWorkspaceInventoryCommandToFile", () => {
       controller.abort();
       await operation.catch(() => undefined);
     };
-    // Retain cleanup when Vitest aborts the body before native termination settles.
     onTestFinished(cleanup);
     try {
       await withinTest(Promise.race([observed.ready.promise, operation]), signal);
@@ -350,7 +349,6 @@ describe("runWorkspaceInventoryCommandToFile", () => {
     await expect(fs.stat(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  // Windows taskkill cannot recover descendants after their parent has exited.
   it
     .skipIf(process.platform === "win32")
     .each(["ordinary-exit", "abort-exit", "timeout-exit", "timeout-clean-exit"] as const)(
@@ -452,9 +450,6 @@ describe("runWorkspaceInventoryCommandToFile", () => {
     const transfers = tempDirs.make("openclaw-transfers-");
     const firstTransfer = path.join(transfers, "accepted");
     const secondTransfer = path.join(transfers, "rejected");
-    // Rewriting an executed script between spawns races exec against a forked
-    // child still holding the write fd (ETXTBSY). Write the script once and
-    // vary only a data file it reads.
     await fs.mkdir(bin);
     await fs.writeFile(
       mockGit,

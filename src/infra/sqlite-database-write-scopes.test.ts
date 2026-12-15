@@ -31,7 +31,6 @@ describe("scoped SQLite write receipts", () => {
     for (const value of [Promise.resolve(), { then }, Object.assign(() => {}, { then })]) {
       expect(() =>
         runSqliteImmediateTransactionSync(database, () => {
-          // Discarding the result must not hide it from the write-scope owner.
           void withSqliteDatabaseWriteScope(database, ["entry"], () => {
             database.exec("INSERT INTO original VALUES (1)");
             return value;

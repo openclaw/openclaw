@@ -240,8 +240,6 @@ it.each([
     }),
 );
 
-// Package-owner boundary interleaving with injected package-manager steps;
-// this does not reproduce overlapping public CLI invocations or a triage incident.
 it("preserves an active recreated omit-optional npm candidate through another owner's cleanup", () =>
   withTestDir({ prefix: "openclaw-package-stage-interleaving-" }, async (base) => {
     const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(path.join(base, "prefix"));
@@ -281,7 +279,6 @@ it("preserves an active recreated omit-optional npm candidate through another ow
         await expectMissing(firstPrefix);
         candidateBytes = await Promise.all(readPackageBytes(candidateRoot));
 
-        // Seed after A's initial cleanup so only the nested B can remove these.
         const obsoleteDirs = [
           ".openclaw-a1b2c3d4",
           ".openclaw-package-backup-retired",
@@ -314,7 +311,6 @@ it("preserves an active recreated omit-optional npm candidate through another ow
         await expectText(path.join(protectedBackup, "evidence"), "existing backup bytes\n");
         expect(await Promise.all(readPackageBytes(packageRoot))).toEqual(originalBytes);
         const survivingCandidate = await Promise.allSettled(readPackageBytes(candidateRoot));
-        // Keep A running after this diagnostic so real verification and cleanup also settle.
         expect
           .soft(survivingCandidate, "B cleanup must preserve A's existing candidate bytes")
           .toEqual(candidateBytes.map((value) => ({ status: "fulfilled", value })));

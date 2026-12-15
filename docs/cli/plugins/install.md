@@ -118,17 +118,16 @@ ClawHub also provides plugin discovery. OpenClaw-owned
 on [npmjs.com/org/openclaw](https://www.npmjs.com/org/openclaw) or the
 [plugin inventory](/plugins/plugin-inventory). Stable official ClawHub installs
 first try the running OpenClaw version. If that build is unpublished, installation
-falls back to the original catalog candidate with a visible warning and retains
-that candidate’s integrity pin. An incompatible fallback names the required
-plugin API or OpenClaw version and asks you to upgrade or choose an explicit
-compatible plugin version.
+falls back to the original catalog candidate and retains its integrity pin. An
+incompatible fallback names the required plugin API or OpenClaw version and asks
+you to upgrade or choose an explicit compatible plugin version.
 Fresh beta-channel installs with bare/default or `@latest` intent target the
 installed core's exact beta version for eligible official npm and trusted
 official ClawHub plugins. If the core is not a beta release, they target the newer
 of the package's `beta` and `latest` releases.
 The selected release must exist in a declared source; pass an explicit version
 to choose another release. Doctor, onboarding, and plugin-update recovery paths
-can fall back to the recorded or default selector with a visible warning.
+can fall back to the recorded or default selector.
 On the extended-stable channel, eligible official plugins with bare/default or
 `@latest` intent resolve to the installed core version (the base release cohort
 for version-bound plugins).
@@ -141,8 +140,15 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
-If a local file or directory has the same name as a bare plugin ID, `plugins install`
-chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+A scoped ClawHub name such as `@scope/plugin` selects the package even if a
+matching local directory exists. ClawHub package names are case-insensitive.
+The same rule applies with a version or tag,
+such as `@scope/plugin@1.2.3` or `@scope/plugin@beta`. To install the local
+directory instead, use `openclaw plugins install ./@scope/plugin` or
+`openclaw plugins install file:./@scope/plugin`.
+
+For an unscoped bare name such as `discord`, an existing local file or directory
+still takes precedence. Use `openclaw plugins install --bundled <id>` to select
 the copy included with OpenClaw from any directory.
 
 ClawHub is the default for package specs, including scoped names and optional

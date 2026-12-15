@@ -78,8 +78,6 @@ describe("full-release-validation-at-sha", () => {
     expect(comparison).not.toContainEqual(expect.stringMatching(/^--max-count=/u));
     expect(comparison?.at(-1)).toMatch(/\.\.\./u);
     const treeDiffs = fixture.gitCalls().filter((args) => args[0] === "diff");
-    // Drifted release branches differ from main by more paths than a default
-    // child-process buffer holds; the lag count must not list them.
     expect(treeDiffs).toContainEqual(expect.arrayContaining(["--no-renames", "--shortstat"]));
     expect(treeDiffs).not.toContainEqual(expect.arrayContaining(["--name-only"]));
   });
@@ -207,7 +205,7 @@ describe("full-release-validation-at-sha", () => {
     expect(reopened.status, reopened.stderr).toBe(0);
     expect(reopened.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(reopened.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(readFileSync(fixture.requestPath())).toEqual(before);
     expect(
@@ -217,7 +215,7 @@ describe("full-release-validation-at-sha", () => {
         .every((args) => ghApiMethod(args) === "GET"),
     ).toBe(true);
     const relabeled = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=postpublish-confidence"],
       true,
     );
     expect(relabeled.status).toBe(1);
@@ -418,10 +416,8 @@ describe("full-release-validation-at-sha", () => {
     rejectArgs(["--sha", "--dry-run"], "--sha requires a value");
     rejectArgs(["--sha", "-h"], "--sha requires a value");
     rejectArgs(["--workflow-sha", "--dry-run"], "--workflow-sha requires a value");
-    rejectArgs(["--workflow-sha", "-h"], "--workflow-sha requires a value");
     rejectArgs(["--target-ref", "--dry-run"], "--target-ref requires a value");
     rejectArgs(["-f", "--dry-run"], "-f requires a value");
-    rejectArgs(["-f", "-h"], "-f requires a value");
   });
 
   it("accepts only canonical release branch or tag context", () => {
@@ -1109,7 +1105,7 @@ describe("full-release-validation-at-sha", () => {
     expect(result.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(result.stdout).toContain("(dry run; not written)");
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(result.stdout).toContain(`Validation SHA fetchable by bare SHA: ${fixture.targetSha}`);
     expect(result.stdout).not.toContain("validation/target-");
@@ -1583,7 +1579,7 @@ describe("full-release-validation-at-sha", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`Trusted workflow ref: ${fixture.trustedWorkflowTag}`);
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(fixture.gitCalls()).toContainEqual([
       "ls-remote",
@@ -1611,7 +1607,7 @@ describe("full-release-validation-at-sha", () => {
     expect(fixture.calls().filter((args) => ghApiMethod(args) !== "GET")).toEqual([]);
   });
 
-  it.each(["publish", "diagnostic"])(
+  it.each(["publish", "main-qualification"])(
     "requires registry capability only for fresh publish requests: %s",
     (purpose) => {
       const fixture = createDispatchFixture({

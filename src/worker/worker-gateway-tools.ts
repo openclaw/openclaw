@@ -51,7 +51,6 @@ async function projectSkillResult(
     if (!instructions) {
       return result;
     }
-    // The delivered copy owns both its location and any resource-omission notice.
     const { text } = formatSkillInstructionsForModel(
       instructions,
       resolveToolResultBudget(surface.policy.modelContextWindowTokens),
@@ -125,7 +124,6 @@ export function createWorkerGatewayToolProxies(
               },
             )
             .catch((error: unknown) => {
-              // A lost response abandons this observer, not the Gateway's live call.
               cancel();
               throw error;
             });
@@ -154,7 +152,6 @@ export function createWorkerGatewayToolProxies(
     if (entry.plugin) {
       setPluginToolMeta(tool, entry.plugin);
     }
-    // The retained Gateway implementation owns before/after hooks for this call.
     bindBeforeToolCallMetadata(tool, {
       sourceTool: { ...tool },
       options: { emitDiagnostics: false },

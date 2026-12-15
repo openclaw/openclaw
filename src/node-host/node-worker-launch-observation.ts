@@ -42,7 +42,6 @@ type NodeWorkerChildCompletion = Readonly<{
   outcome: NodeWorkerTerminalOutcome;
 }>;
 
-/** Report cleanup facts without releasing supervisor ownership or capacity. */
 export async function observeNodeWorkerChild(
   active: NodeWorkerChildObservation,
   onResult: (frame: WorkerProcessMessage) => Promise<void>,
@@ -74,14 +73,12 @@ export async function observeNodeWorkerChild(
     try {
       await cleanupContainer();
     } catch {
-      // Preserve the result while the supervisor retains the container for a later retry.
       return { kind: "deferred", outcome };
     }
   }
   return { kind: "confirmed", outcome };
 }
 
-/** Turn results settle independently; the supervisor retains physical cleanup ownership. */
 async function observeNodeWorkerChildOutput(
   active: NodeWorkerChildObservation,
   onResult: (frame: WorkerProcessMessage) => Promise<void>,
@@ -159,7 +156,6 @@ async function observeNodeWorkerChildOutput(
   let diagnosticTurnId = currentTurnId();
   const currentStderr = () => {
     if (diagnosticTurnId !== currentTurnId()) {
-      // Old raw diagnostics must not outlive the credential scrubber that owns them.
       stderr = createCapturedOutputBuffers();
       diagnosticTurnId = currentTurnId();
     }
@@ -187,7 +183,7 @@ async function observeNodeWorkerChildOutput(
         chunk,
         stream: "stderr",
         maxPendingLineBytes: 256,
-        maxPreservedOutputLines: 32,
+        maxPreservedOutputLines: 64,
         preserveOutputLine: (line) => {
           const phase = parseWorkerStartupPhase(line);
           if (!phase) {
@@ -252,8 +248,6 @@ async function observeNodeWorkerChildOutput(
         ),
     };
   } catch (error) {
-    // A failed wait can leave stdout open under deferred cleanup ownership.
-    // Fence new frames, but join the durable write already accepted by this observer.
     observationEnded = true;
     await active.journalReady;
     await draining;

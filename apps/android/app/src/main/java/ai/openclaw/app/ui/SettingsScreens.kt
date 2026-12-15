@@ -23,6 +23,7 @@ import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NotificationPackageFilterMode
 import ai.openclaw.app.SensitiveFeatureConfig
+import ai.openclaw.app.TalkLaunchRoute
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.appLanguageRowSubtitle
 import ai.openclaw.app.appearanceAccentPalette
@@ -74,6 +75,7 @@ import ai.openclaw.app.ui.design.agentAvatarSource
 import ai.openclaw.app.ui.design.badgeInitials
 import ai.openclaw.app.uppercaseFirstGraphemeOrNull
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.audioInputDeviceOptionFromKey
 import android.Manifest
@@ -776,6 +778,27 @@ private fun VoiceSettingsScreen(
       }
       Text(text = nativeString("Talk Provider Setup"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupReadinessRow(title = nativeString("Realtime Talk"), state = talkSetupReadiness.realtimeTalk, icon = Icons.Default.GraphicEq)
+      Text(text = nativeString("Status chimes"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+      SettingsTogglePanel(
+        rows =
+          TalkChime.entries.map { cue ->
+            val checked by viewModel.talkChimeEnabled(cue).collectAsState()
+            val (title, subtitle) =
+              when (cue) {
+                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk first opens the microphone.")
+                TalkChime.CallEnd -> nativeString("Call end") to nativeString("When a call ends normally.")
+                TalkChime.ReadyForReply -> nativeString("Ready for reply") to nativeString("After a spoken reply in turn-based Talk. Realtime Talk is always listening.")
+              }
+            SettingsToggleRow(
+              title = title,
+              subtitle = subtitle,
+              icon = Icons.AutoMirrored.Filled.VolumeUp,
+              checked = checked,
+              onCheckedChange = { viewModel.setTalkChimeEnabled(cue, it) },
+              enabled = cue != TalkChime.ReadyForReply || talkSetupReadiness.talkLaunchRoute != TalkLaunchRoute.Realtime,
+            )
+          },
+      )
       Text(text = nativeString("Microphone"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupActionRow(
         title = nativeString("Dictation"),
@@ -2778,7 +2801,11 @@ private fun ExecApprovalCard(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
           Text(text = approval.title ?: nativeString("Command approval"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
           approval.commandPreview?.let { preview ->
-            Text(text = preview, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (approval.kind == GatewayApprovalKind.Plugin) {
+              Text(text = preview, style = ClawTheme.type.caption, fontFamily = FontFamily.Monospace, color = ClawTheme.colors.textMuted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+            } else {
+              Text(text = preview, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
           }
         }
         ClawStatusPill(text = if (resolving) nativeString("Sending") else nativeString("Review"), status = if (resolving) ClawStatus.Warning else ClawStatus.Success)
@@ -2787,6 +2814,12 @@ private fun ExecApprovalCard(
         ExecApprovalCommandReview(approval.commandText.resolveNativeTextResource())
       } else {
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      }
+      approval.scope?.let { scope ->
+        Text(text = scope.summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+        scope.command?.takeIf { approval.kind == GatewayApprovalKind.Plugin }?.let { command ->
+          ExecApprovalCommandReview(command)
+        }
       }
       approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
       approval.warningText?.let { warningText ->

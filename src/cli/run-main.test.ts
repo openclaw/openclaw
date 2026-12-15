@@ -18,7 +18,6 @@ import { runCli } from "./run-main.js";
 const cliArgs = (...args: string[]) => ["node", "openclaw", ...args];
 vi.mock("node:process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:process")>()),
-  // Stock Bun cannot clear its nonconfigurable native exitCode accessor after help sets zero.
   default: Object.create(globalThis.process, {
     exitCode: { value: undefined, writable: true, enumerable: true, configurable: true },
   }),
@@ -40,13 +39,10 @@ vi.mock("../infra/sqlite-runtime-initialize.js", async (importOriginal) => ({
   initializeSqliteRuntime: sqliteAdmission.initialize,
 }));
 vi.mock("./gateway-cli/run.js", () => ({ runGatewayCommand }));
-// Keep the real supervisor admission path; replace only the native child process.
 vi.mock("../process/supervisor/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ProcessSupervisorModule>()),
   getProcessSupervisor: () => ({ spawn: supervisorSpawn }),
 }));
-// Keep Commander parsing independent of native startup; run-main.exit and
-// command-execution-startup tests own bootstrap and admission behavior.
 vi.mock("./gateway-cli/pre-bootstrap.js", () => ({
   selectGatewayRunEnvironment: sqliteAdmission.selectGatewayEnvironment,
   prepareGatewayRunBootstrap: async () => false,

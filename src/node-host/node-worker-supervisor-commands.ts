@@ -1,12 +1,10 @@
 import { spawn } from "node:child_process";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
 import type {
   SessionsProcessesListResult,
   SessionsProcessesStopResult,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
-import { WORKER_PUBLIC_INGRESS_PATH } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import {
   boundedWorkerError,
@@ -65,10 +63,6 @@ import {
 } from "../worker/node-workspace-transfer-protocol.js";
 import { decodeWorkerRequest } from "../worker/protocol-record.js";
 import {
-  parseWorkerConnectionEndpoint,
-  type WorkerConnectionEndpoint,
-} from "../worker/worker-connection-endpoint.js";
-import {
   parseNodeWorkerProcessInput,
   type WorkerProcessRequestersResult,
 } from "../worker/worker-process-observation.js";
@@ -76,6 +70,7 @@ import { invokeNodeWorkerDesktopStream } from "./desktop-stream-command.js";
 import { runNodeStreamTransport } from "./node-stream-transport.js";
 import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-installer.js";
 import { NodeWorkerCapacityExhaustedError } from "./node-worker-capacity.js";
+import { resolveWorkerConnectionEndpoint } from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerMcpSession } from "./node-worker-mcp.js";
 import {
   projectNodeWorkerSupervisorReceipt,
@@ -105,7 +100,6 @@ function signalError(signal: AbortSignal): Error {
     : new Error("node worker desktop launch aborted");
 }
 
-/** Directly runs one provider-attested launcher without replay. */
 async function invokeNodeWorkerDesktopLaunch(params: {
   paramsJSON?: string | null;
   signal?: AbortSignal;
@@ -127,9 +121,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
     }
     try {
       child.kill("SIGKILL");
-    } catch {
-      // The terminal error still owns this one-shot launch result.
-    }
+    } catch {}
     settled = true;
     throw error;
   };
@@ -178,41 +170,6 @@ function workspaceTransferDiagnostic(error: NodeWorkerWorkspaceTransferError): s
   )}`;
 }
 
-function resolveWorkerConnectionEndpoint(params: {
-  gatewayUrl?: string;
-  gatewayTlsFingerprint?: string;
-  gatewayCloudflareAccess?: CloudflareAccessCredentials;
-}): WorkerConnectionEndpoint {
-  if (!params.gatewayUrl) {
-    throw new Error("node worker gateway connection unavailable");
-  }
-  const unix = parseUnixGatewayUrl(params.gatewayUrl);
-  if (unix) {
-    return { kind: "unix", socketPath: unix.socketPath, path: WORKER_PUBLIC_INGRESS_PATH };
-  }
-  const endpointUrl = new URL(params.gatewayUrl);
-  if (endpointUrl.protocol !== "ws:" && endpointUrl.protocol !== "wss:") {
-    throw new Error("node worker gateway connection must use WebSocket transport");
-  }
-  const basePath = endpointUrl.pathname.replace(/\/$/u, "");
-  endpointUrl.pathname = `${basePath}${WORKER_PUBLIC_INGRESS_PATH}`;
-  endpointUrl.search = "";
-  endpointUrl.hash = "";
-  const endpoint = parseWorkerConnectionEndpoint({
-    kind: "websocket",
-    url: endpointUrl.toString(),
-    ...(endpointUrl.protocol === "wss:" && params.gatewayTlsFingerprint
-      ? { tlsFingerprint: params.gatewayTlsFingerprint }
-      : {}),
-    ...(params.gatewayCloudflareAccess ? { cloudflareAccess: params.gatewayCloudflareAccess } : {}),
-  });
-  if (!endpoint) {
-    throw new Error("node worker gateway connection could not form a worker endpoint");
-  }
-  return endpoint;
-}
-
-/** Dispatches the non-advertised worker control contract before public node commands. */
 export async function invokeNodeWorkerSupervisorCommand(params: {
   command: string;
   paramsJSON?: string | null;
@@ -397,8 +354,6 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
         : invalid || bundleInstallFailure || capacityFailure
           ? error.message
           : "node worker supervisor command failed";
-    // Supervisor replies stay generic so node-local details never reach the Gateway; the
-    // node log keeps the redacted, bounded cause for every command.
     logWarn(
       workspaceCommand
         ? `node workspace command failed (${params.command}, ${code}): ${boundedWorkerError(message, WORKSPACE_DIAGNOSTIC_MAX_CHARS)}`
@@ -429,7 +384,6 @@ function parseNodeWorkerPortalStreamInput(raw?: string | null) {
   return { ticket: value.ticket, attachPath: value.attachPath, port: value.port };
 }
 
-/** Runs a private worker portal stream against its exact enrolled Gateway owner. */
 async function invokeNodeWorkerPortalStream(
   params: Parameters<typeof invokeNodeWorkerDesktopStream>[0],
 ): Promise<void> {

@@ -11,6 +11,7 @@ import { createServer } from "node:https";
 import { Socket } from "node:net";
 import { buffer as readBody } from "node:stream/consumers";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,6 +156,36 @@ async function waitForUpstreamClose() {
 }
 
 describe("inference HTTP transport ownership", () => {
+  it.each(["client", "upstream"])(
+    "classifies a streamed response closed by the %s",
+    async (side) => {
+      const warn = vi.spyOn(embeddedAgentLog, "warn");
+      const event = 'data: {"type":"response.completed","response":{"id":"resp_test"}}\n\n';
+      handle = (_req, res) =>
+        res.writeHead(200, { "content-type": "text/event-stream" }).write(event);
+      const upload = post();
+      const response = await upload.response;
+      let received = "";
+      for await (const chunk of response.setEncoding("utf8").iterator({ destroyOnReturn: false })) {
+        received += chunk;
+        if (received.endsWith("\n\n")) {
+          break;
+        }
+      }
+      expect(received).toBe(event);
+      if (side === "client") {
+        response.destroy();
+      } else {
+        server.closeAllConnections();
+      }
+      await Promise.all([upload.closed, waitForUpstreamClose()]);
+      const failures = warn.mock.calls.filter(
+        ([message]) => message === "codex inference HTTP relay failed",
+      );
+      expect(failures).toHaveLength(side === "client" ? 0 : 1);
+    },
+  );
+
   it.each(["", `?client_version=${CODEX_APP_SERVER_VERSION}`])(
     "relays catalog GETs%s without mixing native accounts or requiring a turn",
     async (query) => {
@@ -304,7 +335,6 @@ describe("inference HTTP transport ownership", () => {
       };
       const received = receiveBody("fork response");
       try {
-        // Parent completion must not revoke the independently admitted fork.
         parent.release();
         const upload = post(json(body), headers);
         const response = await upload.response;
@@ -346,7 +376,6 @@ describe("inference HTTP transport ownership", () => {
         input: [{ role: "developer", content: "catalog" }],
         client_metadata: context,
       };
-      // Preserve precision and escape spelling when preparation leaves the native body unchanged.
       const source = rewrite
         ? json(body)
         : Buffer.from(
@@ -410,13 +439,11 @@ describe("inference HTTP transport ownership", () => {
   });
 
   it.each([
-    // A small zstd frame can decode past the limit; a fresh connection cannot make it fit.
     [
       "decodes",
       () => zstdCompressSync(Buffer.alloc(MAX_BODY_BYTES + 1, 32)),
       { "content-encoding": "zstd" },
     ],
-    // An uncompressed upload overflows mid-stream; the refusal must arrive instead of a reset.
     ["uploads", () => Buffer.alloc(MAX_BODY_BYTES + 1, 32), {}],
   ] as const)(
     "rejects a request that %s past the body limit as a terminal size error",
@@ -428,7 +455,6 @@ describe("inference HTTP transport ownership", () => {
       };
       const upload = post(body(), headers);
       const response = await upload.response;
-      // Native Codex retries 5xx and unmapped statuses; a 400 surfaces as a terminal invalid request.
       expect(response.statusCode).toBe(400);
       expect(response.headers["content-type"]).toBe("application/json");
       expect(JSON.parse((await readBody(response)).toString())).toEqual({
@@ -478,7 +504,6 @@ describe("inference HTTP transport ownership", () => {
     handle = (req, res) => {
       req.pause();
       res.writeHead(200, { "content-type": "text/event-stream" });
-      // The relay exposes downstream headers with the first response body chunk.
       res.write("data: synthetic early delta\n\n");
       received.resolve(req);
     };
@@ -536,7 +561,6 @@ describe("inference HTTP transport ownership", () => {
       expect(upstreamErrorObserved).toBe(true);
     }
     expect(incoming.complete).toBe(false);
-    // The deliberately paused peer must consume EOF only after client teardown.
     incoming.resume();
     await waitForUpstreamClose();
     expect(incoming.complete).toBe(false);

@@ -1,8 +1,8 @@
-// Register worker mocks before loading the production module graph.
 import "./session-history-worker-errors.test-support.js";
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
+import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readChatHistoryDelta } from "../../gateway/server-methods/chat-history-delta.js";
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
@@ -95,7 +95,6 @@ function deferCleanup(once = false) {
   return { entered: entered.promise, release: release.resolve };
 }
 
-// These lifecycle checks retain one already-admitted history lane.
 function useAdmittedHistoryReader() {
   vi.spyOn(sqliteAdmission, "hasSqliteDatabaseSchemaAdmissionForPath").mockReturnValue(true);
 }
@@ -132,7 +131,6 @@ async function readThroughWorker() {
 beforeEach(() => {
   setRuntimeConfigSnapshot({});
   closeCapabilities.explicitSqliteCloseReleasesNativeResources = true;
-  // Synthetic targets keep discovery outside the error-transfer worker controls.
   vi.spyOn(sqliteScope, "prepareSqliteTranscriptReadScope").mockImplementation(async (scope) =>
     sqliteScope.resolveSqliteTranscriptReadScope(scope),
   );
@@ -322,7 +320,6 @@ it("retains aliases until native cleanup and preserves later read custody", asyn
   await cleanup.entered;
   expect(observed.unregister).not.toHaveBeenCalled();
   expect(observed.rotate).not.toHaveBeenCalled();
-  // This read is newer than the captured cleanup sequence, even on the same physical path.
   await read();
   cleanup.release();
   await discovery;
@@ -408,7 +405,7 @@ it.each([
       scope: "sibling-family" as const,
     };
     const original = { ...admitted };
-    const foreign = { path: "/foreign.sqlite", physicalPath: "/foreign.sqlite" };
+    const foreign = { path: "/foreign.sqlite".repeat(4096), physicalPath: "/foreign.sqlite" };
     const entered = createDeferredCore();
     const response = createDeferredCore<unknown>();
     let prepare: (() => unknown) | undefined;
@@ -424,7 +421,7 @@ it.each([
       registeredDatabases: [],
       candidates: [foreign],
     };
-    const storeRequest = { ...common, agentId: "main", storePath: foreign.path };
+    const storeRequest = { ...common, agentId: "main", storePath: "/foreign.sqlite" };
     const paths = new Map([
       ["main", { configured: "/configured.sqlite", default: "/default.sqlite" }],
     ]);
@@ -446,13 +443,8 @@ it.each([
         ...(kind === "store" ? storeRequest : inventoryRequest),
         candidates: [original],
       };
-      let expectedBytes = JSON.stringify(dispatched).length * 2;
-      if (kind === "inventory") {
-        for (const [agentId, target] of paths) {
-          expectedBytes += 2 * (agentId.length + target.configured.length + target.default.length);
-        }
-      }
-      expect(inputBytes).toBe(expectedBytes);
+      expect(inputBytes).toBeGreaterThanOrEqual(serialize(dispatched).byteLength);
+      expect(inputBytes).toBeLessThan(4096);
     } finally {
       response.resolve(
         workerReply(

@@ -8,7 +8,6 @@ type MutableCodexRouteAgentEntry = {
   path: string;
 };
 
-/** Lists mutable canonical agent entries, with legacy list fallback for raw Doctor input. */
 export function listMutableCodexRouteAgentEntries(cfg: unknown): MutableCodexRouteAgentEntry[] {
   const agents = asMutableRecord(asMutableRecord(cfg)?.agents);
   const entries = asMutableRecord(agents?.entries);

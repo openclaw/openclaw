@@ -121,7 +121,6 @@ it.skipIf(process.platform === "win32")(
               account: req.headers.authorization,
               ...(body ? { body } : {}),
             });
-            // The real native client falls back to HTTP for this SSE fixture.
             if (req.method === "GET" && requestPath === "/v1/responses") {
               res.writeHead(426).end();
               return;
@@ -290,7 +289,6 @@ it.skipIf(process.platform === "win32")(
             authProfileOverride: PROFILE,
           });
           await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-          // Register the actual extension provider at its production seam.
           const registry = createEmptyPluginRegistry();
           registry.webSearchProviders.push({
             pluginId: "codex",

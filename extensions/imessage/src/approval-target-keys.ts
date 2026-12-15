@@ -1,8 +1,3 @@
-// Conversation-key plumbing shared by the tapback and poll approval bindings.
-// Both bind an approval to an outbound message GUID in a conversation, and both
-// must survive the outbound/inbound key asymmetry described on
-// enumerateApprovalTargetKeys. Kept transport-neutral so neither binding module
-// depends on the other.
 import { chatContextFromIMessageTarget } from "./chat-context.js";
 import type { IMessagePayload } from "./monitor/types.js";
 import { normalizeIMessageHandle, parseIMessageTarget } from "./targets.js";
@@ -11,7 +6,6 @@ export type IMessageApprovalConversationKey = {
   chatGuid?: string;
   chatIdentifier?: string;
   chatId?: number | string;
-  /** Direct-message handle (already normalized via normalizeIMessageHandle). */
   handle?: string;
 };
 
@@ -20,7 +14,6 @@ function chatIdToKeyValue(chatId: number | string | undefined): string | null {
     return null;
   }
   if (typeof chatId === "number") {
-    // chat.db ROWID is always > 0; treat 0 as "missing" rather than a valid key.
     return Number.isFinite(chatId) && chatId > 0 ? String(chatId) : null;
   }
   const value = chatId.trim();
@@ -54,13 +47,6 @@ export function normalizeConversationKey(
   return enumerateConversationKeyForms(conversation)[0];
 }
 
-/**
- * Index a binding under every key derivable from the conversation. Outbound and
- * inbound disagree about which key exists: send may only know
- * `{handle: "+1..."}` for a DM, while the bridge populates chat_guid on the
- * inbound event. Enumerating all forms keeps the two symmetric without making
- * callers guess which one the bridge will pick.
- */
 export function enumerateApprovalTargetKeys(params: {
   accountId: string;
   conversation: IMessageApprovalConversationKey;
@@ -91,7 +77,6 @@ export function buildIMessageApprovalConversationKeyForTarget(
   }
 }
 
-/** Conversation key for an inbound event, mirroring the outbound key forms. */
 export function buildIMessageApprovalConversationKeyForInbound(
   message: IMessagePayload,
   actorHandle: string,
@@ -102,15 +87,11 @@ export function buildIMessageApprovalConversationKeyForInbound(
     ...(chatIdToKeyValue(message.chat_id ?? undefined)
       ? { chatId: message.chat_id as number }
       : {}),
-    // Group sends are keyed by chat only: the actor handle is a member, not the
-    // conversation, so including it would never match the outbound key.
     ...(message.is_group ? {} : { handle: actorHandle }),
   };
 }
 
 export function resolveIMessageApprovalControlActor(message: IMessagePayload): string {
-  // Received rows can inherit the local identity from destination_caller_id;
-  // only authoritative self-sends may use that fallback as their actor.
   const sender = normalizeIMessageHandle(message.sender ?? "");
   const destination = normalizeIMessageHandle(message.destination_caller_id ?? "");
   const receivedSenderIsLocalFallback =

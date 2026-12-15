@@ -46,7 +46,7 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 
 `/queue` controls what normal inbound messages do while a session already has an active run:
 
-- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish, and parallel batches never skip calls for steering. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
+- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish. A parallel batch that launched before the steer arrived is never skipped; a batch that would launch while a steer is already waiting runs sequentially, so only its first executable call starts. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
 - `followup`: do not steer. Enqueue each message for a later agent turn after the current run ends.
 - `collect`: do not steer. Coalesce compatible queued messages into a **single** followup turn after the quiet window. Messages must share routing, authorization, and execution settings and must not have distinct exclusive admission lifecycles.
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
@@ -193,7 +193,12 @@ Rejected outcomes are reported separately, including when `drop:new` refuses a
 where the ingress ledger records the outcome; surfaces without that ledger retain
 their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
-apply. Gateway-backed chat and the local embedded TUI support this
+apply. When a message queues behind a turn that the reply watchdog stopped and
+that no remaining forced cleanup can retire, the sender is told that the earlier turn is stuck, that the
+message has not run, and what to do: as a notice on channels, and on the queued row (the pending
+input's `stuck` flag) in clients with queue status. Gateway clients never get it as a chat reply, so the
+Gateway TUI shows no stuck notice yet.
+Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with
 steering the active run.
 
@@ -240,7 +245,7 @@ access cancels the collected turn and blocks further effects.
   do not own active-run timeout semantics; only the active phase does.
 - A queued request that expires or is cancelled before execution settles only
   that request. Its saved input stays marked cancelled; it does not end the
-  active turn, pause its goal, or add an active-run failure to the conversation.
+  active turn or add an active-run failure to the conversation.
 - Removing a specific queued message in Control UI also hides that pending
   prompt and its attachments. The cancellation record prevents replay after
   reconnect. Stop and timeout cancellations keep their recovery messages.
@@ -311,6 +316,15 @@ Queued channel input is adopted only after the session owner accepts durable
 input and recovery custody. Preparation failures before acceptance keep ingress retryable;
 failures after acceptance produce a terminal error reply without replaying the
 input. Entering the session controller alone does not complete ingress.
+One exception covers a busy native thread: when the agent harness certifies that it
+refused before sending a native turn because another run still holds the session's
+thread, and no attempt in the run has reached native work, the same run waits and
+retries (2 seconds, doubling up to 60 seconds, for at most 10 minutes). The input is
+then answered once the thread frees. Stop ends the wait. If the thread stays busy,
+the reply says the message was not processed so the sender can send it again.
+Only harnesses that certify the busy refusal get this wait; the bundled Codex
+harness does. Other refusals still end the run at once, while a certified busy
+refusal can take up to 10 minutes to reach its final reply.
 Repeated preparation errors stop renewing the waiting heartbeat, allowing the
 existing ingress watchdog to apply its retry and dead-letter policy. Normal
 capacity waits keep their heartbeat.
@@ -345,7 +359,7 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report plugin
 
 - If commands seem stuck, enable verbose logs and look for "queued for ...ms" lines to confirm the queue is draining.
 - In `lane wait exceeded`, `activeAhead` counts active tasks when the entry was queued; `activeNow` counts them immediately before it starts. `activeAhead=1 activeNow=0` can mean the preceding task just finished, even after a long wait. It does not establish a leaked slot. Admission failures and completed tasks release their slots and drain queued successors even when diagnostics throw; `lane task diagnostics failed after settlement` identifies a task whose completion logging failed after its caller settled.
-- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
+- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A tool that settles counts as progress whether it succeeded or failed, so a long command that times out or is killed does not leave the turn past its stall deadline while a context engine prepares the next model request; an aborted tool does not count. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
 - When diagnostics are enabled, sessions that remain in `processing` past the built-in warning threshold with no observed reply, tool, status, block, or ACP progress are classified by current activity:
   - Completing a message dispatch does not make an active run idle. A steer handed to a running tool leaves the session `processing`; the tool remains visible as `activeWorkKind=tool_call` until it finishes.
   - Active work with recent progress logs as `session.long_running`. Owned silent model calls also stay `session.long_running` until the built-in abort threshold so slow or non-streaming providers are not reported as stalled too early.
@@ -354,6 +368,8 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report plugin
   - Incoming messages waiting for admission are `waiting`, not `processing`. Diagnostics ask the controller to reconcile stale bookkeeping when no run owns it: runnable mailbox work is woken, while queued input or retained cleanup stays visibly `waiting`. Reconciliation preserves queue counts and never releases writer custody. The controller watchdog owns active-run recovery. A timeout requests cleanup but never proves that a writer has stopped.
   - Repeated model requests without semantic progress share one stagnation clock, starting with the first retry. A long initial response that hits its output limit therefore leaves a full recovery window for the corrective request. Successfully completed embedded tools reset the clock under their current run owner, even if the enclosing response later hits its output limit. Failed, blocked, or retired-owner tools do not reset it. Fresh transport bytes or later retries cannot renew it indefinitely. Recovery rechecks that evidence before aborting, honors owned tool and provider retry deadlines, and lets the existing run owner settle before the queue drains.
   - Repeated warning lines back off while the session remains unchanged. Watchdog progress, recovery deduplication, and cleanup remain owned by the exact operation, independent of the diagnostic heartbeat.
+  - When a message has waited unselected in the session mailbox longer than the warning threshold, the `stuck session` and `long-running session` lines add `mailboxWait` (its wait age), `mailboxBlocker` (why the mailbox selector last selected nothing, for example `active`, `stale-claim` or `withdrawal-hold`; `other-input` when it refused another session's input ahead of this one), and for an active turn `activeOperationPhase` and `activeOperationAge`. Every field describes only inputs and turns of the warned session id. These fields only report; they do not select the message or start recovery.
+  - A `reply watchdog: ... action=blocked` line adds facts about the turn and the watchdog's latest attempt to end it: `operationPhase`, `executionStarted`, `producerFences` (writer fences registered now), `cleanup` (`pending` while that attempt still runs, `returned`, or `threw`) and `cleanupFailures`. The line can follow the first stop as well as a later forced cleanup (`action=expire_cleanup`), so the fields do not show that forced cleanup ran. For example, `executionStarted=false producerFences=0 cleanup=returned` means the turn never started, no writer fence was registered, and the latest attempt returned without an error.
   - When recovery aborts an interactive turn before it replied and its request is already saved in the transcript, OpenClaw attempts one continuation instead of immediately asking the user to retry. When the next queued follow-up is from the same sender and route (for example a `chat.send` with `queueMode: "followup"`), it takes over the outstanding request; otherwise a recovery turn starts on the stalled turn's route. The recovery reply is delivered the same way as any queued follow-up from that source; a Web UI (`chat.send`) recovery arrives as its own run in the chat. Group-thread participant turns get the notice instead, because queued participant replies have no delivery owner. Both use the existing transcript and any newer message to finish and verify the outstanding request, reconciling pending actions without repeating completed work, or report a blocker. Other senders' queued messages and channel messages that arrived during the stalled turn run afterwards as their own turns. The "stopped making progress" notice is the last resort if that continuation also stalls or cannot be scheduled, including when the original request was not yet saved. Heartbeat and cron turns are unaffected.
 
 ## Related

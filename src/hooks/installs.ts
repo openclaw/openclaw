@@ -54,7 +54,6 @@ export function recordHookInstall(
       receipt = {
         hookId,
         previous,
-        // Compare the persisted shape: optional undefined fields disappear in SQLite JSON.
         writtenJson: JSON.stringify(written),
         bucketExisted: current !== undefined,
       };
@@ -65,7 +64,6 @@ export function recordHookInstall(
   return expectDefined(receipt, "hook install write receipt");
 }
 
-/** Undo only this install's record, preserving unrelated or newer writers. */
 export function restoreHookInstallIfCurrent(
   receipt: HookInstallWriteReceipt,
   options: OpenClawStateDatabaseOptions = {},

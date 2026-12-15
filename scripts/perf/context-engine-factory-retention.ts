@@ -1,11 +1,3 @@
-/**
- * Factory settlement allocation/CPU and retained-controller probe.
- * Run on each revision: node --import ./scripts/tsx.mjs scripts/perf/context-engine-factory-retention.ts
- * Optional first argument selects an owner module for a frozen baseline; default is current source.
- * Five passes each settle 2,000 factories with 40 synthetic plugin cancellation signals per run.
- * Retention keeps 20 settled owners alive, as engine metadata can, and forces GC outside timing.
- * This isolates owner cost; it is not a Gateway load measurement.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Session } from "node:inspector/promises";
 import { setImmediate as nextTurn } from "node:timers/promises";

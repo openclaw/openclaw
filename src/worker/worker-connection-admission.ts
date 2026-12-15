@@ -152,12 +152,13 @@ export function connectWorkerConnectionAttempt(
             new WorkerConnectionInterruptedError(`admission send failed: ${error.message}`),
           );
           socket.terminate();
+        } else if (isActive()) {
+          connectionOptions.onHelloSent?.();
         }
       });
       logWorkerStartupPhase("hello-sent");
     });
     socket.on("message", (data: RawData) => {
-      // Closing sockets can still deliver buffered frames after local stop or invalid input.
       if (!isActive()) {
         return;
       }

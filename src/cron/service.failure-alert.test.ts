@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AUTH_INVALID_TOKEN_USER_TEXT } from "../agents/failover/user-copy.js";
 import {
   alertCallArg,
   createTelegramDelivery,
@@ -10,6 +11,13 @@ import type { CronFailureNotificationDetail } from "./types.js";
 
 const privateError = "TOKEN=opaque /private/path command --secret provider body stack";
 const timeoutFailure = { status: "error", error: "timeout", provider: "anthropic" } as const;
+const oauthRefreshFailure = {
+  status: "error",
+  provider: "openai",
+  errorClassification: { kind: "reason", reason: "auth_permanent" },
+  error:
+    'FailoverError: OAuth token refresh failed for openai: OpenAI Codex token refresh failed (401): {"error":{"message":"Your session has ended. Please log in again.","type":"invalid_request_error"}}',
+} as const;
 const telegramRoute = { channel: "telegram", to: "19098680" };
 
 const { withFailureAlertCron } = setupFailureAlertSuite();
@@ -67,6 +75,513 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  it.each([
+    ["trigger", "cron trigger evaluator is unavailable"],
+    ["payload", "cron script payload executor is unavailable"],
+  ] as const)("points to history when the %s script runtime is unavailable", (source, diagnostic) =>
+    withAlerts(
+      async ({ cron, addJob, runJob, runIsolatedAgentJob, runScriptJob, sendCronFailureAlert }) => {
+        const job = await addJob("Script report", {
+          delivery: { mode: "none" },
+          failureAlert: { ...telegramRoute, after: 2 },
+          ...(source === "trigger"
+            ? { trigger: { script: "return { fire: true };" } }
+            : { payload: { kind: "script", script: "return {};" } }),
+        });
+        await runJob(job, 0);
+        await runJob(job, 1);
+        expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+        expect(runScriptJob).not.toHaveBeenCalled();
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          lastError: diagnostic,
+          lastErrorReason: "server_error",
+          consecutiveErrors: 2,
+        });
+        expect(alertCallArg(sendCronFailureAlert).payload).toEqual({
+          text: [
+            'Automation "Script report" failed 2 times in a row',
+            "A service error interrupted the automation.",
+            "Check automation history to see where it stopped.",
+          ].join("\n"),
+        });
+      },
+      { scriptRunnerUnavailable: true },
+    ),
+  );
+
+  it.each(["announce", "webhook"] as const)(
+    "keeps model recovery and diagnostics separate on %s alerts",
+    (mode) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const webhook = { mode: "webhook", to: "https://example.invalid/alerts" } as const;
+        const error = "Synthetic model lookup failed (private catalog detail)";
+        const job = await addJob("Weekly report", {
+          failureAlert: mode === "webhook" ? webhook : telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "model_not_found" },
+        });
+        const alert = expectAlertFields(
+          sendCronFailureAlert,
+          mode === "webhook" ? webhook : { ...telegramRoute, mode },
+        );
+        const lines =
+          mode === "webhook"
+            ? ["Cause: model_not_found", `Last error: ${error}`]
+            : [
+                "OpenClaw couldn’t use this automation’s model.",
+                "In Automations, check this automation’s model and choose an available one.",
+                "OpenClaw couldn't confirm whether a message was delivered.",
+              ];
+        expect(alert.text).toBe(['Automation "Weekly report" failed', ...lines].join("\n"));
+        expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("model_not_found");
+      }),
+  );
+
+  it.each([
+    [
+      "auth_permanent",
+      "Automation owner access was revoked.",
+      "OpenClaw didn’t have the access this automation needed.",
+    ],
+    [
+      "session_expired",
+      "CLI backend cannot resume from the stored checkpoint.",
+      "OpenClaw couldn’t continue the session this automation uses.",
+    ],
+    [
+      "empty_response",
+      "CLI backend returned an empty response.",
+      "OpenClaw didn’t get a reply from this run.",
+    ],
+  ] as const)("does not assume a provider cause for %s", (reason, error, explanation) =>
+    withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Scheduled report", {
+        delivery: { mode: "none" },
+        failureAlert: telegramRoute,
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error,
+        executionStarted: true,
+        errorClassification: { kind: "reason", reason },
+      });
+      expect(cron.getJob(job.id)?.state.lastErrorReason).toBe(reason);
+      expect(alertCallArg(sendCronFailureAlert).payload).toEqual({
+        text: [
+          'Automation "Scheduled report" failed',
+          explanation,
+          "Check automation history for details.",
+        ].join("\n"),
+      });
+    }),
+  );
+
+  it("does not suggest signing in or rerunning an unrouted one-shot with revoked access", () =>
+    withAlerts(
+      async ({ cron, addJob, runJob, enqueueSessionEvent }) => {
+        const job = await addJob("One-time report", {
+          schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        });
+        await runJob(job, 0, {
+          status: "error",
+          error: "Automation owner access was revoked.",
+          executionStarted: true,
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+        });
+        expect(cron.getJob(job.id)?.enabled).toBe(false);
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+        expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+          [
+            '⚠️ Automation "One-time report" failed.',
+            "OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+            "This one-time run has ended.",
+          ].join("\n"),
+          expect.objectContaining({ skipRepairAfterPost: true }),
+        );
+      },
+      { failureAlert: undefined },
+    ));
+
+  it("keeps permanent-auth webhook diagnostics unchanged", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Webhook report", {
+        failureAlert: { mode: "webhook", to: "https://example.invalid/alerts" },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: "Automation owner access was revoked.",
+        errorClassification: { kind: "reason", reason: "auth_permanent" },
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "Webhook report" failed',
+          "Cause: auth_permanent",
+          "Last error: Automation owner access was revoked.",
+          AUTH_INVALID_TOKEN_USER_TEXT,
+          "OpenClaw will check again on a later scheduled run.",
+        ].join("\n"),
+      );
+    }));
+
+  it.each([false, true])(
+    "includes confirmed provider login guidance in an unrouted agent notice (one-shot=%s)",
+    (oneShot) =>
+      withAlerts(
+        async ({ cron, addJob, runJob, enqueueSessionEvent, runCronFailureRepair }) => {
+          const job = await addJob("Private report", {
+            delivery: { mode: "none" },
+            ...(oneShot
+              ? {
+                  schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+                  deleteAfterRun: false,
+                }
+              : {}),
+          });
+          await runJob(job, 0, oauthRefreshFailure);
+          const saved = cron.getJob(job.id);
+          expect(saved?.enabled).toBe(!oneShot);
+          if (oneShot) {
+            expect(saved?.state.nextRunAtMs).toBeUndefined();
+          } else {
+            expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+          }
+          expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+            [
+              '⚠️ Automation "Private report" failed.',
+              "OpenClaw didn’t have the access this automation needed.",
+              "Check automation history for details.",
+              ...(oneShot ? ["This one-time run has ended."] : []),
+              "Your model provider needs a new login. Send /login openai from a private chat or the OpenClaw app.",
+            ].join("\n"),
+            expect.objectContaining({ skipRepairAfterPost: true }),
+          );
+          expect(runCronFailureRepair).not.toHaveBeenCalled();
+        },
+        { failureAlert: undefined },
+      ),
+  );
+
+  it.each([
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, true],
+  ])(
+    "gives Models guidance for a rejected provider API key (routed=%s, one-shot=%s)",
+    (routed, oneShot) =>
+      withAlerts(
+        async ({ cron, addJob, runJob, enqueueSessionEvent, sendCronFailureAlert }) => {
+          const job = await addJob("Private report", {
+            delivery: { mode: "none" },
+            ...(routed ? { failureAlert: telegramRoute } : {}),
+            ...(oneShot
+              ? {
+                  schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+                  deleteAfterRun: false,
+                }
+              : {}),
+          });
+          await runJob(job, routed ? 1 : 0, {
+            status: "error",
+            error: "401: authentication failed (status=503): api key revoked",
+            provider: "openai",
+            errorClassification: { kind: "reason", reason: "auth_permanent" },
+          });
+          const saved = cron.getJob(job.id);
+          expect(saved?.state.lastErrorReason).toBe("auth_permanent");
+          expect(saved?.enabled).toBe(!oneShot);
+          if (oneShot) {
+            expect(saved?.state.nextRunAtMs).toBeUndefined();
+          } else {
+            expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+          }
+          const text = [
+            routed
+              ? 'Automation "Private report" failed'
+              : '⚠️ Automation "Private report" failed.',
+            "OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+            ...(oneShot ? ["This one-time run has ended."] : []),
+            "Check or replace the provider’s API key under Models in the OpenClaw app.",
+          ].join("\n");
+          if (routed) {
+            expect(enqueueSessionEvent).not.toHaveBeenCalled();
+            expect(alertCallArg(sendCronFailureAlert).payload).toEqual({ text });
+          } else {
+            expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+              text,
+              expect.objectContaining({ skipRepairAfterPost: true }),
+            );
+          }
+        },
+        { failureAlert: undefined },
+      ),
+  );
+
+  it.each(["401 Unauthorized", "api key revoked"])(
+    "keeps permanent access wording neutral without a confirmed provider rejection: %s",
+    (error) =>
+      withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Private report", {
+          delivery: { mode: "none" },
+          failureAlert: telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+        });
+        expect(alertCallArg(sendCronFailureAlert).payload).toEqual({
+          text: [
+            'Automation "Private report" failed',
+            "OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+          ].join("\n"),
+        });
+      }),
+  );
+
+  it.each([
+    [
+      "model_not_found",
+      "OpenClaw couldn’t use this automation’s model.",
+      "choose an available model",
+    ],
+    [
+      "context_overflow",
+      "The input was too large for the model.",
+      "choose a model that supports larger inputs",
+    ],
+    [
+      "route_unavailable",
+      "The configured connection couldn’t serve this model.",
+      "choose another model",
+    ],
+  ] as const)(
+    "points to the conversation model for a main-session %s failure",
+    (reason, explanation, action) =>
+      withAlerts(
+        async ({ cron, addJob, runSessionEvent, runIsolatedAgentJob, sendCronFailureAlert }) => {
+          const job = await addJob("Main conversation report", {
+            sessionTarget: "main",
+            payload: { kind: "systemEvent", text: "Run the report." },
+            delivery: { mode: "none" },
+            failureAlert: telegramRoute,
+          });
+          runSessionEvent.mockResolvedValue({
+            status: "error",
+            error: "Synthetic provider diagnostic",
+            errorClassification: { kind: "reason", reason },
+          });
+          await cron.run(job.id, "force");
+          expect(runSessionEvent).toHaveBeenCalledOnce();
+          expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+          expect(cron.getJob(job.id)?.state.lastErrorReason).toBe(reason);
+          expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+          expect(alertCallArg(sendCronFailureAlert).text).toBe(
+            [
+              'Automation "Main conversation report" failed',
+              explanation,
+              `In the conversation this automation uses, ${action}.`,
+            ].join("\n"),
+          );
+        },
+      ),
+  );
+
+  it.each([
+    [
+      "server_error",
+      false,
+      "Synthetic Gateway preparation unavailable",
+      "A service error interrupted the automation.",
+      "Check automation history to see where it stopped.",
+    ],
+    [
+      "format",
+      true,
+      "Synthetic accepted request ended without a visible assistant reply",
+      "OpenClaw couldn’t get a usable reply.",
+      "Check automation history for details.",
+    ],
+  ] as const)(
+    "uses neutral recovery wording for a scheduled %s failure",
+    (reason, executionStarted, error, explanation, step) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Scheduled report", {
+          delivery: { mode: "none" },
+          failureAlert: telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          executionStarted,
+          errorClassification: { kind: "reason", reason },
+        });
+        const saved = cron.getJob(job.id);
+        expect(saved?.state.lastErrorReason).toBe(reason);
+        expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+        expect(alertCallArg(sendCronFailureAlert).text).toBe(
+          ['Automation "Scheduled report" failed', explanation, step].join("\n"),
+        );
+      }),
+  );
+
+  it("offers a neutral recovery step for a terminal one-shot without scheduling another run", () =>
+    withAlerts(async ({ cron, addJob, runIsolatedAgentJob, sendCronFailureAlert }) => {
+      const job = await addJob("One-shot model request", {
+        schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+        deleteAfterRun: false,
+        delivery: { mode: "none" },
+        failureAlert: { ...telegramRoute, after: 9 },
+      });
+      runIsolatedAgentJob.mockResolvedValue({
+        status: "error",
+        error: "Synthetic model service error",
+        errorClassification: { kind: "reason", reason: "server_error" },
+      });
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        vi.setSystemTime(cron.getJob(job.id)!.state.nextRunAtMs!);
+        await expect(cron.run(job.id, "due")).resolves.toEqual({ ok: true, ran: true });
+        expect(sendCronFailureAlert).toHaveBeenCalledTimes(attempt === 4 ? 1 : 0);
+      }
+      const saved = cron.getJob(job.id);
+      expect(saved).toMatchObject({
+        enabled: false,
+        state: { lastErrorReason: "server_error", consecutiveErrors: 4 },
+      });
+      expect(saved?.state.nextRunAtMs).toBeUndefined();
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "One-shot model request" failed 4 times in a row',
+          "Latest run: A service error interrupted the automation.",
+          "Check automation history to see where it stopped.",
+        ].join("\n"),
+      );
+    }));
+
+  it("clears model recovery guidance when execution succeeds but delivery fails", () =>
+    withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Completed report", {
+        delivery: {
+          ...createTelegramDelivery(),
+          failureDestination: { channel: "telegram", to: "19098681" },
+        },
+        failureAlert: { after: 8 },
+      });
+      await runJob(job, 0, {
+        status: "error",
+        error: "Synthetic earlier model service error",
+        errorClassification: { kind: "reason", reason: "server_error" },
+      });
+      expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("server_error");
+      await runJob(job, 1, {
+        status: "ok",
+        deliveryAttempted: true,
+        delivered: false,
+        deliveryError: "Primary target rejected the message",
+      });
+      expect(cron.getJob(job.id)?.state.lastErrorReason).toBeUndefined();
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        "Automation “Completed report” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details.",
+      );
+    }));
+
+  it.each(["ambiguous", "key", "missing-account"] as const)(
+    "qualifies only the latest access failure in a streak (%s)",
+    (latest) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Access report", {
+          delivery: { mode: "none" },
+          failureAlert: { ...telegramRoute, after: 2 },
+        });
+        const typed = {
+          ambiguous: { kind: "none" },
+          key: { kind: "api-key-rejected" },
+          "missing-account": { kind: "no-usable-account" },
+        } as const;
+        await runJob(job, 0, {
+          status: "error",
+          error: "Synthetic model access failure",
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+          terminalAuthRecovery: latest === "ambiguous" ? typed.key : typed.ambiguous,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error: "Synthetic model access failure",
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+          terminalAuthRecovery: typed[latest],
+        });
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          lastErrorReason: "auth_permanent",
+          consecutiveErrors: 2,
+        });
+        const recovery =
+          latest === "key"
+            ? ["Check or replace the provider’s API key under Models in the OpenClaw app."]
+            : latest === "missing-account"
+              ? [
+                  "Check or add a provider account under Models in the OpenClaw app.",
+                  "This automation is still scheduled.",
+                ]
+              : [];
+        expect(alertCallArg(sendCronFailureAlert).payload.text).toBe(
+          [
+            'Automation "Access report" failed 2 times in a row',
+            "Latest run: OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+            ...recovery,
+          ].join("\n"),
+        );
+      }),
+  );
+
+  it.each(["announce", "webhook"] as const)(
+    "reports the current cause without counting unrelated failures as a streak on %s",
+    (mode) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const route =
+          mode === "announce"
+            ? { channel: "matrix", to: "!automation:example.invalid" }
+            : { to: "https://example.invalid/alerts" };
+        const job = await addJob("Mixed report", {
+          delivery: { mode: "none" },
+          failureAlert: { ...route, mode, after: 2 },
+        });
+        await runJob(job, 0, {
+          status: "error",
+          error: "Synthetic billing failure",
+          errorClassification: { kind: "reason", reason: "billing" },
+        });
+        expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("billing");
+        const error = "Synthetic model lookup failure";
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "model_not_found" },
+        });
+        const alert = expectAlertFields(sendCronFailureAlert, { ...route, mode });
+        expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+        expect(alert.text).toBe(
+          [
+            'Automation "Mixed report" failed',
+            ...(mode === "webhook"
+              ? ["Cause: model_not_found", `Last error: ${error}`]
+              : [
+                  "OpenClaw couldn’t use this automation’s model.",
+                  "In Automations, check this automation’s model and choose an available one.",
+                ]),
+          ].join("\n"),
+        );
+      }),
+  );
+
   it.each([
     [true, "This run sent a message to Telegram."],
     [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
@@ -237,6 +752,30 @@ describe("CronService failure alerts", () => {
       },
     ));
 
+  it("gives the owner a Models settings step for a sign-in failure without a chat action", () =>
+    withAlerts(async ({ addJob, enqueueSessionEvent, runCronFailureRepair, runJob }) => {
+      const sessionKey = "agent:main:owner";
+      const job = await addJob("Private report", {
+        delivery: { mode: "none" },
+        owner: { sessionKey },
+      });
+      await runJob(job, 0, {
+        status: "error",
+        error: "Synthetic sign-in failure",
+        errorClassification: { kind: "reason", reason: "auth" },
+      });
+      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+        [
+          'Automation "Private report" failed',
+          "OpenClaw couldn’t sign in to the model provider.",
+          "Check the provider account under Models in the OpenClaw app.",
+          "OpenClaw will check again on a later scheduled run.",
+        ].join("\n"),
+        expect.objectContaining({ sessionKey, skipRepairAfterPost: true }),
+      );
+      expect(runCronFailureRepair).not.toHaveBeenCalled();
+    }));
+
   it("keeps fallback session events on the failing job owner", () =>
     withAlerts(
       async ({ cron, enqueueSessionEvent, requestHeartbeat, addJob }) => {
@@ -318,7 +857,10 @@ describe("CronService failure alerts", () => {
         await runJob(job, 1);
 
         await runJob(job, 2, timeoutFailure);
-        expectAlertTextContaining(sendCronFailureAlert, "Cause: timeout");
+        expectAlertTextContaining(
+          sendCronFailureAlert,
+          "The run was interrupted before it finished.",
+        );
 
         await runJob(job, 2, { status: "ok" });
 
@@ -454,7 +996,7 @@ describe("CronService failure alerts", () => {
           await cron.run(job.id, "force");
 
           const alert = alertCallArg(sendCronFailureAlert);
-          expect(alert.text).toContain("Cause: auth_permanent");
+          expect(alert.text).toContain("OpenClaw didn’t have the access this automation needed.");
           expect(alert.text).toContain("Send /login openai");
           if (oneShot) {
             expect(cron.getJob(job.id)?.enabled).toBe(false);
@@ -467,15 +1009,7 @@ describe("CronService failure alerts", () => {
             blocks: [{ type: "buttons", buttons: [signIn] }],
           });
         },
-        {
-          runResult: {
-            status: "error",
-            provider: "openai",
-            errorClassification: { kind: "reason", reason: "auth_permanent" },
-            error:
-              'FailoverError: OAuth token refresh failed for openai: OpenAI Codex token refresh failed (401): {"error":{"message":"Your session has ended. Please log in again.","type":"invalid_request_error"}}',
-          },
-        },
+        { runResult: oauthRefreshFailure },
       ),
   );
 

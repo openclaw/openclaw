@@ -17,7 +17,6 @@ function sanitizePlainObject(value: Record<string, unknown>): Record<string, unk
   return sanitized;
 }
 
-/** Merge plain objects while preserving OpenClaw's null, undefined, and array policies. */
 export function mergeDeep(
   base: unknown,
   override: unknown,
@@ -33,8 +32,6 @@ export function mergeDeep(
     return override === undefined && undefinedValues === "skip" ? base : override;
   }
 
-  // Clone nested records before merging so base-only and override-only branches
-  // enforce the same blocked-key boundary.
   const merged = sanitizePlainObject(base);
   for (const [key, value] of Object.entries(override)) {
     if (isBlockedObjectKey(key) || (value === undefined && undefinedValues === "skip")) {

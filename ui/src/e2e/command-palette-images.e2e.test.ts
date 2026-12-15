@@ -118,7 +118,6 @@ suite.define(() => {
           );
           await input.press("Tab");
           await page.evaluate(() => document.fonts.ready);
-          // Anchors are measured after the card settles from its mode glide.
           await page.evaluate(() =>
             Promise.allSettled(
               (document.querySelector(".cmd-palette-stack")?.getAnimations() ?? []).map(
@@ -142,7 +141,6 @@ suite.define(() => {
             const initial = await anchors(palette);
             await pasteImages(input, 2);
             await expect.poll(() => images.count()).toBe(2);
-            // The strip docks above the text, as in the composer; only the card's top is fixed.
             expect((await anchors(palette))[0]).toEqual(initial[0]);
             await pasteImages(input, 10);
             await expect.poll(() => images.count()).toBe(12);
@@ -155,7 +153,6 @@ suite.define(() => {
             await remove.first().click();
             await expect.poll(() => images.count()).toBe(11);
             expect((await anchors(palette))[0]).toEqual(initial[0]);
-            // The first pointer removal covers interaction; clear the unchecked tail together.
             await remove.evaluateAll((buttons) => {
               for (const button of buttons) {
                 (button as HTMLButtonElement).click();
@@ -176,7 +173,6 @@ suite.define(() => {
               message: "",
               attachments,
             });
-            // The start owns its images; the launcher reopens empty while it is pending.
             await input.waitFor({ state: "hidden" });
             await page.keyboard.press("ControlOrMeta+K");
             await input.waitFor({ state: "visible" });
@@ -197,7 +193,6 @@ suite.define(() => {
               message: "",
               attachments,
             });
-            // Notice actions retire their own button; the foreground route and draft stay intact.
             expect(page.url()).toBe(url);
             expect(await composer.inputValue()).toBe(foregroundDraft);
             expect(await gateway.getRequests("chat.send")).toEqual([]);

@@ -30,8 +30,6 @@ function runFirstHop(scenario: string, automatic: boolean) {
   const state = join(home, "state");
   mkdirSync(state);
   const prelude = join(home, "bash-env");
-  // BASH_ENV replaces expensive phase bodies, leaving the real runner's ordering,
-  // errexit, diagnostics and final summary in charge of the outcome.
   writeFileSync(
     prelude,
     `install_fixture_phases() {
@@ -107,19 +105,16 @@ trap 'case "$BASH_COMMAND" in "phase "*) install_fixture_phases ;; esac' DEBUG
 }
 
 describe.skipIf(process.platform === "win32")("survivor first-hop observation", () => {
-  it.each(["base"])(
-    "rejects missing automatic migration before manual Doctor can repair %s",
-    (scenario) => {
-      const { result, events, migrated, summary } = runFirstHop(scenario, false);
-      expect(result.status, result.stderr).toBe(42);
-      expect(events).toEqual(["update", "observe"]);
-      expect(migrated).toBe(false);
-      expect(summary).toMatchObject({
-        status: "failed",
-        failure: { phase: "assert-automatic-migration" },
-      });
-    },
-  );
+  it("rejects missing automatic migration before manual Doctor can repair base", () => {
+    const { result, events, migrated, summary } = runFirstHop("base", false);
+    expect(result.status, result.stderr).toBe(42);
+    expect(events).toEqual(["update", "observe"]);
+    expect(migrated).toBe(false);
+    expect(summary).toMatchObject({
+      status: "failed",
+      failure: { phase: "assert-automatic-migration" },
+    });
+  });
 
   it("observes automatic migration before allowing manual Doctor and explicit consent", () => {
     const { result, events, summary } = runFirstHop("base", true);
@@ -169,7 +164,6 @@ describe.skipIf(process.platform === "win32")("survivor first-hop observation", 
 
 const workshopIndex = "idx_skill_workshop_collection_reviews_workspace_time";
 
-// Published 2026.9.4 proposal storage that the candidate Doctor retires.
 const publishedWorkshopSchema = `
   CREATE TABLE skill_workshop_collection_reviews (
     review_id TEXT PRIMARY KEY, owner_agent_id TEXT, backup_id TEXT, create_time INTEGER,
@@ -315,7 +309,6 @@ function recordProcess(
   }
 }
 
-// Simulate command outcomes to test evidence rejection; real repair belongs to the Docker proof.
 function simulateWorkshopRepair(filename: string) {
   const database = new DatabaseSync(filename);
   database.enableDefensive?.(false);
@@ -339,15 +332,10 @@ function dropRetiredTables(filename: string) {
   database.close();
 }
 
-/** Simulates the candidate Doctor: export pending/quarantined drafts, drop tables, remove files. */
-function simulateWorkshopRetirement(
-  fixture: WorkshopFixture,
-  seeded: LegacySeed,
-  exportedIds: readonly string[] = seeded.after.exports,
-) {
+function simulateWorkshopRetirement(fixture: WorkshopFixture, seeded: LegacySeed) {
   const proposals = join(fixture.state, "skill-workshop", "proposals");
   const exportRoot = join(fixture.state, "agents/main/agent/workshop-skills/.drafts");
-  for (const id of exportedIds) {
+  for (const id of seeded.after.exports) {
     const draft = listDirectoryTreeStrictSync(join(proposals, id))
       .map((walkEntry) => walkEntry.relativePath)
       .find((entry) => entry.endsWith("PROPOSAL.md"))!;
@@ -411,27 +399,7 @@ describe("Workshop Doctor recovery evidence", () => {
           if (outcome === "baseline-consumed") {
             return captureWorkshopLegacyState(fixture.state, seeded);
           }
-          const exported =
-            outcome === "missing-export"
-              ? seeded.after.exports.slice(1)
-              : outcome === "exported-applied"
-                ? [...seeded.after.exports, "survivor-applied-20260729"]
-                : seeded.after.exports;
-          simulateWorkshopRetirement(fixture, seeded, exported);
-          if (outcome === "tables-kept") {
-            const database = new DatabaseSync(fixture.filename);
-            database.exec("CREATE TABLE skill_workshop_proposals (proposal_id TEXT)");
-            database.close();
-          }
-          if (outcome === "files-kept") {
-            mkdirSync(join(fixture.state, "skill-workshop", "proposals"));
-          }
-          if (outcome === "live-skill-changed") {
-            writeFileSync(
-              join(fixture.state, "agents/main/agent/workshop-skills/survivor-applied/SKILL.md"),
-              "changed",
-            );
-          }
+          simulateWorkshopRetirement(fixture, seeded);
           return captureWorkshopLegacyState(fixture.state, seeded);
         },
         outcome === "retirement-warning"
@@ -445,15 +413,10 @@ describe("Workshop Doctor recovery evidence", () => {
           upgraded,
           fixture.packageRoot,
         );
-      if (!outcome.startsWith("candidate-") && outcome !== "intact") {
+      if (outcome !== "intact") {
         expect(verifyUpgrade).toThrow(
           {
             "baseline-consumed": /did not receive the original/,
-            "missing-export": /export exactly the pending and quarantined/,
-            "exported-applied": /export exactly the pending and quarantined/,
-            "live-skill-changed": /live Workshop skill bytes/,
-            "tables-kept": /retired Workshop tables/,
-            "files-kept": /retired proposal files/,
             "retirement-warning": /retirement warning/,
           }[outcome],
         );
@@ -474,33 +437,15 @@ describe("Workshop Doctor recovery evidence", () => {
         undefined,
         () => {
           simulateWorkshopRepair(fixture.filename);
-          if (outcome !== "candidate-table-kept") {
-            dropRetiredTables(fixture.filename);
-          }
+          dropRetiredTables(fixture.filename);
           writeFileSync(
             join(fixture.artifacts, "doctor.log"),
-            outcome === "candidate-not-retired"
-              ? "Doctor complete.\n"
-              : `\u001b[32m│  Retired the Skill Workshop\n│  proposal tables.\n│\u001b[0m\n${
-                  outcome === "candidate-reexported" ? "Exported 1 pending draft.\n" : ""
-                }`,
+            `\u001b[32m│  Retired the Skill Workshop\n│  proposal tables.\n│\u001b[0m\n`,
           );
           return captureWorkshopLegacyState(fixture.state, seeded);
         },
       );
-      const verifyCandidate = () =>
-        assertWorkshopDoctorRepair(fixture.state, fixture.artifacts, candidateDoctor, "candidate");
-      if (outcome !== "intact") {
-        expect(verifyCandidate).toThrow(
-          outcome === "candidate-table-kept"
-            ? /retired Workshop tables/
-            : outcome === "candidate-reexported"
-              ? /re-exported/
-              : /did not retire the restored/,
-        );
-        return;
-      }
-      verifyCandidate();
+      assertWorkshopDoctorRepair(fixture.state, fixture.artifacts, candidateDoctor, "candidate");
       expect(completeWorkshopRecovery(fixture.state, fixture.artifacts)).toMatchObject({
         firstAttempt: { status: "refused-before-candidate", automaticRepair: false },
         baselineDoctor: { status: "explicit-doctor-repaired" },

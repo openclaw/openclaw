@@ -10,6 +10,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { createFeishuClient, type FeishuClientCredentials } from "./client.js";
+import { resolveFeishuOutboundSessionRoute } from "./session-route.js";
 
 const { captureReadAuthority, resolveProxy } = vi.hoisted(() => ({
   captureReadAuthority: vi.fn<() => (() => void) | undefined>(),
@@ -98,8 +99,6 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
   }
 
   beforeEach(async () => {
-    // The scope fixture supplies request lifetime; host admission and result
-    // settlement remain separate integration proof.
     vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "0");
     captureReadAuthority.mockImplementation(() => authority.getStore());
     resolveProxy.mockResolvedValue(undefined);
@@ -210,7 +209,6 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
     await proxyStarted.promise;
     const currentRead = current.run(() => read("om_current"));
     const outcomes = Promise.allSettled([expiredRead, currentRead]);
-    // Drain the SDK's fulfilled cache promises so both reads reach the held proxy promise.
     await setImmediate();
     expect(requests).toEqual([]);
     expired.close();
@@ -295,6 +293,27 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
     ]);
   });
 
+  it("does not fall back to group routing when the read scope closes during cold auth", async () => {
+    const scope = createReadScope();
+    handleRequest = (request) => {
+      if (request.path === AUTH_PATH) {
+        scope.close();
+      }
+      return false;
+    };
+    const { accountId, appId, appSecret } = credentials;
+    const routing = scope.run(() =>
+      resolveFeishuOutboundSessionRoute({
+        cfg: { channels: { feishu: { appId, appSecret } } },
+        accountId,
+        agentId: "main",
+        target: "oc_loopback",
+      }),
+    );
+    await expect(track(routing)).rejects.toThrow(CLOSED_READ);
+    expect(methods()).toEqual([`POST ${AUTH_PATH}`]);
+  });
+
   it("keeps credentials out of default diagnostics when a cold auth redirect closes the read", async () => {
     const scope = createReadScope();
     let diagnostics = "";
@@ -304,7 +323,6 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
         callback();
       },
     });
-    // Keep Node's default console formatting, including its normal inspection depth.
     const capturedConsole = new Console({ stdout: output, stderr: output });
     const log = vi
       .spyOn(console, "log")

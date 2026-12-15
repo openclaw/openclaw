@@ -34,7 +34,6 @@ export function createServiceChildControlSender(params: {
       { type: payload.type, generation: params.generation, sequence: params.nextSequence() },
       payload,
     );
-    // Failed startup releases launch custody only after confirmed containment cleanup.
     const settlement = initiate ? params.startup.catch(() => params.cleanup) : undefined;
     void settlement?.catch(() => {});
     if (params.useWindowsJobAnchor) {
@@ -71,14 +70,12 @@ export function createServiceChildControlSender(params: {
         if (launched) {
           throw error;
         }
-        // Without a written frame the anchor never received launch authority.
         reject(new ServiceChildLaunchNotInitiatedError(error));
       }
     });
   };
 }
 
-/** A launch refusal that provably never wrote the frame granting the anchor spawn authority. */
 export class ServiceChildLaunchNotInitiatedError extends Error {
   constructor(cause: unknown) {
     super(String(cause), { cause });
@@ -86,7 +83,6 @@ export class ServiceChildLaunchNotInitiatedError extends Error {
   }
 }
 
-/** Admit the target command when its final frame enters native IPC, after any broker queue. */
 function initiateServiceChildRelay(
   child: ChildProcess,
   message: Serializable,
@@ -140,9 +136,9 @@ function createServiceChildCleanup() {
   };
 }
 
-/** Publish cleanup ownership before waiting for the broker's pipe and IPC handoff. */
 export function spawnServiceChildRelay(params: {
   executionIntent?: ProcessExecutionIntent;
+  sandboxTransport?: true;
   workerUrl: URL;
   stdio: SpawnOptions["stdio"];
   env: NodeJS.ProcessEnv;
@@ -167,12 +163,12 @@ export function spawnServiceChildRelay(params: {
       if (env.NODE_OPTIONS !== undefined) {
         env.NODE_OPTIONS = stripNodeStartupHooks(env.NODE_OPTIONS);
       }
-      // The admitted owner can select a native entry without the caller's image inventory.
       if (params.nativeProcessOwner === params.workerUrl.href) {
         delete env.BUN_BE_BUN;
       }
       return spawnProcess(limited.command, limited.args, {
         stdio: params.stdio,
+        sandboxTransport: params.sandboxTransport,
         detached: params.detached,
         windowsHide: true,
         env,
@@ -185,15 +181,17 @@ export function spawnServiceChildRelay(params: {
   let transportReady: Promise<void> | undefined;
   if (child instanceof BrokerChild) {
     transportReady = child.ready().catch(async (error: unknown) => {
-      cleanup.completion.reject(error);
+      if (child.notStarted) {
+        cleanup.completion.resolve();
+      } else {
+        cleanup.completion.reject(error);
+      }
       if (error instanceof Error) {
         error.message = (await formatChildRuntimeSpawnWarning(error)) ?? error.message;
       }
       throw error;
     });
   } else if (child.pid === undefined) {
-    // Native spawn failures can lack stdio entirely. Join Node's close before
-    // releasing the no-process cleanup owner, and preserve its original errno.
     const closed = new Promise<void>((resolve) => {
       child.once("close", () => resolve());
     });

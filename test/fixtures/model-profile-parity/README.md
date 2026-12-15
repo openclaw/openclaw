@@ -18,23 +18,96 @@ discovery, endpoint classes, auth choices, capability contracts and native
 runtime registrations. URLs are manifest defaults. A selected account or
 runtime can supply a different URL, wire ID, API or auth mode.
 
-| Source declarations                              | Research `bd3d7a65` | Frozen baseline |
-| ------------------------------------------------ | ------------------: | --------------: |
-| Distinct static provider/model pairs             |                 304 |             323 |
-| Static model/task rows                           |                 305 |             324 |
-| Chat rows                                        |                 282 |             294 |
-| Typed decision rows                              |                  23 |              30 |
-| Legacy `decisionModels` rows, included above     |                   8 |               7 |
-| Discovery declarations                           |                  66 |              66 |
-| Discovery declarations with no static model rows |                  17 |              18 |
+| Source declarations                              | Research `bd3d7a65` | Frozen `821e5c20` | Pinned `b63b1e1e` |
+| ------------------------------------------------ | ------------------: | ----------------: | ----------------: |
+| Distinct static provider/model pairs             |                 304 |               323 |               336 |
+| Static model/task rows                           |                 305 |               324 |               337 |
+| Chat rows                                        |                 282 |               294 |               307 |
+| Typed decision rows                              |                  23 |                30 |                30 |
+| Legacy `decisionModels` rows, included above     |                   8 |                 7 |                 7 |
+| Discovery declarations                           |                  66 |                66 |                67 |
+| Discovery declarations with no static model rows |                  17 |                18 |                19 |
+| ACP harness IDs                                  |                   7 |                 8 |                 9 |
+| Realtime voice owners                            |                   3 |                 3 |                 4 |
+| Realtime voice IDs                               |                   5 |                 5 |                 6 |
 
-At the baseline, manifest defaults declare five chat APIs. The inventory also
+At the frozen baseline, manifests declare five chat APIs. The inventory also
 finds 15 provider aliases, 33 endpoint classes, 31 onboarding auth methods and
 one configured-endpoint discovery provider. Counts describe declarations.
 Hosted metadata, account catalogs, manually configured providers, and native
 model menus can add routes at runtime.
 
-## Route and task owners
+## Declared coverage matrix
+
+Use `--coverage` to read the local `HEAD`, or supply a commit to reproduce a
+particular census. The original command still defaults to the frozen baseline.
+Coverage mode requires Git with `--no-lazy-fetch` and the requested objects
+available locally. The original command retains Git's normal missing-object
+behavior. Both modes ignore working tree edits and never load plugins, resolve
+provider credentials or call providers.
+
+```sh
+node test/fixtures/model-profile-parity/inventory.mjs --coverage
+node test/fixtures/model-profile-parity/inventory.mjs --coverage b63b1e1ee193ce89448550b133dd2cfe26cba503
+node test/fixtures/model-profile-parity/inventory.mjs --coverage 821e5c206fb7775ce25ff4e34dc3c7e8a435958e
+node test/fixtures/model-profile-parity/inventory.mjs --coverage bd3d7a65e1c1c6c481ad8a5101aeb3bfdac52bc9
+```
+
+The coverage command writes one JSON object to stdout. `revision` pins the
+source commit. `counts` summarizes the following four arrays, ordered by Git
+manifest path and then declaration order.
+
+- `modelTaskRows` contains static chat and decision declarations. Locate each
+  row in `source` at `modelCatalog.providers[provider].models[modelIndex]` or,
+  for `legacy: true`, `decisionModels[modelIndex]`. Indexes start at zero.
+  Missing inference metadata retains implicit chat. An explicit declaration
+  without either task stays visible as `UNKNOWN`. A dual-task model contributes
+  one pair and two rows. Deprecated and disabled models remain in the count.
+  `apiSource` and `baseUrlSource` distinguish model overrides from provider
+  defaults. `decisionProtocol` is the declared adapter protocol. The catalog API
+  alone cannot establish which transport a decision actually uses.
+  `facts.reasoning` retains the model-level flag. Only decision rows carry
+  `facts.decisionReasoning` from `inference.decision.reasoning`, with the
+  declared `modes` and optional `default`. An omitted default stays absent
+  even for a single mode.
+  Decision rows retain `facts.maxInputTokens` and `facts.inputTokenScope` from
+  `inference.decision.limits` or legacy `capabilities`. Neither is inferred
+  from a chat context window.
+- `providerRows` groups each manifest's provider registrations, catalog
+  defaults (including utility models and auth scope), discovery, configured
+  endpoint discovery and upstream catalog references by provider ID.
+  `registered` records top-level membership. `discoveryOnly` means a discovery
+  declaration has no static model rows for that provider in the revision.
+- `aliasRows` separates catalog redirects and their API or URL overrides
+  (`kind: "catalog"`), provider-scoped model ID replacements (`"model"`) and
+  auth redirects with any URL guards (`"auth"`). Model replacements precede
+  conditional prefix rules in `plugins[].modelIdNormalization`. An alias
+  target can be absent from the static catalog.
+- `plugins` retains endpoint match rules, request families, catalog entry
+  points, suppressions, auth choices and setup methods, harnesses, CLI backends,
+  provider contracts and selected media metadata. Contract counts separate
+  owner manifests from declared IDs, which can include aliases. Auth method
+  counts use distinct onboarding method names. Setup methods stay separate.
+
+Join declarations on `source` and the exact provider ID where present. Keep
+plugin-wide facts at plugin scope. Never multiply model rows by aliases, auth
+choices, endpoint rules, harnesses or media registrations. Wire IDs, selected
+auth modes, endpoint classes and runtimes remain `UNKNOWN` until verified.
+An upstream model reference describes lineage. Media defaults identify
+candidates for their declared capability. Neither proves a live route.
+Coverage exports selected fields and omits headers, credential material and
+environment bindings. URLs with userinfo, query strings or fragments become
+`UNKNOWN`.
+
+At `b63b1e1e`, 336 provider/model pairs produce 337 task rows (307 chat,
+30 decision including seven legacy). Of 67 discovery declarations, 19 have
+no static models. The 100 provider rows include 98 top-level registrations.
+The matrix also records 15 catalog aliases, 53 model aliases and 13 auth aliases.
+Compared with `821e5c20`, `acpx` adds the ninth ACP harness, `acp-vibe`.
+The fourth realtime voice owner, `vllm`, adds the sixth ID, `vllm-omni-duplex`.
+These counts describe declarations only.
+
+## Frozen route and task owners (`821e5c20`)
 
 | Surface                         | Source and evidence level                                                                                                                                                                                                                                                                                                        |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,7 +115,7 @@ model menus can add routes at runtime.
 | Utility completion              | `src/agents/utility-completion.ts`. The parity suite checks an explicit utility model, selected profile and visible output policy. The existing utility tests cover automatic selection, same-provider retries and native runtime inheritance.                                                                                   |
 | Catalog and auth                | `src/agents/model-catalog-route.ts`, `src/agents/runtime-plan/prepare-auth.ts`, and provider manifest/catalog and auth hooks. Source inventory covers declarations. Account availability, custom/local reachability, and resolved wire IDs remain unknown.                                                                       |
 | Native Codex                    | `extensions/codex/src/app-server/thread-requests.ts`. The host test covers shared preparation and subscription profile forwarding. The plugin test captures start and resume carriers, the authored instructions-file branch, and saved-model omission. The plugin pins Codex 0.172.0. Native execution and compaction are open. |
-| Other native runtimes           | Manifest activation declares Agents API, Copilot, Muse, eight ACP harness IDs, Claude CLI, and Gemini CLI. `src/agents/harness/selection.ts` owns selection. Existing owner tests provide runnable cases. Native execution remains unknown.                                                                                      |
+| Other native runtimes           | Manifest activation declares Agents API, Copilot, Muse, and eight ACP harness IDs. Claude CLI and Gemini CLI are declared separately as CLI backends. `src/agents/harness/selection.ts` owns selection. Native execution remains unknown.                                                                                        |
 | Typed decisions                 | 16 declared providers. `src/agents/decision-inference.ts` and the provider decision adapters own route capabilities and protocol. Expand the matrix per adapter, including hosted vs local TypeSafe, ONNX encoder variants, rerank scores, and unsupported inputs.                                                               |
 | Synthesis                       | 17 owners and 23 declared IDs including aliases. `src/tts/tts-request.ts` and `src/tts/tts-synthesis.ts` own request and delivery preparation. Voice-note, playback, local CLI, streaming and telephony need distinct proof.                                                                                                     |
 | File understanding              | 20 owners and 21 declared IDs cover audio transcription, images and video. `src/media-understanding/runner.ts` and `src/media-understanding/local-audio.ts` cover hosted and local paths.                                                                                                                                        |

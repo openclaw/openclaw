@@ -68,7 +68,6 @@ function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
       };
     }
   } catch {}
-  // Counter values from older tabs carried no scope, so they still retire every snapshot.
   return {};
 }
 
@@ -86,7 +85,6 @@ export function subscribeSnapshotInvalidation(listener: SnapshotInvalidationList
   return () => invalidationListeners.delete(listener);
 }
 
-// Cross-tab invalidation belongs to the module lifetime, independently of mounted pages.
 if (typeof window !== "undefined") {
   listen(window, "storage", (event) => {
     if (event.key === SNAPSHOT_INVALIDATION_STORAGE_KEY && event.newValue !== null) {

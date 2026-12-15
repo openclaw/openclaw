@@ -37,7 +37,6 @@ export function serializeFileLogRecord(
   parts: readonly FileLogMessagePart[] = [],
 ): string {
   const ancestors: object[] = [];
-  // Materialize native values once so the display message cannot invoke toJSON again.
   const materialized: unknown = JSON.parse(
     JSON.stringify(record, function (_key, value: unknown) {
       while (ancestors.length > 0 && ancestors.at(-1) !== this) {
@@ -78,7 +77,6 @@ export function serializeFileLogRecord(
   return JSON.stringify(materialized);
 }
 
-/** Locate display copies in raw JSONL so egress masks follow their structured source. */
 export function getFileLogRedactionMessage(
   record: Record<string, unknown>,
 ): RedactionMessage | undefined {
@@ -107,7 +105,6 @@ export function getFileLogRedactionMessage(
       }
       let start = text.indexOf(candidate.value, cursor);
       if (start < 0 && contentLength < text.length) {
-        // A truncated display can end inside a credential; project its visible prefix too.
         for (let index = cursor; index < contentLength; index += 1) {
           if (candidate.value.startsWith(text.slice(index, contentLength))) {
             start = index;

@@ -84,7 +84,6 @@ afterEach(() => {
   replaceSlashCommands(buildFallbackSlashCommands());
 });
 
-// First in this file, before any composer key intent has loaded the edge owner.
 describe("new-session composer width edge", () => {
   it("leaves the edge owner out of first render and loads it on composer key intent", async () => {
     const { composer, container } = renderComposer({
@@ -163,13 +162,8 @@ describe("new-session composer keyboard submission", () => {
       },
     ]);
     const onSubmit = vi.fn();
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-      onSubmit,
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput, onSubmit });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "/");
@@ -181,7 +175,7 @@ describe("new-session composer keyboard submission", () => {
       composer.querySelector("#chat-new-session-slash-menu-listbox")?.textContent,
     ).not.toContain("/local-command");
     enter(textarea);
-    expect(message).toBe("/test-command ");
+    expect(onInput).toHaveBeenLastCalledWith("/test-command ");
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -310,19 +304,15 @@ describe("new-session composer keyboard submission", () => {
 
   it("opens skill mentions and inserts the selected skill with Enter", () => {
     replaceSlashCommands([skill("release_notes")]);
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "$");
 
     expect(composer.querySelector(".skill-menu")?.textContent).toContain("release_notes");
     enter(textarea);
-    expect(message).toBe("$release_notes ");
+    expect(onInput).toHaveBeenLastCalledWith("$release_notes ");
   });
 
   it("closes a skill menu when a route change replaces the owned draft", () => {
@@ -344,12 +334,8 @@ describe("new-session composer keyboard submission", () => {
 
   it("retargets inline slash completion when the caret moves without input", () => {
     replaceSlashCommands([skill("release_notes"), skill("office_hours")]);
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "Use /release_ and /office_");
@@ -362,7 +348,7 @@ describe("new-session composer keyboard submission", () => {
     expect(composer.querySelector(".slash-menu")?.textContent).toContain("/release_notes");
     enter(textarea);
 
-    expect(message).toBe("Use $release_notes and /office_");
+    expect(onInput).toHaveBeenLastCalledWith("Use $release_notes and /office_");
   });
 
   it("keeps Enter native when submission is silently gated", () => {
@@ -545,6 +531,21 @@ describe("new-session composer start control", () => {
     expect(start?.getAttribute("aria-label")).toBe("Starting");
   });
 
+  it("replaces the spinning glyph element once the session stops starting", () => {
+    const options = { submitting: true };
+    const { composer, rerender } = renderComposer(options);
+    const start = composer.querySelector<HTMLButtonElement>(".new-session-page__start-submit")!;
+    const spinner = start.querySelector("svg");
+    expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(true);
+
+    options.submitting = false;
+    rerender();
+
+    expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(false);
+    expect(start.querySelectorAll("svg")).toHaveLength(1);
+    expect(start.querySelector("svg")).not.toBe(spinner);
+  });
+
   it.each(["button", "Enter"])("native terminal %s uses the sole primary submission", (action) => {
     const onSubmit = vi.fn();
     const { composer } = renderComposer({ nativeTerminal: true, onSubmit });
@@ -638,8 +639,6 @@ describe("new-session composer sizing lifecycle", () => {
         return 42;
       },
     });
-    // JSX exists before geometry settles. Capture the baseline only after both
-    // owners have bound all their targets, not merely after the edge renders.
     const expectedTargets = new Set([
       textarea,
       first.composer,

@@ -20,9 +20,7 @@ import {
   type WorkshopReads,
 } from "./view-shared.tsx";
 
-/** The skill and draft pages share the detail model: breadcrumb, header, content and facts. */
 export function WorkshopDetailShell(props: {
-  /** A skill page has one header action; a draft page has Discard and Apply. */
   kind: "skill" | "draft";
   view: WorkshopView;
   page: WorkshopPage;
@@ -38,7 +36,6 @@ export function WorkshopDetailShell(props: {
     <div class={["sw-detail", `sw-detail--${props.kind}`]}>
       <PluginDetailShell
         id={id}
-        rail
         name={props.name}
         summary={props.summary}
         backHref={props.view().context.router.getState().location.pathname}
@@ -79,7 +76,6 @@ export function Detail(props: {
   const versions = createMemo(
     () => snapshot().list.archived.find((entry) => entry.name === target().name)?.versions ?? [],
   );
-  // An older list can omit the open live skill. Restore belongs to a selected archived copy.
   const canRestore = () => {
     const { target: selected, result, current } = viewer();
     return (
@@ -209,7 +205,7 @@ export function Detail(props: {
               </For>
             </nav>
             <div class="sw-detail__body">
-              {/* Boolean conditions keep each tab mounted across owner updates. */}
+              {}
               <Show
                 when={props.view().tab === "history"}
                 fallback={
@@ -378,7 +374,6 @@ function Instructions(props: { view: WorkshopView; reads: WorkshopReads }) {
   );
 }
 
-/** Support files grouped by folder in encounter order; root files have no label. */
 function fileGroups(files: readonly string[]) {
   const groups = Map.groupBy(files, (file) => {
     const slash = file.lastIndexOf("/");

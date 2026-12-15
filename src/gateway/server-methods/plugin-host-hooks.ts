@@ -17,6 +17,7 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -26,6 +27,7 @@ import {
   listControlUiPluginWidgetKinds,
 } from "../control-ui-plugin-tabs.js";
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
+import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -76,8 +78,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
       let actionIdentity: { pluginId: string; actionId: string } | undefined;
       let handlerMs = 0;
       let reloadWaitMs = 0;
-      // Response metadata is logs-only: retain registered identities and timings,
-      // never request/result content or caller/session identities.
       const respond: RespondFn = (ok, payload, error) =>
         options.respond(
           ok,
@@ -96,8 +96,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               }
             : undefined,
         );
-      // A reload can refuse the selected action between quiesce and publish. Wait
-      // for it once, then select and authorize again from the current registry.
       const dispatch = async (afterReplacement: boolean): Promise<void> => {
         const reject = (message: string) =>
           respondError(respond, ErrorCodes.INVALID_REQUEST, message);
@@ -127,8 +125,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           reject("plugins.sessionAction pluginId and actionId must be non-empty");
           return;
         }
-        // Requests are pinned to their admitted registry; after waiting out a reload,
-        // select from the live attached registry the reload published or restored.
         const registry =
           (afterReplacement ? context.getGatewayMethodRegistry?.()?.pluginRegistry : undefined) ??
           getPluginRegistryForContext();
@@ -155,8 +151,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           registration.action.requiredScopes && registration.action.requiredScopes.length > 0
             ? registration.action.requiredScopes
             : [WRITE_SCOPE];
-        // Recheck the selected registration after async router admission, using the same
-        // scope implications so the two authorization gates cannot diverge.
         const missingScope = requiredScopes.find(
           (scope) => !authorizeOperatorScopesForRequiredScope(scope, scopes).allowed,
         );
@@ -184,7 +178,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             }
           }
           handlerStartedAt = performance.now();
-          const result = await registration.action.handler({
+          const action = {
             pluginId,
             actionId,
             ...(sessionKey ? { sessionKey } : {}),
@@ -193,8 +187,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             client: {
               ...(client?.connId ? { connId: client.connId } : {}),
               scopes: [...scopes],
-              // Live policy, not snapshots: role config and the profile roster can
-              // change while an awaited action runs, and handlers check right before effects.
               allowsAgent: (agentId: string) => {
                 const roleAgents = resolveOperatorRoleAgents(
                   client ?? null,
@@ -205,7 +197,62 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
               assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
             },
-          });
+          };
+          const { agentId } = action;
+          const target =
+            agentId &&
+            sessionKey &&
+            authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
+              ? { agentId, sessionKey }
+              : undefined;
+          const result = await withSessionActionModelScope(
+            {
+              pluginId,
+              target,
+              ownerConnId: client?.connId,
+              captureOperator: async () => {
+                action.client.assertCurrent();
+                return captureAmbientGatewayOperatorAuthority({
+                  missingBindingError: () =>
+                    new Error("Plugin model completion requires its current Gateway binding."),
+                  retainInherited: true,
+                });
+              },
+              retainSession: options.sessionMutationAuthorization?.retain,
+              resolveStopTarget: (selected) => {
+                const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(selected);
+                if (sharing) {
+                  return {
+                    ...selected,
+                    storePath: sharing.storageTarget.storePath,
+                    sessionId: sharing.target?.entry.sessionId,
+                  };
+                }
+                return {
+                  prepare: async () => {
+                    const read = await (
+                      await import("../session-sharing-preparation.js")
+                    ).prepareSessionMutationFacts({
+                      ...selected,
+                      cfg: context.getRuntimeConfig(),
+                      allowMissing: true,
+                    });
+                    try {
+                      return {
+                        ...selected,
+                        storePath: read.storageTarget.storePath,
+                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                          .sessionId,
+                      };
+                    } finally {
+                      read.release();
+                    }
+                  },
+                };
+              },
+            },
+            () => registration.action.handler(action),
+          );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;
           if (result !== undefined && !isRecord(result)) {
@@ -230,8 +277,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             return;
           }
           if (!wireResult.ok) {
-            // Plugin failures are successful RPCs with ok:false; transport errors
-            // are reserved for invalid protocol data or failed dispatch.
             respond(
               true,
               {

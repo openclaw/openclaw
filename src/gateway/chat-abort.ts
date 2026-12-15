@@ -68,6 +68,7 @@ import {
   notifyChatAbortControllerRemoved,
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
+import { buildChatAbortMessage } from "./chat-abort-message.js";
 import { appendChatCanvasBlocksToMessage } from "./chat-display-projection.canvas.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
@@ -100,7 +101,6 @@ type RegisteredChatAbortController = {
   | { registered: false; entry?: undefined; existingEntry?: RpcSourceRef }
 );
 
-/** Map controller cancellation into the existing Gateway Stop vocabulary. */
 export function resolveChatAbortStopReason(signal: AbortSignal): string {
   const reason: unknown = signal.reason;
   if (isAgentRunDirectAbortReason(reason)) {
@@ -123,7 +123,6 @@ export function createChatAbortSignalReason(
     return createAgentRunRestartAbortError();
   }
   if (stopReason !== "timeout") {
-    // Keep transport presentation separate from the typed lifecycle cause.
     return Object.assign(createAgentRunDirectAbortError(cause), {
       gatewayStopReason: stopReason,
     });
@@ -170,12 +169,10 @@ export function registerChatAbortController(params: {
   turnKind?: RpcSourceAdapter["turnKind"];
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
-  /** Raw source work includes preparation and source-specific terminal publication. */
   sourceWork?: Promise<unknown>;
   onCancel?: (stopReason: string) => void;
   sourceInput?: SessionControllerInput;
 }): RegisteredChatAbortController {
-  // Sessionless RPCs retain prepared authority without a fabricated session owner.
   if (!params.sessionKey) {
     return createUnregisteredChatAbortController(undefined);
   }
@@ -240,7 +237,6 @@ export function registerChatAbortController(params: {
   adapter.cancel = () => {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
-    // Incognito sessions write no session key to logs (same check as stuck-session recovery).
     if (
       !isIncognitoDiagnosticSession({
         sessionId: params.sessionId,
@@ -253,8 +249,6 @@ export function registerChatAbortController(params: {
     }
     params.onCancel?.(adapter.abortStopReason);
   };
-  // This forwarding handle owns no independent cancellation state. A bare abort() through the
-  // AbortController interface carries no cause.
   const controller: AbortController = {
     signal: input.abortSignal,
     abort: (reason?: unknown) => {
@@ -271,8 +265,6 @@ export function registerChatAbortController(params: {
     if (adapter.agentRunDelegatedAuthority) {
       releaseAgentRunDelegatedAuthority(adapter.agentRunDelegatedAuthority);
     }
-    // Claimed and injected sources settle through their controller operation.
-    // The settlement observer removes the protocol index without a Gateway flag.
     if (
       input.injection ||
       (input.claim && !input.claim.released) ||
@@ -376,11 +368,12 @@ export function captureChatRunAbortPresentation(ops: ChatAbortOps, runId: string
     (partialText || !(run?.rawBuffer ?? run?.buffer ?? "").trim())
       ? (run?.canvasBlocks ?? [])
       : [];
-  // Abort listeners can clear buffers and revoke their owner synchronously.
   const message = appendChatCanvasBlocksToMessage(
-    partialText || canvasBlocks.length
+    canvasBlocks.length
       ? { role: "assistant", content: partialText ? [{ type: "text", text: partialText }] : [] }
-      : undefined,
+      : partialText
+        ? buildChatAbortMessage(runId, partialText)
+        : undefined,
     canvasBlocks,
   );
   return { message, liveTextGroup };
@@ -394,13 +387,10 @@ export function abortChatRunById(
     diagnosticReason: ChatAbortDiagnosticReason;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
-    /** The source the caller selected by chat membership; its own key addresses the abort. */
     expectedEntry?: RpcSourceRef;
     pendingInputEndCause?: "user-stop";
-    /** Shutdown can cancel retained cleanup without replacing an already published terminal. */
     preserveTerminal?: boolean;
     presentation?: ReturnType<typeof captureChatRunAbortPresentation>;
-    /** Exact primitive supplied by the common captured Stop sequencer. */
     cancel?: () => boolean;
     assertCurrent?: () => void;
   },
@@ -449,19 +439,14 @@ export function abortChatRunById(
     active.adapter.abortStopReason = stopReason;
   }
   active.adapter.abortDiagnosticReason = params.diagnosticReason;
-  // Reserve transcript settlement while this exact producer still has authority.
   let revokeAbortPreparation: (() => void) | undefined;
   try {
     const preparation = params.onAbortPrepared?.();
     if (typeof preparation === "function") {
       revokeAbortPreparation = preparation;
     }
-  } catch {
-    // Transcript handoff failure cannot prevent an already accepted cancellation.
-  }
+  } catch {}
   setRpcSourceProjectSessionActive(active, false);
-  // Reserve terminal ownership before abort listeners run; synchronous caller
-  // cleanup must not erase the entry before Gateway observes the event below.
   if (!params.preserveTerminal) {
     setRpcSourceTerminalProjection(active, true);
     active.adapter.projectSessionTerminalObservedAt = undefined;
@@ -501,8 +486,6 @@ export function abortChatRunById(
     restorePrevious();
     return { aborted: false };
   }
-  // Cancellation is committed. These publication/revocation receipts finish even if
-  // a synchronous abort listener revoked the requesting connection.
   if (active.adapter.agentRunDelegatedAuthority) {
     releaseAgentRunDelegatedAuthority(active.adapter.agentRunDelegatedAuthority);
   }
@@ -521,9 +504,7 @@ export function abortChatRunById(
   }
   try {
     ops.onRunAborted?.(runId);
-  } catch {
-    /* Requested cancellation already committed. */
-  }
+  } catch {}
   if (ops.chatRunState.runs.get(runId) === runProjection) {
     ops.chatRunState.clearRun(runId);
   }
@@ -570,7 +551,6 @@ export function abortChatRunById(
       ...(active.adapter.toolErrorSummary
         ? { toolErrorSummary: active.adapter.toolErrorSummary }
         : {}),
-      // Pre-execution admission time is not an execution start.
       startedAt: !executionStarted ? undefined : (getRpcSourceStartedAt(active) ?? 0),
       ...(!executionStarted
         ? {
@@ -582,8 +562,6 @@ export function abortChatRunById(
       endedAt: Date.now(),
     });
   }
-  // Gateway listeners synchronously stamp the terminal observation. Keep the
-  // entry as suspension-visible ownership until its persistence write settles.
   if (
     !params.preserveTerminal &&
     isRpcSourceRegistered(active) &&

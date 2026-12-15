@@ -82,7 +82,7 @@ describe("MCP App sandbox security", () => {
       ["/mcp-app-sandbox", 8443],
       ["/mcp-app-sandbox", 8444, hostOrigin, gatewayUrl, "https://control.example"],
     ];
-    const message = "Couldn’t load this app. Check its URL and try again.";
+    const message = "OpenClaw couldn’t use the address for displaying this app.";
     for (const args of invalid) {
       expect(() => resolve(...args)).toThrow(message);
     }
@@ -162,8 +162,6 @@ describe("MCP App sandbox security", () => {
   });
 
   it("rejects widget prompts that hide a slash or bang directive behind control characters", async () => {
-    // The server strips these C0 controls (and DEL) from chat input before
-    // command classification; the client must agree before the prefix check.
     for (const control of ["\u0001", "\u0004", "\u000b", "\u001f", "\u007f"]) {
       const frame = mountFrame();
       frame.focus();

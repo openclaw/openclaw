@@ -4,9 +4,12 @@ import { postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
+import { createPageRequestDelay } from "../../lib/page-request.ts";
 import type { BrowserRequestClient } from "./browser-client.ts";
 import {
+  BrowserTextInsertionError,
   closeBrowserTab,
   focusBrowserTab,
   goBrowserHistory,
@@ -45,12 +48,10 @@ registerBrowserEnglish();
 
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
-/** Synchronous browser navigation, capture and input authority; the view owns its lifetime. */
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
-  // The shown error came from the person's own action. Passive refreshes and
-  // viewport sync keep it visible; the next action or a different error replaces it.
   let errorFromAction = false;
+  const pendingCloses = new Set<Promise<void>>();
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
   const panel = {
@@ -71,6 +72,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     suspendView(): void {
+      pendingCloses.clear();
       native.cancelCapture();
       native.presentation.hide();
       input.resetCaptureState();
@@ -82,11 +84,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     setState<Key extends keyof BrowserPanelState>(key: Key, value: BrowserPanelState[Key]): void {
-      // Recovery belongs to the displayed failure, not to the next operation.
-      if (key === "errorText" && value === null) {
-        panel.errorRetry = null;
+      if (key === "running" && value !== null && panel.tabCheckFailed) {
+        panel.setState("errorText", null);
       }
       if (key === "errorText") {
+        if (value === null || panel.tabCheckFailed) {
+          panel.errorRetry = null;
+        }
         errorFromAction = false;
       }
       if (Object.is(panel[key], value)) {
@@ -146,6 +150,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     resetBrowserState(): void {
+      pendingCloses.clear();
       invalidateViewOperations();
       panel.setState("running", null);
       panel.setState("canAutoResizeViewport", false);
@@ -164,25 +169,32 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.urlDraftEditing = false;
       panel.setState("urlDraft", nativeTab?.url ?? "");
       panel.setState("pendingNewTab", false);
-      // Re-probe per connection: another gateway may have evaluate enabled.
       panel.setState("evaluateUnavailable", false);
       panel.setState("screenshotUnavailable", false);
       control.reset();
     },
 
     reportError(error: unknown, retry: (() => Promise<unknown>) | null = null): void {
-      const detail = isBrowserNavigationBlockedError(error)
-        ? t("browser.navigationBlocked")
-        : formatUiError(error);
+      const errorText =
+        error instanceof BrowserTextInsertionError
+          ? error.message
+          : t("browser.errors.requestFailed", {
+              error: isBrowserNavigationBlockedError(error)
+                ? t("browser.navigationBlocked")
+                : formatUiError(error),
+            });
       panel.setState("errorRetry", retry);
-      panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
+      panel.setState("errorText", errorText);
+    },
+
+    get tabCheckFailed(): boolean {
+      return panel.errorRetry === panel.refreshAll;
     },
 
     async retryEmptyError(): Promise<void> {
       if (!panel.errorText || !host.available || !host.isConnected || !host.browserPanelIsOpen()) {
         return;
       }
-      // An explicit retry or refresh is the person's action; it replaces their error.
       errorFromAction = false;
       if (panel.errorRetry) {
         await panel.errorRetry();
@@ -193,13 +205,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async refreshAll(): Promise<void> {
+    refreshAll: async (afterClose?: BrowserRequestClient): Promise<void> => {
       native.presentation.update();
       const client = operations.captureClient();
-      if (!client) {
+      if (!client || (afterClose && afterClose !== client)) {
         return;
       }
-      const invocation = operations.beginSnapshot(client);
+      let invocation = operations.beginSnapshot(client);
+      const current = () => invocation.isCurrent() && !operations.isSupersededSnapshot(invocation);
+      const duringClose = !afterClose && pendingCloses.size > 0;
+      const retryingTabs = panel.tabCheckFailed;
       if (!errorFromAction) {
         panel.setState("errorText", null);
       }
@@ -207,8 +222,38 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("loading", true);
       }
       try {
-        const snapshot = await snapshots.listTabs(client);
-        // Tool results carry raw targets; preserve that selection when the list supplies its alias.
+        let snapshot: Awaited<ReturnType<typeof snapshots.listTabs>> | null;
+        for (let attempt = 0; ; attempt++) {
+          let failure: unknown;
+          try {
+            snapshot = await snapshots.listTabs(client);
+          } catch (error) {
+            if (!afterClose && !retryingTabs) {
+              throw error;
+            }
+            failure = error;
+            snapshot = null;
+          }
+          if (!afterClose || snapshot?.running || attempt === 2 || !current()) {
+            break;
+          }
+          await createPageRequestDelay(resolveGatewayReadRetryDelayMs(failure, attempt)).ready;
+          if (!current()) {
+            return;
+          }
+          invocation = operations.beginSnapshot(client);
+        }
+        if (!snapshot) {
+          if (current() && !errorFromAction) {
+            panel.setState("running", null);
+            panel.setState("errorText", t("browser.errors.tabListFailed"));
+            panel.setState("errorRetry", panel.refreshAll);
+          }
+          return;
+        }
+        if (duringClose && !snapshot.running) {
+          return;
+        }
         const selected = snapshot.tabs.find(
           (tab) => tab.id === panel.activeTargetId || tab.targetId === panel.activeTargetId,
         );
@@ -216,6 +261,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           selected ?? snapshot.tabs.find((tab) => !tab.urlUnavailableReason) ?? snapshot.tabs[0];
         if (!operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)) {
           return;
+        }
+        if (!errorFromAction) {
+          panel.setState("errorText", null);
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
@@ -229,8 +277,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (native.activeTab) {
           return;
         }
-        // A mutation may adopt the same tab while this snapshot is pending.
-        // Reconcile its tab strip, but never let it own document or loading state.
         if (!invocation.isCurrent()) {
           return;
         }
@@ -251,7 +297,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
       } catch (error) {
-        if (invocation.isCurrent()) {
+        if (current() && !errorFromAction && !duringClose && pendingCloses.size === 0) {
           panel.reportError(error);
         }
       } finally {
@@ -290,8 +336,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (isBrowserEvaluateDisabledError(error)) {
           panel.setState("evaluateUnavailable", true);
         }
-        panel.reportError(error);
-        errorFromAction = !passive;
+        if (!passive || !panel.tabCheckFailed) {
+          panel.reportError(error);
+          errorFromAction = !passive;
+        }
         if (!operations.hasPendingCapture) {
           panel.setState("loading", false);
         }
@@ -347,7 +395,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (options.newTab || !panel.activeTargetId) {
           const tab = await openBrowserTab(client, url);
           if (!invocation.isCurrent()) {
-            // An already-created stale tab still belongs in the surviving tab strip.
             await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
             return;
           }
@@ -360,8 +407,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
           panel.setState("activeTargetId", nextTargetId);
         } else {
-          // Keep the stable alias as the active handle; navigate may swap the
-          // raw target underneath and the alias migrates server-side.
           invalidateViewOperations();
           invocation.epoch = operations.epoch;
           panel.exitCaptureModes();
@@ -378,8 +423,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
           panel.setState("view", null);
         }
-        const refreshed = await snapshots.refreshTabs(client, () => invocation.isCurrent());
-        if (refreshed !== "rejected" && invocation.isCurrent() && panel.activeTargetId) {
+        await snapshots.refreshTabs(client, () => invocation.isCurrent());
+        if (invocation.isCurrent() && panel.activeTargetId) {
           const targetId = panel.activeTargetId;
           await panel.refreshView(targetId, invocation.epoch);
           if (!options.newTab && invocation.isCurrent() && panel.view?.targetId === targetId) {
@@ -390,11 +435,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (invocation.isCurrent()) {
           if (previousNavigationQueued && panel.activeTargetId) {
             const targetId = panel.activeTargetId;
-            // An earlier queued navigation may already have committed remotely.
-            // Recover its actual document without replacing an unchanged view.
             const refreshed = await snapshots.refreshTabs(client, () => invocation.isCurrent());
             const active = panel.tabs.find((tab) => tab.id === targetId);
-            if (refreshed === "accepted" && invocation.isCurrent() && active) {
+            if (refreshed !== "failed" && invocation.isCurrent() && active) {
               panel.setState("view", null);
               await panel.refreshView(targetId, invocation.epoch);
               if (invocation.isCurrent() && panel.view?.targetId === targetId) {
@@ -446,7 +489,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (route && browserRouteKey(operations.route) !== browserRouteKey(route)) {
         const controlledClient = panel.controlling ? operations.captureClient() : null;
         if (controlledClient) {
-          // Control belongs to the browser being left; hand it back to the agent there.
           void requestBrowserOperatorControl(controlledClient, "release").catch(() => {});
         }
         operations.resetRoute(route);
@@ -459,7 +501,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.tabs.find((tab) => tab.id === targetId || tab.targetId === targetId)?.id ===
           panel.activeTargetId
       ) {
-        // A newer session result for the tab already streaming here keeps the live view.
         return;
       }
       const client = operations.captureClient();
@@ -474,8 +515,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
         if (route) {
-          // Listing can observe stopped or blocked tabs; focus and capture need a
-          // running, accessible tab. A historical target cannot survive a browser restart.
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
           );
@@ -500,7 +539,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!selectedTargetId) {
           return;
         }
-        // Following an agent's tab skips refreshAll; ask about takeover for this route here too.
         control.probe(actionClient);
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
@@ -519,8 +557,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }, false);
       if (!selectionSucceeded && operations.isLive(epoch) && panel.activeTargetId === targetId) {
         if (operations.hasPendingNavigation(client, previous.targetId)) {
-          // The prior remote document changed while selection failed. Expose an
-          // unavailable state instead of restoring a screenshot that no longer owns it.
           panel.setState("activeTargetId", null);
           panel.syncUrlDraft("");
           return;
@@ -533,38 +569,62 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async closeTab(targetId: string): Promise<void> {
+    async closeTab(targetId: string): Promise<boolean | "verified"> {
       if (host.fixedTab) {
-        return;
+        return false;
       }
       if (native.tabs.some((tab) => tab.id === targetId)) {
-        await native.send({ type: "close", tabId: targetId });
-        return;
+        return (await native.send({ type: "close", tabId: targetId })) && pendingCloses.size === 0;
       }
+      let outcome: boolean | "verified" = false;
       await panel.runAction(async (client) => {
-        const epoch = operations.epoch;
-        await closeBrowserTab(client, targetId);
-        operations.forgetNavigation(client, targetId);
-        if (!operations.isLive(epoch, client)) {
-          if (operations.isLive(operations.epoch, client)) {
-            await panel.refreshAll();
+        const close = closeBrowserTab(client, targetId);
+        pendingCloses.add(close);
+        const current = () =>
+          pendingCloses.has(close) && operations.isLive(operations.epoch, client);
+        try {
+          await close;
+          outcome = current();
+        } catch {
+          if (current()) {
+            operations.invalidateSnapshots();
+            await panel.refreshAll(client);
+            if (current() && panel.running && !panel.tabs.some((tab) => tab.id === targetId)) {
+              outcome = "verified";
+            }
           }
           return;
+        } finally {
+          pendingCloses.delete(close);
         }
-        // DELETE already committed; a failed tab snapshot must not resurrect its
-        // target or make the next screenshot address a tab that no longer exists.
+        if (!outcome) {
+          return;
+        }
+        operations.forgetNavigation(client, targetId);
+        operations.invalidateSnapshots();
+        if (panel.activeTargetId === targetId) {
+          invalidateViewOperations();
+          panel.setState("view", null);
+        }
+        const epoch = operations.epoch;
         panel.setState(
           "tabs",
           panel.tabs.filter((tab) => tab.id !== targetId),
         );
+        if (pendingCloses.size > 0) {
+          await panel.refreshAll(client);
+          return;
+        }
         const snapshot = await snapshots.refreshTabs(client, () =>
           operations.isLive(epoch, client),
         );
-        if (!operations.isLive(epoch, client)) {
+        if (!operations.isLive(epoch, client) || snapshot === "rejected") {
           return;
         }
-        if (panel.activeTargetId !== targetId) {
-          if (snapshot !== "rejected" && !operations.hasPendingCapture) {
+        const active = panel.activeTargetId;
+        const selected = panel.tabs.some((tab) => tab.id === active || tab.targetId === active);
+        if (active !== targetId && selected) {
+          if (!operations.hasPendingCapture) {
             panel.setState("loading", false);
           }
           return;
@@ -585,9 +645,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
       }, false);
       await host.updateComplete;
+      return pendingCloses.size === 0 && outcome;
     },
 
-    /** Take control from the agent, or hand it back. */
     toggleControl(): void {
       const take = !panel.controlling;
       panel.setState("noticeText", null);
@@ -600,8 +660,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }, false);
     },
 
-    /** Real page reload: re-navigate to the current URL, then re-capture. A bare
-     * screenshot refresh would leave the remote document untouched. */
     reloadPage(): void {
       if (native.activeTab) {
         panel.exitCaptureModes();
@@ -616,7 +674,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const url = panel.view?.metrics?.url || panel.view?.url || panel.urlDraft;
-      // Chrome pages open only in a new tab, so reload repaints them instead of navigating.
       const normalized = normalizeChromePageUrlDraft(url) ? null : normalizeBrowserUrlDraft(url);
       if (panel.activeTargetId) {
         void (normalized
@@ -642,21 +699,15 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       void panel.runAction((client) => goBrowserHistory(client, { targetId, delta }));
     },
 
-    /**
-     * Opens the draft, or `address` when the toolbar's "Go to" option is picked.
-     * Returns false when the draft can be neither opened nor searched, so the toolbar can say so.
-     */
     commitUrlDraft(address?: string): boolean {
       if (!panel.urlDraft.trim()) {
         return true;
       }
-      // The search resolver rejects chrome:, so a typed Chrome page is checked first.
       const chromePage = address === undefined ? normalizeChromePageUrlDraft(panel.urlDraft) : null;
       const url = address ?? chromePage ?? resolveBrowserAddressInput(panel.urlDraft);
       if (!url) {
         return false;
       }
-      // Chrome pages always get their own tab, so a tab the agent uses never turns into one.
       void panel.openUrl(url, {
         newTab: chromePage !== null || panel.pendingNewTab || panel.tabs.length === 0,
       });

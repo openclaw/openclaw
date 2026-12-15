@@ -189,8 +189,6 @@ describe("update repair ledger recovery", () => {
       const db = new DatabaseSync(journal);
       fs.chmodSync(journal, 0o600);
       try {
-        // Released in-anchor receipts belong to their original helper. The
-        // public command must report pending recovery before finalization.
         db.exec("CREATE TABLE package_activation (slot INTEGER, phase TEXT, descriptor_json TEXT)");
         db.prepare("INSERT INTO package_activation VALUES (1, ?, ?)").run(
           phase,
@@ -282,21 +280,23 @@ describe("update repair ledger recovery", () => {
       if ("runStatusError" in runStatus) {
         throw new Error(runStatus.runStatusError);
       }
-      const lastRun = runStatus.lastRun!;
-      expect(lastRun).toMatchObject({
+      // The acknowledged refusal never started an update, so it is not the last result.
+      expect(runStatus.lastRun).toBeUndefined();
+      const refusal = getUpdateRun(run.runId)!;
+      expect(refusal).toMatchObject({
         runId: run.runId,
         status: "skipped",
         reason: "unmanaged-package-install",
       });
-      expect(lastRun.steps).toContainEqual(
+      expect(refusal.steps).toContainEqual(
         expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
       );
       if (legacy) {
-        expect(lastRun.steps).toContainEqual(
+        expect(refusal.steps).toContainEqual(
           expect.objectContaining({ step: "requested", detail }),
         );
       } else {
-        expect(lastRun.steps).toEqual(
+        expect(refusal.steps).toEqual(
           expect.arrayContaining(captureSteps.map((step) => expect.objectContaining(step))),
         );
       }
@@ -774,8 +774,6 @@ describe("update repair ledger recovery", () => {
             admission.mockRestore();
             expect(mocks.readiness).toHaveBeenCalledOnce();
             expect(getUpdateRun(created.runId)).toEqual(before);
-            // The real broker enters this factory after candidate selection but before
-            // dispatching the writer, so another commit can still change repair eligibility.
             if (change === "selected post-core marker") {
               recordUpdateRunStep(created.runId, {
                 step: "finalize:plugins",

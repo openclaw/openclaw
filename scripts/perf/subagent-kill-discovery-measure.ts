@@ -1,12 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/subagent-kill-discovery-measure.ts
- * [--iterations 3000] [--mode timing|allocation]
- * Counterbalanced AB/BA owner passes: the removed Map adapter versus direct use
- * of the prepared readonly snapshot, both calling the real controller selector.
- * Fixture: 10k retained runs across 40 controllers, 250 rows per prepared scope.
- * Preparation and identity verification are outside measurements. This measures
- * the synchronous discovery consumer, not persistence, draining, or Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

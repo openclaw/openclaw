@@ -1,4 +1,3 @@
-// Source-aware gateway run option resolution shared by pre-action and runtime startup.
 import type { Command } from "commander";
 import { inheritOptionFromParent } from "../command-options.js";
 
@@ -20,6 +19,7 @@ const GATEWAY_RUN_VALUE_KEYS = [
   "tailscale",
   "wsLog",
   "rawStreamPath",
+  "dangerouslyAllowSessionsAsUser",
 ] as const;
 
 const GATEWAY_RUN_BOOLEAN_KEYS = [
@@ -29,9 +29,7 @@ const GATEWAY_RUN_BOOLEAN_KEYS = [
   "ambientChannels",
   "devAmbientChannels",
   "reset",
-  // Internal Windows Task Scheduler bridge; hidden from normal CLI help.
   "taskSupervisor",
-  // Internal isolated update rehearsal, hidden from operator help.
   "updateCanary",
   "force",
   "verbose",
@@ -46,7 +44,6 @@ export function resolveGatewayRunOptions(opts: GatewayRunOpts, command?: Command
 
   for (const key of GATEWAY_RUN_VALUE_KEYS) {
     const inherited = inheritOptionFromParent(command, key);
-    // wsLog has a child default ("auto"), so prefer an explicit parent CLI value.
     resolved[key] = key === "wsLog" ? (inherited ?? resolved[key]) : (resolved[key] ?? inherited);
   }
 

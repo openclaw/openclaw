@@ -14,7 +14,6 @@ export type LegacyOpenClawIdMemberRoleImport = {
   policy: GatewayOperatorRoleDefinition;
 };
 
-/** Import representation only: the captured membership policy must already grant every scope. */
 export function importLegacyMemberSnapshot(
   snapshot: OperatorRunRecoverySnapshot,
   input: LegacyOpenClawIdMemberRoleImport,

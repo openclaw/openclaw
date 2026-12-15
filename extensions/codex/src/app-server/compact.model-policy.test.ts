@@ -39,8 +39,6 @@ beforeEach(() => {
   transport.fetch.mockReset();
   setRuntimeConfigSnapshot({});
   stubCodexInferenceTransportEnv();
-  // The global fetch dispatcher may already own the host proxy. Keep only this
-  // fixture's loopback transport direct while its upstream remains guarded.
   vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
   vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
 });

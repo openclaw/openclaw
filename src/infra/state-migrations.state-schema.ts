@@ -23,7 +23,6 @@ export function createStateSchemaMigrationStep(params: {
   integrityCheck?: "quick" | "full";
 }): LegacyStateMigrationStep {
   const stateEnv = { ...params.env, OPENCLAW_STATE_DIR: params.stateDir };
-  // Capture selection before pinning physical paths for quarantine and permissions.
   const legacyCronDefaultStoreKey = resolveLegacyCronDefaultStoreKey(
     params.env.OPENCLAW_STATE_DIR?.trim() || params.env.OPENCLAW_CONFIG_PATH?.trim()
       ? params.env
@@ -46,7 +45,6 @@ export function createStateSchemaMigrationStep(params: {
         params.mode,
       );
       if (result.changes.length > 0) {
-        // Schema repair can expose install records hidden from pre-upgrade discovery.
         clearPluginMetadataLifecycleCaches();
       }
       if (result.warnings.length > 0) {
@@ -58,10 +56,6 @@ export function createStateSchemaMigrationStep(params: {
         hasUpdateDoctorMigrationCapture() &&
         existsSync(database.path)
       ) {
-        // Schema maintenance retired the captured Doctor writer that prepareDoctorRuntimeChecks
-        // opened. Later steps write through the shared-state worker, whose connection stays open
-        // for the maintenance scope, and a later synchronous writer could then not take the
-        // capture's exclusive access. Reopen the writer while no other connection holds it.
         await openOpenClawStateDatabaseForDoctor({ env: stateEnv });
         maintenance.assertAdmission();
       }

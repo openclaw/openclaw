@@ -21,8 +21,6 @@ async function resolvePublicFeishuMediaReference(
     if (parsed.username || parsed.password || isBlockedHostnameOrIp(parsed.hostname)) {
       return undefined;
     }
-    // A proxy route cannot prove its destination is public. Fail closed unless
-    // local pinned DNS validates the URL without private or special-use answers.
     await resolvePinnedHostnameWithPolicy(parsed.hostname);
     return parsed.href;
   } catch {

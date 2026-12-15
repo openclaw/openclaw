@@ -350,7 +350,6 @@ describe("offsite backup CLI", () => {
         hostname: os.hostname(),
         claimedAt: expect.any(Number),
       });
-      // Recovery must work without this installation owning the namespace.
       await scoped.delete("owner.json");
       await writeClaim(foreignClaim);
       await location.close();
@@ -427,11 +426,8 @@ describe("offsite backup CLI", () => {
       vi.spyOn(os, "hostname").mockReturnValue("nested-tmp-host");
       const { destination, create } = await prepareStorage(state, nestedTmp);
       await fs.writeFile(state.statePath("operator-note.txt"), "preserved state\n");
-      // Nested TMPDIR uses the state parent, outside Doctor's scanned roots.
       const fallbackRoot = path.dirname(state.stateDir);
 
-      // A hard-killed earlier upload leaves its plaintext scratch archive behind
-      // with no live lifetime token; a concurrent run still holds its token.
       const abandoned = await createBackupScratchDirectory(fallbackRoot);
       const active = await createBackupScratchDirectory(fallbackRoot);
       const stray = path.join(fallbackRoot, "openclaw-backup-strayf");

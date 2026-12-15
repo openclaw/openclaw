@@ -16,7 +16,7 @@ const HEARTBEAT_MS = 20;
 const MAX_PENDING_STALLS = 8;
 
 type TaskObserver = {
-  run<T>(name: string, run: () => T, phase?: string): T;
+  run<T>(name: string, run: () => T, phase?: string | null): T;
   currentName(): string | undefined;
   stop(): void;
 };
@@ -27,21 +27,15 @@ const taskState = resolveGlobalSingleton<MainThreadTaskState>(
   () => ({ context: new AsyncLocalStorage<string>() }),
 );
 
-/** Synchronous callers can enter a stored owner context without losing their enclosing task. */
 export function getMainThreadTaskName(): string | undefined {
   return taskState.observer?.currentName() ?? taskState.context.getStore();
 }
 
-/**
- * Name code-owned work only; request text, paths, and identifiers do not belong in labels.
- * Phases label synchronous segments; only task boundaries establish an inherited async name.
- */
-export function runWithMainThreadTask<T>(name: string, run: () => T, phase?: string): T {
+export function runWithMainThreadTask<T>(name: string, run: () => T, phase?: string | null): T {
   const observer = taskState.observer;
   return observer ? observer.run(name, run, phase) : run();
 }
 
-/** Measure explicit synchronous scopes; unscoped stalls rely on best-effort loop sampling. */
 export function createMainThreadStallMonitor(now: () => number = () => performance.now()) {
   taskState.observer?.stop();
   const pending: {
@@ -54,8 +48,6 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     outboundHttp?: Partial<Record<OutboundHttpFamily, { bytes: number; chunks: number }>>;
   }[] = [];
   let heartbeat: NodeJS.Timeout | undefined;
-  // Closure slots box fractional timestamps on every continuation; reuse unboxed storage.
-  // Every index below is a fixed slot in this never-resized buffer.
   const timing = new Float64Array(5);
   const heartbeatAt = 0,
     delayMaxMs = 1,
@@ -155,8 +147,6 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       }
     }
   };
-  // Observe await continuations in their inherited context, never in the heartbeat.
-  // V8 hooks avoid async-id bookkeeping; retain only the executing Promise.
   const continuations = {
     before(promise: Promise<unknown>) {
       promiseContinuations++;
@@ -203,7 +193,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       const previous = task;
       const previousPhase = phase;
       task = name;
-      phase = taskPhase;
+      phase = taskPhase ?? undefined;
       try {
         return taskPhase === undefined ? runWithAsyncStore(taskState.context, name, run) : run();
       } finally {
@@ -224,7 +214,6 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
         return;
       }
       clearInterval(heartbeat);
-      // Use a raw heartbeat: scheduler jobs allocate an async work scope per tick.
       timing[heartbeatAt] = now();
       promiseContinuations = 0;
       readOutboundHttp(false);
@@ -244,7 +233,6 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       }
     },
     drain() {
-      // The health sampler may be the first timer to resume after a blocked loop.
       if (heartbeat) {
         observeLoop();
       }

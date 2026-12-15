@@ -97,7 +97,6 @@ export function createWorkerProcessTestHarness(makeTempDir: (prefix: string) => 
       ],
       {
         cwd: repoRoot,
-        // Deliberately do not inherit provider keys, proxy settings, NODE_OPTIONS, or live state.
         env: {
           ...(options.nodeExecution && {
             [NODE_WORKER_EXECUTION_ENV]: JSON.stringify(options.nodeExecution),
@@ -137,7 +136,6 @@ export function createWorkerProcessTestHarness(makeTempDir: (prefix: string) => 
       child.once("error", reject);
       child.once("close", (code) => resolve({ code, ...output }));
     });
-    // A spawn failure must remain observed even when a provider-readiness assertion fails first.
     void exited.catch(() => undefined);
     children.push(async (cleanupSignal) => {
       if (child.exitCode === null && child.signalCode === null) {

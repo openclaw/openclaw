@@ -1,5 +1,3 @@
-// Independent reference models for controller scheduling, steering, and durable
-// input custody. Runtime behavior is exercised by adapters in the test file.
 export type PilotInput = Readonly<{ id: string; authority: string }>;
 export type PilotCustody = "offered" | "accepted" | "indeterminate" | "rejected" | "failed";
 export type PilotEvent =
@@ -55,7 +53,6 @@ export function stepPilot(
     case "finish":
       return state.phase === "running" ? update({ phase: "finishing" }) : unchanged;
     case "stop":
-      // Command-level queues, children and hooks have a separate cancellation owner.
       return state.phase === "preparing" || state.phase === "running"
         ? update({ phase: "terminal", cancelled: true }, [{ type: "cancel" }])
         : unchanged;
@@ -81,7 +78,6 @@ export function stepPilot(
       if (state.inputs[event.input.id]) {
         return unchanged;
       }
-      // Compaction does not close V2 injection; actual attempt settlement does.
       const targetAvailable =
         state.slot &&
         (state.phase === "running" || state.phase === "finishing") &&
@@ -107,8 +103,6 @@ export function stepPilot(
         state.slot &&
         (state.phase === "running" || state.phase === "finishing") &&
         entry.generation === state.generation;
-      // A revoked source fails; a live source whose target stopped or was replaced
-      // before acceptance returns to follow-up custody.
       const custody = !state.live ? "failed" : current ? event.outcome : "rejected";
       return update({ inputs: { ...state.inputs, [event.id]: { ...entry, custody } } });
     }
@@ -154,7 +148,6 @@ export type PilotParentInput = Readonly<{
   owedAt: number;
 }>;
 
-/** Durable completion identities rebuild once; user inputs remain process-local FIFO entries. */
 export function modelParentMailbox(inputs: readonly PilotParentInput[]): PilotParentInput[] {
   const owed = new Set<string>();
   return inputs.filter((input) => {
@@ -172,7 +165,6 @@ export function modelParentMailbox(inputs: readonly PilotParentInput[]): PilotPa
 function pilotRandom(seed: number): (bound: number) => number {
   let value = (seed ^ 0x9e3779b9) >>> 0;
   return (bound) => {
-    // Mix all bits; low-bit LCG sampling otherwise alternates binary choices.
     value ^= value << 13;
     value ^= value >>> 17;
     value ^= value << 5;
@@ -201,7 +193,6 @@ export function generatePilotSequence(seed: number, length = 48): PilotEvent[] {
     if (!state.slot) {
       choices.push({ type: state.writer ? "delivery-settled" : "replace" });
     } else if (state.phase === "terminal") {
-      // Retained cancelled owners await completion, not repeated no-op stops.
       choices.push({ type: "complete" });
     } else {
       if (state.phase === "preparing") {
@@ -227,7 +218,6 @@ export function generatePilotSequence(seed: number, length = 48): PilotEvent[] {
           authority: random(3) ? "alice-policy" : "bob-policy",
         },
       };
-      // Exercise receipt races often enough instead of mostly terminal no-ops.
       choices.push(offer, offer, offer);
     }
     const event = choices[random(choices.length)];
@@ -280,7 +270,6 @@ export function stepDurablePilot(
             return [id, input];
           }
           if (input.recoverable && !event.dispatchAvailable) {
-            // FIFO custody remains with this row and every later waiting input.
             blocked = true;
             return [id, input];
           }
@@ -299,7 +288,6 @@ export function stepDurablePilot(
   }
 }
 
-/** Every seed includes a lost commit confirmation and a claimed-but-unadopted input. */
 export function generateDurablePilotSequence(seed: number): DurablePilotEvent[] {
   const random = pilotRandom(seed);
   const inputs = Array.from({ length: 4 }, (_, index) => ({

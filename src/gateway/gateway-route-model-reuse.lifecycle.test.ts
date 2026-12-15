@@ -32,7 +32,6 @@ test("cancellation during agent.wait joins the registered route body before tear
       const releaseInstance = createDeferred();
       void pendingRpc.promise.catch(() => {});
       const sourceHooks: Array<Parameters<TestContext["onTestFinished"]>[0]> = [];
-      // Capture the old registration so a before-fix failure can release its resources.
       const rescueHooks: Array<() => Promise<void>> = [];
       const routeContext: TestContext = {
         ...context,
@@ -109,7 +108,6 @@ test("cancellation during agent.wait joins the registered route body before tear
         }
       };
       const expectHeld = async () => {
-        // One event-loop checkpoint exposes an untracked body without a timeout.
         await setImmediate();
         expect({ bodySettled, teardownSettled }).toEqual({
           bodySettled: false,
@@ -182,7 +180,6 @@ test("cancellation during agent.wait joins the registered route body before tear
       }));
 
       try {
-        // Collect the actual runtime test; its callback and lifetime wiring remain real.
         await import("./gateway-route-model-reuse.test.js");
         signal.throwIfAborted();
         const route = bodies.get(
@@ -231,7 +228,6 @@ test("cancellation during agent.wait joins the registered route body before tear
         expect(getEventListeners(signal, "abort")).toEqual([]);
         complete = true;
       } finally {
-        // Rescue follows the failed oracle; it never supplies a passing cancellation.
         if (!complete) {
           cancel.abort(cancellation);
           stop();

@@ -2,6 +2,7 @@ import { createMemo, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
@@ -39,19 +40,14 @@ export function DetailView(
     mode: CronPanelMode;
   },
 ) {
-  // Keep control placement on the same breakpoint as cron.css.
   const phoneLayout = createMediaQuery("(max-width: 640px)");
-  // Status refresh updates the selected job's runtime facts in place.
   const selectedJob = createMemo(
     () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
     { equals: false },
   );
-  // A saved automation opens on its prompt and history; Edit (the settings tab) swaps in the form.
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
   const attentionJob = () => {
     const job = selectedJob();
-    // Show compares its condition by identity. Wrap the retained job so runtime
-    // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
   };
   const historyEmptyHint = () => {
@@ -90,8 +86,15 @@ export function DetailView(
           selectedJob={selectedJob()}
         />
         <AdminRequired {...props} />
-        <ErrorBanner error={props.error} reads={editing() ? props.reads : undefined} />
+        <ErrorBanner
+          error={props.error}
+          statusError={props.statusError}
+          reads={editing() ? props.reads : undefined}
+        />
         <NoticeBanner notice={props.notice} />
+        <Show when={selectedJob()?.reauthorizationRequired}>
+          <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
+        </Show>
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (
             <>
@@ -109,8 +112,6 @@ export function DetailView(
                         job={current().job}
                         onReviewRun={(() => {
                           const currentJob = current().job;
-                          // A retained blocker may predate the last quiet run. Only execution
-                          // failures identify that last run; never link an old result to it.
                           if (resolveCronJobAttention(currentJob) !== "error") {
                             return undefined;
                           }
@@ -161,9 +162,6 @@ function DetailHeader(
   const description = () => (reading() ? props.selectedJob?.description?.trim() : undefined);
   const editStatus = () =>
     props.editing ? describeEditedOneShotStatus(props.selectedJob, props.form) : undefined;
-  // Header describes the SAVED job (schedule + next run); the form's live
-  // summary describes unsaved edits, so the two never contradict each other.
-  // The cadence reads as the Automations sidebar does ("Daily"); event triggers keep their source.
   const subtitle = () => {
     const job = props.selectedJob;
     return reading() && job
@@ -259,7 +257,6 @@ function DetailHeader(
     </div>
   );
 }
-/** The saved prompt, read-only, on the composer's sheet; the tray says when and how it runs. */
 function SavedPrompt(props: CronProps & { job: CronJob }) {
   const saved = createMemo(() => jobToForm(props.job, props.form));
   const delivery = () => {

@@ -73,7 +73,6 @@ export function parseReleaseValidationWaivers(source) {
   return policy.waivers;
 }
 
-// Only immutable Q data crosses the verifier boundary, never Q executable code.
 export function decodeReleaseValidationSource(payload, sourcePath) {
   if (
     payload?.path !== sourcePath ||
@@ -103,8 +102,6 @@ const RELEASE_VALIDATION_WAIVERS = parseReleaseValidationWaivers(
     : JSON.stringify(defaultWaiverPolicy),
 );
 
-// This is an explicit not-run disposition for a new C/Q, not reuse of the old
-// measurement. Only P may seal it into independently authenticated coverage.
 export function releaseQualificationExemptions(
   targetVersion,
   profile,
@@ -144,8 +141,6 @@ export function firstIncompleteReleaseStep(steps) {
     : undefined;
 }
 
-// Release-branch Q parsers require `aggregates` on every row, so a cancelled
-// job there can only be granted through the frozen `cancelledStep` selector.
 function hasUnmatchableLegacySelectors(waiver) {
   return (
     waiver.aggregates !== undefined &&
@@ -170,7 +165,6 @@ function matchesLegacyOutcome(waiver, job) {
 }
 
 export function validateAuthoredReleaseWaivers(previous, proposed) {
-  // Frozen rows retain their original meaning. Check only entries introduced by this edit.
   const historical = previous.filter(hasUnmatchableLegacySelectors);
   for (const waiver of proposed.filter(hasUnmatchableLegacySelectors)) {
     const index = historical.findIndex((entry) => isDeepStrictEqual(entry, waiver));
@@ -183,7 +177,6 @@ export function validateAuthoredReleaseWaivers(previous, proposed) {
   }
 }
 
-// Omitting the queried job asks whether the whole child is waived.
 export function isWaived(
   { targetVersion, targetSha, childRole, jobName, job },
   waivers = RELEASE_VALIDATION_WAIVERS,
@@ -195,29 +188,12 @@ export function isWaived(
       (waiver.targetSha === undefined || waiver.targetSha === targetSha) &&
       waiver.childRole === childRole &&
       (waiver.jobName === undefined || waiver.jobName === jobName) &&
-      // Frozen v1 rows keep their original failure-only scope. Do not convert
-      // evidence-bound or aggregate exceptions into unconditional grants.
       !hasUnmatchableLegacySelectors(waiver) &&
       matchesLegacyOutcome(waiver, job) &&
       (waiver.step === undefined ||
         (job?.status === "completed" &&
           job.conclusion !== "success" &&
           waiver.step === (job.firstIncompleteStep ?? firstIncompleteReleaseStep(job.steps)))),
-  );
-}
-
-// Any grant for this child, including job- or step-scoped ones, means the
-// operator expects prior evidence to be reused rather than rerun.
-export function hasChildRoleWaiver(
-  { targetVersion, targetSha, childRole },
-  waivers = RELEASE_VALIDATION_WAIVERS,
-) {
-  return waivers.some(
-    (waiver) =>
-      !waiver.qualificationExemption &&
-      waiver.targetVersion === targetVersion &&
-      (waiver.targetSha === undefined || waiver.targetSha === targetSha) &&
-      waiver.childRole === childRole,
   );
 }
 
@@ -269,7 +245,6 @@ export function releaseChildAdvisories(child) {
     .toSorted((left, right) => compareAscii(left.job, right.job));
 }
 
-// Evaluate the blocking inventory without rewriting raw job results.
 export function evaluateReleaseChildPolicy({
   child,
   targetVersion,
@@ -292,14 +267,11 @@ export function evaluateReleaseChildPolicy({
         (job.conclusion === "skipped" && requiredJobs.includes(jobName))
       );
     })
-    // The frozen manifest recorded used exceptions, never the ledger-only aggregates field.
     .map(({ aggregates: _aggregates, ...waiver }) => waiver);
   const waivedJobNames = new Set(
     [...requiredJobs, ...jobs.keys()].filter((jobName) => isWaived(jobScope(jobName), matching)),
   );
   const advisoryJobs = child.jobs.filter((job) => isReleaseAdvisoryJob(child.key, job));
-  // Preview failures retain their raw conclusions. Stable compatibility and the
-  // verifier must still pass unless explicitly waived.
   const advisoryFailureAllowed =
     workflowWaived ||
     !advisoryJobs.some(isFailedReleaseJob) ||

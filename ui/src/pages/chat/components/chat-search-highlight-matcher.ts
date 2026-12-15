@@ -7,7 +7,6 @@ type Match = { from: number; to: number; range?: Range };
 type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
 export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
 
-// Adjacent block elements need the same phrase separator as the Markdown projection.
 const BLOCK_SELECTOR =
   "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
 const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
@@ -138,8 +137,6 @@ function textViewportBounds(
 function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
-  // Normalize across inline nodes, then translate only matched boundaries back
-  // to their original graphemes. Scrolling reuses the resulting node offsets.
   const segments =
     normalized === text
       ? null
@@ -187,7 +184,7 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
           matches: [],
           clip:
             node.parentElement?.closest(
-              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport",
+              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport, .markdown-math-inline-group",
             ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
@@ -217,16 +214,14 @@ export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatc
 
 function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const matches = matchText(content, pattern, reveal);
-  // A phrase spanning math and prose already has its outer endpoints.
   if (reveal && matches.length !== 1) {
     return matches;
   }
   return matches.flatMap((entry) => {
     const { node } = entry;
-    if (!(node instanceof HTMLElement) || node.dataset.display !== "true") {
+    if (!(node instanceof HTMLElement)) {
       return entry;
     }
-    // Match visible text, not the duplicate accessibility MathML.
     const glyphs = readBlock(node, (child) => {
       if (child instanceof Text) {
         return NodeFilter.FILTER_ACCEPT;
@@ -236,11 +231,10 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     const rendered = matchText(glyphs, pattern, reveal);
     if (rendered.length) {
       for (const part of rendered) {
-        part.clip = entry.clip;
+        part.clip = part.clip ?? entry.clip;
       }
       return rendered;
     }
-    // TeX commands need not have a literal counterpart on screen.
     reveal?.selectNodeContents(node);
     return entry;
   });
@@ -255,7 +249,6 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     firstMatch(element: HTMLElement) {
       const range = element.ownerDocument.createRange();
       const [first] = matchesFor(readBlock(element), pattern, range);
-      // Keep an unmeasurable match for the transcript's layout retry.
       return range.collapsed ? null : { range, clip: first?.clip ?? null };
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {

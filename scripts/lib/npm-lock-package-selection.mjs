@@ -9,7 +9,6 @@ const recordAt = (value, key) => {
 
 /** @param {string} rootDir */
 export function listManagedNpmLockPackageDirs(rootDir) {
-  // npm locks are generated on demand for every publishable package, but never committed.
   return ["extensions", "packages"]
     .flatMap((parentDir) =>
       readdirSync(path.join(rootDir, parentDir), { withFileTypes: true })

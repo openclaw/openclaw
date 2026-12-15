@@ -3,18 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repairInstalledOpenClawHostLinks } from "./plugin-peer-link.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-peer-link-git", () => {
   vi.unstubAllGlobals();
-  cleanupTrackedTempDirs(tempDirs);
 });
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-plugin-peer-link-git", tempDirs);
-}
 
 function writePackage(packageDir: string, manifest: Record<string, unknown>) {
   fs.mkdirSync(packageDir, { recursive: true });

@@ -1,20 +1,3 @@
-// Measure successful connects against a built Gateway and an existing synthetic Team fixture:
-// node --import ./scripts/tsx.mjs scripts/perf/connect-tail-measure.ts --state-dir <fixture>
-//   --entry <build>/dist/entry.js --output <new-results-dir> --port 41994
-//   --auth trusted-proxy --samples 1000 --identities 65
-//   --clients 65 --warmup-ms 60000 --poll-ms 25000 --identity-prefix connect-tail
-// Repeat against base/candidate with the same fixture; first visits and warm visits are separate.
-// First visit means first in this run, not necessarily a newly created durable profile.
-// Use separate equivalently seeded fixtures to compare genuinely cold profile creation.
-// The child runs built JS directly: do not forward the controller's tsx loader to it.
-// Persistent clients poll sidebar lists; connect setup and warmup are excluded from samples.
-// --gateway-preload <native.mjs> adds optional native diagnostic instrumentation, never tsx.
-// This reports response latency and logged phases. connect-tail-preload.mjs also records full handler time.
-// --device-role operator|node signs device challenges; --seed-devices replaces the offline fixture
-// pairing records with approved devices whose old token issuer forces fresh issuance.
-// --interval-ms spaces reconnects; use >=1000 first/warm samples before interpreting p99.
-// --auth cloudflare --identity-delay-ms 250 injects synthetic Access/GitHub responses in the
-// child (all other non-loopback fetches fail). Roles force identity preparation before hello.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -119,7 +102,6 @@ if (values["seed-devices"]) {
   const role = values["device-role"]!;
   const approvedScopes =
     role === "node" ? [] : ["operator.admin", "operator.read", "operator.write"];
-  // The caller owns this offline fixture. An old issuer forces fresh issuance after password auth.
   process.env.OPENCLAW_STATE_DIR = stateDir;
   const store = await import("../../src/infra/device-pairing-store.ts");
   const database = await import("../../src/state/openclaw-state-db.ts");
@@ -225,7 +207,6 @@ cfg.plugins = {
   allow: [...TEAM_STRESS_PLUGIN_IDS],
   entries: Object.fromEntries(TEAM_STRESS_PLUGIN_IDS.map((id) => [id, { enabled: true }])),
 };
-// No turns are requested. Any incidental OpenAI discovery uses the synthetic HTTP endpoint.
 let providerRequests = 0;
 const mockProvider = createHttpServer((_request, response) => {
   providerRequests += 1;
@@ -402,8 +383,6 @@ const interrupt = () => {
 process.on("SIGINT", interrupt);
 process.on("SIGTERM", interrupt);
 
-// Only per-run clocks, random connection/installation tokens, paths and provenance vary.
-// Every other field, including scopes, capabilities and plugin descriptors, stays in the hash.
 const normalizedPaths = new Set([
   "server.connId",
   "server.bootId",
