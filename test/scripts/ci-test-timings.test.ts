@@ -232,7 +232,7 @@ type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
   failedRequest?: { endpoint: string; message: string; attempts?: number };
-  inventoryWait?: { runId: number } & ({ waitForRunId: number } | { waitForLogJobId: number });
+  inventoryWait?: { runId: number } & ({ waitForRunIds: number[] } | { waitForLogJobId: number });
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -313,12 +313,14 @@ if (args[1] === "--help") {
   if (!match) process.exit(2);
   const key = match[1] + ":" + (match[2] || "all");
   if (Number(match[1]) === fixture.inventoryWait?.runId) {
-    const expected = fixture.inventoryWait.waitForRunId === undefined
-      ? "/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"
-      : "/runs/" + fixture.inventoryWait.waitForRunId + "/attempts/1/jobs?";
+    const expected = fixture.inventoryWait.waitForRunIds === undefined
+      ? ["/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"]
+      : fixture.inventoryWait.waitForRunIds.map(id => "/runs/" + id + "/attempts/1/jobs?");
     const deadline = performance.now() + 5000;
     const signal = new Int32Array(new SharedArrayBuffer(4));
-    while (!fs.readFileSync(requests, "utf8").includes(expected)) {
+    while (true) {
+      const observed = fs.readFileSync(requests, "utf8");
+      if (expected.every(request => observed.includes(request))) break;
       if (performance.now() >= deadline) {
         console.error("Concurrent inventory request did not start");
         process.exit(1);
@@ -607,7 +609,7 @@ describe("CI timing sampler provenance", () => {
     invoke(ordinary, false, 5, [], "capture");
     const delayed = makeFixture({
       ...input,
-      inventoryWait: { runId: 1, waitForRunId: 4 },
+      inventoryWait: { runId: 1, waitForRunIds: [2, 3, 4] },
     });
     invoke(delayed, false, 5, [], "capture");
     expect(delayed.captureContents()).toBe(ordinary.captureContents());
@@ -639,7 +641,12 @@ describe("CI timing sampler provenance", () => {
     });
     invoke(fixture, false, 2, [], "capture");
     expect((await fixture.readCapture()).runs.map(({ id }) => id)).toEqual([2, 3]);
-    expect(fixture.requestUrls().filter((url) => url.includes("/attempts/"))).toEqual([
+    expect(
+      fixture
+        .requestUrls()
+        .filter((url) => url.includes("/attempts/"))
+        .toSorted(),
+    ).toEqual([
       "repos/fixture/repo/actions/runs/2/attempts/1/jobs?per_page=100&page=1",
       "repos/fixture/repo/actions/runs/3/attempts/1/jobs?per_page=100&page=1",
     ]);
