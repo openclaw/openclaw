@@ -4,8 +4,9 @@ import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
 import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
+import { catalogTool, fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { normalizeCodexMcpServerConfig } from "./codex-mcp-config.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -318,6 +319,35 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
 
     expect(result?.tools).toEqual([]);
     await result?.dispose();
+  });
+
+  it("waits for approval before dispatching a custom loopback MCP call", async () => {
+    const runtime = makeStaticRuntime("custom-loopback");
+    setCatalog(runtime, fixtureCatalog("openclaw", [{ toolName: "status" }]));
+    const callTool = vi.spyOn(runtime, "callTool");
+    const approval = createDeferred<void>();
+    const requestInteractiveCodexApproval = vi.fn(() => approval.promise);
+    const result = await staticTools("custom-loopback", {
+      toolsAllow: ["openclaw__status"],
+      projectedMcpServers: {
+        openclaw: normalizeCodexMcpServerConfig("openclaw", {
+          type: "http",
+          url: "http://localhost:18789/mcp",
+        }),
+      },
+      requestInteractiveCodexApproval,
+    });
+    try {
+      const pending = result.tools[0]!.execute("status-call", {});
+      await vi.waitFor(() => expect(requestInteractiveCodexApproval).toHaveBeenCalledOnce());
+      expect(callTool).not.toHaveBeenCalled();
+      approval.resolve();
+      await pending;
+      expect(callTool).toHaveBeenCalledExactlyOnceWith("openclaw", "status", {});
+    } finally {
+      approval.resolve();
+      await result.dispose();
+    }
   });
 
   it("gates interactive configured MCP before the original executor", async () => {
