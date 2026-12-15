@@ -1302,7 +1302,10 @@ describe("session tool surface", () => {
     });
     const description = stored.data.tools.find((entry) => entry.name === "tool_describe");
     expect(description).toBeDefined();
-    expect(readToolSurfaceCheckpoint(entries)?.tools).toContainEqual(description);
+    expect(readToolSurfaceCheckpoint(entries)?.tools).toContainEqual({
+      ...description,
+      mcpIdentity: null,
+    });
     expect(flush()?.memoryFlushPin.prefix).toBe(stored.data.prefix);
 
     fixture.reload();
@@ -1314,50 +1317,42 @@ describe("session tool surface", () => {
     expect(flush()?.memoryFlushPin.prefix).toBe(stored.data.prefix);
   });
 
-  it("retains a pre-limit direct checkpoint without active search, including detached reuse", async () => {
-    const attempt = searchAttempt(false);
-    const runtime = createAgentHarnessToolSurfaceRuntimeCore({
-      ...attempt,
-      modelProvider: attempt.provider,
-      modelToolsEnabled: true,
-      disableToolSearch: true,
-    });
-    onTestFinished(runtime.cleanup);
-    expect(runtime.plan.codeModeControlsEnabled).toBe(false);
-    expect(runtime.plan.toolSearchControlsEnabled).toBe(false);
-    const route = buildSystemPromptRouteKey({
-      provider: searchModel.provider,
-      model: searchModel.id,
-      api: searchModel.api,
-      baseUrl: searchModel.baseUrl,
-      harness: "openclaw",
-      surface: "direct",
-    });
-    const built = runtime.compactTools([tool("read"), tool("write")]).tools;
-    const stored = preLimitCheckpoint(built, route);
-    const serialized = JSON.stringify(stored);
-    const entries: SessionEntry[] = [structuredClone(stored)];
-    const sessionManager = SessionManager.inMemory();
-    await sessionManager.appendCustomEntryAsync(stored.customType, stored.data);
-    for (let load = 0; load < 2; load++) {
-      fixture.reload();
-      const policy = selectSessionToolPolicyDigest(
-        attempt,
-        "main",
-        undefined,
-        () => true,
-        runtime.plan,
-      );
-      expect(policy).toBe(preLimitToolPolicy);
-      expect(definitions(surface(built, entries, route, policy))).toEqual(stored.data.tools);
-      const prompt = fixture.prepare(stored.data.prefix, entries, route);
-      expect(prompt).toMatchObject({ restart: false, systemPrompt: stored.data.prefix });
-      expect(prompt.update).toBeUndefined();
-      prompt.commit();
-      await fixture.persist(entries);
-      expect(entries).toHaveLength(1);
-      expect(JSON.stringify(entries[0])).toBe(serialized);
-      expect(
+  it.each([
+    { checkpoint: "v2026.12.12", withIdentity: false, expectedEntries: 2 },
+    { checkpoint: "pre-limit", withIdentity: true, expectedEntries: 1 },
+  ])(
+    "retains the direct $checkpoint policy and detached tools without active search",
+    async ({ withIdentity, expectedEntries }) => {
+      const attempt = searchAttempt(false);
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        ...attempt,
+        modelProvider: attempt.provider,
+        modelToolsEnabled: true,
+        disableToolSearch: true,
+      });
+      onTestFinished(runtime.cleanup);
+      expect(runtime.plan.codeModeControlsEnabled).toBe(false);
+      expect(runtime.plan.toolSearchControlsEnabled).toBe(false);
+      const route = buildSystemPromptRouteKey({
+        provider: searchModel.provider,
+        model: searchModel.id,
+        api: searchModel.api,
+        baseUrl: searchModel.baseUrl,
+        harness: "openclaw",
+        surface: "direct",
+      });
+      const built = runtime.compactTools([tool("read"), tool("write")]).tools;
+      const stored = preLimitCheckpoint(built, route);
+      const directTools = definitions(built);
+      const savedTools = directTools.map((definition) => ({ ...definition, mcpIdentity: null }));
+      if (withIdentity) {
+        stored.data.tools = structuredClone(savedTools);
+      }
+      const serialized = JSON.stringify(stored);
+      const entries: SessionEntry[] = [structuredClone(stored)];
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendCustomEntryAsync(stored.customType, stored.data);
+      const flush = () =>
         prepareMemoryFlushPrefix(
           {
             ...attempt,
@@ -1366,10 +1361,40 @@ describe("session tool surface", () => {
             prompt: "Save.",
           } as EmbeddedRunAttemptParams,
           "main",
-        )?.memoryFlushPin.prefix,
-      ).toBe(stored.data.prefix);
-    }
-  });
+        )?.memoryFlushPin;
+      const initial = flush();
+      expect(initial?.prefix).toBe(stored.data.prefix);
+      expect(initial?.tools).toEqual(stored.data.tools);
+      for (let load = 0; load < 2; load++) {
+        fixture.reload();
+        const policy = selectSessionToolPolicyDigest(
+          attempt,
+          "main",
+          undefined,
+          () => true,
+          runtime.plan,
+        );
+        expect(policy).toBe(preLimitToolPolicy);
+        expect(definitions(surface(built, entries, route, policy))).toEqual(directTools);
+        const prompt = fixture.prepare(stored.data.prefix, entries, route);
+        expect(prompt).toMatchObject({ restart: false, systemPrompt: stored.data.prefix });
+        expect(prompt.update).toBeUndefined();
+        prompt.commit();
+        await persistSessionSystemPrompt(fixture.state, async (type, data) => {
+          checkpointWriter(entries)(type, data);
+          await sessionManager.appendCustomEntryAsync(type, data);
+        });
+        expect(entries).toHaveLength(expectedEntries);
+        expect(JSON.stringify(entries[0])).toBe(serialized);
+        const checkpoint = readToolSurfaceCheckpoint(entries);
+        expect(checkpoint?.toolPolicy).toBe(preLimitToolPolicy);
+        expect(checkpoint?.tools).toEqual(savedTools);
+        const detached = flush();
+        expect(detached?.prefix).toBe(stored.data.prefix);
+        expect(detached?.tools).toEqual(savedTools);
+      }
+    },
+  );
 
   function codeModeAttempt(defaults: Partial<CodeModeConfig>, config: OpenClawConfig = {}) {
     const base = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
