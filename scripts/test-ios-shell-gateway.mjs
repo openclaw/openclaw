@@ -480,6 +480,9 @@ const server = createServer((req, res) => {
   if (sessionMutationMode && url.pathname === "/session-mutations") {
     if (req.method === "POST") {
       sessionListRejected = url.searchParams.get("rejectList") === "1";
+      if (url.searchParams.get("rejectPin") === "1") {
+        pinRejected = true;
+      }
     }
     res.end(JSON.stringify({ sessions, requests, sessionListRejected, pinRejected }));
     return;
