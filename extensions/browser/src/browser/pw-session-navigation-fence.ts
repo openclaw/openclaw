@@ -158,8 +158,8 @@ async function startBackstop(browser: Browser): Promise<Backstop | undefined> {
       }
     });
   };
-  session.on("Fetch.requestPaused", (event: PausedRequest) => void decide(event));
   try {
+    session.on("Fetch.requestPaused", (event: PausedRequest) => void decide(event));
     await session.send("Fetch.enable", {
       patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
     });
