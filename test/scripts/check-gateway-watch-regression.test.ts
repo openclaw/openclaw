@@ -372,6 +372,67 @@ it("counts a directory that replaces a listed file", () => {
   );
 });
 
+it("skips a listed directory that becomes a file before metadata collection", () => {
+  const root = tempDirs.make("openclaw-watch-replaced-directory-");
+  const replacement = path.join(root, "dist/replacement");
+  fs.mkdirSync(replacement, { recursive: true });
+  fs.writeFileSync(path.join(replacement, "old.txt"), "old");
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  const lstat = fs.lstatSync;
+  let replaced = false;
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    if (String(args[0]) === replacement && !replaced) {
+      replaced = true;
+      fs.rmSync(replacement, { recursive: true });
+      fs.writeFileSync(replacement, "file");
+    }
+    return lstat(...args);
+  });
+  const output = path.join(root, "evidence");
+  const result = writeSnapshot(output);
+  expect(result.dist).toEqual({
+    exists: true,
+    files: 1,
+    directories: 1,
+    symlinks: 0,
+    entries: 2,
+    apparentBytes: 4,
+  });
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+    "dist\ndist/replacement\ndist-runtime (missing)\n",
+  );
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "writes paths before an unreadable statistics-only directory fails",
+  () => {
+    const root = tempDirs.make("openclaw-watch-unreadable-replacement-");
+    const replacement = path.join(root, "dist/replacement");
+    fs.mkdirSync(path.dirname(replacement), { recursive: true });
+    fs.writeFileSync(replacement, "file");
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const lstat = fs.lstatSync;
+    let replaced = false;
+    vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+      if (String(args[0]) === replacement && !replaced) {
+        replaced = true;
+        fs.unlinkSync(replacement);
+        fs.mkdirSync(replacement, { mode: 0o000 });
+      }
+      return lstat(...args);
+    });
+    const output = path.join(root, "evidence");
+    try {
+      expect(() => writeSnapshot(output)).toThrow(/EACCES/);
+      expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+        "dist\ndist/replacement\ndist-runtime (missing)\n",
+      );
+    } finally {
+      fs.chmodSync(replacement, 0o700);
+    }
+  },
+);
+
 it("routes numeric flags through strict non-negative parsing", () => {
   expect(parseArgs(["--window-ms", "0"])).toMatchObject({ windowMs: 0 });
   expect(() => parseArgs(["--window-ms", "-1"])).toThrow(

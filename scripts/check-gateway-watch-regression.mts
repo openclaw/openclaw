@@ -304,7 +304,12 @@ function snapshotTree(rootName: string): {
     try {
       dirents = fs.readdirSync(current.filePath, { withFileTypes: true });
     } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (
+        code === "ENOENT" ||
+        !current.collectPaths ||
+        (code === "ENOTDIR" && !current.collectStats && current.filePath !== rootPath)
+      ) {
         if (current.collectStats) {
           failure ??= { error };
         }
