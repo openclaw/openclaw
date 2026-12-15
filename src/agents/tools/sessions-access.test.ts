@@ -104,6 +104,60 @@ function resolveAccess(overrides: Partial<Parameters<typeof resolveSessionToolAc
   });
 }
 
+it("keeps filtered history rows out of direct-request audit receipts", async () => {
+  const decisionWork: unknown[] = [];
+  const clear = configureExecutionDecisionWorkSink((work) => {
+    decisionWork.push(work);
+    return true;
+  });
+  const token = createExecutionIdentityAdmissionToken("session-projection-run", {
+    contextId: "session-projection-context",
+    executionId: "session-projection-execution",
+  });
+  const requester = "agent:main:subagent:parent";
+  try {
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: requester,
+        executionIdentityToken: token,
+        receiptAuthority: () => {},
+      },
+      async () => {
+        const guard = await createSessionHistoryVisibilityGuard({
+          config: { tools: { sessions: { visibility: "self" } } },
+          requesterAgentId: "main",
+          requesterSessionKey: requester,
+        });
+        const rows = [requester, ...Array.from({ length: 20 }, (_, i) => `agent:main:hidden-${i}`)];
+        const decisions = await Promise.all(
+          rows.map((key) =>
+            guard.checkRow({ key, agentId: "main", sessionId: key, archived: false }),
+          ),
+        );
+        expect(rows.filter((_, index) => decisions[index]?.allowed)).toEqual([requester]);
+        expect(decisionWork).toEqual([]);
+        expect(
+          await resolveAccess({
+            requesterSessionKey: requester,
+            targetSessionKey: "agent:main:hidden-0",
+            visibility: "self",
+          }),
+        ).toMatchObject({ allowed: false, reasonCode: "self_visibility_restricted" });
+        expect(decisionWork).toHaveLength(1);
+        expect(decisionWork[0]).toMatchObject({
+          receipt: {
+            action: { family: "session", operation: "history" },
+            decision: { outcome: "denied", reasonCode: "self_visibility_restricted" },
+          },
+        });
+      },
+    );
+  } finally {
+    clear();
+  }
+});
+
 it.each(["tree", "all"] as const)(
   "prepares history row checks without fetching the %s roster",
   async (visibility) => {

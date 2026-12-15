@@ -85,38 +85,31 @@ different configured profile.
 
 ## Session visibility
 
-Use `createSessionHistoryVisibilityGuard` from
-`openclaw/plugin-sdk/session-visibility` for session previews shown to an agent.
-Pass the runtime config, admitted requester agent and session, and sandbox state.
-It reuses the core history authorization decision, including exact stored child
-lineage when a projected roster omits an older child and authenticated creator
-reads into private conversations. Exact lineage and creator reads remain bound
-to the current transcript, the existing agent-to-agent policy, and an eligible
-destination. This helper exposes `checkRow` and does not preload a session roster.
-Host-admitted invocation read caps apply before scoped shares or ordinary
-visibility, including the agent-only scope of conversation-scribe runs.
+`openclaw/plugin-sdk/session-visibility` is a private-local subpath for official
+plugins. Its declarations are not included in the published SDK. Third-party
+plugins should use supported public SDK entrypoints instead of importing this
+subpath.
 
-For other actions, build `createSessionVisibilityGuard` with the admitted requester
-and the existing session visibility and agent-to-agent policy helpers.
+Official plugins that show session previews to an agent can use
+`createSessionHistoryVisibilityGuard`. Pass the runtime config, admitted
+requester agent and session, and sandbox state. It reuses the core history
+authorization decision without recording filtered rows as direct history
+attempts. Exact stored child lineage and authenticated creator reads remain
+available for eligible sessions. Host-admitted invocation read caps apply before
+scoped shares or ordinary visibility, including the agent-only scope of
+conversation-scribe runs.
 
-For rows already selected by a trusted session reader, await
-`guard.checkRow(row)` and inspect
-`allowed`. The guard resolves asynchronous scoped providers before the
-session-store owner matches any explicit scoped share to that
-row's transcript. Pass the reader's `agentId` and canonical `archived` boolean;
-the guard preserves the original key for scoped providers and uses the physical
-agent owner for ordinary visibility. A scoped share requires `archived: false` and
-does not authorize a row with unknown archive status, an archived row, or a
-replacement transcript with the same session key. Ordinary visibility
-can still allow archived rows. Row keys are literal; the `current` alias remains
-limited to direct `check(string)` calls. For `action: "list"`, pass the complete canonical
-row, including its child-ownership metadata, so tree visibility can admit owned
-children. Filter denied rows before creating previews or caching a projection
-shared with other callers.
+For a row selected by a trusted session reader, await `guard.checkRow(row)` and
+inspect `allowed`. Include its physical `agentId`, transcript `sessionId`, and
+canonical `archived` boolean. A scoped share requires `archived: false` and
+authorizes only the shared transcript. Selected row keys are literal. The helper
+does not preload a session roster. Filter denied rows before creating previews
+or caching projections shared with other callers.
 
-`createSessionVisibilityGuard(...).check(sessionKey)` keeps its existing direct-key contract for callers
-that carry scoped access into a session-store operation. The row method does
-not replace that operation's existing lifetime or mutation checks.
+The existing `createSessionVisibilityGuard(...).check(sessionKey)` and
+`createSessionVisibilityRowChecker(...).check(row)` contracts remain unchanged.
+Visibility filtering does not replace the session-store operation's existing
+lifetime or mutation checks.
 
 ## Session transcript hydration
 

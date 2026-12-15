@@ -3,7 +3,7 @@ import { getSessionReadInvocationPolicy } from "../agents/session-read-invocatio
 import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
 import {
   formatSessionToolAccessDenial,
-  resolveSessionToolAccess,
+  resolveSessionVisibilityAccess,
 } from "../agents/tools/sessions-access.js";
 import { resolveSessionReadToolContext } from "../agents/tools/sessions-helpers.js";
 import { sessionEntryMatchesScopedAccess } from "../config/sessions/session-entry-view.js";
@@ -37,7 +37,7 @@ export async function createSessionHistoryVisibilityGuardRuntime(
       const targetAgentId =
         normalizeLowercaseStringOrEmpty(row.agentId) ||
         resolveAgentIdFromSessionKey(row.key, params.requesterAgentId);
-      const access = await resolveSessionToolAccess({
+      const access = await resolveSessionVisibilityAccess({
         ...policy,
         allowCurrentAlias: false,
         targetAgentId,

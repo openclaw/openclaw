@@ -204,7 +204,7 @@ export async function runSessionToolActionWithConflictReceipt<T>(params: {
   }
 }
 
-export async function resolveSessionToolAccess(params: {
+type SessionToolAccessParams = {
   action: Exclude<SessionAccessAction, "list">;
   displayAction?: SessionAccessAction | "search";
   requesterAgentId: string;
@@ -223,19 +223,20 @@ export async function resolveSessionToolAccess(params: {
   readConfig?: () => OpenClawConfig;
   sandboxed?: boolean;
   callGateway?: AgentToolGatewayRequestCaller;
-}): Promise<
-  SessionVisibilityDecision & {
-    assertCurrent?: () => void;
-    basis?: "scoped-grant" | "parent-lineage" | "live-controller";
-  }
-> {
-  const authorizationTargetSessionKey =
-    params.authorizationTargetSessionKey ?? params.targetSessionKey;
-  const deny = (denial: SessionToolAccessDenied) => {
+};
+type SessionToolAccessResult = SessionVisibilityDecision & {
+  assertCurrent?: () => void;
+  basis?: "scoped-grant" | "parent-lineage" | "live-controller";
+};
+
+export function resolveSessionToolAccess(
+  params: SessionToolAccessParams,
+): Promise<SessionToolAccessResult> {
+  return resolveSessionAccess(params, (denial) => {
     recordAdmittedSessionDecision({
       action: params.displayAction ?? params.action,
       targetAgentId: params.targetAgentId,
-      targetSessionKey: authorizationTargetSessionKey,
+      targetSessionKey: params.authorizationTargetSessionKey ?? params.targetSessionKey,
       outcome: "denied",
       reasonCode: denial.reasonCode,
       coverageState: denial.missingEvidence.length > 0 ? "unknown" : "enforced",
@@ -246,7 +247,21 @@ export async function resolveSessionToolAccess(params: {
       decisionBoundary: "session-tool.access",
     });
     return denial;
-  };
+  });
+}
+
+export function resolveSessionVisibilityAccess(
+  params: SessionToolAccessParams,
+): Promise<SessionToolAccessResult> {
+  return resolveSessionAccess(params, (denial) => denial);
+}
+
+async function resolveSessionAccess(
+  params: SessionToolAccessParams,
+  deny: (denial: SessionToolAccessDenied) => SessionToolAccessDenied,
+): Promise<SessionToolAccessResult> {
+  const authorizationTargetSessionKey =
+    params.authorizationTargetSessionKey ?? params.targetSessionKey;
   if (
     params.sessionReadScopeKey ||
     (params.sessionReadAgentOnly && params.targetAgentId !== params.requesterAgentId)

@@ -4,7 +4,6 @@ import {
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
 import { listAgentEntries } from "../agents/agent-roster.js";
-import { sessionEntryMatchesScopedAccess } from "../config/sessions/session-entry-view.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../gateway/call.js";
 import { matchesStarSegments } from "../shared/star-pattern.js";
@@ -243,50 +242,42 @@ function createSessionVisibilityCheckerWithResult(
   params: SessionVisibilityCheckerParams & {
     spawnedKeys: Result<Set<string>, SessionOwnershipLookupFailure> | null;
   },
-): {
-  check: (targetSessionKey: string) => SessionAccessResult;
-  checkVisibility: (
-    targetSessionKey: string,
-    agentId?: string,
-    literalKey?: boolean,
-  ) => SessionAccessResult;
-} {
+): { check: (targetSessionKey: string) => SessionAccessResult } {
   const spawnedKeys = params.spawnedKeys;
   let lookupFailureLogged = false;
   const decisionChecker = createSessionVisibilityDecisionChecker(params);
-  const literalDecisionChecker = createSessionVisibilityDecisionChecker({
-    ...params,
-    allowCurrentAlias: false,
-  });
 
-  const checkVisibility = (
-    targetSessionKey: string,
-    agentId?: string,
-    literalKey = false,
-  ): SessionAccessResult => {
-    const selectedChecker = literalKey ? literalDecisionChecker : decisionChecker;
+  const check = (targetSessionKey: string): SessionAccessResult => {
     const incognitoDenial = resolveIncognitoSessionAccessDecision(targetSessionKey);
     if (incognitoDenial) {
       return toSessionAccessResult(incognitoDenial, params.action, targetSessionKey);
     }
+    if (params.action !== "list") {
+      const scoped = resolveScopedSessionAccess({
+        action: params.action,
+        requesterSessionKey: params.requesterSessionKey,
+        targetSessionKey,
+      });
+      if (scoped) {
+        return { allowed: true, expectedSessionId: scoped.expectedSessionId };
+      }
+    }
     const spawnedKeySet = spawnedKeys?.ok ? spawnedKeys.value : undefined;
     const isSpawnedSession = spawnedKeySet?.has(targetSessionKey) === true;
-    const result = selectedChecker.check({
+    const result = decisionChecker.check({
       key: targetSessionKey,
-      agentId,
       spawnedBy: isSpawnedSession ? params.requesterSessionKey : undefined,
     });
     if (!result.allowed) {
-      const ownedResult = selectedChecker.check({
+      const ownedResult = decisionChecker.check({
         key: targetSessionKey,
-        agentId,
         spawnedBy: params.requesterSessionKey,
       });
       const lookupFailed =
         spawnedKeys !== null &&
         !spawnedKeys.ok &&
         targetSessionKey !== params.requesterSessionKey &&
-        (literalKey || targetSessionKey !== "current") &&
+        targetSessionKey !== "current" &&
         ownedResult.allowed;
       if (lookupFailed) {
         if (!lookupFailureLogged) {
@@ -306,30 +297,16 @@ function createSessionVisibilityCheckerWithResult(
     return toSessionAccessResult(result, params.action, targetSessionKey);
   };
 
-  const check = (targetSessionKey: string): SessionAccessResult => {
-    if (params.action !== "list") {
-      const scoped = resolveScopedSessionAccess({
-        action: params.action,
-        requesterSessionKey: params.requesterSessionKey,
-        targetSessionKey,
-      });
-      if (scoped) {
-        return { allowed: true, expectedSessionId: scoped.expectedSessionId };
-      }
-    }
-    return checkVisibility(targetSessionKey);
-  };
-  return { check, checkVisibility };
+  return { check };
 }
 
 function createSessionVisibilityCheckerImpl(
   params: SessionVisibilityCheckerParams & { spawnedKeys: Set<string> | null },
 ): { check: (targetSessionKey: string) => SessionAccessResult } {
-  const { check } = createSessionVisibilityCheckerWithResult({
+  return createSessionVisibilityCheckerWithResult({
     ...params,
     spawnedKeys: params.spawnedKeys ? { ok: true, value: params.spawnedKeys } : null,
   });
-  return { check };
 }
 
 export const createSessionVisibilityChecker = Object.assign(createSessionVisibilityCheckerImpl, {
@@ -341,28 +318,17 @@ export const createSessionVisibilityChecker = Object.assign(createSessionVisibil
 export function createSessionVisibilityRowChecker(params: SessionVisibilityCheckerParams): {
   check: (row: SessionVisibilityRow) => SessionAccessResult;
 } {
-  const checker = createSessionVisibilityDecisionChecker({ ...params, allowCurrentAlias: false });
+  const checker = createSessionVisibilityDecisionChecker(params);
   return {
     check: (row) => toSessionAccessResult(checker.check(row), params.action, row.key),
   };
 }
 
-type SessionVisibilityGuardParams = SessionVisibilityCheckerParams & {
-  callGateway?: GatewayCaller;
-};
-type SessionVisibilityGuard = {
-  check: (targetSessionKey: string) => SessionAccessResult;
-  /** Resolve scoped transcript grants against a selected row with known active archive status. */
-  checkRow: (
-    row: SessionVisibilityRow & {
-      sessionId: string;
-      archived?: boolean;
-    },
-  ) => Promise<SessionAccessResult>;
-};
 export async function createSessionVisibilityGuard(
-  params: SessionVisibilityGuardParams,
-): Promise<SessionVisibilityGuard> {
+  params: SessionVisibilityCheckerParams & { callGateway?: GatewayCaller },
+): Promise<{
+  check: (targetSessionKey: string) => SessionAccessResult;
+}> {
   const spawnedKeys =
     params.action !== "list" && (params.visibility === "tree" || params.visibility === "all")
       ? await listSpawnedSessionKeysWithResult({
@@ -370,39 +336,7 @@ export async function createSessionVisibilityGuard(
           callGateway: params.callGateway,
         })
       : null;
-  const checker = createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
-  const rowChecker =
-    params.action === "list" ? createSessionVisibilityRowChecker(params) : undefined;
-  return {
-    check: checker.check,
-    checkRow: async (row) => {
-      if (rowChecker) {
-        return rowChecker.check(row);
-      }
-      const scoped =
-        params.action !== "list"
-          ? await resolveScopedSessionAccessAsync({
-              action: params.action,
-              requesterSessionKey: params.requesterSessionKey,
-              targetSessionKey: row.key,
-            })
-          : undefined;
-      // A declined async decision must not fall back to its synchronous companion.
-      const access: SessionAccessResult = scoped
-        ? { allowed: true, ...scoped }
-        : checker.checkVisibility(row.key, row.agentId, true);
-      if (!access.allowed) {
-        return access;
-      }
-      return sessionEntryMatchesScopedAccess(row, access)
-        ? { allowed: true }
-        : {
-            allowed: false,
-            status: "forbidden",
-            error: "Session is outside the granted transcript scope.",
-          };
-    },
-  };
+  return createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
 }
 
 export async function createSessionHistoryVisibilityGuard(params: {
@@ -410,7 +344,11 @@ export async function createSessionHistoryVisibilityGuard(params: {
   requesterAgentId: string;
   requesterSessionKey: string;
   sandboxed?: boolean;
-}): Promise<Pick<SessionVisibilityGuard, "checkRow">> {
+}): Promise<{
+  checkRow: (
+    row: SessionVisibilityRow & { sessionId: string; archived?: boolean },
+  ) => Promise<SessionAccessResult>;
+}> {
   const { createSessionHistoryVisibilityGuardRuntime } =
     await import("./session-visibility.runtime.js");
   return createSessionHistoryVisibilityGuardRuntime(params);
