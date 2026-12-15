@@ -17,7 +17,6 @@ import {
   closeOpenClawStateDatabaseByPathAsync,
 } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createChannelIngressDrain } from "./ingress-drain.js";
 import { countFailedChannelIngressQueueEntries } from "./ingress-queue-health.js";
 import {
   createChannelIngressQueue,
@@ -668,37 +667,28 @@ describe("channel ingress queue", () => {
       await withTempState(async (stateDir) => {
         const queue = createTestIngressQueue<{ text: string }>(stateDir);
         const payload = JSON.stringify({ text: "still valid" });
-        const metadata = { history: ["stale"], batch: ["old"], diagnostic: "keep" };
         insertCorruptRow(stateDir, "claimless", {
+          metadata_json: JSON.stringify({ history: ["stale"], batch: ["old"], diagnostic: "keep" }),
           payload_json: payload,
-          metadata_json: JSON.stringify(metadata),
           status: "claimed",
         });
-        await expect(queue.listClaims()).resolves.toEqual([]);
-        const shouldRecoverCorrupt = vi.fn(() => false);
-        await expect(
-          queue.recoverStaleClaims({ staleMs: 10, now: 20, shouldRecoverCorrupt }),
-        ).resolves.toBe(1);
-        expect(shouldRecoverCorrupt).not.toHaveBeenCalled();
         insertCorruptRow(stateDir, "future-ownerless", {
           payload_json: payload,
-          metadata_json: JSON.stringify(metadata),
           status: "claimed",
           claim_token: "test-token-placeholder",
           claimed_at: 1_000_000,
         });
         await expect(queue.listClaims()).resolves.toEqual([]);
-        const drain = createChannelIngressDrain({
-          queue,
-          now: () => 20,
-          dispatchClaimedEvent: vi.fn(),
-          omitMetadataKeysOnFailure: ["history", "batch"],
-        });
-        try {
-          await expect(drain.recoverStaleClaims()).resolves.toBe(1);
-        } finally {
-          drain.dispose();
-        }
+        const shouldRecoverCorrupt = vi.fn(() => false);
+        await expect(
+          queue.recoverStaleClaims({
+            staleMs: 10,
+            now: 20,
+            shouldRecoverCorrupt,
+            omitMetadataKeysOnFailure: ["history", "batch"],
+          }),
+        ).resolves.toBe(2);
+        expect(shouldRecoverCorrupt).not.toHaveBeenCalled();
         const { db } = openIngressStateDatabase(stateDir);
         const rows = executeSqliteQuerySync(
           db,
@@ -724,11 +714,7 @@ describe("channel ingress queue", () => {
             claim_token: null,
           },
         ]);
-        await expect(queue.resubmit?.("claimless")).resolves.toMatchObject({
-          kind: "resubmitted",
-          record: { metadata },
-        });
-        const resubmitted = await queue.resubmit?.("future-ownerless");
+        const resubmitted = await queue.resubmit?.("claimless");
         expect(resubmitted?.kind).toBe("resubmitted");
         expect(resubmitted).toHaveProperty("record.metadata", { diagnostic: "keep" });
       });

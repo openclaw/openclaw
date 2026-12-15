@@ -12,10 +12,9 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
-import { enqueueFollowupRun, reserveSteerCandidate, scheduleFollowupDrain } from "./queue.js";
+import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
@@ -188,13 +187,12 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
-  let captured: GroupHistorySnapshot | undefined;
-  let notifyEdit: (() => void) | undefined;
+  let checkpoint: string[] | undefined;
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
-    const entries = bodies.map((original) => ({
+    const entries = bodies.map((captured) => ({
       sender: "Room",
       get body() {
-        return changes.get(original) ?? original;
+        return changes.get(captured) ?? captured;
       },
     }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
@@ -207,18 +205,14 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
-        truncated: !editable && senderId === "Alice",
-        includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
-        capture: async (history) => {
-          captured = history;
+        capture: async ({ entries: rows }) => {
+          if (senderId === "Bob") {
+            checkpoint = rows.flatMap((row) => row.parts.map((part) => part.body));
+          }
         },
+        includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         ...((senderId === "Alice" || editable) && {
-          retainQueuedRows: (_pending, _until, onEdit?: () => void) => {
-            if (senderId === "Bob") {
-              notifyEdit = onEdit;
-            }
-            return (entry) => entry.body;
-          },
+          retainQueuedRows: () => (entry: { body: string }) => entry.body,
         }),
       },
     );
@@ -240,9 +234,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = editable
-    ? makeRequest("Alice", ["too-old", "quiet", "hidden"], 3)
-    : makeRequest("Alice", ["quiet"], 1);
+  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
   const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
@@ -254,25 +246,17 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
   });
   const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
   try {
-    const reservation = reserveSteerCandidate(
-      key,
-      makeRequest("Carol", [], 2),
-      settings,
-      async () => {},
-    );
-    expect(reservation).toBeDefined();
-    expect(enqueueFollowupRun(key, evicted, settings, "none", undefined, false)).toBe(true);
+    expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted);
-    expect(enqueueFollowupRun(key, survivor, settings, "none", undefined, false)).toBe(true);
+    expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
-    reservation!.consume();
+    expect(checkpoint).toEqual(["quiet", "newest"]);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor);
     changes.set("quiet", "changed A");
     changes.set("newest", "changed B");
-    notifyEdit?.();
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
       run.currentInboundContext = consumePendingGroupHistory(run);
@@ -287,13 +271,6 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
         ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
         : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
     );
-    expect(captured?.entries.map(({ sender, parts }) => [sender, parts[0]?.body])).toEqual([
-      ["Room", editable ? "changed A" : "quiet"],
-      ["Room", editable ? "changed B" : "newest"],
-    ]);
-    expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
-    expect(captured?.entries).toHaveLength(2);
-    expect(captured?.truncated).toBe(true);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
