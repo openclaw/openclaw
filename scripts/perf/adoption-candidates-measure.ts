@@ -102,7 +102,7 @@ const state: CodexBindingStateStore = {
   withCurrent: unexpected,
   asyncReads: {
     lookup: unexpected,
-    entries: unexpected,
+    entriesInKeyRange: unexpected,
     lookupMany: async (keys) => {
       bulkReads++;
       bindingRows += keys.length;

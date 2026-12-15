@@ -59,7 +59,7 @@ export type CodexBindingStateStore = Omit<
     ): Promise<{ assertCurrent: () => void; release: () => void } | undefined>;
     asyncReads: Pick<
       PluginStateKeyedStore<StoredCodexAppServerBinding, 2>,
-      "lookup" | "lookupMany" | "entries"
+      "lookup" | "lookupMany" | "entriesInKeyRange"
     >;
   };
 
