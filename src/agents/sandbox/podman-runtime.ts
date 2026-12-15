@@ -28,6 +28,7 @@ import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mou
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
 const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
+const PODMAN_SSH_CLASSIFICATION_TIMEOUT_MS = 1_000;
 const PODMAN_KEEP_ID_MAPPING_MIN_VERSION = [4, 3] as const;
 const PODMAN_GPUS_MIN_VERSION = [5, 0] as const;
 
@@ -114,7 +115,10 @@ async function probePodman(args: string[]) {
   }
 }
 
-async function isSameHostPodmanEndpoint(hostname: string): Promise<boolean | undefined> {
+async function isSameHostPodmanEndpoint(
+  hostname: string,
+  timeoutMs = SANDBOX_ENGINE_PROBE_TIMEOUT_MS,
+): Promise<boolean | undefined> {
   if (parseHostForAddressChecks(hostname)?.isLocalhost) {
     return true;
   }
@@ -129,7 +133,7 @@ async function isSameHostPodmanEndpoint(hostname: string): Promise<boolean | und
       : (
           await racePromiseWithAbortSignal(
             lookup(hostname, { all: true }),
-            AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS),
+            AbortSignal.timeout(timeoutMs),
           )
         ).map((entry) => entry.address);
   } catch {
@@ -187,10 +191,19 @@ async function isPodmanMachineConnection(params: {
       {
         identity: params.identity,
         explicitPort: Boolean(uri.port),
-        timeoutMs: SANDBOX_ENGINE_PROBE_TIMEOUT_MS,
+        timeoutMs: PODMAN_SSH_CLASSIFICATION_TIMEOUT_MS,
       },
     );
-    return ssh?.host && (await isSameHostPodmanEndpoint(ssh.host)) === false ? false : undefined;
+    if (
+      !ssh?.host ||
+      (await isSameHostPodmanEndpoint(ssh.host, PODMAN_SSH_CLASSIFICATION_TIMEOUT_MS)) !== false
+    ) {
+      return undefined;
+    }
+    return (await isSameHostPodmanEndpoint(hostname, PODMAN_SSH_CLASSIFICATION_TIMEOUT_MS)) ===
+      false
+      ? false
+      : undefined;
   }
   const sameHost = await isSameHostPodmanEndpoint(hostname);
   if (sameHost !== true) {

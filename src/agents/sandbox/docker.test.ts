@@ -23,7 +23,6 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
     podmanDnsAddress: "192.0.2.10",
     podmanDnsAdditionalAddress: undefined as string | undefined,
     podmanDnsUnresolvableHost: undefined as string | undefined,
-    podmanDnsQueries: [] as string[],
     podmanSshHost: undefined as string | null | undefined,
     podmanSshAliases: {} as Record<string, string>,
     gatewayContainerized: false,
@@ -150,7 +149,6 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
 vi.mock("node:dns/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:dns/promises")>()),
   lookup: vi.fn(async (hostname: string, options?: { all?: boolean }) => {
-    spawnState.podmanDnsQueries.push(hostname);
     if (hostname === spawnState.podmanDnsUnresolvableHost) {
       throw Object.assign(new Error("hostname not found"), { code: "ENOTFOUND" });
     }
@@ -394,7 +392,7 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
     );
   });
 
-  it("classifies a nonlocal SSH-only alias before contacting it", async () => {
+  it("keeps an SSH-only alias with uncertain Podman parsing fail-closed", async () => {
     spawnState.podmanDnsUnresolvableHost = "remote-alias";
     spawnState.podmanSshHost = "192.0.2.10";
     spawnState.infoAvailable.podman = false;
@@ -404,11 +402,31 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
         CONTAINER_HOST: "ssh://remote-alias/run/user/1000/podman/podman.sock",
       },
       async () => {
-        await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toBeInstanceOf(
-          podmanRuntime.UnsupportedPodmanRemoteConnectionError,
-        );
-        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(false);
-        expect(spawnState.podmanDnsQueries).not.toContain("remote-alias");
+        const error: unknown = await podmanRuntime
+          .resolvePodmanSandboxRuntimeInfo()
+          .catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(true);
+      },
+    );
+  });
+
+  it("retains a local URI when OpenSSH resolves it elsewhere", async () => {
+    spawnState.podmanSshHost = "192.0.2.10";
+    spawnState.podmanDnsAddress = "127.0.0.1";
+    spawnState.infoAvailable.podman = false;
+    await withEnvAsync(
+      {
+        CONTAINER_CONNECTION: "",
+        CONTAINER_HOST: "ssh://local-store/run/user/1000/podman/podman.sock",
+      },
+      async () => {
+        const error: unknown = await podmanRuntime
+          .resolvePodmanSandboxRuntimeInfo()
+          .catch((cause: unknown) => cause);
+        expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(true);
       },
     );
   });
