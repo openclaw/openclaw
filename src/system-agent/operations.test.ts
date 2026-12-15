@@ -150,6 +150,26 @@ describe("system agent operations", () => {
     );
   });
 
+  it("preserves the exact target of configuration paths with invisible characters", () => {
+    const path = 'channels.modelByChannel["room\u202Ename"].chat';
+    const command = `config set ${path} "openai/gpt-5.5"`;
+    const plan = describeSystemAgentPersistentOperation(parseSystemAgentOperation(command));
+    expect(plan).not.toContain("\u202E");
+    const displayedPath = plan.slice("set config ".length, plan.indexOf(" to "));
+    expect(JSON.parse(displayedPath)).toBe(path);
+    for (const input of [
+      command,
+      `config get ${path}`,
+      `config schema ${path}`,
+      `config unset ${path}`,
+      `config set-ref ${path} env SYNTHETIC_TOKEN`,
+    ]) {
+      const history = redactSensitiveCommandText(input);
+      expect(history).not.toContain("\u202E");
+      expect(history).toContain(displayedPath);
+    }
+  });
+
   let runtime: RuntimeEnv;
   let lines: string[];
   const run = (

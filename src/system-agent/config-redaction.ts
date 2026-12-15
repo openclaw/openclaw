@@ -496,13 +496,15 @@ function isPartialConfigSecretRefPath(
   );
 }
 
+export function formatSystemAgentConfigReviewPath(path: string): string {
+  return escapeApprovalReviewJson(path) === path && !/[\\\n]/.test(path)
+    ? path
+    : escapeApprovalReviewJson(JSON.stringify(path));
+}
+
 export function describeSystemAgentConfigApproval(
   operation: SystemAgentOperation,
 ): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
-  const displayPath = (path: string) =>
-    escapeApprovalReviewJson(path) === path && !/[\\\n]/.test(path)
-      ? path
-      : escapeApprovalReviewJson(JSON.stringify(path));
   if (operation.kind === "config-unset") {
     try {
       const parts = parseConfigSetPath(operation.path);
@@ -515,7 +517,7 @@ export function describeSystemAgentConfigApproval(
       }
       return contextualArgsConfigPathKind(parts) === "entry"
         ? { unavailable: true, retry: "arguments" }
-        : { description: `remove config ${displayPath(operation.path)}` };
+        : { description: `remove config ${formatSystemAgentConfigReviewPath(operation.path)}` };
     } catch {
       return { unavailable: true };
     }
@@ -642,12 +644,12 @@ export function describeSystemAgentConfigApproval(
       : "the existing or default store provider";
     return {
       description: escapeApprovalReviewJson(
-        `save the provided secret as a new entry based on ${JSON.stringify(operation.id)} using ${provider}, then set config ${displayPath(operation.path)} to the new SecretRef`,
+        `save the provided secret as a new entry based on ${JSON.stringify(operation.id)} using ${provider}, then set config ${formatSystemAgentConfigReviewPath(operation.path)} to the new SecretRef`,
       ),
     };
   }
   return {
-    description: `set config ${displayPath(operation.path)} to ${escapeApprovalReviewJson(JSON.stringify(projected))}`,
+    description: `set config ${formatSystemAgentConfigReviewPath(operation.path)} to ${escapeApprovalReviewJson(JSON.stringify(projected))}`,
   };
 }
 
