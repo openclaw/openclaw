@@ -5,14 +5,16 @@ import { trackPromiseFulfillment as track } from "../../test-support/async-gate.
 import {
   discordComponentRegistryState as registry,
   getDiscordComponentRegistryPersistenceState as persistence,
-  type DiscordRegistryStore,
 } from "./components-registry-state.js";
 import {
   registerDiscordComponentEntries,
   resolveDiscordComponentEntryWithPersistence as resolveComponent,
   resolveDiscordModalEntryWithPersistence as resolveModal,
 } from "./components-registry.js";
-import { clearDiscordComponentEntriesForTest } from "./components-registry.test-support.js";
+import {
+  clearDiscordComponentEntriesForTest,
+  installDiscordRegistryStoresForTest,
+} from "./components-registry.test-support.js";
 import type { DiscordComponentEntry, DiscordModalEntry } from "./components.js";
 
 afterEach(() => clearDiscordComponentEntriesForTest());
@@ -59,34 +61,8 @@ it("retires unclicked expired component and modal entries during registration", 
   }
 });
 
-function store<T extends { id: string }>() {
-  const rows = new Map<string, { version: 1; entry: T }>();
-  return {
-    register: async (id: string, row: { version: 1; entry: T }) => {
-      rows.set(id, row);
-    },
-    lookup: async (id: string) => rows.get(id),
-    consume: async (id: string) => {
-      const row = rows.get(id);
-      rows.delete(id);
-      return row;
-    },
-    deleteKeys: async (ids: readonly string[]) => {
-      for (const id of ids) {
-        rows.delete(id);
-      }
-    },
-  } satisfies DiscordRegistryStore<T>;
-}
-
-function persistentStores() {
-  const components = (persistence().persistentComponentStore = store<DiscordComponentEntry>());
-  const modals = (persistence().persistentModalStore = store<DiscordModalEntry>());
-  return { components, modals };
-}
-
 it("waits for both component and modal registration before completing", async () => {
-  const { components, modals } = persistentStores();
+  const { components, modals } = installDiscordRegistryStoresForTest();
   const componentDone = gate();
   const modalDone = gate();
   vi.spyOn(components, "register").mockImplementation(componentDone.wait);
@@ -111,8 +87,7 @@ it("waits for both component and modal registration before completing", async ()
 it.each([false, true])(
   "consumes a group once while its persistent cleanup waits (memory=%s)",
   async (inMemory) => {
-    const components = store<DiscordComponentEntry>();
-    persistence().persistentComponentStore = components;
+    const { components } = installDiscordRegistryStoresForTest();
     const entries = ["confirm", "cancel"].map((id) =>
       button(id, {
         consumptionGroupId: "choice",
@@ -130,7 +105,7 @@ it.each([false, true])(
       await remove(ids);
     });
     const first = track(resolveComponent({ id: "confirm" }));
-    let sibling: Promise<DiscordComponentEntry | null> | undefined;
+    let sibling: ReturnType<typeof resolveComponent> | undefined;
     try {
       await deleted.started;
       sibling = resolveComponent({ id: "cancel" });
@@ -148,8 +123,7 @@ it.each([false, true])(
 );
 
 it("awaits modal consumption and withholds delivery when persistence rejects", async () => {
-  const modals = store<DiscordModalEntry>();
-  persistence().persistentModalStore = modals;
+  const { modals } = installDiscordRegistryStoresForTest();
   await register([], [modal("modal")]);
   const deletion = gate<{ version: 1; entry: DiscordModalEntry } | undefined>();
   vi.spyOn(modals, "consume").mockImplementation(deletion.wait);
@@ -159,8 +133,7 @@ it("awaits modal consumption and withholds delivery when persistence rejects", a
     await setImmediate();
     expect(consumed.settled).toBe(false);
     deletion.reject(new Error("synthetic persistence failure"));
-    expect(await consumed.promise).toBeNull();
-    expect(persistence().persistentRegistryDisabled).toBe(true);
+    expect(await consumed.promise).toBeUndefined();
     expect(await resolveModal({ id: "modal" })).toBeNull();
   } finally {
     deletion.resolve(undefined);
@@ -171,8 +144,7 @@ it("awaits modal consumption and withholds delivery when persistence rejects", a
 it.each([false, true])(
   "withholds a failed registration while durable state may survive (unreadable=%s)",
   async (unreadable) => {
-    const modals = store<DiscordModalEntry>();
-    persistence().persistentModalStore = modals;
+    const { modals } = installDiscordRegistryStoresForTest();
     await modals.register("modal", { version: 1, entry: modal("modal") });
     vi.spyOn(modals, "register").mockRejectedValue(new Error("registration unavailable"));
     const lookup = vi.spyOn(modals, "lookup");
@@ -185,7 +157,6 @@ it.each([false, true])(
     );
     expect(await resolveModal({ id: "modal" })).toBeNull();
     lookup.mockRestore();
-    persistence().persistentRegistryDisabled = false;
     persistence().persistentModalStore = modals;
     expect(await resolveModal({ id: "modal" })).toMatchObject({ title: "modal" });
     expect(await resolveModal({ id: "modal" })).toBeNull();
@@ -193,7 +164,7 @@ it.each([false, true])(
 );
 
 it("captures registration entries and message id before waiting for earlier persistence", async () => {
-  const { components, modals } = persistentStores();
+  const { components, modals } = installDiscordRegistryStoresForTest();
   const release = gate();
   vi.spyOn(components, "register").mockImplementationOnce(release.wait);
   const earlier = register([button("earlier")]);

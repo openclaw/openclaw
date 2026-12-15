@@ -16,7 +16,14 @@ import {
 import { registerPluginInteractiveHandler } from "openclaw/plugin-sdk/plugin-runtime";
 import { getActivePluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
+import {
+  discordComponentRegistryState,
+  getDiscordComponentRegistryPersistenceState,
+} from "../components-registry-state.js";
+import {
+  clearDiscordComponentEntriesForTest,
+  installDiscordRegistryStoresForTest,
+} from "../components-registry.test-support.js";
 import type { DiscordInteractiveHandlerContext } from "../interactive-dispatch.js";
 import {
   BaseComponentInteraction,
@@ -333,6 +340,18 @@ describe("discord component interactions", () => {
     });
   });
 
+  it("offers a retry instead of dispatching a button when cleanup fails", async () => {
+    const { components } = installDiscordRegistryStoresForTest();
+    vi.spyOn(components, "deleteKeys").mockRejectedValueOnce(new Error("Storage unavailable"));
+    await registerEntries([createButtonEntry()]);
+    const { reply } = await clickButton();
+    expect(reply).toHaveBeenCalledWith({
+      content: "This action is temporarily unavailable. Please try again.",
+      ephemeral: true,
+    });
+    expect(dispatchReplyMock).not.toHaveBeenCalled();
+  });
+
   it("routes button clicks with reply references", async () => {
     await registerEntries([createButtonEntry()]);
 
@@ -528,10 +547,10 @@ describe("discord component interactions", () => {
         discordConfig: createDiscordConfig({ replyToMode: "all" }),
       }),
     );
-    const { interaction, acknowledge } = createModalInteraction();
+    const { interaction, acknowledge, reply } = createModalInteraction();
 
     await modal.run(interaction, { mid: "mdl_1" } as ComponentData);
-    return { acknowledge };
+    return { acknowledge, reply };
   }
 
   async function expectBlockedGuildButton(params: {
@@ -579,6 +598,17 @@ describe("discord component interactions", () => {
     expect(dispatchReplyMock).toHaveBeenCalledTimes(1);
     expect(lastDispatchCtx?.CommandAuthorized).toBe(params.expectedAuthorized);
   }
+
+  it("asks for a new form when a submission cannot be saved", async () => {
+    const { modals } = installDiscordRegistryStoresForTest();
+    vi.spyOn(modals, "consume").mockRejectedValueOnce(new Error("Storage unavailable"));
+    const { reply } = await runModalSubmission();
+    expect(reply).toHaveBeenCalledWith({
+      content: "This form could not be submitted. Request a new form and try again.",
+      ephemeral: true,
+    });
+    expect(dispatchReplyMock).not.toHaveBeenCalled();
+  });
 
   it("routes modal submissions with field values", async () => {
     const { acknowledge } = await runModalSubmission();
@@ -636,6 +666,31 @@ describe("discord component interactions", () => {
       ChatType: "group",
       ConversationLabel: "Group DM #incident-room channel id:group-dm-1",
     });
+  });
+
+  it("keeps a form button usable when the saved form cannot load", async () => {
+    const { components, modals } = installDiscordRegistryStoresForTest();
+    await registerEntries(
+      [createButtonEntry({ kind: "modal-trigger", modalId: "mdl_1" })],
+      [createModalEntry()],
+    );
+    discordComponentRegistryState.modalEntries.clear();
+    vi.spyOn(modals, "lookup").mockRejectedValueOnce(new Error("Storage unavailable"));
+    const button = createDiscordComponentButton(createComponentContext());
+    const data = { cid: "btn_1", mid: "mdl_1" };
+    const first = createComponentButtonInteraction();
+    await button.run(first.interaction, data);
+    expect(first.reply).toHaveBeenCalledWith({
+      content: "This action is temporarily unavailable. Please try again.",
+      ephemeral: true,
+    });
+    const state = getDiscordComponentRegistryPersistenceState();
+    state.persistentComponentStore = components;
+    state.persistentModalStore = modals;
+    const showModal = vi.fn().mockResolvedValue(undefined);
+    const retry = createComponentButtonInteraction({ showModal });
+    await button.run(retry.interaction, data);
+    expect(showModal).toHaveBeenCalledOnce();
   });
 
   it("blocks Group DM modal triggers before showing the modal", async () => {

@@ -227,7 +227,6 @@ it.each([false, true])(
         registered.resolve();
       }
       expect(await delivery).toBe(true);
-      expect(getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled).toBe(fail);
     } finally {
       registered.resolve();
       await delivery;

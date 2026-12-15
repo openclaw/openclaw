@@ -201,12 +201,7 @@ it("preserves raw live-package entries through reads, pruning, and replacement",
 
 it("does not give an old writer's replacement a previous object's memory-only status", async () => {
   const f = await fixture();
-  const a = f.instance();
-  await a.run(async () => {
-    getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled = true;
-    await register("reused");
-  });
-  await a.dispose();
+  await register("reused");
   const b = f.instance();
   await b.run(async () => {
     await register("seed");
@@ -244,8 +239,6 @@ it("keeps a late retired-owner failure from disabling its replacement", async ()
   await f.entered;
   await a.dispose();
   const b = f.instance();
-  const replacement = await b.run(async () => getDiscordComponentRegistryPersistenceState());
-  expect(replacement.persistentRegistryDisabled).toBe(false);
   f.release();
   await pending;
   expect(f.errors).toEqual([
@@ -253,7 +246,6 @@ it("keeps a late retired-owner failure from disabling its replacement", async ()
       message: expect.stringMatching(/no longer active|reloaded or disabled/),
     }),
   ]);
-  expect(replacement.persistentRegistryDisabled).toBe(false);
   await b.run(() => register("after-late"));
   clearProjection();
   expect(await b.run(() => readBoth("after-late"))).toMatchObject([
@@ -274,8 +266,8 @@ it("delivers a persisted modal only once across a failed delete and replacement"
     BEFORE DELETE ON plugin_state_entries
     WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.modals'
     BEGIN SELECT RAISE(ABORT, 'modal delete unavailable'); END`);
-  let first: DiscordModalEntry | null;
-  let other: DiscordModalEntry | null;
+  let first: DiscordModalEntry | null | undefined;
+  let other: DiscordModalEntry | null | undefined;
   try {
     first = await a.run(() => resolveModal({ id: "once" }));
     other = await a.run(() => resolveModal({ id: "other" }));
@@ -285,8 +277,8 @@ it("delivers a persisted modal only once across a failed delete and replacement"
   await a.dispose();
   const b = f.instance();
   const second = await b.run(() => resolveModal({ id: "once" }));
-  expect(first).toBeNull();
-  expect(other).toBeNull();
+  expect(first).toBeUndefined();
+  expect(other).toBeUndefined();
   expect(second).toMatchObject({ id: "once" });
   expect(await b.run(() => resolveModal({ id: "once" }))).toBeNull();
   expect(await b.run(() => resolveModal({ id: "other" }))).toMatchObject({ id: "other" });
@@ -316,8 +308,8 @@ it.each([false, true])(
       WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.components'
         AND OLD.entry_key IN ('single', 'cancel')
       BEGIN SELECT RAISE(ABORT, 'component delete unavailable'); END`);
-    let first: DiscordComponentEntry | null;
-    let single: DiscordComponentEntry | null;
+    let first: DiscordComponentEntry | null | undefined;
+    let single: DiscordComponentEntry | null | undefined;
     try {
       first = await a.run(() => resolveComponent({ id: "confirm" }));
       single = await a.run(() => resolveComponent({ id: "single" }));
@@ -332,8 +324,8 @@ it.each([false, true])(
     const b = f.instance();
     const second = await b.run(() => resolveComponent({ id: "cancel" }));
     const nextSingle = await b.run(() => resolveComponent({ id: "single" }));
-    expect(first).toBeNull();
-    expect(single).toBeNull();
+    expect(first).toBeUndefined();
+    expect(single).toBeUndefined();
     expect(second).toMatchObject({ id: "cancel" });
     expect(nextSingle).toMatchObject({ id: "single" });
     expect(await b.run(() => resolveComponent({ id: "confirm" }))).toBeNull();
@@ -373,35 +365,36 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
         modals: [modal("failed"), { ...modal("reused"), ...replacement }],
       }),
     );
+    expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
+    await a.run(() =>
+      registerDiscordComponentEntries({
+        entries: [button("reused", replacement)],
+        modals: [{ ...modal("reused"), ...replacement }],
+      }),
+    );
+    expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
+    const ids = ["memory-only", "memory-sibling"];
+    await a.run(() =>
+      registerDiscordComponentEntries({
+        entries: ids.map((id) =>
+          button(id, {
+            consumptionGroupId: "memory-choice",
+            consumptionGroupEntryIds: ids,
+          }),
+        ),
+        modals: [modal("memory-only")],
+      }),
+    );
+    await a.run(() =>
+      registerDiscordComponentEntries({
+        entries: [],
+        modals: [{ ...modal("memory-only"), title: "updated-memory-only" }],
+      }),
+    );
   } finally {
     db.exec("DROP TRIGGER reject_discord_registry_insert");
   }
-  expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
-  await a.run(() =>
-    registerDiscordComponentEntries({
-      entries: [button("reused", replacement)],
-      modals: [{ ...modal("reused"), ...replacement }],
-    }),
-  );
-  expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
-  const ids = ["memory-only", "memory-sibling"];
-  await a.run(() =>
-    registerDiscordComponentEntries({
-      entries: ids.map((id) =>
-        button(id, {
-          consumptionGroupId: "memory-choice",
-          consumptionGroupEntryIds: ids,
-        }),
-      ),
-      modals: [modal("memory-only")],
-    }),
-  );
-  await a.run(() =>
-    registerDiscordComponentEntries({
-      entries: [],
-      modals: [{ ...modal("memory-only"), title: "updated-memory-only" }],
-    }),
-  );
+  await a.run(() => register("recovered"));
   expect(
     await a.run(() =>
       Promise.all([resolveComponent({ id: "reused" }), resolveModal({ id: "reused" })]),
@@ -420,6 +413,11 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   expect(await a.run(() => resolveComponent({ id: "memory-sibling" }))).toBeNull();
   await a.dispose();
   const b = f.instance();
+  clearProjection();
+  expect(await b.run(() => readBoth("recovered"))).toMatchObject([
+    { id: "recovered" },
+    { id: "recovered" },
+  ]);
   expect(await b.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
   expect(await b.run(() => readBoth("reused"))).toEqual([null, null]);
@@ -455,18 +453,13 @@ it("recovers a mixed-persistence group on the same instance without replay", asy
       )
       .all();
   expect(rows()).toEqual([{ entry_key: "durable-choice" }]);
-  expect(
-    await a.run(
-      async () => getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled,
-    ),
-  ).toBe(true);
   db.exec(`CREATE TRIGGER reject_discord_mixed_delete
     BEFORE DELETE ON plugin_state_entries
     WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.components'
       AND OLD.entry_key = 'durable-choice'
     BEGIN SELECT RAISE(ABORT, 'choice cleanup unavailable'); END`);
   try {
-    expect(await a.run(() => resolveComponent({ id: ids[0] }))).toBeNull();
+    expect(await a.run(() => resolveComponent({ id: ids[0] }))).toBeUndefined();
     expect(rows()).toEqual([{ entry_key: "durable-choice" }]);
     expect(await a.run(() => resolveComponent({ id: ids[0], consume: false }))).toMatchObject({
       id: ids[0],
@@ -509,7 +502,7 @@ it("recovers later live actions after a transient persistence failure", async ()
       AND OLD.entry_key = 'failed'
     BEGIN SELECT RAISE(ABORT, 'modal delete unavailable'); END`);
   try {
-    expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
+    expect(await a.run(() => resolveModal({ id: "failed" }))).toBeUndefined();
   } finally {
     db.exec("DROP TRIGGER reject_one_discord_modal_delete");
   }
@@ -585,7 +578,7 @@ it("delivers live callbacks once after their SQLite backups are evicted", async 
       AND OLD.entry_key = 'sibling'
     BEGIN SELECT RAISE(ABORT, 'sibling delete unavailable'); END`);
   try {
-    expect(await a.run(() => resolveComponent({ id: "evicted" }))).toBeNull();
+    expect(await a.run(() => resolveComponent({ id: "evicted" }))).toBeUndefined();
     expect(await a.run(() => resolveComponent({ id: "evicted", consume: false }))).toMatchObject({
       id: "evicted",
     });

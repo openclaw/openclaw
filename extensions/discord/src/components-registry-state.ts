@@ -18,7 +18,6 @@ function createRegistryPersistenceState() {
   return {
     persistentComponentStore: undefined as DiscordRegistryStore<DiscordComponentEntry> | undefined,
     persistentModalStore: undefined as DiscordRegistryStore<DiscordModalEntry> | undefined,
-    persistentRegistryDisabled: false,
   };
 }
 

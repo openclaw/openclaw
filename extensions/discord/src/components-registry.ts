@@ -71,11 +71,10 @@ function formatRegistryErrorValue(value: unknown): string {
   }
 }
 
-function disablePersistentComponentRegistry(
+function resetPersistentComponentRegistry(
   state: DiscordRegistryPersistenceState,
   error: unknown,
 ): void {
-  state.persistentRegistryDisabled = true;
   state.persistentComponentStore = undefined;
   state.persistentModalStore = undefined;
   reportPersistentComponentRegistryError(error);
@@ -86,9 +85,6 @@ function openPersistentRegistryStore<T extends { id: string }>(
   cached: DiscordRegistryStore<T> | undefined,
   namespace: string,
 ): DiscordRegistryStore<T> | undefined {
-  if (state.persistentRegistryDisabled) {
-    return undefined;
-  }
   if (cached) {
     return cached;
   }
@@ -103,7 +99,7 @@ function openPersistentRegistryStore<T extends { id: string }>(
       defaultTtlMs: DEFAULT_COMPONENT_TTL_MS,
     });
   } catch (error) {
-    disablePersistentComponentRegistry(state, error);
+    resetPersistentComponentRegistry(state, error);
     return undefined;
   }
 }
@@ -201,16 +197,13 @@ async function registerRegistryEntries<T extends { id: string }>(params: {
       if (!store && !memoryOnly) {
         return;
       }
-      if (memoryOnly) {
-        discordComponentRegistryState.memoryOnlyEntries.add(entry);
-      }
       params.entriesById.set(entry.id, entry);
       if (!store) {
+        discordComponentRegistryState.memoryOnlyEntries.add(entry);
         return;
       }
       try {
         const persistedEntry = pruneUndefinedRegistryValues(entry);
-        discordComponentRegistryState.memoryOnlyEntries.delete(entry);
         await store.register(
           entry.id,
           { version: 1, entry: persistedEntry },
@@ -228,7 +221,7 @@ async function registerRegistryEntries<T extends { id: string }>(params: {
             params.entriesById.delete(entry.id);
           }
         }
-        disablePersistentComponentRegistry(state, error);
+        resetPersistentComponentRegistry(state, error);
       }
     }),
   );
@@ -247,20 +240,19 @@ async function resolvePersistentRegistryEntry<T extends { id: string }>(params: 
   consume?: boolean;
   fallback?: T;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
-}): Promise<T | null> {
+}): Promise<T | null | undefined> {
   const state = getDiscordComponentRegistryPersistenceState();
-  state.persistentRegistryDisabled = false;
   const store = params.openStore(state);
   if (!store) {
-    return null;
+    return getOptionalDiscordRuntime() ? undefined : null;
   }
   try {
     const value =
       params.consume === false ? await store.lookup(params.id) : await store.consume(params.id);
     return value === undefined ? (params.fallback ?? null) : readPersistedRegistryEntry(value);
   } catch (error) {
-    disablePersistentComponentRegistry(state, error);
-    return null;
+    resetPersistentComponentRegistry(state, error);
+    return undefined;
   }
 }
 
@@ -312,7 +304,7 @@ async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }
   consume?: boolean;
   entries: Map<string, T>;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
-}): Promise<T | null> {
+}): Promise<T | null | undefined> {
   const inMemory = resolveEntry(params.entries, params.id);
   if (
     inMemory &&
@@ -326,7 +318,7 @@ async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }
 export async function resolveDiscordComponentEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
-}): Promise<DiscordComponentEntry | null> {
+}): Promise<DiscordComponentEntry | null | undefined> {
   return discordComponentRegistryState.withRegistryLock(async () => {
     const entries = discordComponentRegistryState.componentEntries;
     const entry = await resolveRegistryEntry({
@@ -345,16 +337,15 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
     });
     if (durableIds.length) {
       const state = getDiscordComponentRegistryPersistenceState();
-      state.persistentRegistryDisabled = false;
       const store = getPersistentComponentStore(state);
       if (!store) {
-        return null;
+        return undefined;
       }
       try {
         await store.deleteKeys!(durableIds);
       } catch (error) {
-        disablePersistentComponentRegistry(state, error);
-        return null;
+        resetPersistentComponentRegistry(state, error);
+        return undefined;
       }
     }
     for (const id of ids) {
@@ -367,7 +358,7 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
 export async function resolveDiscordModalEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
-}): Promise<DiscordModalEntry | null> {
+}): Promise<DiscordModalEntry | null | undefined> {
   return discordComponentRegistryState.withRegistryLock(async () => {
     const entries = discordComponentRegistryState.modalEntries;
     const entry = await resolveRegistryEntry({

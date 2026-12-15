@@ -407,14 +407,9 @@ describe("discord component registry", () => {
       `${componentsRegistryStateModuleUrl}?t=second-${Date.now()}`
     )) as typeof import("./components-registry-state.js");
 
-    first.getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled = true;
-
     expect(second.discordComponentRegistryState).toBe(first.discordComponentRegistryState);
     expect(second.getDiscordComponentRegistryPersistenceState()).toBe(
       first.getDiscordComponentRegistryPersistenceState(),
-    );
-    expect(second.getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled).toBe(
-      true,
     );
     clearDiscordComponentEntriesForTest();
   });
