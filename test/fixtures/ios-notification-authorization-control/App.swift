@@ -35,6 +35,11 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var started = false
     private var finished = false
+    private var initialSettingsReceived = false
+    private var initialTimerActive = false
+    private var initialAuthorizationStatus: Int?
+    private let initialSettingsArrival = AuthorizationCallbackArrival()
+    private var authorizationStartedAt: Double?
     private var callbackReceived = false
     private let callbackArrival = AuthorizationCallbackArrival()
     private var granted: Bool?
@@ -62,11 +67,41 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard !self.started else { return }
         self.started = true
         self.startedAt = ProcessInfo.processInfo.systemUptime
+        self.initialTimerActive = true
+        self.write("initial-settings-started")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            guard !self.finished, self.initialTimerActive else { return }
+            self.initialTimerActive = false
+            self.finished = true
+            self.write("initial-settings-timeout")
+        }
+        let arrival = self.initialSettingsArrival
+        UNUserNotificationCenter.current().getNotificationSettings { @Sendable [weak self, arrival] settings in
+            arrival.mark()
+            let status = settings.authorizationStatus.rawValue
+            let fresh = settings.authorizationStatus == .notDetermined
+            DispatchQueue.main.async {
+                guard let self, !self.finished, self.initialTimerActive else { return }
+                self.initialTimerActive = false
+                self.initialSettingsReceived = true
+                self.initialAuthorizationStatus = status
+                guard fresh else {
+                    self.finished = true
+                    self.write("initial-state-unexpected")
+                    return
+                }
+                self.requestAuthorization()
+            }
+        }
+    }
+
+    private func requestAuthorization() {
+        self.authorizationStartedAt = ProcessInfo.processInfo.systemUptime
         self.write("request-started")
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             guard !self.finished else { return }
             self.finished = true
-            self.write(self.callbackReceived ? "settings-timeout" : "request-timeout")
+            self.write(self.callbackReceived ? "final-settings-timeout" : "authorization-timeout")
         }
         let center = UNUserNotificationCenter.current()
         let arrival = self.callbackArrival
@@ -109,11 +144,17 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "schema": 1,
             "state": state,
             "applicationState": UIApplication.shared.applicationState.rawValue,
+            "initialSettingsReceived": self.initialSettingsReceived,
+            "initialSettingsArrived": self.initialSettingsArrival.snapshot(),
             "callbackReceived": self.callbackReceived,
             "callbackArrived": self.callbackArrival.snapshot(),
             "errorCategory": self.errorCategory,
             "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
         ]
+        if let status = self.initialAuthorizationStatus { result["initialAuthorizationStatus"] = status }
+        if let start = self.authorizationStartedAt {
+            result["authorizationElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        }
         if let granted = self.granted { result["granted"] = granted }
         if let code = self.errorCode { result["errorCode"] = code }
         if let status = self.authorizationStatus { result["authorizationStatus"] = status }

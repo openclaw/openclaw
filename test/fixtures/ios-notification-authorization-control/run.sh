@@ -147,9 +147,9 @@ probe_status=0
 CONTROL_RESULT="$container/Documents/notification-control.json" python3 - <<'PY' || probe_status=$?
 import json, os, pathlib, time
 p=pathlib.Path(os.environ['CONTROL_PROOF']); result=pathlib.Path(os.environ['CONTROL_RESULT'])
-allowed={'schema','state','applicationState','callbackReceived','callbackArrived','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting'}
-states={'request-started','callback-received','passed','failed','request-timeout','settings-timeout'}
-terminal={'passed','failed','request-timeout','settings-timeout'}
+allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting'}
+states={'initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout'}
+terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout'}
 latest=None
 deadline=time.monotonic()+45
 while time.monotonic()<deadline:
@@ -158,13 +158,14 @@ while time.monotonic()<deadline:
         assert set(value)<=allowed and value['state'] in states
         assert value['schema']==1 and type(value['schema']) is int
         assert value['errorCategory'] in {'none','user-notifications','other'}
-        assert type(value['callbackReceived']) is bool and type(value['callbackArrived']) is bool
-        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,60000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2)]:
+        assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived'])
+        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,60000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,60000)]:
             if key in value: assert type(value[key]) is int and lower<=value[key]<=upper
         assert {'applicationState','elapsedMs'} <= set(value)
         if 'granted' in value: assert type(value['granted']) is bool
         if value['state']=='passed':
             assert value['callbackReceived'] and value['callbackArrived'] and value.get('granted') is True
+            assert value['initialSettingsReceived'] and value['initialSettingsArrived'] and value.get('initialAuthorizationStatus')==0
             assert value.get('authorizationStatus')==3 and value['errorCategory']=='none'
             assert 'errorCode' not in value
         latest=value
