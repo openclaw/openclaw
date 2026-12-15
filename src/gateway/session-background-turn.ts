@@ -21,7 +21,10 @@ import { WORKFLOW_RESULT_KEY_PREFIX } from "../shared/transcript-only-openclaw-a
 import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
 import type { ChatRunState } from "./server-chat-state.js";
 import type { CreatedGatewaySession } from "./session-create-service.types.js";
-import { workflowDeliveryState } from "./session-lifecycle-projection.js";
+import {
+  hasOutstandingWorkflowResult,
+  workflowDeliveryState,
+} from "./session-lifecycle-projection.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 
 export type BackgroundTurn = {
@@ -119,7 +122,7 @@ export async function bindWorkflowResult(params: {
       assertLive,
     )
   )?.$backgroundTurn;
-  const previousCopy = workflowDeliveryState(prior) === "failed" ? prior?.key : undefined;
+  const previousCopy = hasOutstandingWorkflowResult(prior) ? prior?.key : undefined;
   return applySessionEntryReplacements({
     agentId: copy.agentId,
     storePath: copy.storePath,
@@ -144,7 +147,7 @@ export async function bindWorkflowResult(params: {
       }
       const replacements = [{ sessionKey: turn.sessionKey, entry: source }];
       const former = source.$backgroundTurn;
-      if (former && workflowDeliveryState(former) === "failed") {
+      if (former && hasOutstandingWorkflowResult(former)) {
         if (previousCopy !== former.key) {
           throw new Error("The previous workflow changed.");
         }
@@ -290,7 +293,7 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
   const [destination, agentId, storePath, , sessionKey, assertCurrent] = args;
   let expected = destination.delivery;
   if (!expected) {
-    return;
+    return false;
   }
   const updateDelivery = (delivery: typeof destination.delivery) =>
     patchSessionEntryCore(
@@ -325,7 +328,7 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
   if (typeof expected === "string") {
     const claim = { pendingGeneration: getAgentRunLifecycleGeneration() };
     if (!(await updateDelivery(claim))) {
-      return;
+      return false;
     }
     expected = claim;
   }
@@ -340,4 +343,5 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
   } finally {
     await updateDelivery(delivery);
   }
+  return true;
 }

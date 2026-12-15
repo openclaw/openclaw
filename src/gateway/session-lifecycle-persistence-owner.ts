@@ -141,31 +141,51 @@ export function createSessionLifecyclePersistenceOwner() {
       }
       const { agentId, sessionKey, storePath } = target;
       const query = { key: sessionKey, agentId, storePath };
-      const lookup = () => {
-        const entry = projection.capture(query)?.entry;
-        const route = entry?.$backgroundTurn;
-        return entry &&
-          (typeof route?.delivery === "object" || route?.delivery === "waiting") &&
-          matchesPersistedClientRunId(route.executionRunId ?? route.runId, runId) &&
-          isSameSessionOccurrence(
-            { sessionId: entry.sessionId },
-            { sessionId: target.sessionId },
-          ) &&
-          isSameSessionOccurrence({ sessionId: route.sourceId }, { sessionId: target.sessionId })
-          ? route
-          : undefined;
-      };
-      const route = lookup();
-      if (!route) {
+      if (!projection.capture(query)?.entry?.$backgroundTurn) {
+        return undefined;
+      }
+      const settling = pendingBySession.get(JSON.stringify([agentId, sessionKey]));
+      return track(async () => {
+        await settling;
+        const { deliverWorkflowResult, saveWorkflowResult } =
+          await import("./session-background-turn.js");
         const source = projection.capture(query);
+        const route = source?.entry?.$backgroundTurn;
         if (
-          !source?.entry?.$backgroundTurn ||
+          !source?.entry ||
+          !route ||
           !isSameSessionOccurrence(
             { sessionId: source.entry.sessionId },
             { sessionId: target.sessionId },
           )
         ) {
-          return undefined;
+          return;
+        }
+        const assertCurrent = () => {
+          const current = projection.capture(query)?.entry;
+          if (!current || !source.entry || !isSameSessionOccurrence(current, source.entry)) {
+            throw createAgentRunStaleLifecycleError();
+          }
+        };
+        if (matchesPersistedClientRunId(route.executionRunId ?? route.runId, runId)) {
+          if (
+            route.delivery !== "waiting" ||
+            !isSameSessionOccurrence({ sessionId: route.sourceId }, { sessionId: target.sessionId })
+          ) {
+            return;
+          }
+          if (
+            await deliverWorkflowResult(
+              route,
+              agentId,
+              storePath,
+              undefined,
+              sessionKey,
+              assertCurrent,
+            )
+          ) {
+            return;
+          }
         }
         const prior = projection.selectEntries({ parentSessionKey: source }).find((row) => {
           const receipt = row.entry.$workflowResultUnavailable;
@@ -180,64 +200,34 @@ export function createSessionLifecyclePersistenceOwner() {
         });
         const receipt = prior?.entry.$workflowResultUnavailable;
         if (!prior || typeof receipt !== "object") {
-          return undefined;
-        }
-        return track(async () => {
-          const { saveWorkflowResult } = await import("./session-background-turn.js");
-          const { patchSessionEntryCore } = await import("../config/sessions/session-accessor.js");
-          const scope = { sessionKey: prior.key, agentId, storePath };
-          const saved = await saveWorkflowResult(
-            {
-              ...receipt,
-              key: prior.key,
-              sourceId: target.sessionId,
-              sessionId: prior.entry.sessionId,
-              lifecycleRevision: prior.entry.lifecycleRevision,
-            },
-            agentId,
-            storePath,
-            undefined,
-            sessionKey,
-            () => {
-              if (!projection.isCurrent(source)) {
-                throw createAgentRunStaleLifecycleError();
-              }
-            },
-          );
-          if (saved.ok) {
-            await patchSessionEntryCore(
-              scope,
-              (entry) =>
-                isSameSessionOccurrence(entry, prior.entry)
-                  ? { $workflowResultUnavailable: undefined }
-                  : null,
-              { preserveActivity: true, requireWriteSuccess: true },
-            );
-          }
-        });
-      }
-      const settling = pendingBySession.get(JSON.stringify([agentId, sessionKey]));
-      return track(async () => {
-        await settling;
-        const { deliverWorkflowResult } = await import("./session-background-turn.js");
-        const assertCurrent = () => {
-          const current = lookup();
-          if (!current || current.key !== route.key || !isSameSessionOccurrence(current, route)) {
-            throw createAgentRunStaleLifecycleError();
-          }
-        };
-        const waiting = lookup();
-        if (!waiting || waiting.delivery !== "waiting") {
           return;
         }
-        await deliverWorkflowResult(
-          waiting,
+        const { patchSessionEntryCore } = await import("../config/sessions/session-accessor.js");
+        const scope = { sessionKey: prior.key, agentId, storePath };
+        const saved = await saveWorkflowResult(
+          {
+            ...receipt,
+            key: prior.key,
+            sourceId: target.sessionId,
+            sessionId: prior.entry.sessionId,
+            lifecycleRevision: prior.entry.lifecycleRevision,
+          },
           agentId,
           storePath,
           undefined,
           sessionKey,
           assertCurrent,
         );
+        if (saved.ok) {
+          await patchSessionEntryCore(
+            scope,
+            (entry) =>
+              isSameSessionOccurrence(entry, prior.entry)
+                ? { $workflowResultUnavailable: undefined }
+                : null,
+            { preserveActivity: true, requireWriteSuccess: true },
+          );
+        }
       });
     },
     persist: (params: LifecyclePersistenceParams) => {

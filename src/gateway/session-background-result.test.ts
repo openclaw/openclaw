@@ -302,6 +302,11 @@ it.each([
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       const owner = createSessionLifecyclePersistenceOwner();
+      const beforeMove = projection.capture({ key: sessionKey, agentId, storePath });
+      if (status === "transcript-only") {
+        await moveAgain();
+        await projection.ensureMaterialized();
+      }
       const runtime = await import("../config/sessions/transcript.runtime.js");
       const originalAppend = runtime.appendExactAssistantMessageToSessionTranscript;
       let reserved = false;
@@ -315,7 +320,12 @@ it.each([
         });
       const deliveries: Promise<void>[] = [];
       const off = onInternalSessionTranscriptUpdate((event) => {
+        const stale =
+          status === "transcript-only" && event.target?.sessionKey === sessionKey
+            ? vi.spyOn(projection, "capture").mockReturnValueOnce(beforeMove)
+            : undefined;
         const delivery = owner.observeTranscript(event, projection);
+        stale?.mockRestore();
         if (delivery) {
           deliveries.push(delivery);
         }
@@ -370,7 +380,7 @@ it.each([
     } else {
       await settle(runId, answer);
     }
-    if (status === "long") {
+    if (status === "long" || status === "transcript-only") {
       expect(read()?.$backgroundTurn?.runId).toBe("second");
       expect(
         loadSessionEntry({ ...target, readConsistency: "latest" })?.$workflowResultUnavailable,
@@ -381,7 +391,7 @@ it.each([
     const expected = status === "stopped" ? "workflow" : answer;
     const result = await messages();
     expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
-    expect(hasBackgroundTurnOwner(read()!)).toBe(status === "long");
+    expect(hasBackgroundTurnOwner(read()!)).toBe(status === "long" || status === "transcript-only");
     const replay = (outcome: string | { interrupted: string }) =>
       saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
     const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);
