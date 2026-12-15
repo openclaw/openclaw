@@ -50,13 +50,15 @@ export async function getPageTextViaPlaywright(
           frame: page.mainFrame(),
           signal,
           run: async (assertCurrent) => {
-            let locator = page.locator(opts.selector ?? "body").first();
+            let effectiveSelector = opts.selector ?? "body";
+            let locator = page.locator(effectiveSelector).first();
             if (!opts.selector) {
               for (const selector of ["article", "main"]) {
                 const candidate = page.locator(selector).first();
                 const count = await candidate.count();
                 signal.throwIfAborted();
                 if (count) {
+                  effectiveSelector = selector;
                   locator = candidate;
                   break;
                 }
@@ -74,16 +76,7 @@ export async function getPageTextViaPlaywright(
               if (opts.signal?.aborted || err instanceof BrowserError) {
                 throw err;
               }
-              // The local deadline aborts the signal, which can reject innerText with AbortError
-              // before withTimeout's own rejection wins the microtask race.
-              if (signal.aborted) {
-                throw new BrowserActionError(
-                  `Page text extraction timed out after ${timeout}ms`,
-                  500,
-                  { cause: err },
-                );
-              }
-              throw toAIFriendlyError(err, opts.selector ?? "body");
+              throw toAIFriendlyError(err, effectiveSelector);
             }
           },
         }),

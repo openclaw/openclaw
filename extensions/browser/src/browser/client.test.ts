@@ -1,5 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BROWSER_ACTION_TRANSPORT_SLACK_MS } from "./act-policy.js";
 import {
   browserAct,
   browserArmDialog,
@@ -250,9 +251,34 @@ describe("browser client", () => {
     await browserPageText(baseUrl, { targetId: "t1", selector: "#absent", maxChars: 200 });
 
     expect(calls[0]?.init?.timeoutMs).toBe(
-      resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS),
+      resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS) +
+        BROWSER_ACTION_TRANSPORT_SLACK_MS,
     );
     expect(calls[0]?.init?.timeoutMs).toBeGreaterThan(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+  });
+
+  it("forwards the text extraction budget through function-valued targets", async () => {
+    const requests: Array<{ path: string; timeoutMs?: number }> = [];
+    const target = async (request: { path: string; timeoutMs?: number }) => {
+      requests.push(request);
+      return { ok: true, targetId: "t1", text: "hello", truncated: false };
+    };
+
+    await browserPageText(target, { targetId: "t1", maxChars: 200 });
+    await browserConsoleMessages(target, { targetId: "t1" });
+    await browserRequests(target, { targetId: "t1" });
+    await browserErrors(target, { targetId: "t1" });
+
+    expect(requests.map(({ path, timeoutMs }) => [path, timeoutMs])).toEqual([
+      [
+        "/text",
+        resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS) +
+          BROWSER_ACTION_TRANSPORT_SLACK_MS,
+      ],
+      ["/console", 20000],
+      ["/requests", 20000],
+      ["/errors", 20000],
+    ]);
   });
 
   it("gives browser act requests enough client timeout for long waits", async () => {

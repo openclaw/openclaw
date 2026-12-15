@@ -184,7 +184,7 @@ function readBrowserPageJson<T>(
   return requestBrowserJson(baseUrl, path, {
     query,
     profile: opts.profile,
-    timeoutMs: browserClientTimeout(baseUrl, undefined, timeoutMs),
+    timeoutMs: browserClientTimeout(baseUrl, timeoutMs, timeoutMs),
     signal: opts.signal,
   });
 }
@@ -244,7 +244,9 @@ export async function browserPageText(
       maxChars: opts.maxChars,
     },
     // Let the 20s Playwright extraction report its own error before the client watchdog fires.
-    resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS),
+    // Add startup + proxy slack (5s) on top of the extraction + local transport slack (5s).
+    resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS) +
+      BROWSER_ACTION_TRANSPORT_SLACK_MS,
   );
 }
 
