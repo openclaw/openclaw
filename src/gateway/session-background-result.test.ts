@@ -28,6 +28,7 @@ import {
   hasBackgroundTurnOwner,
   saveWorkflowResult,
 } from "./session-background-turn.js";
+import { buildSessionPreviewItems } from "./session-display-projection.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
@@ -112,6 +113,7 @@ it.each([
     const source = { sessionId: "original", updatedAt: 1, lifecycleRunId: runId };
     const entry = {
       sessionId: "copy",
+      parentSessionKey: sessionKey,
       updatedAt: 2,
       forkSource: { sessionKey, sessionId: source.sessionId },
     };
@@ -247,7 +249,7 @@ it.each([
         fault.mockRestore();
       }
     }
-    if (["next move", "missing", "stop overlap", "error overlap"].includes(status)) {
+    const moveAgain = async () => {
       const next = "agent:main:dashboard:next";
       const nextEntry = { ...entry, sessionId: "second-copy" };
       await upsertSessionEntryCore({ ...scope, sessionKey: next }, nextEntry);
@@ -271,6 +273,9 @@ it.each([
         view.snapshot({ key, agentId }).row?.workflowResultUnavailable,
         "first copy retains its notice",
       ).toBe(true);
+    };
+    if (["next move", "missing", "stop overlap", "error overlap"].includes(status)) {
+      await moveAgain();
       return;
     }
     if (late) {
@@ -291,6 +296,9 @@ it.each([
         }),
       ).toBe(false);
       expect(await messages()).toEqual([]);
+      if (status === "long") {
+        await moveAgain();
+      }
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       const owner = createSessionLifecyclePersistenceOwner();
@@ -362,11 +370,18 @@ it.each([
     } else {
       await settle(runId, answer);
     }
-    expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
+    if (status === "long") {
+      expect(read()?.$backgroundTurn?.runId).toBe("second");
+      expect(
+        loadSessionEntry({ ...target, readConsistency: "latest" })?.$workflowResultUnavailable,
+      ).toBeUndefined();
+    } else {
+      expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
+    }
     const expected = status === "stopped" ? "workflow" : answer;
     const result = await messages();
     expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
-    expect(hasBackgroundTurnOwner(read()!)).toBe(false);
+    expect(hasBackgroundTurnOwner(read()!)).toBe(status === "long");
     const replay = (outcome: string | { interrupted: string }) =>
       saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
     const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);
@@ -388,6 +403,16 @@ it.each([
       },
     ]);
     const delivered = result.map(readTranscriptEventMessage);
+    if (status === "done") {
+      expect(
+        buildSessionPreviewItems(
+          [{ role: "user", content: "Local question" }, ...delivered],
+          5,
+          240,
+        ),
+        "shared preview excludes linked content",
+      ).toEqual([{ role: "user", text: "Local question" }]);
+    }
     const visible = projectPublicSessionItems([
       { role: "assistant", content: "Ordinary copy reply" },
       ...delivered,

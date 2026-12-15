@@ -17,6 +17,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryHandlers } from "./chat-history-handler.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
+import { sessionReadHandlers } from "./sessions-read.js";
 import type { RespondFn } from "./types.js";
 
 describe("retained transcript sharing", () => {
@@ -132,6 +133,28 @@ describe("retained transcript sharing", () => {
               const [ok, page, error] = await call(false);
               expect(ok, JSON.stringify(error)).toBe(true);
               expect(JSON.stringify(page)).toContain("Invitation-only message");
+              if (method === "chat.history") {
+                const respond = vi.fn<RespondFn>();
+                const get = "sessions.get";
+                await expectDefined(
+                  sessionReadHandlers[get],
+                  "recent history handler",
+                )({
+                  req: { type: "req", id: "recent", method: get },
+                  params: { key: scope.sessionKey },
+                  context,
+                  client,
+                  respond,
+                  isWebchatConnect: () => false,
+                });
+                const [success, recent] = respond.mock.calls[0]!;
+                expect(success).toBe(true);
+                expect(JSON.stringify(recent)).toContain("Invitation-only message");
+                expect(
+                  JSON.stringify(recent).includes("Workflow receipt"),
+                  "recent history follows the same audience",
+                ).toBe(JSON.stringify(page).includes("Workflow receipt"));
+              }
               return JSON.stringify(page);
             };
             expect(await transcript(), "copy alone").not.toContain("Workflow receipt");
