@@ -43,6 +43,10 @@ import {
   type OpenClawIdAccount,
   type StoredClaw,
 } from "./claw-store.js";
+import {
+  createClientRecoveryOperations,
+  type ClientRecoveryTrustSource,
+} from "./client-recovery-operations.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,
@@ -108,6 +112,7 @@ export function createOpenClawIdAuthority(
       onCommitted?: () => void,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
+    clientRecovery?: ClientRecoveryTrustSource;
   } = {
     read: readStoredClaw,
     write: writeStoredClaw,
@@ -209,6 +214,7 @@ export function createOpenClawIdAuthority(
       committed = true;
       if (
         previous?.authority !== next.authority ||
+        previous?.client_trust !== next.client_trust ||
         previous?.invite_reports !== next.invite_reports ||
         previous?.member_browser_requests !== next.member_browser_requests ||
         previous?.owner_profile !== next.owner_profile ||
@@ -318,6 +324,14 @@ export function createOpenClawIdAuthority(
   return {
     load,
 
+    clientRecovery: createClientRecoveryOperations({
+      serialize,
+      load,
+      commit,
+      current: () => record,
+      source: store.clientRecovery,
+    }),
+
     initializeMemberProfileRoles(): Promise<void> {
       return serialize(async () => {
         const current = await load();
@@ -379,7 +393,7 @@ export function createOpenClawIdAuthority(
     }): Promise<LinkPreparation | AuthorityRefusal> {
       return serialize(async () => {
         const current = await load();
-        if (current?.authority) {
+        if (current?.authority || current?.client_trust) {
           return { ok: false, code: "already_linked", detail: "this claw is already linked" };
         }
         const next = current ?? emptyRecord(bytesToHex(randomBytes(16)));
@@ -411,7 +425,7 @@ export function createOpenClawIdAuthority(
         if (!current?.hostname) {
           return { ok: false, code: "not_prepared", detail: "prepare the link first" };
         }
-        if (current.authority) {
+        if (current.authority || current.client_trust) {
           return { ok: false, code: "already_linked", detail: "this claw is already linked" };
         }
         const linked = linkClaw({ claw_id: current.claw_id, root_pub: input.root_pub }, channel);

@@ -1,0 +1,396 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  base64urlToBytes,
+  bytesToBase64url,
+  canonicalize,
+  sha256,
+  utf8,
+  type BrowserDeviceKeys,
+  type ClientRecoveryRequest,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import { emptyRecord, type StoredClaw } from "./claw-store.js";
+import {
+  completeClientRecovery,
+  prepareClientRecovery,
+  type RecoveryAuthority,
+} from "./client-recovery.js";
+
+type Binding = RecoveryAuthority["binding"];
+type Registration = NonNullable<RecoveryAuthority["registration"]>;
+type Grant = NonNullable<RecoveryAuthority["liveGrant"]>;
+type Reset = {
+  operationId: string;
+  predecessor: Binding;
+  predecessorRevision: number;
+  predecessorDigest: string;
+  successor: Registration;
+};
+export type ClientRecoveryTrustSource = {
+  authenticatedAccount(connection: object): string | null;
+  approvedRegistration(accountId: string): Registration | null;
+  liveGrant(binding: Binding, accountId: string): Grant | null;
+  approvedReset(): Reset | null;
+  publishedReset(operationId: string, binding: Binding, revision: number, digest: string): boolean;
+  notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
+};
+
+type Subject = {
+  registration: Registration;
+  devices: {
+    keys: BrowserDeviceKeys;
+    scopeDigest: string;
+    operationId: string;
+    enrolledAtMs: number;
+  }[];
+  pending: ClientRecoveryRequest | null;
+};
+export type ClientTrust = {
+  binding: Binding;
+  revision: number;
+  digest: string;
+  subjects: Subject[];
+  pendingReset?: Omit<Reset, "successor">;
+  notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
+};
+
+function bindingOf({ clawId, generation, rootPin, bindingDigest }: Binding): Binding {
+  return { clawId, generation, rootPin, bindingDigest };
+}
+
+function validRegistration(r: Registration) {
+  const { accountId, role, grantId, recoveryKey } = r;
+  return (
+    isDeepStrictEqual(r, { ...bindingOf(r), accountId, role, grantId, recoveryKey }) &&
+    (role === "owner" || role === "member") &&
+    [r.clawId, r.generation, accountId, grantId].every(
+      (s) => typeof s === "string" && s.trim() && s.length <= 256,
+    ) &&
+    [r.rootPin, r.bindingDigest].every(
+      (s) => typeof s === "string" && s.length === 43 && base64urlToBytes(s).length === 32,
+    ) &&
+    typeof recoveryKey === "string" &&
+    recoveryKey.length === 3456 &&
+    base64urlToBytes(recoveryKey).length === 2592
+  );
+}
+
+async function advance(
+  previous: ClientTrust | undefined,
+  binding: Binding,
+  subjects: Subject[],
+): Promise<ClientTrust> {
+  const revision = (previous?.revision ?? 0) + 1;
+  const membership = subjects.map(({ registration, devices }) => ({ registration, devices }));
+  const digest = bytesToBase64url(
+    await sha256(
+      utf8("openclaw/client-recovery/state/v2\0" + canonicalize({ binding, revision, membership })),
+    ),
+  );
+  return {
+    binding,
+    revision,
+    digest,
+    subjects: membership.map(({ registration, devices }) => ({
+      registration,
+      devices,
+      pending: null,
+    })),
+    notices: previous?.notices ?? [],
+  };
+}
+
+function assertSame(actual: unknown, expected: unknown) {
+  if (!isDeepStrictEqual(actual, expected)) {
+    throw new Error("OpenClaw ID recovery authority changed");
+  }
+}
+
+export function createClientRecoveryOperations(owner: {
+  serialize: <T>(work: () => Promise<T>) => Promise<T>;
+  load: () => Promise<StoredClaw | undefined>;
+  current: () => StoredClaw | undefined;
+  commit: (record: StoredClaw, guard?: () => void) => Promise<void>;
+  source?: ClientRecoveryTrustSource;
+}) {
+  const { serialize, load, commit, source } = owner;
+  function readAttempt(trust: ClientTrust, connection: object, subject: Subject) {
+    const { binding, revision, digest } = trust;
+    const { registration, pending } = subject;
+    const authority: RecoveryAuthority = {
+      authenticatedAccountId: source?.authenticatedAccount(connection) ?? "",
+      binding,
+      registration,
+      liveGrant: source?.liveGrant(binding, registration.accountId) ?? null,
+      predecessorRevision: revision,
+      predecessorDigest: digest,
+    };
+    return { authority, pending };
+  }
+  function available(trust: ClientTrust, mlDsa87: string, ed25519?: string) {
+    return !trust.subjects.some(
+      ({ registration, devices }) =>
+        registration.recoveryKey === mlDsa87 ||
+        devices.some(
+          (device) => device.keys.ed25519 === ed25519 || device.keys.mlDsa87 === mlDsa87,
+        ),
+    );
+  }
+  return {
+    status() {
+      const trust = owner.current()?.client_trust;
+      return (
+        trust && {
+          ...trust.binding,
+          pendingResetOperationId: trust.pendingReset?.operationId,
+          revision: trust.revision,
+          digest: trust.digest,
+        }
+      );
+    },
+    register(accountId: string) {
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        const registration = structuredClone(source?.approvedRegistration(accountId));
+        if (
+          !registration ||
+          !validRegistration(registration) ||
+          registration.accountId !== accountId ||
+          current?.authority ||
+          current?.binding ||
+          trust?.pendingReset
+        ) {
+          return false;
+        }
+        const binding = bindingOf(registration);
+        if (current && current.claw_id !== binding.clawId) {
+          return false;
+        }
+        if (!trust && registration.role !== "owner") {
+          return false;
+        }
+        const subjects = trust?.subjects ?? [];
+        const previous = subjects.find((s) => s.registration.accountId === accountId);
+        const currentGrant = () => {
+          const grant = source?.liveGrant(binding, accountId);
+          return (
+            grant?.accountId === accountId &&
+            grant.role === registration.role &&
+            grant.grantId === registration.grantId
+          );
+        };
+        if (
+          trust &&
+          (!isDeepStrictEqual(binding, trust.binding) ||
+            registration.role !== "member" ||
+            !available(trust, registration.recoveryKey) ||
+            (previous &&
+              (previous.registration.role !== "member" ||
+                previous.registration.grantId === registration.grantId)) ||
+            !currentGrant())
+        ) {
+          return false;
+        }
+        const next = await advance(trust, binding, [
+          ...subjects.filter((s) => s !== previous),
+          { registration, devices: [], pending: null },
+        ]);
+        await commit({ ...(current ?? emptyRecord(binding.clawId)), client_trust: next }, () => {
+          assertSame(source?.approvedRegistration(accountId), registration);
+          if (trust) {
+            assertSame(currentGrant(), true);
+          }
+        });
+        return true;
+      });
+    },
+    prepare(connection: object, pair: BrowserDeviceKeys) {
+      const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        if (
+          !current ||
+          !trust ||
+          trust.pendingReset ||
+          !available(trust, keys.mlDsa87, keys.ed25519)
+        ) {
+          return null;
+        }
+        const id = source?.authenticatedAccount(connection);
+        const subject = trust.subjects.find((s) => s.registration.accountId === id);
+        if (!subject) {
+          return null;
+        }
+        const pending = prepareClientRecovery(
+          readAttempt(trust, connection, subject).authority,
+          keys,
+        );
+        if (!pending) {
+          return null;
+        }
+        const subjects = trust.subjects.map((s) => (s === subject ? { ...subject, pending } : s));
+        await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
+          const { authority } = readAttempt(trust, connection, subject);
+          assertSame(authority.authenticatedAccountId, pending.accountId);
+          assertSame(authority.liveGrant, {
+            accountId: pending.accountId,
+            role: pending.role,
+            grantId: pending.grantId,
+            scopeDigest: pending.scopeDigest,
+          });
+          if (Date.now() >= pending.expiresAtMs) {
+            throw new Error("Expired recovery request");
+          }
+        });
+        return structuredClone(pending);
+      });
+    },
+    complete(connection: object, operationId: string, proof: unknown) {
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        if (!current || !trust || trust.pendingReset) {
+          return false;
+        }
+        const subject = trust.subjects.find((s) => s.pending?.operationId === operationId);
+        if (
+          !subject?.pending ||
+          !available(trust, subject.pending.keys.mlDsa87, subject.pending.keys.ed25519)
+        ) {
+          return false;
+        }
+        const read = () => readAttempt(trust, connection, subject);
+        return completeClientRecovery(read(), proof, async (decide) => {
+          const request = decide(read());
+          if (!request) {
+            return false;
+          }
+          const device = {
+            keys: request.keys,
+            scopeDigest: request.scopeDigest,
+            operationId,
+            enrolledAtMs: Date.now(),
+          };
+          const subjects = trust.subjects.map((s) =>
+            s === subject ? { ...s, devices: [...s.devices, device] } : s,
+          );
+          const next = await advance(trust, trust.binding, subjects);
+          next.notices = [
+            ...next.notices,
+            { type: "notify_owners", event: "kit_used", ref: operationId },
+          ];
+          await commit({ ...current, client_trust: next }, () =>
+            assertSame(decide(read()), request),
+          );
+          return true;
+        });
+      });
+    },
+    async deliverOwnerNotices() {
+      const trust = (await load())?.client_trust;
+      if (!source || !trust) {
+        return;
+      }
+      for (const notice of trust.notices) {
+        if (!(await source.notifyOwners(trust.binding.clawId, { ...notice }))) {
+          return;
+        }
+        await serialize(async () => {
+          const current = await load();
+          const latest = current?.client_trust;
+          if (
+            !current ||
+            !latest ||
+            latest.binding.clawId !== trust.binding.clawId ||
+            !latest.notices.includes(notice)
+          ) {
+            return;
+          }
+          await commit({
+            ...current,
+            client_trust: { ...latest, notices: latest.notices.filter((n) => n !== notice) },
+          });
+        });
+      }
+    },
+    commitReset() {
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        const reset = structuredClone(source?.approvedReset());
+        if (
+          !current ||
+          !trust ||
+          trust.pendingReset ||
+          !reset ||
+          !isDeepStrictEqual(reset.predecessor, trust.binding) ||
+          reset.predecessorRevision !== trust.revision ||
+          reset.predecessorDigest !== trust.digest
+        ) {
+          return false;
+        }
+        const { successor, operationId } = reset;
+        const binding = bindingOf(successor);
+        const previous = trust.subjects.find((s) => s.registration.role === "owner")?.registration;
+        if (
+          !previous ||
+          !validRegistration(successor) ||
+          successor.role !== "owner" ||
+          successor.accountId !== previous.accountId ||
+          binding.clawId !== current.claw_id ||
+          binding.generation === trust.binding.generation ||
+          binding.rootPin === trust.binding.rootPin ||
+          binding.bindingDigest === trust.binding.bindingDigest ||
+          successor.grantId === previous.grantId ||
+          !available(trust, successor.recoveryKey) ||
+          !operationId.trim() ||
+          operationId.length > 256
+        ) {
+          return false;
+        }
+        const next = await advance(trust, binding, [
+          { registration: successor, devices: [], pending: null },
+        ]);
+        await commit(
+          {
+            ...current,
+            client_trust: {
+              ...next,
+              pendingReset: {
+                operationId,
+                predecessor: trust.binding,
+                predecessorRevision: trust.revision,
+                predecessorDigest: trust.digest,
+              },
+            },
+          },
+          () => assertSame(source?.approvedReset(), reset),
+        );
+        return true;
+      });
+    },
+    confirmPublication() {
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        if (!current || !trust?.pendingReset || !source) {
+          return false;
+        }
+        const { pendingReset, ...next } = trust;
+        const published = () =>
+          source.publishedReset(
+            pendingReset.operationId,
+            trust.binding,
+            trust.revision,
+            trust.digest,
+          );
+        if (!published()) {
+          return false;
+        }
+        await commit({ ...current, client_trust: next }, () => assertSame(published(), true));
+        return true;
+      });
+    },
+  };
+}

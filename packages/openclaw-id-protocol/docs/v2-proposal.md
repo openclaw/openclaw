@@ -246,7 +246,26 @@ computing the digest. At completion the authority owner must run the supplied de
 inside its atomic consume-and-enroll transaction with fresh authority and pending state.
 A null decision means no effects. Otherwise consume once, enroll only the returned pair
 under that same grant and record owner notification together. The decision is not a
-session credential. V1 storage and channel admission do not implement this transaction.
+session credential. V1 authority and channel admission do not implement this transaction.
+
+The Gateway's `clientRecovery` operations use the existing serialized claw writer. The
+trusted setup owner supplies an independently approved public registration and root pin;
+`register` accepts only an account selector. Authentication and live grant lookup are
+owner dependencies, not proof fields. One pending request per account survives restart;
+a new one replaces it. Changing membership invalidates all requests at that predecessor.
+A rejoined member needs a newly approved key matching the new live grant. Replacing
+the old registration drops that incarnation’s devices and pending request atomically.
+`complete` stores the pair, consumes the request and queues a `kit_used` owner notice
+in one replacement. Call `deliverOwnerNotices` after enrollment and at startup; the sink
+must deduplicate by claw and operation reference, including after a lost acknowledgment.
+
+Only the independent reset approval owner can supply the confirmed successor and exact
+predecessor. A local reset stores the replacement public owner registration, no devices,
+and the pending operation and predecessor together. Treat missing, changed or pending
+`clientRecovery.status()` as unavailable for dependent operations. Only confirmation
+of the same operation, binding, revision and digest reopens enrollment. This is the
+local state transition, not a code verifier, root custodian or Discovery publisher.
+No trust source is installed by default; no v1 records are converted.
 
 Use unpadded base64url for binary fields. On the client call
 `proveClientRecoveryEnrollment(kit, expected, signer, provider)` with the new browser
