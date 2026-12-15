@@ -84,7 +84,10 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = new BrowserActionError(`Page text extraction timed out after ${timeout}ms`);
+      const error = new BrowserActionError(
+        `Page text extraction timed out after ${timeout}ms. ` +
+          `Run a new snapshot to see current page elements, or try a different selector.`,
+      );
       controller.abort(error);
       return error;
     },

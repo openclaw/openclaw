@@ -257,7 +257,7 @@ describe("browser client", () => {
     expect(calls[0]?.init?.timeoutMs).toBeGreaterThan(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
   });
 
-  it("forwards the text extraction budget through function-valued targets", async () => {
+  it("forwards only the text extraction budget through function-valued targets", async () => {
     const requests: Array<{ path: string; timeoutMs?: number }> = [];
     const target = async (request: { path: string; timeoutMs?: number }) => {
       requests.push(request);
@@ -275,9 +275,9 @@ describe("browser client", () => {
         resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS) +
           BROWSER_ACTION_TRANSPORT_SLACK_MS,
       ],
-      ["/console", 20000],
-      ["/requests", 20000],
-      ["/errors", 20000],
+      ["/console", undefined],
+      ["/requests", undefined],
+      ["/errors", undefined],
     ]);
   });
 
