@@ -657,6 +657,7 @@ export async function executeSessionsSend(
         const replyContext = prepareSessionsSendReplyContext({
           orchestratorWorker:
             communication.ownerRequest &&
+            (requesterAgentId === targetAgentId || sessionVisibility === "all") &&
             timeoutSeconds === 0 &&
             targetSessionEntry &&
             !targetAcpMeta

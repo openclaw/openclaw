@@ -164,6 +164,7 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   let newRoot: unknown;
   const received: string[] = [];
   const answers: string[] = [];
+  const inspected = new Set<string>();
   registerProofModelScript(marker, async ({ prompt, modelInput, tools, result, output }) => {
     if (!tools.length) {
       return { text: "Worker conversation" };
@@ -177,7 +178,19 @@ it("continues a delegated worker conversation after the owner turn finishes", as
       received.push(modelInput);
       return { text: `${marker}_FINAL` };
     }
-    if (prompt.includes(`${marker}_FINAL`)) {
+    const notice = modelInput.includes(
+      "Read the conversation with sessions_history and check the assignment.",
+    );
+    if (notice && !inspected.has(modelInput)) {
+      inspected.add(modelInput);
+      expect(modelInput).not.toContain(`${marker}_DRAFT`);
+      expect(modelInput).not.toContain(`${marker}_FINAL`);
+      return { tool: { name: "sessions_history", args: { sessionKey: worker, limit: 4 } } };
+    }
+    if (
+      notice &&
+      (attemptedRedirect || JSON.stringify(result?.messages)?.includes(`${marker}_FINAL`))
+    ) {
       if (!attemptedRedirect) {
         attemptedRedirect = true;
         return {
@@ -201,7 +214,7 @@ it("continues a delegated worker conversation after the owner turn finishes", as
       answers.push("final");
       return { text: "Done" };
     }
-    if (prompt.includes(`${marker}_DRAFT`)) {
+    if (notice && (followed || JSON.stringify(result?.messages)?.includes(`${marker}_DRAFT`))) {
       if (followed) {
         return { text: "Continuing" };
       }
@@ -265,6 +278,7 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   expect(delivery).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
   expect(yieldRefusal).toBeUndefined();
   expect(answers).toEqual(["draft", "final"]);
+  expect(inspected.size).toBe(2);
   expect(redirect).toMatchObject({
     error: expect.stringContaining("only continue its original conversation"),
   });
@@ -292,6 +306,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
   const prompts = new Map<string, string>();
+  const notices: string[] = [];
   const guidance = `${marker}_GUIDANCE`;
   using steering = await observeProofSteeringAdmission(guidance);
   registerProofModelScript(
@@ -302,6 +317,12 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       }
       const step = prompt.split(`${marker}_`)[1]?.split(/\W/)[0] ?? "";
       tools.set(step, available);
+      if (
+        modelInput.includes("Read the conversation with sessions_history and check the assignment.")
+      ) {
+        notices.push(modelInput);
+        return { text: "Received" };
+      }
       prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
         expect(sessionCreateParameters).toHaveProperty("properties.asUser");
@@ -321,10 +342,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
         return { text: "Started" };
       }
       if (step === "BRIEF") {
-        return { text: `${marker}_RECEIPT` };
-      }
-      if (step === "RECEIPT") {
-        return { text: "Received" };
+        return { text: "NO_REPLY" };
       }
       if (["CHECK", "UNRELATED", "GUIDANCE"].includes(step)) {
         return { text: "Worker ready" };
@@ -427,6 +445,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
     status: "accepted",
     sessionKey: results.get("EMPTY")?.sessionKey,
   });
+  expect(notices).toEqual([expect.stringContaining("without a visible answer")]);
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);

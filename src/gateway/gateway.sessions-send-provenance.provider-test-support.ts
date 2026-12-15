@@ -88,13 +88,16 @@ export function lastUserText(body: Record<string, unknown>, includeRuntimeContex
                 : [],
             )
             .join("\n");
+    if (includeRuntimeContext && content.trim()) {
+      return content;
+    }
     const text = stripInternalRuntimeContext(content);
     if (
       /PROVENANCE_(?:SOURCE|TARGET|INCUMBENT|BOOTSTRAP)_|Agent-to-agent (?:announce|reply) step[.:]/.test(
         text,
       )
     ) {
-      return includeRuntimeContext ? content : text;
+      return text;
     }
   }
   return "";

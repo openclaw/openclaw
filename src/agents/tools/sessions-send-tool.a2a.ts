@@ -62,6 +62,18 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
         untilTerminal: true,
       }));
+    if (params.requester?.orchestratorWorker && deliverRequesterReply) {
+      const status =
+        wait.status !== "ok"
+          ? "stopped before completion"
+          : wait.terminalReply?.disposition === "silent"
+            ? "finished without a visible answer"
+            : "finished";
+      await deliverRequesterReply({
+        message: `Worker turn ${status}. Session: ${params.targetSessionKey}. Run: ${params.runId}. Read the conversation with sessions_history and check the assignment. Do not assume the latest message answers it or repeat completed work.`,
+      });
+      return;
+    }
     let reply: string | undefined;
     let replyTruncated = false;
     let failure = false;
@@ -83,12 +95,6 @@ export async function runSessionsSendA2AFlow(params: {
       });
     } else {
       if (wait.terminalReply?.disposition !== "visible") {
-        if (params.requester?.orchestratorWorker && deliverRequesterReply) {
-          await deliverRequesterReply({
-            message:
-              "The worker finished without a visible answer. Inspect the conversation before deciding what remains. Silence is not evidence that the task succeeded.",
-          });
-        }
         return;
       }
       ({ replyText: reply, replyTruncated = false } = await resolveSessionsSendReply(wait, {
@@ -205,13 +211,12 @@ export async function runSessionsSendA2AFlow(params: {
     }
 
     if (deliverRequesterReply) {
-      const role = params.requester?.orchestratorWorker ? "worker" : "child";
       await deliverRequesterReply(
         failure
           ? { message: reply }
           : {
               message: reply,
-              extraSystemPrompt: `A ${role} session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the ${role}.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
+              extraSystemPrompt: `A child session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the child.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
             },
       );
     }

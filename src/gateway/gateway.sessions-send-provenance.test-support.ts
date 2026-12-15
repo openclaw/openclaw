@@ -383,7 +383,13 @@ async function startProviderAndSink() {
 
 let sessionOrchestrator: string | undefined;
 
-export function enableProofSessionOrchestrator(agentId: string) {
+let sendOnlyWorker: string | undefined;
+
+export function enableProofSessionOrchestrator(
+  agentId: string,
+  options?: { sendOnlyWorker: string },
+) {
+  sendOnlyWorker = options?.sendOnlyWorker;
   sessionOrchestrator = agentId;
 }
 
@@ -443,7 +449,12 @@ beforeAll(async () => {
         main: sessionOrchestrator
           ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
           : {},
-        research: { tools: { deny: ["message"] } },
+        research: {
+          tools: {
+            deny: ["message"],
+            ...(sendOnlyWorker ? { agentToAgent: { send: [sendOnlyWorker] } } : {}),
+          },
+        },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
       },
@@ -480,7 +491,7 @@ beforeAll(async () => {
       toolSearch: false,
       codeMode: false,
       toolsBySender: { "id:guest": { deny: ["message"] } },
-      sessions: { visibility: "all" },
+      sessions: { visibility: sendOnlyWorker ? "tree" : "all" },
       agentToAgent: { enabled: true, allow: ["main", "research", "deployment"] },
     },
   };

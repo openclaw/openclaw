@@ -169,9 +169,10 @@ not change tool permissions.
 
 When a trusted `sessions_send` starts a new worker turn without waiting for a
 reply, `delivery.status: "pending"` means the coordinator can use `sessions_yield`.
-The worker answers in its own chat. OpenClaw privately returns the result to
-the coordinator, even if the original owner turn has ended. That result can
-continue the same worker conversation without another owner message. It cannot
+The worker answers in its own chat. OpenClaw privately notifies the coordinator
+without copying the answer, even if the original owner turn has ended. The
+coordinator reads the conversation with `sessions_history` and can continue it
+without another owner message. Send-only access gets no notice. A notice cannot
 start a new trusted chat or redirect the follow-up to another conversation.
 Access and the worker session are checked again. A silent worker returns a
 status notice, not a successful answer. Steering an active turn does not add

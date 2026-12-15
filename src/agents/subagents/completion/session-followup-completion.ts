@@ -280,17 +280,18 @@ export class SessionFollowupCompletion<
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded) {
+      const worker = "workerRequester" in this.request && this.request.workerRequester;
       const command =
         !this.cohort &&
         "requesterSessionKey" in this.request &&
-        this.request.requesterSessionKey === this.request.targetSessionKey &&
+        (this.request.requesterSessionKey === this.request.targetSessionKey || worker) &&
         waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
       if (command) {
         void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
           if (this.ownsExecution(runId)) {
             this.result.resolve(
               completed
-                ? { status: "ok", terminalReply: { disposition: "silent" } }
+                ? { status: "ok", terminalReply: { disposition: worker ? "empty" : "silent" } }
                 : {
                     status: "error",
                     error:

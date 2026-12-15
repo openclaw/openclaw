@@ -264,7 +264,15 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(sendParams).not.toHaveProperty("sessionKey");
   });
 
-  it("reports a silent worker to its waiting coordinator without replaying older text", async () => {
+  it.each([
+    [
+      "silent",
+      { status: "ok", terminalReply: { disposition: "silent" }, replyText: "stale visible result" },
+      "without a visible answer",
+    ],
+    ["visible", visibleReply("unrelated later answer"), "Worker turn finished"],
+    ["failure", { status: "error", error: "private failure details" }, "stopped before completion"],
+  ] as const)("returns only a status for a %s worker turn", async (_kind, reply, status) => {
     const deliverRequesterReply = vi.fn();
     const targetSessionKey = "agent:main:dashboard:worker";
     await runFlow({
@@ -276,15 +284,14 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       },
       targetSessionKey,
       deliverRequesterReply,
-      reply: {
-        status: "ok",
-        terminalReply: { disposition: "silent" },
-        replyText: "stale visible result",
-      },
+      reply,
     });
     expect(deliverRequesterReply).toHaveBeenCalledExactlyOnceWith({
-      message: expect.stringContaining("without a visible answer"),
+      message: expect.stringContaining(status),
     });
+    expect(JSON.stringify(deliverRequesterReply.mock.calls)).not.toMatch(
+      /stale visible result|unrelated later answer|private failure details/,
+    );
     expectNoSend();
   });
 
