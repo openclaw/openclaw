@@ -1,4 +1,3 @@
-// Bootstrap retries must reuse unchanged node grants and their pairing generation.
 import { expect, test } from "vitest";
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";

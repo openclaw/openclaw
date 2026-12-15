@@ -83,8 +83,6 @@ async function waitForConfigRestartSettle(
   const readyAfterMs = restartDelayMs + settleBufferMs;
   let lastHealthError: unknown = null;
 
-  // A delay beyond this mutation's observation window intentionally keeps the
-  // current process alive so scenarios can prove config reads without restart.
   if (restartDelayMs >= timeoutMs) {
     await waitForGatewayHealthy(env, timeoutMs);
     await waitForTransportReady(env, timeoutMs);
@@ -117,7 +115,6 @@ function withoutQaConfigApplyVolatileFields(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   const comparable = { ...config };
-  // config.apply updates root metadata on write; metadata alone needs no restart.
   delete comparable.meta;
   return comparable;
 }
@@ -173,15 +170,11 @@ async function runConfigMutation(params: {
 }) {
   const restartDelayMs = params.restartDelayMs ?? 1_000;
   const timeoutMs = resolveQaLiveTurnTimeoutMs(params.env, 180_000);
-  // The suite owns config writes. Conflicts or interrupted replies fail this run.
   const snapshot = await readConfigSnapshot(params.env);
   if (
     isConfigMutationNoopForSnapshot(params.action, snapshot.config, params.raw) &&
     params.skipRestartDeferral !== true
   ) {
-    // QA scenarios do best-effort cleanup in finally blocks. Skipping
-    // client-known no-op patches keeps that cleanup from burning the
-    // control-plane write budget and making later capability checks flaky.
     return { ok: true, noop: true };
   }
   let restartTargetPid: number | undefined;
@@ -227,7 +220,6 @@ async function runConfigMutation(params: {
       ) {
         throw error;
       }
-      // The write already committed. Observe that revision, never replay the mutation.
       const { hash } = details.persistedConfig;
       await waitForLiveQaGatewayConfigApplied({
         expectedHash: hash,
@@ -242,7 +234,6 @@ async function runConfigMutation(params: {
         env: params.env.gateway.runtimeEnv,
         targetPid: restartTargetPid,
         reason: "config.patch",
-        // QA checkpoints must be interrupted, not allowed to finish a graceful drain.
         intent: { force: true, waitMs: 0 },
       })
     ) {

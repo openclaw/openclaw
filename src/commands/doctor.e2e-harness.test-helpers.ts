@@ -9,9 +9,7 @@ export type DoctorConfigSnapshotFixtureParams = NonNullable<Parameters<typeof sn
 export function setDoctorStdinTty(value: boolean | undefined): void {
   try {
     Object.defineProperty(process.stdin, "isTTY", { value, configurable: true });
-  } catch {
-    // ignore
-  }
+  } catch {}
 }
 
 export function createCommandWithTimeoutResult(stdout = "") {

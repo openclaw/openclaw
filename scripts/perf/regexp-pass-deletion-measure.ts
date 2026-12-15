@@ -1,12 +1,3 @@
-/**
- * Owner microbench for redundant regex passes over 10k synthetic row labels.
- * node --import ./scripts/tsx.mjs scripts/perf/regexp-pass-deletion-measure.ts
- * --module-root <directory> selects source owners with their dependencies intact.
- * Alternate base/candidate runs; add --allocations for a separate 4096-byte
- * sampled-allocation pass (ignore its timings). Five batches of 2,000 operations
- * follow warmup. Acceptance: identical results with less CPU/allocation; report
- * host load and every batch. This makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

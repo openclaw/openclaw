@@ -101,9 +101,6 @@ describe("models.authLogout with a concurrent registered config set", () => {
         },
       };
       const hotReloadRecovery = vi.fn(() => ({ status: "emitted" as const }));
-      // A production Gateway starts under process state custody (run-loop-startup.ts); Vitest
-      // skips that lock unless asked. Without it the registered `config set` takes offline custody
-      // beside the live Gateway and waits for that Gateway's pending removal.
       const custody = await acquireGatewayLock({
         env: process.env,
         allowInTests: true,
@@ -166,7 +163,6 @@ describe("models.authLogout with a concurrent registered config set", () => {
               return await withConfigWriteLock<T>(...args);
             },
           );
-        // Observe scheduling only; both registered commands retain the real write owners.
         logout = settleModelsWork(logoutProvider({ credentialType: "api_key" }));
         await withTimeout(attempted.promise, 10_000, "pending removal config lock");
         observation.mockRestore();
@@ -340,8 +336,6 @@ describe("models.authLogout with a concurrent registered config set", () => {
             await turns.get("fixture")!.cancelled.promise;
             expect(turns.get("other-fixture")!.signal?.aborted).toBe(false);
             expect(turns.get("writer")!.signal?.aborted).toBe(false);
-            // The remaining config-owned reference is enough for admission;
-            // full logout must revoke inference even with no saved profiles.
             await client.request("agent", {
               agentId: "main",
               sessionKey: "agent:main:dashboard:auth-external",

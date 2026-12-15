@@ -243,7 +243,6 @@ describe("discoverOpenClawPlugins", () => {
       "a.backup-20260222",
       "b.disabled.20260222",
       "c.bak",
-      // A killed install leaves its staged copy beside installed plugins.
       ".openclaw-install-stage-AbC123",
       ".openclaw-install-rollback-AbC123",
     ]) {
@@ -293,7 +292,6 @@ describe("discoverOpenClawPlugins", () => {
     );
 
     const discovery = discover();
-    // Neither colliding entry may silently win the shared id.
     expect(discovery.candidates.filter((c) => c.idHint === "pack/index")).toHaveLength(0);
     const collision = discovery.diagnostics.find((diag) =>
       diag.message.includes('collide on derived id "pack/index"'),

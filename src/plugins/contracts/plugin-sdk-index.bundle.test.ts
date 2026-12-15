@@ -53,11 +53,8 @@ it("emits importable bundled subpath entries", { timeout: 120_000 }, async () =>
     config: false,
     dts: false,
     deps: {
-      // Keep Matrix entrypoints external, matching the production host build.
       neverBundle: ["@lancedb/lancedb", "@matrix-org/matrix-sdk-crypto-nodejs", "matrix-js-sdk"],
     },
-    // Subpath/package tests cover the inventory. Mixing bare and deep Matrix
-    // SDK imports historically crashed loading; retain its bundled-runtime proof.
     entry: bundledCoverageEntrySources,
     env: { NODE_ENV: "production" },
     fixedExtension: false,

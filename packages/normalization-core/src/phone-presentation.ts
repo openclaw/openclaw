@@ -16,7 +16,6 @@ function parseInternationalPhoneNumber(raw: string) {
   return phoneNumber?.isPossible() ? phoneNumber : undefined;
 }
 
-/** Groups a possible E.164 number for reading inside a sentence, without a country name. */
 export function formatInternationalPhoneNumber(raw: string): string | undefined {
   try {
     return parseInternationalPhoneNumber(raw)?.formatInternational();

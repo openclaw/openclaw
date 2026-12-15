@@ -30,7 +30,12 @@ import {
 } from "./test-helpers/service-audit-fixtures.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
-const native = vi.hoisted(() => ({ task: vi.fn() }));
+const native = vi.hoisted(() => ({ task: vi.fn(), taskExists: vi.fn(() => true) }));
+// mock-isolation: Task Scheduler registration comes from the synthetic probe, not host PowerShell.
+vi.mock("./schtasks-state-probe.js", async (original) => ({
+  ...(await original<typeof import("./schtasks-state-probe.js")>()),
+  probeScheduledTaskExists: native.taskExists,
+}));
 // mock-isolation: Definition facts come from the synthetic scheduler, not host task mutations.
 vi.mock("./schtasks-exec.js", () => ({
   execSchtasks: native.task,
@@ -48,6 +53,7 @@ let runtimePinStateDir: string;
 beforeEach(() => {
   resetServiceAuditMocks();
   native.task.mockReset();
+  native.taskExists.mockReset();
   runtimePinStateDir = dirs.make("definition-facts-runtime-pin-");
 });
 
@@ -199,6 +205,7 @@ it.each(["other-source", "unreadable-drop-in"])(
     const result = await auditGatewayServiceConfig(fixture);
     expect(result.definitionDrift).toBeUndefined();
     expect(result.definitionDriftError).toEqual(expect.any(String));
+    expect(result.definitionUnmanaged).toBe(state === "other-source" ? true : undefined);
     if (state === "unreadable-drop-in") {
       expect(result.issues).toEqual([]);
       expect(result.definitionDriftError).toContain("inspection could not be completed");
@@ -411,6 +418,17 @@ it("reports failed native task inspection independently from legacy issues", asy
   expect(result.issues).toEqual([]);
   expect(result.definitionDriftError).toContain("inspection could not be completed");
   expect(JSON.stringify(result)).not.toContain("operator-secret");
+});
+
+it("skips the task definition audit when only the Startup-folder login item exists", async () => {
+  native.taskExists.mockReturnValue(false);
+  const result = await auditGatewayServiceConfig({
+    env: { USERPROFILE: dirs.make("definition-facts-startup-only-") },
+    command: { programArguments: ["node", "C:\\openclaw\\index.js", "gateway"] },
+    platform: "win32",
+  });
+  expect(result.definitionDriftError).toBeUndefined();
+  expect(native.task).not.toHaveBeenCalled();
 });
 
 const discardedSettings: Array<[string, string[]?, string?, Record<string, string>?]> = [

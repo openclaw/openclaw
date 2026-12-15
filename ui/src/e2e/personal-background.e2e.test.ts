@@ -159,7 +159,6 @@ async function changePreference(
     entries: { "ui.background": preference },
     expectedEntries: { "ui.background": expectedPreference },
   };
-  // The fixture only commits an exact CAS match, as the real preference owner does.
   await gateway.setMethodResponse("users.prefs.set", {
     cases: [{ match: params, response: { status: "ok" } }, { response: { status: "conflict" } }],
   });
@@ -168,7 +167,6 @@ async function changePreference(
   const request = await gateway.waitForRequest("users.prefs.set", { after });
   expect(request.params).toEqual(params);
   await updateSnapshot(gateway, preference, asset, mode);
-  // Successful writes are readable before the Gateway acknowledges the commit.
   await gateway.resolveDeferred("users.prefs.set");
   await expect.poll(() => page.locator(uploadSelector).isEnabled()).toBe(true);
 }
@@ -214,7 +212,6 @@ suite.define(() => {
       let reads = 0;
       await page.route("**/__openclaw__/users/background/*", (route) => {
         reads++;
-        // A warm session switch must not depend on another network response.
         return route.fulfill(
           reads === 1 ? { contentType: "image/jpeg", body: jpeg } : { status: 503 },
         );
@@ -372,7 +369,6 @@ suite.define(() => {
         await expectSelected(section, "none");
         for (const [label, mode] of [
           ["Dark", "dark"],
-          // Selecting the inherited Light mode clears its profile override.
           ["Light", null],
         ] as const) {
           const match = { mode };

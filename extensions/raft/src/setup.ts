@@ -1,6 +1,5 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/core";
-// Raft plugin setup owns only the Raft CLI profile, never Raft credentials.
 import {
   createPatchedAccountSetupAdapter,
   createDetectedBinaryStatus,

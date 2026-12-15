@@ -30,7 +30,6 @@ export function createRuntimeProcessBuildEntries(
 }
 
 export const runtimeProcessCoreEntrypoints = [
-  // Recovery artifacts are built by the sealed handoff owner, never the shared graph.
   ...Object.values(runtimeProcessEntrypoints).filter((entry) =>
     entry.distWorkerPath.endsWith(".js"),
   ),
@@ -70,7 +69,6 @@ const privateChunkRuntimeProcessEntrypoints = [
   },
 ];
 
-// Keep small helper processes out of the shared runtime bundle.
 const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   managedMemoryEntrypoint,
   ...Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
@@ -86,16 +84,12 @@ const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.serviceChildRelay,
 ]);
 
-// The shared host imports both workers in one isolate. Building them together avoids
-// shipping a copy of their common modules per worker.
 const sharedWorkerHostBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.sharedWorkerHost,
   runtimeProcessEntrypoints.stateRead,
   runtimeProcessEntrypoints.sessionTranscript,
 ]);
 
-// These resources attach inside the broker isolate. One private graph keeps their
-// module identities intact without loading shared Gateway chunks with the first claim.
 const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.containerEnvFileResource,
   runtimeProcessEntrypoints.pluginCaptureNativeResource,
@@ -164,19 +158,15 @@ export function getStandaloneRuntimeProcessOutputOptions(name: string) {
       (entry) => entry.distWorkerPath.replace(/\.js$/u, "") === name,
     )
   ) {
-    // Small workers must not evaluate shared Gateway chunks; keep optional paths lazy.
     return { codeSplitting: true, chunkFileNames: `${name}-[name]-[hash].mjs` };
   }
   const pluginPreparationEntry =
     runtimeProcessEntrypoints.pluginGenerationPreparation.distWorkerPath.replace(/\.js$/u, "");
-  // Keep optional read handlers lazy without sharing the main runtime graph.
   const sqliteReadEntry = runtimeProcessEntrypoints.sqliteReadOnly.distWorkerPath.replace(
     /\.js$/u,
     "",
   );
   if (name === pluginPreparationEntry) {
-    // Each retained plugin has its own worker. Shared gateway chunks multiply
-    // their resident cost; keep diagnostics lazy inside this private graph.
     return { codeSplitting: true, chunkFileNames: "plugins/plugin-preparation-[name]-[hash].mjs" };
   }
   if (name === sqliteReadEntry) {
@@ -189,7 +179,6 @@ export function getStandaloneRuntimeProcessOutputOptions(name: string) {
   return { codeSplitting: false };
 }
 
-/** One build per isolated entry or group of entries hosted together. */
 export function standaloneRuntimeProcessBuildGroups(entries: Record<string, string>) {
   const standalone = Object.entries(entries).filter(([name]) =>
     Object.hasOwn(standaloneRuntimeProcessBuildEntries, name),
@@ -204,8 +193,6 @@ export function shouldBundleRuntimeSqliteDependency(id: string): boolean {
   return id === "kysely" || id.startsWith("kysely/");
 }
 
-// Explicit ESM chunks avoid repeated package-format parsing in Node;
-// named entrypoints retain their public .js paths.
 export const sharedRuntimeChunkFileNames = "[name]-[hash].mjs";
 
 export function sharedRuntimeProcessBuildEntries(entries: Record<string, string>) {

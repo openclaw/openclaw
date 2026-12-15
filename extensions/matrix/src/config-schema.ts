@@ -162,8 +162,6 @@ export const MatrixConfigSchema = z.object({
   configWrites: z.boolean().optional(),
   joinIntro: z.boolean().optional(),
   defaultAccount: z.string().optional(),
-  // Accounts stay schema-open for most fields, but credential leaves must use
-  // SecretInput so Control UI redaction keeps source/provider and only masks id.
   accounts: z
     .record(
       z.string(),

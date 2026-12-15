@@ -89,7 +89,6 @@ export function resolveMemoryIndexProviderIdentities(params: {
     ...(params.provider ? (params.aliases ?? []) : []),
   ];
   const embeddingInputFormatVersion = resolveEmbeddingInputFormatVersion(provider.model);
-  // Explicit formatting also disables provider-owned templates, including an empty prefix.
   const documentPrefix = params.provider ? params.documentPrefix : undefined;
   const seen = new Set<string>();
   const identities: MemoryIndexProviderIdentity[] = [];
@@ -128,7 +127,6 @@ export function resolveConfiguredSourcesForMeta(sources: Iterable<MemorySource>)
 }
 
 function normalizeMetaSources(meta: MemoryIndexMeta): MemorySource[] {
-  // Older indexes without sources retain the same default as empty configuration.
   return resolveConfiguredSourcesForMeta(new Set(Array.isArray(meta.sources) ? meta.sources : []));
 }
 
@@ -181,7 +179,6 @@ export function resolveConfiguredScopeHash(params: {
       const path = entry.path.replaceAll("\\", "/");
       return entry.pattern ? { path, pattern: entry.pattern } : path;
     })
-    // Scope hashes persist across runtimes; locale collation can equate distinct paths.
     .toSorted((left, right) => {
       const leftKey = JSON.stringify(left);
       const rightKey = JSON.stringify(right);
@@ -270,10 +267,6 @@ function resolveConfigurationIndexIdentityState(
   return { status: "valid" };
 }
 
-// The constraints that decide whether stored keyword rows still describe the
-// configured corpus. Embedding identity is deliberately absent: keyword reads
-// never consume embeddings, so a changed model or an unavailable provider must
-// not lock the last published keyword index away.
 function resolveContentScopeIdentityState(
   params: Omit<MemoryIndexIdentityParams, "meta">,
   meta: MemoryIndexMeta,
@@ -305,14 +298,12 @@ export function resolveMemoryIndexIdentityState(
       owner: "openclaw",
     };
   }
-  // Interpret format revisions against the model that produced the stored vectors.
   const indexedModel =
     meta.provider === params.provider?.id &&
     params.providerAliases?.some(({ model }) => model === meta.model)
       ? (params.provider?.model ?? meta.model)
       : meta.model;
   const embeddingInputFormatVersion = resolveEmbeddingInputFormatVersion(indexedModel);
-  // A newer dimension wins over an older one: a rollback cannot rewrite that index.
   const newerVersion =
     (meta.provenanceVersion ?? 0) > MEMORY_INDEX_PROVENANCE_VERSION
       ? "provenance_version"
@@ -342,7 +333,6 @@ export function resolveMemoryIndexIdentityState(
         ? "embedding_input_format"
         : undefined;
   if (olderFormat) {
-    // These upgrades preserve lexical rows only while source/scope identity still matches.
     return {
       ...openClawIndexMismatch(
         olderFormat,

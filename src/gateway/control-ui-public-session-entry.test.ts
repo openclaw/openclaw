@@ -41,7 +41,6 @@ function openReader(options: ReaderOptions) {
     { url: options.url ?? "https://gateway.test/control/chat/main/private" },
   );
   const { document, localStorage, sessionStorage, location } = dom.window;
-  // The script runs below; match a browser with JavaScript enabled.
   document.querySelectorAll("noscript").forEach((node) => node.remove());
   const scope =
     options.storedScope ??

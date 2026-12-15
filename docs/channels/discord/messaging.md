@@ -188,3 +188,20 @@ Ambient messages remain queued and pass through normal preflight and history rec
 
   </Accordion>
 </AccordionGroup>
+
+## Receive OpenClaw notifications
+
+OpenClaw can send its [inbox notifications](/web/notifications#receive-notifications-in-chat-apps) (agent finished, questions, approval requests, mentions, OpenClaw ID owner alerts) as Discord direct messages from your bot. Notifications only ever go to your DM with the bot, never to a server channel or thread.
+
+1. **Share a server with the bot.** Discord only lets a bot message people who are in a server with it and allow direct messages from that server's members (**Server settings → Privacy settings → Direct Messages**, on by default).
+2. **Link your Discord account to your profile.** Any of these works:
+   - An administrator approves your [DM pairing request](/channels/pairing) in the Control UI and chooses **Link to person** for you.
+   - Once the bot accepts your direct messages (an approved pairing request or a DM allowlist entry), open **Profile → Channel accounts** in the Control UI, choose **Connect** for the Discord bot account, and send the bot the `link` code it shows, for example `link ABCD-EFGH`. Send the code on its own, in a DM with the bot. Under `dmPolicy: "pairing"`, a sender the bot doesn't accept yet gets a pairing code instead, and the `link` code is not read.
+   - An administrator links your numeric Discord user ID to your profile. Link the numeric ID (with Developer Mode on, right-click your name and choose **Copy User ID**), not your username: bots can't open a DM by username.
+3. **Turn the account on** in **Settings → Notifications → Chat apps**. A linked account stays off until you do.
+
+Each Discord bot account is linked and switched on separately. In a multi-account setup, notifications for an account come from that account's bot, so share a server with that bot too.
+
+Messages arrive as message components with a bold title that links into the Control UI. A reply that the agent already sent to this DM does not also arrive as a notification here.
+
+If Discord refuses a notification, nothing retries it. **Settings → Notifications → Chat apps** shows why next to the account, such as no shared server or direct messages turned off, until a later notification gets through. See [A chat app account says Not delivered](/web/notifications#a-chat-app-account-says-not-delivered).

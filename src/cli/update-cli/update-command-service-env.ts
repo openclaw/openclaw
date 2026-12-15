@@ -28,7 +28,6 @@ const MANAGED_UPDATE_SELECTOR_ENV_KEYS = [
 ] as const;
 const OPERATOR_SCRATCH_ENV_KEYS = ["TMPDIR", "TMP", "TEMP"] as const;
 
-/** Recovery can be printed inside an owned-env scope that the operator's shell never had. */
 export function resolveServiceRecoveryContext(
   params: Parameters<typeof resolveOwnedManagedUpdateEnv>[0],
 ): { env: NodeJS.ProcessEnv; command: string } {
@@ -82,8 +81,6 @@ export function resolveServiceRefreshEnv(
   env: NodeJS.ProcessEnv,
   invocationCwd?: string,
 ): NodeJS.ProcessEnv {
-  // A plain copy loses Windows process.env's case-insensitive lookups. Keep
-  // immutable snapshots usable by the config and database path resolvers.
   const resolvedEnv: NodeJS.ProcessEnv =
     process.platform === "win32"
       ? Object.fromEntries(
@@ -120,7 +117,6 @@ function applyUpdateEnv(
     }
   }
   for (const [key, value] of entries) {
-    // A full snapshot skips undefined; an overlay uses it to unset a selector.
     if (value !== undefined) {
       process.env[key] = value;
     } else if (!replace) {
@@ -130,7 +126,6 @@ function applyUpdateEnv(
   normalizeFsSafeNativeEnv();
 }
 
-/** Run one update phase under the managed Gateway's authoritative environment. */
 export async function withOwnedManagedUpdateEnv<T>(
   env: NodeJS.ProcessEnv | undefined,
   run: () => Promise<T>,
@@ -138,7 +133,6 @@ export async function withOwnedManagedUpdateEnv<T>(
   return env ? await withUpdateEnvScope(env, run, true) : await run();
 }
 
-/** Restore only this phase's overrides; other environment writes remain with their owners. */
 export async function withUpdateEnv<T>(
   overrides: NodeJS.ProcessEnv,
   run: () => Promise<T>,
@@ -153,7 +147,6 @@ async function withUpdateEnvScope<T>(
 ): Promise<T> {
   const inputs = fsSafeEnvInput(env);
   const before = fsSafeEnvInput(process.env);
-  // Snapshot aliased inputs before replacing process.env; overlays restore only their keys.
   const previous = replace
     ? Object.entries(before)
     : Object.keys(inputs).map(
@@ -177,7 +170,6 @@ export async function withUpdateInProgressEnv<T>(
 ): Promise<T> {
   const env = resolveServiceRefreshEnv(process.env, invocationCwd);
   env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
-  // Package replacement can remove cwd. Retain resolved selectors through cleanup.
   const overrides = Object.fromEntries(
     Object.entries(env).filter(
       ([key, value]) => key === "OPENCLAW_UPDATE_IN_PROGRESS" || value !== process.env[key],
@@ -201,21 +193,17 @@ export function disableUpdatedPackageCompileCacheEnv(env: NodeJS.ProcessEnv): No
   };
 }
 
-/** Carry service heap controls without changing the captured environment's other facts. */
 export function resolveUpdateServiceHeapEnv(
   env: NodeJS.ProcessEnv,
   processEnv: NodeJS.ProcessEnv = process.env,
   programArguments: readonly string[] = [],
 ): NodeJS.ProcessEnv {
   const resolved = { ...env };
-  // An empty service value clears startup hooks, but must not discard the
-  // operator's heap budget for Doctor and other update children.
   if (resolved.NODE_OPTIONS !== undefined && !resolved.NODE_OPTIONS.trim()) {
     resolved.NODE_OPTIONS = resolveGatewayHeapNodeOptions(processEnv.NODE_OPTIONS);
   }
   const heapArgs = readServiceHeapExecArgv(programArguments);
   if (heapArgs.length) {
-    // Node argv overrides NODE_OPTIONS. Project only heap controls, never service preloads.
     resolved.NODE_OPTIONS = [resolved.NODE_OPTIONS, ...heapArgs].filter(Boolean).join(" ");
   }
   return resolved;
@@ -233,10 +221,7 @@ export function resolveUpdatedInstallCommandEnv(params?: {
   const serviceEnv = params?.serviceEnv
     ? resolveServiceRefreshEnv(params.serviceEnv, params.invocationCwd)
     : undefined;
-  // SecretRefs may resolve from the updater's runtime env even when the
-  // managed service intentionally omits resolved secrets from its definition.
   const resolved = resolveUpdateServiceHeapEnv({ ...processEnv, ...serviceEnv }, processEnv);
-  // The service owns installation selectors; the invoking operator owns scratch placement.
   for (const key of OPERATOR_SCRATCH_ENV_KEYS) {
     if (processEnv[key] !== undefined) {
       resolved[key] = processEnv[key];

@@ -26,7 +26,6 @@ it("shows admitted default commands and follows confirmed roster state", async (
   const disabled = () =>
     control()?.getAttribute("aria-disabled") === "true" ||
     (control() as HTMLButtonElement | undefined)?.disabled === true;
-  // Selecting an item closes the menu, so reopen it before reading the label.
   const reopen = () => {
     if (trigger().getAttribute("aria-expanded") !== "true") {
       trigger().click();

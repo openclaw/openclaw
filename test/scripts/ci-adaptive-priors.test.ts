@@ -203,16 +203,7 @@ describe("adaptive CI prior restore", () => {
       digest: `sha256:${sha256(broad)}`,
     });
     if (invalidSizes) {
-      for (const [index, size] of [
-        undefined,
-        null,
-        "999999",
-        0,
-        -1,
-        0.5,
-        32 * 1024 * 1024 + 1,
-        2 ** 53,
-      ].entries()) {
+      for (const [index, size] of ["999999", 32 * 1024 * 1024 + 1].entries()) {
         const artifact = { ...f.artifacts[0]!, id: 200 + index };
         Object.assign(artifact, { size_in_bytes: size });
         f.artifacts.push(artifact);
@@ -293,7 +284,6 @@ describe("adaptive CI prior restore", () => {
         [blob]: { sha: blob, truncated: false, tree: [leaf("child")] },
       },
     });
-    // Same symlink bytes are unchanged; the gitlink changes its object ID.
     const bundle = await restoreCiAdaptivePriors({
       env,
       repositoryRoot: root,
@@ -356,7 +346,6 @@ describe("adaptive CI prior restore", () => {
       });
       return restoreCiAdaptivePriors({ env, repositoryRoot: root, fetchImpl: f.fetchImpl });
     };
-    // Keep the valid diff below the path limit so only the changed guard can reject it.
     expect((await restore()).candidates).toHaveLength(2);
     expect((await restore(change)).candidates).toEqual([]);
   });

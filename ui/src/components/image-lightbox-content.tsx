@@ -60,7 +60,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
   let stageElement: HTMLDivElement | undefined;
   let slideElement: HTMLDivElement | undefined;
   let videoElement: HTMLVideoElement | undefined;
-  // Show can retain a detached branch; media callbacks only consume its mounted nodes.
   const image = () => (imageElement?.isConnected ? imageElement : undefined);
   const stage = () => (stageElement?.isConnected ? stageElement : undefined);
   const slide = () => (slideElement?.isConnected ? slideElement : undefined);
@@ -110,7 +109,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     ) {
       return;
     }
-    // A decoded resolution upgrade keeps the current image, pan, and zoom.
     if (target === panzoomImage && currentStage === panzoomStage) {
       return;
     }
@@ -440,7 +438,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       ] as const,
     { equals: (previous, next) => previous.every((value, index) => Object.is(value, next[index])) },
   );
-  // Source identity owns decoded-image leases and the native player, not just display state.
   createEffect(
     () => ({ inputs: galleryInputs(), selected: galleryState(), title: props.imageTitle }),
     ({ inputs, title }, previous) => {
@@ -466,7 +463,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
           connectVideo,
           src,
           originalSrc,
-          // Renaming the image updates the header without restarting its resource owner.
           title,
           width: imageWidth,
           height: imageHeight,
@@ -487,7 +483,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       }
       gallery.connectPlayer(video());
       const item = gallery.peek().current;
-      // A connected player may apply the same URL as the inline preview, but only after preparation.
       const source = item?.connectVideo ? (video()?.getAttribute("src") ?? "") : (item?.src ?? src);
       if (selectionChanged || displayedSource !== source) {
         displayedSource = source;

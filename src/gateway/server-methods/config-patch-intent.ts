@@ -6,8 +6,6 @@ export function isHashlessPatchLwwPath(path: string): boolean {
   return path === "ui.prefs" || path.startsWith("ui.prefs.");
 }
 
-// ui.prefs alone permits hash-free leaf writes. Container replacement or deletion requires
-// document CAS so a stale client cannot wipe preferences added by a concurrent writer.
 export function hasHashlessPatchLwwStructure(patch: unknown): boolean {
   if (!isPlainObject(patch)) {
     return false;

@@ -168,7 +168,6 @@ export function extractToolResultText(
     }
   }
   if (explicitTexts.length > 0) {
-    // Text budgets belong to the caller; clipping here can remove continuation instructions.
     if (structuredTexts.length > 0) {
       explicitTexts.push(truncateStructuredToolText(structuredTexts.join("\n")));
     }
@@ -177,7 +176,6 @@ export function extractToolResultText(
   return truncateStructuredToolText(structuredTexts.join("\n"));
 }
 
-/** Describe media that cannot be represented on the target provider wire. */
 export function describeUnsupportedToolResultMedia(
   blocks: readonly unknown[],
   support: { images: boolean; audio: boolean },
@@ -201,9 +199,6 @@ export function formatToolResultText(params: {
   isError: boolean;
 }): string {
   const trimmed = params.text.trim();
-  // trim() is only an emptiness predicate here: tool output boundary
-  // whitespace (indentation, trailing newlines) is significant durable
-  // content, so the nonblank body must emit params.text unmodified.
   const body = trimmed
     ? `${params.text}${params.omittedMediaPlaceholder ? `\n${params.omittedMediaPlaceholder}` : ""}`
     : (params.omittedMediaPlaceholder ?? params.mediaPlaceholder ?? "(no tool output)");

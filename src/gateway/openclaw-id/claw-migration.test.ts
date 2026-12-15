@@ -1,5 +1,3 @@
-// Upgrading a claw record written before the allowlist model: history is dropped, each
-// owner device records who approved it and its granted caps, and the record republishes.
 import { describe, expect, it } from "vitest";
 import {
   fingerprint,
@@ -17,8 +15,6 @@ import { needsAllowlistUpgrade } from "./claw-migration.js";
 import type { StoredClaw } from "./claw-store.js";
 import { linkedClaw, memoryStore, nowSeconds } from "./openclaw-id.test-support.js";
 
-// A linked record rewritten into the pre-allowlist shape: chains, chain_fps, a revoked
-// list with one device behind it, published revocations and members without clocks.
 async function legacyRecord() {
   const claw = await linkedClaw();
   const current = claw.authority.current()!;
@@ -114,7 +110,6 @@ describe("allowlist upgrade", () => {
     const claw = await linkedClaw();
     const current = claw.authority.current()!;
     const { nodes: _nodes, node_invites: _invites, ...state } = current.authority!;
-    // Persisted before node enrollment added these unsigned collections.
     const older = { ...current, authority: state } as StoredClaw;
     const store = memoryStore();
     await store.write(older);

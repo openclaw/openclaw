@@ -24,8 +24,6 @@ function historyWindow(raw: string): string {
   const body = JSON.parse(raw) as {
     input: Array<{ role?: string; content?: string | Array<{ text?: string }> }>;
   };
-  // Earlier runtime snapshots stay in history. Check the transcript window and
-  // this turn's context without treating superseded snapshots as fresh history.
   return JSON.stringify({
     ...body,
     input: body.input.filter((item) => {
@@ -148,8 +146,6 @@ async function runAccountHistoryProof() {
               dmPolicy: "allowlist",
               allowFrom: ["123"],
               dmHistoryLimit: 10,
-              // Telegram's channel context uses the native ID; the embedded
-              // transcript historically uses the linked session peer.
               dms: {
                 "123": { historyLimit: 2 },
                 "direct:peer": { historyLimit: 2 },
@@ -199,7 +195,6 @@ async function runAccountHistoryProof() {
       await expect
         .poll(() => replies.some((reply) => reply.includes(`ACK_${turn}`)), { timeout: 30000 })
         .toBe(true);
-      // Telegram receives the ACK before delivery cleanup releases the session.
       await expect
         .poll(
           async () =>
@@ -255,8 +250,6 @@ async function runAccountHistoryProof() {
     );
     expect(summary.length).toBeGreaterThan(0);
     const summaryInput = summary.map((request) => request.allInputText).join("\n");
-    // Compaction preserves older durable context, rather than treating a prompt
-    // window as deletion. Its saved summary survives subsequent history cuts.
     expectHistory(summaryInput, [5, 1, 4], []);
     expect(compacted.result?.summary).toBeTruthy();
     for (let turn = 7; turn <= 12; turn++) {

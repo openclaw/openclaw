@@ -11,6 +11,7 @@ import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 export { resolveGoogleThinkingProfile as resolveThinkingProfile } from "./provider-policy.js";
 export { resolveGoogleFastModeSupport as resolveFastModeSupport } from "./provider-policy.js";
+export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 
 export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
@@ -22,7 +23,6 @@ export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
   const modelId = context.modelId?.replace(/^google\//, "");
-  // Authored endpoints (proxies, Vertex) and non-chat operations keep today's single route.
   if (
     context.provider !== "google" ||
     !modelId ||
@@ -43,8 +43,6 @@ export function resolveModelRoutes(
       authRequirement,
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
-  // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",

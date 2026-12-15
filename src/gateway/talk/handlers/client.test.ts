@@ -76,7 +76,6 @@ vi.mock("../../../talk/provider-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/provider-registry.js")>()),
   listRealtimeVoiceProviders: () => [],
 }));
-// Gateway client consults enter the session-runtime consult; observe it while keeping the module real.
 vi.mock("../../../talk/agent-consult-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/agent-consult-runtime.js")>()),
   consultRealtimeVoiceAgentInSessionRuntime: voiceMocks.consultRealtimeVoiceAgent,
@@ -97,7 +96,6 @@ vi.mock("../../../shared/lazy-runtime.js", async (importOriginal) => {
       return Object.assign(
         async () => {
           const runtime = await load();
-          // Gate only the Talk consult execution loader, which enters the typed-turn owner.
           if (
             runtime &&
             typeof runtime === "object" &&
@@ -130,7 +128,6 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
     ...(dynamicVoice ? { voice: request.voice ?? "marin", model: request.model } : {}),
   }));
   const fixture = createDelegatedBrowserProviderFixture(createBrowserSession, tempDir);
-  // Public plugins have neither native delegation nor the private cancellation hook.
   const provider = publicOnly
     ? {
         ...fixture.provider,
@@ -158,9 +155,14 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
   };
 }
 
-async function invokeCreate(options: GatewayRequestHandlerOptions) {
+async function invokeCreate(input: Omit<GatewayRequestHandlerOptions, "req" | "isWebchatConnect">) {
+  const options: GatewayRequestHandlerOptions = {
+    ...input,
+    req: { type: "req", id: "voice-create", method: "talk.client.create", params: input.params },
+    isWebchatConnect: () => false,
+  };
   const admission = await resolveSessionMutationAuthorizationAsync({
-    method: "talk.client.create",
+    method: options.req.method,
     requestParams: options.params,
     context: options.context,
     client: options.client,

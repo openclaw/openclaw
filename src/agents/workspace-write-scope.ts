@@ -120,7 +120,6 @@ function* isRegisteredWorktree(
     const gitFile = yield* realpath(repository.gitFile, synchronous);
     return registeredGitFile === gitFile;
   } catch {
-    // Missing, stale, or forged registration never expands the admitted root.
     return false;
   }
 }
@@ -133,7 +132,6 @@ function* selectHostWorkspaceRoot(
 ): WorkspaceReads<string> {
   const resolvedRoot = path.resolve(root);
   const target = path.resolve(absolutePath);
-  // Resolve parents without following the final entry: unlink may remove a symlink.
   const canonicalParent = yield* canonicalPath(path.dirname(target), synchronous);
   const canonicalTarget = path.join(canonicalParent, path.basename(target));
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
@@ -167,7 +165,6 @@ function* selectHostWorkspaceRoot(
   return candidate.directory;
 }
 
-/** Mutation effects require current registration inside fs-safe's synchronous guard. */
 export function resolveHostWorkspaceRoot(
   root: string,
   absolutePath: string,

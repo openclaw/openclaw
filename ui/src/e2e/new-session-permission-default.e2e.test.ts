@@ -21,7 +21,6 @@ async function capturePermissionPicker(
   await trigger.click();
   const menu = page.locator(".chat-controls__permission-menu:visible");
   const defaultOption = menu.locator('[data-chat-permission-option="default"]');
-  // Observe the inherited choice before clicking it can conceal an explicit-mode regression.
   await expect.poll(() => defaultOption.getAttribute("aria-checked")).toBe("true");
   expect(await trigger.getAttribute("data-chat-select-value")).toBe("");
   const frame = await takeControlUiScreenshotFrame(page, menu, [trigger, defaultOption], {

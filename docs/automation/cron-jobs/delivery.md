@@ -36,6 +36,8 @@ open the run's session. Telegram and Discord show a compact **Inspect run**
 link instead of the full URL; other channels retain the plain `Inspect: <URL>`
 footer.
 
+An announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
+
 With `announce`, the chat that receives the result owns it. The result is added to the conversation after the channel confirms delivery, using the content actually sent after channel transforms and hooks. OpenClaw writes one assistant message into that chat's transcript so the next reply can use it as context. The result records its job and run; retries do not duplicate it, and it can commit while a turn is running. Transcript writes remain ordered, and the running turn keeps ownership of its reply. Destination creation and remembered-route updates happen only after confirmed delivery; newly created destinations inherit the source session's required sandbox policy.
 
 A newly committed visible result refreshes the destination's idle freshness, so a reply within the idle window retains the scheduled question. Replaying the same result, silent runs, and failed or uncertain deliveries do not refresh it. Recurring visible results can keep the destination idle-fresh; daily reset still uses the session start time.
@@ -51,6 +53,7 @@ Channel-native payloads without a text projection are sent without a conversatio
 
 Execution context is separate: `isolated` starts without conversation history, `current` reads bounded creating-conversation context in a child run of that conversation, and `session:<key>` uses a persistent execution session. The private run transcript and tool history are not copied into the destination.
 With `session:<key>` and delivery `none`, a normal final reply still appears in the conversation where the job ran. No message-tool send is needed to put it there.
+With `session:<key>` and an announcement without an external route, the creating conversation receives the result, even when the job runs in a different named session. The named session keeps its own reply, and failure alerts without a configured route go to the same creating conversation.
 When a persistent execution session is already the destination conversation, its final assistant message is the result; OpenClaw does not append a second copy.
 For an announcement without an external route, committing that result also satisfies required delivery for the persistent-session run.
 
@@ -98,6 +101,8 @@ In the Automations editor, choose **To a chat** under **Send results** and enter
 On hosts with multiple configured channels, isolated announce jobs created with `automations add|create` or changed with `automations edit` must set `--channel <channel-plugin-id>` unless a provider-prefixed `--to` or a preserved session route selects the channel. Use `--best-effort-deliver` only when unresolved fallback delivery is acceptable; it does not choose a channel, and a delivery failure does not fail the job.
 
 Channel announcements retry transient failures only when no payload may have reached the recipient. A successful retry records delivery without retaining the earlier attempt's error, including with best-effort delivery. Partial or ambiguous sends are not replayed by the announcement retry loop.
+
+When background recovery confirms the full result for the same run, the automation's latest delivery status is updated and its stale delivery error is cleared, provided the job's definition and latest run still match. The execution outcome and original run timing do not change. Captured completion history and one-shot cleanup policy also remain unchanged. Before finalization, an ACK for a retired route leaves the new occurrence unconfirmed rather than borrowing an earlier run's delivery status. Activity history remains a snapshot of the original completion. Results queued by an older version can still arrive while the previous delivery status remains, because older records may lack enough evidence to link the confirmation safely. OpenClaw does not resend an uncertain result just to repair the status display.
 
 When announce delivery uses `channel: "last"` or omits `channel`, a provider-prefixed target such as `telegram:123` can select the channel before the scheduler falls back to session history or a single configured channel. Only prefixes advertised by the loaded plugin are provider selectors. If `delivery.channel` is explicit, the target prefix must name the same provider; `channel: "whatsapp"` with `to: "telegram:123"` is rejected instead of letting WhatsApp interpret the Telegram ID as a phone number. Target-kind and service prefixes (`channel:<id>`, `user:<id>`, `imessage:<handle>`, `sms:<number>`) stay channel-owned target syntax, not provider selectors.
 
@@ -207,6 +212,8 @@ Execution failures use one scheduler-owned threshold and cooldown policy. A job 
 
 When delivery was requested, an execution-failure alert in chat also says whether a message from the run reached its destination. It names the run's primary channel when known, even if the alert goes to a different channel. A progress update counts as a message; it does not mean the final report arrived. If delivery cannot be confirmed, the alert says so. Webhook messages are unchanged.
 
+When a permission check refuses the run, the alert names the refusal as its cause, with the refusal's reason and next step. An alert's "times in a row" count covers only consecutive failures with the same cause; a different failure starts a new count. The `failureAlert.after` threshold still counts every consecutive failure.
+
 A timed one-shot job that ends after a permanent failure or exhausted retries notifies on that final failure without waiting for the consecutive-failure threshold or the cooldown. A watcher-fired `on-exit` job ends on any execution error, including a transient one: retrying would rerun the watched command. Eligible owned jobs receive a repair request in their owner conversation; other jobs use the enabled failure-alert route. Operator cancellations and runs retired by a Gateway restart send no repair or alert. Removing a job also stops its pending or running repair notice. Editing the job does not stop the notice.
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
@@ -285,3 +292,5 @@ openclaw automations edit <jobId> \
 ```
 
 For template files, keep the language instruction in the rendered prompt and verify placeholders such as `{{language}}` are filled before the job runs. If the output mixes languages, make the rule explicit, for example: "Use Chinese for narrative text and keep technical terms in English."
+
+A transport-resolved recipient can retain its captured-to-canonical target pair with positive native delivery proof. That pair permits only the same definition after the transport's own target normalization; a different recipient or other configuration edit still blocks writeback. Legacy receipts without the pair are not upgraded by inference.

@@ -617,7 +617,6 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
             },
           },
         });
-        // Buffered output must not acknowledge submission before turn/start accepts.
         expect(recorder.markSentToProvider).not.toHaveBeenCalled();
       }
       return undefined;
@@ -631,7 +630,6 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
       "Codex attempt completed before delivering its buffered async item",
     );
     expect(params.onBlockReply).toHaveBeenCalledOnce();
-    // Acknowledge submission after the accepted prompt is committed.
     expect(recorder.markSentToProvider).toHaveBeenCalledOnce();
     expect(recorder.markRuntimePersisted).toHaveBeenCalledOnce();
     expect(recorder.markRuntimePersisted).toHaveBeenCalledBefore(markSentToProvider);

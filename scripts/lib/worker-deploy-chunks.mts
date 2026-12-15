@@ -27,8 +27,6 @@ export function createWorkerDeployChunking(): {
             if (!info?.dynamicImporters.length) {
               return null;
             }
-            // Share files only within a startup phase, without collapsing dynamic edges.
-            // Turn-only code must stay out of hello.
             if (!startupRoot.test(id)) {
               const seen = new Set<string>();
               const pending = [...info.importers];

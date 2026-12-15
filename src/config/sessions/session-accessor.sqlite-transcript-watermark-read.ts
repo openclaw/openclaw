@@ -16,8 +16,6 @@ type WatermarkDatabase = Pick<
   "transcript_events" | "transcript_rewrite_watermarks" | "session_transcript_cold_archives"
 >;
 
-// Retain compiled SQL per native handle; the shared executor still owns statements
-// and reads current rows with fresh bindings on every call.
 const hotWatermarkQuery = createSqliteQueryCache((database) => {
   const db = getNodeSqliteKysely<WatermarkDatabase>(database);
   return prepareSqliteQueryTakeFirstSync<
@@ -48,7 +46,6 @@ const hotWatermarkQuery = createSqliteQueryCache((database) => {
   });
 });
 
-/** Reads hot append and rewrite tokens together on the caller's admitted connection. */
 export function readSessionTranscriptHotWatermark(
   database: { db: EngineConnection },
   sessionId: string,

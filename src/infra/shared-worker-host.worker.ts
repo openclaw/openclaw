@@ -1,4 +1,3 @@
-// Initialize the context-free root before an endpoint can lazily import maintenance owners.
 import "../shared/detached-async-context.js";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -16,7 +15,6 @@ import type {
 } from "./shared-worker-host.types.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 
-// Static specifiers let the bundler place every hosted module in this host's shared graph.
 const hostedModules: Record<SharedWorkerHostKind, () => Promise<unknown>> = {
   "sqlite-store": () => import("./sqlite-store.worker.js"),
   "session-transcript": () => import("../config/sessions/session-transcript.worker.js"),
@@ -34,9 +32,7 @@ if (isRecord(workerData.databaseEngineSelection)) {
     workerData.databaseEngineSelection as Parameters<typeof installDatabaseEngineSelection>[0],
   );
 }
-// The host isolate is the only physical heap; endpoints never sample memory themselves.
 serveWorkerMemorySamples(parentPort);
-// Endpoint results use their own ports; diagnostics must keep the Gateway's stdout clean.
 routeLogsToStderr();
 
 const activeWork =
@@ -118,7 +114,6 @@ async function stopEndpoint(id: number) {
 
 control.on("message", (request: SharedWorkerHostRequest) => {
   const run = request.type === "attach" ? startEndpoint(request) : stopEndpoint(request.id);
-  // A module that cannot start or stop leaves isolate state unknown; the owner replaces the host.
   run.catch((error: unknown) =>
     reply({
       type: "failed",

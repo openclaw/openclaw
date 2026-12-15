@@ -75,8 +75,6 @@ suite.define(() => {
           page.locator(`openclaw-app-sidebar [data-session-key="${workKey}"]`).textContent(),
         )
         .toContain("Workspace updated");
-      // Model a server honoring both limits. Either a smaller count or a smaller
-      // byte budget must reproduce a partial warm snapshot, not an always-full mock.
       const warmRequest = (await requests("chat.history", reportTarget))[0]!;
       const { limit, maxBytes } = warmRequest.params as { limit: number; maxBytes: number };
       const warmMessages: typeof reportMessages = [];

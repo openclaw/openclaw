@@ -107,6 +107,45 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(executed.last?.contains("'agent:main:a'") == true)
     }
 
+    func testCachedSelectionKeepsSourcePresentationUntilDestinationRowsAreReady() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "switch-test")
+        let from = "agent:main:from"
+        let to = "agent:main:to"
+        let destination = OpenClawChatMessage(
+            role: "assistant",
+            content: [OpenClawChatMessageContent(type: "text", text: "Destination row")],
+            timestamp: nil,
+            transcriptMessageID: "to-row")
+        await store.storeCanonicalTranscript(
+            sessionKey: to, agentID: nil, messages: [destination], canonicalMessageIdempotencyKeys: [])
+        let cache = SwitchTranscriptCache(store: store)
+        let model = OpenClawChatViewModel(
+            sessionKey: from,
+            transport: LocalFixtureChatTransport(fixture: .appleReviewDemo),
+            transcriptCache: cache)
+        defer { model.detachTransport() }
+        model.replaceMessages([OpenClawChatMessage(
+            role: "user",
+            content: [OpenClawChatMessageContent(type: "text", text: "Source row")],
+            timestamp: nil,
+            transcriptMessageID: "from-row")])
+        model.input = "source draft"
+
+        model.syncSession(to: to)
+        XCTAssertEqual(cache.read.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(model.sessionKey, from)
+        XCTAssertEqual(model.messages.map(\.transcriptMessageID), ["from-row"])
+        XCTAssertEqual(model.input, "source draft")
+        await model.pendingCachedSelection?.task.value
+        XCTAssertEqual(model.sessionKey, to)
+        XCTAssertEqual(model.messages.map(\.transcriptMessageID), ["to-row"])
+        XCTAssertEqual(model.input, "")
+    }
+
     func testSwitchStartsTranscriptReadBeforeTheMainActorYields() {
         let cache = SwitchTranscriptCache()
         let model = OpenClawChatViewModel(

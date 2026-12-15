@@ -54,7 +54,6 @@ function withState(
 
 async function makeFixture() {
   const root = await tempDirs.make("openclaw-doctor-caller-mode-");
-  // Storage receipts need a real candidate inventory, not unrelated bundled Doctor runtimes.
   const bundledRoot = path.join(root, "extensions");
   const pluginRoot = path.join(bundledRoot, "candidate-plugin");
   fs.mkdirSync(pluginRoot, { recursive: true });
@@ -219,7 +218,6 @@ it.each([
             expect(Boolean(resolution.configDiagnostics)).toBe(malformed);
             const options = migrationOptions(cfg, env, state.home);
             const detected = await detectLegacyStateMigrations(options);
-            // Doctor's invalid-config gate is separate from its selected directory repair.
             const migration = malformed
               ? await migrateLegacyAgentDir(detected, () => 1234)
               : (

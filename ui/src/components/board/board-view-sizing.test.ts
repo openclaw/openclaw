@@ -105,7 +105,6 @@ describe("board widget sizing", () => {
     expect(applyOps).toHaveBeenLastCalledWith([resizeOp(6, 4, "auto")]);
     expect(card.style.height).toBe("");
     expect(view.querySelector("openclaw-board-widget-cell")!.widget).toBe(binding);
-    // The board cannot know the intrinsic height until the mounted document reports it.
     window.dispatchEvent(
       new MessageEvent("message", {
         source: frame.contentWindow,

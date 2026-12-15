@@ -5,8 +5,6 @@ import { en } from "./en.ts";
 
 const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
 
-// These actions are lazy; terminal guidance stays in en.ts so a retired chunk
-// cannot leave an update failure without its host-side recovery command.
 const enUpdateActions = {
   updates: {
     adminRequired: "You need admin access to change update settings or start an update.",
@@ -14,8 +12,6 @@ const enUpdateActions = {
     refreshUnreachable: "Couldn't reach the server",
     refreshBlocked: "Finish pending work first",
     campaign: en.updates.campaign,
-    // A campaign without a target restarts the Gateway to finish an earlier update's plugins.
-    // Only lazy update views format it, so this copy stays out of the boot catalog.
     finishing: {
       countdown: "Restarting in {time} to finish plugin updates",
       waitingForIdle: "Waiting for active work · restarting in {time} to finish plugin updates",
@@ -34,11 +30,15 @@ const enUpdateActions = {
       steps: "Installation steps",
       details: "Step details",
       noDetails: "No step details recorded yet.",
+      runningNoOutput: "Still running. This step has not recorded any output.",
+      runningNoOutputFor: "Running for {time}. This step has not recorded any output.",
       verification: "Verification checks",
       recordedVerification: "Verification at the time of the update",
       servingTarget: "The Gateway is now serving the update target.",
       report: "Update report",
       restarting: "Gateway restarting…",
+      restartScheduled: "Restart scheduled · the Gateway is still running",
+      waitingToRestart: "Waiting to restart",
       reconnecting: toastRun.reconnecting,
       progress: "{completed} of {total} phases complete",
       phase: toastRun.phase,
@@ -70,9 +70,12 @@ const enUpdateActions = {
         prepareUpdater: "Preparing the updater",
         snapshot: "Saving the recovery backup",
         fetch: "Downloading update revisions",
+        checkout: "Checking out the selected revision",
+        download: "Preparing the OpenClaw package",
         install: "Installing dependencies",
         update: "Installing OpenClaw",
         build: "Building OpenClaw",
+        buildIroh: "Building the OpenClaw ID transport",
         buildUi: "Building the web app",
         doctor: "Checking configuration and data",
       },
@@ -131,6 +134,7 @@ const enUpdateActions = {
     page: en.updates.page,
     error: en.updates.error,
     checkError: en.updates.checkError,
+    runStatusReadError: en.updates.runStatusReadError,
     status: en.updates.status,
     outcomeUnknown: en.updates.outcomeUnknown,
     triage: {

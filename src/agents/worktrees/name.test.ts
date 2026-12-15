@@ -17,6 +17,12 @@ describe("slugifyWorktreeTitle", () => {
     expect(slugifyWorktreeTitle(`${"a".repeat(63)} two`)).toBe("a".repeat(63));
   });
 
+  it("truncates a long title to a short branch slug at a word boundary", () => {
+    expect(slugifyWorktreeTitle("Fix the Publish button when the branch was renamed", 40)).toBe(
+      "fix-the-publish-button-when-the-branch",
+    );
+  });
+
   it("returns undefined when a title has no ASCII slug characters", () => {
     expect(slugifyWorktreeTitle("🦞 日本語")).toBeUndefined();
   });

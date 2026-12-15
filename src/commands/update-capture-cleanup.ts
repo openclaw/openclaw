@@ -1,4 +1,3 @@
-/** Original-state update and standalone Doctor captures in user-invoked cleanup. */
 import fs from "node:fs";
 import path from "node:path";
 import { readRootStructuredFileSync } from "@openclaw/fs-safe/json";
@@ -24,7 +23,6 @@ import type { RecoveryCleanupArtifact } from "./update-cleanup-types.js";
 
 type CaptureIdentity = { dev: bigint; ino: bigint };
 
-/** A verified healthy update supersedes the rollback sources it, or anything earlier, left behind. */
 export function isVerifiedSuccessfulUpdate(run: UpdateRunRecord): boolean {
   return (
     run.status === "succeeded" &&
@@ -37,7 +35,6 @@ export function isUnchangedUpdate(run: UpdateRunRecord): boolean {
   return run.status === "skipped" && run.reason === "already-current" && run.finishedAtMs !== null;
 }
 
-/** A rollback original is superseded after a later update succeeded or a verified one finished. */
 export function readCompletedUpdateHistory(env: NodeJS.ProcessEnv) {
   try {
     const completed = listUpdateRuns({ limit: 100, succeeded: true }, { env });
@@ -59,7 +56,6 @@ export function readCompletedUpdateHistory(env: NodeJS.ProcessEnv) {
       ),
     };
   } catch {
-    // Missing/unreadable update history cannot release rollback originals.
     return undefined;
   }
 }
@@ -88,11 +84,9 @@ function classifyCapture(
   if (recovery && isUpdateRecoveryPending(recovery)) {
     return { outcome: "protected", reason: "pending-update-recovery" };
   }
-  // A failure that never activated left the original state live; its copy restores nothing.
   if (isNeverActivatedFailedUpdate(run)) {
     return { outcome: "candidate", reason: "never-activated-update-capture" };
   }
-  // An already-current run finished without activating anything; its copy restores nothing.
   if (isUnchangedUpdate(run)) {
     return { outcome: "candidate", reason: "unchanged-update-capture" };
   }
@@ -100,8 +94,6 @@ function classifyCapture(
     fs.existsSync(path.join(directory, "manifest.json")) &&
     !fs.existsSync(path.join(directory, "manifest.json.partial"));
   const capture = run.origin.updateRecoveryCapture;
-  // A verified successful update that started after this failed run finished supersedes
-  // its sealed recovery source; other captures keep their existing rules below.
   if (
     sealed &&
     (run.status === "failed" || run.status === "rolled-back") &&
@@ -110,8 +102,6 @@ function classifyCapture(
   ) {
     return { outcome: "candidate", reason: "superseded-by-verified-update" };
   }
-  // A sealed baseline from a failed update is its manual recovery source until resolved.
-  // Succeeded and skipped (already-current) runs completed without needing it.
   if (
     sealed &&
     (run.status === "failed" || run.status === "rolled-back") &&
@@ -121,15 +111,12 @@ function classifyCapture(
   ) {
     return { outcome: "protected", reason: "unresolved-failed-update" };
   }
-  // An incomplete copy may still contain the only pre-failure bytes. A bare
-  // success label without Gateway verification cannot supersede that evidence.
   if ((sealed ? latestCompletedStartedAt : latestVerifiedStartedAt) > run.finishedAtMs) {
     return {
       outcome: "candidate",
       reason: sealed ? "superseded-update-capture" : "unsealed-update-capture",
     };
   }
-  // Its Gateway verified the migrated state, so the copy restores nothing that is still needed.
   if (isVerifiedSuccessfulUpdate(run)) {
     return { outcome: "candidate", reason: "verified-update-capture" };
   }
@@ -139,7 +126,6 @@ function classifyCapture(
   };
 }
 
-/** Lists every selected capture scope, including originals retained before state relocation. */
 export function collectUpdateCaptureInventory(params: {
   stateDir: string;
   env: NodeJS.ProcessEnv;
@@ -177,8 +163,6 @@ function collectCaptureRootInventory(params: {
   try {
     rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
   } catch (error) {
-    // An ancestor denying search permission fails this lstat before the
-    // readdir guard below can run; the root stays unreadable, not absent.
     if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
       artifacts.push({
         kind: "update-capture",
@@ -207,15 +191,12 @@ function collectCaptureRootInventory(params: {
     return { artifacts, identities };
   }
   const history = params.readHistory === false ? undefined : readCompletedUpdateHistory(params.env);
-  // Standalone retention reads every manifest; status first qualifies their total metadata cost.
   let rootEntries: readonly fs.Dirent[];
   try {
     rootEntries = params.scan
       ? [...params.scan.directory(root)]
       : fs.readdirSync(root, { withFileTypes: true });
   } catch (error) {
-    // A capture root this process may not read is not the absent root that
-    // release-by-absence would infer, so every capture inside it stays retained.
     if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
       artifacts.push({
         kind: "update-capture",
@@ -260,8 +241,6 @@ function collectCaptureRootInventory(params: {
         try {
           item.bytes = fs.lstatSync(directory).size;
         } catch (error) {
-          // A root that lists but denies search keeps stray files unmeasured,
-          // not fatal to the whole inventory.
           if (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM")) {
             throw error;
           }
@@ -275,7 +254,6 @@ function collectCaptureRootInventory(params: {
         : params.scan
           ? params.scan.logicalBytes(directory)
           : logicalBytes(directory);
-    // The producer names each capture by run id and marks it before staging any payload.
     if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(entry.name)) {
       continue;
     }
@@ -289,11 +267,8 @@ function collectCaptureRootInventory(params: {
           ?.isFile() === true;
     } catch (error) {
       if (isMissingPathError(error)) {
-        // An unmarked directory is not a capture; readable contents are not evidence of one.
         marked = false;
       } else if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
-        // A capture whose marker cannot be read stays protected, and the reader
-        // reports it as unreadable beside captures it can still verify.
         item.captureSource = entry.name.startsWith("doctor-") ? "doctor" : "update";
         item.detail = formatErrorMessage(error);
         continue;
@@ -321,8 +296,6 @@ function collectCaptureRootInventory(params: {
         if (incomplete) {
           item.detail =
             "No matching run; explicit retirement requires a later verified successful update and settled recovery.";
-          // Missing history is not success. Explicit retirement needs a verified
-          // successor newer than the capture, with no recovery still pending.
           if (
             !history.hasPendingRecovery &&
             history.latestVerifiedStartedAt > fs.lstatSync(directory).mtimeMs
@@ -333,7 +306,6 @@ function collectCaptureRootInventory(params: {
           }
           continue;
         }
-        // Sealed standalone originals remain under Doctor's retention policy.
         if (entry.name.startsWith("doctor-")) {
           continue;
         }
@@ -386,15 +358,10 @@ function collectCaptureRootInventory(params: {
   return { artifacts, identities };
 }
 
-/**
- * Removes whole capture and database snapshot directories. Caller holds the cleanup
- * maintenance lock and passes identities from the confirmed selection.
- */
 export async function retireUpdateCaptures(params: {
   selected: RecoveryCleanupArtifact[];
   identities: ReadonlyMap<string, CaptureIdentity>;
   assertCurrent: () => void;
-  /** Releases what the directory alone records; a failure keeps the directory. */
   beforeRemove?: (item: RecoveryCleanupArtifact) => Promise<void>;
   onProgress?: (item: RecoveryCleanupArtifact, index: number) => void;
 }): Promise<void> {
@@ -415,7 +382,6 @@ export async function retireUpdateCaptures(params: {
       }
       await params.beforeRemove?.(item);
       params.assertCurrent();
-      // The marker goes last: an interrupted removal stays attributed, so a rerun finishes it.
       for (const name of fs.readdirSync(item.path)) {
         if (name !== UPDATE_CAPTURE_PRIVACY_MARKER) {
           params.assertCurrent();

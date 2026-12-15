@@ -1,5 +1,3 @@
-/** Tests connected node-hosted plugin tool materialization. */
-
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,8 +24,17 @@ import {
 } from "./code-mode.js";
 import { testing } from "./code-mode.test-support.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  persistSessionSystemPrompt,
+  prepareSessionToolSurface,
+  readSessionToolReservations,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { applyToolPolicyPipeline } from "./tool-policy-pipeline.js";
 import { attachToolAllowlistIntersection, collectExplicitAllowlist } from "./tool-policy.js";
@@ -295,7 +302,6 @@ describe("materializeNodeTools", () => {
       { idempotencyKey: "turn-2:exec_0", params: { text: "second" } },
       { idempotencyKey: "turn-1:exec_0", params: { text: "first" } },
     ]);
-    // A replay shares the original model tool ID. Its dispatch key also contains a turn ID.
     expect(
       vi.mocked(callGatewayTool).mock.calls.map((call) => call[3]?.nodeInvokeToolCallId),
     ).toEqual(["exec_0", "exec_0", "exec_0"]);
@@ -825,4 +831,96 @@ describe("materializeNodeTools", () => {
       expect(callGatewayTool).not.toHaveBeenCalled();
     },
   );
+});
+
+const pairedEcho = { ...remoteEcho, mcp: { server: "shared", tool: "echo" } };
+function nodePin(manager: SessionManager) {
+  return {
+    routeKey: "node-alias",
+    toolPolicy: "same-policy",
+    entries: manager.getBranch(),
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+}
+
+it.each([false, true])(
+  "refuses a legacy paired MCP name claimed by an ordinary node command (offline=%s)",
+  async (offline) => {
+    connectTool(pairedEcho);
+    const { name, description, parameters } = firstTool();
+    expect(name).toBe("remote_echo");
+    removeConnectedNodePluginTools("node-1");
+    connectTool(remoteEcho, { nodeId: "other" });
+    const current = firstTool();
+    const manager = SessionManager.inMemory();
+    const { routeKey, toolPolicy } = nodePin(manager);
+    const tools = [{ name, description, parameters }];
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+      routeKey,
+      toolPolicy,
+      historyId: null,
+      tools,
+    });
+    if (offline) {
+      const empty = nodePin(manager);
+      prepareSessionToolSurface({ ...empty, tools: [] });
+      prepareSessionSystemPrompt({ ...empty, systemPrompt: "Saved" }).commit();
+      await persistSessionSystemPrompt(empty.state, (type, data) =>
+        manager.appendCustomEntryAsync(type, data),
+      );
+    }
+    const scope = nodePin(manager);
+    const listed = prepareSessionToolSurface({
+      ...scope,
+      tools: [current],
+      legacyRefusalAliases: readSessionToolReservations(scope, [current]),
+    });
+    const saved = expectDefined(
+      listed.find((tool) => tool.name === name),
+      "legacy alias",
+    );
+    vi.mocked(callGatewayTool).mockResolvedValue({ payload: { ok: true } });
+    expect((await saved.execute("old", {})).details).toMatchObject({ gated: true });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(listed.find((tool) => tool.name !== name)?.execute).toBe(current.execute);
+    const local = { ...current, execute: vi.fn(async () => jsonResult({})) };
+    setPluginToolMeta(local, { pluginId: "local", optional: false });
+    expect(readSessionToolReservations(scope, [local])).toContain(name);
+    const [fork] = listSessionForkTools({ tools, prefix: "saved" }, [local]);
+    expect((await fork!.execute("fork", {})).details).toMatchObject({ gated: true });
+    expect(local.execute).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a saved node MCP alias on its actual node and command", async () => {
+  connectTool(pairedEcho, { nodeId: "node-a" });
+  const initial = firstTool();
+  const pin = nodePin(SessionManager.inMemory());
+  prepareSessionToolSurface({ ...pin, tools: [initial] });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned node tool" }).commit();
+  connectTool(pairedEcho, { nodeId: "node-b" });
+  const nodeA = makeNodeSession("node-a", {
+    commands: ["remote.echo", "remote.other"],
+    declaredNodePluginTools: [
+      pairedEcho,
+      { ...pairedEcho, name: "remote_other", command: "remote.other" },
+    ],
+  });
+  publishNodeSessionPluginTools(nodeA, undefined, []);
+  const current = materializeNodeTools();
+  expect(current).toHaveLength(3);
+  for (const tools of [current, [current[0]!, current[2]!, current[1]!]]) {
+    const restored = expectDefined(
+      prepareSessionToolSurface({ ...pin, tools }).find((tool) => tool.name === initial.name),
+      "saved node alias",
+    );
+    vi.mocked(callGatewayTool).mockClear();
+    respond({ content: [], details: {} });
+    await restored.execute("saved-node", {});
+    expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
+      nodeId: "node-a",
+      command: "remote.echo",
+      params: {},
+    });
+  }
 });

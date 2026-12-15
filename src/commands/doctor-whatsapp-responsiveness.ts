@@ -36,7 +36,6 @@ function parsePsPidLine(line: string) {
   return { pid, command };
 }
 
-/** Lists local OpenClaw TUI processes without inferring their Gateway or activity. */
 function listLocalTuiProcesses(): LocalTuiProcess[] {
   if (process.platform === "win32") {
     return [];
@@ -68,7 +67,6 @@ function hasWhatsappEnabled(cfg: OpenClawConfig): boolean {
   return accounts.length === 0 || accounts.some((account) => account?.enabled !== false);
 }
 
-/** Collects read-only structured findings for WhatsApp responsiveness pressure. */
 export function collectWhatsappResponsivenessHealthFindings(params: {
   cfg: OpenClawConfig;
   status?: Pick<StatusSummary, "eventLoop"> | null;

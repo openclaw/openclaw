@@ -38,8 +38,6 @@ describe("line setup token alias", () => {
 });
 
 describe("LINE credential rotation", () => {
-  // The inline value wins over its file at resolution time, so a rotation that
-  // leaves it behind silently keeps using the credential it was meant to replace.
   const inlineFirst = () =>
     applyLineSetup({ channelAccessToken: "inline-token", channelSecret: "inline-secret" });
 

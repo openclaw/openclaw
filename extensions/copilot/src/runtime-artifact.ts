@@ -24,8 +24,6 @@ function runtimePlatform(): string {
 }
 
 async function resolveRuntimePackage(entryPath: string, packageName: string): Promise<string> {
-  // Resolve the SDK's own optional dependency afresh: require.resolve caches
-  // symlink targets, which would hide a replaced installation during validation.
   const lookupPaths = createRequire(entryPath).resolve.paths(packageName) ?? [];
   const packageRoot = lookupPaths
     .map((lookupPath) => path.join(lookupPath, packageName))
@@ -40,8 +38,6 @@ export async function captureCopilotRuntimeArtifact(env: NodeJS.ProcessEnv = pro
   binding: AgentHarnessRuntimeArtifactBinding;
   connection: StdioRuntimeConnection;
 }> {
-  // The SDK chooses its default transport from the host environment even when
-  // client-level env overrides are supplied. Never verify a different transport.
   const defaultConnection = process.env.COPILOT_SDK_DEFAULT_CONNECTION;
   if (defaultConnection && defaultConnection.toLowerCase() !== "stdio") {
     throw new Error("Copilot runtime artifact verification requires the stdio transport.");
@@ -55,8 +51,6 @@ export async function captureCopilotRuntimeArtifact(env: NodeJS.ProcessEnv = pro
   const platform = runtimePlatform();
   const packageName = `@github/copilot-sdk-${platform}`;
   const packageRoot = await resolveRuntimePackage(identity.entryPath, packageName);
-  // The SDK publishes its native runtime as an optional platform package. Pin
-  // that packaged executable through the SDK's public RuntimeConnection API.
   const executable = await fs.realpath(
     path.join(
       packageRoot,
@@ -71,8 +65,6 @@ export async function captureCopilotRuntimeArtifact(env: NodeJS.ProcessEnv = pro
     );
   }
   const runtimeFingerprint = await fingerprintCopilotPackage(packageRoot);
-  // Setup revalidation uses a fresh plugin generation with different capture
-  // paths. Identify the implementation bytes, not a temporary snapshot location.
   const entry = path.relative(identity.packageRoot, identity.entryPath).split(path.sep).join("/");
   const id = `copilot-sdk:${platform}:${entry}`;
   const fingerprint = createHash("sha256")

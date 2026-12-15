@@ -50,9 +50,7 @@ function BrowserDashboardWidgetContent(
     <Show when={scope()} keyed>
       {(binding) => {
         let dashboard: BrowserDashboard | undefined;
-        // A failed activation waits for explicit retry or a dashboard event.
         let failed = false;
-        // Command admission stays synchronous across user and event-driven requests.
         let pending = false;
         let refreshNeeded = false;
         let connected = true;
@@ -117,7 +115,6 @@ function BrowserDashboardWidgetContent(
           })();
           void setCompletion(task);
           state.publish();
-          // Consume the task even if its error slot has been disposed.
           await task.catch(() => undefined);
         }
         function activate() {

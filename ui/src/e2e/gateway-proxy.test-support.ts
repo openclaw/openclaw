@@ -56,7 +56,7 @@ export function createGatewayProxy(root: string, proxy: Record<string, ProxyOpti
     root,
     appType: "custom",
     logLevel: "error",
-    server: { host: "127.0.0.1", port: 0, proxy },
+    server: { host: "127.0.0.1", port: 0, cors: false, proxy },
   });
 }
 

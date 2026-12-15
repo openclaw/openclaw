@@ -7,7 +7,6 @@ import { Picker, type PickerParams, type PickerOption } from "./select-picker.ts
 import overlayStyles from "./solid/overlay.css?inline";
 import "../styles/base.css";
 
-// Geometry assertions measure the settled list, not the Select entry scale.
 document.documentElement.style.setProperty("--select-enter-duration", "0s");
 
 const options: PickerOption[] = [
@@ -373,7 +372,6 @@ describe("Picker", () => {
     const p = await mount({
       options: choices,
       value: "model-750",
-      // This fixed-width fixture exercises the navigation contract independently of sizing.
       windowed: () => "",
     });
     p.container.style.width = "420px";
@@ -400,7 +398,6 @@ describe("Picker", () => {
     await expectActive("model-752", 753);
     await p.key("ArrowUp");
     await expectActive("model-750", 751);
-    // Input editing retains Home/End; the list's keyboard surface navigates all rows.
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
       viewport.dispatchEvent(
@@ -412,7 +409,6 @@ describe("Picker", () => {
     await expectActive("model-999", 1000);
     await listKey("Home");
     await expectActive("model-0", 1);
-    // A printable key on the list moves into the search field instead of row typeahead.
     viewport.focus();
     await listKey("z");
     expect(document.activeElement).toBe(input);
@@ -542,7 +538,6 @@ describe("Picker", () => {
     expect(p.rows().map((row) => row.dataset.value)).toEqual(["fixture/aurora-large"]);
     expect(p.trigger.textContent).toContain("Anchor");
     expect(p.params.onChange).not.toHaveBeenCalled();
-    // Escape clears the query first and keeps the field; an empty field leaves Escape to the picker.
     p.picker.querySelector<HTMLInputElement>("input")!.focus();
     await p.key("Escape");
     expect(p.picker.querySelector<HTMLInputElement>("input")!.value).toBe("");

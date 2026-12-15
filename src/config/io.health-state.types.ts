@@ -28,7 +28,6 @@ export type ConfigHealthEntryChanges = {
   [Key in keyof ConfigHealthEntry]?: ConfigHealthEntry[Key] | null;
 };
 
-/** Exact persisted facts, separate from permissively decoded fingerprints. */
 export type ConfigHealthEntryBasis = Readonly<{
   lastKnownGoodJson: string | null;
   lastPromotedGoodJson: string | null;
@@ -38,11 +37,9 @@ export type ConfigHealthEntryBasis = Readonly<{
 
 export type ConfigHealthSnapshot = {
   state: ConfigHealthState;
-  /** Null means the read failed; an empty map proves there were no rows. */
   basis: Readonly<Record<string, ConfigHealthEntryBasis>> | null;
 };
 
-/** Unavailable includes missing read basis and writes whose outcome is unknown. */
 export type ConfigHealthUpdateResult = {
   status: "applied" | "conflict" | "unavailable";
 };

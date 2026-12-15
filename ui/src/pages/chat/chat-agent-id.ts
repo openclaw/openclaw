@@ -35,8 +35,6 @@ export function resolveChatAgentIdentity(
   const id = resolveChatAgentId(state);
   const roster = context.agents.state.agentsList;
   const agent = roster?.agents.find((entry) => entry.id === id);
-  // The pane's conversation owns identity, including direct links and split panes.
-  // Never borrow the globally selected agent while this target is loading or missing.
   const identity =
     !roster || agent
       ? (context.agentIdentity.get(id) ??

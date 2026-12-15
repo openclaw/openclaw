@@ -11,7 +11,6 @@ it("keeps Control UI runtime imports off the state database", () => {
   if (!files) {
     throw new Error("Cannot list Control UI import boundary sources");
   }
-  // Node/E2E harnesses may exercise real Gateway owners outside the browser.
   const entries = files.filter(
     (file) =>
       file.startsWith("ui/src/") &&

@@ -1,19 +1,3 @@
-/**
- * Synthetic legacy-conflict owner proof; no live Gateway or operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/exec-approvals-startup-measure.ts
- *   --prepare /scratch/frozen-owners --base-ref <commit>
- * Seed a production-shaped fixture with bench-gateway-startup.ts --case teamBoot
- * --team-scale --seed-only --fixture-root /scratch/team, then use --seed once.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/exec-approvals-startup-measure.ts
- *   --fixture-root /scratch/team --owner /scratch/frozen-owners/before.mjs
- *   --expect refused --output /scratch/before-1.json
- * Alternate before/after fresh processes at least five times; repeat before/before
- * for A/A controls. Imports, canonical reads, setup and cleanup are not timed.
- * First call and 100 warm calls are separate; filesystem caches are not evicted.
- * Acceptance is refusal -> diagnostic with exact source and canonical preservation.
- * Timing measures completed owner work, not a speedup against a failed Gateway boot.
- * Exact allocation covers the main V8 isolate; CPU covers this process and thread.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

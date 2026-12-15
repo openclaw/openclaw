@@ -377,8 +377,8 @@ describe("secrets CLI", () => {
     runSecretsConfigureInteractive.mockResolvedValue(
       createConfigureInteractiveResult({ changed: true }),
     );
-    confirm.mockResolvedValueOnce(true); // Apply this plan now?
-    confirm.mockResolvedValueOnce(false); // decline the irreversibility warning
+    confirm.mockResolvedValueOnce(true);
+    confirm.mockResolvedValueOnce(false);
 
     await runSecrets(["secrets", "configure"]);
 
@@ -486,6 +486,23 @@ describe("secrets CLI", () => {
         });
       },
       JSON.stringify(plan) + "\r\n",
+    );
+  });
+
+  it.each([
+    { scrubEnv: false },
+    { scrubAuthProfilesForProviderTargets: false },
+    { options: { scrubEnv: "false" } },
+  ])("rejects invalid scrub options before applying (%j)", async (options) => {
+    await withPlanFile(
+      async (planPath) => {
+        await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
+          "__exit__:1",
+        );
+        expect(runSecretsApply).not.toHaveBeenCalled();
+        expect(runtimeErrors.join("\n")).toContain("booleans inside plan.options");
+      },
+      JSON.stringify({ ...createManualSecretsPlan(), ...options }),
     );
   });
 

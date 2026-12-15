@@ -22,7 +22,6 @@ export async function startIrcTestServer(
     port,
     openSocketCount: () => sockets.size,
     close: async () => {
-      // Server.close waits for accepted peers; destroy them before awaiting listener shutdown.
       for (const socket of sockets) {
         socket.destroy();
       }
