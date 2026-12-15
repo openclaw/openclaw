@@ -15,6 +15,10 @@ import {
 } from "openclaw/plugin-sdk/channel-policy";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
+import {
+  createChannelHistoryEdits,
+  type ChannelHistoryEdit,
+} from "openclaw/plugin-sdk/reply-history";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,
@@ -28,7 +32,8 @@ import {
   resolveMattermostMonitorInboundAccess,
   shouldRetainMattermostSenderHistory,
 } from "./monitor-auth.js";
-import { buildMattermostEventPlan } from "./monitor-event-plan.js";
+import { resolveMattermostThreadSessionContext } from "./monitor-context.js";
+import { buildMattermostEventPlan, type MattermostEventPlan } from "./monitor-event-plan.js";
 import {
   matchesMattermostBotMention,
   normalizeMention,
@@ -53,22 +58,32 @@ import {
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
-export type MattermostHistoryEdit = {
-  historyKey: string;
-  scope: string;
-  senderId: string;
-  messageId: string;
-  body: string;
-  editedAt?: number;
-};
+export function buildMattermostPostPlan(
+  monitor: MattermostMonitorContext,
+  channelId: string,
+  post: MattermostIngressPost,
+  payload: MattermostEventPayload,
+) {
+  return buildMattermostEventPlan(monitor, {
+    channelId,
+    senderId: post.user_id,
+    postId: post.id,
+    threadRootId: normalizeOptionalString(post.root_id),
+    channelTypeFallback: payload.data?.channel_type,
+    teamId: payload.data?.team_id,
+    channelName: payload.data?.channel_name,
+    channelDisplay: payload.data?.channel_display_name,
+    dropLabel: "post",
+    retryChannelLookup: true,
+  });
+}
 
 export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
-  prepareHistoryEdit?: (
+  prepareEdit?: (
     post: MattermostIngressPost,
-    payload: MattermostEventPayload,
     lifecycle?: MattermostIngressLifecycle,
-  ) => ((edit: MattermostHistoryEdit) => Promise<boolean>) | undefined,
+  ) => ((edit: ChannelHistoryEdit) => Promise<boolean>) | undefined,
 ) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
@@ -80,20 +95,29 @@ export function createMattermostPostHandler(
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
   const channelHistories = new Map<string, HistoryEntry[]>();
-  const history = createChannelHistoryWindow({ historyMap: channelHistories, editable: true });
+  const history = createChannelHistoryWindow({ historyMap: channelHistories });
+  const edits = createChannelHistoryEdits(channelHistories);
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
   );
 
-  const recoverThread = createMattermostThreadBackfill({ monitor, channelHistories, historyLimit });
+  const recoverThread = createMattermostThreadBackfill({
+    monitor,
+    channelHistories,
+    historyLimit,
+    edits,
+  });
 
   return async (
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
-    batch?: MattermostIngressPost[],
-    historyEdits?: MattermostHistoryEdit[],
+    batch?: {
+      plan?: MattermostEventPlan;
+      posts?: MattermostIngressPost[];
+      edits: ChannelHistoryEdit[];
+    },
   ): Promise<{ kind: "deferred" } | void> => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
@@ -104,7 +128,7 @@ export function createMattermostPostHandler(
       monitor.logVerboseMessage("mattermost: drop post (missing message id)");
       return;
     }
-    const allMessageIds = batch?.map((entry) => entry.id) ?? [post.id];
+    const allMessageIds = batch?.posts?.map((entry) => entry.id) ?? [post.id];
     const senderId = post.user_id;
     if (senderId === botUserId) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
@@ -119,21 +143,9 @@ export function createMattermostPostHandler(
     if (isEdit && (!historyLimit || typeof post.message !== "string" || post.delete_at)) {
       return;
     }
-    const flushOriginal = isEdit
-      ? prepareHistoryEdit?.(post, payload, turnAdoptionLifecycle)
-      : undefined;
-    const eventPlan = await buildMattermostEventPlan(monitor, {
-      channelId,
-      senderId,
-      postId: post.id,
-      threadRootId: normalizeOptionalString(post.root_id),
-      channelTypeFallback: payload.data?.channel_type,
-      teamId: payload.data?.team_id,
-      channelName: payload.data?.channel_name,
-      channelDisplay: payload.data?.channel_display_name,
-      dropLabel: "post",
-      retryChannelLookup: true,
-    });
+    const attachEdit = isEdit ? prepareEdit?.(post, turnAdoptionLifecycle) : undefined;
+    const eventPlan =
+      batch?.plan ?? (await buildMattermostPostPlan(monitor, channelId, post, payload));
     if (!eventPlan) {
       return;
     }
@@ -196,10 +208,19 @@ export function createMattermostPostHandler(
         body: pendingBody,
         editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
       };
-      if (await flushOriginal?.(edit)) {
+      if (!thread.effectiveReplyToId) {
+        const root = resolveMattermostThreadSessionContext({
+          baseSessionKey: route.sessionKey,
+          kind,
+          threadRootId: post.id,
+          replyToMode: "off",
+        });
+        edits.edit({ ...edit, historyKey: root.sessionKey });
+      }
+      if (await attachEdit?.(edit)) {
         return { kind: "deferred" } as const;
       }
-      history.edit(edit);
+      edits.edit(edit);
       return;
     }
     const commandBody = normalizeMention(rawText, botUsername).trim();
@@ -210,34 +231,32 @@ export function createMattermostPostHandler(
       sessionKey,
     });
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
-    const recordPendingHistory = (target = history) => {
+    const prepareHistory = () => {
       const trimmed = pendingBody.trim();
-      if (!historyKey || !trimmed) {
-        return pendingBody;
-      }
       const entry = {
         sender: senderName,
         body: trimmed,
         timestamp: post.create_at ?? undefined,
         messageId: post.id,
       };
-      target.recordEditable({
-        limit: historyLimit,
-        historyKey,
+      return edits.prepare({
+        historyKey: historyKey ?? "",
         senderId,
         scope: channelId,
         editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
-        parts: batch?.map((item) => ({
+        parts: batch?.posts?.map((item) => ({
           messageId: item.id,
           body: item.message?.trim() ?? "",
           editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
         })),
         entry,
+        edits: batch?.edits,
       });
-      for (const edit of historyEdits ?? []) {
-        target.edit(edit);
+    };
+    const recordPendingHistory = () => {
+      if (historyKey && pendingBody.trim()) {
+        history.record({ historyKey, limit: historyLimit, entry: prepareHistory() });
       }
-      return entry.body;
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
       cfg,
@@ -474,14 +493,7 @@ export function createMattermostPostHandler(
     }
 
     const mediaList = await resolveMattermostMedia(fileIds);
-    const modelText = historyEdits?.length
-      ? recordPendingHistory(
-          createChannelHistoryWindow({
-            historyMap: new Map<string, HistoryEntry[]>(),
-            editable: true,
-          }),
-        )
-      : rawText;
+    const modelText = batch?.edits.length ? prepareHistory().body : rawText;
     const bodySource = oncharTriggered
       ? stripOncharPrefix(modelText, oncharPrefixes).stripped
       : modelText;
@@ -500,7 +512,7 @@ export function createMattermostPostHandler(
       );
       return;
     }
-    const bodyForAgent = bodyText || rawText;
+    const bodyForAgent = bodyText || modelText;
     core.channel.activity.record({
       channel: "mattermost",
       accountId: account.accountId,
@@ -558,7 +570,7 @@ export function createMattermostPostHandler(
     );
     const selectedHistory = new Set(historyKey ? turnHistories.get(historyKey) : []);
     const capturedHistory = historyKey
-      ? createChannelHistoryWindow({ historyMap: channelHistories })
+      ? history
           .capture({ historyKey, limit: historyLimit })
           .filter((recording) => selectedHistory.has(recording.entry))
       : [];
@@ -653,6 +665,15 @@ export function createMattermostPostHandler(
       historyLimit,
       channelHistories,
       capturedHistory,
+      pendingGroupHistory:
+        historyKey && kind !== "direct"
+          ? edits.pendingGroupHistory(
+              historyKey,
+              historyLimit,
+              inboundHistory,
+              turnHistories.get(historyKey),
+            )
+          : undefined,
       pinnedMainDmOwner,
       botLoopProtection,
       turnAdoptionLifecycle,

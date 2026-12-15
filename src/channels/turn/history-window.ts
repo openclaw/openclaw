@@ -8,9 +8,6 @@ import {
 } from "../../auto-reply/reply/history.js";
 import type { HistoryEntry, HistoryEntryRecording } from "../../auto-reply/reply/history.types.js";
 
-type HistoryPart = { messageId?: string; body: string; editedAt?: number };
-type EditSource = { senderId: string; scope: string; parts: HistoryPart[] };
-
 export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
   record: (params: { historyKey: string; entry?: T | null; limit: number }) => T[];
   recordWithMedia: (
@@ -34,79 +31,13 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
   }) => void;
 };
 
-type ChannelHistoryCapture<T extends HistoryEntry> = {
+export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
+  historyMap: Map<string, T[]>;
+}): ChannelHistoryWindow<T> & {
   capture: (params: { historyKey: string; limit: number }) => HistoryEntryRecording<T>[];
-};
-
-type EditableChannelHistoryWindow<T extends HistoryEntry> = ChannelHistoryWindow<T> & {
-  recordEditable: (params: {
-    historyKey: string;
-    limit: number;
-    entry: T;
-    scope: string;
-    senderId: string;
-    editedAt?: number;
-    parts?: HistoryPart[];
-  }) => void;
-  edit: (params: {
-    historyKey: string;
-    scope: string;
-    senderId: string;
-    messageId: string;
-    body: string;
-    editedAt?: number;
-  }) => void;
-};
-
-export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
-  historyMap: Map<string, T[]>;
-  editable: true;
-}): EditableChannelHistoryWindow<T> & ChannelHistoryCapture<T>;
-export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
-  historyMap: Map<string, T[]>;
-  editable?: false;
-}): ChannelHistoryWindow<T> & ChannelHistoryCapture<T>;
-export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
-  historyMap: Map<string, T[]>;
-  editable?: boolean;
-}): EditableChannelHistoryWindow<T> & ChannelHistoryCapture<T> {
+} {
   const { historyMap } = params;
-  const sources = new WeakMap<T, EditSource>();
   return {
-    recordEditable: ({ historyKey, limit, entry, scope, senderId, editedAt, parts }) => {
-      const entries = recordChannelHistoryEntryIfEnabled({ historyMap, historyKey, limit, entry });
-      if (entries.length) {
-        sources.set(entry, {
-          scope,
-          senderId,
-          parts: parts?.map((part) => ({ ...part })) ?? [
-            { messageId: entry.messageId, body: entry.body, editedAt },
-          ],
-        });
-      }
-    },
-    edit: ({ historyKey, scope, senderId, messageId, body, editedAt }) => {
-      for (const entry of historyMap.get(historyKey) ?? []) {
-        const source = sources.get(entry);
-        if (!source || source.scope !== scope || source.senderId !== senderId) {
-          continue;
-        }
-        const part = source.parts.find((item) => item.messageId === messageId);
-        if (!part) {
-          continue;
-        }
-        if (part.editedAt && (editedAt ?? 0) <= part.editedAt) {
-          return;
-        }
-        part.body = body;
-        part.editedAt = editedAt;
-        entry.body = source.parts
-          .map((item) => item.body)
-          .filter(Boolean)
-          .join("\n");
-        return;
-      }
-    },
     record: (recordParams) => recordChannelHistoryEntryIfEnabled({ ...recordParams, historyMap }),
     recordWithMedia: (recordParams) =>
       recordChannelHistoryEntryWithMedia({ ...recordParams, historyMap }),
@@ -120,5 +51,125 @@ export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry
       buildChannelInboundHistory({ ...historyParams, historyMap }),
     capture: (captureParams) => captureChannelHistoryEntries({ ...captureParams, historyMap }),
     clear: (clearParams) => clearChannelHistoryIfEnabled({ ...clearParams, historyMap }),
+  };
+}
+
+type HistoryPart = { messageId?: string; body: string; editedAt?: number };
+export type ChannelHistoryEdit = HistoryPart & {
+  historyKey: string;
+  scope: string;
+  senderId: string;
+  messageId: string;
+};
+
+export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]>) {
+  const owner = Symbol("channel-history");
+  const sources = new WeakMap<
+    HistoryEntry,
+    {
+      senderId: string;
+      scope: string;
+      parts: HistoryPart[];
+      entry: HistoryEntry;
+    }
+  >();
+  type Window = () => readonly HistoryEntry[];
+  const windows = new Map<string, Set<Window>>();
+
+  function apply(entry: HistoryEntry, edit: ChannelHistoryEdit) {
+    const source = sources.get(entry);
+    if (!source || source.scope !== edit.scope || source.senderId !== edit.senderId) {
+      return;
+    }
+    const part = source.parts.find((item) => item.messageId === edit.messageId);
+    if (!part || (part.editedAt && (edit.editedAt ?? 0) <= part.editedAt)) {
+      return;
+    }
+    part.body = edit.body;
+    part.editedAt = edit.editedAt;
+    source.entry.body = source.parts
+      .map((item) => item.body)
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  return {
+    prepare(params: {
+      historyKey: string;
+      entry: HistoryEntry;
+      scope: string;
+      senderId: string;
+      parts?: HistoryPart[];
+      editedAt?: number;
+      edits?: ChannelHistoryEdit[];
+    }) {
+      const { entry, scope, senderId, parts, editedAt } = params;
+      sources.set(entry, {
+        entry,
+        scope,
+        senderId,
+        parts: parts ?? [{ messageId: entry.messageId, body: entry.body, editedAt }],
+      });
+      for (const edit of params.edits ?? []) {
+        if (edit.historyKey === params.historyKey) {
+          apply(entry, edit);
+        }
+      }
+      return entry;
+    },
+    edit(edit: ChannelHistoryEdit) {
+      for (const row of historyMap.get(edit.historyKey) ?? []) {
+        apply(row, edit);
+      }
+      for (const pending of windows.get(edit.historyKey) ?? []) {
+        for (const row of pending()) {
+          apply(row, edit);
+        }
+      }
+    },
+    hasQueuedHistory: (key: string) => windows.has(key),
+    pendingGroupHistory(
+      key: string,
+      limit: number,
+      entries: HistoryEntry[] | undefined,
+      selected = historyMap.get(key),
+    ) {
+      if (!entries?.length || !selected) {
+        return undefined;
+      }
+      const rows = selected.slice(-entries.length);
+      const senders = new WeakMap<HistoryEntry, readonly string[]>();
+      entries.forEach((entry, index) => {
+        const source = sources.get(rows[index]!);
+        if (source) {
+          sources.set(entry, source);
+        }
+        senders.set(entry, source ? [source.senderId] : []);
+      });
+      return {
+        owner,
+        key,
+        limit,
+        rowCount: entries.length,
+        senders,
+        includesSender: () => false,
+        retainQueuedRows(pending: Window, until: AbortSignal) {
+          const active = windows.get(key) ?? new Set<Window>();
+          windows.set(key, active);
+          active.add(pending);
+          until.addEventListener(
+            "abort",
+            () => {
+              active.delete(pending);
+              if (!active.size) {
+                windows.delete(key);
+              }
+            },
+            { once: true },
+          );
+          return (entry: HistoryEntry) => sources.get(entry)?.entry.body ?? entry.body;
+        },
+      };
+    },
   };
 }

@@ -367,14 +367,11 @@ export function createChannelIngressQueue<
     }
     return { kind: "pending", duplicate: true, record: requiredRecord<TPayload, TMetadata>(row) };
   };
-  const serializeEvent = (
-    event: Parameters<NonNullable<Queue["enqueueBatch"]>>[0][number] & { preserveOrder?: boolean },
-  ) => ({
+  const serializeEvent = (event: Parameters<NonNullable<Queue["enqueueBatch"]>>[0][number]) => ({
     id: idFrom(event.id),
     payloadJson: JSON.stringify(event.payload),
     metadataJson: event.metadata === undefined ? null : JSON.stringify(event.metadata),
     receivedAt: event.receivedAt ?? now(),
-    ...(event.preserveOrder ? { preserveOrder: true } : {}),
     laneKey: event.laneKey,
   });
   const enqueueBatch = async (
@@ -412,7 +409,6 @@ export function createChannelIngressQueue<
     return result!;
   };
   return {
-    receiptTimeSource: options.receiptTimeSource,
     enqueue,
     enqueueBatch,
     enqueueBatchAuthorized: (events, authorizedOptions) => {
@@ -523,7 +519,6 @@ export function createChannelIngressQueue<
         queueName,
         id: idFrom(id),
         now: resubmitOptions?.resubmittedAt ?? now(),
-        receiptTimeSource: options.receiptTimeSource,
       });
       switch (result.kind) {
         case "not-found":

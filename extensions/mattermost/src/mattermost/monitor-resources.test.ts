@@ -1,13 +1,11 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMattermostClient } from "./client.js";
-import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import {
   createMattermostMonitorResources,
   formatMattermostInboundMediaText,
   formatMattermostPendingMediaText,
 } from "./monitor-resources.js";
-import type { MattermostMonitorContext } from "./monitor-types.js";
 
 const fetchMattermostChannel = vi.hoisted(() => vi.fn());
 const fetchMattermostUser = vi.hoisted(() => vi.fn());
@@ -284,65 +282,15 @@ it.each(
   },
 );
 
-it.each([503, 404])(
-  "preserves the outcome of an expired channel lookup returning HTTP %s",
-  async (status) => {
-    const actual = await vi.importActual<typeof import("./client.js")>("./client.js");
-    fetchMattermostChannel.mockImplementation(actual.fetchMattermostChannel);
-    const channel = { id: "chan-1", type: "O" };
-    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
-    let responseStatus = 200;
-    await withServer(
-      (_req, res) => {
-        res.writeHead(responseStatus, { "content-type": "application/json" });
-        res.end(JSON.stringify(responseStatus === 200 ? channel : { message: "lookup failed" }));
-      },
-      async (baseUrl) => {
-        const resources = createResources({
-          client: createMattermostClient({
-            baseUrl,
-            botToken: "test-token",
-            allowPrivateNetwork: true,
-          }),
-        });
-        await expect(resources.resolveChannelInfo(channel.id)).resolves.toEqual(channel);
-        now.mockReturnValue(310_001);
-        responseStatus = status;
-        const monitor = {
-          resources,
-          account: { accountId: "default", config: {} },
-          cfg: {},
-          core: {
-            channel: {
-              routing: { resolveAgentRoute: () => ({ sessionKey: "room", agentId: "main" }) },
-            },
-          },
-          logVerboseMessage: () => {},
-        } as unknown as MattermostMonitorContext;
-        await expect(
-          buildMattermostEventPlan(monitor, {
-            channelId: channel.id,
-            senderId: "alice",
-            channelTypeFallback: "O",
-            teamId: "team",
-            dropLabel: "post",
-            retryChannelLookup: true,
-          }),
-        ).resolves.toMatchObject({ kind: "channel", teamId: "team" });
-
-        if (status === 503) {
-          await expect(
-            resources.resolveChannelInfo(channel.id, { retryTransientErrors: true }),
-          ).rejects.toThrow("Mattermost API 503");
-        } else {
-          await expect(resources.resolveChannelInfo(channel.id)).resolves.toBeNull();
-        }
-        responseStatus = 200;
-        await expect(resources.resolveChannelInfo(channel.id)).resolves.toEqual(channel);
-      },
-    );
-  },
-);
+it("retries transient post lookups without changing other channel lookups", async () => {
+  const resources = createResources();
+  const failure = new Error("Mattermost API 503: unavailable");
+  fetchMattermostChannel.mockRejectedValue(failure);
+  await expect(resources.resolveChannelInfo("chan-1")).resolves.toBeNull();
+  await expect(resources.resolveChannelInfo("chan-1", { retryTransientErrors: true })).rejects.toBe(
+    failure,
+  );
+});
 
 it("bounds the channel cache without refreshing insertion order on reads", async () => {
   fetchMattermostChannel.mockImplementation(async (_client, id: string) => ({ id }));

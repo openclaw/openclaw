@@ -8,11 +8,13 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeNullableString as nonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeNullableString as nonEmptyString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
-import { extractMSTeamsConversationMessageId, normalizeMSTeamsConversationId } from "./inbound.js";
-import { msteamsIngressReceiptTimeSource } from "./ingress-receipt.js";
+import { resolveMSTeamsConversation } from "./monitor-handler/inbound-facts.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -87,11 +89,9 @@ function inspectMSTeamsIngressActivity(activity: MSTeamsIngressActivity): {
   };
 }
 
-function parseClaimedActivity(
-  payload: MSTeamsIngressPayload,
-  claimedId: string,
-): MSTeamsIngressActivity {
+export function parseClaimedActivity(payload: unknown): MSTeamsIngressActivity {
   if (
+    !isRecord(payload) ||
     payload.version !== MSTEAMS_INGRESS_VERSION ||
     typeof payload.rawActivity !== "string" ||
     !Number.isFinite(payload.receivedAt)
@@ -118,17 +118,10 @@ function parseClaimedActivity(
     );
   }
   const parsed = activity as MSTeamsIngressActivity;
-  const facts = inspectMSTeamsIngressActivity(parsed);
-  if (!facts) {
+  if (!isDispatchableActivity(parsed)) {
     throw new MSTeamsIngressPayloadError(
       "unsupported-activity",
       "Microsoft Teams ingress row is not a message, edit or adaptive-card activity.",
-    );
-  }
-  if (facts.eventId !== claimedId) {
-    throw new MSTeamsIngressPayloadError(
-      "invalid-activity",
-      "Microsoft Teams activity id changed after durable admission.",
     );
   }
   return parsed;
@@ -139,9 +132,9 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     options.queue ??
     getMSTeamsRuntime().state.openChannelIngressQueue<MSTeamsIngressPayload>({
       accountId: options.accountId,
-      receiptTimeSource: msteamsIngressReceiptTimeSource,
     });
   const liveContexts = new Map<string, MSTeamsTurnContext>();
+  let sequence = 0;
   const monitor = createChannelIngressMonitor<
     MSTeamsIngressActivity,
     Omit<MSTeamsIngressPayload, "version">,
@@ -155,7 +148,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
         receivedAt,
         rawActivity: JSON.stringify(activity),
       }),
-      deserialize: (_body, { claim }) => parseClaimedActivity(claim.payload, claim.id),
+      deserialize: (_body, { claim }) => parseClaimedActivity(claim.payload),
       encode: ({ body }) => ({ version: MSTEAMS_INGRESS_VERSION, ...body }),
       decode: (payload) => ({
         version: payload.version,
@@ -183,21 +176,10 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleBeforeRepump: false,
     waitForDeliveryIdleOnStop: false,
     drain: {
-      deferredLaneOccupancy: "release",
+      receiptTieBreaker: (metadata) => (typeof metadata === "number" ? metadata : 0),
       deriveLaneKey: (record) => {
         try {
-          const activity = parseClaimedActivity(record.payload, record.id);
-          const rawConversationId = activity.conversation?.id ?? "";
-          const threadId =
-            activity.conversation?.conversationType === "channel"
-              ? (extractMSTeamsConversationMessageId(rawConversationId) ?? activity.replyToId)
-              : undefined;
-          return JSON.stringify([
-            "msteams",
-            options.accountId,
-            normalizeMSTeamsConversationId(rawConversationId),
-            threadId ?? null,
-          ]);
+          return resolveMSTeamsConversation(parseClaimedActivity(record.payload)).historyKey;
         } catch {
           return record.laneKey;
         }
@@ -239,7 +221,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       };
       let result: Awaited<ReturnType<typeof monitor.admit>>;
       try {
-        result = await monitor.admit(activity, { facts });
+        result = await monitor.admit(activity, { facts, tieMetadata: ++sequence });
       } catch (error) {
         uninstallLiveContext();
         throw error;

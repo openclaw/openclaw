@@ -1,6 +1,8 @@
 export type { HistoryEntry, HistoryMediaEntry } from "../auto-reply/reply/history.types.js";
 export {
   createChannelHistoryWindow,
+  createChannelHistoryEdits,
+  type ChannelHistoryEdit,
   type ChannelHistoryWindow,
 } from "../channels/turn/history-window.js";
 export {

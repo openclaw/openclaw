@@ -178,45 +178,30 @@ describe("channel ingress monitor", () => {
     });
   });
 
-  it("does not open a lazy queue for ignored input", async () => {
-    const queue = vi.fn(() => {
-      throw new Error("ignored input must not open storage");
-    });
-    const monitor = createMonitor(queue, vi.fn(), { inspect: () => null });
-    try {
-      await expect(monitor.admit({ id: "ignored", lane: "a", text: "ignored" })).resolves.toEqual({
-        kind: "ignored",
-      });
-      expect(queue).not.toHaveBeenCalled();
-    } finally {
-      await monitor.stop();
-    }
-  });
-
-  it("keeps mixed receipt times in order and ages retries from actual admission", async () => {
+  it("recovers the entire committed batch after an acknowledgment fails", async () => {
     await withQueue(async (queue) => {
-      let now = 100;
-      const delivered: string[] = [];
-      const monitor = createMonitor(
-        queue,
-        (raw) => {
-          delivered.push(raw.id);
-          if (raw.id === "third") {
-            throw new Error("retryable");
-          }
+      const monitor = createMonitor(queue, vi.fn(), {
+        onDurableAdmission: () => {
+          throw new Error("lost acknowledgment");
         },
-        { now: () => now, retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 1 } },
-      );
-      const event = (id: string) => ({ id, lane: "a", text: id });
-      await monitor.admitBatch([event("first"), event("second")]);
-      await monitor.admit(event("third"));
-      await monitor.admit(event("later"), { receivedAt: 101 });
-      now = 101;
-      monitor.start();
-      await monitor.waitForIdle();
+      });
+      await expect(
+        monitor.admitBatch([
+          { id: "first", lane: "a", text: "one" },
+          { id: "second", lane: "a", text: "two" },
+        ]),
+      ).rejects.toThrow("lost acknowledgment");
       await monitor.stop();
-      expect(delivered).toEqual(["first", "second", "third", "later"]);
-      expect(await queue.listFailed?.()).toMatchObject([{ id: "third", receivedAt: 100 }]);
+
+      const delivered: string[] = [];
+      const restarted = createMonitor(queue, (raw) => {
+        delivered.push(raw.id);
+      });
+      restarted.start();
+      await restarted.waitForIdle();
+      await restarted.stop();
+      expect(delivered).toEqual(["first", "second"]);
+      expect(await queue.listPending()).toEqual([]);
     });
   });
 

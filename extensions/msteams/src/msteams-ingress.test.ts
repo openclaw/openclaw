@@ -41,7 +41,6 @@ function activity({
     recipient: { id: "bot-1", name: "Bot" },
     conversation: { id: conversationId, conversationType },
     channelId: "msteams",
-    receiptTimeSource: { version: 1, rawField: "rawActivity" },
     serviceUrl: "https://smba.trafficmanager.net/emea/",
     ...overrides,
   };
@@ -84,7 +83,6 @@ beforeEach(async () => {
   stateDir = await fs.realpath(created);
   queue = createChannelIngressQueueForTests<IngressPayload>({
     channelId: "msteams",
-    receiptTimeSource: { version: 1, rawField: "rawActivity" },
     accountId: "app-id",
     stateDir,
   });
@@ -231,7 +229,7 @@ describe("Microsoft Teams durable ingress", () => {
     expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ text: "original" });
   });
 
-  it("keeps dedicated non-edit workflows outside the journal", async () => {
+  it("journals only message turns and adaptive-card agent turns", async () => {
     const ingress = makeIngress(vi.fn());
     for (const [id, type, name] of [
       ["message", "message"],
@@ -248,147 +246,6 @@ describe("Microsoft Teams durable ingress", () => {
       ["adaptive", "message"],
     );
   });
-
-  it("replays a pending edit without consuming its original message identity", async () => {
-    const edit = {
-      ...activity({ id: "edited-message", type: "messageUpdate" }),
-      channelData: { eventType: "editMessage" },
-    };
-    const dispatch = vi.fn<IngressDispatch>();
-    const beforeRestart = makeIngress(dispatch);
-    await beforeRestart.accept(edit);
-    await beforeRestart.stop();
-    const ingress = makeIngress(dispatch);
-    ingress.start();
-    await ingress.accept(activity({ id: "edited-message" }));
-    await waitForVerdict("edited-message", "completed");
-    await ingress.accept(edit);
-    await ingress.accept(activity({ id: "edited-message" }));
-    await ingress.stop();
-    expect(dispatch.mock.calls.map(([entry]) => [entry.id, entry.type])).toEqual([
-      ["edited-message", "messageUpdate"],
-      ["edited-message", "message"],
-    ]);
-  });
-
-  it.each(["fresh", "stored"] as const)(
-    "orders equivalent conversation forms behind a %s activity",
-    async (source) => {
-      const entered = createDeferred<void>();
-      const release = createDeferred<void>();
-      const otherLane = createDeferred<void>();
-      const finished = createDeferred<void>();
-      const observed: string[] = [];
-      let day = "Tuesday";
-      const ingress = makeIngress(async (incoming, lifecycle) => {
-        if (incoming.id === "correction") {
-          entered.resolve();
-          await release.promise;
-          day = "Wednesday";
-        } else if (incoming.id === "question") {
-          observed.push(day);
-          finished.resolve();
-        } else {
-          otherLane.resolve();
-        }
-        await lifecycle.onAdopted();
-      });
-      const correction = activity({
-        id: "correction",
-        conversationType: "channel",
-        conversationId: "19:room@thread.tacv2;messageid=root",
-      });
-      if (source === "stored") {
-        await queue.enqueue(
-          correction.id!,
-          { version: 1, receivedAt: Date.now(), rawActivity: JSON.stringify(correction) },
-          { laneKey: correction.conversation!.id },
-        );
-      } else {
-        await ingress.accept(correction);
-      }
-      ingress.start();
-      try {
-        await entered.promise;
-        await ingress.accept(
-          activity({
-            id: "question",
-            conversationType: "channel",
-            conversationId: "19:room@thread.tacv2",
-            replyToId: "root",
-          }),
-        );
-        await ingress.accept(activity({ id: "other", conversationId: "another-room" }));
-        await otherLane.promise;
-        const claim = (await queue.listClaims()).find((row) => row.id === correction.id);
-        expect(claim).toMatchObject({
-          laneKey: correction.conversation!.id,
-          payload: { rawActivity: JSON.stringify(correction) },
-        });
-        release.resolve();
-        await finished.promise;
-        await ingress.stop();
-        expect(observed).toEqual(["Wednesday"]);
-        expect(await queue.listPending({ limit: "all" })).toEqual([]);
-        expect(await queue.listFailed?.()).toEqual([]);
-      } finally {
-        release.resolve();
-      }
-    },
-  );
-
-  it.each(["channel", "groupChat", "personal"])(
-    "keeps %s retries in their logical thread scope",
-    async (conversationType) => {
-      const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
-      const delivered: string[] = [];
-      let attempts = 0;
-      const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
-      const ingress = makeIngress(async (incoming, lifecycle) => {
-        delivered.push(incoming.id!);
-        if (incoming.id === "root-a" && attempts++ === 0) {
-          throw new Error("temporary dispatch outage");
-        }
-        await lifecycle.onAdopted();
-      });
-      const result = factory.mock.results[0];
-      factory.mockRestore();
-      if (result?.type !== "return") {
-        throw new Error("Microsoft Teams ingress did not create its ingress monitor");
-      }
-      const monitor = result.value;
-      const rootA = activity({
-        id: "root-a",
-        conversationType,
-        conversationId: "room;messageid=rootA",
-      });
-      await ingress.accept(rootA);
-      ingress.start();
-      await monitor.waitForIdle();
-      expect(await queue.listPending()).toEqual([
-        expect.objectContaining({ id: "root-a", attempts: 1, laneKey: "room;messageid=rootA" }),
-      ]);
-      await ingress.accept(
-        activity({ id: "root-b", conversationType, conversationId: "room;messageid=rootB" }),
-      );
-      await monitor.waitForIdle();
-      expect(delivered).toEqual(conversationType === "channel" ? ["root-a", "root-b"] : ["root-a"]);
-      await ingress.accept(
-        activity({ id: "alias-a", conversationType, conversationId: "room", replyToId: "rootA" }),
-      );
-      await monitor.waitForIdle();
-      expect(delivered).toEqual(conversationType === "channel" ? ["root-a", "root-b"] : ["root-a"]);
-      now.mockReturnValue(11_001);
-      monitor.requestDrain();
-      await monitor.waitForIdle();
-      expect(delivered).toEqual(
-        conversationType === "channel"
-          ? ["root-a", "root-b", "root-a", "alias-a"]
-          : ["root-a", "root-a", "root-b", "alias-a"],
-      );
-      expect(await queue.listPending()).toEqual([]);
-    },
-  );
 
   it("dead-letters malformed persisted JSON without dispatch", async () => {
     await queue.enqueue(
@@ -415,68 +272,53 @@ describe("Microsoft Teams durable ingress", () => {
     expect(verdict).toMatchObject({ kind: "failed", record: { reason: "authentication-failed" } });
   });
 
-  it.each([
-    { deferred: false, capacity: 8 },
-    { deferred: true, capacity: 16 },
-  ])(
-    "caps active deliveries across repeated drain pumps (deferred: $deferred)",
-    async ({ deferred, capacity }) => {
-      const deliveryGate = createDeferred<void>();
-      let active = 0;
-      let maxActive = 0;
-      const dispatch = vi.fn(async (_activity, lifecycle) => {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        if (deferred) {
-          lifecycle.onDeferred();
-        } else {
-          await lifecycle.onAdopted();
-        }
-        try {
-          await deliveryGate.promise;
-          if (deferred) {
-            await lifecycle.onAdopted();
-          }
-        } finally {
-          active -= 1;
-        }
-      });
-      const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
-      const ingress = makeIngress(dispatch);
-      const result = factory.mock.results[0];
-      factory.mockRestore();
-      if (result?.type !== "return") {
-        throw new Error("Microsoft Teams ingress did not create its ingress monitor");
-      }
-      const monitor = result.value;
-      ingress.start();
+  it("caps active deliveries across repeated drain pumps", async () => {
+    const deliveryGate = createDeferred<void>();
+    let active = 0;
+    let maxActive = 0;
+    const dispatch = vi.fn(async (_activity, lifecycle) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await lifecycle.onAdopted();
       try {
-        for (let index = 0; index < capacity; index += 1) {
-          await ingress.accept(
-            activity({ id: `activity-concurrency-${index}`, conversationId: `lane-${index}` }),
-          );
-        }
-        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(capacity));
-        await monitor.waitForPumpIdle();
-        await ingress.accept(activity({ id: "activity-next", conversationId: "lane-next" }));
-        await monitor.waitForPumpIdle();
-
-        expect(dispatch).toHaveBeenCalledTimes(capacity);
-        expect(maxActive).toBe(capacity);
-        expect(await queue.listClaims()).toHaveLength(deferred ? capacity : 0);
-        expect(await queue.listPending()).toEqual([
-          expect.objectContaining({ id: "activity-next", laneKey: "lane-next" }),
-        ]);
-
-        deliveryGate.resolve();
-        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(capacity + 1));
-        expect(maxActive).toBe(capacity);
+        await deliveryGate.promise;
       } finally {
-        deliveryGate.resolve();
-        await monitor.waitForIdle();
+        active -= 1;
       }
-    },
-  );
+    });
+    const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
+    const ingress = makeIngress(dispatch);
+    const result = factory.mock.results[0];
+    factory.mockRestore();
+    if (result?.type !== "return") {
+      throw new Error("Microsoft Teams ingress did not create its ingress monitor");
+    }
+    const monitor = result.value;
+    ingress.start();
+    try {
+      for (let index = 0; index < 8; index += 1) {
+        await ingress.accept(
+          activity({ id: `activity-concurrency-${index}`, conversationId: `lane-${index}` }),
+        );
+      }
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(8));
+      await monitor.waitForPumpIdle();
+      await ingress.accept(activity({ id: "activity-concurrency-8", conversationId: "lane-8" }));
+      await monitor.waitForPumpIdle();
+
+      expect(dispatch).toHaveBeenCalledTimes(8);
+      expect(maxActive).toBe(8);
+      expect(await queue.listPending()).toEqual([
+        expect.objectContaining({ id: "activity-concurrency-8", laneKey: "lane-8" }),
+      ]);
+
+      deliveryGate.resolve();
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(9));
+      expect(maxActive).toBe(8);
+    } finally {
+      deliveryGate.resolve();
+    }
+  });
 
   it("waits for active delivery to finish before stopping", async () => {
     const deliveryGate = createDeferred<void>();

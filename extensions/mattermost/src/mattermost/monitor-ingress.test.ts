@@ -79,7 +79,6 @@ function startMonitor(
 function createQueue(directory: string, accountId: string): MattermostIngressQueue {
   return createChannelIngressQueueForTests<MattermostIngressPayload>({
     channelId: "mattermost",
-    receiptTimeSource: { version: 1, rawField: "rawEvent" },
     accountId,
     stateDir: directory,
   });

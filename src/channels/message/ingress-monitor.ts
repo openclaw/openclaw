@@ -258,11 +258,11 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             ...lifecycle,
             admission: "exclusive",
             onAdopted: () => settleLifecycle(() => lifecycle.onAdopted(), false),
-            onDeferred: () => {
+            onDeferred: (canJoinBatch) => {
               handedOff = true;
               deferredHandoff = true;
               trackDeferredClaim();
-              lifecycle.onDeferred();
+              lifecycle.onDeferred(canJoinBatch);
               releaseStartCapacity();
             },
             onAdoptionFinalizing: () => {
@@ -560,22 +560,21 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     scheduleDrainIdleWake,
   });
 
+  let lastReceivedAt: number | undefined;
   const scheduleAdmission = async <T>(
-    work: (admitOptions: ChannelIngressAdmissionContext) => Promise<T>,
-    admitOptions?: { receivedAt?: number },
+    work: (admitOptions: ChannelIngressAdmissionContext<TMetadata>) => Promise<T>,
+    admitOptions?: { receivedAt?: number; tieMetadata?: TMetadata },
   ): Promise<T> => {
     assertAdmissionOpen("durable");
-    const receipt = {
-      receivedAt: admitOptions?.receivedAt ?? now(),
-      ...(options.drain.orderBy !== "id" && admitOptions?.receivedAt === undefined
-        ? { preserveOrder: true }
-        : {}),
-    };
+    const receivedAt = admitOptions?.receivedAt ?? now();
+    const metadata = receivedAt === lastReceivedAt ? admitOptions?.tieMetadata : undefined;
+    lastReceivedAt = receivedAt;
     let needsDrain = false;
     const admission = admissionTail.then(() =>
       withAdmissionClaimLock(() =>
         work({
-          receipt,
+          receivedAt,
+          metadata,
           onDurablyAdmitted: (alreadyClaimed) => {
             needsDrain ||= !alreadyClaimed;
           },
@@ -646,7 +645,11 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     },
     admit: (
       raw: TRaw,
-      admitOptions?: { receivedAt?: number; facts?: ChannelIngressMonitorFacts },
+      admitOptions?: {
+        receivedAt?: number;
+        facts?: ChannelIngressMonitorFacts;
+        tieMetadata?: TMetadata;
+      },
     ) =>
       scheduleAdmission(async (sharedOptions) => {
         const [result] = await admitRawBatch([raw], {

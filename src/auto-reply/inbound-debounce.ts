@@ -22,23 +22,19 @@ export function resolveInboundDebounceMs(params: {
   );
 }
 
-type InboundDebounceAdmissionResult = void | { error: unknown };
-
 type DebounceBuffer<T> = {
   items: T[];
   timeout: ReturnType<typeof setTimeout> | null;
   debounceMs: number;
   flushDeadlineMs: number;
   releaseReady: () => void;
-  task: Promise<InboundDebounceAdmissionResult>;
+  task: Promise<void>;
 };
 
 type InboundDebounceFlush = {
   admission: Promise<void>;
   completion: Promise<void>;
 };
-
-const failedAdmissions = new WeakMap<Promise<void>, { error: unknown }>();
 
 type InboundDebounceAdmissionLifecycleInput = {
   abortSignal?: AbortSignal;
@@ -74,12 +70,6 @@ function createInboundDebounceFlush(params: {
     admitted = true;
     resolveAdmission();
   };
-  const markFailed = (error: unknown) => {
-    if (!admitted) {
-      failedAdmissions.set(admission, { error });
-      markAdmitted();
-    }
-  };
   const source = params.lifecycle;
   const lifecycle: InboundDebounceAdmissionLifecycle = {
     abortSignal: source?.abortSignal ?? new AbortController().signal,
@@ -102,7 +92,7 @@ function createInboundDebounceFlush(params: {
           try {
             await source.onFailed?.(error);
           } finally {
-            markFailed(error);
+            markAdmitted();
           }
         }
       : undefined,
@@ -119,11 +109,8 @@ function createInboundDebounceFlush(params: {
   )
     .catch(async (error: unknown) => {
       const failure = toErrorObject(error, "Inbound debounce dispatch failed");
-      if (!admitted) {
-        if (lifecycle.onFailed) {
-          await Promise.allSettled([lifecycle.onFailed(failure)]);
-        }
-        markFailed(failure);
+      if (!admitted && lifecycle.onFailed) {
+        await Promise.allSettled([lifecycle.onFailed(failure)]);
       }
       throw failure;
     })
@@ -149,31 +136,12 @@ export type InboundDebounceCreateParams<T> = {
   onCancel?: (items: T[]) => void;
 };
 
-export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>): {
-  enqueue: (item: T) => Promise<void>;
-  shouldBuffer: (item: T) => boolean;
-  flushKey: (key: string) => Promise<void>;
-  flushMatching?: (key: string, matches: (item: T) => boolean) => Promise<void>;
-  prepareFlushMatching?: (key: string, matches: (item: T) => boolean) => () => Promise<void>;
-  updatePendingMatching?: (
-    key: string,
-    matches: (item: T) => boolean,
-    update: (item: T) => void,
-  ) => boolean;
-  cancelKey: (key: string) => boolean;
-  drain: () => Promise<void>;
-} {
+export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>) {
   const buffers = new Map<string, DebounceBuffer<T>>();
   const pendingBuffers = new Map<string, Set<DebounceBuffer<T>>>();
-  const pendingImmediate = new Map<
-    string,
-    Set<{ items: T[]; task?: Promise<InboundDebounceAdmissionResult> }>
-  >();
+  const pendingImmediate = new Map<string, Set<T[]>>();
   const keyChains = new Map<string, Promise<void>>();
-  const activeCompletions = new Map<
-    Promise<InboundDebounceAdmissionResult>,
-    { items: T[]; admission: Promise<InboundDebounceAdmissionResult> }
-  >();
+  const activeCompletions = new Set<Promise<void>>();
   const defaultDebounceMs = resolveNonNegativeIntegerOption(params.debounceMs, 0);
   const maxTrackedKeys = Math.max(1, Math.trunc(params.maxTrackedKeys ?? DEFAULT_MAX_TRACKED_KEYS));
 
@@ -219,22 +187,21 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
       }
     } catch (err) {
       reportFlushError(err, items);
-      return { error: err };
+      return;
     }
     let reported = false;
     const reportOnce = (err: unknown) => {
-      if (!reported) {
-        reported = true;
-        reportFlushError(err, items);
+      if (reported) {
+        return;
       }
-      return { error: err };
+      reported = true;
+      reportFlushError(err, items);
     };
-    const admission = flush.admission.then(() => failedAdmissions.get(flush.admission), reportOnce);
+    const admission = flush.admission.catch(reportOnce);
     const completion = flush.completion.catch(reportOnce);
-    const outcome = Promise.race([admission, completion]);
-    activeCompletions.set(completion, { items, admission: outcome });
+    activeCompletions.add(completion);
     void completion.then(() => activeCompletions.delete(completion));
-    return outcome;
+    await Promise.race([admission, completion]);
   };
 
   const untrackKeyTask = (key: string, settled: Promise<void>) => {
@@ -243,13 +210,10 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
   };
 
-  const enqueueKeyTask = (key: string, task: () => Promise<InboundDebounceAdmissionResult>) => {
+  const enqueueKeyTask = (key: string, task: () => Promise<void>) => {
     const previous = keyChains.get(key);
     const next = previous ? previous.then(task) : task();
-    const settled = next.then(
-      () => undefined,
-      () => undefined,
-    );
+    const settled = next.catch(() => undefined);
     keyChains.set(key, settled);
     void settled.then(() => untrackKeyTask(key, settled));
     return next;
@@ -257,23 +221,18 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
 
   const enqueueImmediate = (key: string, item: T) => {
     const items = [item];
-    const pending =
-      pendingImmediate.get(key) ??
-      new Set<{ items: T[]; task?: Promise<InboundDebounceAdmissionResult> }>();
-    const entry: { items: T[]; task?: Promise<InboundDebounceAdmissionResult> } = { items };
-    pending.add(entry);
+    const pending = pendingImmediate.get(key) ?? new Set<T[]>();
+    pending.add(items);
     pendingImmediate.set(key, pending);
-    entry.task = enqueueKeyTask(key, async () => {
-      pending.delete(entry);
+    return enqueueKeyTask(key, async () => {
+      pending.delete(items);
       if (pending.size === 0) {
         pendingImmediate.delete(key);
       }
       if (items.length > 0) {
-        return runFlush(items);
+        await runFlush(items);
       }
-      return undefined;
     });
-    return entry.task;
   };
 
   const detachBuffer = (key: string, buffer: DebounceBuffer<T>) => {
@@ -286,64 +245,11 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
   };
 
-  const flushBuffer = (key: string, buffer: DebounceBuffer<T>) => {
+  const flushBuffer = async (key: string, buffer: DebounceBuffer<T>) => {
     detachBuffer(key, buffer);
     buffer.releaseReady();
-    return buffer.task;
+    await buffer.task;
   };
-
-  const updatePendingMatching = (
-    key: string,
-    matches: (item: T) => boolean,
-    update: (item: T) => void,
-  ): boolean => {
-    let found = false;
-    for (const pending of [
-      ...(pendingBuffers.get(key) ?? []),
-      ...(pendingImmediate.get(key) ?? []),
-    ]) {
-      for (const item of pending.items) {
-        if (matches(item)) {
-          update(item);
-          found = true;
-        }
-      }
-    }
-    return found;
-  };
-
-  const prepareFlushMatching = (key: string, matches: (item: T) => boolean) => {
-    const tasks: Promise<InboundDebounceAdmissionResult>[] = [];
-    for (const buffer of pendingBuffers.get(key) ?? []) {
-      if (buffer.items.some(matches)) {
-        tasks.push(buffer.task);
-      }
-    }
-    for (const entry of pendingImmediate.get(key) ?? []) {
-      if (entry.task && entry.items.some(matches)) {
-        tasks.push(entry.task);
-      }
-    }
-    for (const active of activeCompletions.values()) {
-      if (active.items.some((item) => params.buildKey(item) === key && matches(item))) {
-        tasks.push(active.admission);
-      }
-    }
-    return async () => {
-      const buffer = buffers.get(key);
-      if (buffer && tasks.includes(buffer.task)) {
-        void flushBuffer(key, buffer);
-      }
-      for (const result of await Promise.all(tasks)) {
-        if (result) {
-          throw result.error;
-        }
-      }
-    };
-  };
-
-  const flushMatching = async (key: string, matches: (item: T) => boolean) =>
-    prepareFlushMatching(key, matches)();
 
   const flushKey = async (key: string) => {
     const buffer = buffers.get(key);
@@ -365,7 +271,7 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
       cancelItems(canceledItems);
       buffer.releaseReady();
     }
-    for (const { items } of pendingImmediate.get(key) ?? []) {
+    for (const items of pendingImmediate.get(key) ?? []) {
       if (items.length > 0) {
         cancelItems(items.splice(0));
       }
@@ -458,9 +364,9 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
         pendingBuffers.delete(key);
       }
       if (buffer.items.length === 0) {
-        return undefined;
+        return;
       }
-      return runFlush(buffer.items);
+      await runFlush(buffer.items);
     });
     const buffer: DebounceBuffer<T> = {
       items: [item],
@@ -487,18 +393,9 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
 
   const drain = async () => {
     while (keyChains.size > 0 || activeCompletions.size > 0) {
-      await Promise.all([...keyChains.values(), ...activeCompletions.keys()]);
+      await Promise.all([...keyChains.values(), ...activeCompletions]);
     }
   };
 
-  return {
-    enqueue,
-    shouldBuffer,
-    flushKey,
-    flushMatching,
-    prepareFlushMatching,
-    updatePendingMatching,
-    cancelKey,
-    drain,
-  };
+  return { enqueue, shouldBuffer, flushKey, cancelKey, drain };
 }

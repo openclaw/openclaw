@@ -43,7 +43,6 @@ import type {
   ChannelIngressQueueClaim,
   ChannelIngressQueueRecord,
 } from "./ingress-queue.types.js";
-import { readChannelIngressReceipt } from "./ingress-receipt.js";
 import {
   createIngressRetryPolicy,
   type IngressNonRetryableFailure,
@@ -95,6 +94,7 @@ export type CreateChannelIngressDrainOptions<
   onLog?: (message: string) => void;
   abortSignal?: AbortSignal;
   orderBy?: "received" | "id";
+  receiptTieBreaker?: (metadata: TMetadata | undefined) => number;
   scanLimit?: number;
   startLimit?: number;
   prioritizePending?: (record: ChannelIngressQueueRecord<TPayload, TMetadata>) => boolean;
@@ -233,10 +233,9 @@ export function createChannelIngressDrainOwner<
       await releaseClaim(claim, { recordAttempt: false });
       return;
     }
-    const receipt = readChannelIngressReceipt(claim.payload, queue.receiptTimeSource);
     const disposition = retry.failure({
       err,
-      event: receipt ? { ...claim, receivedAt: receipt.receivedAt } : claim,
+      event: claim,
       formatError,
       resolveNonRetryableFailure: (failure) =>
         resolveQueueCapDropFailure(failure, options.resolveNonRetryableFailure),
@@ -360,7 +359,10 @@ export function createChannelIngressDrainOwner<
         clearStallTimer(state);
         await state.settleOnce(() => completeClaimWithRetry(state.claim));
       },
-      onDeferred: () => {
+      onDeferred: (canJoinBatch) => {
+        if (canJoinBatch && state.occupiesLane) {
+          state.canJoinBatch = canJoinBatch;
+        }
         if (state.phase !== "dispatching") {
           return;
         }
@@ -414,6 +416,7 @@ export function createChannelIngressDrainOwner<
     laneKey: string,
     ready?: Promise<void>,
     admittedLaneKey?: string,
+    isBatchOpen?: () => boolean,
   ): ActiveHandlerState<TPayload, TMetadata> => {
     const abortController = new AbortController();
     const state = {
@@ -431,8 +434,13 @@ export function createChannelIngressDrainOwner<
     } as ActiveHandlerState<TPayload, TMetadata>;
     state.settleOnce = createIngressSettleOwner(state, removeActive);
     activeByClaim.set(activeClaimKey(claim), state);
-    laneOwnerByKey.set(laneKey, state);
     const lifecycle = createLifecycle(state);
+    if (isBatchOpen) {
+      lifecycle.isBatchOpen = isBatchOpen;
+      state.occupiesLane = false;
+    } else {
+      laneOwnerByKey.set(laneKey, state);
+    }
     if (!ready) {
       armStallWatchdog(state);
     }
@@ -569,6 +577,12 @@ export function createChannelIngressDrainOwner<
     }
 
     const { pending, claims } = await readUnsettled();
+    const tieBreaker = options.receiptTieBreaker;
+    if (tieBreaker && pending.length > 1 && orderBy === "received") {
+      pending.sort(
+        (a, b) => a.receivedAt - b.receivedAt || tieBreaker(a.metadata) - tieBreaker(b.metadata),
+      );
+    }
     const activeLaneKeys = new Set(laneOwnerByKey.keys());
     const claimedLaneKeys = new Set(
       claims
@@ -576,7 +590,9 @@ export function createChannelIngressDrainOwner<
           const state = activeByClaim.get(activeClaimKey(claim));
           return !(
             state?.phase === "deferred" &&
-            !state.occupiesLane &&
+            (state.canJoinBatch ||
+              (!state.occupiesLane &&
+                (deferredLaneOccupancy === "release" || laneOwnerByKey.has(state.laneKey)))) &&
             !state.settlement &&
             !state.settlementFailure &&
             !state.guillotined &&
@@ -587,11 +603,12 @@ export function createChannelIngressDrainOwner<
     );
     const retryDelayedLaneKeys = new Set<string>();
     const pendingLaneKeys = new Set<string>();
+    const pendingLanes = pending.map(laneKeyFor);
     const retryDelayed = new Uint8Array(pending.length);
     const currentTime = now();
     let retryAt: number | undefined;
     for (const [index, event] of pending.entries()) {
-      const laneKey = laneKeyFor(event);
+      const laneKey = pendingLanes[index]!;
       if (retry.delay(event, options.retryPolicy, now()) > 0) {
         retryDelayed[index] = 1;
         if (!pendingLaneKeys.has(laneKey)) {
@@ -610,13 +627,15 @@ export function createChannelIngressDrainOwner<
       ...retryDelayedLaneKeys,
     ]);
 
-    for (const event of pending) {
-      if (shouldStop()) {
-        break;
-      }
-      const laneKey = laneKeyFor(event);
-      if (await supersedeActiveIfNeeded(event, laneKey)) {
-        blockedLaneKeys.delete(laneKey);
+    if (options.shouldSupersedePending) {
+      for (const [index, event] of pending.entries()) {
+        if (shouldStop()) {
+          break;
+        }
+        const laneKey = pendingLanes[index]!;
+        if (await supersedeActiveIfNeeded(event, laneKey)) {
+          blockedLaneKeys.delete(laneKey);
+        }
       }
     }
 
@@ -625,14 +644,34 @@ export function createChannelIngressDrainOwner<
           .map((event, index) => [index, event, Number(prioritizePending(event))] as const)
           .toSorted((left, right) => right[2] - left[2])
       : pending.entries();
+    pendingLaneKeys.clear();
     let started = 0;
     for (const [index, event] of candidates) {
       if (shouldStop() || started >= startLimit) {
         break;
       }
-      const selectedLaneKey = laneKeyFor(event);
-      if (retryDelayed[index] === 1 || blockedLaneKeys.has(selectedLaneKey)) {
+      const selectedLaneKey = pendingLanes[index]!;
+      const owner = laneOwnerByKey.get(selectedLaneKey);
+      if (retryDelayed[index] === 1) {
+        if (owner?.canJoinBatch) {
+          claimedLaneKeys.add(selectedLaneKey);
+        }
         continue;
+      }
+      const next = !pendingLaneKeys.has(selectedLaneKey);
+      if (blockedLaneKeys.has(selectedLaneKey)) {
+        if (
+          !owner?.canJoinBatch ||
+          claimedLaneKeys.has(selectedLaneKey) ||
+          retryDelayedLaneKeys.has(selectedLaneKey)
+        ) {
+          continue;
+        }
+        if (!owner.canJoinBatch(event, next)) {
+          pendingLaneKeys.add(selectedLaneKey);
+          continue;
+        }
+        claimedLaneKeys.add(selectedLaneKey);
       }
       const claimLaneKey =
         event.laneKey === undefined
@@ -654,6 +693,20 @@ export function createChannelIngressDrainOwner<
       }
       const laneKey = laneKeyFor(claimed);
       const existing = laneOwnerByKey.get(laneKey);
+      if (owner?.canJoinBatch) {
+        const isBatchOpen = () =>
+          laneOwnerByKey.get(laneKey) === owner &&
+          !owner.settlement &&
+          isPreAdoptionState(owner) &&
+          owner.canJoinBatch?.(claimed, next) === true;
+        if (!isBatchOpen()) {
+          await queue.release(claimed, { recordAttempt: false });
+          continue;
+        }
+        runClaimed(claimed, laneKey, undefined, undefined, isBatchOpen);
+        started += 1;
+        continue;
+      }
       if (existing && existing.phase !== "settled") {
         if (await supersedeActiveIfNeeded(claimed, laneKey)) {
           blockedLaneKeys.delete(laneKey);

@@ -6,14 +6,12 @@ import {
   resolveMattermostGatewayAuthBypassPaths,
 } from "./channel-config-shared.js";
 import { MattermostChannelConfigSchema } from "./config-surface.js";
-import { mattermostIngressReceiptTimeSource } from "./ingress-receipt.js";
 import { isMattermostConfigured, type ResolvedMattermostAccount } from "./mattermost/accounts.js";
 import { mattermostSetupContract } from "./setup-core.js";
 import { mattermostSetupWizard } from "./setup-surface.js";
 
 export const mattermostSetupPlugin: ChannelPlugin<ResolvedMattermostAccount> = {
   id: "mattermost",
-  ingressReceiptTimeSource: mattermostIngressReceiptTimeSource,
   meta: mattermostMeta,
   capabilities: {
     chatTypes: ["direct", "channel", "group", "thread"],

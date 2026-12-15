@@ -132,36 +132,42 @@ export function buildMSTeamsConversationReference(
   };
 }
 
-export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
-  const activity = entry.context.activity;
+export function resolveMSTeamsConversation(activity: MSTeamsTurnContext["activity"]) {
   const conversation = activity.conversation;
   const rawConversationId = conversation?.id ?? "";
   const conversationId = normalizeMSTeamsConversationId(rawConversationId);
   const conversationMessageId = extractMSTeamsConversationMessageId(rawConversationId);
   const conversationType = conversation?.conversationType ?? "personal";
   const isChannel = conversationType === "channel";
-  const teamId = activity.channelData?.team?.id;
   const threadId = isChannel ? (conversationMessageId ?? activity.replyToId) : undefined;
+  return {
+    conversationId,
+    conversationMessageId,
+    conversationType,
+    isChannel,
+    threadId,
+    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
+  };
+}
+
+export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
+  const activity = entry.context.activity;
+  const scope = resolveMSTeamsConversation(activity);
   const advertisedMedia = resolveMSTeamsAdvertisedMedia(entry.attachments);
-  const conversationRef = buildMSTeamsConversationReference(activity, threadId);
+  const conversationRef = buildMSTeamsConversationReference(activity, scope.threadId);
 
   return {
     ...entry,
     activity,
     from: activity.from,
-    conversation,
+    conversation: activity.conversation,
     rawBody: entry.text,
     advertisedMedia,
     quoteInfo: extractMSTeamsQuoteInfo(entry.attachments),
     htmlSummary: summarizeMSTeamsHtmlAttachments(entry.attachments),
-    conversationId,
-    conversationMessageId,
-    conversationType,
-    isChannel,
-    teamId,
-    graphChannelId: activity.channelData?.channel?.id?.trim() || conversationId,
-    threadId,
-    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
+    ...scope,
+    teamId: activity.channelData?.team?.id,
+    graphChannelId: activity.channelData?.channel?.id?.trim() || scope.conversationId,
     conversationRef,
   };
 }

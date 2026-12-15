@@ -310,8 +310,6 @@ function installRuntime(
               await params.onFlush([entry], createTestInboundDebounceFlush).completion;
             },
             flushKey: async () => {},
-            prepareFlushMatching: () => async () => {},
-            updatePendingMatching: () => false,
             cancelKey: () => false,
             drain: async () => {},
           })),
@@ -729,18 +727,22 @@ describe("mattermost inbound user posts", () => {
     expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
-  it("retries an edit when the original fails during channel lookup", async () => {
+  it("retries an edit when the original fails during sender lookup", async () => {
     const lookup = Promise.withResolvers<typeof publicChannel>();
-    const failure = new Error("channel temporarily unavailable");
+    const failure = new Error("sender temporarily unavailable");
+    mockState.resolveUserInfo.mockRejectedValueOnce(failure);
     mockState.resolveChannelInfo
       .mockResolvedValueOnce(publicChannel)
-      .mockReturnValueOnce(lookup.promise)
-      .mockRejectedValueOnce(failure);
+      .mockReturnValueOnce(lookup.promise);
     installRuntime(testConfig, undefined, { inboundDebounceMs: 1000, createInboundDebouncer });
     const provider = await openMonitor();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await emitMattermostChannelPost(provider.socket, { id: "note", message: "Sunday" });
+      await emitMattermostChannelPost(provider.socket, {
+        id: "note",
+        message: "Sunday",
+        senderName: "",
+      });
       const edit = mattermostPostEvent({ id: "note", message: "Monday" });
       await provider.socket.emitMessage({ ...edit, event: "post_edited" });
       const received = mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
@@ -753,221 +755,6 @@ describe("mattermost inbound user posts", () => {
       vi.useRealTimers();
     }
   });
-
-  it("uses a corrected quiet note in the same pending batch", async () => {
-    const config = mattermostConfig({ chatmode: "oncall" });
-    let drain = async () => {};
-    installRuntime(config, undefined, {
-      inboundDebounceMs: 1000,
-      createInboundDebouncer: (params) => {
-        const debouncer = createInboundDebouncer(params);
-        drain = debouncer.drain;
-        return debouncer;
-      },
-    });
-    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
-    const provider = await openMonitor(config);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await emitMattermostChannelPost(provider.socket, { id: "note", message: "Tuesday" });
-      await vi.advanceTimersByTimeAsync(200);
-      const edit = mattermostPostEvent({ id: "note", message: "Thursday" });
-      for (const [message, editAt] of [
-        ["Thursday", 2000],
-        ["Wednesday", 1000],
-      ] as const) {
-        const post = { ...JSON.parse(edit.data.post), message, edit_at: editAt };
-        await provider.socket.emitMessage({
-          ...edit,
-          event: "post_edited",
-          data: { ...edit.data, post: JSON.stringify(post) },
-        });
-        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
-      }
-      expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
-      await emitMattermostChannelPost(provider.socket, {
-        id: "question",
-        message: "@openclaw When?",
-      });
-      await vi.advanceTimersByTimeAsync(1000);
-      await drain();
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
-      const ctx = mockState.dispatchInboundMessage.mock.calls[0]?.[0].ctx;
-      expect(ctx.BodyForAgent).toBe("Thursday\nWhen?");
-      expect(ctx.Body).not.toContain("Tuesday");
-      expect(ctx.CommandBody).toBe("Tuesday\nWhen?");
-      expect(ctx.MessageSids).toEqual(["note", "question"]);
-    } finally {
-      await provider.stop();
-      vi.useRealTimers();
-    }
-  });
-
-  it("projects edits into one addressed pending message", async () => {
-    const config = mattermostConfig({ chatmode: "oncall" });
-    let drain = async () => {};
-    installRuntime(config, undefined, {
-      inboundDebounceMs: 1000,
-      createInboundDebouncer: (params) => {
-        const debouncer = createInboundDebouncer(params);
-        drain = debouncer.drain;
-        return debouncer;
-      },
-    });
-    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
-    const provider = await openMonitor(config);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await emitMattermostChannelPost(provider.socket, {
-        id: "question",
-        message: "@openclaw first",
-      });
-      await vi.advanceTimersByTimeAsync(200);
-      const edit = mattermostPostEvent({ id: "question", message: "/reset" });
-      for (const [message, editAt] of [
-        ["/reset", 2000],
-        ["older", 1000],
-      ] as const) {
-        const post = { ...JSON.parse(edit.data.post), message, edit_at: editAt };
-        await provider.socket.emitMessage({
-          ...edit,
-          event: "post_edited",
-          data: { ...edit.data, post: JSON.stringify(post) },
-        });
-        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
-      }
-      await vi.advanceTimersByTimeAsync(799);
-      expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await drain();
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
-      const ctx = mockState.dispatchInboundMessage.mock.calls[0]?.[0].ctx;
-      expect(ctx.BodyForAgent).toBe("/reset");
-      expect(ctx.CommandBody).toBe("first");
-      expect(ctx.WasMentioned).toBe(true);
-      expect(ctx.MessageSid).toBe("question");
-    } finally {
-      await provider.stop();
-      vi.useRealTimers();
-    }
-  });
-
-  it.each([true, false])(
-    "preserves the pending deadline and ordinary batch through an accepted edit (addressed: %s)",
-    async (addressed) => {
-      const config = mattermostConfig({ chatmode: "oncall" });
-      let drain = async () => {};
-      installRuntime(config, undefined, {
-        inboundDebounceMs: 1000,
-        createInboundDebouncer: (params) => {
-          const debouncer = createInboundDebouncer(params);
-          drain = debouncer.drain;
-          return debouncer;
-        },
-      });
-      mockState.dispatchInboundMessage.mockResolvedValue(undefined);
-      const provider = await openMonitor(config);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const first = addressed ? "@openclaw first" : "Sunday";
-        await emitMattermostChannelPost(provider.socket, { id: "first", message: first });
-        await vi.advanceTimersByTimeAsync(200);
-        const edit = mattermostPostEvent({ id: "first", message: "Monday" });
-        await provider.socket.emitMessage({ ...edit, event: "post_edited" });
-        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
-        expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
-        if (addressed) {
-          await emitMattermostChannelPost(provider.socket, {
-            id: "second",
-            message: "@openclaw second",
-          });
-          await vi.advanceTimersByTimeAsync(1000);
-        } else {
-          await vi.advanceTimersByTimeAsync(800);
-        }
-        await drain();
-        if (addressed) {
-          expect(
-            mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx.MessageSids),
-          ).toEqual([["first", "second"]]);
-        } else {
-          expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
-          await emitMattermostChannelPost(provider.socket, {
-            id: "ask",
-            message: "@openclaw when?",
-          });
-          await vi.advanceTimersByTimeAsync(1000);
-          await drain();
-          expect(
-            mockState.dispatchInboundMessage.mock.calls
-              .at(-1)?.[0]
-              .ctx.InboundHistory?.map((entry: { body: string }) => entry.body),
-          ).toEqual(["Monday"]);
-        }
-      } finally {
-        await provider.stop();
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it.each(["missing-text", "direct", "denied", "history-disabled"])(
-    "keeps a pending batch intact when an edit is ignored: %s",
-    async (reason) => {
-      const config = mattermostConfig(
-        {
-          historyLimit: reason === "history-disabled" ? 0 : undefined,
-          groupPolicy: "allowlist",
-          groupAllowFrom: ["alice"],
-          dangerouslyAllowNameMatching: true,
-          dmPolicy: "allowlist",
-          allowFrom: ["user-1"],
-        },
-        { channels: { defaults: { contextVisibility: "allowlist" } } },
-      );
-      let drain = async () => {};
-      installRuntime(config, undefined, {
-        inboundDebounceMs: 1000,
-        createInboundDebouncer: (params) => {
-          const debouncer = createInboundDebouncer(params);
-          drain = debouncer.drain;
-          return debouncer;
-        },
-      });
-      if (reason === "direct") {
-        mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, type: "D" });
-      }
-      mockState.dispatchInboundMessage.mockResolvedValue(undefined);
-      const provider = await openMonitor(config);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        await emitMattermostChannelPost(provider.socket, { id: "first", message: "first" });
-        const edit = mattermostPostEvent({
-          id: "first",
-          message: "/reset",
-          senderName: reason === "denied" ? "mallory" : "alice",
-        });
-        if (reason === "missing-text") {
-          const post = JSON.parse(edit.data.post) as Record<string, unknown>;
-          delete post.message;
-          edit.data.post = JSON.stringify(post);
-        }
-        await provider.socket.emitMessage({ ...edit, event: "post_edited" });
-        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
-        expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
-        expect(mockState.sendMessageMattermost).not.toHaveBeenCalled();
-        await emitMattermostChannelPost(provider.socket, { id: "second", message: "second" });
-        await vi.advanceTimersByTimeAsync(1000);
-        await drain();
-        expect(
-          mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx.BodyForAgent),
-        ).toEqual(["first\nsecond"]);
-      } finally {
-        await provider.stop();
-        vi.useRealTimers();
-      }
-    },
-  );
 
   it.each(["all", "allowlist"] as const)(
     "admits renamed sender edits under %s history visibility without a turn",
@@ -1115,18 +902,13 @@ describe("mattermost inbound user posts", () => {
           expect(mockState.createReplyDispatcherWithTyping).not.toHaveBeenCalled();
         }
 
-        const edited = mattermostPostEvent({
-          id: "loopback-denied-1",
-          message: "corrected second",
-          senderId: "denied-user",
-        });
-        socket.send(JSON.stringify({ event: "post_edited", data: { post: edited.data.post } }));
-        const cleared = mattermostPostEvent({
-          id: "loopback-denied-2",
-          message: "",
-          senderId: "denied-user",
-        });
-        socket.send(JSON.stringify({ event: "post_edited", data: { post: cleared.data.post } }));
+        for (const [id, message] of [
+          ["loopback-denied-1", "corrected second"],
+          ["loopback-denied-2", ""],
+        ] as const) {
+          const { data } = mattermostPostEvent({ id, message, senderId: "denied-user" });
+          socket.send(JSON.stringify({ event: "post_edited", data: { post: data.post } }));
+        }
         sendPost({
           id: "loopback-allowed",
           message: "summarize the conversation",

@@ -1,5 +1,6 @@
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
+import type { ChannelHistoryEdit } from "openclaw/plugin-sdk/reply-history";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   normalizeOptionalString,
@@ -14,7 +15,7 @@ import {
   setInteractionCallbackUrl,
   setInteractionSecret,
 } from "./interactions.js";
-import { buildMattermostEventPlan } from "./monitor-event-plan.js";
+import type { MattermostEventPlan } from "./monitor-event-plan.js";
 import { normalizeMention } from "./monitor-helpers.js";
 import {
   createMattermostIngressMonitor,
@@ -23,7 +24,7 @@ import {
 } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
-import { createMattermostPostHandler, type MattermostHistoryEdit } from "./monitor-posts.js";
+import { buildMattermostPostPlan, createMattermostPostHandler } from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
@@ -212,8 +213,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     post: MattermostIngressPost;
     payload: MattermostEventPayload;
     turnAdoptionLifecycle: MattermostIngressLifecycle;
-    sessionKey?: string;
-    historyEdits?: Array<{ edit: MattermostHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
+    plan?: MattermostEventPlan;
+    admission?: Promise<void>;
+    failure?: unknown;
+    historyEdits?: Array<{ edit: ChannelHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
   };
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
@@ -225,32 +228,41 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       entry.payload.broadcast?.channel_id;
     return channelId && entry.post.user_id ? `mattermost:${account.accountId}:${channelId}` : null;
   };
-  const handlePost = createMattermostPostHandler(monitor, (post, payload, lifecycle) => {
-    const key = buildDebounceKey({ post, payload });
-    if (!key) {
+  const handlePost = createMattermostPostHandler(monitor, (post, lifecycle) => {
+    const entry = Array.from(pendingPosts).find(
+      (item) =>
+        item.post.id === post.id &&
+        item.post.user_id === post.user_id &&
+        normalizeOptionalString(item.post.root_id) === normalizeOptionalString(post.root_id),
+    );
+    if (!entry) {
       return undefined;
     }
-    if (!debouncer.prepareFlushMatching || !debouncer.updatePendingMatching) {
-      throw new Error("Mattermost edits require matching inbound debounce support");
-    }
-    const matches = (pending: DebounceEntry) =>
-      pending.post.id === post.id &&
-      pending.post.user_id === post.user_id &&
-      normalizeOptionalString(pending.post.root_id) === normalizeOptionalString(post.root_id);
-    const flushOriginal = debouncer.prepareFlushMatching(key, matches);
-    const updatePending = debouncer.updatePendingMatching;
     return async (edit) => {
       if (
-        updatePending(key, matches, (pending) => {
-          (pending.historyEdits ??= []).push({ edit, lifecycle });
-        })
+        entry.plan?.thread.sessionKey !== edit.historyKey ||
+        buildDebounceKey(entry) !== `mattermost:${account.accountId}:${edit.scope}`
       ) {
-        return true;
+        return false;
       }
-      await flushOriginal();
-      return false;
+      if (entry.admission) {
+        await entry.admission;
+        if (entry.failure) {
+          throw entry.failure;
+        }
+        return false;
+      }
+      (entry.historyEdits ??= []).push({ edit, lifecycle });
+      return true;
     };
   });
+  const lifecycles = (entries: DebounceEntry[]) =>
+    fanInChannelIngressLifecycles(
+      entries.flatMap((entry) => [
+        entry.turnAdoptionLifecycle,
+        ...(entry.historyEdits?.map((edit) => edit.lifecycle) ?? []),
+      ]),
+    );
   const debouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
@@ -258,8 +270,8 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     canAppend: (entry, pending) => {
       const last = pending.at(-1);
       return (
-        entry.sessionKey !== undefined &&
-        last?.sessionKey === entry.sessionKey &&
+        entry.plan !== undefined &&
+        last?.plan?.thread.sessionKey === entry.plan.thread.sessionKey &&
         last?.post.user_id === entry.post.user_id &&
         normalizeOptionalString(last.post.root_id) === normalizeOptionalString(entry.post.root_id)
       );
@@ -276,18 +288,18 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       );
     },
     onFlush: (entries, createFlush) => {
-      for (const entry of entries) {
-        pendingPosts.delete(entry);
-      }
       const last = entries.at(-1);
-      const { lifecycle, settle, cancel } = fanInChannelIngressLifecycles(
-        entries.flatMap((entry) => [
-          entry.turnAdoptionLifecycle,
-          ...(entry.historyEdits?.map((edit) => edit.lifecycle) ?? []),
-        ]),
-      );
-      return createFlush({
-        lifecycle,
+      const { lifecycle, settle, cancel } = lifecycles(entries);
+      const flush = createFlush({
+        lifecycle: {
+          ...lifecycle,
+          onFailed: async (error) => {
+            for (const entry of entries) {
+              entry.failure = error;
+            }
+            await lifecycle?.onFailed?.(error);
+          },
+        },
         dispatch: async (admissionLifecycle) => {
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
             await cancel();
@@ -299,25 +311,22 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
           const historyEdits = entries.flatMap(
             (entry) => entry.historyEdits?.map(({ edit }) => edit) ?? [],
           );
-          if (entries.length === 1) {
-            await handlePost(last.post, last.payload, admissionLifecycle, undefined, historyEdits);
-          } else {
-            const mergedPost: MattermostIngressPost = {
-              ...last.post,
-              message: entries
-                .map((entry) => normalizeOptionalString(entry.post.message) ?? "")
-                .filter(Boolean)
-                .join("\n"),
-              file_ids: [],
-            };
-            await handlePost(
-              mergedPost,
-              last.payload,
-              admissionLifecycle,
-              entries.map((entry) => entry.post),
-              historyEdits,
-            );
-          }
+          const posts = entries.length > 1 ? entries.map((entry) => entry.post) : undefined;
+          const post = posts
+            ? {
+                ...last.post,
+                message: posts
+                  .map((item) => item.message?.trim())
+                  .filter(Boolean)
+                  .join("\n"),
+                file_ids: [],
+              }
+            : last.post;
+          await handlePost(post, last.payload, admissionLifecycle, {
+            plan: last.plan,
+            posts,
+            edits: historyEdits,
+          });
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
             await cancel();
           } else {
@@ -325,6 +334,16 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
           }
         },
       });
+      for (const entry of entries) {
+        entry.admission = flush.admission;
+      }
+      const forget = () => {
+        for (const entry of entries) {
+          pendingPosts.delete(entry);
+        }
+      };
+      void flush.admission.then(forget, forget);
+      return flush;
     },
     onError: (err) => {
       runtime.error?.(`mattermost debounce flush failed: ${String(err)}`);
@@ -333,12 +352,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       for (const entry of entries) {
         pendingPosts.delete(entry);
       }
-      const settlement = fanInChannelIngressLifecycles(
-        entries.flatMap((entry) => [
-          entry.turnAdoptionLifecycle,
-          ...(entry.historyEdits?.map((edit) => edit.lifecycle) ?? []),
-        ]),
-      ).cancel();
+      const settlement = lifecycles(entries).cancel();
       cancellationSettlements.push(settlement);
       void settlement.catch((error: unknown) => {
         runtime.error?.(`mattermost ingress cancellation failed: ${String(error)}`);
@@ -362,16 +376,11 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
         const channelId =
           post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
         if (channelId) {
-          const plan = await buildMattermostEventPlan(monitor, {
-            channelId,
-            senderId: post.user_id,
-            postId: post.id,
-            threadRootId: normalizeOptionalString(post.root_id),
-            channelTypeFallback: payload.data?.channel_type,
-            teamId: payload.data?.team_id,
-            dropLabel: "post",
-          });
-          entry.sessionKey = plan?.thread.sessionKey;
+          const plan = await buildMattermostPostPlan(monitor, channelId, post, payload);
+          if (!plan) {
+            return;
+          }
+          entry.plan = plan;
         }
       }
       pendingPosts.add(entry);

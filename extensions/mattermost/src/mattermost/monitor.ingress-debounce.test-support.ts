@@ -58,6 +58,7 @@ export function registerMattermostIngressDebounceTests(harness: {
     dispatchInboundMessage: Mock;
     sendMessageMattermost: Mock;
     resolveChannelInfo: Mock;
+    resolveUserInfo: Mock;
     receiveMattermostEvent: (raw: string) => Promise<void>;
     waitForIngressIdle: () => Promise<void>;
   };
@@ -88,16 +89,12 @@ export function registerMattermostIngressDebounceTests(harness: {
   );
   const contexts = () => mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx);
   function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false, fullClock = false) {
-    vi.useFakeTimers({
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-        ...(fullClock ? ["Date" as const, "performance" as const] : []),
-      ],
-    });
-    const stateDir = dirs.make("openclaw-mm-batch-", process.env.RUNNER_TEMP);
+    if (fullClock) {
+      vi.useFakeTimers();
+    } else {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    }
+    const stateDir = dirs.make("openclaw-mm-batch-");
     const queue = createChannelIngressQueueForTests<{
       version: 1;
       receivedAt: number;
@@ -272,79 +269,66 @@ export function registerMattermostIngressDebounceTests(harness: {
     return Object.assign(f, { [Symbol.asyncDispose]: close });
   }
 
-  it.for(["normal", "stop", "failure"] as const)(
+  it.for(["stop", "failure"] as const)(
     "durable deferred edit retains quiet history across %s",
     async (scenario, { signal }) => {
       await using f = fixture(signal, 1000, false, true);
       Object.assign(f.config.channels!.mattermost!, { chatmode: "oncall", requireMention: true });
-      const completed = vi.spyOn(f.queue, "complete");
       let provider = await f.start();
-      await f.post(provider, { id: "note", message: "Sunday" });
-      await vi.advanceTimersByTimeAsync(200);
-      const editId = await f.edit({ id: "note", message: "Monday" });
-      expect((await f.queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
-        ["note", editId].toSorted(),
-      );
-      expect(await f.queue.listPending({ limit: "all" })).toEqual([]);
-      expect(completed).not.toHaveBeenCalled();
-      expect(f.bodies()).toEqual([]);
+      await f.post(provider, { id: "z-note", message: "Sunday", senderName: "" });
+      if (scenario === "failure") {
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      const editId = await f.edit({ id: "z-note", message: "Monday" });
       if (scenario === "stop") {
         await provider.stop();
-        await f.expectQueue(["note", editId]);
-        expect(completed).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(f.bodies()).toEqual([]);
+        await f.expectQueue([editId, "z-note"]);
         provider = await f.start();
-        await f.arrived(2);
-        await f.join(mockState.waitForIngressIdle());
-      } else if (scenario === "failure") {
-        mockState.resolveChannelInfo.mockRejectedValueOnce(new Error("temporary channel lookup"));
+      } else {
+        mockState.resolveUserInfo.mockRejectedValueOnce(new Error("temporary sender lookup"));
         const released = observeChannelIngressQueueWrite(f.queue, "release", editId);
         await vi.advanceTimersByTimeAsync(800);
         expect(await f.join(released)).toBe(true);
         await f.drain();
-        expect(completed).not.toHaveBeenCalled();
         expect(
           (await f.queue.listPending({ limit: "all" })).map((row) => [row.id, row.attempts]),
         ).toEqual([
-          ["note", 1],
+          ["z-note", 1],
           [editId, 1],
         ]);
         expect(await f.queue.listClaims()).toEqual([]);
         await vi.advanceTimersByTimeAsync(1000);
-        await f.arrived(2);
-        await f.join(mockState.waitForIngressIdle());
       }
-      const done = observeChannelIngressQueueWrite(f.queue, "complete", editId);
-      await vi.advanceTimersByTimeAsync(scenario === "normal" ? 799 : 999);
-      expect(completed).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await f.join(done)).toBe(true);
-      await f.drain();
-      expect(
-        completed.mock.calls
-          .map(([claim]) => (typeof claim === "string" ? claim : claim.id))
-          .toSorted(),
-      ).toEqual(["note", editId].toSorted());
+      await f.arrived(2);
+      await f.join(mockState.waitForIngressIdle());
+      await f.flush(editId);
       await f.expectQueue();
       expect(f.bodies()).toEqual([]);
       await f.post(provider, { id: "question", message: "@openclaw Which day?" });
       await f.flush("question");
       expect(f.bodies()).toEqual(["Which day?"]);
       expect(contexts()[0].InboundHistory).toEqual([expect.objectContaining({ body: "Monday" })]);
-      console.log("LIFECYCLE_MM", scenario, "quiet correction settled; one addressed turn");
+      const { ctx, replyOptions } = mockState.dispatchInboundMessage.mock
+        .calls[0]![0] as InboundDispatchParams;
+      const until = new AbortController();
+      const read = replyOptions!.pendingGroupHistory!.retainQueuedRows!(
+        () => ctx.InboundHistory!,
+        until.signal,
+      );
+      await f.edit({ id: "z-note", message: "Tuesday" });
+      const row = ctx.InboundHistory![0]!;
+      expect(read(row)).toBe("Tuesday");
+      expect(row.body).toBe("Monday");
+      until.abort();
     },
   );
 
   it("durable deferred edit preserves one addressed Mattermost batch", async ({ signal }) => {
-    await using f = fixture(signal);
+    await using f = fixture(signal, 1000, false, true);
     const provider = await f.start();
     await f.post(provider, { id: "first", message: "first" });
-    const editId = await f.edit({ id: "first", message: "/reset" });
+    await f.edit({ id: "first", message: "/reset" });
     await f.post(provider, { id: "second", message: "second" });
-    expect((await f.queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
-      ["first", editId, "second"].toSorted(),
-    );
     expect(f.bodies()).toEqual([]);
     await f.flush("second");
     expect(f.bodies()).toEqual(["/reset\nsecond"]);

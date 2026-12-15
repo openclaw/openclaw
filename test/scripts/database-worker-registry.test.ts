@@ -11,7 +11,6 @@ describe("database-worker test routing registry", () => {
   });
 
   it.each([
-    "src/channels/message/ingress-monitor.retry-age.test.ts",
     "src/state/agent-database-admission.test.ts",
     "src/agents/prepared-model-runtime.hot-reload-dispatch.test.ts",
     "src/wizard/setup.inference-recovery.integration.test.ts",

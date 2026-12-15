@@ -9,7 +9,6 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { mattermostIngressReceiptTimeSource } from "../ingress-receipt.js";
 import { getMattermostRuntime } from "../runtime.js";
 import type { MattermostPost } from "./client.js";
 import {
@@ -126,6 +125,7 @@ export function createMattermostIngressMonitor(options: {
   adoptionStallTimeoutMs?: number;
   abortSignal?: AbortSignal;
 }) {
+  let sequence = 0;
   const monitor = createChannelIngressMonitor<
     string,
     Omit<MattermostIngressPayload, "version">,
@@ -136,7 +136,6 @@ export function createMattermostIngressMonitor(options: {
       (() =>
         getMattermostRuntime().state.openChannelIngressQueue<MattermostIngressPayload>({
           accountId: options.accountId,
-          receiptTimeSource: mattermostIngressReceiptTimeSource,
         })),
     inspect: inspectMattermostIngressEvent,
     payload: {
@@ -172,9 +171,7 @@ export function createMattermostIngressMonitor(options: {
       const senderId = post?.user_id?.trim();
       if (
         !post ||
-        (payload.event === "posted"
-          ? post.id
-          : inspectMattermostIngressEvent(rawEvent)?.eventId) !== claim.id ||
+        (payload.event === "posted" && post.id !== claim.id) ||
         !senderId ||
         !claimedChannelId
       ) {
@@ -188,6 +185,7 @@ export function createMattermostIngressMonitor(options: {
     pollIntervalMs: options.pollIntervalMs ?? MATTERMOST_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     drain: {
+      receiptTieBreaker: (metadata) => (typeof metadata === "number" ? metadata : 0),
       deferredLaneOccupancy: "release",
       resolveNonRetryableFailure: resolveMattermostIngressNonRetryableFailure,
       adoptionStallTimeoutMs: options.adoptionStallTimeoutMs,
@@ -203,7 +201,7 @@ export function createMattermostIngressMonitor(options: {
   return {
     receive: async (rawEvent: string) => {
       try {
-        await monitor.admit(rawEvent);
+        await monitor.admit(rawEvent, { tieMetadata: ++sequence });
       } catch (error) {
         if (
           !(error instanceof MattermostIngressPermanentError) ||

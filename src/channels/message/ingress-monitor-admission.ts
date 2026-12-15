@@ -9,8 +9,9 @@ import type {
 } from "./ingress-monitor-types.js";
 import type { ChannelIngressQueue } from "./ingress-queue.js";
 
-export type ChannelIngressAdmissionContext = {
-  receipt: { receivedAt: number; preserveOrder?: boolean };
+export type ChannelIngressAdmissionContext<TMetadata> = {
+  metadata?: TMetadata;
+  receivedAt: number;
   facts?: ChannelIngressMonitorFacts;
   onDurablyAdmitted: (alreadyClaimed?: boolean) => void;
 };
@@ -43,7 +44,10 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
   options: ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata>,
 ) {
   type Queue = ChannelIngressQueue<TStoredPayload, TMetadata>;
-  return async (rawEvents: readonly TRaw[], admitOptions: ChannelIngressAdmissionContext) => {
+  return async (
+    rawEvents: readonly TRaw[],
+    admitOptions: ChannelIngressAdmissionContext<TMetadata>,
+  ) => {
     const prepared: Array<{
       raw: TRaw;
       facts: ChannelIngressMonitorFacts;
@@ -53,8 +57,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     }> = [];
     const results: ChannelIngressMonitorAdmissionResult<Awaited<ReturnType<Queue["enqueue"]>>>[] =
       [];
-    const { receivedAt } = admitOptions.receipt;
-    const receipt: ChannelIngressAdmissionContext["receipt"] = { receivedAt };
+    const { receivedAt } = admitOptions;
     for (const raw of rawEvents) {
       try {
         const facts = admitOptions.facts ?? (await options.inspect(raw));
@@ -107,9 +110,6 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     const assertCurrent = () => prepared.forEach((entry) => entry.assertCurrent?.());
     try {
       admissionQueue = options.getQueue();
-      if (admitOptions.receipt.preserveOrder && admissionQueue.receiptTimeSource) {
-        receipt.preserveOrder = true;
-      }
       await options.pruneBeforeAdmission();
       assertCurrent();
       const enqueueBatch = admissionQueue.enqueueBatch?.bind(admissionQueue);
@@ -125,7 +125,8 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
             () =>
               enqueueAndClaim(facts.eventId, payload, {
                 ownerId,
-                ...receipt,
+                metadata: admitOptions.metadata,
+                receivedAt,
                 laneKey: facts.laneKey,
               }),
             options.appendRetryDelaysMs,
@@ -166,7 +167,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               prepared.map(({ facts, payload }) => ({
                 id: facts.eventId,
                 payload,
-                ...receipt,
+                receivedAt,
                 laneKey: facts.laneKey,
               })),
               { assertCurrent },
@@ -180,7 +181,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               prepared.map(({ facts, payload }) => ({
                 id: facts.eventId,
                 payload,
-                ...receipt,
+                receivedAt,
                 laneKey: facts.laneKey,
               })),
             ),
@@ -201,13 +202,15 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               throw new Error("Channel ingress policy requires an authorized queue");
             }
             return admissionQueue.enqueueAuthorized(facts.eventId, payload, {
-              ...receipt,
+              metadata: admitOptions.metadata,
+              receivedAt,
               laneKey: facts.laneKey,
               assertCurrent,
             });
           }
           return admissionQueue.enqueue(facts.eventId, payload, {
-            ...receipt,
+            metadata: admitOptions.metadata,
+            receivedAt,
             laneKey: facts.laneKey,
           });
         };

@@ -419,8 +419,6 @@ async function main() {
     options: {
       "state-dir": { type: "string" },
       "seed-only": { type: "boolean" },
-      "save-latency": { type: "boolean" },
-      ordered: { type: "boolean" },
       contexts: { type: "string", default: "100000" },
       decisions: { type: "string", default: "250000" },
       seconds: { type: "string", default: "60" },
@@ -436,8 +434,6 @@ async function main() {
   });
   if (values.help) {
     console.log(`Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-ingress-writer.ts --state-dir <synthetic-dir> [options]
-  --save-latency          Serial SQLite saves: 800 warm + 1500 measured, idle and 4096 backlogged.
-  --ordered               Preserve receipt order in --save-latency mode.
   --seed-only              Prepare a new fixture; run separately on preparation cores.
   --contexts 100000       Retained execution contexts (1..100000).
   --decisions 250000      Retained decision facts (1..250000).
@@ -449,11 +445,7 @@ async function main() {
   --fixture-time-ms <ms>  Use the same recent epoch for paired fixture generation.
   --start-at-ms <ms>      Begin after warmup at a shared future epoch for paired runs.
   --output <path>         Also write the JSON report to a file.
-For save latency, use fresh state directories and --output for all raw samples.
-Run five serial paired main/candidate processes per default/ordered mode on the same CPUs.
-Require pooled median AND p95 <= paired main in both idle and backlogged flows; discard nothing.
-Idle completion is untimed but included in CPU. Record host load and compare warm samples only.
-For the default mixed workload, seed each side sequentially, then run A/B concurrently on disjoint 16-core halves.
+Seed each side sequentially, then run A/B concurrently on disjoint 16-core halves.
 Swap halves for the next pair. Use fresh fixtures, identical options, and record outside load.
 This is an owner-boundary workload, not a Gateway/channel/model end-to-end benchmark.`);
     return;
@@ -466,29 +458,25 @@ This is an owner-boundary workload, not a Gateway/channel/model end-to-end bench
   const epoch = (value: string, flag: string) => integer(value, flag, 1, Number.MAX_SAFE_INTEGER);
   const keepAlive = setInterval(() => {}, 1_000);
   try {
-    const result = values["save-latency"]
-      ? await (
-          await import("./lib/bench-channel-ingress-save.js")
-        ).measureIngressSaveLatency(stateDir, values.ordered ?? false)
-      : values["seed-only"]
-        ? await seed(
-            options,
-            integer(values.contexts, "--contexts", 1, 100_000),
-            integer(values.decisions, "--decisions", 1, 250_000),
-            values["fixture-time-ms"]
-              ? epoch(values["fixture-time-ms"], "--fixture-time-ms")
-              : Date.now(),
-          )
-        : await measure(stateDir, options, {
-            seconds: integer(values.seconds, "--seconds", 1, 600),
-            auditRate: integer(values["audit-rate"], "--audit-rate", 1, 20),
-            ingressRate: integer(values["ingress-rate"], "--ingress-rate", 1, 20),
-            pollRate: integer(values["poll-rate"], "--poll-rate", 1, 20),
-            interactiveRate: integer(values["interactive-rate"], "--interactive-rate", 1, 20),
-            ...(values["start-at-ms"]
-              ? { startAt: epoch(values["start-at-ms"], "--start-at-ms") }
-              : {}),
-          });
+    const result = values["seed-only"]
+      ? await seed(
+          options,
+          integer(values.contexts, "--contexts", 1, 100_000),
+          integer(values.decisions, "--decisions", 1, 250_000),
+          values["fixture-time-ms"]
+            ? epoch(values["fixture-time-ms"], "--fixture-time-ms")
+            : Date.now(),
+        )
+      : await measure(stateDir, options, {
+          seconds: integer(values.seconds, "--seconds", 1, 600),
+          auditRate: integer(values["audit-rate"], "--audit-rate", 1, 20),
+          ingressRate: integer(values["ingress-rate"], "--ingress-rate", 1, 20),
+          pollRate: integer(values["poll-rate"], "--poll-rate", 1, 20),
+          interactiveRate: integer(values["interactive-rate"], "--interactive-rate", 1, 20),
+          ...(values["start-at-ms"]
+            ? { startAt: epoch(values["start-at-ms"], "--start-at-ms") }
+            : {}),
+        });
     const report = JSON.stringify(result, null, 2);
     if (values.output) {
       writeFileSync(path.resolve(values.output), `${report}\n`);

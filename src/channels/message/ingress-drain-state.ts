@@ -19,6 +19,8 @@ export function isIngressAdoptionLostError(error: unknown): error is IngressAdop
   return error instanceof IngressAdoptionLostError;
 }
 
+export type BatchIntake = (candidate: ChannelIngressQueueRecord<unknown>, next: boolean) => boolean;
+
 export type ChannelIngressDrainDispatchResult =
   | { kind: "completed" }
   | { kind: "transferred" }
@@ -34,6 +36,7 @@ export type ActiveHandlerState<TPayload, TMetadata> = {
   startedAt: number;
   phase: "dispatching" | "deferred" | "adopted" | "failed" | "settled";
   occupiesLane: boolean;
+  canJoinBatch?: BatchIntake;
   task: Promise<void>;
   settlement?: Promise<void>;
   settlementFailure?: { error: unknown };

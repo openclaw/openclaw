@@ -1,11 +1,13 @@
 import type { FollowupQueueDisposition } from "../../auto-reply/get-reply-options.types.js";
+import type { BatchIntake } from "./ingress-drain-state.js";
 import type { ChannelIngressQueueRecord } from "./ingress-queue.types.js";
 
 export type ChannelIngressDispatchLifecycle = {
   abortSignal: AbortSignal;
+  isBatchOpen?: () => boolean;
   readLaneBacklog?: () => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
   onAdopted: () => void | Promise<void>;
-  onDeferred: () => void;
+  onDeferred: (canJoinBatch?: BatchIntake) => void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
   onAdoptionFinalizing: () => void;

@@ -1,15 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { Expression } from "kysely";
-import { engineGreatest } from "../../infra/database-engine/scalar.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-  prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import {
   baseRecord,
@@ -28,10 +23,6 @@ import type {
   ChannelIngressRow,
   ChannelIngressScope,
 } from "./ingress-queue.types.js";
-import {
-  readChannelIngressReceipt,
-  type ChannelIngressReceiptTimeSource,
-} from "./ingress-receipt.js";
 
 const getQueue = (db: EngineConnection) =>
   getNodeSqliteKysely<Pick<DB, "channel_ingress_events">>(db);
@@ -148,162 +139,16 @@ function tombstoneCorruptRow(
   );
 }
 
-type IngressEvent = {
-  id: string;
-  payloadJson: string;
-  metadataJson: string | null;
-  receivedAt: number;
-  preserveOrder?: boolean;
-  laneKey?: string;
-};
-
-type IngressInsert = {
-  input: ChannelIngressScope & { now: number };
-  event: IngressEvent;
-  claim?: ChannelIngressQueueClaim<unknown>["claim"];
-};
-
-type Receipt = Pick<ChannelIngressRow, "received_at">;
-type LatestReceipts = { pending: number | null; claimed: number | null };
-
-function receiptQuery(db: EngineConnection, queueName: Expression<string>) {
-  return getQueue(db)
-    .selectFrom("channel_ingress_events")
-    .select("received_at")
-    .where((eb) =>
-      eb(
-        "queue_name",
-        "=",
-        isPostgresSqlConnection(db) ? queueName : eb.cast<string>(queueName, "text"),
-      ),
-    )
-    .limit(1);
-}
-
-const latestReceipt = createSqliteQueryCache((db) => {
-  if (!isPostgresSqlConnection(db)) {
-    const read = prepareSqliteQueryTakeFirstSync<string, { received_at: number | null }>(
-      db,
-      (bind) =>
-        getQueue(db)
-          .selectFrom("channel_ingress_events")
-          .select((eb) => eb.fn.max<number>("received_at").as("received_at"))
-          .where((eb) =>
-            eb(
-              "queue_name",
-              "=",
-              eb.cast<string>(
-                bind((name) => name),
-                "text",
-              ),
-            ),
-          )
-          .where("status", "in", ["pending", "claimed"]),
-    );
-    return (queueName: string) => read(queueName)?.received_at ?? -Infinity;
-  }
-  const read = prepareSqliteQueryTakeFirstSync<string, LatestReceipts>(db, (bind) => {
-    const latest = receiptQuery(
-      db,
-      bind((name) => name),
-    ).orderBy("received_at", "desc");
-    return getQueue(db).selectNoFrom([
-      latest.where("status", "=", "pending").as("pending"),
-      latest.where("status", "=", "claimed").as("claimed"),
-    ]);
-  });
-  return (queueName: string) => {
-    const latest = read(queueName);
-    return Math.max(latest?.pending ?? -Infinity, latest?.claimed ?? -Infinity);
-  };
-});
-
-const unsettledReceipt = createSqliteQueryCache((db) =>
-  prepareSqliteQueryTakeFirstSync<string, Receipt>(db, (bind) => {
-    const queueName = bind((name) => name);
-    return receiptQuery(db, queueName).where("status", "in", ["pending", "claimed"]);
-  }),
-);
-
-function ingressValues(
-  bind: <T extends string | number | null>(read: (row: IngressInsert) => T) => T | Expression<T>,
-) {
-  return {
-    queue_name: bind((row) => row.input.queueName),
-    event_id: bind((row) => row.event.id),
-    channel_id: bind((row) => row.input.channelId),
-    account_id: bind((row) => row.input.accountId),
-    status: bind((row) => (row.claim ? "claimed" : "pending")),
-    claim_token: bind((row) => row.claim?.token ?? null),
-    claim_owner: bind((row) => row.claim?.ownerId ?? null),
-    claimed_at: bind((row) => row.claim?.claimedAt ?? null),
-    lane_key: bind((row) => row.event.laneKey ?? null),
-    payload_json: bind((row) => row.event.payloadJson),
-    metadata_json: bind((row) => row.event.metadataJson),
-    received_at: bind((row) => row.event.receivedAt),
-    updated_at: bind((row) => row.claim?.claimedAt ?? row.input.now),
-    attempts: 0,
-  };
-}
-
-function insertEvents(db: EngineConnection, rows: ReturnType<typeof ingressValues>[]) {
-  return getQueue(db)
-    .insertInto("channel_ingress_events")
-    .values(rows)
-    .onConflict((conflict) => conflict.columns(["queue_name", "event_id"]).doNothing())
-    .returningAll();
-}
-
-const insertEvent = createSqliteQueryCache((db) =>
-  prepareSqliteQuerySync<IngressInsert, ChannelIngressRow>(db, (bind) =>
-    insertEvents(db, [ingressValues(bind)]),
-  ),
-);
-
-const insertOrderedEvent = createSqliteQueryCache((db) =>
-  prepareSqliteQuerySync<IngressInsert, ChannelIngressRow>(db, (bind) => {
-    const values = ingressValues(bind);
-    const queueName = bind((row) => row.input.queueName);
-    const receivedAt = bind((row) => row.event.receivedAt);
-    const next = receiptQuery(db, queueName)
-      .clearSelect()
-      .select((eb) => eb("received_at", "+", 1).as("next_receipt"))
-      .orderBy("channel_ingress_events.received_at", "desc");
-    const fn = getQueue(db).fn;
-    const orderedReceivedAt = isPostgresSqlConnection(db)
-      ? engineGreatest(db, [
-          receivedAt,
-          fn.coalesce(next.where("status", "=", "pending"), receivedAt),
-          fn.coalesce(next.where("status", "=", "claimed"), receivedAt),
-        ])
-      : engineGreatest(db, [
-          receivedAt,
-          fn.coalesce(
-            getQueue(db)
-              .selectFrom("channel_ingress_events")
-              .select((eb) => eb(eb.fn.max<number>("received_at"), "+", 1).as("next_receipt"))
-              .where((eb) => eb("queue_name", "=", eb.cast<string>(queueName, "text")))
-              .where("status", "in", ["pending", "claimed"]),
-            receivedAt,
-          ),
-        ]);
-    return insertEvents(db, [{ ...values, received_at: orderedReceivedAt }]);
-  }),
-);
-
-function resolveDuplicateRow(db: EngineConnection, row: ChannelIngressRow, now: number) {
-  if (row.status === "claimed" && !claimedRecord(row)) {
-    throw new Error(`Corrupt claimed channel ingress event ${row.queue_name}/${row.event_id}`);
-  }
-  return row.status === "pending" && !baseRecord(row)
-    ? tombstoneCorruptRow(db, row, now, "corrupt_payload")
-    : row;
-}
-
 export function enqueueChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressScope & {
-    events: IngressEvent[];
+    events: Array<{
+      id: string;
+      payloadJson: string;
+      metadataJson: string | null;
+      receivedAt: number;
+      laneKey?: string;
+    }>;
     now: number;
     idleClaimOwnerId?: string;
   },
@@ -315,50 +160,28 @@ export function enqueueChannelIngressInDatabase(
 }> {
   const claimOwnerId = input.events.length === 1 ? input.idleClaimOwnerId : undefined;
   const claimAt = claimOwnerId ? transitionNow() : undefined;
-  let lastReceivedAt = -Infinity;
-  const orderedSingleton =
-    !claimOwnerId && input.events.length === 1 && input.events[0]?.preserveOrder === true;
-  const preserveOrder = !orderedSingleton && input.events.some((event) => event.preserveOrder);
-  if (preserveOrder) {
-    lastReceivedAt = latestReceipt(db)(input.queueName);
-  } else if (claimOwnerId) {
-    lastReceivedAt = unsettledReceipt(db)(input.queueName)?.received_at ?? -Infinity;
-  }
   const freshClaim =
-    claimOwnerId !== undefined && claimAt !== undefined && lastReceivedAt === -Infinity
+    claimOwnerId !== undefined &&
+    claimAt !== undefined &&
+    !executeSqliteQueryTakeFirstSync(
+      db,
+      getQueue(db)
+        .selectFrom("channel_ingress_events")
+        .select("event_id")
+        .where("queue_name", "=", input.queueName)
+        .where("status", "in", ["pending", "claimed"])
+        .limit(1),
+    )
       ? {
           token: randomUUID(),
           ownerId: claimOwnerId,
           claimedAt: claimAt,
         }
       : undefined;
-  const singleton = input.events[0];
-  if (input.events.length === 1 && singleton) {
-    const event =
-      singleton.preserveOrder && !orderedSingleton
-        ? { ...singleton, receivedAt: Math.max(singleton.receivedAt, lastReceivedAt + 1) }
-        : singleton;
-    const inserted = (orderedSingleton ? insertOrderedEvent : insertEvent)(db)({
-      input,
-      event,
-      claim: freshClaim,
-    }).rows[0];
-    const existing = inserted ? undefined : selectRow(db, input.queueName, singleton.id);
-    const row = inserted ?? (existing && resolveDuplicateRow(db, existing, input.now));
-    if (!row || row.event_id !== singleton.id) {
-      throw new Error(`Failed to read channel ingress event ${input.queueName}/${singleton.id}`);
-    }
-    return [{ accepted: Boolean(inserted), row, freshClaim: inserted ? freshClaim : undefined }];
-  }
-  const firstById = new Map<string, IngressEvent>();
+  const firstById = new Map<string, (typeof input.events)[number]>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
-      if (event.preserveOrder) {
-        lastReceivedAt = Math.max(event.receivedAt, lastReceivedAt + 1);
-        firstById.set(event.id, { ...event, receivedAt: lastReceivedAt });
-      } else {
-        firstById.set(event.id, event);
-      }
+      firstById.set(event.id, event);
     }
   }
   const unique = [...firstById.values()];
@@ -366,20 +189,31 @@ export function enqueueChannelIngressInDatabase(
   const accepted = new Set<string>();
   for (let offset = 0; offset < unique.length; offset += 100) {
     const events = unique.slice(offset, offset + 100);
-    const first = events[0];
-    const inserted =
-      events.length === 1 && first
-        ? insertEvent(db)({ input, event: first }).rows
-        : executeSqliteQuerySync(
-            db,
-            insertEvents(
-              db,
-              events.map((event) => {
-                const row = { input, event };
-                return ingressValues((read) => read(row));
-              }),
-            ),
-          ).rows;
+    const inserted = executeSqliteQuerySync(
+      db,
+      getQueue(db)
+        .insertInto("channel_ingress_events")
+        .values(
+          events.map((event) => ({
+            queue_name: input.queueName,
+            event_id: event.id,
+            channel_id: input.channelId,
+            account_id: input.accountId,
+            status: freshClaim ? "claimed" : "pending",
+            claim_token: freshClaim?.token ?? null,
+            claim_owner: freshClaim?.ownerId ?? null,
+            claimed_at: freshClaim?.claimedAt ?? null,
+            lane_key: event.laneKey ?? null,
+            payload_json: event.payloadJson,
+            metadata_json: event.metadataJson,
+            received_at: event.receivedAt,
+            updated_at: freshClaim?.claimedAt ?? input.now,
+            attempts: 0,
+          })),
+        )
+        .onConflict((conflict) => conflict.columns(["queue_name", "event_id"]).doNothing())
+        .returningAll(),
+    ).rows;
     for (const row of inserted) {
       rows.set(row.event_id, row);
       accepted.add(row.event_id);
@@ -390,9 +224,18 @@ export function enqueueChannelIngressInDatabase(
         db,
         selectQueueRows(db, input.queueName).where("event_id", "in", duplicates),
       ).rows) {
-        const resolved = resolveDuplicateRow(db, row, input.now);
-        if (resolved) {
-          rows.set(row.event_id, resolved);
+        if (row.status === "claimed" && !claimedRecord(row)) {
+          throw new Error(
+            `Corrupt claimed channel ingress event ${input.queueName}/${row.event_id}`,
+          );
+        }
+        if (row.status === "pending" && !baseRecord(row)) {
+          const repaired = tombstoneCorruptRow(db, row, input.now, "corrupt_payload");
+          if (repaired) {
+            rows.set(row.event_id, repaired);
+          }
+        } else {
+          rows.set(row.event_id, row);
         }
       }
     }
@@ -658,12 +501,7 @@ export function deleteChannelIngressInDatabase(
 
 export function resubmitChannelIngressInDatabase(
   db: EngineConnection,
-  input: {
-    queueName: string;
-    id: string;
-    now: number;
-    receiptTimeSource?: ChannelIngressReceiptTimeSource;
-  },
+  input: { queueName: string; id: string; now: number },
 ):
   | { kind: "not-found" }
   | { kind: "completed" | "unrecoverable"; row: ChannelIngressRow }
@@ -679,22 +517,16 @@ export function resubmitChannelIngressInDatabase(
   if (row.status !== "failed") {
     return { kind: "active", status: row.status === "claimed" ? "claimed" : "pending" };
   }
-  const payload = parseFailedPayload(row.payload_json);
-  if (row.payload_json === "null" || !payload.ok) {
+  if (row.payload_json === "null" || !parseFailedPayload(row.payload_json).ok) {
     return { kind: "unrecoverable", row };
   }
-  const receipt = readChannelIngressReceipt(payload.value, input.receiptTimeSource);
   const updated = executeSqliteQueryTakeFirstSync(
     db,
     getQueue(db)
       .updateTable("channel_ingress_events")
       .set({
         status: "pending",
-        payload_json: receipt
-          ? JSON.stringify({ ...receipt, receivedAt: input.now })
-          : row.payload_json === FAILED_NULL_PAYLOAD_SENTINEL
-            ? "null"
-            : row.payload_json,
+        payload_json: row.payload_json === FAILED_NULL_PAYLOAD_SENTINEL ? "null" : row.payload_json,
         received_at: input.now,
         updated_at: input.now,
         attempts: 0,

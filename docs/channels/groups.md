@@ -555,7 +555,7 @@ Account-level channel configs can set the same policy under `channels.<channel>.
     - Room events are not stored as fake user requests, and private assistant text from no-message-tool room events is not replayed as chat history.
     - Discord defaults live in `channels.discord.guilds."*"` (overridable per guild/channel).
     - Group history context is wrapped uniformly across channels. Mention-gated groups keep pending skipped messages; always-on groups may also retain recent processed room messages when the channel supports it. Use `messages.groupChat.historyLimit` for the global default and `channels.<channel>.historyLimit` (or `channels.<channel>.accounts.*.historyLimit`) for overrides. Set `0` to disable.
-    - In Microsoft Teams and Mattermost, an edit received before the next question updates the original message if it is still in pending group history. The edit does not trigger a reply or restore a message that has left the history window.
+    - In Microsoft Teams and Mattermost, editing a group message updates the text while OpenClaw is still collecting messages or waiting to send that history to the agent. An edit alone does not start a reply or run a command.
 
   </Accordion>
 </AccordionGroup>

@@ -1,6 +1,5 @@
 import type { Selectable } from "kysely";
 import type { ChannelIngressEvents } from "../../state/openclaw-state-db.generated.js";
-import type { ChannelIngressReceiptTimeSource } from "./ingress-receipt.js";
 
 export type ChannelIngressQueueRecord<TPayload, TMetadata = unknown> = ChannelIngressScope & {
   id: string;
@@ -113,7 +112,6 @@ type ChannelIngressQueueInput<TPayload, TMetadata> = {
 };
 
 export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadata = unknown> = {
-  readonly receiptTimeSource?: ChannelIngressReceiptTimeSource;
   enqueueBatch?(
     events: ReadonlyArray<ChannelIngressQueueInput<TPayload, TMetadata>>,
   ): Promise<Array<ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>>>;
@@ -243,7 +241,6 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
 };
 
 export type CreateChannelIngressQueueOptions = {
-  receiptTimeSource?: ChannelIngressReceiptTimeSource;
   channelId: string;
   accountId?: string;
   stateDir?: string;

@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createChannelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -182,6 +183,7 @@ async function setup(kind: "channel" | "direct" = "channel") {
   const recover = createMattermostThreadBackfill({
     monitor,
     channelHistories: histories,
+    edits: createChannelHistoryEdits(histories),
     historyLimit: 3,
   });
   const turn = {
@@ -259,6 +261,20 @@ it("filters concurrent later history from the older turn without losing it", asy
   expect(first.Body).toContain("Next year France");
   expect(first.Body).not.toContain("later live fact");
   expect(historyIds(first.InboundHistory)).toEqual(["root", "reply"]);
+  const until = new AbortController();
+  const read = dispatch.mock.calls[0]![1].pendingGroupHistory.retainQueuedRows(
+    () => first.InboundHistory,
+    until.signal,
+  );
+  for (const post of posts.slice(0, 2)) {
+    await handler(
+      { ...post, user_id: "trusted", message: `corrected ${post.id}` },
+      { event: "post_edited" },
+    );
+  }
+  expect(first.InboundHistory.map(read)).toEqual(["corrected root", "corrected reply"]);
+  expect(first.InboundHistory[0].body).toBe("Next year France");
+  until.abort();
   await receive(handler, { ...posts[2]!, id: "next-turn", create_at: 40 });
   expect(dispatch.mock.calls[1]?.[1].ctxPayload.Body).toContain("later live fact");
   expect(requests).toHaveLength(1);

@@ -1,10 +1,7 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { runPreparedInboundReply } from "openclaw/plugin-sdk/channel-inbound";
-import { createInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import {
   createChannelIngressQueueForTests,
-  observeChannelIngressQueueWrite,
   closeOpenClawStateDatabaseForTest,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import * as channelOutbound from "openclaw/plugin-sdk/channel-outbound";
@@ -22,6 +19,7 @@ import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../
 import type { GraphThreadMessage } from "../graph-thread.js";
 import { createMSTeamsActivityHandler } from "../monitor-handler.js";
 import { createMSTeamsIngress } from "../msteams-ingress.js";
+import { getMSTeamsRuntime } from "../runtime.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 
 // oxfmt-ignore
@@ -785,322 +783,104 @@ describe("msteams message authorization and supplemental context", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
-  describe("durable deferred edit composition", () => {
+  describe("durable edits", () => {
     const dirs = useAutoCleanupTempDirTracker(afterEach);
-    it.for([
-      "normal",
-      "stop",
-      "failure",
-      "addressed",
-      "batch",
-      "pending-question",
-      "sender-fifo",
-    ] as const)("retains and settles actual claims across %s", async (scenario, { signal }) => {
-      vi.useFakeTimers({
-        toFake: [
-          "setTimeout",
-          "clearTimeout",
-          "setInterval",
-          "clearInterval",
-          "Date",
-          "performance",
-        ],
-      });
-      type Queue = NonNullable<Parameters<typeof createMSTeamsIngress>[0]["queue"]>;
-      const stateDir = dirs.make("msteams-edit-lifecycle-", process.env.RUNNER_TEMP);
-      const openQueue = () =>
-        createChannelIngressQueueForTests<Parameters<Queue["enqueue"]>[1]>({
+    it.each(["groupChat", "channel", "retry", "batch", "disabled"])(
+      "keeps the original deadline and retry barrier for %s",
+      async (scenario) => {
+        vi.useFakeTimers();
+        const stateDir = dirs.make("msteams-edit-");
+        type Queue = NonNullable<Parameters<typeof createMSTeamsIngress>[0]["queue"]>;
+        const queue = createChannelIngressQueueForTests<Parameters<Queue["enqueue"]>[1]>({
           channelId: "msteams",
           accountId: "default",
           stateDir,
-          receiptTimeSource: { version: 1, rawField: "rawActivity" },
         });
-      let queue = openQueue();
-      let completed = vi.spyOn(queue, "complete");
-      const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
-      const ingresses: ReturnType<typeof createMSTeamsIngress>[] = [];
-      const collectors: Array<{
-        keys: Set<string>;
-        collector: Pick<
-          ReturnType<typeof createInboundDebouncer>,
-          "cancelKey" | "drain" | "flushKey"
-        >;
-      }> = [];
-      let failRoute = false;
-      const interrupted = createDeferred<never>();
-      const onAbort = () =>
-        interrupted.reject(new Error("Teams lifecycle completion did not settle"));
-      signal.addEventListener("abort", onAbort, { once: true });
-      void interrupted.promise.catch(() => {});
-      const join = <T>(work: Promise<T>) => Promise.race([work, interrupted.promise]);
-      const start = () => {
-        const f = setup(
-          { groupAllowFrom: ["alice-aad", "bob-aad"], requireMention: true },
+        const clock = createDebounceControl();
+        const retry = scenario === "retry";
+        const disabled = scenario === "disabled";
+        const { deps } = setup(
+          { groupPolicy: "open", requireMention: true, historyLimit: disabled ? 0 : 10 },
           {
             resolveStorePath: () => path.join(stateDir, "sessions.json"),
             resolveInboundDebounceMs: () => 1000,
-            resolveAgentRoute: ({ peer }) => {
-              if (failRoute) {
-                failRoute = false;
-                throw new Error("temporary route lookup");
-              }
-              return {
-                sessionKey: `agent:main:msteams:${peer.kind}:${peer.id}`,
-                agentId: "main",
-                accountId: "default",
-              };
-            },
-            createInboundDebouncer: (params) => {
-              const collector = createInboundDebouncer(params);
-              const keys = new Set<string>();
-              collectors.push({ keys, collector });
-              return {
-                ...collector,
-                enqueue: async (entry) => {
-                  const key = params.buildKey(entry);
-                  if (key) {
-                    keys.add(key);
-                  }
-                  await collector.enqueue(entry);
-                },
-              };
-            },
+            createInboundDebouncer: clock.createDebouncer,
           },
         );
-        const handler = createMSTeamsActivityHandler(f.deps);
+        if (retry) {
+          vi.spyOn(getMSTeamsRuntime().channel.routing, "resolveAgentRoute").mockImplementationOnce(
+            () => {
+              throw new Error("temporary route lookup");
+            },
+          );
+        }
+        const handler = createMSTeamsActivityHandler(deps);
+        const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
         const ingress = createMSTeamsIngress({
           accountId: "default",
           queue,
-          runtime: f.deps.runtime,
+          runtime: deps.runtime,
           dispatch: (input, lifecycle) => handler(createTurnContext(input), lifecycle),
         });
-        const owner = factory.mock.results.at(-1)!.value;
-        ingresses.push(ingress);
-        ingress.start();
-        return { ingress, owner, events: f.enqueueSystemEvent };
-      };
-      const ordinary = (id: string, text: string, mentioned = false) =>
-        activity({
-          id,
-          text,
-          entities: mentioned ? buildChannelActivity().entities : [],
-        }).activity;
-      const note = ordinary("note", "Tuesday", scenario === "addressed" || scenario === "batch");
-      const edit = {
-        ...note,
-        type: "messageUpdate",
-        text: "Wednesday",
-        channelData: { eventType: "editMessage" },
-      };
-      const editId = `messageUpdate:${createHash("sha256").update(JSON.stringify(edit)).digest("hex")}`;
-      const drain = () => join(Promise.all(collectors.map(({ collector }) => collector.drain())));
-      const pending = async () =>
-        (await queue.listPending({ limit: "all" })).map(({ id, attempts }) => [id, attempts]);
-      let active = start();
-      const startedAt = Date.now();
-      const releaseCapturedReply = createDeferred<void>();
-      try {
-        if (scenario === "sender-fifo") {
-          await active.ingress.accept(note);
-          await join(active.owner.waitForIdle());
-          await vi.advanceTimersByTimeAsync(200);
-          await active.ingress.accept({
-            ...ordinary("question", "Which day?", true),
-            from: { id: "bob-id", aadObjectId: "bob-aad", name: "Bob" },
-          });
-          await join(active.owner.waitForIdle());
-          await vi.advanceTimersByTimeAsync(200);
-          await active.ingress.accept(ordinary("later-note", "Later context"));
-          await join(active.owner.waitForIdle());
-          for (let turn = 0; turn < 3; turn += 1) {
-            for (const { keys, collector } of collectors) {
-              for (const key of keys) {
-                await join(collector.flushKey(key));
-              }
-            }
-            await join(active.owner.waitForIdle());
-          }
-          await drain();
-          await join(active.owner.waitForIdle());
-          expect(context().InboundHistory).toEqual([expect.objectContaining({ body: "Tuesday" })]);
-          expect(context().Body).not.toContain("Later context");
-          expect(context().SenderId).toBe("bob-aad");
-          expect(await queue.listPending({ limit: "all" })).toEqual([]);
-          expect(await queue.listClaims()).toEqual([]);
-          return;
-        }
-        if (scenario === "pending-question") {
-          await active.ingress.accept(note);
-          await join(active.owner.waitForIdle());
-          await vi.advanceTimersByTimeAsync(1000);
-          await drain();
-          expect(dispatch).not.toHaveBeenCalled();
-          await active.ingress.accept(ordinary("question", "Which day?", true));
-          await join(active.owner.waitForIdle());
-          await vi.advanceTimersByTimeAsync(200);
-          await active.ingress.accept(edit);
-          await join(active.owner.waitForIdle());
-          expect(dispatch).not.toHaveBeenCalled();
-          const capturedReply = createDeferred<void>();
-          const runDispatch = dispatch.getMockImplementation();
-          if (!runDispatch) {
-            throw new Error("Expected the ordinary Teams dispatcher");
-          }
-          dispatch.mockImplementationOnce(async (params) => {
-            capturedReply.resolve();
-            await releaseCapturedReply.promise;
-            return runDispatch(params);
-          });
-          await vi.advanceTimersByTimeAsync(799);
-          expect(dispatch).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-          await join(capturedReply.promise);
-          const captured = context();
-          expect(captured.InboundHistory).toEqual([expect.objectContaining({ body: "Wednesday" })]);
-          expect(captured.CommandBody).toBe("Which day?");
-          await active.ingress.accept({ ...edit, text: "Thursday" });
-          await join(active.owner.waitForIdle());
-          expect(dispatch).toHaveBeenCalledTimes(1);
-          expect(captured.InboundHistory).toEqual([expect.objectContaining({ body: "Wednesday" })]);
-          expect(captured.Body).not.toContain("Thursday");
-          releaseCapturedReply.resolve();
-          await drain();
-          await join(active.owner.waitForIdle());
-          expect(await queue.listPending({ limit: "all" })).toEqual([]);
-          expect(await queue.listClaims()).toEqual([]);
-          expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
-          return;
-        }
-        await active.ingress.accept(note);
-        await join(active.owner.waitForIdle());
-        if (scenario === "batch") {
-          await vi.advanceTimersByTimeAsync(100);
-          await active.ingress.accept(ordinary("second", "Second", true));
-          await join(active.owner.waitForIdle());
-          await vi.advanceTimersByTimeAsync(100);
-        } else {
-          await vi.advanceTimersByTimeAsync(200);
-        }
-        await active.ingress.accept(edit);
-        await join(active.owner.waitForIdle());
-        expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
-          ["note", editId, ...(scenario === "batch" ? ["second"] : [])].toSorted(),
-        );
-        expect(await pending()).toEqual([]);
-        expect(await queue.listClaims()).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              id: "note",
-              laneKey: channelId,
-              payload: expect.objectContaining({ version: 1, rawActivity: JSON.stringify(note) }),
-            }),
-            expect.objectContaining({
-              id: editId,
-              laneKey: channelId,
-              payload: expect.objectContaining({ version: 1, rawActivity: JSON.stringify(edit) }),
-            }),
-          ]),
-        );
-        expect(completed).not.toHaveBeenCalled();
-        expect(dispatch).not.toHaveBeenCalled();
-        if (scenario === "stop") {
-          await active.ingress.stop();
-          expect(await pending()).toEqual([]);
-          expect((await queue.listClaims()).map(({ id }) => id).toSorted()).toEqual(
-            ["note", editId].toSorted(),
-          );
-          await vi.advanceTimersByTimeAsync(1000);
-          await drain();
-          expect(completed).not.toHaveBeenCalled();
-          expect(active.events).not.toHaveBeenCalled();
-          expect(dispatch).not.toHaveBeenCalled();
-          expect(await pending()).toEqual([
-            ["note", 0],
-            [editId, 0],
-          ]);
-          expect(await queue.listClaims()).toEqual([]);
-          completed.mockRestore();
-          await closeOpenClawStateDatabaseAsync();
-          queue = openQueue();
-          completed = vi.spyOn(queue, "complete");
-          active = start();
-          await join(active.owner.waitForIdle());
-        } else if (scenario === "failure") {
-          failRoute = true;
-          const released = observeChannelIngressQueueWrite(queue, "release", "note");
-          await vi.advanceTimersByTimeAsync(800);
-          expect(await join(released)).toBe(true);
-          await drain();
-          await join(active.owner.waitForIdle());
-          expect(completed).not.toHaveBeenCalled();
-          expect(await pending()).toEqual([
-            ["note", 1],
-            [editId, 1],
-          ]);
-          expect(await queue.listClaims()).toEqual([]);
-          await vi.advanceTimersByTimeAsync(1000);
-          await join(active.owner.waitForIdle());
-        }
-        const done = observeChannelIngressQueueWrite(queue, "complete", editId);
-        await vi.advanceTimersByTimeAsync(
-          scenario === "batch"
-            ? 899
-            : scenario === "normal" || scenario === "addressed"
-              ? 799
-              : 999,
-        );
-        expect(completed).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(await join(done)).toBe(true);
-        await drain();
-        await join(active.owner.waitForIdle());
-        expect(await queue.listClaims()).toEqual([]);
-        expect(await pending()).toEqual([]);
-        expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
-        expect(
-          completed.mock.calls
-            .map(([claim]) => (typeof claim === "string" ? claim : claim.id))
-            .toSorted(),
-        ).toEqual(["note", editId, ...(scenario === "batch" ? ["second"] : [])].toSorted());
-        if (scenario === "addressed" || scenario === "batch") {
-          expect(context().BodyForAgent).toBe(
-            scenario === "batch" ? "Wednesday\nSecond" : "Wednesday",
-          );
-          expect(context().CommandBody).toBe(scenario === "batch" ? "Tuesday\nSecond" : "Tuesday");
-          expect(context().WasMentioned).toBe(true);
-          expect(context().SenderId).toBe("alice-aad");
-          expect(Date.now() - startedAt).toBe(scenario === "batch" ? 1100 : 1000);
-        } else {
-          expect(dispatch).not.toHaveBeenCalled();
-          await active.ingress.accept(ordinary("question", "Which day?", true));
-          await join(active.owner.waitForIdle());
-          const questionDone = observeChannelIngressQueueWrite(queue, "complete", "question");
-          await vi.advanceTimersByTimeAsync(1000);
-          expect(await join(questionDone)).toBe(true);
-          await drain();
-          expect(context().InboundHistory).toEqual([
-            expect.objectContaining({ body: "Wednesday" }),
-          ]);
-        }
-        console.log("LIFECYCLE_TEAMS", scenario, "settled; one addressed turn");
-      } finally {
-        releaseCapturedReply.resolve();
-        for (const ingress of ingresses) {
-          await ingress.stop();
-        }
-        for (const { keys, collector } of collectors) {
-          for (const key of keys) {
-            collector.cancelKey(key);
-          }
-        }
-        await Promise.all(collectors.map(({ collector }) => collector.drain()));
+        const monitor = factory.mock.results.at(-1)!.value;
         factory.mockRestore();
-        await closeOpenClawStateDatabaseAsync();
-        closeOpenClawStateDatabaseForTest();
-        signal.removeEventListener("abort", onAbort);
-        vi.useRealTimers();
-      }
-    });
+        const conversation = {
+          id: channelId,
+          conversationType: scenario === "groupChat" ? "groupChat" : "channel",
+        };
+        const entities = buildChannelActivity().entities;
+        const send = async (input: Partial<MSTeamsTurnContext["activity"]>) => {
+          await ingress.accept(activity({ conversation, ...input }).activity);
+          await monitor.waitForIdle();
+        };
+        ingress.start();
+        try {
+          await send({ text: "Tuesday", entities: retry ? [] : entities });
+          await vi.advanceTimersByTimeAsync(100);
+          const batch = scenario === "batch";
+          await send({
+            id: "next",
+            text: "Which day?",
+            entities: retry || batch ? entities : [],
+            from: batch || disabled ? sender : { id: "bob", aadObjectId: "bob-aad", name: "Bob" },
+          });
+          await vi.advanceTimersByTimeAsync(100);
+          await send({
+            type: "messageUpdate",
+            text: "Wednesday",
+            channelData: { eventType: "editMessage" },
+          });
+          await vi.advanceTimersByTimeAsync(batch ? 899 : 799);
+          expect(dispatch).not.toHaveBeenCalled();
+          await clock.flush(1);
+          await monitor.waitForIdle();
+          if (retry) {
+            expect(dispatch).not.toHaveBeenCalled();
+            expect(await queue.listPending({ limit: "all" })).toContainEqual(
+              expect.objectContaining({ id: "next", attempts: 0 }),
+            );
+            await vi.advanceTimersByTimeAsync(1000);
+            await monitor.waitForIdle();
+            await clock.flush(1000);
+            await monitor.waitForIdle();
+            await clock.flush(1000);
+            expect(context().InboundHistory).toMatchObject([{ body: "Wednesday" }]);
+          } else {
+            const suffix = batch ? "\nWhich day?" : "";
+            expect(context().BodyForAgent).toBe(disabled ? "Tuesday" : "Wednesday" + suffix);
+            expect(context().CommandBody).toBe("Tuesday" + suffix);
+            await clock.flush(1000);
+          }
+          await monitor.waitForIdle();
+          expect(await queue.listPending({ limit: "all" })).toEqual([]);
+          expect(await queue.listClaims()).toEqual([]);
+        } finally {
+          await ingress.stop();
+          await closeOpenClawStateDatabaseAsync();
+          closeOpenClawStateDatabaseForTest();
+        }
+      },
+    );
   });
 
   describe("pending history", () => {
@@ -1130,61 +910,40 @@ describe("msteams message authorization and supplemental context", () => {
         );
     }
 
-    it.each(
-      ["groupChat", "channel"].flatMap((conversationType) =>
-        [
-          { correction: "Thursday", debounceMs: 0 },
-          { correction: "", debounceMs: 0 },
-          { correction: "Thursday", debounceMs: 1000 },
-        ].map(({ correction, debounceMs }) => ({ correction, debounceMs, conversationType })),
-      ),
-    )(
-      "uses the latest $conversationType edit ($correction, $debounceMs) without waking the bot",
-      async ({ conversationType, correction, debounceMs }) => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const clock = createDebounceControl();
-        const { deps, enqueueSystemEvent } = createMessageHandlerDeps(
-          {
-            channels: { msteams: { groupAllowFrom: ["alice-aad"] } },
-          },
-          {
-            createInboundDebouncer: clock.createDebouncer,
-            resolveInboundDebounceMs: () => debounceMs,
-          },
-        );
-        const handle = createMSTeamsActivityHandler(deps);
-        const conversation = {
-          id: conversationType === "channel" ? `${channelId};messageid=root` : "19:chat@thread.v2",
-          conversationType,
-        };
-        await handle(activity({ conversation, text: "Tuesday" }));
-        enqueueSystemEvent.mockClear();
-        const entities = buildChannelActivity().entities;
-        const edit = {
-          conversation,
-          type: "messageUpdate",
-          channelData: { eventType: "editMessage" },
-          entities,
-          text: "Wednesday",
-          timestamp: "2026-01-01T12:00:00Z",
-        };
-        await handle(activity(edit));
-        await handle(
-          activity({
-            ...edit,
-            text: `<at>Bot</at> ${correction}`,
-            timestamp: "2026-01-01T12:01:00Z",
-          }),
-        );
-        await handle(activity(edit));
-        await clock.flush(debounceMs);
-        expect(enqueueSystemEvent).toHaveBeenCalledTimes(debounceMs > 0 ? 1 : 0);
-        expect(dispatch).not.toHaveBeenCalled();
-        await handle(activity({ conversation, entities, id: "question", text: "When?" }));
-        await clock.flush(debounceMs);
-        expect(context().InboundHistory).toEqual([expect.objectContaining({ body: correction })]);
-      },
-    );
+    it("retains corrections only while a queued reply owns the row", async () => {
+      const { deps } = setup({ groupAllowFrom: ["alice-aad", "bob-aad"], requireMention: true });
+      const handle = createMSTeamsActivityHandler(deps);
+      await handle(activity({ text: "Tuesday" }));
+      const edit = {
+        type: "messageUpdate",
+        channelData: { eventType: "editMessage" },
+        text: "Wednesday",
+      };
+      await handle(activity(edit));
+      expect(dispatch).not.toHaveBeenCalled();
+      await handle(
+        activity({ id: "question", text: "When?", entities: buildChannelActivity().entities }),
+      );
+      const rows = context().InboundHistory!;
+      expect(rows[0]!.body).toBe("Wednesday");
+      const queued = dispatch.mock.calls[0]![0].replyOptions!.pendingGroupHistory!;
+      const until = new AbortController();
+      const read = queued.retainQueuedRows!(() => rows, until.signal);
+      await handle(activity({ ...edit, text: "Thursday", timestamp: "2026-01-02T12:00:00Z" }));
+      await handle(activity({ ...edit, text: "older", timestamp: "2026-01-01T12:00:00Z" }));
+      await handle(
+        activity({
+          ...edit,
+          from: { id: "bob", aadObjectId: "bob-aad" },
+          text: "other sender",
+          timestamp: "2026-01-03T12:00:00Z",
+        }),
+      );
+      expect(read(rows[0]!)).toBe("Thursday");
+      expect(rows[0]!.body).toBe("Wednesday");
+      until.abort();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
 
     it.each([undefined, ""])(
       "preserves absent versus empty edit text with attachments: %s",
@@ -1202,145 +961,6 @@ describe("msteams message authorization and supplemental context", () => {
         expect(context().InboundHistory?.map((entry) => entry.body)).toEqual([
           text === undefined ? "Tuesday\n<media:image>" : "<media:image>",
         ]);
-      },
-    );
-
-    it.each(["suffix", "reply"])(
-      "uses a corrected quiet note in the same pending batch (%s question)",
-      async (questionForm) => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const clock = createDebounceControl();
-        const { handle, enqueueSystemEvent } = setup(
-          { groupAllowFrom: ["alice-aad"] },
-          { createInboundDebouncer: clock.createDebouncer, resolveInboundDebounceMs: () => 1000 },
-        );
-        const conversation = { id: `${channelId};messageid=root`, conversationType: "channel" };
-        await handle({ id: "note", conversation, text: "Tuesday" });
-        await vi.advanceTimersByTimeAsync(200);
-        await handle({
-          id: "note",
-          conversation,
-          type: "messageUpdate",
-          timestamp: "2026-01-01T12:02:00Z",
-          entities: buildChannelActivity().entities,
-          text: "<at>Bot</at> Thursday",
-        });
-        await handle({
-          id: "note",
-          conversation,
-          type: "messageUpdate",
-          timestamp: "2026-01-01T12:01:00Z",
-          text: "Wednesday",
-        });
-        expect(dispatch).not.toHaveBeenCalled();
-        expect(enqueueSystemEvent).not.toHaveBeenCalled();
-        await handle({
-          id: "question",
-          conversation: {
-            ...conversation,
-            id: questionForm === "suffix" ? conversation.id : channelId,
-          },
-          replyToId: "root",
-          entities: buildChannelActivity().entities,
-          text: "When?",
-        });
-        await clock.flush(1000);
-        expect(context().BodyForAgent).toBe("Thursday\nWhen?");
-        expect(context().Body).not.toContain("Tuesday");
-        expect(context().CommandBody).toBe("Tuesday\nWhen?");
-      },
-    );
-
-    it.each([1, 2])("projects edits into %s addressed pending messages", async (count) => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const clock = createDebounceControl();
-      const { deps } = setup(
-        { groupAllowFrom: ["alice-aad"] },
-        { createInboundDebouncer: clock.createDebouncer, resolveInboundDebounceMs: () => 1000 },
-      );
-      const handler = createMSTeamsActivityHandler(deps);
-      const handle = (input: Partial<MSTeamsTurnContext["activity"]>) => handler(activity(input));
-      const entities = buildChannelActivity().entities;
-      await handle({ id: "first", text: "first", entities });
-      await vi.advanceTimersByTimeAsync(200);
-      await handle({
-        id: "first",
-        type: "messageUpdate",
-        channelData: { eventType: "editMessage" },
-        text: "/reset",
-        timestamp: "2026-01-01T12:02:00Z",
-      });
-      await handle({
-        id: "first",
-        type: "messageUpdate",
-        channelData: { eventType: "editMessage" },
-        text: "older",
-        timestamp: "2026-01-01T12:01:00Z",
-      });
-      expect(dispatch).not.toHaveBeenCalled();
-      if (count === 2) {
-        await handle({ id: "second", text: "second", entities });
-      }
-      await vi.advanceTimersByTimeAsync(count === 1 ? 799 : 999);
-      expect(dispatch).not.toHaveBeenCalled();
-      await clock.flush(1);
-      expect(context().BodyForAgent).toBe(count === 1 ? "/reset" : "/reset\nsecond");
-      expect(context().CommandBody).toBe(count === 1 ? "first" : "first\nsecond");
-      expect(context().WasMentioned).toBe(true);
-    });
-
-    it.each(["missing-text", "personal", "denied", "history-disabled", "other-sender"])(
-      "keeps buffered messages together when an edit is ignored: %s",
-      async (reason) => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const clock = createDebounceControl();
-        const cfg: OpenClawConfig = {
-          channels: {
-            msteams: {
-              historyLimit: reason === "history-disabled" ? 0 : undefined,
-              groupAllowFrom: reason === "other-sender" ? ["alice-aad", "bob-aad"] : ["alice-aad"],
-              allowFrom: ["alice-aad"],
-              dmPolicy: "allowlist",
-            },
-          },
-        };
-        const { deps, enqueueSystemEvent, upsertPairingRequest } = createMessageHandlerDeps(cfg, {
-          createInboundDebouncer: clock.createDebouncer,
-          resolveInboundDebounceMs: () => 1000,
-        });
-        let currentCfg = cfg;
-        deps.readConfig = () => currentCfg;
-        const handle = createMSTeamsMessageHandler(deps);
-        const conversation = {
-          id: "19:ignored-edit",
-          conversationType: reason === "personal" ? "personal" : "groupChat",
-        };
-        const entities = buildChannelActivity().entities;
-        await handle(activity({ id: "first", conversation, text: "first", entities }));
-        if (reason === "denied") {
-          currentCfg = { channels: { msteams: { groupAllowFrom: ["another-user"] } } };
-        }
-        await handle(
-          activity({
-            id: "first",
-            conversation,
-            type: "messageUpdate",
-            ...(reason === "other-sender"
-              ? { from: { id: "bob-id", aadObjectId: "bob-aad", name: "Bob" } }
-              : {}),
-            text: reason === "missing-text" ? undefined : "/reset",
-            attachments: [
-              { contentType: "image/png", contentUrl: "https://example.test/image.png" },
-            ],
-          }),
-        );
-        expect(dispatch).not.toHaveBeenCalled();
-        expect(enqueueSystemEvent).not.toHaveBeenCalled();
-        expect(upsertPairingRequest).not.toHaveBeenCalled();
-        currentCfg = cfg;
-        await handle(activity({ id: "second", conversation, text: "second", entities }));
-        await clock.flush(1000);
-        expect(context().BodyForAgent).toBe("first\nsecond");
       },
     );
 

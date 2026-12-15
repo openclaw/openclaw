@@ -2,7 +2,6 @@ import type { DmPolicy } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
-import type { ChannelIngressReceiptTimeSource } from "../message/ingress-receipt.js";
 import type { ChannelOwnedSetupContract } from "./setup-contract.js";
 import type { ChannelAccessPolicy } from "./setup-group-access.js";
 import type { ChannelConfigAdapter, ChannelSetupAdapter } from "./types.adapters.js";
@@ -10,7 +9,6 @@ import type { ChannelCapabilities, ChannelId, ChannelMeta } from "./types.core.j
 
 export type ChannelSetupPlugin = {
   id: ChannelId;
-  ingressReceiptTimeSource?: ChannelIngressReceiptTimeSource;
   meta: ChannelMeta;
   capabilities: ChannelCapabilities;
   config: ChannelConfigAdapter<unknown>;

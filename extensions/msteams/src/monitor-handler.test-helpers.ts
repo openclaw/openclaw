@@ -48,13 +48,10 @@ function createImmediateDebouncer<T>(params: {
   ) => { completion: Promise<void> };
 }) {
   return {
-    shouldBuffer: () => false,
     enqueue: async (entry: T) => {
       await params.onFlush([entry], createTestInboundDebounceFlush).completion;
     },
     flushKey: async () => {},
-    flushMatching: async () => {},
-    updatePendingMatching: () => false,
     cancelKey: () => false,
     drain: async () => {},
   };

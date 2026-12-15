@@ -6,7 +6,6 @@ import {
 import { buildPairingReply } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
-import { withServer } from "openclaw/plugin-sdk/test-env";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, onTestFinished, vi } from "vitest";
 
@@ -25,8 +24,7 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("openclaw/plugin-sdk/webhook-request-guards", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/webhook-request-guards")>()),
+vi.mock("openclaw/plugin-sdk/webhook-request-guards", () => ({
   runDetachedWebhookWork: mocks.runDetachedWebhookWork,
 }));
 
@@ -61,11 +59,6 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
 
 import { resolveMattermostAccount } from "./accounts.js";
 import { createMattermostClient } from "./client.js";
-import {
-  buildButtonProps,
-  createMattermostInteractionHandler,
-  setInteractionSecret,
-} from "./interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
@@ -379,129 +372,3 @@ it("records a DM picker against its conversation's agent", async () => {
     }),
   );
 });
-
-it.each([503, 404])(
-  "returns a safe picker retry after channel cache expiry and HTTP %s",
-  async (status) => {
-    vi.clearAllMocks();
-    const actualPicker =
-      await vi.importActual<typeof import("./model-picker.js")>("./model-picker.js");
-    const actualPlan =
-      await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
-    mocks.parseContext.mockImplementation(actualPicker.parseMattermostModelPickerContext);
-    mocks.buildEventPlan.mockImplementation(actualPlan.buildMattermostEventPlan);
-    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
-    onTestFinished(() => now.mockRestore());
-    let channelStatus = 200;
-    const requests: Array<{ method: string; url: string }> = [];
-    const accountId = "expired-picker";
-    setInteractionSecret(accountId, "synthetic-test-token");
-    const props = buildButtonProps({
-      accountId,
-      channelId: "channel-1",
-      callbackUrl: "http://localhost/callback",
-      buttons: [
-        {
-          id: "picker-action",
-          text: "Select model",
-          context: {
-            oc_model_picker: true,
-            action: "select",
-            ownerUserId: "user-1",
-            provider: "openai",
-            model: "gpt-5.4",
-            page: 1,
-          },
-        },
-      ],
-    });
-    const attachments = props?.attachments as Array<{
-      actions: Array<{ integration: { context: Record<string, unknown> } }>;
-    }>;
-    const context = attachments[0]!.actions[0]!.integration.context;
-    const post = { id: "picker-post", channel_id: "channel-1", message: "Pick a model", props };
-    const channel = { id: "channel-1", type: "O" };
-    await withServer(
-      (req, res) => {
-        requests.push({ method: req.method!, url: req.url! });
-        const lookup = req.url === "/api/v4/channels/channel-1";
-        res.writeHead(lookup ? channelStatus : 200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify(
-            lookup ? (channelStatus === 200 ? channel : { message: "lookup unavailable" }) : post,
-          ),
-        );
-      },
-      async (baseUrl) => {
-        const client = createMattermostClient({
-          baseUrl,
-          botToken: "synthetic-test-token",
-          allowPrivateNetwork: true,
-        });
-        const resources = createMattermostMonitorResources({
-          accountId,
-          callbackUrl: "http://localhost/callback",
-          client,
-          logger: {},
-          mediaMaxBytes: 1024,
-          saveRemoteMedia: vi.fn(),
-          mediaKindFromMime: () => null,
-        });
-        await expect(resources.resolveChannelInfo("channel-1")).resolves.toEqual(channel);
-        now.mockReturnValue(310_001);
-        channelStatus = status;
-        const monitor = {
-          account: { accountId, config: {} },
-          cfg: {},
-          resources,
-          logVerboseMessage: () => {},
-        } as unknown as MattermostMonitorContext;
-        const handle = createMattermostInteractionHandler({
-          client,
-          accountId,
-          handleInteraction: createMattermostModelPickerInteractionHandler(monitor),
-        });
-        await withServer(
-          (req, res) => {
-            void handle(req, res).catch((error: unknown) => {
-              res.writeHead(500).end(String(error));
-            });
-          },
-          async (callbackUrl) => {
-            const invoke = (userId: string) =>
-              fetch(callbackUrl, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                  channel_id: "channel-1",
-                  post_id: "picker-post",
-                  user_id: userId,
-                  context,
-                }),
-              });
-            const denied = await invoke("another-user");
-            expect(denied.status).toBe(200);
-            expect(await denied.json()).toEqual({
-              ephemeral_text: "Only the person who opened this picker can use it.",
-            });
-            const response = await invoke("user-1");
-            const body = await response.json();
-            expect(response.status).toBe(200);
-            expect(body).toEqual({
-              ephemeral_text:
-                "Temporary error: unable to determine channel type. Please try again.",
-            });
-            expect(mocks.authorize).not.toHaveBeenCalled();
-            expect(mocks.buildPreparedModelsProviderData).not.toHaveBeenCalled();
-            expect(mocks.runDetachedWebhookWork).not.toHaveBeenCalled();
-            expect(mocks.dispatch).not.toHaveBeenCalled();
-            expect(requests.every((request) => request.method === "GET")).toBe(true);
-            expect(
-              requests.filter((request) => request.url === "/api/v4/channels/channel-1"),
-            ).toHaveLength(2);
-          },
-        );
-      },
-    );
-  },
-);

@@ -45,6 +45,7 @@ type MattermostInboundTurnParams = {
   historyLimit: number;
   channelHistories: Map<string, HistoryEntry[]>;
   capturedHistory: Readonly<ReturnType<ReturnType<typeof createChannelHistoryWindow>["capture"]>>;
+  pendingGroupHistory?: NonNullable<ChannelInboundTurnPlan["replyOptions"]>["pendingGroupHistory"];
   pinnedMainDmOwner: string | null;
   botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;
@@ -434,6 +435,7 @@ export async function dispatchMattermostInboundTurn(
           dispatcherOptions,
           delivery,
           replyOptions: {
+            pendingGroupHistory: params.pendingGroupHistory,
             progressPreambleEnabled: draftProgressEnabled,
             commentaryProgressEnabled: progressDraft.commentaryProgressEnabled,
             ...(turnAdoptionLifecycle
