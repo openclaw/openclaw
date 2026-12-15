@@ -501,12 +501,18 @@ export function createGatewayCronTargetResolver(
               receiverKey: key,
               durableKey: id,
               restored: id !== incoming?.id,
-              markExposure:
+              handoff:
                 notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
-                  ? (keys, assertCurrent) =>
-                      turns.enqueue(key, () =>
-                        deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
-                      )
+                  ? {
+                      remove: (keys, assertCurrent) =>
+                        turns.enqueue(key, () =>
+                          deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
+                        ),
+                      restore: (assertCurrent) =>
+                        turns.enqueue(key, () =>
+                          store.withCurrent({ assertCurrent }).registerIfAbsent(id, notice),
+                        ),
+                    }
                   : undefined,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),

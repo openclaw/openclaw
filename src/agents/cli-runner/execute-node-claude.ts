@@ -183,8 +183,7 @@ export async function executeNodeClaudeRun(params: {
       }
       return await invokeNodeClaudeCliRun({
         assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
-        beforeDispatch:
-          !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
+        beforeDispatch: !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
         onDispatchReady: approval ? undefined : params.onDispatch,
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,

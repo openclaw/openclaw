@@ -76,10 +76,10 @@ describe("invokeNodeClaudeCliRun", () => {
     const dispatched = vi.fn();
     mocks.invoke.mockImplementation(
       async (params: Parameters<GatewayRequestContext["nodeRegistry"]["invoke"]>[0]) => {
-      await params.authorizeDispatch?.();
-      params.isDispatchAuthorized?.();
-      dispatched();
-      return { ok: true };
+        await params.authorizeDispatch?.();
+        params.isDispatchAuthorized?.();
+        dispatched();
+        return { ok: true };
       },
     );
 

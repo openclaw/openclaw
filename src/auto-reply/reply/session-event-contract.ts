@@ -180,7 +180,7 @@ export type ScheduledSessionAutomation = {
     operation?: ReplyOperationObservation,
   ) => boolean | NonNullable<CronRunOutcome["admissionDeferredReason"]>;
   waitForIdle?: (signal?: AbortSignal, operation?: ReplyOperationObservation) => Promise<void>;
-  beforeNoticeExposure?: (assertCurrent: () => void) => Promise<void>;
+  beforeNoticeExposure?: (assertCurrent: () => void, source?: "transport") => Promise<void>;
   onStarted?: (source?: "cli") => void;
   onLaneWait?: (info: { waiting: boolean }) => void;
   onExecutionStarted?: (info: {
@@ -217,7 +217,7 @@ export type SessionEventExecution = {
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;
-  beforeScheduledStart?: (runId: string) => Promise<void>;
+  beforeScheduledStart?: (runId: string, source?: "transport") => Promise<void>;
   onCliLaunch?: () => void;
   onFailed?: (error: unknown) => void;
   onSuppressed?: (

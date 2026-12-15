@@ -340,7 +340,7 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const prepareStart = async (runId?: string) => {
+  const prepareStart = async (runId?: string, source?: "transport") => {
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
@@ -355,7 +355,14 @@ export function enqueueSessionEventForHost(
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: handoff ? () => handoff(assertCurrent).then(() => start(runId)) : bootstrapStart,
+      onReady: handoff
+        ? async () => {
+            await handoff(assertCurrent, source);
+            if (source !== "transport") {
+              start(runId);
+            }
+          }
+        : bootstrapStart,
     });
   };
   const finish = () => {

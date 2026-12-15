@@ -291,6 +291,7 @@ const noticeExposureCases = [
   "CLI terminal hook read",
   "CLI dispatch read",
   "CLI process read",
+  "CLI argv refusal",
   "CLI argv read",
 ] as const;
 it.for(noticeExposureCases)(
@@ -321,9 +322,11 @@ it.for(noticeExposureCases)(
         authorizedOnlyInterruption ||
         mixedInterruption;
       const terminalHook = phase === "CLI terminal hook read";
+      const argv = phase === "CLI argv read" || phase === "CLI argv refusal";
+      const missing = terminalHook || phase === "CLI argv refusal";
       const nativeProcess =
         phase === "CLI process read" ||
-        phase === "CLI argv read" ||
+        argv ||
         phase === "CLI process handoff failure" ||
         terminalHook;
       const bootstrapCase = phase.startsWith("CLI bootstrap");
@@ -346,13 +349,13 @@ it.for(noticeExposureCases)(
               id: "notice-cli",
               pluginId: "notice-fixture",
               config: {
-                command: terminalHook ? state.statePath("missing-cli") : process.execPath,
-                input: phase === "CLI argv read" ? "arg" : "stdin",
+                command: missing ? state.statePath("missing-cli") : process.execPath,
+                input: argv ? "arg" : "stdin",
                 output: "jsonl",
                 sessionMode: "none",
                 args: [
                   "-e",
-                  phase === "CLI argv read"
+                  argv
                     ? "require('node:fs').writeFileSync(process.argv[1], process.argv[2]); process.exitCode=1;"
                     : "let input=''; process.stdin.on('data', c => input+=c); process.stdin.on('end', () => {require('node:fs').writeFileSync(process.argv[1], input); process.exitCode=1;});",
                   processInput,
@@ -427,7 +430,10 @@ it.for(noticeExposureCases)(
       );
       const text = "Import finished";
       await adapter.deferSessionEvent(text, job, undefined, () => {}, job.state.nextRunAtMs!);
-      const edited = await cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
+      const edited =
+        phase === "CLI argv refusal"
+          ? job
+          : await cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
       now = edited.state.nextRunAtMs!;
       edited.state.runningAtMs = now;
       await adapter.restoreDeferredSessionEvents(edited);
@@ -686,7 +692,13 @@ it.for(noticeExposureCases)(
               expect(readers).toEqual([]);
             }
           } else {
-            if (phase === "CLI closed window") {
+            if (phase === "CLI argv refusal") {
+              expect(outcome.status).toBe("error");
+              expect(outcome.error).toContain("ENOENT");
+              expect
+                .soft(peekSystemEventEntries(scope.sessionKey).map((event) => event.text))
+                .toContain(text);
+            } else if (phase === "CLI closed window") {
               expect(outcome).toMatchObject({
                 status: "skipped",
                 admissionDeferredReason: "active-hours",

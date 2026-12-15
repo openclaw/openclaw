@@ -419,9 +419,10 @@ export async function runCliFallbackCandidate(
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
             beforePrompt: turn.followupRun.run.scheduledAutomation?.beforeNoticeExposure
-              ? async () => {
+              ? async (source) => {
                   await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
                     params.runId,
+                    source,
                   );
                 }
               : undefined,

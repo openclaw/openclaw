@@ -245,8 +245,8 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         beforeNoticeExposure: markExposure
-          ? (assertInputCurrent) =>
-              (exposure ??= markExposure(assertInputCurrent).catch((error: unknown) => {
+          ? (assertInputCurrent, source) =>
+              (exposure ??= markExposure(assertInputCurrent, source).catch((error: unknown) => {
                 if (
                   error instanceof PluginStateStoreError &&
                   error.code === "PLUGIN_STATE_WRITE_FAILED" &&
@@ -370,6 +370,9 @@ export async function runCronSessionTurn(
         : true,
     });
     const result = await receipt.settled;
+    if (!noticesStarted) {
+      await notices.restoreUnsubmitted();
+    }
     const confirmedNoticeFailure =
       result.status === "failed" && !result.executionStarted ? noticePreflightFailure : undefined;
     const failureClassification =

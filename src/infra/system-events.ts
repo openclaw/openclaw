@@ -96,7 +96,10 @@ type AutomationNoticeOwner = {
   notBeforeRunAtMs?: number;
   durableKey?: string;
   restored?: boolean;
-  markExposure?: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
+  handoff?: {
+    remove: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
+    restore: (assertCurrent: () => void) => Promise<unknown>;
+  };
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -632,12 +635,18 @@ export async function prepareAutomationSystemEvents(
   }
   const pending = selected.flatMap((event) => {
     const owner = turnOwners.get(event)?.automation;
-    return owner?.durableKey && owner.markExposure
-      ? [{ event, key: owner.durableKey, receiver: owner.receiverKey, write: owner.markExposure }]
+    return owner?.durableKey && owner.handoff
+      ? [{ event, key: owner.durableKey, receiver: owner.receiverKey, handoff: owner.handoff }]
       : [];
   });
   const first = pending[0];
+  let awaitingSubmission = false;
   const settleStarted = () => {
+    if (awaitingSubmission) {
+      for (const { event } of pending) {
+        receiptSettlements.delete(event);
+      }
+    }
     for (const event of selected) {
       const owner = turnOwners.get(event);
       if (owner) {
@@ -652,19 +661,30 @@ export async function prepareAutomationSystemEvents(
     overflowIds,
     markExposure:
       first && runAtMs !== undefined
-        ? async (assertOccurrenceCurrent: () => void) => {
+        ? async (assertOccurrenceCurrent: () => void, source?: "transport") => {
             if (pending.some((notice) => notice.receiver !== first.receiver)) {
               throw new Error("Scheduled notices belong to different inboxes");
             }
-            await first.write(
+            await first.handoff.remove(
               pending.map((notice) => notice.key),
               assertOccurrenceCurrent,
             );
+            if (source === "transport") {
+              awaitingSubmission = true;
+              return;
+            }
             const exposed = pending.map((notice) => notice.event);
             consumeSelectedSystemEventEntries(sessionKey, exposed);
             selected = selected.filter((event) => !exposed.includes(event));
           }
         : undefined,
+    async restoreUnsubmitted() {
+      if (awaitingSubmission) {
+        for (const { handoff } of pending) {
+          await handoff.restore(assertCurrent);
+        }
+      }
+    },
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {
