@@ -4,6 +4,7 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import {
   copyReplyPayloadMetadata,
   type ReplyPayload,
@@ -69,6 +70,7 @@ import {
   type AgentCommandDeliveryResult,
   type AgentCommandDeliveryStatus,
 } from "./delivery-result.js";
+import { checkRequiredFinalAttachment } from "./required-final-attachment.js";
 import type { AgentCommandOpts } from "./types.js";
 
 type RunResult = Awaited<ReturnType<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>>;
@@ -579,6 +581,35 @@ export async function deliverAgentCommandResult(
   }
 
   const deliveryPayloads = projectOutboundPayloadPlanForOutbound(outboundPayloadPlan);
+  // An opt-in required attachment admits exactly one captioned message with the staged file, or
+  // nothing. It is checked on the final prepared batch, before any external effect, so a missing
+  // or different file, extra payloads, an empty or NO_REPLY final, or a caption the channel would
+  // split are explicit unsent results rather than a text-only or partial send.
+  if (deliver && opts.requiredFinalAttachment && !deliveryStatus) {
+    const unmet = await checkRequiredFinalAttachment({
+      payloads: deliveryPayloads,
+      required: opts.requiredFinalAttachment,
+      captionLimit: deliveryChannel
+        ? resolveTextChunkLimit(cfg, deliveryChannel, resolvedAccountId, {
+            fallbackLimit: deliveryPlugin?.outbound?.textChunkLimit,
+          })
+        : undefined,
+    });
+    params.assertDeliveryCurrent?.();
+    if (unmet) {
+      deliveryStatus = {
+        ...preDeliveryFailureStatus("required_attachment_unmet"),
+        errorMessage: unmet,
+      };
+      const err = new Error(`required final attachment not delivered: ${unmet}`);
+      if (!bestEffortDeliver) {
+        completeDelivery(deliveryStatus, false, true);
+        throw err;
+      }
+      logDeliveryError(err);
+      return completeDelivery(deliveryStatus, false);
+    }
+  }
   if (deliveryPayloads.length === 0) {
     deliveryStatus = deliveryRequested
       ? (deliveryStatus ??

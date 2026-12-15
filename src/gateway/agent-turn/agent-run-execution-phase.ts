@@ -542,7 +542,11 @@ async function executeAgentRun(
                 skipInitialSessionTouch: params.skipAgentInitialSessionTouch,
                 preserveUserFacingSessionModelState: params.preserveUserFacingSessionModelState,
                 sourceReplyDeliveryMode: params.request.sourceReplyDeliveryMode,
-                disableMessageTool: params.request.disableMessageTool,
+                disableMessageTool:
+                  params.request.disableMessageTool ||
+                  params.request.requiredFinalAttachment !== undefined ||
+                  undefined,
+                requiredFinalAttachment: params.request.requiredFinalAttachment,
                 swarmCollector: params.request.swarmCollector,
                 swarmOutputSchema: params.request.swarmOutputSchema,
                 operationalRunInstance: prepared.operationalRunInstance,

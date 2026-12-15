@@ -402,6 +402,7 @@ These are observations, not statistical speed guarantees.
 - `--reply-account <id>`: delivery account override
 - `--local`: run the embedded agent directly (after plugin registry preload)
 - `--deliver`: send the reply back to the selected channel/target
+- `--require-attachment <path>` with `--require-attachment-sha256 <hex>`: with `--deliver` through the Gateway, send the final reply only as one captioned message carrying this staged local file (the session writes the caption), or send nothing. See [Required final attachment](#required-final-attachment).
 - `--timeout <seconds>`: override the execution budget for each model attempt (default `agents.defaults.timeoutSeconds`, 48 hours unless configured); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. Without `--timeout`, the run gets the same default as every other turn: the Gateway's config on the Gateway route, the local config with `--local`; a turn into a registered subagent session keeps that subagent's own timeout. The CLI waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. If the CLI is killed with `SIGKILL` or its connection drops, the accepted run continues and its result is added to the session.
 - `--json`: output JSON
 
@@ -476,6 +477,21 @@ Omitted provenance means the CLI observed no Gateway run identity, not that no
 run happened. Local errors and rejections without a Gateway run ID omit these
 fields. A locally generated request key alone is not Gateway provenance.
 
+## Required final attachment
+
+Use this when a file is reviewed separately and must reach a session's conversation as one message, with the agent writing the caption:
+
+```bash
+openclaw agent --session-key agent:ops:whatsapp:group:<id> --deliver --json \
+  --require-attachment /path/to/state/media/reviewed.mp4 \
+  --require-attachment-sha256 <sha256> \
+  --message "The reviewed walkthrough video is in the media folder."
+```
+
+The run keeps its normal session, account, destination and durable delivery. The message tool is unavailable for that run. Before anything is sent, the final prepared batch must be exactly one payload with exactly that file (by path, matching the digest) and a nonempty caption that fits the channel's text chunk limit, so the channel sends one message. Otherwise nothing is sent and `deliveryStatus` reports `status: "failed"`, `attempted: false`, `reason: "required_attachment_unmet"` and an `errorMessage` naming the mismatch. Without `--best-effort-deliver` the command also exits with an error. The file must be in a directory the agent may read media from, such as the state `media` folder.
+
+This constrains the final reply only. It does not add a quote to the message; the channel's normal reply targeting applies.
+
 ## JSON delivery status
 
 With `--json --deliver`, the CLI JSON response includes top-level `deliveryStatus` so scripts can distinguish delivered, suppressed, partial, and failed sends:
@@ -510,11 +526,11 @@ Common fields:
 - `requested`: always `true` when the object is present.
 - `attempted`: `true` once the durable send path ran; `false` for preflight failures or no visible payloads.
 - `succeeded`: `true`, `false`, or `"partial"`; `"partial"` pairs with `status: "partial_failed"`.
-- `reason`: lowercase snake-case reason from durable delivery or preflight validation. Known values include `cancelled_by_message_sending_hook`, `no_visible_payload`, `no_visible_result`, `channel_resolved_to_internal`, `unknown_channel`, `invalid_delivery_target`, and `no_delivery_target`; failed durable sends may also report the failed stage. Treat unknown values as opaque since the set can expand.
+- `reason`: lowercase snake-case reason from durable delivery or preflight validation. Known values include `cancelled_by_message_sending_hook`, `no_visible_payload`, `no_visible_result`, `required_attachment_unmet`, `channel_resolved_to_internal`, `unknown_channel`, `invalid_delivery_target`, and `no_delivery_target`; failed durable sends may also report the failed stage. Treat unknown values as opaque since the set can expand.
 - `resultCount`: number of channel send results, when available.
 - `sentBeforeError`: `true` when a partial failure sent at least one payload before erroring.
 - `error`: `true` for failed or partial-failed sends.
-- `errorMessage`: present only when an underlying delivery error message was captured. Preflight failures carry `error`/`reason` but no `errorMessage`.
+- `errorMessage`: present only when an underlying delivery error message was captured. Preflight failures carry `error`/`reason` but no `errorMessage`, except `required_attachment_unmet`, which names the mismatch.
 - `payloadOutcomes`: optional per-payload results with `index`, `status`, `reason`, `resultCount`, `error`, `stage`, `sentBeforeError`, or hook metadata when available.
 
 ## Related

@@ -30,6 +30,7 @@ import type { RequesterOrigin } from "../requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/subagent-announce-handoff.js";
 import type { AgentRunTranscriptContext } from "./execution-context.types.js";
+import type { RequiredFinalAttachment } from "./required-final-attachment.js";
 import type { AgentStreamParams, ClientToolDefinition } from "./shared-types.js";
 
 export type ImageContent = Pick<LlmImageContent, "type" | "data" | "mimeType">;
@@ -138,6 +139,8 @@ export type AgentCommandOpts = {
   replyExpectation?: ReplyExpectation;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   disableMessageTool?: boolean;
+  /** Opt-in: deliver the final only as one captioned message with this staged file. */
+  requiredFinalAttachment?: RequiredFinalAttachment;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
   codeModeOverride?: boolean | "auto";

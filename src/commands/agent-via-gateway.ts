@@ -85,6 +85,8 @@ type AgentCliOpts = {
   replyChannel?: string;
   replyAccount?: string;
   bestEffortDeliver?: boolean;
+  requireAttachment?: string;
+  requireAttachmentSha256?: string;
   lane?: string;
   runId?: string;
   extraSystemPrompt?: string;
@@ -597,6 +599,14 @@ async function agentViaGatewayCommand(
             replyChannel: opts.replyChannel,
             replyAccountId: opts.replyAccount,
             bestEffortDeliver: opts.bestEffortDeliver,
+            ...(opts.requireAttachment
+              ? {
+                  requiredFinalAttachment: {
+                    path: opts.requireAttachment,
+                    sha256: opts.requireAttachmentSha256 ?? "",
+                  },
+                }
+              : {}),
             timeout: timeoutSeconds,
             lane: opts.lane,
             extraSystemPrompt: opts.extraSystemPrompt,
@@ -746,6 +756,16 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     throwExpectedCliError(
       `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );
+  }
+  if (opts.requireAttachment !== undefined || opts.requireAttachmentSha256 !== undefined) {
+    if (!opts.requireAttachment || !opts.requireAttachmentSha256) {
+      throwExpectedCliError(
+        "--require-attachment and --require-attachment-sha256 must be passed together.",
+      );
+    }
+    if (opts.deliver !== true || opts.local === true) {
+      throwExpectedCliError("--require-attachment needs --deliver through the Gateway.");
+    }
   }
   if (opts.json === true) {
     routeLogsToStderr();

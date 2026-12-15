@@ -267,6 +267,12 @@ export const AgentParamsSchema = closedObject({
   groupSpace: Type.Optional(Type.String()),
   timeout: Type.Optional(Type.Integer({ minimum: 0 })),
   bestEffortDeliver: Type.Optional(Type.Boolean()),
+  requiredFinalAttachment: Type.Optional(
+    closedObject({
+      path: NonEmptyString,
+      sha256: Type.String({ pattern: "^[0-9a-f]{64}$" }),
+    }),
+  ),
   lane: Type.Optional(Type.String()),
   cwd: Type.Optional(NonEmptyString),
   cleanupBundleMcpOnRunEnd: Type.Optional(Type.Boolean()),
