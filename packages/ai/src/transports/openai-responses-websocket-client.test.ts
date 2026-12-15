@@ -532,7 +532,10 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     );
     cleanupSessionResources();
     transport.handshakeMessages.push({ type: "close", code: 1006 });
-    transport.sdkOutcomes.push(sdkCompletion("resp_fallback"));
+    transport.sdkOutcomes.push(
+      sdkEvent(completedEvent("resp_fallback", "third answer")),
+      sdkCompletion("resp_cooldown"),
+    );
     const answer = await run(history(...messages), { model: selected, reasoningEffort: "medium" });
     expect(answer.stopReason).toBe("stop");
     expectCounts(2, 1);
@@ -550,6 +553,23 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       ],
     });
     expect(transport.sdkRequests[0]).not.toHaveProperty("previous_response_id");
+    messages.push(answer, user("fourth", 4));
+    const cooldown = await run(history(...messages), {
+      model: selected,
+      reasoningEffort: "medium",
+    });
+    expect(cooldown.stopReason).toBe("stop");
+    expectCounts(2, 2, 2);
+    const retry = transport.sdkRequests[1];
+    expect(retry?.reasoning).toMatchObject({ effort: "low" });
+    expect(retry?.input).toContainEqual({
+      type: "configuration_update",
+      reasoning: { effort: "high" },
+    });
+    expect(retry?.input).toContainEqual({
+      type: "configuration_update",
+      reasoning: { effort: "medium" },
+    });
   });
 
   it("awaits the SSE response hook before start after a WebSocket fallback", async () => {

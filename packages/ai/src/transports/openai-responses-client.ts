@@ -322,6 +322,8 @@ function createResponsesTransportExecutor(config: {
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
+        const restoreRequest = (request: ResponsesContinuationRequest = params) =>
+          restoreResponsesReasoningState(context, model, responsesOptions, request);
         const originalInput = params.input;
         let fullHistory: ResponsesContinuationRequest | undefined;
         let baselineLength: number | undefined;
@@ -335,8 +337,6 @@ function createResponsesTransportExecutor(config: {
           const request = params as ResponsesContinuationRequest;
           const source = responsesOptions?.[PROVIDER_STATE_SOURCE];
           if (providerState) {
-            const restoreRequest = () =>
-              restoreResponsesReasoningState(context, model, responsesOptions, params);
             continuationClaim = claimOpenAIResponsesHttpContinuation({
               ...identity,
               scope: providerState,
@@ -503,8 +503,7 @@ function createResponsesTransportExecutor(config: {
             const websocket = createOpenAIResponsesWebSocketStream({
               client,
               request: params,
-              restoreRequest: (request) =>
-                restoreResponsesReasoningState(context, model, responsesOptions, request),
+              restoreRequest,
               mode: websocketMode,
               providerState: responsesOptions?.[PROVIDER_STATE_SCOPE],
               headers: websocketHeaders,
@@ -570,6 +569,11 @@ function createResponsesTransportExecutor(config: {
               throw error;
             }
             closeWebSocketForFallback("setup_failure");
+            if (!fullHistory) {
+              const restored = restoreRequest();
+              fullHistory = restored?.request;
+              baselineLength = restored?.baselineLength;
+            }
             responseStream = await createSseStream();
           }
         } else {
