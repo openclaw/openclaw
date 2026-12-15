@@ -1747,6 +1747,7 @@ describe("systemd service install and uninstall", () => {
     ["custom", false],
     ["shared", false],
     ["profile", true],
+    ["profile-xdg", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
@@ -1764,7 +1765,12 @@ describe("systemd service install and uninstall", () => {
     "handles a %s legacy service with current unit present: %s",
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
-      const name = "clawdbot-gateway.service";
+      const namedProfile = kind === "profile-xdg";
+      const name = namedProfile ? "openclaw-work.service" : "clawdbot-gateway.service";
+      if (namedProfile) {
+        env.OPENCLAW_PROFILE = "work";
+        env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
+      }
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({
         ...account,
@@ -1782,8 +1788,11 @@ describe("systemd service install and uninstall", () => {
         await fs.rmdir(dir);
         await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
       }
+      const configHome = namedProfile
+        ? tempDirs.make("xdg config-")
+        : path.join(env.HOME!, "other config");
       const legacy = path.join(
-        kind === "custom" ? path.join(env.HOME!, "other config/systemd/user") : dir,
+        kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
         name,
       );
       const stale = path.join(dir, name);
@@ -1813,7 +1822,7 @@ describe("systemd service install and uninstall", () => {
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = ["owned", "historical", "custom"].includes(kind);
+      const removed = ["owned", "historical", "custom", "profile-xdg"].includes(kind);
       const definition =
         `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
@@ -1826,7 +1835,7 @@ describe("systemd service install and uninstall", () => {
         programArguments: effective,
         fragmentPath: legacy,
         environment:
-          kind === "profile"
+          kind === "profile" || namedProfile
             ? ["OPENCLAW_PROFILE=work"]
             : kind === "clawdbot-config"
               ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
@@ -1838,6 +1847,9 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
+          if (namedProfile) {
+            return nativeExit(`XDG_CONFIG_HOME=$'${configHome}'\n`);
+          }
           if (kind === "manager-home") {
             return nativeExit("HOME=/other/home");
           }
