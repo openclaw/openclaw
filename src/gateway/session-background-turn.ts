@@ -11,6 +11,7 @@ import { sessionEntryCommitGuardOptions } from "../config/sessions/session-sourc
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-state.js";
 import {
   getAgentRunContext,
   hasLiveAgentRunContext,
@@ -281,6 +282,47 @@ export async function saveWorkflowResult(
 
 export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkflowResult>) {
   const [destination, agentId, storePath, , sessionKey, assertCurrent] = args;
+  let expected = destination.delivery;
+  if (!expected) {
+    return;
+  }
+  const updateDelivery = (delivery: typeof destination.delivery) =>
+    patchSessionEntryCore(
+      { agentId, storePath, sessionKey },
+      (entry) => {
+        const route = entry.$backgroundTurn;
+        if (
+          !route ||
+          !matchesPersistedClientRunId(route.runId, destination.runId) ||
+          route.key !== destination.key ||
+          !isSameSessionOccurrence(route, destination) ||
+          !isSameSessionOccurrence(
+            { sessionId: entry.sessionId },
+            { sessionId: destination.sourceId },
+          ) ||
+          (typeof expected === "string"
+            ? route.delivery !== expected
+            : typeof route.delivery !== "object" ||
+              route.delivery.pendingGeneration !== expected?.pendingGeneration)
+        ) {
+          return null;
+        }
+        return { $backgroundTurn: { ...route, delivery } };
+      },
+      {
+        ...sessionEntryCommitGuardOptions(assertCurrent),
+        preserveActivity: true,
+        requireWriteSuccess: true,
+        skipMaintenance: true,
+      },
+    );
+  if (typeof expected === "string") {
+    const claim = { pendingGeneration: getAgentRunLifecycleGeneration() };
+    if (!(await updateDelivery(claim))) {
+      return;
+    }
+    expected = claim;
+  }
   let delivery: typeof destination.delivery = "failed";
   try {
     const saved = await saveWorkflowResult(...args);
@@ -290,33 +332,6 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
       delivery = "waiting";
     }
   } finally {
-    if (delivery !== destination.delivery) {
-      await patchSessionEntryCore(
-        { agentId, storePath, sessionKey },
-        (entry) => {
-          const route = entry.$backgroundTurn;
-          if (
-            !route ||
-            !matchesPersistedClientRunId(route.runId, destination.runId) ||
-            route.key !== destination.key ||
-            !isSameSessionOccurrence(route, destination) ||
-            workflowDeliveryState(route) !== workflowDeliveryState(destination) ||
-            !isSameSessionOccurrence(
-              { sessionId: entry.sessionId },
-              { sessionId: destination.sourceId },
-            )
-          ) {
-            return null;
-          }
-          return { $backgroundTurn: { ...route, delivery } };
-        },
-        {
-          ...sessionEntryCommitGuardOptions(assertCurrent),
-          preserveActivity: true,
-          requireWriteSuccess: true,
-          skipMaintenance: true,
-        },
-      );
-    }
+    await updateDelivery(delivery);
   }
 }

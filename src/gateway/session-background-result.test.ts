@@ -294,6 +294,17 @@ it.each([
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       const owner = createSessionLifecyclePersistenceOwner();
+      const runtime = await import("../config/sessions/transcript.runtime.js");
+      const originalAppend = runtime.appendExactAssistantMessageToSessionTranscript;
+      let reserved = false;
+      const append = vi
+        .spyOn(runtime, "appendExactAssistantMessageToSessionTranscript")
+        .mockImplementation(async (params) => {
+          if (params.sessionKey === key) {
+            reserved = hasBackgroundTurnOwner(read()!);
+          }
+          return originalAppend(params);
+        });
       const deliveries: Promise<void>[] = [];
       const off = onInternalSessionTranscriptUpdate((event) => {
         const delivery = owner.observeTranscript(event, projection);
@@ -342,7 +353,9 @@ it.each([
           );
         }
         await Promise.all(deliveries);
+        expect(reserved, "reserve during a late write").toBe(true);
       } finally {
+        append.mockRestore();
         off();
         await owner.drain();
       }

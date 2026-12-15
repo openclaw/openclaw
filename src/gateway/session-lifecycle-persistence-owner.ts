@@ -159,7 +159,9 @@ export function createSessionLifecyclePersistenceOwner() {
       if (!route) {
         return undefined;
       }
+      const settling = pendingBySession.get(JSON.stringify([agentId, sessionKey]));
       return track(async () => {
+        await settling;
         const { deliverWorkflowResult } = await import("./session-background-turn.js");
         const assertCurrent = () => {
           const current = lookup();
@@ -167,8 +169,12 @@ export function createSessionLifecyclePersistenceOwner() {
             throw createAgentRunStaleLifecycleError();
           }
         };
+        const waiting = lookup();
+        if (!waiting || waiting.delivery !== "waiting") {
+          return;
+        }
         await deliverWorkflowResult(
-          route,
+          waiting,
           agentId,
           storePath,
           undefined,

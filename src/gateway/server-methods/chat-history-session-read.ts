@@ -463,7 +463,7 @@ export async function prepareChatHistorySessionRead({
       return {
         ...message,
         __openclaw: {
-          ...asOptionalRecord(message?.__openclaw),
+          ...asOptionalRecord(message?.["__openclaw"]),
           replyToMessage: { ok: false, unavailableReason: "not_visible" },
         },
       };

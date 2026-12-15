@@ -92,7 +92,7 @@ export function workflowResultMessage(value: unknown) {
   if (message?.role !== "assistant") {
     return undefined;
   }
-  const key = message.idempotencyKey ?? asOptionalRecord(message.__openclaw)?.idempotencyKey;
+  const key = message.idempotencyKey ?? asOptionalRecord(message["__openclaw"])?.idempotencyKey;
   return typeof key === "string" && key.startsWith(WORKFLOW_RESULT_KEY_PREFIX)
     ? message
     : undefined;
