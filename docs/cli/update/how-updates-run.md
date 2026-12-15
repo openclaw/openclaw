@@ -966,9 +966,9 @@ requires settings and that has no `plugins.entries.<id>.config` yet, it records
 the plugin disabled, as `openclaw plugins install` does, so the restarted
 Gateway still accepts the config. Set `plugins.entries.<id>.config`, then run
 `openclaw plugins enable <id>`. An entry whose `config` is present but invalid
-is left as written, and so is one whose run stopped after the install was
-recorded but before the config was saved; `openclaw update repair` or
-`openclaw doctor --fix` quarantines either.
+is left as written. So is one whose install was recorded but whose config write
+was refused or interrupted. For either, `openclaw update repair` or
+`openclaw doctor --fix` disables the entry and removes its `config`.
 
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
