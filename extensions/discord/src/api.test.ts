@@ -117,6 +117,40 @@ describe("fetchDiscord", () => {
     expect(calls).toBe(2);
   });
 
+  it("returns the original 429 without sleeping when the server minimum exceeds the limit", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => jsonResponse({ message: "slow down", retry_after: 4 }, 429));
+    const result = requestDiscord("/users/@me/guilds", "test", {
+      fetcher: withFetchPreconnect(fetcher),
+      retry: { attempts: 2, minDelayMs: 0, maxDelayMs: 50, jitter: 0 },
+    }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    const error = await result;
+    expect(error).toBeInstanceOf(DiscordApiError);
+    expect(error).toMatchObject({ status: 429, retryAfter: 4 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits out an uncapped Retry-After longer than one timer", async () => {
+    vi.useFakeTimers();
+    const seconds = MAX_TIMER_TIMEOUT_MS / 1000 + 1;
+    const fetcher = successfulFetch().mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { "Retry-After": String(seconds) } }),
+    );
+    const request = requestDiscord("/users/@me/guilds", "test", {
+      fetcher,
+      retry: { attempts: 2, minDelayMs: 0, maxDelayMs: 0, jitter: 0 },
+    });
+
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(request).resolves.toEqual({ id: "42" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("sends JSON request bodies through the shared retry helper", async () => {
     const fetcher = successfulFetch();
 
