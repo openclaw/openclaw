@@ -1,7 +1,9 @@
 import { CANVAS_DOCUMENT_PREVIEW_MAX_BYTES } from "../../../../../packages/gateway-protocol/src/canvas-limits.js";
+import {
+  decodeAttachmentText,
+  TEXT_ATTACHMENT_PREVIEW_MAX_BYTES,
+} from "../../../lib/attachment-text.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
-
-export const TEXT_ATTACHMENT_PREVIEW_MAX_BYTES = 256 * 1024;
 
 export async function readAttachmentText(
   src: string,
@@ -40,13 +42,7 @@ export async function readAttachmentText(
     if (!bytes) {
       throw new Error("Text attachment exceeds preview limit");
     }
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, {
-      stream: excerpt,
-    });
-    if (text.includes("\0")) {
-      throw new Error("Binary attachment");
-    }
-    return text;
+    return decodeAttachmentText(bytes, excerpt);
   } finally {
     clearTimeout(timeout);
   }

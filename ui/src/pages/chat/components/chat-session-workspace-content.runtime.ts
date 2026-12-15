@@ -12,6 +12,7 @@ import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { selectAssetPreview } from "../../../lib/asset-preview.ts";
+import { TEXT_ATTACHMENT_PREVIEW_MAX_BYTES } from "../../../lib/attachment-text.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -23,7 +24,6 @@ import { isSessionFileReadMetadata } from "../../../lib/protocol-validators.gene
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
-import { TEXT_ATTACHMENT_PREVIEW_MAX_BYTES } from "./chat-attachment-text-reader.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
   admitManagedAttachmentGrant,
