@@ -439,7 +439,7 @@ function mcpDirectoryHeading(
     withInput
       ? search && describe
         ? MCP_TOOL_DIRECTORY_CALL_WITH_INPUT
-        : "Deferred MCP tools. Call dispatch_action with a listed name as id and args matching its listed input."
+        : "Deferred MCP tools. Use listed inputs directly when available."
       : describe
         ? MCP_TOOL_DIRECTORY_DESCRIBE_FIRST
         : "Deferred MCP tool schemas.",
@@ -448,10 +448,9 @@ function mcpDirectoryHeading(
     !describe && guided
       ? "Do not call [instructions] tools without their server instructions."
       : "",
+    !describe && withoutInput && search ? "For missing inputs, use tool_search." : "",
     !describe && withoutInput
-      ? search
-        ? "For missing inputs, use tool_search. Call dispatch_action only with an exact ID and complete input signature; honor required server instructions."
-        : "Only call tools with a listed input."
+      ? "Call dispatch_action only with an exact ID and complete input signature; honor required server instructions."
       : "",
     MCP_TOOL_DIRECTORY_UNTRUSTED,
   ]

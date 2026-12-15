@@ -438,6 +438,12 @@ describe("MCP directory in the system prompt", () => {
       expect(directory).toContain("demo__op_0 {}");
       expect(directory).toMatch(/demo__op_\d+$/mu);
       expect(directory).toContain("For missing inputs, use tool_search.");
+      const dispatchOnly = buildToolSchemaDirectoryPrompt(
+        { config, catalogRef },
+        { controlNames: new Set(["dispatch_action"]) },
+      );
+      expect(dispatchOnly).toContain("only with an exact ID and complete input signature");
+      expect(dispatchOnly).not.toContain("Only call tools with a listed input");
       expect(directory).toContain("honor required server instructions");
       expect(directory).not.toContain("tool_describe");
       expect(Buffer.byteLength(directory)).toBeLessThanOrEqual(4_096);
