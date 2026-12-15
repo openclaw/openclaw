@@ -344,9 +344,9 @@ const outcome = await api.runtime.decisions.evaluate(
 The host selects the provider and model from the owning agent's configuration.
 `purpose` identifies the consumer operation; `rubricVersion` identifies its rubric
 in result provenance. They do not replace question instructions. Change the
-rubric version when its meaning changes. Pass `agentId` in a multi-agent setup
-so the host can prepare the selected agent's workspace. With one agent, omit
-`agentId` to use the global defaults. Optional `assertCurrent` is the caller's own
+rubric version when its meaning changes. Pass the owning `agentId` even if you have
+only one agent. Omitting it selects the global decision model and profile defaults,
+which can send evidence to a different provider. Optional `assertCurrent` is the caller's own
 authority check (for example a revocable data grant); the host re-runs it at every
 provider dispatch and retry, and a throw rejects the evaluation before more data
 leaves.
@@ -434,7 +434,10 @@ tighter. Unsupported input is rejected instead of silently truncated.
 An `unavailable` outcome includes a reason such as `disabled`, `not-configured`,
 `unsupported-input`, `overloaded`, or `deadline`. The consumer decides whether to
 skip, defer, or use its existing fallback. Caller cancellation, closed consumer
-authority, and contract errors reject; do not turn cancellation into fallback work.
+authority, contract errors and incompatible model profiles reject the SDK call.
+Never turn cancellation into fallback work. If the profile is incompatible, built-in
+group participation and tool filtering skip their optional assessment. The primary
+model keeps its ordinary reply instructions and tool access.
 See the [SDK contract](/plugins/sdk-overview/capabilities#decision-models-contract-version-1)
 for the complete lifecycle and error behavior.
 

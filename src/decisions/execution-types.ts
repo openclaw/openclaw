@@ -6,6 +6,13 @@ export type PrepareDecisionState = (
   signal: AbortSignal,
 ) => Promise<DecisionEntry | undefined>;
 
+// Only core assistance may skip an incompatible profile. SDK priority affects
+// scheduling, never whether a caller sees its profile error.
+export type DecisionPreparation = {
+  readonly prepareState?: PrepareDecisionState;
+  readonly onProfileRejection?: "unavailable";
+};
+
 export type DecisionExecutionLifetime = {
   readonly signal: AbortSignal;
   readonly deadlineMonotonicMs: number;

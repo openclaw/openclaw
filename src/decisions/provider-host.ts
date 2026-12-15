@@ -4,7 +4,10 @@ import {
   getConfiguredDecisionProviderIds,
   resolveDecisionModelSetting,
 } from "../agents/decision-model-setting.js";
-import { recordModelFallbackStop } from "../agents/model-fallback-stop.js";
+import {
+  isRecordedModelFallbackStop,
+  recordModelFallbackStop,
+} from "../agents/model-fallback-stop.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -27,7 +30,11 @@ import {
   logDecisionEvaluation,
   type DecisionEvaluationFacts,
 } from "./diagnostics.js";
-import type { DecisionEvaluateOptionsV2, PrepareDecisionState } from "./execution-types.js";
+import type {
+  DecisionEvaluateOptionsV2,
+  DecisionPreparation,
+  PrepareDecisionState,
+} from "./execution-types.js";
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2, UnavailableReason } from "./host-outcomes.js";
 import type { DecisionReasoning } from "./input-types.js";
@@ -285,7 +292,7 @@ export class DecisionProviderHost {
     consumerId?: string,
     isAdmissible?: () => boolean,
     onPreparedBilling?: (facts: PreparedDecisionBillingFacts) => void,
-    prepareState?: PrepareDecisionState,
+    preparation?: DecisionPreparation,
   ): Promise<Outcome> {
     const evaluationStarted = performance.now();
     const facts: DecisionEvaluationFacts = { dispatched: false };
@@ -331,7 +338,7 @@ export class DecisionProviderHost {
       this.pending.set(controller, { consumerId, done });
       let observedInterruption: Outcome | undefined;
       let admissionError: { error: unknown } | undefined;
-      let preparationError: { error: unknown } | undefined;
+      let preparationError: { error: unknown; source: "state" | "profile" } | undefined;
       const interrupted = (): Outcome | undefined => {
         options.signal.throwIfAborted();
         if (controller.signal.reason instanceof DecisionConsumerClosedError) {
@@ -415,6 +422,7 @@ export class DecisionProviderHost {
           observedInterruption ??= interrupted();
           return observedInterruption === undefined;
         };
+        const prepareState = preparation?.prepareState;
         const prepare: PrepareDecisionState | undefined =
           prepareState &&
           (async (limits, preparationSignal) => {
@@ -425,7 +433,7 @@ export class DecisionProviderHost {
               }
               return state;
             } catch (error) {
-              preparationError = { error };
+              preparationError = { error, source: "state" };
               throw error;
             }
           });
@@ -437,10 +445,10 @@ export class DecisionProviderHost {
                 provider.id,
                 options,
                 (error) => {
-                  // V2 resolves the profile after route preparation. A rejected
-                  // profile never reaches the provider and must escape unchanged.
+                  // V2 learns the route during preparation. Profile rejection
+                  // precedes provider dispatch, even when the SDK is already loaded.
                   facts.dispatched = false;
-                  preparationError = { error };
+                  preparationError = { error, source: "profile" };
                 },
               );
               if (provider.contractVersion === 1) {
@@ -501,6 +509,15 @@ export class DecisionProviderHost {
           const stopped = interrupted();
           if (stopped) {
             return stopped;
+          }
+          // Preserve cancellation and authority checks above. Only the optional
+          // assessment can yield to the primary turn without changing routes.
+          if (
+            preparationError?.source === "profile" &&
+            preparation?.onProfileRejection === "unavailable" &&
+            isRecordedModelFallbackStop(preparationError.error)
+          ) {
+            return this.unavailable("unsupported-input");
           }
           if (preparationError) {
             throw preparationError.error;
