@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isGenericCurrentConversationBindingRecord } from "../../infra/outbound/current-conversation-bindings.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type {
   ConversationRef,
@@ -228,7 +229,9 @@ function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
     targetSessionKey: record.targetSessionKey,
     targetKind: record.targetKind,
     boundAt: record.boundAt,
-    ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
+    ...(record.expiresAt !== undefined && isGenericCurrentConversationBindingRecord(record)
+      ? { expiresAt: record.expiresAt }
+      : {}),
     metadata,
   };
 }
@@ -251,14 +254,11 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
 }
 
 function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBinding | undefined {
-  const { idleTimeoutMs, maxAgeMs } = binding.metadata ?? {};
-  if (typeof idleTimeoutMs !== "number" && typeof maxAgeMs !== "number") {
-    if (binding.expiresAt === undefined) {
-      return binding;
-    }
+  if (binding.expiresAt !== undefined) {
     const remainingMs = binding.expiresAt - now;
     return remainingMs > 0 ? { ...binding, ttlMs: remainingMs } : undefined;
   }
+  const maxAgeMs = binding.metadata?.maxAgeMs;
   if (typeof maxAgeMs !== "number" || maxAgeMs <= 0 || binding.boundAt === undefined) {
     return binding;
   }

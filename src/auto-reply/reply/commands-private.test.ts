@@ -380,14 +380,14 @@ it.each([
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       records.push({
-        bindingId: "binding-plugin",
+        bindingId: `generic:${channel}:default::user-1`,
         targetSessionKey: "agent:main:plugin",
         targetKind: "session",
         conversation: { channel, accountId: "default", conversationId: "user-1" },
         status: "active",
         boundAt: Date.now() - 50 * 60_000,
         expiresAt: Date.now() + expiresInMs,
-        metadata: { label: "plugin" },
+        metadata: { label: "plugin", idleTimeoutMs: 0 },
       });
       await handlePrivateCommand(
         params("/private on", cfg, { SessionKey: "agent:main:plugin" }),
@@ -403,7 +403,7 @@ it.each([
       expect(records).toEqual([
         expect.objectContaining({
           targetSessionKey: "agent:main:plugin",
-          metadata: { label: "plugin" },
+          metadata: { label: "plugin", idleTimeoutMs: 0 },
         }),
       ]);
       const remaining = records[0]!.expiresAt! - Date.now();
@@ -412,6 +412,39 @@ it.each([
     });
   },
 );
+
+it("returns a channel binding whose idle deadline passed while the DM was private", async () => {
+  await withOpenClawTestState({ label: "private-command-return-idle" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    records.push({
+      bindingId: "binding-focus",
+      targetSessionKey: "agent:main:focus",
+      targetKind: "session",
+      conversation: { channel, accountId: "default", conversationId: "user-1" },
+      status: "active",
+      boundAt: Date.now() - 50 * 60_000,
+      expiresAt: Date.now() - 60_000,
+      metadata: { idleTimeoutMs: 60 * 60_000, maxAgeMs: 0 },
+    });
+    await handlePrivateCommand(
+      params("/private on", cfg, { SessionKey: "agent:main:focus" }),
+      true,
+    );
+    const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Private session closed and sealed. This conversation is back on the session it used before /private on.",
+    );
+    expect(records).toEqual([
+      expect.objectContaining({
+        targetSessionKey: "agent:main:focus",
+        metadata: { idleTimeoutMs: 60 * 60_000, maxAgeMs: 0 },
+      }),
+    ]);
+  });
+});
 
 it("leaves private mode where the channel account can no longer bind the DM", async () => {
   await withOpenClawTestState({ label: "private-command-off-unbindable" }, async (state) => {
