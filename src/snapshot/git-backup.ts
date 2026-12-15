@@ -253,15 +253,24 @@ async function commitGitBackup(params: {
   });
   try {
     const env = { ...process.env, GIT_INDEX_FILE: indexWorkspace.path("index") };
-    const head = await runGit(params.repositoryPath, ["rev-parse", "--verify", "--quiet", "HEAD"], {
-      env,
-    });
-    if (head.code !== 0 && head.code !== 1) {
-      requireGitCommandOutput("git rev-parse HEAD", head);
-    }
-    if ((head.code === 0 ? head.stdout.trim() : undefined) !== params.head) {
-      throw new Error("Git backup repository HEAD changed during the snapshot; retry the backup.");
-    }
+    const assertHeadUnchanged = async () => {
+      const head = await runGit(
+        params.repositoryPath,
+        ["rev-parse", "--verify", "--quiet", "HEAD"],
+        {
+          env,
+        },
+      );
+      if (head.code !== 0 && head.code !== 1) {
+        requireGitCommandOutput("git rev-parse HEAD", head);
+      }
+      if ((head.code === 0 ? head.stdout.trim() : undefined) !== params.head) {
+        throw new Error(
+          "Git backup repository HEAD changed during the snapshot; retry the backup.",
+        );
+      }
+    };
+    await assertHeadUnchanged();
     await requireGit(params.repositoryPath, ["read-tree", params.head ?? "--empty"], {
       env,
     });
@@ -282,6 +291,8 @@ async function commitGitBackup(params: {
         timeoutMs: gitBackupContentTimeout(bytes),
       },
     );
+    // The private index still describes the original HEAD after copying and staging large tables.
+    await assertHeadUnchanged();
     const changed = await runGit(params.repositoryPath, ["diff", "--cached", "--quiet"], { env });
     if (changed.code === 0) {
       return undefined;

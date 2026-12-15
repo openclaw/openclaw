@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -93,6 +93,22 @@ it("refuses Git LFS on a backup table before replacing the previous snapshot", a
   expect(await git("rev-parse", "HEAD")).toBe(head);
   expect(await git("diff", "--cached", "--name-only")).toBe(rules);
   await expectContents(repoFile(table), previous);
+});
+
+it("refuses to commit over an operator change made while copying a table", async () => {
+  const { backup, commit, git, repoFile, write } = await fixture(false);
+  await write("notes.txt", "operator update");
+  const copy = fs.cp;
+  using _ = vi.spyOn(fs, "cp").mockImplementation(async (source, destination, options) => {
+    await copy(source, destination, options);
+    if (destination === repoFile("agents/main/tables/payload.jsonl")) {
+      await commit("Operator update", "notes.txt");
+    }
+  });
+
+  await expect(backup()).rejects.toThrow("HEAD changed");
+  expect(await git("log", "-1", "--format=%s")).toBe("Operator update");
+  expect(await git("show", "HEAD:notes.txt")).toBe("operator update");
 });
 
 it("preserves extras and their staging while refreshing and pruning declared artifacts", async () => {
