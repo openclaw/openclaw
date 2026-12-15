@@ -3,6 +3,7 @@ summary: "Knowledge bundled skills and ingestion operations: batch publication, 
 read_when:
   - You are ingesting documents, meeting transcripts, or chat history into Knowledge
   - You are scheduling recurring Knowledge ingestion
+  - You are adapting a bounded source for a custom Knowledge import
   - You need knowledge_publish_batch, knowledge_verify, or knowledge_source_check semantics
 title: "Knowledge ingestion workflows"
 sidebarTitle: "Ingestion workflows"
@@ -98,6 +99,52 @@ It orders UTC timestamps chronologically across fractional-second precisions,
 preserving the original timestamp strings and using message IDs to break ties.
 Cross-day reply quotes keep the existing 80 UTF-16 code-unit limit without
 splitting surrogate pairs.
+
+### Run a custom source import
+
+Use the bundled skill and a persistent Gateway session when you adapt another
+bounded source for Knowledge. Keep discovery and the import on the same Gateway
+and agent, especially when you have multiple OpenClaw installations or profiles.
+
+<Steps>
+<Step title="Locate the installed skill">
+Run [skills info](/cli/skills) for the agent doing the import:
+
+```bash
+openclaw skills info knowledge-source-ingest --agent researcher --json
+```
+
+Replace `researcher` with your agent ID. The JSON result's `filePath` names its
+`SKILL.md`, and `baseDir` names the directory containing its references and
+scripts. Read those installed references before invoking a helper such as
+`scripts/source-manifest.mjs`. Use the returned paths on the skill's host rather
+than guessing a package directory from the executable or a global npm install.
+</Step>
+<Step title="Create a session on your Gateway">
+As a Gateway operator, create a standalone session for that agent:
+
+```bash
+openclaw gateway call sessions.create --params '{"agentId":"researcher"}'
+```
+
+Keep the returned `key`. Operator-created roots record the durable chat type
+needed for a [memory audience](/plugins/sdk-overview/memory-and-context#memory-audience).
+A session key you invent for `openclaw agent` doesn't establish that audience.
+`agent exec` uses temporary state by default, so it doesn't import into your
+Gateway's persistent Knowledge store.
+</Step>
+<Step title="Run the import in that session">
+Pass the returned key to [openclaw agent](/cli/agent):
+
+```bash
+openclaw agent --session-key "<returned-key>" --message "Follow my archive-ingest skill to import the bounded archive into Knowledge."
+```
+
+Replace `archive-ingest` with your source adapter's skill. Have the agent check
+`knowledge_status` before writing and verify what it saved afterward. A memory
+audience doesn't grant tools or override the store's [access rules](/plugins/knowledge/stores-and-access).
+</Step>
+</Steps>
 
 ## Batch publication
 
