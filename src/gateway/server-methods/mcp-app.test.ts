@@ -75,7 +75,7 @@ import { makeClient } from "../server-broadcast.test-helpers.js";
 import type { RemoteControlUiIngressContext } from "../server/client-identity-types.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { mcpAppHandlers } from "./mcp-app.js";
-import { runtime } from "./mcp-app.test-support.js";
+import { appCatalog, runtime } from "./mcp-app.test-support.js";
 
 const view = {
   requesterId: undefined as string | undefined,
@@ -328,6 +328,7 @@ describe("MCP App gateway bridge", () => {
       .mockReset()
       .mockImplementation(async (request) => request.assertCurrent());
     view.requesterId = undefined;
+    view.serverName = "demo";
     view.prepareToolCall = undefined;
     mocks.scopedRead.mockReset().mockReturnValue(undefined);
     view.requestCount = 0;
@@ -474,6 +475,37 @@ describe("MCP App gateway bridge", () => {
       },
     );
     expect(denied.mock.calls[0]?.[0]).toBe(false);
+    expect(active.readResource).not.toHaveBeenCalled();
+  });
+
+  it("uses canonical native resource names in conversation allowlists", async () => {
+    policyServer = undefined;
+    view.serverName = "1docs";
+    const catalog = appCatalog("1docs", [], { safeServerName: "mcp-1docs", resources: {} });
+    const active = { ...runtime(), assertOwnerCurrent: vi.fn() };
+    active.getCatalog.mockResolvedValue(catalog);
+    active.peekCatalog.mockReturnValue(catalog);
+    mocks.peekSessionMcpRuntime.mockReturnValue(active);
+    const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+      "../session-resource-tool-policy.js",
+    );
+    mocks.resolveSessionResourceToolPolicy.mockImplementation(
+      policy.resolveSessionResourceToolPolicy,
+    );
+    const params = { uri: "fixture://native" };
+    const config = {
+      agents: {
+        entries: { main: { tools: { profile: "full", allow: ["mcp-1docs__resources_read"] } } },
+      },
+    };
+    expect((await invoke("mcp.app.readResource", params, { config })).mock.calls[0]?.[0]).toBe(
+      true,
+    );
+    expect(active.readResource).toHaveBeenCalledWith("1docs", "fixture://native");
+    active.readResource.mockClear();
+    config.agents.entries.main.tools.allow = ["1docs__resources_read"];
+    const denied = await invoke("mcp.app.readResource", params, { config });
+    expect(denied.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
     expect(active.readResource).not.toHaveBeenCalled();
   });
 

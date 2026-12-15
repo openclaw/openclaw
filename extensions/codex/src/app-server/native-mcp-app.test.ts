@@ -125,6 +125,16 @@ function createFixture(
 }
 
 describe("Codex native MCP Apps", () => {
+  it("retains canonical policy names for native servers that begin with a digit", async () => {
+    const { prepare } = createFixture("1docs", { show_options: { inputSchema: {} } });
+    await expect(prepare({ server: "1docs" })).resolves.toBeDefined();
+    const runtime = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].runtime;
+    await expect(runtime?.getCatalog()).resolves.toMatchObject({
+      servers: { "1docs": { safeServerName: "mcp-1docs" } },
+      tools: [expect.objectContaining({ serverName: "1docs", safeServerName: "mcp-1docs" })],
+    });
+  });
+
   it("uses the active Codex thread for inventory and app resources", async () => {
     const { client, request, prepare } = createFixture("sample", {
       show_options: { description: "Show nearby options", inputSchema: {} },
