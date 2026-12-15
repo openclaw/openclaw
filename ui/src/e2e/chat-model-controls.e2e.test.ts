@@ -595,6 +595,115 @@ suite.define(() => {
     );
   });
 
+  it("shows shared Anthropic profiles when the personal account inventory is empty", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const currentId = "anthropic:current";
+      const sharedIds = ["anthropic:shared-one", "anthropic:shared-two"] as const;
+      const expiredId = "anthropic:expired";
+      const currentBlockedId = "anthropic:blocked-current-model";
+      const otherBlockedId = "anthropic:blocked-other-model";
+      const authProfile = (
+        profileId: string,
+        status: "static" | "expired" = "static",
+        blockedModel?: string,
+      ) => ({
+        profileId,
+        type: "token" as const,
+        status,
+        source: "config" as const,
+        displayName: "Anthropic account",
+        ...(blockedModel
+          ? { blockedUntil: Date.now() + 60_000, blockedScope: "model" as const, blockedModel }
+          : {}),
+      });
+      const sessionKey = "agent:main:main";
+      const models = [
+        {
+          id: "claude-sonnet-4",
+          provider: "anthropic",
+          name: "Claude Sonnet 4",
+          reasoning: false,
+          thinkingLevels: [],
+        },
+      ];
+      const gateway = await installMockGateway(page, {
+        agentModel: "anthropic/claude-sonnet-4",
+        models,
+        methodResponses: {
+          "sessions.list": modelSessionList(
+            {
+              key: sessionKey,
+              kind: "direct",
+              model: "claude-sonnet-4",
+              modelProvider: "anthropic",
+              updatedAt: 1,
+            },
+            { model: "claude-sonnet-4", modelProvider: "anthropic", contextTokens: 200_000 },
+          ),
+          "models.authStatus": {
+            ts: 1,
+            providers: [
+              {
+                provider: "anthropic",
+                displayName: "Anthropic",
+                status: "ok",
+                profiles: [
+                  authProfile(currentId),
+                  authProfile("anthropic:shared-one"),
+                  authProfile("anthropic:shared-two"),
+                  authProfile(expiredId, "expired"),
+                  authProfile(currentBlockedId, "static", "claude-sonnet-4"),
+                  authProfile(otherBlockedId, "static", "claude-opus-4"),
+                ],
+              },
+            ],
+          },
+          "models.list": {
+            commands: [],
+            models,
+            accountSelection: {
+              kind: "shared",
+              label: "Current Anthropic account",
+              authProfileId: currentId,
+              source: "user-link",
+            },
+          },
+          "users.listModelAccounts": { profileId: "test-person", accounts: [], links: [] },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const composer = page.locator(".agent-chat__input").first();
+      const model = composer.locator('[data-chat-model-select="true"]');
+      await expect.poll(() => model.getAttribute("aria-busy")).toBe("false");
+      await composer.locator("textarea").click();
+      await model.click();
+
+      const picker = composer.locator(".chat-controls__model-picker");
+      const trigger = picker.locator(".chat-controls__account-trigger");
+      await trigger.click();
+      const sharedOption = (profileId: string) =>
+        picker.locator(`[data-chat-account-option="account:${profileId}"]`);
+      for (const profileId of sharedIds) {
+        await expect.poll(() => sharedOption(profileId).isVisible()).toBe(true);
+        await expect.poll(() => sharedOption(profileId).textContent()).toContain(profileId);
+      }
+      await expect.poll(() => sharedOption(expiredId).count()).toBe(0);
+      await expect.poll(() => sharedOption(currentId).count()).toBe(0);
+      await expect.poll(() => sharedOption(currentBlockedId).count()).toBe(0);
+      await expect.poll(() => sharedOption(otherBlockedId).isVisible()).toBe(true);
+      await expect
+        .poll(() => picker.locator('[data-chat-account-option="current"]').count())
+        .toBe(1);
+      const patch = gateway.waitForRequest("sessions.patch");
+      await sharedOption(sharedIds[0]).click();
+      expect((await patch).params).toMatchObject({
+        expectedSessionId: `session:${sessionKey}`,
+        key: sessionKey,
+        model: `anthropic/claude-sonnet-4@${sharedIds[0]}`,
+      });
+    });
+  });
+
   it.each(["chat", "new"])(
     "keeps independent model and effort controls within the %s composer",
     async (route) => {
