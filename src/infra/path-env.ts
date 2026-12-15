@@ -7,7 +7,6 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
 import { macosAppCliDispatch } from "../daemon/macos-app-cli.js";
-import { resolveGatewayStateDir } from "../daemon/paths.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
@@ -100,18 +99,12 @@ function isolateGatewayCli(
   root: string,
 ) {
   try {
-    let cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
+    const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
       cwd: tryProcessCwd(),
       useCache: false,
     });
     if (!cli) {
       return undefined;
-    }
-    if (path.dirname(cli) === path.dirname(process.execPath)) {
-      const bin = path.join(resolveGatewayStateDir(process.env), "bin");
-      if (existingPathParts.has(bin)) {
-        cli = path.join(bin, "openclaw");
-      }
     }
     const configured = os.tmpdir();
     const tmp = path.isAbsolute(configured)
@@ -133,7 +126,7 @@ if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
   PATH=${shellEscape(fallbackPath)}
   cli=$(command -v openclaw) || exit 127
 fi
-${macosAppCliDispatch(root, process.env)}
+${macosAppCliDispatch(root, process.env, existingPathParts, cli)}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
