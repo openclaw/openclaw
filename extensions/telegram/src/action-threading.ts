@@ -1,3 +1,4 @@
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseTelegramTarget } from "./targets.js";
 
@@ -6,7 +7,11 @@ export function resolveTelegramAutoThreadId(params: {
   toolContext?: { currentThreadTs?: string; currentChannelId?: string };
 }): string | undefined {
   const context = params.toolContext;
-  if (!context?.currentThreadTs || !context.currentChannelId) {
+  if (
+    !context?.currentThreadTs ||
+    !context.currentChannelId ||
+    parseStrictPositiveInteger(context.currentThreadTs) === undefined
+  ) {
     return undefined;
   }
   const parsedTo = parseTelegramTarget(params.to);
