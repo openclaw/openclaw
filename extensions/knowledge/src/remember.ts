@@ -340,7 +340,7 @@ export function planRemember(
     const undated = assertionKey({ assertion_origin: item.origin });
     const datedImport = submitted && assertion !== undated;
     const proposedAssertion =
-      omitted && submitted
+      omitted && submitted && !datedImport
         ? assertionKey({
             assertion_origin: submitted.origin,
             occurred_at: submitted.occurred_at ?? undefined,

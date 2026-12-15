@@ -229,14 +229,15 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     { kind: "commitment", text: due, due_at: "2026-12-16" },
     { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
     pass,
+    { ...pass, occurred_at: "2025-05-01" },
     { kind: "fact", text: reference },
     { kind: "fact", text: filename },
   ];
-  const passage = items.map((item) => item.text).join(" ");
+  const passage = [...new Set(items.map((item) => item.text))].join(" ");
   const excerpt = passage.replace(year, "\n# Year\n" + year);
   const { f, file } = await openImport(excerpt);
   const batch = await f.tool(progress, { operation: "save", file, result: { excerpt, items } });
-  expect(batch).toMatchObject({ saved: items.length, unresolvedDate: true });
+  expect(batch).toMatchObject({ saved: items.length - 1, alreadyKnown: 1, unresolvedDate: true });
   const result = { excerpt, items: [{ ...pass, occurred_at: "2025-05-01" }] };
   const repeat = await f.tool(progress, { operation: "save", file, result });
   expect(repeat).toMatchObject({ alreadyKnown: 1, unresolvedDate: true });
