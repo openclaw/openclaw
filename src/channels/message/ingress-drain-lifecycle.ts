@@ -9,7 +9,8 @@ export type ChannelIngressDispatchLifecycle = {
     includeRetryBackoff?: boolean;
   }) => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
   onAdopted: () => void | Promise<void>;
-  onDeferred: (canJoinBatch?: BatchIntake) => void;
+  onDeferred: () => void;
+  setBatchIntake?: (canJoinBatch: BatchIntake) => void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
   onAdoptionFinalizing: () => void;
@@ -22,7 +23,7 @@ export type ChannelIngressDispatchLifecycle = {
 export function bindIngressLifecycleToReplyOptions(lifecycle: ChannelIngressDispatchLifecycle): {
   turnAdoptionLifecycle: Omit<
     ChannelIngressDispatchLifecycle,
-    "onAdoptionFinalizing" | "onFailed" | "onCancelled" | "readLaneBacklog"
+    "onAdoptionFinalizing" | "onFailed" | "onCancelled" | "readLaneBacklog" | "setBatchIntake"
   > & { admission: "exclusive" };
 } {
   return {

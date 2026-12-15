@@ -258,11 +258,11 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
             ...lifecycle,
             admission: "exclusive",
             onAdopted: () => settleLifecycle(() => lifecycle.onAdopted(), false),
-            onDeferred: (canJoinBatch) => {
+            onDeferred: () => {
               handedOff = true;
               deferredHandoff = true;
               trackDeferredClaim();
-              lifecycle.onDeferred(canJoinBatch);
+              lifecycle.onDeferred();
               releaseStartCapacity();
             },
             onAdoptionFinalizing: () => {

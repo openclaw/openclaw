@@ -58,6 +58,13 @@ import {
 import { resolveMSTeamsThreadContext } from "./thread-context.js";
 import { resolveMSTeamsRouteSessionKey } from "./thread-session.js";
 
+function editHistoryKeys(scope: ReturnType<typeof resolveMSTeamsConversation>, messageId: string) {
+  if (!scope.isChannel || (scope.threadId && scope.threadId !== messageId)) {
+    return [scope.historyKey];
+  }
+  return [scope.conversationId, teamsHistoryKey(scope.conversationId, messageId)];
+}
+
 export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
   const {
     cfg,
@@ -221,9 +228,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         (item.historyEdits ??= []).push({ edit, lifecycle: params.turnAdoptionLifecycle });
         return { kind: "deferred" };
       }
-      edits.edit(edit);
-      if (isChannel && !facts.threadId) {
-        edits.edit({ ...edit, historyKey: teamsHistoryKey(conversationId, messageId) });
+      for (const historyKey of editHistoryKeys(facts, messageId)) {
+        edits.edit({ ...edit, historyKey });
       }
       return;
     }
@@ -862,24 +868,23 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       return;
     }
     if (!context.activity.value && supportsEdits(context.activity)) {
-      turnAdoptionLifecycle.onDeferred((candidate) => {
+      turnAdoptionLifecycle.setBatchIntake?.((candidate) => {
         try {
           const activity = parseClaimedActivity(candidate.payload);
-          if (activity.type !== "messageUpdate" || !activity.id) {
+          const messageId = activity.id;
+          if (activity.type !== "messageUpdate" || !messageId) {
             return false;
           }
           const scope = resolveMSTeamsConversation(activity);
           return (
             Boolean(findPending(activity)) ||
-            edits.hasMessage(scope.historyKey, activity.id) ||
-            (scope.isChannel &&
-              !scope.threadId &&
-              edits.hasMessage(teamsHistoryKey(scope.conversationId, activity.id), activity.id))
+            editHistoryKeys(scope, messageId).some((key) => edits.hasMessage(key, messageId))
           );
         } catch {
           return false;
         }
       });
+      turnAdoptionLifecycle.onDeferred();
     }
     return { kind: "deferred" };
   };

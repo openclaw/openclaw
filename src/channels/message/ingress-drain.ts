@@ -367,10 +367,12 @@ export function createChannelIngressDrainOwner<
         clearStallTimer(state);
         await state.settleOnce(() => completeClaimWithRetry(state.claim));
       },
-      onDeferred: (canJoinBatch) => {
-        if (canJoinBatch && state.occupiesLane) {
+      setBatchIntake: (canJoinBatch) => {
+        if (state.occupiesLane) {
           state.canJoinBatch = canJoinBatch;
         }
+      },
+      onDeferred: () => {
         if (state.phase !== "dispatching") {
           return;
         }

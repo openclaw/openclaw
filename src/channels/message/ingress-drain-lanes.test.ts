@@ -73,7 +73,7 @@ describe("channel ingress drain lanes", () => {
     });
   });
 
-  it("blocks active, peer-owned, and delayed lanes without ordering their keys", async () => {
+  it("blocks lanes deferred via a promise, held by a peer, or delayed for retry", async () => {
     await withTempState(async (stateDir) => {
       const currentNow = 10_000;
       const queue = createTestIngressQueue(stateDir, { now: () => currentNow });
@@ -90,7 +90,8 @@ describe("channel ingress drain lanes", () => {
         dispatchClaimedEvent: async (event, lifecycle) => {
           dispatches.push(event.id);
           if (event.id.startsWith("active-")) {
-            return { kind: "deferred" };
+            await Promise.resolve(event.id).then(lifecycle.onDeferred);
+            return;
           }
           await lifecycle.onAdopted();
           return undefined;

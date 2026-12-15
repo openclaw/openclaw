@@ -1006,6 +1006,24 @@ describe("msteams message authorization and supplemental context", () => {
       },
     );
 
+    it("applies a threaded edit before moving a bare channel root into reply history", async () => {
+      const { handle } = setup({ groupPolicy: "open", requireMention: true });
+      const conversation = {
+        id: `${channelId};messageid=${parentId}`,
+        conversationType: "channel",
+      };
+      await handle({ id: parentId, text: "Tuesday" });
+      await handle({
+        type: "messageUpdate",
+        channelData: { eventType: "editMessage" },
+        id: parentId,
+        conversation,
+        text: "Wednesday",
+      });
+      await handle({ conversation, text: "When?", entities: buildChannelActivity().entities });
+      expect(context().InboundHistory).toMatchObject([{ body: "Wednesday" }]);
+    });
+
     it("isolates pending history and cleanup per channel thread", async () => {
       const send = historyHandler();
       await send("note in A", "root-a", "nested-a");

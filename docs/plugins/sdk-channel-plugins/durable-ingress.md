@@ -111,8 +111,9 @@ message IDs before applying a native correction. The reply queue retains a
 reader until submission or cancellation. An edit alone does not start a turn
 or change command authorization.
 
-A channel holding a deferred lane can pass a synchronous predicate to
-`onDeferred(canJoinBatch)`. Accept only corrections to messages already
+A channel holding a deferred lane can register a synchronous predicate with
+`setBatchIntake?.(canJoinBatch)` before calling `onDeferred()`.
+Accept only corrections to messages already
 in the batch or its editable history. Ordinary messages wait for their own
 admission, even from the same sender. The drain retains claim ownership and
 retry ordering. After asynchronous preparation, return `{ kind: "pending" }` if
