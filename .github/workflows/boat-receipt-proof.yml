@@ -1,0 +1,144 @@
+name: Boat receipt archive proof
+on:
+  push:
+    branches: [ci/boat-receipt-upload-proof-20261216]
+permissions:
+  contents: read
+jobs:
+  success:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PROBE_MODE: success
+    outputs:
+      vm: ${{ steps.allocation.outputs.vm }}
+      runner: ${{ steps.allocation.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise receipt archive boundaries
+        id: allocation
+        uses: ./.github/actions/boat-receipt-proof
+        with:
+          operation: provision
+          role: success
+          api-key: unused
+          boat-org: unused
+          runner-group: unused
+          app-id: unused
+          app-private-key: unused
+  vm_upload_failure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PROBE_MODE: vm_upload_failure
+    outputs:
+      vm: ${{ steps.allocation.outputs.vm }}
+      runner: ${{ steps.allocation.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare deliberate artifact conflict
+        shell: bash
+        run: printf '{}' > "$RUNNER_TEMP/conflict.json"
+      - name: Reserve conflicting artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ format('boat-release-{0}-{1}-vm_upload_failure-vm', github.run_id, github.run_attempt) }}
+          path: ${{ runner.temp }}/conflict.json
+          retention-days: 1
+      - name: Exercise receipt archive boundaries
+        id: allocation
+        uses: ./.github/actions/boat-receipt-proof
+        with:
+          operation: provision
+          role: vm_upload_failure
+          api-key: unused
+          boat-org: unused
+          runner-group: unused
+          app-id: unused
+          app-private-key: unused
+  registration_failure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PROBE_MODE: registration_failure
+    outputs:
+      vm: ${{ steps.allocation.outputs.vm }}
+      runner: ${{ steps.allocation.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise receipt archive boundaries
+        id: allocation
+        uses: ./.github/actions/boat-receipt-proof
+        with:
+          operation: provision
+          role: registration_failure
+          api-key: unused
+          boat-org: unused
+          runner-group: unused
+          app-id: unused
+          app-private-key: unused
+  runner_upload_failure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PROBE_MODE: runner_upload_failure
+    outputs:
+      vm: ${{ steps.allocation.outputs.vm }}
+      runner: ${{ steps.allocation.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare deliberate artifact conflict
+        shell: bash
+        run: printf '{}' > "$RUNNER_TEMP/conflict.json"
+      - name: Reserve conflicting artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ format('boat-release-{0}-{1}-runner_upload_failure-runner', github.run_id, github.run_attempt) }}
+          path: ${{ runner.temp }}/conflict.json
+          retention-days: 1
+      - name: Exercise receipt archive boundaries
+        id: allocation
+        uses: ./.github/actions/boat-receipt-proof
+        with:
+          operation: provision
+          role: runner_upload_failure
+          api-key: unused
+          boat-org: unused
+          runner-group: unused
+          app-id: unused
+          app-private-key: unused
+  cleanup_handoff:
+    name: Verify cleanup receives failed-job outputs
+    if: always()
+    needs: [success, vm_upload_failure, registration_failure, runner_upload_failure]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+    steps:
+      - name: Check failure outcomes and receipt handoff
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs=json.loads(os.environ["RESULTS"])
+          vm={'leaseID': 'cbx_probe', 'id': 'bx_probe', 'createdAt': '2026-12-15T00:00:00Z'}
+          runner={'version': 1, 'leaseID': 'cbx_probe', 'scope': 'orgs/openclaw', 'name': 'receipt-proof', 'runnerID': 1}
+          for name,result in jobs.items():
+              expected="success" if name=="success" else "failure"
+              assert result["result"]==expected, (name,result["result"])
+              assert json.loads(result["outputs"]["vm"])==vm, name
+              if name=="vm_upload_failure":
+                  assert result["outputs"].get("runner","")=="", name
+              else:
+                  assert json.loads(result["outputs"]["runner"])==runner, name
+              print(name+": cleanup received expected identities after "+expected)
+          PY
