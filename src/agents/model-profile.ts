@@ -13,6 +13,7 @@ import type {
   ModelProfileContext,
   ModelProfileSelection,
   ModelProfileToolSearchDefaults,
+  NonChatOrMixedContext,
   PreparedModelProfile,
   PreparedTaskModelProfile,
   ToolSearchProjection,
@@ -170,14 +171,18 @@ export function prepareOpenClawModelProfiles(
     return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
   }
 
+  function resolveOpenClawModelProfile<Task extends AgentProfileV2Task>(
+    context: NonChatOrMixedContext<Task>,
+    selection?: ProfileSelection,
+  ): PreparedTaskModelProfile<Task>;
   function resolveOpenClawModelProfile(
     context: ModelProfileContext<"chat"> & { runtime: "embedded" },
     selection?: ProfileSelection,
   ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
-  function resolveOpenClawModelProfile<Task extends AgentProfileV2Task>(
-    context: ModelProfileContext<Task>,
+  function resolveOpenClawModelProfile(
+    context: ModelProfileContext<"chat">,
     selection?: ProfileSelection,
-  ): PreparedTaskModelProfile<Task>;
+  ): PreparedModelProfile;
   function resolveOpenClawModelProfile(context: ModelProfileContext, selection?: ProfileSelection) {
     try {
       return resolveTask(context, selection);

@@ -7,6 +7,7 @@ import {
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type {
   ModelProfileContext,
+  NonChatOrMixedContext,
   PreparedModelProfile,
   PreparedTaskModelProfile,
   ProviderModelProfilePolicy,
@@ -97,13 +98,10 @@ type BuiltInContext = ModelProfileContext<"chat"> & {
 };
 type BuiltInSelection = Parameters<typeof resolvePreparedBuiltInProfile>[1];
 
-export function resolveBuiltInTaskProfile<Task extends Exclude<AgentProfileV2Task, "chat">>(
-  context: ModelProfileContext<Task>,
+export function resolveBuiltInModelProfile<Task extends AgentProfileV2Task>(
+  context: NonChatOrMixedContext<Task>,
   selection?: BuiltInSelection,
-): PreparedTaskModelProfile<Task> {
-  return resolvePreparedBuiltInProfile(context, selection);
-}
-
+): PreparedTaskModelProfile<Task>;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
@@ -115,10 +113,13 @@ export function resolveBuiltInModelProfile(
   policy?: ProviderModelProfilePolicy,
 ): PreparedModelProfile;
 export function resolveBuiltInModelProfile(
-  context: BuiltInContext,
+  context: BuiltInContext | ModelProfileContext<Exclude<AgentProfileV2Task, "chat">>,
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile {
+): PreparedTaskModelProfile<AgentProfileV2Task> {
+  if (context.task !== "chat") {
+    return resolvePreparedBuiltInProfile(context, selection);
+  }
   const { catalogCanonicalModelId, ...route } = context;
   const shared = {
     ...route,

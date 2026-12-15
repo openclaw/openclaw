@@ -8,7 +8,7 @@ import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import type { PreparedModelProfile, PreparedTaskModelProfile } from "./model-profile.types.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
-import { resolveBuiltInTaskProfile } from "./model-profiles/built-in.js";
+import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 
 const route = { providerId: "fixture", canonicalModelId: "shared", runtime: "embedded" } as const;
 const baseId = "openclaw/base";
@@ -77,6 +77,37 @@ function expectFallbackStop(resolve: () => unknown) {
 describe("task-aware model profiles", () => {
   const resolve = prepareTasks();
 
+  it("preserves concrete chat signatures for fixtures and embedded Tool Search", () => {
+    type BuiltInChat = (
+      ...args: Parameters<typeof resolveBuiltInModelProfile>
+    ) => ReturnType<typeof resolveBuiltInModelProfile>;
+    const fixture: BuiltInChat = resolve;
+    expectTypeOf<ReturnType<typeof resolve>>().toEqualTypeOf<PreparedModelProfile>();
+    expectTypeOf<ReturnType<BuiltInChat>>().toEqualTypeOf<PreparedModelProfile>();
+    const native = fixture(
+      { ...route, runtime: "native", task: "chat" },
+      { supportsRequirements: () => true },
+    );
+    expect(native.toolSearch).toBeUndefined();
+    const embedded = resolveBuiltInModelProfile({ ...route, task: "chat" });
+    expect(embedded.toolSearch.defaults.enabled).toBe(true);
+  });
+
+  it("applies built-in chat classes only to chat in a mixed task selection", () => {
+    for (const task of ["chat", "decision"] as const) {
+      const profile = resolveBuiltInModelProfile({ ...route, canonicalModelId: "gpt-5.4", task });
+      expectTypeOf(profile).toEqualTypeOf<PreparedTaskModelProfile<"chat" | "decision">>();
+      if ("resolved" in profile) {
+        expect(task).toBe("chat");
+        expect(profile.resolved.context.classes).toContain("openclaw:gpt-5-prompt");
+      } else {
+        expect(task).toBe("decision");
+        expect(profile.context.classes).toBeUndefined();
+        expect(profile.profileId).toBe(baseId);
+      }
+    }
+  });
+
   it("keeps a matching chat model out of the built-in decision route", () => {
     const context = {
       ...route,
@@ -84,7 +115,8 @@ describe("task-aware model profiles", () => {
       canonicalModelId: "qwen4-max",
       task: "decision",
     } as const;
-    const decision = resolveBuiltInTaskProfile(context);
+    const decision = resolveBuiltInModelProfile(context);
+    expectTypeOf(decision).toEqualTypeOf<PreparedTaskModelProfile<"decision">>();
     expect(decision.profileId).toBe(baseId);
     expect(decision.context).toEqual(context);
     expect(decision.behavior).toBeUndefined();
@@ -93,7 +125,7 @@ describe("task-aware model profiles", () => {
       reason: "openclaw/qwen-4-max:mismatch:task",
     });
     expect(decision).not.toHaveProperty("toolSearch");
-    expectFallbackStop(() => resolveBuiltInTaskProfile(context, { agent: "openclaw/qwen-4-max" }));
+    expectFallbackStop(() => resolveBuiltInModelProfile(context, { agent: "openclaw/qwen-4-max" }));
   });
 
   it("checks only the selected task's requirements on a shared model", () => {

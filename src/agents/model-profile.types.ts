@@ -9,6 +9,9 @@ import type {
 export type ModelProfileContext<Task extends AgentProfileV2Task = AgentProfileV2Task> =
   AgentProfileV2Context & Readonly<{ runtime: string; task: Task }>;
 
+export type NonChatOrMixedContext<Task extends AgentProfileV2Task> = ModelProfileContext<Task> &
+  ([Task] extends ["chat"] ? never : unknown);
+
 export type ModelProfileToolSearchDefaults = {
   enabled: boolean;
   mode: "tools" | "directory";
