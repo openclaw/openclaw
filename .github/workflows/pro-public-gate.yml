@@ -69,6 +69,43 @@ jobs:
           set -euo pipefail
           python3 /tmp/pro-gate/gate_pro.py --repo "$GITHUB_WORKSPACE" --ref HEAD
 
+      # The tree check above only sees the head tree. A marker committed and then
+      # removed in a later commit leaves the tree green while its blob stays in
+      # the history - that is how an introduced-then-removed marker slipped past
+      # this gate. Scan the range a pull request adds (merge-base..HEAD) or a
+      # push adds (before..HEAD) as well. gate_pro.py --range also scans each
+      # commit envelope, whose author identity is denylisted for content, so
+      # range_gate.py re-materialises only the added content (blobs plus commit
+      # messages) into one synthetic tree before the gate runs.
+      - name: Run the sanitize gate on the pushed commit range
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          range=""
+          case "$EVENT_NAME" in
+            pull_request)
+              if [ -n "${BASE_REF:-}" ] && git rev-parse --verify --quiet "origin/$BASE_REF" >/dev/null; then
+                range="$(git merge-base "origin/$BASE_REF" HEAD)..HEAD"
+              fi
+              ;;
+            push)
+              if [ -n "${PUSH_BEFORE:-}" ] &&
+                [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] &&
+                git rev-parse --verify --quiet "${PUSH_BEFORE}^{commit}" >/dev/null; then
+                range="$PUSH_BEFORE..HEAD"
+              fi
+              ;;
+          esac
+          if [ -z "$range" ]; then
+            echo "[skip] sanitize gate range: no comparable base for event '$EVENT_NAME'"
+            exit 0
+          fi
+          echo "sanitize gate range: $range"
+          python3 "$GITHUB_WORKSPACE/scripts/gate/range_gate.py" /tmp/pro-gate "$GITHUB_WORKSPACE" "$range"
+
       # The compiled gateway validators are committed artifacts of the schema. A schema
       # change without regeneration is drift no runtime validator reports: on 2026-12-12 a
       # schema-valid worker hello was rejected by a stale closed-object allowlist while the
