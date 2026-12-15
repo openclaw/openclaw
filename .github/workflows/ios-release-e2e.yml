@@ -175,9 +175,21 @@ jobs:
           artifact-name: ios-release-gateway-selection-${{ github.run_id }}
           record-install-clock: "true"
 
+      - name: Prepare capability workflow test tools
+        if: inputs.capability_fidelity
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install bash coreutils
+          brew list --versions bash coreutils
+
       - name: Check capability harness
         if: inputs.capability_fidelity
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
+          bash_prefix="$(brew --prefix bash)"
+          coreutils_prefix="$(brew --prefix coreutils)"
+          "$bash_prefix/bin/bash" --noprofile --norc -c 'test "${BASH_VERSINFO[0]}" -ge 5'
+          export PATH="/bin:$PATH:$bash_prefix/bin:$coreutils_prefix/libexec/gnubin"
           node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           pnpm check:workflows
