@@ -34,6 +34,7 @@ export function buildAgentHarnessBasePrompt(params: {
   }
   const isMinimal = promptMode === "minimal";
   const availableTools = new Set([...params.toolNames].map((name) => name.trim().toLowerCase()));
+  const hasTools = availableTools.size > 0 || params.nativeShellAvailable === true;
   const overrides = params.promptContribution?.sectionOverrides;
   const toolGuidance = listToolPromptGuidance(availableTools);
   const sections: (readonly (string | undefined | false)[])[] = [
@@ -61,10 +62,10 @@ export function buildAgentHarnessBasePrompt(params: {
     [""],
     normalizeProviderPromptBlock(overrides?.tool_call_style)
       ? [normalizeProviderPromptBlock(overrides?.tool_call_style)]
-      : !isMinimal || availableTools.size > 0
-        ? buildToolCallStyleSection(availableTools.size > 0)
+      : !isMinimal || hasTools
+        ? buildToolCallStyleSection(hasTools)
         : [],
-    buildCareSection(availableTools, params.nativeShellAvailable),
+    buildCareSection(availableTools, params.nativeShellAvailable !== false),
     buildOpenClawControlSection({
       setupIssue: params.config ? describeSystemAgentConfigConflict(params.config) : undefined,
       hasOpenClaw: availableTools.has("openclaw"),

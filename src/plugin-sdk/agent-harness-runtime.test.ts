@@ -34,6 +34,7 @@ import {
   AgentHarnessPreflightError,
   AgentHarnessRuntimeUpdateRequiredError,
   agentHarnessStructuredInput,
+  buildAgentHarnessBasePrompt,
   buildAgentHarnessUserInputAnswers as buildAnswers,
   classifyAgentHarnessTerminalOutcome as classifyOutcome,
   clearActiveEmbeddedRun as clear,
@@ -220,6 +221,23 @@ it.each([
       ...input,
     }),
   ).toBe(expected);
+});
+
+it("distinguishes omitted, unavailable and native-only shell support", () => {
+  const legacy = buildAgentHarnessBasePrompt({ toolNames: [] });
+  const disabled = buildAgentHarnessBasePrompt({ toolNames: [], nativeShellAvailable: false });
+  const native = buildAgentHarnessBasePrompt({
+    toolNames: [],
+    nativeShellAvailable: true,
+    promptMode: "minimal",
+  });
+  for (const rule of ["git worktree add", "Read existing config"]) {
+    expect(legacy).toContain(rule);
+    expect(native).toContain(rule);
+    expect(disabled).not.toContain(rule);
+  }
+  expect(native).toContain("Use a tool yourself");
+  expect(disabled).not.toContain("Use a tool yourself");
 });
 
 describe("agent harness runtime SDK facade", () => {

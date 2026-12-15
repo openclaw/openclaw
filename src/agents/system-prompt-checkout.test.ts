@@ -39,8 +39,11 @@ it.each([
 it.each(["sandbox_exec", "node_exec", "gateway_exec"])(
   "keeps checkout and edit safeguards for %s but not tool-free harnesses",
   (shell) => {
-    const sandbox = buildAgentHarnessBasePrompt({ toolNames: [shell] });
-    const restricted = buildAgentHarnessBasePrompt({ toolNames: [] });
+    const sandbox = buildAgentHarnessBasePrompt({
+      toolNames: [shell],
+      nativeShellAvailable: false,
+    });
+    const restricted = buildAgentHarnessBasePrompt({ toolNames: [], nativeShellAvailable: false });
     for (const rule of ["git worktree add", "Read existing config"]) {
       expect(sandbox).toContain(rule);
       expect(restricted).not.toContain(rule);
