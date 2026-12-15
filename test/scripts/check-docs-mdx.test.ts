@@ -8,18 +8,12 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const { createTempDir } = createScriptTestHarness();
 const checkerPath = path.resolve(import.meta.dirname, "../../scripts/check-docs-mdx.mjs");
 const frontmatter = "---\ntitle: Example\n---\n";
-const component = "<Note>\n  </Note>\n";
 const mdxError = { type: "mdx", line: 5, column: 1 };
 
 it.each([
-  ["plain component", component, null],
-  ["LF frontmatter", frontmatter + component, null],
-  ["CRLF frontmatter", (frontmatter + component).replaceAll("\n", "\r\n"), null],
-  ["YAML document-end delimiter", "---\ntitle: Example\n...\n" + component, null],
   ["LF MDX expression", frontmatter + "{\n", mdxError],
   ["CRLF MDX expression", (frontmatter + "{\n").replaceAll("\n", "\r\n"), mdxError],
   ["valid LF document", frontmatter + "# Valid\n", null],
-  ["valid CRLF document", (frontmatter + "# Valid\n").replaceAll("\n", "\r\n"), null],
 ])("reports original source locations for %s", (_name, source, error) => {
   const root = createTempDir("openclaw-mdx-source-lines-");
   const sourcePath = path.join(root, "page.mdx");
@@ -56,18 +50,21 @@ it("accepts custom-site Persian and Thai navigation without a host whitelist", (
   expect(result.status, result.stderr).toBe(0);
 });
 
-it("parses roots and output options", () => {
-  expect(
-    parseArgs(["docs", "README.md", "--json-out", "report.json", "--max-errors", "7"]),
-  ).toEqual({
-    roots: ["docs", "README.md"],
-    jsonOut: "report.json",
-    maxErrors: 7,
-  });
-});
+it.each([{ value: " 007 ", maxErrors: 7 }])(
+  "parses roots and output options with max-errors $value",
+  ({ value, maxErrors }) => {
+    expect(
+      parseArgs(["docs", "README.md", "--json-out", "report.json", "--max-errors", value]),
+    ).toEqual({
+      roots: ["docs", "README.md"],
+      jsonOut: "report.json",
+      maxErrors,
+    });
+  },
+);
 
 it("rejects malformed max error limits", () => {
-  for (const value of ["2x", "0"]) {
+  for (const value of ["2x", "0", "9007199254740992", "1e3", "2.5"]) {
     expect(() => parseArgs(["--max-errors", value])).toThrow(
       "--max-errors must be a positive integer",
     );

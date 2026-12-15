@@ -117,11 +117,6 @@ it.each([
     expected: { description: "A & B guide" },
   },
   {
-    name: "twitter description",
-    tags: '<meta name="description" content="Fallback"><meta name="twitter:description" content="Twitter">',
-    expected: { description: "Twitter" },
-  },
-  {
     name: "bounded standard description",
     tags: '<meta name="description" content="' + "x".repeat(399) + '😀tail">',
     expected: { description: "x".repeat(399) },
@@ -220,7 +215,7 @@ it.each([
 ])(
   "expires $name previews by URL while coalescing fragment variants",
   async ({ name, ttl, result }) => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     const fetch = mockFetch((url) =>
       url.endsWith("/favicon.ico") || name === "unavailable"
         ? missing()

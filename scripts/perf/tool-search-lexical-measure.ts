@@ -1,28 +1,3 @@
-/**
- * Compare postings retention and ranking using bundled skill text plus 40 synthetic
- * eight-tool plugins. Save the baseline ranking module before editing, then run
- * each owner in a fresh process, counterbalancing order (at least five per side):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-search-lexical-measure.ts
- *   --owner .local/baseline-ranking.ts [--allocations]
- * --lifecycle models 64 sessions searching each minute for an hour, with catalog
- * revisions at minutes 20 and 40. --index-owner selects the matching saved index
- * module (its imports must resolve to --owner). Each modeled minute scores real
- * queries and yields through a GC boundary; this is not a wall-clock soak.
- * Keep allocation sampling separate from untraced timing/GC runs. The score digest
- * must match exactly; report retained heap, build/search CPU, natural GC and tails.
- * --views measures 2,000 new views of a 40-plugin catalog (one changing document,
- * changing visibility), then warm requests. Save the index owner beside itself
- * as .tool-search-index-baseline.ts and pass --index-owner to compare revisions.
- * Run five serial AB/BA pairs, timing and --allocations separately. Digests must
- * match. This owner workload measures rebuild cost, not its production frequency.
- * --catalogs measures 2,000 fresh run catalogs (320 tools, 64 concurrent catalogs),
- * interleaving two metadata generations and two visibility sets. Published schemas
- * stay shared while descriptors and executor closures are run-owned. It reports
- * distinct shared indexes, live/settled heap and weak-reference survival after GC;
- * this isolates search ownership, not whole-Gateway settlement or throughput.
- * Add --catalog-churn to give the first tool fresh text every run while keeping
- * the other 319 stable. Only the last four indexes stay pinned after settlement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -42,6 +17,7 @@ const { values } = parseArgs({
   options: {
     owner: { type: "string", default: "src/agents/tool-search-ranking.ts" },
     allocations: { type: "boolean", default: false },
+    "token-arrays": { type: "boolean", default: false },
     lifecycle: { type: "boolean", default: false },
     views: { type: "boolean", default: false },
     catalogs: { type: "boolean", default: false },
@@ -82,9 +58,15 @@ const tools = Array.from({ length: 320 }, (_, i) => {
   return `plugin_${Math.floor(i / 8)}_${action} ${action} ${resource} records. Query by identifier, name, date, status or channel. Return matching ${resource} details with pagination.`;
 });
 if (values.catalogs) {
+  type FieldIndex = ReturnType<typeof buildLexicalIndex<number>>;
   const { getToolSearchLexicalIndex } = (await import(
     pathToFileURL(path.resolve(values["index-owner"])).href
-  )) as typeof import("../../src/agents/tool-search-index.js");
+  )) as {
+    getToolSearchLexicalIndex: (
+      catalog: readonly ToolSearchCatalogEntry[],
+      visible: readonly ToolSearchCatalogEntry[],
+    ) => FieldIndex | { text: FieldIndex; names: FieldIndex };
+  };
   const iterations = 2_000;
   const schemas = tools.map((_, position) => {
     const source = Type.Object({
@@ -103,8 +85,8 @@ if (values.catalogs) {
   const current: ToolSearchCatalogEntry[][] = [];
   const weakTools: WeakRef<object>[] = [];
   const weakExecutors: WeakRef<object>[] = [];
-  const indexes = new WeakSet<ReturnType<typeof getToolSearchLexicalIndex>>();
-  const retainedIndexes: Array<ReturnType<typeof getToolSearchLexicalIndex>> = [];
+  const indexes = new WeakSet<FieldIndex>();
+  const retainedIndexes: FieldIndex[][] = [];
   let distinctIndexes = 0;
   const query = tokenizeQuery("read file records");
   const digest = createHash("sha256");
@@ -134,19 +116,21 @@ if (values.catalogs) {
         tool,
       };
     });
-    // Both visibility sets retain the changing entry so each revision stays distinct.
     const visible = catalog.filter((_, position) => position % 8 !== (iteration % 2) + 1);
     const index = getToolSearchLexicalIndex(catalog, visible);
+    const fields = "text" in index ? [index.text, index.names] : [index];
     current[iteration % 64] = catalog;
     if (measured) {
-      if (!indexes.has(index)) {
-        indexes.add(index);
-        distinctIndexes++;
+      for (const field of fields) {
+        if (!indexes.has(field)) {
+          indexes.add(field);
+          distinctIndexes++;
+        }
+        digest.update(JSON.stringify(scoreLexical(field, query)));
       }
-      retainedIndexes[iteration % 4] = index;
+      retainedIndexes[iteration % 4] = fields;
       weakTools.push(new WeakRef(catalog[0]!.tool));
       weakExecutors.push(new WeakRef(catalog[0]!.tool.execute));
-      digest.update(JSON.stringify(scoreLexical(index, query)));
     }
   };
   const collect = async () => {
@@ -216,7 +200,7 @@ if (values.catalogs) {
       activeCatalogs,
       churn: values["catalog-churn"],
       distinctIndexes,
-      retainedIndexes: retainedIndexes.length,
+      retainedIndexes: new Set(retainedIndexes.flat()).size,
       hostLoad,
       wallMs,
       cpuMs: (cpu.user + cpu.system) / 1000,
@@ -256,7 +240,6 @@ if (values.views) {
       ...tools.filter((_, position) => position % 8 !== revision % 8),
       `Current catalog revision ${revision}`,
     ]);
-  // Warm compilation separately from the measured unique revisions.
   for (let iteration = 0; iteration < 50; iteration++) {
     prepare(-iteration - 1);
   }
@@ -299,7 +282,6 @@ if (values.views) {
     prepare(iterations - 1);
   }
   const warmCpu = process.threadCpuUsage(warmCpuStart);
-  // Let WeakRef keep-alives and finalizers retire before reporting retained heap.
   for (let cycle = 0; cycle < 2; cycle++) {
     await yieldTurn();
     global.gc();
@@ -323,10 +305,34 @@ if (values.views) {
   );
   process.exit(0);
 }
-const documents = [...skills, ...tools].map((text, value) => ({
-  value,
-  terms: tokenizeDocument(text),
-}));
+type TokenArrayOwner = {
+  buildLexicalIndex: (
+    documents: Array<{ value: number; terms: string[] }>,
+  ) => ReturnType<typeof buildLexicalIndex<number>>;
+};
+const input = values["token-arrays"]
+  ? {
+      format: "tokens" as const,
+      owner: (await import(pathToFileURL(path.resolve(values.owner)).href)) as TokenArrayOwner,
+      documents: [...skills, ...tools].map((text, value) => ({
+        value,
+        terms: tokenizeDocument(text),
+      })),
+    }
+  : {
+      format: "frequencies" as const,
+      documents: [...skills, ...tools].map((text, value) => {
+        const terms = new Map<string, number>();
+        for (const term of tokenizeDocument(text)) {
+          terms.set(term, (terms.get(term) ?? 0) + 1);
+        }
+        return { value, terms };
+      }),
+    };
+const buildIndex = () =>
+  input.format === "tokens"
+    ? input.owner.buildLexicalIndex(input.documents)
+    : buildLexicalIndex(input.documents);
 if (values.lifecycle) {
   const { getTextLexicalIndex } = (await import(
     pathToFileURL(path.resolve(values["index-owner"])).href
@@ -338,7 +344,6 @@ if (values.lifecycle) {
   let searches = 0;
   for (let minute = 0; minute < 60; minute++) {
     for (let session = 0; session < 64; session++) {
-      // Fresh arrays represent separate runs with the same admitted text.
       const revision = Math.floor(minute / 20);
       const index = getTextLexicalIndex([...skills, ...tools, `Catalog revision ${revision}`]);
       if (!observed.has(index)) {
@@ -391,13 +396,13 @@ const observer = new PerformanceObserver((list) => {
 });
 const profiler = values.allocations ? new inspector.Session() : undefined;
 for (let i = 0; i < 5; i++) {
-  scoreLexical(buildLexicalIndex(documents), queries[2]!);
+  scoreLexical(buildIndex(), queries[2]!);
 }
 global.gc();
 await yieldTurn();
 const before = process.memoryUsage();
 for (let i = 0; i < 16; i++) {
-  retained.push(buildLexicalIndex(documents));
+  retained.push(buildIndex());
 }
 global.gc();
 await yieldTurn();
@@ -418,7 +423,7 @@ observer.observe({ entryTypes: ["gc"] });
 const start = performance.now();
 const buildCpuStart = process.threadCpuUsage();
 for (let i = 0; i < 100; i++) {
-  retained[i % retained.length] = buildLexicalIndex(documents);
+  retained[i % retained.length] = buildIndex();
   if (i % 10 === 0) {
     await yieldTurn();
   }
@@ -428,7 +433,6 @@ const buildMs = performance.now() - start;
 await yieldTurn();
 observer.disconnect();
 const buildGc = gcEvents.splice(0);
-// Discard build garbage before timing searches; collector carryover is not query work.
 global.gc();
 await yieldTurn();
 observer.observe({ entryTypes: ["gc"] });
@@ -459,9 +463,15 @@ console.log(
   JSON.stringify({
     owner: values.owner,
     sampled: values.allocations,
-    documents: documents.length,
+    documents: input.documents.length,
     skillBodies: skills.length,
-    terms: documents.reduce((n, doc) => n + doc.terms.length, 0),
+    terms:
+      input.format === "tokens"
+        ? input.documents.reduce((n, doc) => n + doc.terms.length, 0)
+        : input.documents.reduce(
+            (n, doc) => n + [...doc.terms.values()].reduce((sum, frequency) => sum + frequency, 0),
+            0,
+          ),
     retainedIndexes: retained.length,
     retainedHeapBytes: after.heapUsed - before.heapUsed,
     retainedExternalBytes: after.external - before.external,

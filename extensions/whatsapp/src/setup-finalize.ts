@@ -1,6 +1,6 @@
+import { parseAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
 import {
   DEFAULT_ACCOUNT_ID,
-  splitSetupEntries,
   createSetupTranslator,
   type ChannelSetupWizard,
   type DmPolicy,
@@ -105,16 +105,30 @@ function setWhatsAppAllowFrom(
   return mergeWhatsAppConfig(cfg, accountId, { allowFrom }, { unsetOnUndefined: ["allowFrom"] });
 }
 
-function parseWhatsAppAllowFromEntries(raw: string): { entries: string[]; invalidEntry?: string } {
-  const entries: string[] = [];
-  for (const part of splitSetupEntries(raw)) {
-    const normalized = normalizeWhatsAppAllowFromEntry(part);
-    if (!normalized) {
-      return { entries: [], invalidEntry: part };
-    }
-    entries.push(normalized);
+export function addWhatsAppLinkedOwner(
+  cfg: OpenClawConfig,
+  accountId: string,
+  e164: string,
+): OpenClawConfig | undefined {
+  const account = resolveWhatsAppAccount({ cfg, accountId });
+  const owner = normalizeWhatsAppAllowFromEntry(e164);
+  const allowFrom = account.allowFrom ?? [];
+  if (
+    account.selfChatMode !== true ||
+    !owner ||
+    allowFrom.includes("*") ||
+    normalizeWhatsAppAllowFromEntries(allowFrom).includes(owner)
+  ) {
+    return undefined;
   }
-  return { entries: normalizeWhatsAppAllowFromEntries(entries) };
+  return mergeWhatsAppConfig(cfg, accountId, { allowFrom: [...allowFrom, owner] });
+}
+
+function parseWhatsAppAllowFromEntries(raw: string) {
+  return parseAllowFromEntries(raw, (entry) => {
+    const value = normalizeWhatsAppAllowFromEntry(entry);
+    return value ? { value } : { error: `Invalid number: ${entry}` };
+  });
 }
 
 export async function finalizeWhatsAppSetup(params: {
@@ -138,7 +152,6 @@ export async function finalizeWhatsAppSetup(params: {
   const { authDir } = resolveWhatsAppAuthDir({ cfg: next, accountId: selectedAccountId });
   const linked = hasWebCredsSync(authDir);
 
-  // Gateway clients render their own pairing QR; only terminal setup runs login here.
   if (!params.options?.deferDeviceLinkToClient) {
     if (!linked) {
       await params.prompter.note(
@@ -194,6 +207,49 @@ export async function finalizeWhatsAppSetup(params: {
 
   const cfg = next;
   const { forceAllowFrom, prompter } = params;
+  async function promptWhatsAppLinkedPhone(): Promise<OpenClawConfig> {
+    const accountId = selectedAccountId.trim() || DEFAULT_ACCOUNT_ID;
+    const account = resolveWhatsAppAccount({ cfg, accountId });
+    const phone = await prompter.select({
+      message: t("wizard.whatsapp.linkedPhonePrompt"),
+      options: [
+        {
+          value: "personal",
+          label: t("wizard.whatsapp.linkedPhonePersonal"),
+          hint: t("wizard.whatsapp.linkedPhonePersonalHint"),
+        },
+        {
+          value: "separate",
+          label: t("wizard.whatsapp.linkedPhoneSeparate"),
+          hint: t("wizard.whatsapp.linkedPhoneSeparateHint"),
+        },
+      ],
+      initialValue: account.selfChatMode === false ? "separate" : "personal",
+    });
+    const allowFrom = account.allowFrom?.filter((entry) => entry !== "*");
+    if (phone === "separate") {
+      const keepsPolicy =
+        account.dmPolicy !== undefined &&
+        (account.dmPolicy !== "allowlist" || Boolean(account.allowFrom?.length));
+      return mergeWhatsAppConfig(cfg, accountId, {
+        selfChatMode: false,
+        dmPolicy: keepsPolicy ? account.dmPolicy : "pairing",
+      });
+    }
+    return mergeWhatsAppConfig(
+      cfg,
+      accountId,
+      {
+        selfChatMode: true,
+        dmPolicy: "allowlist",
+        allowFrom: allowFrom?.length ? allowFrom : undefined,
+      },
+      { unsetOnUndefined: ["allowFrom"] },
+    );
+  }
+  if (params.options?.deferDeviceLinkToClient && !forceAllowFrom) {
+    return { cfg: await promptWhatsAppLinkedPhone() };
+  }
   async function promptWhatsAppDmAccess(): Promise<OpenClawConfig> {
     const accountId = selectedAccountId.trim() || DEFAULT_ACCOUNT_ID;
     const account = resolveWhatsAppAccount({ cfg, accountId });
@@ -332,29 +388,19 @@ export async function finalizeWhatsAppSetup(params: {
       message: t("wizard.whatsapp.allowedSenderNumbers"),
       placeholder: "+15555550123, +447700900123",
       validate: (value) => {
-        const raw = trimPromptText(value);
-        if (!raw) {
-          return t("common.required");
-        }
-        const parsed = parseWhatsAppAllowFromEntries(raw);
-        if (parsed.entries.length === 0 && !parsed.invalidEntry) {
-          return t("common.required");
-        }
-        if (parsed.invalidEntry) {
-          return `Invalid number: ${parsed.invalidEntry}`;
-        }
-        return undefined;
+        const { entries, error } = parseWhatsAppAllowFromEntries(trimPromptText(value));
+        return error ?? (entries.length === 0 ? t("common.required") : undefined);
       },
     });
 
-    const parsed = parseWhatsAppAllowFromEntries(trimPromptText(allowRaw));
-    if (parsed.invalidEntry) {
-      throw new Error(`Invalid number: ${parsed.invalidEntry}`);
+    const { entries, error } = parseWhatsAppAllowFromEntries(trimPromptText(allowRaw));
+    if (error) {
+      throw new Error(error);
     }
-    if (parsed.entries.length === 0) {
+    if (entries.length === 0) {
       throw new Error("Invalid WhatsApp allowFrom list (expected at least one E.164 number).");
     }
-    return setWhatsAppAllowFrom(accessConfig, accountId, parsed.entries);
+    return setWhatsAppAllowFrom(accessConfig, accountId, entries);
   }
   next = await promptWhatsAppDmAccess();
   return { cfg: next };

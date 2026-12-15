@@ -17,6 +17,7 @@ import {
   type AgentExecutionAuthBinding,
   type OpaqueRuntimeOwnerKind,
 } from "../agents/execution-auth-binding.js";
+import { resolveAvailableAgentHarnessPolicy } from "../agents/harness/availability.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import type {
   AgentHarnessRuntimeArtifactBinding,
@@ -26,6 +27,7 @@ import { resolveAgentHarnessOwnerPluginIds } from "../agents/harness/runtime-plu
 import type { ResolvedProviderAuth } from "../agents/model-auth-runtime-shared.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
+import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { passesManifestOwnerBasePolicy } from "../plugins/manifest-owner-policy.js";
@@ -84,7 +86,6 @@ type SystemAgentOwnerPluginRegistryRecord = PluginRuntimeArtifactIdentitySource 
   packageJson?: { path: string; hash: string };
 };
 
-/** Server-local proof returned only after the exact route completes a live turn. */
 export type SystemAgentVerifiedInferenceBinding = Readonly<{
   configuredRoute: SystemAgentConfiguredRouteIdentity;
   execution: SystemAgentVerifiedExecutionRoute;
@@ -106,7 +107,6 @@ export type SystemAgentVerifiedInferenceBinding = Readonly<{
   }>;
 }>;
 
-/** Exact child harness artifact every verified embedded OpenClaw call must carry. */
 export function resolveSystemAgentExpectedAgentHarnessRuntimeArtifact(
   binding: SystemAgentVerifiedInferenceBinding,
 ): ExpectedAgentHarnessRuntimeArtifact | undefined {
@@ -204,8 +204,6 @@ function projectOwnerPluginRuntime(record: SystemAgentOwnerPluginRegistryRecord)
   };
 }
 
-// Plugin ids alone survive an in-place runtime replacement. Bind the selected
-// installed source and package identity so a stale inference proof cannot write.
 function projectOwnerPluginRuntimes(params: {
   config: OpenClawConfig;
   route: SystemAgentConfiguredRoute;
@@ -289,16 +287,23 @@ function resolveRouteHarnessOwnerPluginIds(
   config: OpenClawConfig,
   route: SystemAgentConfiguredRoute,
 ): string[] {
-  if (
-    route.runner !== "embedded" ||
-    !route.agentHarnessRuntimeOverride ||
-    route.agentHarnessRuntimeOverride === "openclaw"
-  ) {
+  if (route.runner !== "embedded") {
+    return [];
+  }
+  const runtime =
+    route.agentHarnessRuntimeOverride ??
+    resolveAvailableAgentHarnessPolicy({
+      config,
+      provider: route.provider,
+      modelId: route.model,
+      agentId: route.agentId,
+    }).runtime;
+  if (runtime === "openclaw") {
     return [];
   }
   const workspaceDir = resolveAgentWorkspaceDir(config, route.agentId, process.env);
   return resolveAgentHarnessOwnerPluginIds({
-    runtime: route.agentHarnessRuntimeOverride,
+    runtime,
     provider: route.provider,
     config,
     workspaceDir,
@@ -329,7 +334,6 @@ function resolveRouteOwnerPluginIds(
     .toSorted();
 }
 
-/** Capture once immediately before a live setup turn. */
 export function captureSystemAgentOwnerPluginArtifacts(params: {
   config: OpenClawConfig;
   executionRoute: SystemAgentConfiguredRoute;
@@ -398,22 +402,6 @@ async function resolveExecutionAuthFingerprint(
     if (kind !== "aws-sdk") {
       return undefined;
     }
-    const auth = await resolveApiKeyForProviderCore({
-      provider: route.provider,
-      cfg: route.runConfig,
-      agentDir: route.agentDir,
-      workspaceDir: resolveAgentWorkspaceDir(route.runConfig, route.agentId, process.env),
-      ...(authProfileId ? { profileId: authProfileId, lockedProfile: true as const } : {}),
-      secretSentinels: true,
-    });
-    if (authProfileId && auth.profileId !== authProfileId) {
-      return undefined;
-    }
-    return fingerprintAwsSdkRuntimeOwner({
-      provider: route.provider,
-      backendId: route.agentHarnessRuntimeOverride,
-      auth,
-    });
   }
   const { modelId, modelApi } = authBinding;
   if (route.runner === "cli") {
@@ -433,8 +421,6 @@ async function resolveExecutionAuthFingerprint(
           workspaceDir: resolveAgentWorkspaceDir(route.runConfig, route.agentId, process.env),
           profileId: authProfileId,
           lockedProfile: true,
-          // The CLI bridge hashed the raw resolved value it forwarded. A
-          // sentinel would describe the reference, not the executed secret.
           secretSentinels: false,
         });
         if (resolvedAuth.profileId !== authProfileId || !resolvedAuth.apiKey || !authCredential) {
@@ -455,7 +441,7 @@ async function resolveExecutionAuthFingerprint(
   let materializedProfile:
     | { profileId: string; credential: AuthProfileStore["profiles"][string] }
     | undefined;
-  if (authProfileId) {
+  if (authProfileId && proofKind !== "runtime-owner") {
     store = await loadRouteAuthProfileStore(route);
     const credential = store.profiles[authProfileId];
     if (!credential) {
@@ -486,8 +472,6 @@ async function resolveExecutionAuthFingerprint(
       };
     }
   }
-  // Credential selection is transport-sensitive. Reuse the facts from the
-  // successful run so this authority hot path cannot pick a different owner.
   if (!modelId || !modelApi) {
     return undefined;
   }
@@ -507,6 +491,13 @@ async function resolveExecutionAuthFingerprint(
   if (authProfileId && auth.profileId !== authProfileId) {
     return undefined;
   }
+  if (proofKind === "runtime-owner") {
+    return fingerprintAwsSdkRuntimeOwner({
+      provider: route.provider,
+      backendId: route.agentHarnessRuntimeOverride,
+      auth,
+    });
+  }
   if (materializedProfile) {
     return auth.apiKey
       ? fingerprintResolvedAuthProfileCredential({ ...materializedProfile, resolvedAuth: auth })
@@ -520,11 +511,10 @@ export async function createSystemAgentVerifiedInferenceBinding(params: {
   executionRoute: SystemAgentConfiguredRoute;
   auth: AgentExecutionAuthBinding;
 }): Promise<SystemAgentVerifiedInferenceBinding> {
-  const runConfig = cloneConfigWithResolutionFacts(params.executionRoute.runConfig);
   const configuredExecution = {
     ...params.executionRoute,
     sourceConfig: cloneConfigWithResolutionFacts(params.executionRoute.sourceConfig),
-    runConfig,
+    runConfig: captureRuntimeConfig(params.executionRoute.runConfig),
   } as SystemAgentConfiguredRoute;
   const authProfileId = params.auth.authProfileId ?? configuredExecution.authProfileId;
   const modelId = params.auth.modelId?.trim();
@@ -608,8 +598,6 @@ export async function createSystemAgentVerifiedInferenceBinding(params: {
     }
     currentRuntimeArtifactFingerprint = artifact.fingerprint;
   }
-  // The operation owner supplies the refreshed live or staged route. Do not
-  // substitute on-disk credentials for an unsaved candidate here.
   const currentAuthFingerprint = await resolveExecutionAuthFingerprint(
     execution,
     { ...params.auth, authProfileId, modelId, modelApi },
@@ -662,7 +650,6 @@ export async function createSystemAgentVerifiedInferenceBinding(params: {
   };
 }
 
-/** Re-hash plugin-owned runtime files only at a persistent side-effect boundary. */
 export async function hasCurrentSystemAgentOwnerPluginArtifacts(
   binding: SystemAgentVerifiedInferenceBinding,
   capturedSnapshot?: ConfigFileSnapshot,
@@ -691,12 +678,6 @@ export async function hasCurrentSystemAgentOwnerPluginArtifacts(
   }
 }
 
-/**
- * Re-check authored route ownership, then return only the frozen verified run.
- * Workspace/channel changes are excluded; broad plugin/env/tool config cannot
- * switch this frozen run, while relevant runtime plugin membership and the
- * actual selected credential are checked explicitly.
- */
 export async function resolveSystemAgentVerifiedInferenceState(
   binding: SystemAgentVerifiedInferenceBinding,
 ): Promise<SystemAgentVerifiedInferenceState | null> {
@@ -717,8 +698,6 @@ export async function resolveSystemAgentVerifiedInferenceState(
   ) {
     return null;
   }
-  // Keep the live-tested runner/harness selection frozen, but reproject its
-  // owner through current config so policy/backend changes cannot reuse proof.
   const currentExecution: SystemAgentVerifiedExecutionRoute = {
     ...binding.execution,
     sourceConfig: currentRoute.sourceConfig,
@@ -796,4 +775,3 @@ export async function resolveSystemAgentVerifiedInferenceRoute(
 ): Promise<SystemAgentVerifiedExecutionRoute | null> {
   return (await resolveSystemAgentVerifiedInferenceState(binding))?.route ?? null;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

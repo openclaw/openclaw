@@ -1,4 +1,3 @@
-// Mistral tests cover mistral plugin behavior.
 import {
   normalizeTranscriptForMatch,
   runRealtimeSttLiveTest,
@@ -41,6 +40,8 @@ describeLive("mistral plugin live", () => {
   it("streams realtime STT through the registered transcription provider", async () => {
     const provider = buildMistralRealtimeTranscriptionProvider({
       createRealtimeTranscriptionWebSocketSession,
+      isProviderAuthProfileConfiguredAsync: async () => false,
+      resolveProviderAuthProfileApiKey: async () => undefined,
     });
     const phrase = "Testing OpenClaw Mistral realtime transcription integration OK.";
     const speech = await synthesizeElevenLabsLiveSpeech({

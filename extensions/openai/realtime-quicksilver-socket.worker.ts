@@ -17,13 +17,6 @@ function post(message: QuicksilverSocketMessage): void {
   port!.postMessage(message, []);
 }
 try {
-  // These are the only options constructed by sideband admission; do not clone
-  // factories, Agents, callbacks, loggers or the credential resolver into media.
-  // Managed proxy hooks patch only the Gateway isolate, so route from the
-  // inherited proxy env here. A proxy failure closes media; it never dials direct.
-  // The SDK WebSocket honors agents on Bun, where bare ws resolves to Bun's adapter.
-  // The helper's module graph costs ~250 ms, so only proxied hosts load it; it
-  // still owns NO_PROXY and protocol selection.
   const agent = Object.keys(process.env).some(
     (key) => /^(?:https?|all)_proxy$/i.test(key) && process.env[key],
   )
@@ -52,8 +45,6 @@ try {
   );
   port.on("message", (command: QuicksilverSocketCommand) => {
     if (command.type === "close" && !closeTimer) {
-      // A peer that never replies to the WebSocket close handshake must not
-      // leave a retired media worker alive for ws's default 30-second timeout.
       closeTimer = setTimeout(() => socket.terminate(), 1_000);
       closeTimer.unref();
     }

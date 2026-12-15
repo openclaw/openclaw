@@ -3,15 +3,40 @@ import { composedAncestors, composedParent } from "../lib/navigation-click.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { promoteToPopoverTopLayer } from "./menu-surface.ts";
 import { controlsForHovercard } from "./portaled-hovercard-focus.ts";
+import "./portaled-hovercard.css";
 import type { TooltipElement } from "./tooltip.ts";
 import { resolveTransientContainer } from "./transient-container.ts";
 
 const CARD_GAP = 10;
 const VIEWPORT_PADDING = 12;
+const AIM_APEX_SLACK = 4;
+const AIM_REST_MS = 150;
 
 type PortaledHovercardPlacement = "horizontal" | "vertical";
+type Point = { x: number; y: number };
+function isPointInPolygon(polygon: Point[], { x, y }: Point): boolean {
+  let inside = false;
+  let previous = polygon.at(-1);
+  for (const current of polygon) {
+    if (
+      previous &&
+      current.y > y !== previous.y > y &&
+      x < ((previous.x - current.x) * (y - current.y)) / (previous.y - current.y) + current.x
+    ) {
+      inside = !inside;
+    }
+    previous = current;
+  }
+  return inside;
+}
 
-// Hold flags stay synchronous: callers write them and immediately decide whether to open or close.
+type HovercardAim = {
+  apex: Point;
+  path: EventTarget[];
+  pending: { target: Element; run: () => void } | null;
+  restTimer: number | null;
+};
+
 export function createPortaledHovercardOwner(
   close: () => void,
   closeDelayMs = 120,
@@ -26,14 +51,17 @@ export function createPortaledHovercardOwner(
   let triggerAncestors: Node[] = [];
   let presentationObserver: MutationObserver | undefined;
   let unmountCardContents: (() => void) | null = null;
+  let cardAnchor: HTMLElement | null = null;
+  let lastPoint: Point | null = null;
+  let aim: HovercardAim | null = null;
   const handleCardPointerEnter = (event: PointerEvent) => {
     if (event.currentTarget === portal.card) {
       portal.pointerOverCard = true;
       portal.clearClose();
+      stopAim();
     }
   };
   const handleCardFocusIn = (event: FocusEvent) => {
-    // A nested Solid root rewrites currentTarget while dispatching delegated focus events.
     if (portal.card && event.composedPath().includes(portal.card)) {
       portal.cardFocusInside = true;
       portal.clearClose();
@@ -49,6 +77,71 @@ export function createPortaledHovercardOwner(
     }
     portal.cardFocusInside = false;
     portal.scheduleClose();
+  };
+
+  function stopAim(): void {
+    if (aim?.restTimer != null) {
+      window.clearTimeout(aim.restTimer);
+    }
+    aim = null;
+  }
+
+  function finishAim(): void {
+    const pending = aim?.pending;
+    const path = aim?.path ?? [];
+    stopAim();
+    if (pending && path.includes(pending.target)) {
+      pending.run();
+      return;
+    }
+    portal.scheduleClose();
+  }
+
+  function aimsAtCard(current: HovercardAim, event: PointerEvent): boolean {
+    const card = portal.card;
+    if (!card) {
+      return false;
+    }
+    const side = card.dataset.side;
+    const { x, y } = current.apex;
+    const { left, top, right, bottom } = card.getBoundingClientRect();
+    const tl = { x: left, y: top };
+    const tr = { x: right, y: top };
+    const br = { x: right, y: bottom };
+    const bl = { x: left, y: bottom };
+    const polygon =
+      side === "left"
+        ? [{ x: x + AIM_APEX_SLACK, y }, br, bl, tl, tr]
+        : side === "bottom"
+          ? [{ x, y: y - AIM_APEX_SLACK }, tr, br, bl, tl]
+          : side === "top"
+            ? [{ x, y: y + AIM_APEX_SLACK }, bl, tl, tr, br]
+            : [{ x: x - AIM_APEX_SLACK, y }, tl, tr, br, bl];
+    return isPointInPolygon(polygon, { x: event.clientX, y: event.clientY });
+  }
+
+  function armAimRest(current: HovercardAim): void {
+    if (current.restTimer !== null) {
+      window.clearTimeout(current.restTimer);
+    }
+    current.restTimer = current.pending ? window.setTimeout(finishAim, AIM_REST_MS) : null;
+  }
+
+  const handlePointerMove = (event: PointerEvent) => {
+    if (aim && portal.pointerInside) {
+      stopAim();
+    } else if (aim) {
+      aim.path = event.composedPath();
+      if (aim.pending && !aim.path.includes(aim.pending.target)) {
+        aim.pending = null;
+      }
+      if (aimsAtCard(aim, event)) {
+        armAimRest(aim);
+      } else {
+        finishAim();
+      }
+    }
+    lastPoint = { x: event.clientX, y: event.clientY };
   };
 
   function checkPresentation(): boolean {
@@ -84,8 +177,6 @@ export function createPortaledHovercardOwner(
     });
     presentationObserver.disconnect();
     triggerAncestors = ancestors;
-    // Only the active trigger's ancestry: retained panes can retire without removal,
-    // and document subtree observers cannot see inside a shadow root.
     for (const node of ancestors) {
       presentationObserver.observe(node, {
         childList: true,
@@ -109,13 +200,25 @@ export function createPortaledHovercardOwner(
       portal.scheduleClose();
     },
 
+    handleEscape: (event: KeyboardEvent) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const trigger = triggerElement;
+      const restore = portal.card?.contains(document.activeElement);
+      close();
+      if (restore) {
+        portal.returnFocus(trigger);
+      }
+    },
+
     handleTriggerKeyDown: (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         dismiss();
         return;
       }
-      // A portal is outside its trigger's tab sequence. Enter at the first link,
-      // then let native Tab traversal own the links inside the card.
       if (event.key !== "Tab" || event.shiftKey || event.composedPath()[0] !== triggerElement) {
         return;
       }
@@ -146,9 +249,6 @@ export function createPortaledHovercardOwner(
           );
           const trigger = owned.findLast((element) => !tooltip.containsRichContent(element));
           const first = owned.find((element) => tooltip.containsRichContent(element));
-          // WebKit does not reliably cross from a slotted trigger into the
-          // nested top-layer surface. Bridge only that boundary; native Tab
-          // still owns traversal within the inspection and the card.
           const destination = event.shiftKey
             ? focused === first
               ? trigger
@@ -168,8 +268,6 @@ export function createPortaledHovercardOwner(
         return;
       }
       event.preventDefault();
-      // Capture before dismissal retires the trigger; focus must not reopen the
-      // card being dismissed. Scheduled pointer exit may animate, keyboard exit does not.
       const trigger = triggerElement;
       dismiss();
       portal.returnFocus(trigger);
@@ -181,12 +279,10 @@ export function createPortaledHovercardOwner(
       if (!focused) {
         return;
       }
-      // Solid commits roster updates after the caller returns.
       onSettled(() => {
         if (portal.card !== card || document.activeElement !== document.body) {
           return;
         }
-        // Live session links can move between sections or disappear after a roster update.
         const replacement =
           focused instanceof HTMLAnchorElement
             ? portal
@@ -218,11 +314,38 @@ export function createPortaledHovercardOwner(
       );
     },
 
-    schedulePointerExit(): void {
+    schedulePointerExit(event?: PointerEvent): void {
       portal.pointerInside = false;
-      // Portaled cards can be viewport-clamped diagonally from their trigger, so
-      // exit coordinates cannot reliably tell whether the pointer is crossing the gap.
+      stopAim();
+      const anchor = cardAnchor?.getBoundingClientRect();
+      if (event && event.pointerType !== "touch" && event.relatedTarget && anchor) {
+        const from = lastPoint ?? { x: event.clientX, y: event.clientY };
+        const next: HovercardAim = {
+          apex: {
+            x: Math.min(Math.max(from.x, anchor.left), anchor.right),
+            y: Math.min(Math.max(from.y, anchor.top), anchor.bottom),
+          },
+          path: event.composedPath(),
+          pending: null,
+          restTimer: null,
+        };
+        if (aimsAtCard(next, event)) {
+          aim = next;
+          portal.clearClose();
+          return;
+        }
+      }
       portal.scheduleClose(220);
+    },
+
+    deferPointerSwitch(event: PointerEvent, target: Element, run: () => void): boolean {
+      if (!aim || !aimsAtCard(aim, event)) {
+        return false;
+      }
+      aim.path = event.composedPath();
+      aim.pending = { target, run };
+      armAimRest(aim);
+      return true;
     },
 
     focusables(): HTMLElement[] {
@@ -252,7 +375,6 @@ export function createPortaledHovercardOwner(
       if (portal.held) {
         return;
       }
-      // A pending open has no portal gap to cross, so it closes immediately.
       if (!portal.card) {
         close();
         return;
@@ -289,6 +411,7 @@ export function createPortaledHovercardOwner(
       }
       portal.clearCard();
       portal.card = card;
+      cardAnchor = anchor;
       unmountCardContents = unmountContents ?? null;
       const trigger = triggerElement ?? anchor;
       const ancestors: Element[] = [];
@@ -317,8 +440,6 @@ export function createPortaledHovercardOwner(
           schedulePosition();
           return;
         }
-        // Transcript auto-scroll and scrolling inside the card cannot move a
-        // sidebar trigger. Only a scroll in its rendered ancestry needs geometry.
         for (let node: Element | null = anchor; node; node = composedParent(node)) {
           if (node === source) {
             schedulePosition();
@@ -334,6 +455,7 @@ export function createPortaledHovercardOwner(
         listen(card, "focusout", { handleEvent: handleCardFocusOut }),
         listen(window, "resize", schedulePosition),
         listen(window, "scroll", handleScroll, true),
+        listen(document, "pointermove", handlePointerMove, { capture: true, passive: true }),
         viewport && listen(viewport, "resize", schedulePosition),
         viewport && listen(viewport, "scroll", schedulePosition),
       ];
@@ -354,6 +476,9 @@ export function createPortaledHovercardOwner(
       stopPositioning?.();
       stopPositioning = null;
       positionCard = null;
+      cardAnchor = null;
+      lastPoint = null;
+      stopAim();
       exitCleanup?.();
       exitCleanup = null;
       const card = portal.card;
@@ -448,7 +573,6 @@ function positionPortaledHovercard(
     const fitsRight = anchorRect.right + CARD_GAP + cardWidth + VIEWPORT_PADDING <= innerWidth;
     const fitsLeft = anchorRect.left - CARD_GAP - cardWidth >= VIEWPORT_PADDING;
     const fitsAbove = anchorRect.top - CARD_GAP - cardHeight >= VIEWPORT_PADDING;
-    // Keep the existing clamp when neither axis has room; switch axes only to clear the trigger.
     if (fitsRight || fitsLeft || (!fitsBelow && !fitsAbove)) {
       const left = fitsRight ? anchorRect.right + CARD_GAP : anchorRect.left - cardWidth - CARD_GAP;
       card.dataset.side = fitsRight ? "right" : "left";

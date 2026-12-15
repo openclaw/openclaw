@@ -1,10 +1,20 @@
 import { validateCronRunsParams } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import {
+  cronRunRecordToScriptEvidence,
+  cronRunRecordToRunLogEntry,
+} from "../../cron/run-history-detail.js";
 import {
   isInvalidCronRunJobIdError,
   projectCronRunHistoryPage,
   selectCronRunHistoryPage,
   type ReadCronRunHistoryPageOptions,
 } from "../../cron/run-history.js";
+import {
+  compareCronJobWithScript,
+  MAX_COMPARED_RUNS,
+  type CronScriptOffer,
+} from "../../cron/script-offer.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import {
   readCronRunHistoryCandidates,
@@ -53,11 +63,16 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         ? await context.cron.list({ includeDisabled: true })
         : [await context.cron.readJob(jobId!)].filter((job) => job !== undefined);
     const storeKey = context.cron.getStoreKey?.() ?? cronStoreKey(context.cronStorePath);
-    await visibilityRead.prepare();
-    const resolvePageOptions = (): ReadCronRunHistoryPageOptions | undefined => {
-      const visibility = visibilityRead.resolve();
+    const initialCallerScope = readCronCallerScope(client);
+    if (!jobId || initialCallerScope?.currentJobId !== jobId) {
+      await visibilityRead.prepare();
+    }
+    const resolvePageOptions = (
+      callerScope = readCronCallerScope(client),
+    ): ReadCronRunHistoryPageOptions | undefined => {
+      const visibility =
+        jobId && callerScope?.currentJobId === jobId ? undefined : visibilityRead.resolve();
       const defaultAgentId = context.cron.getDefaultAgentId();
-      const callerScope = readCronCallerScope(client);
       if (scope === "all") {
         if (callerScope) {
           throw new Error("Cron history scope changed; retry the request");
@@ -87,11 +102,10 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       const matchedJob =
         job &&
         filterCronRunLogJobsByAgent([job], p.agentId, defaultAgentId).length > 0 &&
-        cronJobIsVisible(job, visibility, defaultAgentId) &&
-        cronJobMatchesCallerScope({ job, callerScope, defaultAgentId, allowCurrentJob: true })
+        cronJobMatchesCallerScope({ job, callerScope, defaultAgentId, allowCurrentJob: true }) &&
+        cronJobIsVisible(job, visibility, defaultAgentId)
           ? job
           : undefined;
-      // Operator history survives deletion; scoped reads need a live matching owner.
       if ((callerScope || p.agentId || visibility) && !matchedJob) {
         respondCronJobNotFound(respond, jobId!);
         return undefined;
@@ -109,7 +123,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
           : undefined,
       };
     };
-    const initialOptions = resolvePageOptions();
+    const initialOptions = resolvePageOptions(initialCallerScope);
     if (!initialOptions) {
       return;
     }
@@ -138,7 +152,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       initial.records.map((row) => row.id),
       p.view,
     );
-    // Hydration awaits storage; visibility and caller authority belong at disclosure.
     assertCurrent(storeKey);
     const pageOptions = resolvePageOptions();
     if (!pageOptions) {
@@ -159,8 +172,54 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         runId: undefined,
       },
     ).entries;
-    // A concurrently removed run or revoked session can shorten this page; refresh fills it.
-    respond(true, { ...selection.page, entries }, undefined);
+    const job = scope === "all" ? undefined : context.cron.getJob(jobId!);
+    let scriptOffer: CronScriptOffer | undefined;
+    if (job?.payload.kind === "agentTurn") {
+      const visible = pageOptions.entryFilter;
+      const recent = selectCronRunHistoryPage(records, {
+        storeKey,
+        jobId,
+        limit: MAX_COMPARED_RUNS,
+        entryFilter: visible
+          ? (entry) => {
+              try {
+                return visible(entry);
+              } catch {
+                return false;
+              }
+            }
+          : undefined,
+      }).records;
+      const byId = new Map(
+        (
+          await readCronRunHistoryRecords(
+            storeKey,
+            recent.map((row) => row.id),
+          )
+        ).map((row) => [row.id, row]),
+      );
+      assertCurrent(storeKey);
+      const offer = compareCronJobWithScript(
+        {
+          sessionTarget: job.sessionTarget,
+          message: job.payload.message,
+          toolsAllow: job.payload.toolsAllow,
+          configRevision: resolveCronJobConfigRevision(job),
+        },
+        recent.flatMap((row) => {
+          const record = byId.get(row.id);
+          const entry = record && cronRunRecordToRunLogEntry(record);
+          return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
+        }),
+      );
+      scriptOffer =
+        offer && context.cron.acceptsScriptPayload(job, offer.script) ? offer : undefined;
+    }
+    respond(
+      true,
+      { ...selection.page, entries, ...(scriptOffer ? { scriptOffer } : {}) },
+      undefined,
+    );
   } catch (error) {
     if (!isInvalidCronRunJobIdError(error)) {
       throw error;

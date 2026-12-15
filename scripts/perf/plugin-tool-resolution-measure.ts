@@ -1,20 +1,13 @@
-/**
- * Resolve a completed generation's 40 synthetic plugins (80 tools) across 64 sessions.
- * Run the identical script on both revisions, counterbalancing order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-tool-resolution-measure.ts timing 3000
- * Repeat with allocation for a separate sampled-allocation pass. Setup and warmup are excluded.
- * Reports main-thread/process CPU, assembly latency, GC, RSS/heap, host load, and work counts.
- * This is owner-level assembly proof, not a whole-Gateway or session-start latency claim.
- * All state is synthetic and task-local; no running Gateway or provider is contacted.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { constants, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
+import { constants, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const [mode = "timing", rawIterations = "3000"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -35,17 +28,9 @@ const inspector = new Session();
 const collections: { kind: number; ms: number }[] = [];
 let measuredStart = Infinity;
 let measuredEnd = Infinity;
-const recordGc = (entries: PerformanceEntry[]) => {
-  for (const entry of entries) {
-    if (entry.startTime >= measuredStart && entry.startTime < measuredEnd) {
-      collections.push({
-        kind: (entry as PerformanceEntry & { detail: { kind: number } }).detail.kind,
-        ms: entry.duration,
-      });
-    }
-  }
-};
-const observer = new PerformanceObserver((list) => recordGc(list.getEntries()));
+const observer = new PerformanceObserver((list) =>
+  recordGcCollections(list.getEntries(), collections, measuredStart, measuredEnd),
+);
 function distribution(samples: number[]) {
   const sorted = samples.toSorted((a, b) => a - b);
   return {
@@ -150,7 +135,6 @@ try {
       },
     };
   };
-  // Exercise real callbacks once, then prove a retained tool cannot follow the next turn.
   const first = resolve(-1);
   assert.deepEqual(
     first.tools.map((tool) => tool.name),
@@ -170,12 +154,7 @@ try {
   const memoryBefore = process.memoryUsage();
   const hostLoadBefore = loadavg();
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }
@@ -217,7 +196,7 @@ try {
         )
       : undefined;
   await nextTurn();
-  recordGc(observer.takeRecords());
+  recordGcCollections(observer.takeRecords(), collections, measuredStart, measuredEnd);
   observer.disconnect();
   const gc = (kind?: number) =>
     distribution(

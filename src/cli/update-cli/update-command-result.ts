@@ -1,4 +1,3 @@
-// Update failures and control-plane results share one reporting boundary.
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { classifyDoctorMaintenanceRefusal } from "../../commands/doctor-maintenance-inspection.js";
 import { resolveStateDir } from "../../config/paths.js";
@@ -36,15 +35,11 @@ import {
   recordUpdateRunDiagnostics,
   recordUpdateRunStep,
 } from "../../infra/update-run-ledger.js";
+import { resolveUpdateRunVerifiedServingVersion } from "../../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
-import {
-  resolveUpdateRunVerifiedServingVersion,
-  updateRunReportInputFromResult,
-} from "../../infra/update-run-report.js";
 import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { mutateRun } from "../../infra/update-run-write.js";
-import { GitCleanupReportingError } from "../../infra/update-runner-git-cleanup.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
@@ -79,8 +74,6 @@ export function failUpdateCommandRun(
   error: unknown,
   run: NonNullable<UpdateCommandOptions["run"]>,
 ): ReturnType<typeof createUpdateErrorFact> | undefined {
-  // Recovery owns failure/outcome publication; outer unwind must not rewrite a
-  // database whose exact contents may still be needed to reconcile restoration.
   if (loadUpdateRecovery(run.runId, run)) {
     return undefined;
   }
@@ -163,7 +156,6 @@ export function recordServiceReconciliationWarnings(
   }
 }
 
-/** Timing is diagnostic only: a lost history write never changes the update outcome. */
 export function recordServiceTimedStep(
   result: UpdateRunResult,
   step: UpdateStepResult,
@@ -179,9 +171,7 @@ export function recordServiceTimedStep(
     for (const row of updateRunStepsFromResultStep(step)) {
       recordUpdateRunStep(run.runId, { ...row, startedAtMs, endedAtMs }, run);
     }
-  } catch {
-    // The result step still reports the measured phase.
-  }
+  } catch {}
 }
 
 export function prepareUpdateServiceResult(
@@ -219,12 +209,9 @@ export function prepareUpdateServiceResult(
   return shouldRestart;
 }
 
-/** Terminal worker diagnostics do not participate in recovery decisions. */
 export function formatUpdateFinalizationError(error: unknown): string {
   const contention = collectNestedErrorCandidates(error).find(isSqliteLockError);
   if (error && typeof error === "object" && contention instanceof Error) {
-    // The worker has already unwound ownership. Retain the actual causal site
-    // through aggregate wrappers without changing policy-bearing error fields.
     attachErrorDiagnostic(
       error,
       `SQLite contention call site:\n${formatUncaughtError(contention)}`,
@@ -235,6 +222,7 @@ export function formatUpdateFinalizationError(error: unknown): string {
 
 export type MutableUpdateExecutionResult = {
   mutationStarted: boolean;
+  candidateOpenedState: boolean;
   result: UpdateRunResult;
   failure?: { cause: unknown; detail: string };
   preManagedServiceStop: PreManagedServiceStop | undefined;
@@ -250,31 +238,15 @@ export type MutableUpdateExecutionResult = {
   activationConfig?: UpdateConfigSnapshot;
 };
 
-function primaryUpdateFailure(error: unknown): unknown {
-  // Cleanup aggregation retains the initiating failure as cause. Secondary
-  // diagnostics must not change its admission/revocation classification.
-  const seen = new Set<unknown>();
-  let current = error;
-  while (
-    current instanceof GitCleanupReportingError &&
-    current.cause !== undefined &&
-    !seen.has(current)
-  ) {
-    seen.add(current);
-    current = current.cause;
-  }
-  return current;
-}
-
 export function createUpdateCommandFailureResult(
-  params: Pick<UpdateRunResult, "mode" | "root" | "recovery" | "durationMs"> & {
+  params: Pick<UpdateRunResult, "mode" | "root" | "recovery" | "durationMs" | "runId"> & {
     failure: { cause: unknown; detail?: string };
     admission?: true;
     phase?: string;
   },
 ): UpdateRunResult & { failedStep: UpdateStepResult } {
   const { failure, admission, phase, ...result } = params;
-  const cause = primaryUpdateFailure(failure.cause);
+  const cause = failure.cause;
   const ownershipFailure = resolveUpdateOwnershipFailure(failure.cause);
   const refusal = classifyDoctorMaintenanceRefusal(failure.cause);
   const preMutationFailure = cause instanceof UpdatePreMutationError;
@@ -289,18 +261,21 @@ export function createUpdateCommandFailureResult(
     (admissionFailure
       ? `The installation and Gateway were left unchanged. ${failure.detail ?? cause.message}`
       : failure.detail);
-  const reason =
-    cause instanceof UpdateRequesterRevokedError
-      ? cause.code
-      : ownershipFailure && admission
-        ? "config-read-failed"
-        : preMutationFailure || pkgOwnershipFailure
-          ? cause.reason
-          : admissionFailure
-            ? "managed-service-preflight"
-            : lockFailure
-              ? "file_lock_timeout"
-              : "update-failed";
+  const revocation = collectNestedErrorCandidates(cause).find(
+    (candidate): candidate is UpdateRequesterRevokedError =>
+      candidate instanceof UpdateRequesterRevokedError,
+  );
+  const reason = revocation
+    ? revocation.code
+    : ownershipFailure && admission
+      ? "config-read-failed"
+      : preMutationFailure || pkgOwnershipFailure
+        ? cause.reason
+        : admissionFailure
+          ? "managed-service-preflight"
+          : lockFailure
+            ? "file_lock_timeout"
+            : "update-failed";
   const stepResult = preMutationFailure ? cause.stepResult : undefined;
   const doctorFailureFacts = collectUpdateDoctorFailureFacts(failure.cause);
   const failedStep: UpdateStepResult = stepResult?.failedStep ?? {
@@ -318,7 +293,6 @@ export function createUpdateCommandFailureResult(
     ...(isAbortError(cause) ? { termination: "signal" as const } : {}),
     ...(detail !== undefined ? { stderrTail: detail } : {}),
     ...(preMutationFailure && cause.recoverySteps ? { recoverySteps: cause.recoverySteps } : {}),
-    // Recorded diagnostics do not change post-mutation recovery eligibility.
     failureFacts:
       ownershipFailure?.failureFacts ??
       (preMutationFailure || cause instanceof GatewayServiceUpdateOwnershipError
@@ -358,7 +332,6 @@ export const withUpdateStateRead = <T>(read: () => Promise<T>, timeoutMs: number
     pollIntervalMs: 250,
   });
 
-/** Mutable exceptions cannot authorize recovery while command cleanup is unknown. */
 export async function resolveMutableUpdateFailure(params: {
   cause: unknown;
   durationMs: number;
@@ -370,13 +343,8 @@ export async function resolveMutableUpdateFailure(params: {
   if (hasCommandProcessCleanupError(params.cause)) {
     throw params.cause;
   }
-  const primary = primaryUpdateFailure(params.cause);
-  if (primary instanceof UpdateCommandPendingRecoveryFailure) {
-    throw primary === params.cause
-      ? primary
-      : new UpdateCommandPendingRecoveryFailure(primary.result, formatErrorMessage(params.cause), {
-          cause: params.cause,
-        });
+  if (params.cause instanceof UpdateCommandPendingRecoveryFailure) {
+    throw params.cause;
   }
   const failure = {
     cause: params.cause,
@@ -403,7 +371,7 @@ export async function resolveMutableUpdateFailure(params: {
       mode: params.mode,
       root: params.root,
       recovery:
-        primary instanceof UpdatePreMutationError || isUpdateStateReadContention(params.cause)
+        params.cause instanceof UpdatePreMutationError || isUpdateStateReadContention(params.cause)
           ? await params.originalRecovery()
           : { serviceRestartSafe: false, reason: "runtime-verification-failed" },
       failure,
@@ -412,12 +380,6 @@ export async function resolveMutableUpdateFailure(params: {
   };
 }
 
-type UpdateAdmissionReportHints = Pick<
-  NonNullable<Parameters<typeof printResult>[2]>,
-  "writeArtifacts"
->;
-
-/** Unwind update ownership before diagnostics or an interactive agent can run. */
 export class UpdateCommandFailure extends Error {
   constructor(
     readonly result: UpdateRunResult,
@@ -431,7 +393,6 @@ export class UpdateCommandFailure extends Error {
   }
 }
 
-/** A conservative pending outcome, never a grant of recovery or mutation authority. */
 export class UpdateCommandPendingRecoveryFailure extends UpdateCommandFailure {
   constructor(result: UpdateRunResult, detail?: string, options?: ErrorOptions) {
     super(
@@ -459,10 +420,8 @@ export class UpdateCommandPendingRecoveryFailure extends UpdateCommandFailure {
 export async function reportUpdateCommandPendingRecovery(
   error: UpdateCommandPendingRecoveryFailure,
   opts: Pick<UpdateCommandOptions, "json">,
-  reportHints: UpdateAdmissionReportHints = {},
 ): Promise<never> {
   await printResult(error.result, opts, {
-    ...reportHints,
     readHistory: false,
     nextAction: error.detail,
   });
@@ -472,7 +431,6 @@ export async function reportUpdateCommandPendingRecovery(
   return exitCliAfterOutput(defaultRuntime, error.exitCode);
 }
 
-/** Reporting-only marker: the outcome was recorded and printed; no follow-up triage. */
 export class UpdateCommandFinalizedRecoveryFailure extends UpdateCommandFailure {}
 
 export function mergeWindowsTaskRecoveryFailure(
@@ -480,8 +438,6 @@ export function mergeWindowsTaskRecoveryFailure(
   recoveryError: unknown,
 ): { error: unknown } {
   if (failure?.error instanceof UpdateCommandFailure) {
-    // A rejected restore promise can be observed again during unwinding.
-    // Keep the reported failure and never turn cleanup into safe-exit 80.
     return {
       error: new UpdateCommandFailure(
         { ...failure.error.result, status: "error" },
@@ -521,7 +477,7 @@ export type UpdateAdmissionReportParams = {
 
 export function createPreMutationUpdateResult(
   params: UpdateAdmissionReportParams,
-  outcome: Pick<UpdateRunResult, "status" | "recovery">,
+  outcome: Pick<UpdateRunResult, "status" | "recovery" | "runId">,
   phase = "requested",
 ): UpdateRunResult {
   const run = params.opts.run;
@@ -530,7 +486,6 @@ export function createPreMutationUpdateResult(
     stepResult?.failedStep ??
     (outcome.status === "error" || params.failureFacts?.length
       ? {
-          // A skipped admission adds facts to its phase, not evidence of update work.
           name: outcome.status === "skipped" ? phase : params.reason,
           command: "openclaw update",
           cwd: params.root,
@@ -567,7 +522,6 @@ export type RefuseUpdate = (
   recoverySteps?: readonly UpdateRecoveryStep[],
 ) => Promise<void>;
 
-/** A fresh admission decision is data until its staging and executor owners settle. */
 export class UnreportedUpdateAdmissionOutcome extends Error {
   readonly #report: UpdateAdmissionReportParams;
 
@@ -601,7 +555,6 @@ export async function writeControlPlaneUpdateRestartSentinelBestEffort(params: {
     );
   } catch (err) {
     if (params.meta.completionOwner === "gateway-restart") {
-      // The replacement cannot finish its run from a pending sentinel.
       throw err;
     }
     const message = `Failed to write update.run restart sentinel: ${String(err)}`;
@@ -639,7 +592,24 @@ export function recordUpdateResultNextAction(
   const env = run?.env ?? params.ownedManagedUpdateEnv ?? process.env;
   const environment = { container: isContainerEnvironment(), stateDir: resolveStateDir(env) };
   const resolveNextAction = (active?: UpdateRunRecord) => {
-    const { verification, steps } = updateRunReportInputFromResult(result, active);
+    const recordedRecovery = active?.verification.recovery;
+    const verification = {
+      ...(result.verification ?? active?.verification),
+      recovery:
+        recordedRecovery?.serviceRestartSafe === false
+          ? recordedRecovery
+          : (result.recovery ?? (result.verification === undefined ? recordedRecovery : undefined)),
+    };
+    const observations = result.steps
+      .flatMap(updateRunStepsFromResultStep)
+      .filter(
+        (step) =>
+          step.step === "gateway verification" || step.step === "gateway recovery verification",
+      );
+    const steps =
+      result.verification !== undefined || observations.length
+        ? observations
+        : (active?.steps ?? []);
     const failedVerification = steps.findLast(
       (step) =>
         (step.step === "gateway verification" || step.step === "gateway recovery verification") &&
@@ -667,8 +637,6 @@ export function recordUpdateResultNextAction(
   if (!run || committed) {
     return resolveNextAction(committed);
   }
-  // Derive guidance from the same admitted row that records it. A separate
-  // filesystem snapshot can lose to normal writes from the restarted Gateway.
   let nextAction: ReturnType<typeof resolveNextAction>;
   mutateRun(
     run.runId,

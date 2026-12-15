@@ -1,20 +1,11 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
 } from "openclaw/plugin-sdk/lazy-runtime";
 import { normalizeProviderId } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  normalizeOptionalString,
-  normalizeLowercaseStringOrEmpty,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  classifyOpenAIBaseUrl,
-  isOpenAIApiBaseUrl,
-  isOpenAICodexBaseUrl,
-  OPENAI_API_BASE_URL,
-} from "./base-url.js";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { classifyOpenAIBaseUrl, isOpenAIApiBaseUrl, isOpenAICodexBaseUrl } from "./base-url.js";
 import { buildOpenAIReplayPolicy } from "./replay-policy.js";
 import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
@@ -48,13 +39,6 @@ function usesKnownNativeOpenAIRoute(provider: string, baseUrl?: string): boolean
   return false;
 }
 
-export const OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS = 272_000;
-export const OPENAI_CODEX_GPT_61_SOL_CONTEXT_TOKENS = 500_000;
-
-export function resolveConfiguredOpenAIBaseUrl(cfg: OpenClawConfig | undefined): string {
-  return normalizeOptionalString(cfg?.models?.providers?.openai?.baseUrl) ?? OPENAI_API_BASE_URL;
-}
-
 type OpenAIResponsesProviderHooks = Pick<
   ProviderPlugin,
   | "buildReplayPolicy"
@@ -69,8 +53,6 @@ const loadResponsesStream = createLazyRuntimeModule(() => import("./responses-st
 const wrapOpenAIResponsesProviderStreamFn: NonNullable<
   OpenAIResponsesProviderHooks["wrapStreamFn"]
 > = (ctx) => {
-  // Catalog registration keeps synchronous hooks; StreamFn already permits async
-  // startup, so transport and tool execution load only when the stream is invoked.
   const loadStream = createLazyRuntimeSurface(loadResponsesStream, (runtime) =>
     runtime.wrapOpenAIResponsesStream(ctx),
   );
@@ -81,7 +63,6 @@ export function buildOpenAIResponsesProviderHooks(options?: {
   transport?: "auto" | "sse" | "websocket" | "websocket-cached";
 }): OpenAIResponsesProviderHooks {
   return {
-    // Native OpenAI caching is automatic; custom routes must explicitly opt in.
     isCacheTtlEligible: ({ provider, baseUrl, supportsPromptCacheKey }) =>
       normalizeProviderId(provider) === "openai" &&
       (supportsPromptCacheKey ??
@@ -100,7 +81,6 @@ export function buildOpenAIResponsesProviderHooks(options?: {
       ctx.auth?.mode === "oauth" && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW
         ? wrapOpenAIResponsesProviderStreamFn({
             ...ctx,
-            // Isolated completions share credential policy but must remain tool-free.
             nativeWebSearchAllowedByToolPolicy: false,
           })
         : undefined,

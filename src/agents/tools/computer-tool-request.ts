@@ -251,7 +251,6 @@ export function buildComputerActParams(params: {
       }
       if (action === "get_window_state") {
         copyOptionalBooleanParam(wire, input, "includeScreenshot");
-        // Released nodes capture by default but reject the newer wire field.
         if (wire.includeScreenshot === true) {
           delete wire.includeScreenshot;
         }
@@ -262,7 +261,11 @@ export function buildComputerActParams(params: {
       break;
     }
     case "set_value": {
-      wire.value = readToolStringParam(input, "value", { required: true, allowEmpty: true });
+      wire.value = readToolStringParam(input, "value", {
+        required: true,
+        allowEmpty: true,
+        trim: false,
+      });
       copyDeliveryMode(wire, input);
       break;
     }
@@ -325,7 +328,11 @@ export function buildComputerActParams(params: {
       break;
     }
     case "browser_type": {
-      wire.text = readToolStringParam(input, "text", { required: true, allowEmpty: true });
+      wire.text = readToolStringParam(input, "text", {
+        required: true,
+        allowEmpty: true,
+        trim: false,
+      });
       copyOptionalStringParams(wire, input, "mode");
       copyOptionalBooleanParam(wire, input, "replace");
       break;

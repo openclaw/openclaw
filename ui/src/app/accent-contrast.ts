@@ -1,14 +1,79 @@
-export function controlUiAccentInk(accent: string): "#000000" | "#ffffff" {
-  const color = accent.trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(color)) {
-    return "#ffffff";
-  }
+function luminance(color: string): number {
   const linearChannel = (offset: number) => {
     const channel = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   };
-  const luminance =
-    0.2126 * linearChannel(0) + 0.7152 * linearChannel(2) + 0.0722 * linearChannel(4);
-  // Black and white reach equal WCAG contrast at relative luminance 0.179.
-  return luminance > 0.179 ? "#000000" : "#ffffff";
+  return 0.2126 * linearChannel(1) + 0.7152 * linearChannel(3) + 0.0722 * linearChannel(5);
+}
+
+export function controlUiAccentInk(accent: string): "#000000" | "#ffffff" {
+  if (!/^#[0-9a-f]{6}$/i.test(accent)) {
+    return "#ffffff";
+  }
+  return luminance(accent) > 0.179 ? "#000000" : "#ffffff";
+}
+
+function mix(color: string, target: number, amount: number): string {
+  return `#${[1, 3, 5]
+    .map((offset) =>
+      Math.round(
+        Number.parseInt(color.slice(offset, offset + 2), 16) * (1 - amount) + target * amount,
+      )
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
+}
+
+export function controlUiAccentStates(
+  color: string,
+  hover?: string,
+  foreground: string = controlUiAccentInk(color),
+  minimumNormalContrast?: number,
+) {
+  const inkLuminance = luminance(foreground);
+  const contrast = (background: string) => {
+    const fill = luminance(background);
+    return (Math.max(fill, inkLuminance) + 0.05) / (Math.min(fill, inkLuminance) + 0.05);
+  };
+  const pair = (preferred: string, amount: number, minimumContrast = 4.5) => {
+    let background = preferred;
+    const target = inkLuminance > 0.179 ? 0 : 255;
+    for (
+      let percent = Math.round(amount * 100);
+      contrast(background) < minimumContrast && percent <= 100;
+      percent++
+    ) {
+      background = mix(color, target, percent / 100);
+    }
+    return { background, foreground };
+  };
+  return {
+    normal:
+      minimumNormalContrast === undefined
+        ? { background: color, foreground }
+        : pair(color, 0, minimumNormalContrast),
+    hover: pair(hover ?? mix(color, 255, 0.18), 0.18),
+    active: pair(mix(color, 0, 0.12), 0.12),
+  };
+}
+
+export function controlUiAccentFocus(color: string, surfaces: readonly string[]): string {
+  const backgrounds = [color, ...surfaces].map(luminance);
+  let best = "#000000";
+  let bestContrast = 0;
+  for (let channel = 0; channel <= 255; channel++) {
+    const candidate = `#${channel.toString(16).padStart(2, "0").repeat(3)}`;
+    const value = luminance(candidate);
+    const contrast = Math.min(
+      ...backgrounds.map(
+        (background) => (Math.max(value, background) + 0.05) / (Math.min(value, background) + 0.05),
+      ),
+    );
+    if (contrast > bestContrast) {
+      best = candidate;
+      bestContrast = contrast;
+    }
+  }
+  return best;
 }

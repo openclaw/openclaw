@@ -15,7 +15,6 @@ import { readSessionActorStorageResult } from "./session-actor-storage-result.js
 import type { ParentForkEntryPatch } from "./session-parent-fork.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
-/** Read the selected source owner without creating a parent or a staging transcript. */
 export async function readMemoryParentForkSource(
   input: ForkSessionFromParentTranscriptParams,
   binding: SessionActorStorageBinding,

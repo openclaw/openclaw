@@ -1,4 +1,3 @@
-// Worker-owned GPT-Live media: werift transport, WASM Opus and packet pacing.
 import { randomInt } from "node:crypto";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createStreamingPcmResampler } from "openclaw/plugin-sdk/realtime-voice-provider";
@@ -13,11 +12,8 @@ const QUICKSILVER_SAMPLE_RATE = 48_000;
 const RELAY_SAMPLE_RATE = 24_000;
 const QUICKSILVER_CHANNELS = 2;
 const OPUS_FRAME_SAMPLES = 960;
-// The centered 31-tap filter withholds 15 input samples. Prime the 2x path with
-// the matching 30-sample silence so every Opus tick still receives one full frame.
 const OUTBOUND_RESAMPLE_PREROLL_SAMPLES = 30;
 const INBOUND_REORDER_DEPTH = 4;
-// More than two seconds behind cannot be useful 20 ms reordering; fail instead of corrupting Opus state.
 const INBOUND_MAX_LATE_PACKETS = 100;
 const RTP_SEQUENCE_MODULUS = 0x1_0000;
 const RTP_SEQUENCE_HALF_RANGE = RTP_SEQUENCE_MODULUS / 2;
@@ -43,7 +39,6 @@ type InboundRtpState = {
 export type OpenAIQuicksilverAudioPeerCallbacks = {
   onAudio: (audio: Buffer) => void;
   onError: (error: Error) => void;
-  // Omission preserves the existing fatal packet-error callback contract.
   onMediaError?: (error: Error) => void;
   onRtpPacket?: () => void;
 };
@@ -72,7 +67,6 @@ function forwardSequenceDistance(expected: number, sequenceNumber: number): numb
   return (sequenceNumber - expected + RTP_SEQUENCE_MODULUS) & 0xffff;
 }
 
-/** Pure-TypeScript WebRTC media peer with a WASM-only Opus codec. */
 export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerContract {
   static async create(params: {
     callbacks: OpenAIQuicksilverAudioPeerCallbacks;
@@ -186,8 +180,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       } else if (["failed", "disconnected", "closed"].includes(connectionState)) {
         this.connected = false;
         this.audioClock.stop();
-        // werift-ice 0.2.2 exits consent polling after setting disconnected
-        // (lib/ice/src/ice.js:289), so recovery requires an explicit ICE restart.
         this.state.callbacks.onError(
           new Error(`GPT-Live WebRTC media connection ${connectionState}`),
         );
@@ -207,8 +199,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
 
   async applyAnswer(answerSdp: string): Promise<void> {
     await this.state.peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
-    // OpenAI answers may not declare SSRCs. Subscribe to the receiver's stable
-    // default track directly instead of relying only on peer.ontrack demux.
     this.attachInboundTrack(this.state.transceiver.receiver.track);
   }
 
@@ -217,8 +207,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       pendingAudio.clear();
       return;
     }
-    // Bridge adoption happens before external sends; preexisting audio would violate
-    // single-owner handoff and must not be silently replaced.
     if (this.pendingAudio.length > 0) {
       pendingAudio.clear();
       throw new Error("GPT-Live WebRTC peer already owns pending audio");
@@ -241,8 +229,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
     this.clearInboundFlushTimer(state);
     this.discardingInboundAudio = true;
     try {
-      // Retire every pre-clear packet in order, including gaps, without resetting
-      // the Opus decoder or allowing late duplicates to become a new stream.
       while (!this.closed && state.pendingPackets.size > 0) {
         this.flushInboundReorderWindow(state, true);
       }
@@ -250,8 +236,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       this.fail(error);
     } finally {
       this.discardingInboundAudio = false;
-      // The streaming filter also retains pre-clear PCM. Do not carry that tail
-      // into the next output generation; only the codec/sequence state survives.
       this.inboundResampler = createStreamingPcmResampler(
         QUICKSILVER_SAMPLE_RATE,
         RELAY_SAMPLE_RATE,
@@ -358,8 +342,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
     }
     this.clearInboundFlushTimer(state);
 
-    // Four 20 ms packets cover ordinary Internet reordering. The matching timer
-    // flushes a short final tail; concealment is capped before a large discontinuity resync.
     const concealCount = Math.min(nearest.distance, INBOUND_REORDER_DEPTH);
     for (let index = 0; index < concealCount; index += 1) {
       state.nextSequence = ((state.nextSequence ?? 0) + 1) & 0xffff;
@@ -407,8 +389,7 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       } catch (error) {
         this.fail(error);
       }
-    }, INBOUND_REORDER_DEPTH * OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS);
-    state.flushTimer.unref?.();
+    }, INBOUND_REORDER_DEPTH * OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS).unref();
   }
 
   private clearInboundFlushTimer(state: InboundRtpState): void {
@@ -435,8 +416,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       if (this.closed) {
         return;
       }
-      // Conceal this packet once and let the same drain continue. Codec-state and
-      // audio-consumer failures still escape to the fatal boundary.
       decoded = this.state.decoder.decodePacketLoss(OPUS_FRAME_SAMPLES);
     }
     this.emitInboundPcm(decoded);
@@ -485,8 +464,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       );
       this.sequenceNumber = (this.sequenceNumber + 1) & 0xffff;
       this.timestamp = (this.timestamp + OPUS_FRAME_SAMPLES) >>> 0;
-      // werift queues encrypted UDP synchronously before sendRtp yields
-      // (rtpSender.js:538; transport/dtls.js:455), preserving per-tick order.
       void this.state.transceiver.sender.sendRtp(rtp).then(
         () => {
           this.outboundPacketFailed = false;
@@ -495,8 +472,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
           if (this.closed) {
             return;
           }
-          // A successful send restores usability. Another failure without one
-          // means the transport cannot sustain packet-level recovery.
           if (this.outboundPacketFailed) {
             this.fail(error);
             return;
@@ -511,8 +486,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
   }
 
   private takeNextRelayFrame(): Buffer {
-    // Relay ticks are framing boundaries: pad partial PCM now, or its tail survives
-    // silence and is prepended to a later utterance as stale audio.
     const frame = Buffer.alloc(OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);
     this.pendingAudio.readInto(frame);
     return frame;

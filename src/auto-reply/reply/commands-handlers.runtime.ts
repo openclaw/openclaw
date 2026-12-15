@@ -1,4 +1,3 @@
-// Loads command handlers behind a runtime boundary for the command dispatcher.
 import { handleAcpCommand } from "./commands-acp.js";
 import { handleAllowlistCommand } from "./commands-allowlist.js";
 import { handleApproveCommandFromContext } from "./commands-approve.js";
@@ -10,6 +9,7 @@ import { handleContextCommand } from "./commands-context-command.js";
 import { handleDashboardCommand } from "./commands-dashboard.js";
 import { handleDiagnosticsCommand } from "./commands-diagnostics.js";
 import { handleFollowupCommand } from "./commands-followup.js";
+import { handleForkCommand } from "./commands-fork.js";
 import { handleGoalCommand } from "./commands-goal.js";
 import {
   handleCommandsListCommand,
@@ -29,7 +29,6 @@ import { handleNameCommand } from "./commands-name.js";
 import { handlePluginCommand } from "./commands-plugin.js";
 import { handlePluginsCommand } from "./commands-plugins.js";
 import {
-  handleAbortTrigger,
   handleActivationCommand,
   handleFastCommand,
   handleRestartCommand,
@@ -48,7 +47,6 @@ import { handleWhoamiCommand } from "./commands-whoami.js";
 
 export function loadCommandHandlers(): CommandHandler[] {
   return [
-    // Plugin text commands must win before built-in auth routing handles /login.
     handlePluginCommand,
     handleLoginCommand,
     handleBtwCommand,
@@ -63,7 +61,6 @@ export function loadCommandHandlers(): CommandHandler[] {
     handleTtsCommands,
     handleHelpCommand,
     handleCommandsListCommand,
-    // Keep deterministic /skill usage before broader tool/status fallthrough.
     handleSkillCommandUsage,
     handleToolsCommand,
     handleStatusCommand,
@@ -72,6 +69,7 @@ export function loadCommandHandlers(): CommandHandler[] {
     handleLearnCommand,
     handleLoopCommand,
     handleNameCommand,
+    handleForkCommand,
     handleDiagnosticsCommand,
     handleSteerCommand,
     handleFollowupCommand,
@@ -91,6 +89,5 @@ export function loadCommandHandlers(): CommandHandler[] {
     handleModelsCommand,
     handleStopCommand,
     handleCompactCommand,
-    handleAbortTrigger,
   ];
 }

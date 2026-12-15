@@ -1,5 +1,5 @@
 import { render, spread } from "@solidjs/web";
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { createIdleImport } from "../../lib/idle-import.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
@@ -7,10 +7,9 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "../portaled-hovercard.ts";
-import { IdentityAvatarImage, createIdentityAvatarPresentation } from "./identity-avatar-image.tsx";
-import { useIdentityAvatarView } from "./identity-avatar-view.ts";
-import type { createPersonReferenceCard } from "./person-reference.runtime.ts";
+import { PersonReferenceLabel } from "./person-reference-label.tsx";
 import "../../styles/chat/person-reference.css";
+import type { createPersonReferenceCard } from "./person-reference.runtime.ts";
 
 type ActivePersonCard = {
   host: HTMLElement;
@@ -21,7 +20,6 @@ type ActivePersonCard = {
 const active = new WeakMap<Document, ActivePersonCard>();
 let nextCardId = 0;
 
-/** Explicit transcript selections only. The directory remains Gateway-owned, not a UI name index. */
 function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElement) {
   host.style.display = "contents";
   const context = useOptionalApplication();
@@ -63,19 +61,6 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
     }
   }
 
-  function escape(event: KeyboardEvent) {
-    if (event.key !== "Escape") {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    const restore = portal.card?.contains(document.activeElement);
-    close();
-    if (restore) {
-      portal.returnFocus(trigger ?? null);
-    }
-  }
-
   const syncConnection = () => {
     if (context && connection.transition(context.gateway.snapshot)) {
       close();
@@ -96,7 +81,6 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
       return;
     }
     active.get(trigger.ownerDocument)?.close();
-    // Closed mentions have no connection-bound work. Start from the live snapshot at admission.
     if (context) {
       connection.transition(context.gateway.snapshot);
       stopGateway = context.gateway.subscribe(syncConnection);
@@ -131,9 +115,8 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
       listen(card, "pointerleave", portal.handleCardPointerLeave),
       listen(document, "pointerdown", outside, true),
       listen(document, "focusin", outside, true),
-      listen(document, "keydown", escape, true),
+      listen(document, "keydown", portal.handleEscape, true),
     ];
-    // Navigation ends the portaled card before its retained transcript can render again.
     stopRoute = context?.router.subscribe(close);
     renderCard();
     const scope = connection.capture();
@@ -175,12 +158,6 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
     portal.position();
   }
 
-  const avatar = useIdentityAvatarView(() => ({
-    id: profileId(),
-    identity: { type: "profile", id: profileId() },
-    name: label().replace(/^@/u, ""),
-  }));
-  const presentation = createIdentityAvatarPresentation(avatar);
   return (
     <button
       ref={(element) => {
@@ -232,30 +209,7 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
         open();
       }}
     >
-      <span
-        data-avatar-state={presentation.state()}
-        class={["markdown-person-reference__avatar", presentation.classes()]}
-        aria-hidden="true"
-        data-initials={avatar().fallback.initials}
-      >
-        <Show when={Boolean(avatar().imageUrl)}>
-          <IdentityAvatarImage
-            view={avatar()}
-            onStateChange={presentation.onStateChange}
-            ariaHidden={true}
-          />
-        </Show>
-      </span>
-      {label().startsWith("@") ? (
-        <>
-          <span class="markdown-person-reference__prefix" aria-hidden="true">
-            @
-          </span>
-          {label().slice(1)}
-        </>
-      ) : (
-        label()
-      )}
+      <PersonReferenceLabel profileId={profileId()} label={label()} />
     </button>
   );
 }

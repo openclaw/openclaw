@@ -3,8 +3,6 @@ import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const TELEPHONY_SAMPLE_RATE = 8_000;
 const TELEPHONY_CHUNK_BYTES = 160;
-// The lead absorbs event-loop timer lateness and network jitter in the telephony edge buffer.
-// Barge-in clear flushes both queues, so this cushion does not add interruption latency.
 const LEAD_MS = 160;
 const DEFAULT_MAX_QUEUED_AUDIO_BYTES = TELEPHONY_SAMPLE_RATE * 120;
 const QUEUE_COMPACT_HEAD_THRESHOLD = 256;
@@ -23,16 +21,13 @@ type RealtimeAudioQueueItem =
       type: "mark";
     };
 
-/** Retained playout accounting for one run of same-item provider audio. */
 type RealtimePlaybackSegment = {
   itemId?: string;
   totalMs: number;
   sentMs: number;
-  /** Cumulative send position of the segment's last sent frame. */
   lastSentEndMs?: number;
 };
 
-/** Send-time snapshot binding a carrier mark to the playback prefix before it. */
 type RealtimeMarkBoundary = {
   name: string;
   sentMs: number;
@@ -47,6 +42,7 @@ export class RealtimeAudioPacer {
   private streamClockMs: number | null = null;
   private playbackSegments: RealtimePlaybackSegment[] = [];
   private sentAudioMs = 0;
+  private carrierAudioEndsAt = 0;
   private retiredAudioMs = 0;
   private confirmedPlayedMs = 0;
   private readonly playbackMarkPrefix = `openclaw-playout-${randomUUID()}`;
@@ -58,16 +54,13 @@ export class RealtimeAudioPacer {
   constructor(
     private readonly params: {
       onBackpressure?: () => void;
-      /** Fires whenever queued audio and playback state are discarded. */
       onPlaybackReset?: () => void;
-      /** Fires for each audio chunk actually written to the carrier stream. */
       onAudioSent?: (audio: Buffer) => void;
       send: (message: string) => boolean;
       serializer: Pick<StreamFrameAdapter, "serializeMedia" | "serializeClear" | "serializeMark">;
     },
   ) {}
 
-  /** Queue mulaw audio and split it into 20ms-ish telephony chunks. */
   sendAudio(muLaw: Buffer, metadata?: { itemId?: string }): void {
     if (this.closed || muLaw.length === 0) {
       return;
@@ -81,9 +74,6 @@ export class RealtimeAudioPacer {
       const durationMs = chunk.length / 8;
       const segment = this.extendPlaybackSegment(metadata?.itemId, durationMs);
       if (!segment) {
-        // Retention is at capacity with live segments. Losing a queued item's
-        // playback identity would corrupt interruption accounting, so tear
-        // down through the existing backpressure path instead of admitting it.
         this.failBackpressure();
         return;
       }
@@ -98,10 +88,6 @@ export class RealtimeAudioPacer {
     this.ensurePump();
   }
 
-  /**
-   * Retained provider items in playback order with consumed playout duration.
-   * Queued audio has not reached the telephony line, so unplayed items report zero.
-   */
   getPlaybackState(): { itemId: string; audioEndMs: number }[] {
     let remaining = Math.max(0, this.confirmedPlayedMs - this.retiredAudioMs);
     const playedByItem = new Map<string, number>();
@@ -120,7 +106,6 @@ export class RealtimeAudioPacer {
     }));
   }
 
-  /** Queue a provider mark frame after prior audio frames. */
   sendMark(name: string): void {
     if (this.closed || !name) {
       return;
@@ -129,7 +114,6 @@ export class RealtimeAudioPacer {
     this.ensurePump();
   }
 
-  /** Retire the playback prefix once the carrier confirms playout reached the mark. */
   acknowledgeMark(name?: string): void {
     if (this.closed || !name) {
       return;
@@ -138,13 +122,11 @@ export class RealtimeAudioPacer {
     if (boundaryIndex < 0) {
       return;
     }
-    // Carrier marks fire in send order, so every earlier boundary retires too.
     const boundary = this.markBoundaries[boundaryIndex];
     this.markBoundaries.splice(0, boundaryIndex + 1);
     if (!boundary) {
       return;
     }
-    // Progress marks can confirm a prefix while the same item still has queued audio.
     while (this.playbackSegments.length > 0) {
       const head = this.playbackSegments[0];
       if (
@@ -157,7 +139,6 @@ export class RealtimeAudioPacer {
       }
       this.playbackSegments.shift();
       this.retiredAudioMs += head.sentMs;
-      // Providers can resume the same item after acknowledgement; retain its played offset.
       if (head.itemId !== undefined) {
         this.retiredItemOffsets.set(
           head.itemId,
@@ -171,7 +152,6 @@ export class RealtimeAudioPacer {
     );
   }
 
-  /** Clear queued audio and notify the provider stream. */
   clearAudio(): number {
     if (this.closed) {
       return 0;
@@ -182,9 +162,12 @@ export class RealtimeAudioPacer {
     return clearedAudioBytes;
   }
 
-  /** True while queued audio or a paced send timer can still reach the telephony stream. */
   hasPendingAudio(): boolean {
     return !this.closed && (this.queuedAudioBytes > 0 || this.timer !== null);
+  }
+
+  hasPlaybackAudio(tailMs: number): boolean {
+    return this.hasPendingAudio() || Date.now() < this.carrierAudioEndsAt + tailMs;
   }
 
   close(): void {
@@ -209,6 +192,7 @@ export class RealtimeAudioPacer {
   }
 
   private resetPlaybackState(): void {
+    this.carrierAudioEndsAt = Math.min(this.carrierAudioEndsAt, Date.now());
     this.clearTimer();
     this.resetQueue();
     this.playbackSegments = [];
@@ -242,7 +226,6 @@ export class RealtimeAudioPacer {
     this.params.onBackpressure?.();
   }
 
-  /** Take one queued item without shifting the remaining paced-audio backlog. */
   private takeNextItem(): RealtimeAudioQueueItem | undefined {
     const item = this.queue[this.queueHead];
     this.queueHead += 1;
@@ -263,7 +246,6 @@ export class RealtimeAudioPacer {
     this.queueHead = 0;
   }
 
-  /** Fill the provider playout cushion, then wake at the next timeline boundary. */
   private pump(): void {
     this.timer = null;
     if (this.closed) {
@@ -301,6 +283,7 @@ export class RealtimeAudioPacer {
       this.params.serializer.serializeMedia(item.chunk.toString("base64")),
     );
     if (sent) {
+      this.carrierAudioEndsAt = Math.max(Date.now(), this.carrierAudioEndsAt) + item.durationMs;
       this.params.onAudioSent?.(item.chunk);
       item.segment.sentMs += item.durationMs;
       this.sentAudioMs += item.durationMs;
@@ -314,13 +297,11 @@ export class RealtimeAudioPacer {
     ) {
       return sent;
     }
-    // Confirm playout during long provider chunks, before their final provider mark.
     this.lastPlaybackMarkMs = this.sentAudioMs;
     this.playbackMarkSequence += 1;
     return this.sendMarkItem(`${this.playbackMarkPrefix}-${this.playbackMarkSequence}`);
   }
 
-  /** Send a queued mark frame and bind it to the playback prefix before it. */
   private sendMarkItem(name: string): boolean {
     const sent = this.params.send(this.params.serializer.serializeMark(name));
     if (sent) {

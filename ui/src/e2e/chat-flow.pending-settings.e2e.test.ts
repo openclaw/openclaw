@@ -55,9 +55,18 @@ suite.define(() => {
 
     const prompt = "send with the new reasoning and speed";
     await sendMessage(page, prompt);
-    await page.locator(".chat-queue").getByText("Applying chat settings").waitFor({
+    await page.locator(".chat-queue").getByText("Applying session settings").waitFor({
       timeout: 10_000,
     });
+    const settingStatus = page.locator(".chat-group.user .chat-send-status").getByRole("status");
+    expect(await settingStatus.getAttribute("aria-live")).toBe("off");
+    expect(await settingStatus.textContent()).toBe("Applying session settings");
+    expect(
+      await page
+        .locator('[role="status"]:not([aria-live="off"])')
+        .filter({ hasText: "Applying session settings" })
+        .count(),
+    ).toBe(1);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
     const sessionListCount = (await gateway.getRequests("sessions.list", rosterMatch)).length;
@@ -91,7 +100,7 @@ suite.define(() => {
     await waitForRequests(gateway, "sessions.list", listsBefore + 1, rosterMatch);
     await page.keyboard.press("Escape");
     await sendMessage(page, "send after my settings");
-    await page.locator(".chat-queue").getByText("Applying chat settings").waitFor();
+    await page.locator(".chat-queue").getByText("Applying session settings").waitFor();
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await evaluateControlUiContext(page, (application) => {
       void application.sessions.refresh({ force: true, backgroundHydrate: true });

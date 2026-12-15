@@ -1,4 +1,3 @@
-// Covers host binary discovery without spawning a resolver.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -44,9 +43,10 @@ describe("detectBinary", () => {
               encoding: "utf8",
               stdio: ["ignore", "pipe", "ignore"],
             }).trim().length > 0;
-        } catch {
-          // which signals missing or non-executable candidates with a nonzero exit.
+        } catch (error) {
+          expect(error).toMatchObject({ status: 1, signal: null });
         }
+        expect(expected).toBe(name === "lane-n1-executable");
         runCommandWithTimeoutMock.mockResolvedValue({
           code: expected ? 0 : 1,
           stdout: expected ? path.join(root, name) : "",
@@ -178,9 +178,10 @@ describe.skipIf(process.platform === "win32")("detectBinary POSIX path traversal
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
           }).trim().length > 0;
-      } catch {
-        // A lexical decoy must not satisfy lookup through the symlink's real parent.
+      } catch (error) {
+        expect(error).toMatchObject({ status: 1, signal: null });
       }
+      expect(expected).toBe(location === "actual");
 
       await expect(detectBinary("lane-n1-traversal")).resolves.toBe(expected);
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
@@ -197,9 +198,6 @@ describe.skipIf(process.platform === "win32")("detectBinary POSIX path traversal
         const link = path.join(root, "tool-link");
         fs.writeFileSync(file, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
         fs.symlinkSync(file, link);
-        // Do not use path.join: it would remove the invalid suffix from the fixture.
-        // macOS can reuse a successful X_OK lookup for later file/../ traversal.
-        // Check rejection before the positive controls warm that native lookup.
         await expect(detectBinary(`${file}${suffix}`)).resolves.toBe(false);
         await expect(detectBinary(`${link}${suffix}`)).resolves.toBe(false);
         await expect(detectBinary(file)).resolves.toBe(true);

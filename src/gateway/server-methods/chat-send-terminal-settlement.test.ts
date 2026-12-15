@@ -109,7 +109,6 @@ it.for(
     const createAdmission = workAdmission.createChatSendWorkAdmission;
     vi.spyOn(workAdmission, "createChatSendWorkAdmission").mockImplementation((params) => {
       const work = createAdmission(params);
-      // Retain real source custody, as pending input cleanup does after delivery.
       releaseRetainedWork = work.retain();
       return work;
     });
@@ -131,17 +130,18 @@ it.for(
       operation!.freezeAbort();
       emitAgentEvent({ runId, stream: "assistant", data: { text: "Final answer" } });
       emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
-      return undefined;
+      return { text: "Final answer" };
     });
     const mutate = createMutation(fixture, action);
     const invoke = (respond: RespondFn) => clientRequest.runInAsyncScope(() => mutate(respond));
     const finalResponse = vi.fn<RespondFn>();
     let mutation: Promise<void> | undefined;
+    const settle = settlementOwner.waitForTerminalSessionRunSettlement;
     vi.mocked(fixture.context.broadcast).mockImplementation((event, payload) => {
-      if (event !== "chat" || (payload as { state?: string }).state !== "final") {
+      const frame = asOptionalRecord(payload);
+      if (event !== "chat" || frame?.state !== "final" || frame.runId !== runId || mutation) {
         return;
       }
-      const settle = settlementOwner.waitForTerminalSessionRunSettlement;
       vi.spyOn(settlementOwner, "waitForTerminalSessionRunSettlement").mockImplementation(
         (params) => {
           const result = settle(params);
@@ -244,7 +244,6 @@ it.for(
       const respond = vi.fn<RespondFn>();
       mutation = createMutation(fixture, action)(respond);
       await withinTest(admissionChecked.promise, signal);
-      // A live acquired lease must refuse synchronously, never await its release.
       expect(releaseCheck.mock.results[0]?.value).toBe(false);
       await withinTest(mutation, signal);
       expectActiveRunRefusal(respond, action);

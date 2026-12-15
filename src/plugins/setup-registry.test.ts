@@ -9,7 +9,6 @@ import {
   resetRegistryJitiMocks,
 } from "./test-helpers/registry-jiti-mocks.js";
 
-// Registry tests script exports at module binding; real setup ownership stays active.
 vi.mock("./plugin-instance-module-loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./plugin-instance-module-loader.js")>();
   const { getCachedPluginModuleLoader } = await import("./plugin-module-loader-cache.js");
@@ -91,7 +90,6 @@ afterEach(() => {
 
 beforeAll(async () => {
   resetRegistryJitiMocks();
-  // A non-isolated sibling may have cached this owner before these hoisted mocks.
   vi.resetModules();
   ({
     resolvePluginSetupRegistry: resolveRegistry,
@@ -202,7 +200,6 @@ describe("setup registry", () => {
   it("does not load setup-api modules from the current working directory", () => {
     const rootDir = makeTempDir();
     const workspace = makeTempDir();
-    // Match the old fallback's basename, so the shadow would actually be executable.
     const shadow = path.join(workspace, "extensions", path.basename(rootDir));
     fs.mkdirSync(shadow, { recursive: true });
     fs.writeFileSync(
@@ -377,7 +374,7 @@ describe("setup registry", () => {
     },
   );
 
-  it.each([false, true])("isolates registered migration candidates (throws=%s)", (throws) => {
+  it.each([false, true])("isolates registered migration candidates (throws=%s)", async (throws) => {
     setupPlugin({ id: "fixture" });
     registration((api) => {
       api.registerConfigMigration((config) => ({
@@ -397,7 +394,7 @@ describe("setup registry", () => {
       }));
     });
     const config = { plugins: { entries: { fixture: {} } } };
-    const result = runMigrations({ config, env: {} });
+    const result = await runMigrations({ config, env: {} });
 
     expect(result.config.gateway).toEqual({ port: 18789, bind: "loopback" });
     expect(result.changes).toEqual(["first", "last"]);

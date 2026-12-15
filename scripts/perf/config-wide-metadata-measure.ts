@@ -1,21 +1,14 @@
-// Config-wide metadata owner: eight agents and forty synthetic plugins.
-// Set an isolated OPENCLAW_STATE_DIR, then run each revision with:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/config-wide-metadata-measure.ts cold timing 1000
-// Repeat with warm and allocation, counterbalancing revision order. Cold means a metadata
-// cache miss with admitted file facts retained; full process/Gateway startup is separate proof.
-// Add --owner /absolute/saved-io.plugin-metadata.ts to compare source in the same import graph.
-// Allocation uses 32 KiB sampling including objects collected by minor and major GC.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { constants, PerformanceObserver, type PerformanceNodeEntry } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values, positionals } = parseArgs({
   options: { owner: { type: "string" } },
@@ -28,21 +21,10 @@ assert(mode === "timing" || mode === "allocation");
 assert(Number.isSafeInteger(iterations) && iterations > 0);
 assert(global.gc, "Run with --expose-gc");
 const ownerUrl = new URL("../../src/config/io.plugin-metadata.ts", import.meta.url).href;
-const replacement = values.owner ? pathToFileURL(path.resolve(values.owner)).href : undefined;
-let replaced = false;
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl || !replacement) {
-      return nextLoad(url, context);
-    }
-    replaced = true;
-    const result = nextLoad(replacement, context);
-    return { format: result.format, source: result.source, shortCircuit: true };
-  },
-});
+const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl, values.owner);
 const { resolveConfigWidePluginMetadataSnapshotAsync } =
   await import("../../src/config/io.plugin-metadata.js");
-assert(!replacement || replaced, "Requested baseline source was not loaded");
+assert(!values.owner || wasOwnerReplaced(), "Requested baseline source was not loaded");
 const stateDir = process.env.OPENCLAW_STATE_DIR;
 assert(stateDir && path.isAbsolute(stateDir), "Set an isolated absolute OPENCLAW_STATE_DIR");
 await fs.mkdir(stateDir, { recursive: true });
@@ -124,12 +106,7 @@ try {
     global.gc!();
     await nextTurn();
     if (mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     } else {
       observer.observe({ entryTypes: ["gc"] });
     }

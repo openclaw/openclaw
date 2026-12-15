@@ -9,9 +9,10 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
+import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { getRuntimeApiMockState } from "./message-handler-mock-support.test-support.js";
 import {
@@ -68,6 +69,12 @@ function accountHandler(cfg: OpenClawConfig, listenerAccount: string, peer: stri
       agentId: "main",
       accountId,
     }),
+  });
+  fixture.deps.accountPolicyCfg = cfg;
+  fixture.deps.cfg = withAccountScopedMSTeamsConfig({
+    cfg,
+    accountId: listenerAccount,
+    accountConfig: resolveMSTeamsAccountConfig(cfg, listenerAccount),
   });
   return { ...fixture, handler: createMSTeamsMessageHandler(fixture.deps) };
 }
@@ -232,6 +239,10 @@ describe("msteams message authorization and supplemental context", () => {
       setRuntimeConfigSnapshot(cfg);
       const support = accountHandler(cfg, "support", `channel:${channelId}`);
       const { handler: salesHandler } = accountHandler(cfg, "sales", `channel:${channelId}`);
+      setRuntimeConfigSnapshot({
+        ...structuredClone(cfg),
+        agents: { defaults: { userTimezone: "UTC" } },
+      });
       const started = createDeferred<void>();
       const replies = createDeferred<GraphThreadMessage[]>();
       graph.fetchThreadReplies.mockImplementationOnce(() => {
@@ -371,7 +382,6 @@ describe("msteams message authorization and supplemental context", () => {
         requireMention: false,
         teams: { "19:product@thread.tacv2": { channels: { Roadmap: {} } } },
       } as MSTeamsConfig,
-      // Probe an unlisted channel inside the configured team so the channel gate decides.
       probe: { teamId: "19:product@thread.tacv2", channelId: "19:product-random@thread.tacv2" },
     },
     {
@@ -393,7 +403,6 @@ describe("msteams message authorization and supplemental context", () => {
       } as MSTeamsConfig,
     },
   ])("does not admit an unlisted channel for a $name", async ({ raw, probe }) => {
-    // Same startup projection monitor.ts applies before the handler sees the config.
     const projected: MSTeamsConfig = {
       ...raw,
       teams: projectStableMSTeamsTeamsConfig(raw.teams),
@@ -428,7 +437,6 @@ describe("msteams message authorization and supplemental context", () => {
         projectStableMSTeamsGroupAllowlist(raw.groupAllowFrom),
       ),
     };
-    // The names the earlier access-group placeholder used; a same-named group must not matter.
     const { handle, conversationStore } = setup(
       projected,
       {},
@@ -563,10 +571,18 @@ describe("msteams message authorization and supplemental context", () => {
       expect.any(Object),
     );
     expect(context().BodyForAgent).toBe("please check the build");
-    expect(dispatch.mock.calls[0]![0].cfg).not.toBe(deps.cfg);
-    expect(dispatch.mock.calls[0]![0].cfg.agents).toEqual({
-      defaults: { userTimezone: "America/New_York" },
+    expect(context().SenderTimeZone).toBe("America/New_York");
+    expect(dispatch.mock.calls[0]![0].cfg).toBe(deps.cfg);
+  });
+
+  it("keeps the configured clock for a personal chat even when the sender reports a zone", async () => {
+    const { handle } = setup({ dmPolicy: "open", allowFrom: ["*"] });
+    await handle({
+      conversation: { id: "a:personal-chat", conversationType: "personal" },
+      entities: [{ type: "clientInfo", timezone: "America/Los_Angeles" }],
     });
+    expect(context().ChatType).toBe("direct");
+    expect(context().SenderTimeZone).toBeUndefined();
   });
 
   it("filters thread senders while keeping supplemental history out of command text", async () => {
@@ -801,7 +817,6 @@ describe("msteams message authorization and supplemental context", () => {
       }
       expect(inB?.SessionKey).toContain("root-b");
 
-      // Consuming B must leave A pending, then consume A exactly once.
       await send("question in A", "root-a", "other-a", true);
       const inA = dispatch.mock.calls.at(-1)?.[0].ctx;
       expect(inA?.Body).toContain("note in A");

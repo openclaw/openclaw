@@ -16,6 +16,7 @@ import { workerEnvironmentServiceError as serviceError } from "./environment-err
 import type { WorkerLiveEventReceiver } from "./live-events.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
+import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import { WorkerSessionAlreadyAttachedError } from "./session-attachment.js";
 import type { WorkerEnvironmentState } from "./state.js";
 import type {
@@ -39,6 +40,7 @@ type WorkerCredentialBrokerOptions = {
   now: () => number;
   isStopping: () => boolean;
   cancelInferenceEnvironment: (environmentId: string) => Promise<void>;
+  onSessionAttached: (previous: WorkerEnvironmentRecord, attached: WorkerEnvironmentRecord) => void;
   move: (
     record: WorkerEnvironmentRecord,
     to: WorkerEnvironmentState,
@@ -69,7 +71,9 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
     createWorkerCredentialMaterial(options.generateWorkerCredential, claim);
 
   const validateTurnClaim = (claim: WorkerSessionTurnClaim): boolean =>
-    claim.owner.kind === "worker" && options.placementStore?.validateWorkerTurn(claim) === true;
+    claim.owner.kind === "worker" &&
+    isWorkerRetainedWindowOpen(store.get(claim.owner.environmentId), now()) &&
+    options.placementStore?.validateWorkerTurn(claim) === true;
 
   const assertTurnClaim = (claim: WorkerSessionTurnClaim) => {
     if (!validateTurnClaim(claim)) {
@@ -134,8 +138,6 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
     assertCurrent?: () => void,
   ) => {
     const material = credentialMaterial();
-    // Receipt, owner epoch, and credential hash commit together. A failed write leaves the
-    // durable lease retryable without ever admitting a partial identity.
     const ready = await move(
       record,
       "ready",
@@ -258,7 +260,7 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
       }
       const material = credentialMaterial();
       try {
-        await store.transition({
+        const attached = await store.transition({
           environmentId: request.environmentId,
           from: current.state,
           to: "attached",
@@ -275,13 +277,13 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
             },
           },
         });
+        options.onSessionAttached(current, attached);
       } catch (error) {
         if (error instanceof WorkerSessionAlreadyAttachedError) {
           throw serviceError("invalid_state", error.message);
         }
         throw error;
       }
-      // Commit transfers custody: caller closure cannot undo attachment or skip exact cleanup.
       pendingCredentials.delete(request.environmentId);
       await tunnels?.stop(request.environmentId, current.ownerEpoch);
       return stageCredential(

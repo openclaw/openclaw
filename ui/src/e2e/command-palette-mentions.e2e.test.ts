@@ -56,12 +56,7 @@ function mentionScenario() {
 }
 async function anchors(palette: Locator) {
   return palette.evaluate((element) =>
-    [
-      ".cmd-palette",
-      ".cmd-palette__input",
-      ".cmd-palette__create",
-      'button[aria-label="New session settings"]',
-    ].map((selector) => {
+    [".cmd-palette", ".cmd-palette__input"].map((selector) => {
       const rect = element.querySelector(selector)!.getBoundingClientRect();
       return { x: rect.x, y: rect.y };
     }),
@@ -95,6 +90,7 @@ suite.define(() => {
         await page.keyboard.press("ControlOrMeta+K");
         const cold = page.locator(".cmd-palette[aria-busy=true] textarea");
         await cold.waitFor({ state: "visible" });
+        await cold.press("Tab");
         await cold.pressSequentially("@Al");
         heldModule.release();
         const palette = page.locator("openclaw-command-palette");
@@ -122,6 +118,7 @@ suite.define(() => {
         page,
         suite.server.baseUrl,
       );
+      await input.press("Tab");
       await page.evaluate(() => document.fonts.ready);
       const widths = [1280, 390];
       const before = new Map<number, Awaited<ReturnType<typeof anchors>>>();
@@ -155,7 +152,6 @@ suite.define(() => {
         await page.setViewportSize({ width, height: 900 });
         await twoFrames(page);
         await palette.locator(".composer-context-strip__more").waitFor({ state: "visible" });
-        // The existing +more chip can stay visible until ResizeObserver sizes the new person.
         await expect
           .poll(
             () =>

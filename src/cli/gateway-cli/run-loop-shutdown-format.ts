@@ -66,8 +66,6 @@ export function formatStartupFailureCompletion(
   error: unknown,
   startupReason?: GatewayBootLifecycleCompletion["startupReason"],
 ): GatewayBootLifecycleCompletion {
-  // Only the exact pre-channel prerequisite error qualifies. Cleanup failures wrap it and
-  // remain genuine unclean boots; matching error messages never bypass the breaker.
   const reason =
     startupReason ?? (error instanceof TailscaleBackendStoppedError ? error.code : undefined);
   return {
@@ -85,4 +83,10 @@ export function formatHostExitCompletion(
     outcome: failed ? "forced_stop" : "clean_stop",
     reason: failed ? "gateway.restart_close_failed" : (reason ?? "stop (process exit)"),
   };
+}
+
+export function combineShutdownFailures(error: unknown, startupFailure?: { error: unknown }) {
+  return startupFailure && startupFailure.error !== error
+    ? new AggregateError([startupFailure.error, error], "Gateway startup and close cleanup failed")
+    : error;
 }

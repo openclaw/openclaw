@@ -1,5 +1,5 @@
-// Model/auth provider selection step shared by the classic wizard and bootstrap onboarding.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { PreparedAuthChoiceResult } from "../commands/auth-choice.apply.types.js";
 import {
   applyOnboardingPrimaryModel,
@@ -98,11 +98,6 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
   };
 }
 
-/**
- * Run the provider auth-choice + default-model selection loop. When
- * `opts.authChoice` is set the prompt is skipped and the flag drives the flow
- * (public onboarding automation contract).
- */
 export async function runSetupModelAuthStep(params: {
   config: OpenClawConfig;
   stagedCandidate?: SetupModelAuthCandidate;
@@ -137,7 +132,7 @@ export async function runSetupModelAuthStep(params: {
     | (typeof import("../commands/auth-choice-prompt.js"))["isKeepCurrentAuthChoice"]
     | undefined;
   let detectedProviderIds: ReadonlySet<string> | undefined;
-  // Auth/model proposals copy config; they do not change the admitted setup owner.
+  let utilityStage: Omit<SetupModelAuthCandidate, "config"> | undefined;
   const target = resolveOnboardingSetupTarget(params.config, params.pendingAgent);
   if (authChoiceFromPrompt) {
     const [
@@ -173,7 +168,6 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
 
-    // A new auth choice replaces the rejected candidate instead of layering onto it.
     nextConfig = replacementBaseConfig;
     authProfiles = [];
     persistAuthProfiles = async () => {};
@@ -212,14 +206,13 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
     if (authChoice === "skip") {
-      // Explicit skip should stay cold: do not bootstrap auth/profile machinery
-      // or run model/auth checks when the caller already chose to skip setup.
       if (authChoiceFromPrompt) {
         const { promptDefaultModel } = await import("../flows/model-picker.js");
         const modelSelection = await promptDefaultModel({
           config: nextConfig,
           prompter,
           allowKeep: true,
+          allowSkipUnconfigured: true,
           includeProviderPluginSetups: false,
           loadCatalog: false,
           agentId: target.agentId,
@@ -278,9 +271,6 @@ export async function runSetupModelAuthStep(params: {
         },
       });
     } catch (error) {
-      // Provider setup failures (missing CLI login, unreachable endpoint, ...)
-      // must not kill the whole wizard: earlier answers only persist later, so
-      // re-prompt instead. Explicit --auth-choice callers still fail loudly.
       if (
         error instanceof WizardCancelledError ||
         error instanceof ConfigMutationConflictError ||
@@ -311,6 +301,12 @@ export async function runSetupModelAuthStep(params: {
     }
     if (authResult.utilityModelOverride) {
       nextConfig = applyOnboardingUtilityModel(nextConfig, target, authResult.utilityModelOverride);
+      if (authChoiceFromPrompt && !resolveAgentEffectiveModelPrimary(nextConfig, target.agentId)) {
+        await prompter.note(t("wizard.setup.utilityOnlyNote"), t("wizard.setup.utilityOnlyTitle"));
+        utilityStage = { authProfiles, persistAuthProfiles };
+        replacementBaseConfig = nextConfig;
+        continue;
+      }
       break;
     }
 
@@ -328,6 +324,7 @@ export async function runSetupModelAuthStep(params: {
     if (shouldPromptModelSelection) {
       const modelSelection = await promptDefaultModel({
         config: nextConfig,
+        configBeforeSetup: replacementBaseConfig,
         prompter,
         allowKeep: authChoiceModelSelectionPolicy.allowKeepCurrent,
         includeProviderPluginSetups: true,
@@ -353,5 +350,17 @@ export async function runSetupModelAuthStep(params: {
     });
     break;
   }
-  return { config: nextConfig, authProfiles, persistAuthProfiles };
+  if (!utilityStage) {
+    return { config: nextConfig, authProfiles, persistAuthProfiles };
+  }
+  const staged = utilityStage;
+  const agentPersist = persistAuthProfiles;
+  return {
+    config: nextConfig,
+    authProfiles: [...staged.authProfiles, ...authProfiles],
+    persistAuthProfiles: async (profiles) => {
+      await staged.persistAuthProfiles();
+      await agentPersist(profiles);
+    },
+  };
 }

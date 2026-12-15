@@ -9,6 +9,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import {
   installPackageDir,
   requestDeferredPackageDirInstall,
@@ -170,8 +171,8 @@ describe("installPackageDir rollback", () => {
         failure === "retry" ? "EBUSY" : "EPERM",
       );
       if (failure === "I/O failure") {
-        const copy = fsSync.cpSync.bind(fsSync);
-        vi.spyOn(fsSync, "cpSync").mockImplementation((source, destination, options) => {
+        const copy = fs.cp.bind(fs);
+        vi.spyOn(fs, "cp").mockImplementation(async (source, destination, options) => {
           if (recovering) {
             throw ioError("recovery disk full", "ENOSPC");
           }
@@ -240,7 +241,6 @@ describe("installPackageDir rollback", () => {
       const result = await installPackageDir({
         ...updateOptions(sourceDir, targetDir),
         logger: { warn },
-        // Rejected hardlinks always publish fs-safe's fresh copy instead of renaming.
         sourceHardlinks: scenario === "rejected hardlinks" ? undefined : "package-manager",
       });
       const backups = await fs.readdir(
@@ -465,7 +465,6 @@ describe("installPackageDir rollback", () => {
         rollback,
         "rollback completed before recursive removal paused",
       );
-      // A retained operation can outlive its lease; B must never inherit A's cleanup.
       return { assertOwned };
     });
     try {
@@ -544,6 +543,16 @@ describe("installPackageDir rollback", () => {
       expect(await listMatchingDirs(installBaseDir, ".openclaw-install-rollback-")).toEqual([]);
     },
   );
+
+  it("rolls back a published install without synchronous metadata mutations", async () => {
+    const { targetDir, retain } = await createFixture("rollback-async-metadata");
+    const { transaction } = await retain();
+    using observation = observeMainThreadFs();
+    await transaction.rollback();
+    expect(observation.calls().renameSync ?? 0).toBe(0);
+    expect(observation.calls().cpSync ?? 0).toBe(0);
+    await expectText(targetDir, "old");
+  });
 
   it.each([false, true])(
     "keeps a one-shot backup retirement refusal (retained=%s)",
@@ -709,7 +718,6 @@ describe("installPackageDir rollback", () => {
             }
           },
         },
-        // Caller cancellation must not revoke the transaction owner's rollback authority.
         () => {},
       );
 
@@ -741,7 +749,6 @@ describe("installPackageDir rollback", () => {
           armed = true;
           return { ok: true as const };
         },
-        // Deliberately return an invalid async result to exercise the runtime contract guard.
         beforePersistentApply(): unknown {
           return armed ? Promise.resolve() : undefined;
         },
@@ -781,7 +788,6 @@ describe("installPackageDir rollback", () => {
       for (const detail of [cleanupError.message, "published", targetDir, backupDir]) {
         expect(String(rollbackError)).toContain(detail);
       }
-      // The dependency's initial cleanup need not visit backup files in lexical order.
       for (const directory of [targetDir, backupDir]) {
         await expectText(directory, "old");
         await expectText(directory, '{"original":true}\n', "settings.json");

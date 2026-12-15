@@ -129,8 +129,6 @@ function inspectFeishuIngressEnvelope(
   if (!eventType || !FEISHU_DURABLE_EVENT_TYPES.has(eventType)) {
     return null;
   }
-  // Lark v2 carries delivery identity in header.event_id. The flattened shape
-  // is also accepted because EventDispatcher hands that exact shape to handlers.
   const eventId =
     normalizeNullableString(nestedHeader?.event_id) ?? normalizeNullableString(envelope.event_id);
   if (!eventId) {
@@ -179,7 +177,6 @@ function resolveFeishuIngressNonRetryableFailure(error: unknown) {
   return null;
 }
 
-/** Fan one merged Feishu turn's adoption across every transport and logical claim. */
 export function buildFeishuFlushIngressLifecycle(
   sources: readonly FeishuLifecycleSource[],
   options?: {
@@ -219,12 +216,33 @@ export function buildFeishuFlushIngressLifecycle(
     releaseReplayClaims();
     await transportLifecycle.onAbandoned();
   };
+  const commitReplayClaims = async () => {
+    const results = await Promise.allSettled(replayClaims.map((claim) => claim.commit()));
+    for (const result of results) {
+      if (result.status === "rejected") {
+        options?.onReplayCommitError?.(result.reason);
+      }
+    }
+  };
+  const dropAll = async (
+    reason: Parameters<NonNullable<FeishuIngressLifecycle["onDropped"]>>[0],
+  ) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    try {
+      await transportLifecycle.onDropped?.(reason);
+    } catch (error) {
+      releaseReplayClaims();
+      throw error;
+    }
+    await commitReplayClaims();
+  };
   const adoptAll = async () => {
     if (settled) {
       return;
     }
-    // A flush chooses adoption or abandonment once. Overlapping callbacks are
-    // best effort; the durable queue remains the recovery owner.
     settled = true;
     try {
       await transportLifecycle.onAdopted();
@@ -233,13 +251,7 @@ export function buildFeishuFlushIngressLifecycle(
       await Promise.resolve(transportLifecycle.onAbandoned()).catch(() => undefined);
       throw error;
     }
-    // Commit twin suppression only after the durable turn is adopted.
-    const results = await Promise.allSettled(replayClaims.map((claim) => claim.commit()));
-    for (const result of results) {
-      if (result.status === "rejected") {
-        options?.onReplayCommitError?.(result.reason);
-      }
-    }
+    await commitReplayClaims();
   };
   return {
     lifecycle: {
@@ -263,21 +275,25 @@ export function buildFeishuFlushIngressLifecycle(
         handedOff = true;
         await abandonAll();
       },
+      onDropped: transportLifecycle.onDropped
+        ? async (reason) => {
+            handedOff = true;
+            await dropAll(reason);
+          }
+        : undefined,
     },
-    // A gated/no-turn envelope is terminal for transport replay, but its
-    // logical claim releases so a different event_id twin can run the gate.
     settle: async () => {
       if (handedOff) {
         return;
       }
       handedOff = true;
+      settled = true;
       releaseReplayClaims();
       try {
         transportLifecycle.onAdoptionFinalizing();
         await transportLifecycle.onAdopted();
-        settled = true;
       } catch (error) {
-        await abandonAll().catch(() => undefined);
+        await Promise.resolve(transportLifecycle.onAbandoned()).catch(() => undefined);
         throw error;
       }
     },
@@ -320,7 +336,6 @@ export function createFeishuDurableIngress(options: FeishuIngressOptions) {
     },
     deliver: async (rawEnvelope, lifecycle, claim) => {
       const handoff = createDeferred();
-      // The message debounce owner releases its logical claim before transport abandonment.
       const wrappedLifecycle: FeishuIngressLifecycle = {
         ...lifecycle,
         onDeferred: () => {
@@ -344,6 +359,13 @@ export function createFeishuDurableIngress(options: FeishuIngressOptions) {
             handoff.resolve();
           }
         },
+        onDropped: async (reason) => {
+          try {
+            await lifecycle.onDropped?.(reason);
+          } finally {
+            handoff.resolve();
+          }
+        },
       };
       activeLifecycles.set(claim.id, wrappedLifecycle);
       try {
@@ -354,8 +376,6 @@ export function createFeishuDurableIngress(options: FeishuIngressOptions) {
           return undefined;
         }
         if (result.kind === "deferred") {
-          // Buffering is not reply-lane admission. Keep its chat lane until the
-          // real lifecycle handoff; queued followups then release only the lane.
           try {
             await racePromiseWithAbortSignal(handoff.promise, lifecycle.abortSignal);
           } catch (error) {
@@ -409,10 +429,6 @@ export function createFeishuDurableIngress(options: FeishuIngressOptions) {
         { cause: error },
       );
     }
-    // Webhook transport verifies the raw-body signature before invoke; the
-    // Lark WS client invokes from its authenticated socket with needCheck=false.
-    // Keep malformed recognized deliveries durable when their stable event id
-    // exists. Claim-side validation then dead-letters them without retry.
     const facts = inspectFeishuIngressEnvelope(rawEnvelope, options.encryptKey, true);
     if (!facts) {
       return {

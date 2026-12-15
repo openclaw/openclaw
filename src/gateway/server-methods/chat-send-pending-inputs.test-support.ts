@@ -35,6 +35,7 @@ import { getTestPluginRegistry } from "../test-helpers.plugin-registry.js";
 import { releaseGatewaySessionStoreFixture } from "../test/server-sessions-resources.test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { handleChatSend } from "./chat-send-handler.js";
+import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
 export function setClientProfile(
@@ -58,7 +59,6 @@ export function useBrowserFollowupFixture() {
   const temporaryDirs = useAutoCleanupTempDirTracker((cleanup) => {
     afterEach(async () => {
       await disposeSessionReadContexts();
-      // Agent leases retain the per-case Gateway home; release them before its cleanup.
       for (const dir of temporaryDirs.dirs) {
         await releaseGatewaySessionStoreFixture(dir);
       }
@@ -68,6 +68,7 @@ export function useBrowserFollowupFixture() {
   return async function createBrowserFollowupFixture(
     options: {
       active?: boolean;
+      emptyTranscript?: boolean;
       sessionKey?: string;
       createdActor?: SessionCreatedActor;
       sandbox?: "required";
@@ -111,10 +112,13 @@ export function useBrowserFollowupFixture() {
       },
     });
     const authority = { assertCurrent() {}, authorize() {} };
-    const seedTranscript = () =>
-      appendTranscriptMessage(scope, {
-        message: { role: "user", content: "Keep working on the current task.", timestamp: 1 },
-      });
+    const seedTranscript = async () => {
+      if (!options.emptyTranscript) {
+        await appendTranscriptMessage(scope, {
+          message: { role: "user", content: "Keep working on the current task.", timestamp: 1 },
+        });
+      }
+    };
     if (memoryIncognito) {
       scope.storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: scope.agentId });
       await withSessionActorStorage(
@@ -162,7 +166,6 @@ export function useBrowserFollowupFixture() {
           resetTriggered: false,
         })
       : undefined;
-    // Cloud workers expose a running owner but explicitly reject message injection.
     activeRun?.attachBackend({
       kind: "embedded",
       supportsTranscriptCommitWait: true,
@@ -173,7 +176,6 @@ export function useBrowserFollowupFixture() {
     const approvedContent = "Review the follow-up after the current task.";
     const beforeApprove = vi.fn<(message: PluginHookBeforeMessageWriteEvent["message"]) => void>();
     const registry = getTestPluginRegistry();
-    // Hooks disable restart-safe admission, so the idle sibling needs an unhooked fixture.
     if (active) {
       registry.typedHooks.push({
         pluginId: "approved-input-fixture",
@@ -193,7 +195,6 @@ export function useBrowserFollowupFixture() {
     initializeGlobalHookRunner(registry);
     const dispatchRelease = createDeferred();
     const dispatchedRecorder = createDeferred<UserTurnTranscriptRecorder>();
-    // Admission, approval, and SQLite remain real; pause only execution after ACK.
     let dispatchAttempts = 0;
     dispatchInboundMessageMock.mockImplementation(async (dispatchParams: unknown) => {
       const { replyOptions } = dispatchParams as Parameters<typeof dispatchInboundMessage>[0];
@@ -213,7 +214,6 @@ export function useBrowserFollowupFixture() {
       }
       return {};
     });
-    // Use a fresh placement store for each fixture's Gateway home.
     const context = createDirectChatContext({
       getRuntimeConfig,
       workerSessionPlacementService: createWorkerSessionPlacementStore(),
@@ -249,13 +249,19 @@ export function useBrowserFollowupFixture() {
         isWebchatConnect: () => true,
       } as const;
       if (binding) {
-        await handleGatewayRequest({
-          ...request,
-          req: { ...request.req, expectedProfileId: binding.expectedProfileId },
-          signal: binding.signal,
-          sessionMutationCommitGuard: binding.sessionMutationCommitGuard,
-          extraHandlers: { "chat.send": handler },
-        });
+        await handleGatewayRequest(
+          bindInProcessRequestMutationAuthority(
+            {
+              ...request,
+              req: { ...request.req, expectedProfileId: binding.expectedProfileId },
+              signal: binding.signal,
+              sessionMutationCommitGuard: binding.sessionMutationCommitGuard,
+              extraHandlers: { "chat.send": handler },
+            },
+            undefined,
+            undefined,
+          ),
+        );
       } else {
         await withPluginRuntimeGatewayRequestScope(
           { context, isWebchatConnect: request.isWebchatConnect },

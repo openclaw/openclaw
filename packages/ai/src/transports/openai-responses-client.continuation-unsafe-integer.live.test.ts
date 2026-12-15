@@ -1,5 +1,6 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { writerState } from "../provider-state.test-support.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
@@ -23,6 +24,7 @@ async function run(messages: Context["messages"]) {
   const options = {
     apiKey,
     sessionId: "live-unsafe-integer-continuation",
+    ...writerState("live-unsafe-integer-continuation"),
     transport: "sse",
     reasoningEffort: "low",
     maxTokens: 256,
@@ -55,7 +57,6 @@ describeLive("native Responses continuation after an unsafe integer tool call", 
       throw new Error("Expected a completed tool call");
     }
 
-    // A provider-quoted string already worked before this fix; prove a bare wire literal.
     const rawArguments = first.responseTexts[0]
       ?.split("\n")
       .filter((line) => line.startsWith("data:") && line.slice(5).trim() !== "[DONE]")
@@ -78,7 +79,6 @@ describeLive("native Responses continuation after an unsafe integer tool call", 
       ]),
     );
     expect(second.result.stopReason).toBe("stop");
-    // A rejected response reference would cause an extra request with full history.
     expect(second.requests).toHaveLength(1);
     expect(second.requests[0]?.previous_response_id).toEqual(expect.any(String));
     expect(second.requests[0]?.input).toEqual([

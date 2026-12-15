@@ -22,7 +22,6 @@ beforeAll(async () => {
     format: "esm",
   }).code;
   await fs.writeFile(path.join(directory, "retry.mjs"), retry);
-  // Keep the real timer owner so an unref regression still lets the child exit early.
   const sleep = stripNodeTypeScriptTypes(await read("src/utils/sleep.ts")).replace(
     /from "([^"\n]+)"/g,
     (_match, specifier: string) =>
@@ -41,7 +40,10 @@ export const COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS = 10_000;
 export const waitForCommandProcessGroupExit = () => { throw new Error('unexpected POSIX observation'); };
 export const getWindowsSystem32ExePath = () => 'taskkill.exe';
 export const getFileLockProcessStartTime = () => { throw new Error('unexpected POSIX identity'); };
-export const isChildProcessTreeAlive = () => { throw new Error('unexpected POSIX group'); };
+export const readCommandProcessStartTime = () => { throw new Error('unexpected POSIX identity'); };
+export const isChildProcessTreeAliveAsync = () => { throw new Error('unexpected POSIX group'); };
+export const isProcessGroupGoneByKernel = () => { throw new Error('unexpected POSIX group'); };
+export const hasErrnoCode = () => { throw new Error('unexpected POSIX signal error'); };
 export const killProcessTree = () => { throw new Error('unexpected POSIX termination'); };
 export const scheduleAdoptedChildZombieReapAfterExit = () => { throw new Error('unexpected POSIX reaping'); };
 export const runOutsideCommandProcessScope = operation => operation();

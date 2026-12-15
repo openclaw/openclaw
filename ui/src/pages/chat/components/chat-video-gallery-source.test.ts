@@ -5,12 +5,18 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { managedSource } from "./chat-message-media.test-helpers.ts";
 import {
   releaseChatMediaResourceOwner,
   type AttachmentItem,
   type ImageRenderOptions,
 } from "./chat-message-media.ts";
 
+const native = { playback: "native" } as const;
+const first: AttachmentItem = {
+  type: "attachment",
+  attachment: { kind: "video", url: "https://example.com/first.mp4", label: "First" },
+};
 let pause: ReturnType<typeof vi.spyOn>;
 let container: HTMLDivElement | undefined;
 let view: ReturnType<typeof mountSolid> | undefined;
@@ -77,7 +83,7 @@ async function open(
 
 it("renews a selected video's ticket without interrupting playback and releases renewal on close", async () => {
   vi.useFakeTimers();
-  const source = "/api/chat/media/outgoing/agent%3Amain%3Amain/" + crypto.randomUUID() + "/full";
+  const source = managedSource();
   const resolve = vi
     .fn()
     .mockResolvedValueOnce({
@@ -88,10 +94,6 @@ it("renews a selected video's ticket without interrupting playback and releases 
       url: source + "?mediaTicket=B",
       expiresAt: new Date(Date.now() + 300_000).toISOString(),
     });
-  const first: AttachmentItem = {
-    type: "attachment",
-    attachment: { kind: "video", url: "https://example.com/first.mp4", label: "First" },
-  };
   const next: AttachmentItem = {
     type: "attachment",
     attachment: {
@@ -100,6 +102,7 @@ it("renews a selected video's ticket without interrupting playback and releases 
       artifactId: "synthetic-video",
       label: "Clip",
       mimeType: "video/mp4",
+      ...native,
     },
   };
   const opened = await open(first, resolve, [first, next]);
@@ -121,7 +124,6 @@ it("renews a selected video's ticket without interrupting playback and releases 
   expect(media.src).toContain("mediaTicket=A");
   media.dispatchEvent(new Event("seeking"));
   expect(media.src).toContain("mediaTicket=B");
-  // A native source swap resets the position and pauses until metadata arrives.
   media.currentTime = 0;
   paused = true;
   media.dispatchEvent(new Event("loadedmetadata"));
@@ -133,16 +135,12 @@ it("renews a selected video's ticket without interrupting playback and releases 
   disconnect = undefined;
   expect(media.hasAttribute("src")).toBe(false);
   expect(pause).toHaveBeenCalled();
-  // The transcript remains alive. Measure the selected connection's synchronous
-  // release without counting timers started by other UI work during playback.
   expect(vi.getTimerCount()).toBe(timersBeforeClose - 1);
   await vi.advanceTimersByTimeAsync(300_000);
   expect(resolve).toHaveBeenCalledTimes(2);
 });
 
 it("aborts selected rendition preparation and never assigns a late source after close", async () => {
-  // The inline expansion callback is invoked directly; this test isolates the
-  // modal connection from inline viewport/readiness, covered by player tests.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(null, { status: 200 })),
@@ -156,17 +154,9 @@ it("aborts selected rendition preparation and never assigns a late source after 
       playback: "transcode",
     },
   });
-  let complete: ((response: Response) => void) | undefined;
-  let signal: AbortSignal | null | undefined;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((_url: unknown, init?: RequestInit) => {
-      signal = init?.signal;
-      return new Promise<Response>((resolve) => {
-        complete = resolve;
-      });
-    }),
-  );
+  const pending = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValueOnce(pending.promise);
+  vi.stubGlobal("fetch", fetch);
   const media = document.createElement("video");
   const notify = vi.fn();
   disconnect = item.connectVideo!(media, notify);
@@ -174,8 +164,8 @@ it("aborts selected rendition preparation and never assigns a late source after 
   expect(media.hasAttribute("src")).toBe(false);
   disconnect();
   disconnect = undefined;
-  expect(signal?.aborted).toBe(true);
-  complete?.(new Response(null, { status: 200 }));
+  expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  pending.resolve(new Response(null, { status: 200 }));
   await Promise.resolve();
   await Promise.resolve();
   expect(media.hasAttribute("src")).toBe(false);
@@ -183,14 +173,10 @@ it("aborts selected rendition preparation and never assigns a late source after 
 });
 
 it("explicit retry clears a cached recoverable neighbor failure through its source owner", async () => {
-  const first: AttachmentItem = {
-    type: "attachment",
-    attachment: { kind: "video", url: "https://example.com/first.mp4", label: "First" },
-  };
-  const url = "/api/chat/media/outgoing/agent%3Amain%3Amain/" + crypto.randomUUID() + "/full";
+  const url = managedSource();
   const next: AttachmentItem = {
     type: "attachment",
-    attachment: { kind: "video", url, artifactId: "synthetic-retry", label: "Next" },
+    attachment: { kind: "video", url, artifactId: "synthetic-retry", label: "Next", ...native },
   };
   const resolve = vi
     .fn()
@@ -201,16 +187,14 @@ it("explicit retry clears a cached recoverable neighbor failure through its sour
     });
   const opened = await open(first, resolve, [first, next]);
   const background = vi.fn();
-  const backgroundContainer = document.body.appendChild(document.createElement("div"));
   const options = { resolveArtifactDownload: resolve, mediaOwner: background };
-  const backgroundView = mountSolid(
-    () => createComponent(AssistantAttachments, { attachments: [next], options }),
-    { container: backgroundContainer },
+  const backgroundView = mountSolid(() =>
+    createComponent(AssistantAttachments, { attachments: [next], options }),
   );
   try {
     await vi.waitFor(() =>
       expect(
-        backgroundContainer.querySelector(".chat-assistant-attachment-card__retry"),
+        backgroundView.container.querySelector(".chat-assistant-attachment-card__retry"),
       ).not.toBeNull(),
     );
     const item = await opened.gallery!.items[1]!();
@@ -225,7 +209,6 @@ it("explicit retry clears a cached recoverable neighbor failure through its sour
     expect(resolve).toHaveBeenCalledTimes(2);
   } finally {
     backgroundView.unmount();
-    backgroundContainer.remove();
     releaseChatMediaResourceOwner(background);
   }
 });

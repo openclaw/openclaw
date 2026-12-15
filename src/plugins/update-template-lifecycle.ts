@@ -1,4 +1,5 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withClawPackageLifecycleLease } from "../state/claw-package-lifecycle-lease.js";
 
 type ClawHubInstallRecord = {
@@ -40,7 +41,7 @@ export async function runPluginUpdateWithClawHubLease<T>(params: {
   } catch (error) {
     return {
       kind: "exception",
-      message: `Failed to update ${params.pluginId}: ${error instanceof Error ? error.message : String(error)}`,
+      message: `Failed to ${params.dryRun ? "check" : "update"} ${params.pluginId}: ${formatErrorMessage(error)}`,
       error,
     };
   }

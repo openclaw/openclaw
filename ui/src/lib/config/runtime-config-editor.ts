@@ -1,8 +1,8 @@
-import type { Result } from "@openclaw/normalization-core/result";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import { createAppliedConfigRefreshOwner } from "./applied-refresh.ts";
@@ -13,18 +13,23 @@ import {
   lookupConfigSchemaPath,
   openConfigFile,
   type ConfigWriteCoordinator,
+  type ConfigWriteCoordinatorContext,
   type ConfigMethod,
 } from "./config-gateway-operations.ts";
 import { canEnsureConfigRead } from "./config-gateway-read.ts";
+import { createConfigSavedNotice } from "./config-saved-notice.ts";
 import {
   agentConfigEntry,
   clearConfigRequestVersions,
   type createInitialConfigState,
   currentConfigConnectionEpoch,
   type RuntimeConfigGateway,
+  type ConfigReadResult,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 import { createConfigWriteCoordinator } from "./config-write-coordinator.ts";
+
+registerSettingsSidebarEnglish();
 
 export function createRuntimeConfigEditor(
   state: ReturnType<typeof createInitialConfigState>,
@@ -39,21 +44,17 @@ export function createRuntimeConfigEditor(
   },
   initialRead?: Promise<unknown>,
 ) {
-  // A read-only boot snapshot becomes an editable base with its original hash/raw pair.
   if (state.configSnapshot) {
     applyConfigSnapshot(state, state.configSnapshot);
   }
-  // Raw edits never autosave; form edits and outstanding writes also remain
-  // owned by this capability when a worker update or reconnect wants to reload.
   const canReload = () =>
     !state.configFormDirty &&
     !state.configSaving &&
     !state.configApplying &&
     !writes.hasUnacknowledgedDraftWrite();
   const stopReloadGuard = registerControlUiReloadGuard(canReload, () =>
-    showToast({ message: t("configView.reloadBlocked") }),
+    showToast({ severity: "error", message: t("configView.reloadBlocked") }),
   );
-  // Browser reloads and tab closes bypass the managed guard; the draft lives only in memory.
   const stopBeforeUnload =
     typeof window === "undefined"
       ? undefined
@@ -65,29 +66,35 @@ export function createRuntimeConfigEditor(
         });
   const listeners = new Set<(state: RuntimeConfigState) => void>();
   const loads = new Map<"config" | "schema", Promise<unknown>>();
-  let schemaRead: Promise<Result<void, string>> | null = null;
+  let schemaRead: Promise<ConfigReadResult> | null = null;
+  let schemaDemand: RuntimeConfigState["client"] | "admitted" = null;
   let disposed = false;
 
   const publish = () => {
     if (disposed) {
       return;
     }
+    if (
+      !schemaRead &&
+      (schemaDemand === "admitted" || (schemaDemand && schemaDemand === state.client)) &&
+      canLoadConfigSchema()
+    ) {
+      void loadSchema();
+    }
+    savedNotice.sync();
     for (const listener of listeners) {
       listener(state);
     }
   };
-  // Bootstrap changes update the capability's fallback config before views read it.
+  const savedNotice = createConfigSavedNotice(state, publish);
   const stopBootstrap = bootstrap?.subscribe(publish);
   const run = async <T>(task: () => Promise<T>, loadKey?: "config" | "schema"): Promise<T> => {
     let result: Promise<T> | undefined;
     try {
       result = task();
-      // Subscribers can ensure missing config even when a load is offline or background.
       if (loadKey) {
         loads.set(loadKey, result);
       }
-      // Async config owners mutate their busy flag before the first await.
-      // Publish that transition so editors can lock before accepting more input.
       publish();
       return await result;
     } finally {
@@ -106,17 +113,13 @@ export function createRuntimeConfigEditor(
   };
   const loadConfigOnce = (task: () => Promise<unknown>) =>
     loads.get("config") ?? run(task, "config");
-  // The display reader keeps its request; editing takes custody without waiting
-  // to expose independent schema reads or an explicit replacement refresh.
-  if (initialRead) {
-    void run(() => initialRead, "config");
-  }
-
   const loadSchema = () => {
+    if (canLoadConfigSchema()) {
+      schemaDemand = "admitted";
+    }
     if (loads.has("schema") && schemaRead) {
       return schemaRead;
     }
-    // Retain the admitted completion, including failure, until retry or reconnect.
     return run(() => (schemaRead = loadConfigSchema(state)), "schema");
   };
 
@@ -129,27 +132,17 @@ export function createRuntimeConfigEditor(
     refresh: (isCurrent) =>
       loadConfigOnce(() => loadConfig(state, { background: true, draftWrites: writes }, isCurrent)),
   });
-  const refreshConnectionState = (
-    beforeApplySnapshot?: () => void,
-    preservePendingChanges = false,
+  const refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"] = (
+    options,
   ) => {
     const epoch = currentConfigConnectionEpoch(state);
     const pendingSchema = loads.get("schema");
-    const config = run(
-      () =>
-        loadConfig(state, {
-          beforeApplySnapshot,
-          preservePendingChanges,
-          draftWrites: writes,
-        }),
-      "config",
-    );
+    const previousSchema = schemaRead;
+    const config = run(() => loadConfig(state, { ...options, draftWrites: writes }), "config");
     if ((state.configSchemaVersion !== null || pendingSchema) && canLoadConfigSchema()) {
-      // Config success clears lastError; load the schema afterward to preserve its failures.
       void config.then(async () => {
-        // A plugin change during a schema read needs one catch-up after that read.
         await pendingSchema;
-        if (currentConfigConnectionEpoch(state) === epoch) {
+        if (currentConfigConnectionEpoch(state) === epoch && schemaRead === previousSchema) {
           await loadSchema();
         }
       });
@@ -164,6 +157,12 @@ export function createRuntimeConfigEditor(
     run,
     mutate,
     resetLoads: () => {
+      if (
+        (gateway.snapshot.phase === "connected" && !canLoadConfigSchema()) ||
+        (schemaDemand !== "admitted" && (schemaDemand !== state.client || !canLoadConfigSchema()))
+      ) {
+        schemaDemand = null;
+      }
       loads.clear();
       schemaRead = null;
     },
@@ -176,7 +175,6 @@ export function createRuntimeConfigEditor(
     isDisposed: () => disposed,
   });
 
-  // Schema reads use the same read-access policy as the settings pages.
   const canLoadConfigSchema = () => {
     const snapshot = gateway.snapshot;
     if (!snapshot.client || snapshot.phase !== "connected") {
@@ -184,6 +182,9 @@ export function createRuntimeConfigEditor(
     }
     return hasOperatorReadAccess(snapshot.hello?.auth ?? null);
   };
+  if (initialRead) {
+    void run(() => initialRead, "config");
+  }
   return {
     snapshotOwner: writes,
     get state() {
@@ -205,16 +206,21 @@ export function createRuntimeConfigEditor(
       return canCallConfigMethod("config.openFile", { requireAdvertisement: false });
     },
     ensureLoaded: async () => {
-      // A held load joins; a read that cannot start or just failed must not publish again.
       if (!state.configSnapshot && (loads.has("config") || canEnsureConfigRead(state))) {
         await loadConfigOnce(() => loadConfig(state, { draftWrites: writes }));
       }
       appliedRefresh.reconcile();
     },
     ensureSchemaLoaded: async () => {
-      if (!state.configSchema && canLoadConfigSchema()) {
-        await loadSchema();
+      if (!state.configSchema || !schemaRead) {
+        if (canLoadConfigSchema()) {
+          return loadSchema();
+        }
+        if (!state.connected && schemaDemand !== "admitted") {
+          schemaDemand = state.client;
+        }
       }
+      return { ok: true as const, value: undefined };
     },
     refresh: async (options?: { background?: boolean }) => {
       appliedRefresh.cancel();
@@ -234,6 +240,9 @@ export function createRuntimeConfigEditor(
     waitForPendingWrites: writes.waitForPendingWrites,
     flushFormChanges: writes.flushFormChanges,
     save: writes.save,
+    get retryBlockedByGateway() {
+      return writes.retryBlockedByGateway;
+    },
     retry: writes.retry,
     apply: writes.apply,
     openFile: () =>
@@ -254,6 +263,7 @@ export function createRuntimeConfigEditor(
       stopBootstrap?.();
       stopReloadGuard();
       stopBeforeUnload?.();
+      savedNotice.dispose();
       disposed = true;
       writes.dispose();
       listeners.clear();

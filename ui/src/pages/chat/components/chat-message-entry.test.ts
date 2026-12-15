@@ -153,6 +153,10 @@ describe("chat transcript entry lifecycle", () => {
     const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };
     const second = { ...pendingSend("Second input"), createdAt: 20, queueMode: "steer" as const };
     view.set({ queue: [first] });
+    await flushDeferredRowPrune();
+    const thread = required(view.container, ".chat-thread");
+    thread.dispatchEvent(new Event("scroll"));
+    flush();
     const firstBubble = expectDefined(bubbles(view.container)[0], "first prompt");
     view.set({ queue: [first, second] });
     const pendingBubbles = bubbles(view.container).filter((bubble) => bubble.dataset.messageText);
@@ -213,6 +217,18 @@ describe("chat transcript entry lifecycle", () => {
       }),
     ];
     const view = await setupEntryTranscript(history);
+    if (!view.transcript.isPositionSettled) {
+      const settledPosition = Promise.withResolvers<void>();
+      const unsubscribe = view.transcript.subscribe(() => {
+        if (view.transcript.isPositionSettled) {
+          unsubscribe();
+          settledPosition.resolve();
+        }
+      });
+      onTestFinished(unsubscribe);
+      await settledPosition.promise;
+      flush();
+    }
     const earlierReply = required(view.container, '[data-entry-id="earlier-answer"]');
     view.startReply(runId, "");
     expect(entering(view.container)).toHaveLength(0);
@@ -239,7 +255,6 @@ describe("chat transcript entry lifecycle", () => {
       runActive: false,
       runId: null,
     });
-    // Real terminal publication replaces the stream atomically, before its receipt.
     for (const [stage, message] of [
       ["live terminal", rememberLiveTerminalRun(terminal, runId)],
       ["canonical history", { ...terminal, __openclaw: { id: "answer", runId, seq: 4 } }],
@@ -336,7 +351,6 @@ describe("chat transcript entry lifecycle", () => {
     expect(entering(view.container)).toHaveLength(0);
     view.set({ sessionKey: "agent:main:other", queue: [pendingSend("restored-prompt")] });
     expect(entering(view.container)).toHaveLength(0);
-    // The retired pending-only animation must not bypass session initialization.
     expect(view.container.querySelector(".chat-bubble--user-turn-enter")).toBeNull();
   });
 });

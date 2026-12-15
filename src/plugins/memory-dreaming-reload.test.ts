@@ -40,7 +40,6 @@ const { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } = loadHost(
   path.join(repository, "src/plugin-sdk/memory-core-host-status.ts"),
 ) as typeof import("../plugin-sdk/memory-core-host-status.js");
 
-// The SDK reads config through the native host, outside the transformed fixture graph.
 const configRuntime = tryNativeRequireModule(path.join(repository, "src/config/io.ts"), {
   aliasMap: preparePluginLoaderAliases({
     modulePath: memorySource,
@@ -60,7 +59,6 @@ it("keeps successor sweeps and diary publication owned after another registratio
     agents: { entries: { main: { workspace: state.workspaceDir } } },
   };
   await state.writeConfig(config);
-  // Facade and native SDK imports have distinct config graphs; initialize both.
   nativeConfig.setRuntimeConfigSnapshot(config, config);
   fixtureConfig.setRuntimeConfigSnapshot(config, config);
   await nativeConfig.captureRuntimeConfigAsyncReader()();
@@ -70,6 +68,10 @@ it("keeps successor sweeps and diary publication owned after another registratio
     const subagent = {
       complete: vi.fn(() => completion.promise),
       forkSession: vi.fn(async () => ({ text: "" })),
+      runForkedTurn: vi.fn(async () => ({
+        status: "refused" as const,
+        reason: "tool_policy" as const,
+      })),
       run: vi.fn(async () => ({ runId: "unused" })),
       waitForRun: vi.fn(async () => ({ status: "ok" as const })),
       getSessionMessages: vi.fn(async () => ({ messages: [] })),
@@ -99,6 +101,9 @@ it("keeps successor sweeps and diary publication owned after another registratio
       (entry) => entry.service.id === "memory-core-dreaming",
     )?.service;
     assert(service);
+    if (service?.apiVersion !== 2) {
+      throw new Error("Expected service API version 2");
+    }
     const scheduler = createTestPluginServiceScheduler();
     const context = {
       config,

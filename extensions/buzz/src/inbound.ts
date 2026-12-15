@@ -1,6 +1,6 @@
 import { normalizeURL } from "nostr-tools/utils";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   logInboundDrop,
   recordDroppedChannelInboundHistory,
   createChannelInboundEnvelopeBuilderAsync,
@@ -13,10 +13,11 @@ import {
   createChannelHistoryWindow,
   type HistoryEntry,
 } from "openclaw/plugin-sdk/reply-history";
-import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
+import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BuzzBus } from "./buzz-bus.js";
 import type { BuzzConfigInput } from "./config-schema.js";
+import { buzzIngressIdentity } from "./ingress-identity.js";
 import {
   BUZZ_DIFF_MESSAGE_KIND,
   formatBuzzMessageForAgent,
@@ -38,7 +39,7 @@ export async function handleBuzzInbound(params: {
   signal: AbortSignal;
   assertCurrent: () => void;
   historyMap: Map<string, HistoryEntry[]>;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const runtime = getBuzzRuntime();
   const { account, cfg, bus, message, signal, historyMap } = params;
@@ -51,6 +52,10 @@ export async function handleBuzzInbound(params: {
     accountId: account.accountId,
     peer: { kind: "group", id: target },
   });
+  route.sessionKey = resolveThreadSessionKeys({
+    baseSessionKey: route.sessionKey,
+    threadId: message.threadId,
+  }).sessionKey;
   const supportsTextInterpretation = message.kind !== BUZZ_DIFF_MESSAGE_KIND;
   const textMention =
     supportsTextInterpretation &&
@@ -82,7 +87,7 @@ export async function handleBuzzInbound(params: {
   const access = await runtime.channel.inbound.ingress.resolveStable({
     channelId: "buzz",
     accountId: account.accountId,
-    identity: { key: "buzz-pubkey", entryIdPrefix: "buzz-entry" },
+    identity: buzzIngressIdentity,
     subject: { stableId: message.senderPubkey },
     conversation: {
       kind: "group",
@@ -112,7 +117,6 @@ export async function handleBuzzInbound(params: {
         }
       : undefined,
   });
-  // Admission awaits policy; only the transport owner can confirm membership is still current.
   params.assertCurrent();
   const historyKey = JSON.stringify([channelId, message.threadId ?? null]);
   const historyLimit = account.config.historyLimit ?? 0;
@@ -160,7 +164,6 @@ export async function handleBuzzInbound(params: {
     }) ?? [];
   const historyEntries: HistoryEntry[] = [];
   let historyText = "";
-  // Keep the newest complete entries; count alone cannot bound model-visible context.
   for (const entry of pendingHistory.toReversed()) {
     if (!bus.directory.isMember(channelId, entry.sender)) {
       continue;
@@ -193,7 +196,7 @@ export async function handleBuzzInbound(params: {
     timestamp: new Date(message.createdAt * 1000),
     body: textForAgent,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = params.buildContext({
     channelIngress: access,
     channel: "buzz",
     accountId: route.accountId ?? account.accountId,
@@ -247,16 +250,10 @@ export async function handleBuzzInbound(params: {
     cfg,
     channel: "buzz",
     accountId: account.accountId,
-    route: {
-      agentId: route.agentId,
-      dmScope: route.dmScope,
-      sessionKey: route.sessionKey,
-    },
+    route,
     ctxPayload,
     botLoopProtection: bus.directory.isBotMember(channelId, message.senderPubkey)
       ? {
-          // Reciprocal accounts share the relay/room pair budget. Threads and
-          // sender timestamps must not let a bot reset or evade that budget.
           scopeId: `buzz:${normalizeURL(account.relayUrl)}`,
           conversationId: channelId,
           senderId: message.senderPubkey,
@@ -306,7 +303,6 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
-    // A reply may finish after another passive message arrives. Consume only this snapshot.
     const remaining = historyMap
       .get(historyKey)
       ?.filter((entry) => !consumedIds.has(entry.messageId));

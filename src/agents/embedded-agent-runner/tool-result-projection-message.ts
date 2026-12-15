@@ -31,21 +31,24 @@ function mergeProjectedToolResultMessage(
   if (cacheTtl) {
     return { ...message, content: projectedContent };
   }
-  if (getToolResultTextBlocks(message).length !== projectedText.length) {
+  const sourceTextCount = getToolResultTextBlocks(message).length;
+  if (
+    projectedText.length > sourceTextCount ||
+    (!sourceHash && projectedText.length !== sourceTextCount)
+  ) {
     return message;
   }
   let textIndex = 0;
-  const mergedContent = currentContent.map((block) => {
+  const mergedContent = currentContent.flatMap((block) => {
     if (!isRecord(block) || block.type !== "text") {
-      return block;
+      return [block];
     }
-    return Object.assign({}, block, { text: projectedText[textIndex++] });
+    const text = projectedText[textIndex++];
+    return text === undefined ? [] : [Object.assign({}, block, { text })];
   });
   return { ...message, content: mergedContent };
 }
 
-// Source and replacement content are both weak identities. A policy change selects
-// different content; key/hash/mode still guard the envelope's exact replay identity.
 const projectedToolResults = new WeakMap<
   AgentMessage,
   WeakMap<
@@ -59,7 +62,6 @@ const projectedToolResults = new WeakMap<
   >
 >();
 
-/** Merge admitted result bytes with canonical metadata without retaining mutable inputs. */
 export function projectToolResultMessage(
   source: AgentMessage,
   projected: ToolResultPromptProjection,
@@ -87,7 +89,6 @@ export function projectToolResultMessage(
     projected.cacheTtl,
   );
   if (key && projected.cacheTtl && message !== source) {
-    // Carry canonical identity through content edits, including duplicate or absent tool ids.
     message = Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key });
   }
   if (immutable) {

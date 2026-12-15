@@ -34,6 +34,22 @@ import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 export const NPM_PACKAGE_PRODUCER_WORKFLOW = ".github/workflows/openclaw-npm-preflight.yml";
 export const PREPARED_NPM_BUNDLE_SCHEMA = "openclaw.prepared-npm-bundle/v1";
 export const QUALIFIED_NPM_PREFLIGHT_SCHEMA = "openclaw.qualified-npm-preflight/v1";
+export const SEALED_NPM_PREFLIGHT_SCHEMA = "openclaw.sealed-npm-preflight/v1";
+const BUILD_ONLY_VALIDATION = Object.freeze({
+  mode: "build-only",
+  skipped: Object.freeze(["source", "sdk", "dependencies", "contents"]),
+});
+
+export function isBuildOnlyNpmPreflight(manifest) {
+  return (
+    manifest?.version === 4 &&
+    isDeepStrictEqual(manifest.validation, BUILD_ONLY_VALIDATION) &&
+    !Object.hasOwn(manifest, "qualificationProofs") &&
+    !Object.hasOwn(manifest, "pluginSdkApi") &&
+    !Object.hasOwn(manifest, "dependencyEvidenceDir") &&
+    !Object.hasOwn(manifest, "dependencyEvidenceManifest")
+  );
+}
 export const NPM_SOURCE_CHECK_SCHEMA = "openclaw.npm-source-check/v1";
 export const NPM_QUALIFICATION_PROOF_SCHEMA = "openclaw.npm-qualification-proof/v1";
 const PACKAGE_MANIFEST_SCHEMA = "openclaw.npm-package-bundle/v1";
@@ -54,8 +70,6 @@ const CALLER_WORKFLOWS = new Set([
 const CORE_PACKAGES = CORE_PACKAGE_POLICY.map((entry) => entry.name);
 const MAX_TARBALL_BYTES = 192 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
-// SDK evidence embeds complete declaration diffs, which have exceeded 16 MiB.
-// Qualified manifests carry that evidence; raw package descriptors do not.
 const MAX_SDK_EVIDENCE_BYTES = 32 * 1024 * 1024;
 
 function requireMatch(value, pattern, label) {
@@ -248,8 +262,6 @@ function githubResponse(raw) {
 }
 
 function readCurrentProducerJob(repository, jobId, runGh) {
-  // Fit one primary quota reset inside the producer's six-hour job / 350-minute
-  // artifact wait. Only this read retries; shared identity/mutation transport does not.
   const deadline = performance.now() + 65 * 60_000;
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -283,7 +295,6 @@ function readCurrentProducerJob(repository, jobId, runGh) {
       const delay = directives.length
         ? Math.max(1000, ...directives.map((at) => at - Date.now()))
         : 60_000 * 2 ** attempt;
-      // Never truncate a server delay to fit the budget or extend the 60s gh timeout.
       if (attempt >= 3 || delay + 60_000 > deadline - performance.now()) {
         throw new Error(
           `Current npm producer metadata rate-limit recovery exhausted (HTTP ${status}).`,
@@ -293,7 +304,6 @@ function readCurrentProducerJob(repository, jobId, runGh) {
       console.error(
         `Current npm producer metadata throttled (HTTP ${status}); retrying in ${Math.ceil(delay / 1000)}s.`,
       );
-      // This owner is a synchronous CLI; keep its producer validation synchronous too.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     }
   }
@@ -316,8 +326,6 @@ function jobExecution(job) {
   ]);
 }
 
-// Failed-job reruns list each retained green job again under the new attempt
-// with a fresh job ID; the copy keeps the original execution timestamps.
 export function sameJobExecution(left, right) {
   return (
     Boolean(left.started_at && left.completed_at) && jobExecution(left) === jobExecution(right)
@@ -331,7 +339,6 @@ function readAttemptJobs(repository, producer, runGh) {
       repository,
       `actions/runs/${producer.runId}/attempts/${producer.runAttempt}/jobs?per_page=100&page=${page}`,
       runGh,
-      // Keep the execution fields sameJobExecution compares.
       "{total_count,jobs:[.jobs[] | {id,name,run_id,run_attempt,head_sha,status,conclusion,started_at,completed_at,steps:[(.steps // [])[] | {number,name,status,conclusion,started_at,completed_at}]}]}",
     );
     if (
@@ -425,7 +432,6 @@ export function verifyNpmBundleProducer({
     throw new Error("npm bundle requires its unique exact completed producer job.");
   }
   if (!requireCompletedParent) {
-    // Qualification retries can consume a successful job from a failed attempt.
     return { run, job };
   }
 
@@ -439,9 +445,6 @@ export function verifyNpmBundleProducer({
   ) {
     throw new Error("npm publication requires a successful producer parent.");
   }
-  // Failed-job reruns retain green jobs. A later receipt-only retry may make
-  // the parent successful without recreating this descriptor or package, but
-  // a later execution of this same job supersedes its earlier proof.
   for (let attempt = Number(producer.runAttempt) + 1; attempt <= currentAttempt; attempt += 1) {
     const jobs = readAttemptJobs(repository, { ...producer, runAttempt: String(attempt) }, runGh);
     if (
@@ -581,11 +584,9 @@ export async function downloadPreparedNpmBundle({
   if (npmDistTag !== undefined && manifest.npmDistTag !== npmDistTag) {
     throw new Error("Prepared npm bundle dist-tag mismatch.");
   }
-  // Candidate acceptance binds source bytes; qualification also pins the publication tag.
   if (releaseTag && manifest.releaseTag !== releaseTag) {
     throw new Error("Prepared npm bundle release tag mismatch.");
   }
-  // Validate the complete archive before any bytes become consumer input.
   mkdirSync(outputDir, { recursive: true });
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("Prepared npm bundle destination must be empty.");
@@ -748,7 +749,6 @@ function resolveCurrentProducer(env, jobName, runGh = runReleaseToolingGh) {
     runAttempt: env.GITHUB_RUN_ATTEMPT,
     jobId: decimal(String(context.check_run_id ?? ""), "current job ID"),
     jobName,
-    // Job context names the reusable owner; github.workflow_ref names its caller.
     producerWorkflowPath: NPM_PACKAGE_PRODUCER_WORKFLOW,
   };
   validateProducer(producer, {
@@ -804,8 +804,6 @@ function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   }
   try {
     prepareRoot?.();
-    // Bundled dependencies require the hoisted linker. Root bytes are already
-    // sealed after prepack; other packages keep their pack hooks enabled.
     execFileSync(
       "pnpm",
       [
@@ -833,8 +831,6 @@ export function prepareNpmPackageBundle({
   producer,
   sanitizeRootDeclarations = (distRoot) => {
     const toolingScriptsDir = dirname(fileURLToPath(import.meta.url));
-    // Frozen candidates can own an older compiler API. The release tooling
-    // parses candidate text with its pinned parser, matching other frozen-target checks.
     execFileSync(
       process.execPath,
       [
@@ -872,9 +868,6 @@ export function prepareNpmPackageBundle({
   runPack = (directory, destination) => runPackagePack(directory, destination, releaseRef),
   runRootPack = (directory, destination) =>
     runPackagePack(directory, destination, releaseRef, () => {
-      // Frozen prepack hooks may rebuild dist even when preparation already ran.
-      // Sanitize the final declarations and refresh their hashes, then disable
-      // pack hooks so those exact bytes and inventory stay sealed.
       sanitizeRootDeclarations(join(directory, "dist"));
       refreshRootDistInventory(directory);
     }),
@@ -884,7 +877,6 @@ export function prepareNpmPackageBundle({
     releaseRef,
     releaseTag: requestedReleaseTag,
   });
-  // A correction may retain base-version bytes only at the exact published base source.
   if (
     baseTag &&
     execFileSync("git", ["-C", sourceDir, "rev-parse", "--verify", `${baseTag}^{commit}`], {
@@ -897,7 +889,6 @@ export function prepareNpmPackageBundle({
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("npm package output directory must be empty.");
   }
-  // Preserve non-root installs before hashing; qualified consumers never rewrite the archive.
   normalizePackModes(sourceDir);
   const pack = (directory, packageName, packer = runPack) => {
     const before = new Set(readdirSync(outputDir));
@@ -983,7 +974,9 @@ export function describeNpmBundle({ directory, artifact, qualified = false }) {
   };
   if (qualified) {
     return {
-      schema: QUALIFIED_NPM_PREFLIGHT_SCHEMA,
+      schema: isBuildOnlyNpmPreflight(manifest)
+        ? SEALED_NPM_PREFLIGHT_SCHEMA
+        : QUALIFIED_NPM_PREFLIGHT_SCHEMA,
       ...shared,
       preparedBundle: manifest.preparedBundle,
     };
@@ -1002,6 +995,22 @@ export function describeNpmBundle({ directory, artifact, qualified = false }) {
   };
 }
 
+/**
+ * @param {{
+ *   descriptor: ReturnType<typeof describeNpmBundle>,
+ *   producer: Parameters<typeof verifyNpmBundleProducer>[0]["producer"],
+ *   inputDir: string,
+ *   outputDir: string,
+ *   sourceCheck?: unknown,
+ *   sdkProof?: unknown,
+ *   dependencyProof?: unknown,
+ *   contentsProof?: unknown,
+ *   validationMode?: "full" | "build-only",
+ *   token?: string,
+ *   runGh?: typeof runReleaseToolingGh,
+ *   fetchImpl?: typeof fetch,
+ * }} options
+ */
 export async function qualifyNpmPackageBundle({
   descriptor,
   inputDir,
@@ -1011,10 +1020,21 @@ export async function qualifyNpmPackageBundle({
   sdkProof,
   dependencyProof,
   contentsProof,
+  validationMode = "full",
   token,
   runGh = runReleaseToolingGh,
   fetchImpl,
 }) {
+  if (!["full", "build-only"].includes(validationMode)) {
+    throw new Error("Unsupported npm bundle validation mode.");
+  }
+  const buildOnly = validationMode === "build-only";
+  if (
+    buildOnly &&
+    [sourceCheck, sdkProof, dependencyProof, contentsProof].some((value) => value !== undefined)
+  ) {
+    throw new Error("Build-only npm bundles must not claim validation proofs.");
+  }
   validateProducer(producer, {
     repository: descriptor.producer.repository,
     toolingSha: descriptor.producer.workflowSha,
@@ -1039,34 +1059,38 @@ export async function qualifyNpmPackageBundle({
   );
   const prepared = verifyPreparedNpmBundleFiles({ descriptor, files });
   const { repository, workflowSha: toolingSha } = descriptor.producer;
-  verifyNpmSourceCheck({
-    descriptor: sourceCheck,
-    repository,
-    sourceSha: descriptor.source.sha,
-    toolingSha,
-    runGh,
-  });
-  // Independent checks may overlap; only this join can mint publishable qualification.
-  // Authenticate every completed job and its exact bytes before creating the output.
-  const [sdkFiles, dependencyFiles] = await Promise.all(
-    [
-      ["sdk", sdkProof],
-      ["dependencies", dependencyProof],
-      ["contents", contentsProof],
-    ].map(([kind, proof]) =>
-      verifyNpmQualificationProof({
-        proof,
-        kind,
-        descriptor,
-        manifest: prepared,
-        token,
-        runGh,
-        fetchImpl,
-      }),
-    ),
-  );
-  const pluginSdkApi = JSON.parse(sdkFiles.get("plugin-sdk-api-release-evidence.json"));
-  if (!dependencyFiles.has("dependency-evidence-manifest.json")) {
+  if (!buildOnly) {
+    verifyNpmSourceCheck({
+      descriptor: sourceCheck,
+      repository,
+      sourceSha: descriptor.source.sha,
+      toolingSha,
+      runGh,
+    });
+  }
+  const [sdkFiles, dependencyFiles] = buildOnly
+    ? []
+    : await Promise.all(
+        [
+          ["sdk", sdkProof],
+          ["dependencies", dependencyProof],
+          ["contents", contentsProof],
+        ].map(([kind, proof]) =>
+          verifyNpmQualificationProof({
+            proof,
+            kind,
+            descriptor,
+            manifest: prepared,
+            token,
+            runGh,
+            fetchImpl,
+          }),
+        ),
+      );
+  const pluginSdkApi = buildOnly
+    ? undefined
+    : JSON.parse(sdkFiles.get("plugin-sdk-api-release-evidence.json"));
+  if (!buildOnly && !dependencyFiles.has("dependency-evidence-manifest.json")) {
     throw new Error("Dependency qualification proof is missing its manifest.");
   }
   mkdirSync(outputDir, { recursive: true });
@@ -1076,34 +1100,46 @@ export async function qualifyNpmPackageBundle({
   for (const entry of packageInventory(descriptor)) {
     writeFileSync(join(outputDir, entry.tarballName), files.get(entry.tarballName));
   }
-  for (const [kind, evidenceFiles] of [
-    ["sdk", sdkFiles],
-    ["dependencies", dependencyFiles],
-  ]) {
-    const evidenceDir = join(inputDir, "qualification", kind);
-    mkdirSync(evidenceDir, { recursive: true });
-    for (const [name, bytes] of evidenceFiles) {
-      writeFileSync(join(evidenceDir, name), bytes, { flag: "wx" });
+  if (!buildOnly) {
+    for (const [kind, evidenceFiles] of [
+      ["sdk", sdkFiles],
+      ["dependencies", dependencyFiles],
+    ]) {
+      const evidenceDir = join(inputDir, "qualification", kind);
+      mkdirSync(evidenceDir, { recursive: true });
+      for (const [name, bytes] of evidenceFiles) {
+        writeFileSync(join(evidenceDir, name), bytes, { flag: "wx" });
+      }
     }
   }
-  cpSync(join(inputDir, "qualification", "dependencies"), join(outputDir, "dependency-evidence"), {
-    recursive: true,
-  });
+  if (!buildOnly) {
+    cpSync(
+      join(inputDir, "qualification", "dependencies"),
+      join(outputDir, "dependency-evidence"),
+      {
+        recursive: true,
+      },
+    );
+  }
   const { schema: _schema, producer: _producer, ...identity } = prepared;
   const manifest = {
-    version: 3,
+    version: buildOnly ? 4 : 3,
     producer,
     preparedBundle: descriptor,
-    qualificationProofs: {
-      sourceCheck,
-      sdk: sdkProof,
-      dependencies: dependencyProof,
-      contents: contentsProof,
-    },
     ...identity,
-    pluginSdkApi,
-    dependencyEvidenceDir: "dependency-evidence",
-    dependencyEvidenceManifest: "dependency-evidence/dependency-evidence-manifest.json",
+    ...(buildOnly
+      ? { validation: BUILD_ONLY_VALIDATION }
+      : {
+          qualificationProofs: {
+            sourceCheck,
+            sdk: sdkProof,
+            dependencies: dependencyProof,
+            contents: contentsProof,
+          },
+          pluginSdkApi,
+          dependencyEvidenceDir: "dependency-evidence",
+          dependencyEvidenceManifest: "dependency-evidence/dependency-evidence-manifest.json",
+        }),
   };
   writeJson(join(outputDir, "preflight-manifest.json"), manifest);
   writeFileSync(join(outputDir, "release-tag.txt"), `${manifest.releaseTag}\n`);
@@ -1200,16 +1236,17 @@ async function main() {
       },
       preparedBundle: values.descriptor ? readJson(values.descriptor) : undefined,
     });
-  } else if (command === "qualify") {
+  } else if (command === "qualify" || command === "seal") {
     result = await qualifyNpmPackageBundle({
       descriptor: readJson(values.descriptor),
       inputDir: resolve(values["input-dir"]),
       outputDir: resolve(values["output-dir"]),
       producer: resolveCurrentProducer(process.env, VERIFY_JOB_NAME),
-      sourceCheck: readJson(values["source-check"]),
-      sdkProof: readJson(values["sdk-proof"]),
-      dependencyProof: readJson(values["dependency-proof"]),
-      contentsProof: readJson(values["contents-proof"]),
+      validationMode: command === "seal" ? "build-only" : "full",
+      sourceCheck: command === "seal" ? undefined : readJson(values["source-check"]),
+      sdkProof: command === "seal" ? undefined : readJson(values["sdk-proof"]),
+      dependencyProof: command === "seal" ? undefined : readJson(values["dependency-proof"]),
+      contentsProof: command === "seal" ? undefined : readJson(values["contents-proof"]),
       token: process.env.GH_TOKEN,
     });
   } else if (command === "describe" || command === "describe-qualified") {
@@ -1226,7 +1263,7 @@ async function main() {
     });
   } else {
     throw new Error(
-      "Usage: npm-prepared-bundle.mjs <prepare|download|proof|qualify|describe|describe-qualified> [options]",
+      "Usage: npm-prepared-bundle.mjs <prepare|download|proof|qualify|seal|describe|describe-qualified> [options]",
     );
   }
   if (process.env.GITHUB_OUTPUT) {

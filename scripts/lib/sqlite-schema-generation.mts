@@ -21,7 +21,11 @@ function storeReaderName(store: string, kind: "Catalog" | "Fingerprint"): string
   return `readSqlite${store.replace(/(^|-)([a-z])/gu, (_, _prefix, letter: string) => letter.toUpperCase())}${kind}`;
 }
 
-function emitStoreCatalogs(store: string, catalogs: GeneratedCatalog[]) {
+function emitStoreCatalogs(
+  store: string,
+  catalogs: GeneratedCatalog[],
+  history: Readonly<Record<string, string>>,
+) {
   const tables: SqliteSchemaCatalog["tables"][number][] = [];
   const tableIndexes = new Map<string, number>();
   const fullCatalogs: Record<string, { tables: number[]; views: SqliteSchemaCatalog["views"] }> =
@@ -40,7 +44,24 @@ function emitStoreCatalogs(store: string, catalogs: GeneratedCatalog[]) {
     fullCatalogs[hash] = { tables: references, views: catalog.views };
     return `// ${aliases.join(", ")}\n${JSON.stringify(hash)}: ${JSON.stringify([id, fingerprint, references, catalog.views.map(({ name }) => name)])}`;
   });
-  // Share table/index names across fragments without loading any full catalog facts.
+  const historicalEntries: string[] = [];
+  const byFingerprint = new Map(catalogs.map((catalog) => [catalog.fingerprint, catalog]));
+  for (const [hash, fingerprint] of Object.entries(history)) {
+    if (fullCatalogs[hash]) {
+      continue;
+    }
+    const current = byFingerprint.get(fingerprint);
+    if (!current) {
+      throw new Error(`Missing equivalent ${store} SQLite catalog for historical hash ${hash}`);
+    }
+    fullCatalogs[hash] = fullCatalogs[current.hash]!;
+    historicalEntries.push(
+      `${JSON.stringify(hash)}: fingerprints[${JSON.stringify(current.hash)}]`,
+    );
+  }
+  const emitHistoricalReferences = historicalEntries.length
+    ? `\nObject.assign(fingerprints, {\n${historicalEntries.join(",\n")}\n});\n`
+    : "";
   const tableNames = tables.map((table) => [
     table.name,
     table.indexes.filter(({ origin }) => origin === "c").map(({ name }) => name),
@@ -48,7 +69,7 @@ function emitStoreCatalogs(store: string, catalogs: GeneratedCatalog[]) {
   return {
     json: `${JSON.stringify({ tables, catalogs: fullCatalogs })}\n`,
     module: `${GENERATED_HEADER}
-import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 ${CATALOG_TYPE_IMPORT}
 import type { GeneratedSqliteFingerprint } from "../../infra/sqlite-schema-fingerprint.js";
 
@@ -57,7 +78,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = ${JSON.str
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
 ${entries.join(",\n")}
 };
-
+${emitHistoricalReferences}
 type CatalogData = {
   tables: SqliteSchemaCatalog["tables"];
   catalogs: Record<string, { tables: number[]; views: SqliteSchemaCatalog["views"] }>;
@@ -81,7 +102,8 @@ export function ${storeReaderName(store, "Catalog")}(hash: string): SqliteSchema
   if (!fingerprints[hash]) {
     return undefined;
   }
-  data ??= JSON.parse(readFileSync(new URL("./sqlite-${store}-catalogs.json", import.meta.url), "utf8")) as CatalogData; // SAFETY: Emitted with this loader from typed native catalog facts.
+  // Module loading keeps lazy assets on the updater's retained generation after activation.
+  data ??= createRequire(import.meta.url)("./sqlite-${store}-catalogs.json") as CatalogData; // SAFETY: Emitted with this loader from typed native catalog facts.
   const catalog = data.catalogs[hash]!;
   return { tables: catalog.tables.map((index) => data!.tables[index]!), views: catalog.views };
 }
@@ -89,10 +111,10 @@ export function ${storeReaderName(store, "Catalog")}(hash: string): SqliteSchema
   };
 }
 
-/** Evaluate declared or computed DDL only at build time; owners can initialize extensions first. */
 export async function generateSqliteSchemaCatalogs(
   inputs: readonly SqliteSchemaInput[],
   repoRoot: string,
+  historicalCatalogs: Readonly<Record<string, Readonly<Record<string, string>>>> = {},
 ): Promise<Record<string, string>> {
   const { DatabaseSync } = await import("node:sqlite");
   const grouped = new Map<string, GeneratedCatalog[]>();
@@ -134,7 +156,7 @@ export async function generateSqliteSchemaCatalogs(
   const stores = [...grouped.keys()];
   for (const store of stores) {
     const file = `sqlite-${store}-catalogs.ts`;
-    const emitted = emitStoreCatalogs(store, grouped.get(store)!);
+    const emitted = emitStoreCatalogs(store, grouped.get(store)!, historicalCatalogs[store] ?? {});
     files[file] = formatGeneratedModule(emitted.module, {
       repoRoot,
       outputPath: file,

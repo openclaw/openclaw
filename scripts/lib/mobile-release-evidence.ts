@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
@@ -29,9 +30,36 @@ function git(source: Source, ...args: string[]): string {
     cwd: source.rootDir,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: Math.min(30_000, remaining),
+    timeout: args[0] === "fetch" ? remaining : Math.min(30_000, remaining),
     maxBuffer: 32 * 1024 * 1024,
   });
+}
+
+function completeRangeHistory(source: Source, baseline: string): void {
+  const shallowPath = path.resolve(
+    source.rootDir,
+    git(source, "rev-parse", "--git-path", "shallow").trim(),
+  );
+  let deepen = 128;
+  while (existsSync(shallowPath)) {
+    const boundaries = new Set(readFileSync(shallowPath, "utf8").trim().split("\n"));
+    const unique = git(source, "rev-list", `${baseline}...${source.source}`).trim().split("\n");
+    if (!unique.some((sha) => boundaries.has(sha))) {
+      return;
+    }
+    git(
+      source,
+      "fetch",
+      "--no-tags",
+      "--refmap=",
+      "--filter=blob:none",
+      `--deepen=${deepen}`,
+      "origin",
+      source.source,
+      baseline,
+    );
+    deepen *= 2;
+  }
 }
 
 function roots(platform: Platform): string[] {
@@ -62,7 +90,6 @@ function relevantFile(file: string, platform: Platform): boolean {
     !/(?:CHANGELOG|AGENTS|README|VERSIONING|LICENSE|THIRD_PARTY|release-notes|^tests?\.)/iu.test(
       path.basename(file),
     ) &&
-    // Generated protocol declarations describe transport, not available app features.
     !file.endsWith("/OpenClawProtocol/GatewayModels.swift") &&
     /\.(?:swift|m|mm|h|rs|kt|java|xml|plist|json|html|css|js|ts|strings|xcstrings|entitlements|yml|yaml)$/u.test(
       file,
@@ -165,7 +192,9 @@ export function collectReleaseInventory(source: Source): ReleaseInventory {
   if (JSON.stringify(files).length > 80_000) {
     throw new Error("Release-note file inventory exceeds its selection budget.");
   }
-  // History is a discovery hint only. Selected claims must survive the endpoint diff.
+  if (source.baseline && files.length) {
+    completeRangeHistory(source, source.baseline);
+  }
   const commits =
     source.baseline && files.length
       ? git(
@@ -201,7 +230,6 @@ function excerpt(text: string, focus: string[], limit: number): string {
   const matches = lines.flatMap((line, index) =>
     focus.some((term) => line.toLowerCase().includes(term.toLowerCase())) ? [index] : [],
   );
-  // Keep explicit line positions and omission markers; excerpts never imply complete coverage.
   for (const center of [...matches, ...lines.map((_, index) => index)]) {
     for (let index = Math.max(0, center - 3); index < Math.min(lines.length, center + 4); index++) {
       selected.add(index);

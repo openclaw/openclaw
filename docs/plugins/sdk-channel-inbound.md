@@ -71,6 +71,14 @@ replacement. Accepted control and close results still settle after revocation;
 revocation blocks the next effect. The optional callback preserves existing
 callers that do not carry channel-request authority.
 
+Results from `resolveCommandAuthorization(...)` and the preferred
+`await resolveCommandAuthorizationAsync(...)` also expose
+`assertAuthorizedCurrent?: () => void`. This rechecks the original command
+admission against current command policy; `isAuthorizedSender` remains an
+admission snapshot. Retain this callback across awaited preparation and recheck
+it before a command effect, including for non-owner senders. It does not grant
+ownership or replace channel, pairing, or `assertOwnerCurrent` checks.
+
 For intentional skips, `logInboundDrop({ log, channel, reason, target?, onceKey?, hint? })`
 formats a diagnostic through the supplied logger. Use a default-level logger and
 an actionable `hint` for mention-gated groups. Set `onceKey` to an account/conversation
@@ -154,6 +162,11 @@ Promise or thenable. The host waits for that result for both admission and
 completion, preserving same-key ordering and rejection handling. No removal date
 has been announced for this runtime compatibility path.
 
+When an authorized Stop makes your channel drop the sender's pending batched
+messages (for example with `cancelKey`), set `MsgContext.CommandCancelledQueuedCount`
+on the Stop's context to the number of messages dropped (`onCancel` receives them).
+The Stop reply then reports them as cancelled queued messages. Leave it unset otherwise.
+
 ## Platform-selected history windows
 
 When the platform owns recent history, pass the selected entries as
@@ -172,6 +185,33 @@ For plaintext context, `buildHistoryContext(...)` and
 `buildHistoryContextFromEntries(...)` from `openclaw/plugin-sdk/reply-history`
 also accept `historyKind: "recent"`. Their default `"pending"` framing is
 unchanged; use these helpers instead of inventing command-sensitive markers.
+
+For pending channel history, call `createChannelHistoryWindow(...).capture(...)`
+when assembling context, before asynchronous work. The factory return type
+guarantees `capture`; the existing `ChannelHistoryWindow` type still accepts
+implementations of the original five methods. Capture returns a snapshot of
+recording handles, each exposing its current row as `entry`. Filter those handles
+alongside any channel-specific context selection, then pass them as
+`history.capturedEntries` to the turn finalizer, or as `capturedEntries` to the
+window's `clear(...)` at the channel's existing settlement boundary. A handle
+keeps its recording identity when deferred media replaces its row; recording the
+same caller object again creates a separate identity. Only captured recordings
+are removed, so later messages remain available to the next turn. Do not recreate
+handles from copied `InboundHistory` projections or read the live map again at
+settlement. Calling `capture(...)` enables recording-aware handling for the
+whole current window, including pending media. That handling stays attached to
+its pending callbacks after a full clear or a new window. Callers that never
+capture retain the legacy media-recording behavior. Use captured handles with
+`clear(...)` to remove particular recordings. Within a capture-managed window,
+a raw array edit cannot distinguish occurrences that contain the same caller
+object. If a helper observes fewer identical occurrences, old captures and
+deferred media callbacks are not applied to those ambiguous survivors. Raw
+edits that restore the same sequence cannot be detected; use the recording
+helpers when reusing caller objects.
+An empty capture consumes nothing;
+omitting the field retains the legacy whole-window clear for older plugins and
+intentional window replacement. This does not change when success, failure, or
+delivery causes a channel to consume history.
 
 ## Agent group dispatch
 

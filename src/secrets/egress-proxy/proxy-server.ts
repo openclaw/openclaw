@@ -1,16 +1,11 @@
 import { randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import fs from "node:fs";
-import {
-  createServer as createHttpServer,
-  type ServerResponse,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-} from "node:http";
+import type { ServerResponse, IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
 import net, { type Socket } from "node:net";
 import path from "node:path";
 import { Readable, type Duplex, type Writable } from "node:stream";
-import { createSecureContext, createServer as createTlsServer, rootCertificates } from "node:tls";
+import { createSecureContext, createServer as createTlsServer, getCACertificates } from "node:tls";
 import { URL } from "node:url";
 import {
   createNodeProxyAgent,
@@ -30,11 +25,16 @@ import {
   type SecretEgressCertificateStatus,
   type SecretEgressTlsContext,
 } from "./certificates.js";
+import {
+  connectTargetOrigin,
+  isLiteralLoopbackHost,
+  startsWithTlsHandshake,
+} from "./connect-tunnel.js";
 import { createSecretEgressProxyEnvironment } from "./environment.js";
 import {
+  createRequestServer,
   createSecretEgressBodyBudget,
   forwardSecretEgressRequest,
-  handleUpgradeRequest,
   REFUSAL_BODY,
   sendHttpRefusal,
   type RequestHandler,
@@ -204,10 +204,9 @@ function substituteRequest(params: {
     if (!containsSecretSentinel(credentials)) {
       return value;
     }
-    // Buffer's decoder is permissive. Accept only canonical UTF-8 credentials.
     const canonical = bytes.toString("base64");
     if (
-      (basic[2].includes("=") ? canonical : canonical.replace(/=+$/u, "")) !== basic[2] ||
+      (basic[2].includes("=") ? canonical : canonical.replace(/[=]+$/u, "")) !== basic[2] ||
       !Buffer.from(credentials, "utf8").equals(bytes) ||
       !credentials.includes(":") ||
       // oxlint-disable-next-line no-control-regex -- Basic credentials prohibit C0 controls and DEL.
@@ -233,7 +232,6 @@ function substituteRequest(params: {
   return { target, headers: output, substituted };
 }
 
-/** Starts one authenticated, loopback-only substitution proxy. */
 export async function startSecretEgressProxyServer(params: {
   caDir: string;
   allowedHosts?: readonly string[];
@@ -243,21 +241,16 @@ export async function startSecretEgressProxyServer(params: {
 }): Promise<SecretEgressProxyHandle> {
   const certificates = await createSecretEgressCertificates(params.caDir);
   const { caPem } = certificates;
-  // Adopt the released emSign ECC G3 root removal for PEM consumers too:
-  // https://github.com/rustls/webpki-roots/releases/tag/v%2F1.0.10
-  // Runtime verifier blocks do not survive exporting tls.rootCertificates.
   const trustedCertificates = [
-    ...rootCertificates.filter(
+    caPem,
+    ...[...new Set([...getCACertificates("bundled"), ...getCACertificates("default")])].filter(
       (pem) =>
         new X509Certificate(pem).fingerprint256 !==
         "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
     ),
-    caPem,
   ];
   const trustBundlePath = path.join(params.caDir, "trust-bundle.pem");
   fs.writeFileSync(trustBundlePath, trustedCertificates.join("\n"), { mode: 0o644 });
-  // The CA set is immutable for this proxy lifetime. A new proxy owns new trust;
-  // leaf renewal does not change it. Share only parsed CAs across process grants.
   const upstreamTlsOptions = {
     secureContext: createSecureContext({ ca: trustedCertificates }),
     keepAlive: true,
@@ -285,19 +278,14 @@ export async function startSecretEgressProxyServer(params: {
       registered.resources.add(resource);
       resource.once("close", () => registered.resources.delete(resource));
       const wasFlowing = resource instanceof Readable && resource.readableFlowing === true;
-      // A shared revocation can precede its cleanup message. Fence every stream
-      // before its pipe listeners hand another chunk to HTTP, TLS, or a tunnel.
       resource.prependListener("data", () => {
         if (!registered.isActive()) {
           revokeRegistration(registered);
         }
       });
-      // Installing a guard must not drain queued WebSocket frames before pipe().
       if (resource instanceof Readable && !wasFlowing) {
         resource.pause();
       }
-      // Revocation aborts HTTP/TLS streams as well as raw sockets. Their expected
-      // reset errors must stay local instead of becoming uncaught Gateway errors.
       resource.on("error", () => resource.destroy());
     }
     if (!registered.isActive()) {
@@ -361,14 +349,15 @@ export async function startSecretEgressProxyServer(params: {
   const parseRequestTarget = (
     request: IncomingMessage,
     response: ServerResponse,
-    base?: string,
+    base?: URL,
   ): { target: URL; host: string } | undefined => {
     try {
       const target = new URL(request.url ?? "/", base);
+      if (base && target.origin !== base.origin) {
+        throw new Error("Request target differs from CONNECT origin");
+      }
       return { target, host: normalizeHostname(target.hostname) };
     } catch {
-      // URL accepts hostnames our exact-host policy rejects. Both checks must
-      // stay inside refusal handling for direct requests and decrypted tunnels.
       auditUnsubstitutedRequest("unknown", "upstream-error");
       sendHttpRefusal(response, 400);
       request.resume();
@@ -402,12 +391,10 @@ export async function startSecretEgressProxyServer(params: {
       return;
     }
     const { host } = forward;
-    // Decide from the literal target, never DNS: remote names must not gain
-    // cleartext forwarding just because an answer happens to be loopback.
     const loopbackHttp =
       forward.allowLoopbackHttp &&
       forward.target.protocol === "http:" &&
-      (host === "localhost" || host === "::1" || (net.isIPv4(host) && host.startsWith("127.")));
+      isLiteralLoopbackHost(host);
     if (forward.target.protocol !== "https:" && !loopbackHttp) {
       auditUnsubstitutedRequest(host, "non-https-request");
       sendHttpRefusal(forward.response);
@@ -459,6 +446,27 @@ export async function startSecretEgressProxyServer(params: {
     });
   };
 
+  const tunnelRequestHandler = (
+    scheme: "http" | "https",
+    target: ConnectTarget,
+    registered: RegisteredProcess,
+  ): RequestHandler => {
+    const origin = new URL(connectTargetOrigin(scheme, target));
+    return (request, response, upgrade) => {
+      const parsed = parseRequestTarget(request, response, origin);
+      if (parsed) {
+        forwardRequest({
+          request,
+          response,
+          ...parsed,
+          registered,
+          upgrade,
+          allowLoopbackHttp: scheme === "http" && !upgrade,
+        });
+      }
+    };
+  };
+
   const tlsServerFor = (target: ConnectTarget, registered: RegisteredProcess) => {
     const key = `${target.hostname}:${target.port}`;
     let context = registered.tlsServers.get(key);
@@ -467,29 +475,14 @@ export async function startSecretEgressProxyServer(params: {
         hostname: target.hostname,
         isActive: registered.isActive,
         createServer: (leaf) => {
-          const handleRequest: RequestHandler = (request, response, upgrade) => {
-            const parsed = parseRequestTarget(
-              request,
-              response,
-              `https://${target.hostname}${target.port === 443 ? "" : `:${target.port}`}`,
-            );
-            if (parsed) {
-              forwardRequest({ request, response, ...parsed, registered, upgrade });
-            }
-          };
-          const httpServer = createHttpServer(handleRequest).on(
-            "upgrade",
-            (request, _socket, head) => handleUpgradeRequest(handleRequest, request, head),
-          );
+          const httpServer = createRequestServer(tunnelRequestHandler("https", target, registered));
           const tlsServer = createTlsServer(leaf).on("secureConnection", (socket) => {
             ownResource(registered, socket);
             httpServer.emit("connection", socket);
+            socket.resume();
           });
           tlsServer.on("tlsClientError", (_error, socket) => socket.destroy());
           return {
-            // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun HTTPS fix ships.
-            // TODO(bun): Remove the split TLS/HTTP endpoint once Bun ships
-            // https://github.com/oven-sh/bun/pull/42594.
             acceptConnection: (socket) => tlsServer.emit("connection", socket),
             close: () => {
               tlsServer.close();
@@ -532,16 +525,11 @@ export async function startSecretEgressProxyServer(params: {
       allowLoopbackHttp: !upgrade,
     });
   };
-  const proxy = createHttpServer(handleProxyRequest).on("upgrade", (request, _socket, head) =>
-    handleUpgradeRequest(handleProxyRequest, request, head),
-  );
+  const proxy = createRequestServer(handleProxyRequest);
 
   proxy.on("connection", (socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    // The proxy runs inside the Gateway process, so an unhandled socket 'error' would
-    // take the Gateway down. Clients legitimately reset refused tunnels (curl does this
-    // after a 407), so peer resets are expected and must stay local to the socket.
     socket.on("error", () => {
       socket.destroy();
     });
@@ -571,8 +559,7 @@ export async function startSecretEgressProxyServer(params: {
         const abort = () => controller.abort();
         clientSocket.once("close", abort);
         try {
-          const host = net.isIPv6(target.hostname) ? `[${target.hostname}]` : target.hostname;
-          const proxyUrl = resolveEnvNodeProxyUrlForTarget(`https://${host}:${target.port}`);
+          const proxyUrl = resolveEnvNodeProxyUrlForTarget(connectTargetOrigin("https", target));
           const upstream = ownResource(
             authorization,
             proxyUrl
@@ -633,7 +620,21 @@ export async function startSecretEgressProxyServer(params: {
         if (head.length > 0) {
           clientSocket.unshift(head);
         }
-        tlsServer.acceptConnection(clientSocket);
+        const tls =
+          !isLiteralLoopbackHost(target.hostname) || (await startsWithTlsHandshake(clientSocket));
+        if (tls === null || !authorization.isActive() || clientSocket.destroyed) {
+          clientSocket.destroy();
+          return;
+        }
+        if (!tls) {
+          createRequestServer(tunnelRequestHandler("http", target, authorization)).emit(
+            "connection",
+            clientSocket,
+          );
+          clientSocket.resume();
+        } else {
+          tlsServer.acceptConnection(clientSocket);
+        }
       } catch (error) {
         if (!authorization.isActive() || clientSocket.destroyed) {
           return;
@@ -682,8 +683,6 @@ export async function startSecretEgressProxyServer(params: {
         resolveSentinel: params.resolveSentinel ?? resolveSecretSentinel,
         resources: new Set(),
         tlsServers: new Map(),
-        // Node pools by origin. Grant ownership keeps connections and TLS sessions
-        // isolated and lets revocation destroy idle sockets as well as live work.
         upstreamTlsAgent:
           createNodeProxyAgent({
             mode: "env",
@@ -693,10 +692,6 @@ export async function startSecretEgressProxyServer(params: {
         upstreamHttpAgent: createNodeProxyAgent({ mode: "env", protocol: "http" }),
       };
       registrations.add(registered);
-      // Basic is deliberately used because curl and Go net/http derive it from
-      // proxy-URL credentials. Base64 is acceptable here: loopback is the only
-      // listener, the token is process-scoped, and a process that can read it from
-      // this env can already read the sentinels that authorize substitution.
       const token = registered.token.toString("base64url");
       const proxyUrl = `http://${PROXY_AUTH_USERNAME}:${token}@127.0.0.1:${address.port}`;
       return {
@@ -716,8 +711,6 @@ export async function startSecretEgressProxyServer(params: {
         socket.destroy();
       }
       sockets.clear();
-      // The runtime removes the CA directory after stop; let already-started
-      // leaf jobs finish without ever admitting their revoked connections.
       stopPromise = Promise.all([
         new Promise<void>((resolve) => {
           proxy.close(() => resolve());

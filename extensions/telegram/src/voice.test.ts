@@ -1,4 +1,3 @@
-// Telegram tests cover voice plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { splitTelegramCaption } from "./caption.js";
 import { resolveTelegramVoiceSend } from "./voice.js";

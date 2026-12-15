@@ -31,13 +31,19 @@ restoration failure; slow startup does not undo a completed repair.
   <Accordion title="8. Gateway service migrations and cleanup hints">
     Run `openclaw doctor` interactively to review legacy gateway services (launchd/systemd/schtasks) and confirm supported cleanup. Explicit repair maintenance skips this separate cleanup flow. Removal is reported separately from installation; use `openclaw gateway install` when the intended native service is missing. Doctor can also scan for extra gateway-like services and print cleanup hints. Profile-named OpenClaw gateway services are considered first-class and are not flagged as "extra."
 
-    Cleanup previews include only legacy launchd services and recognized legacy systemd unit names in the user scope. Legacy Windows services, unrecognized Linux unit names, and services in the system scope remain findings for manual review.
+    Doctor names the services it can stop and remove. Press Enter or choose **No** to keep them. If none qualify, Doctor skips the question.
+
+    Cleanup covers only your own services. On macOS, Doctor checks what the LaunchAgent runs. A label or filename containing `clawdbot` alone does not qualify. On Linux, Doctor only offers to remove recognized legacy systemd units. Review Windows services, unrecognized Linux units, and system-wide services manually.
 
     Windows extra-service hints use read-only `schtasks /Query` inspection. Node hosts remain visible in diagnostics; discovery alone does not make a service a removal target. Unreadable unrelated Scheduled Tasks do not block discovery or test runtime preparation, regardless of whether they are running. Selected tasks, recognized OpenClaw launchers, and custom aliases with OpenClaw launcher content still report incomplete inspection when their command cannot be verified.
+
+    On Linux, if only a backup file remains in the user service directory, Doctor offers to remove just that file. It leaves any service with the same name running elsewhere alone.
 
     Linux user-service cleanup preserves the unit file if stopping or disabling the service fails. An interrupted status check does not permit file-only removal; that fallback is reported only when `systemctl` is unavailable.
 
     Permission or I/O errors while inspecting systemd units or legacy backups are not treated as missing services. Doctor reports incomplete inspection or skipped cleanup; restore access to the reported path and rerun Doctor before retrying cleanup. The service audit also reports backups it cannot inspect without exposing their contents.
+
+    An older system Gateway under another account does not block forward schema migration when its inspected environment and account home resolve to a different database. Shared state remains protected across accounts, including filesystem aliases. Manager or PAM state selectors, private filesystem mappings, and incomplete account, environment-file, or state-path inspection retain the older-service migration restriction; restore inspection access or run Doctor as the service account. This repair requires the newer CLI and does not change the installed updater or service lifecycle.
 
     On Linux, Doctor and update status recognize standard systemd `[Unit]`, `[Service]`, and `[Install]` directives, including execution and resource controls. Custom settings are reported as unchanged; unknown keys and keys in the wrong section still produce an unrecognized-setting warning. Recognition does not validate directive values or authorize replacing customized units or drop-ins.
 
@@ -109,6 +115,8 @@ restoration failure; slow startup does not undo a completed repair.
 
     This includes files declared by the bundled `bootstrap-extra-files` hook when a fresh Gateway startup would select it, provided each matched basename is one of those six (for example, `packages/core/AGENTS.md`). Other basenames are ignored. Doctor uses each agent's workspace and limits without importing or running custom hook handlers. It predicts fresh-start selection, not the previous handler generation that a running Gateway can retain after a failed hook reload.
 
+    Doctor also reports root `MEMORY.md` and `USER.md` files, and personal `users/<profile-id>/USER.md` files, that the active memory runtime classifies as `untrusted` (check `core/doctor/memory-provenance`). Automatic context excludes those files. Each finding names the file and the time and session of the last recorded tracked write; that record keeps only the latest tracked write, so it may not be the write that quarantined the file. See [Freeform edits and quarantine](/concepts/memory-provenance#freeform-edits-and-quarantine).
+
   </Accordion>
   <Accordion title="11c. Shell completion">
     Doctor checks whether tab completion is installed for the current shell (zsh, bash, fish, or PowerShell):
@@ -124,23 +132,27 @@ restoration failure; slow startup does not undo a completed repair.
     When `openclaw doctor --fix` removes a missing channel plugin, it also removes the dangling channel-scoped config that referenced that plugin: `channels.<id>` entries, heartbeat targets that named the channel, and `agents.*.models["<channel>/*"]` overrides. This prevents Gateway boot loops where the channel runtime is gone but config still asks the gateway to bind to it.
   </Accordion>
   <Accordion title="11e. Project clone shape">
-    Doctor checks stored project clones registered with `source: "cloned"`. It
-    reports the project name and path, shallow state, every
-    `remote.*.partialclonefilter` and `remote.*.promisor` key (including URL-keyed
-    twins), and `extensions.partialclone` when present. Address-like names replace
-    userinfo with `***` and omit query strings and fragments, including remote-helper
-    and scp-like addresses that are not standard URLs. Full clones produce no
-    finding. Missing or unreadable clones are reported as skipped; other projects
-    are still checked. Agent workspaces and manually registered checkouts are
-    outside this check.
+    Doctor checks stored project clones registered with `source: "cloned"` for
+    shallow history. Agent workspaces and manually registered checkouts are outside
+    this check. Full-history clones, including `blob:none` partial clones, need no
+    migration. New managed clones already have full history.
 
-    Each clone uses three local Git reads, each limited to five seconds and
-    64 KiB of captured output. Doctor does not fetch, repack, or change clone
-    configuration, even with `--fix`. Partial clones support managed-worktree
-    object prefetch, but full clones avoid missing-object and shallow-history
-    failures during checkout and snapshot restore.
+    Without `--fix`, Doctor only reports affected clones. With `--fix`, it runs
+    `git fetch --unshallow --filter=blob:none origin` under the existing project
+    checkout lifecycle lease. Busy clones are skipped immediately with a retry
+    message. Each fetch runs at lower priority with a 30-minute timeout; failures
+    are reported per clone without stopping the remaining checks. If `origin` is
+    itself shallow, Doctor reports incomplete history instead of success.
 
-    For a focused read-only report, run:
+    The migration retains blob filtering, local objects, refs, and reflogs. It
+    disables automatic maintenance, pruning, submodule recursion, and implicit
+    lazy fetching. It does not repack or expire reflogs. For clones with at least
+    1,000 packs, Doctor suggests a separate operator-run bounded repack under the
+    same lifecycle lease. Unshallowing prevents repeated history downloads; it
+    does not reclaim space from packs already accumulated.
+
+    Run `openclaw doctor --fix` with access to the clone's `origin`. For a focused
+    read-only report, run:
 
     ```bash
     openclaw doctor --lint --only core/doctor/project-clone-shape --json
@@ -148,56 +160,7 @@ restoration failure; slow startup does not undo a completed repair.
 
     The check also runs in ordinary Doctor and `--lint --all`; it is excluded
     from the default lint profile. Lint inspects the registry through Doctor's
-    private state snapshot.
-
-    Follow Doctor's printed commands in a POSIX shell with access to `origin`.
-    Stop on any failed step. For a shallow partial clone with the usual origin
-    keys, the sequence is:
-
-    ```bash
-    cd /path/to/project-clone
-    git config --unset-all remote.origin.partialclonefilter
-    git fetch --refetch --unshallow origin
-    git rev-list --objects --missing=print --all | grep '^?' | cut -c2- | git fetch origin --no-tags --no-write-fetch-head --recurse-submodules=no --stdin
-    git config --unset-all remote.origin.promisor
-    git repack -a -d
-    ```
-
-    Unset **every** reported `partialclonefilter` key before refetching, including
-    keys such as `remote.https://github.com/openclaw/openclaw.git.partialclonefilter`.
-    Omit `--unshallow` if the repository is not shallow; Git rejects that option
-    for complete history. Keep promisor settings until missing objects have been
-    fetched by ID, then unset every reported `promisor` key and, if present,
-    `extensions.partialclone` before repacking. Doctor prints exact unset commands
-    for plain remote names without `://`, `::`, or `@`. For address-like entries, follow the local lookup and
-    unset instructions before continuing; the original key may contain credentials
-    and must not be copied into shared reports. The redacted name identifies the
-    entry but is not its literal Git config key.
-
-    Git can retain `objects/pack/*.promisor` sidecars after the remote keys are
-    unset and the repository is repacked. The sidecars are harmless: OpenClaw
-    determines partial-clone repair availability from Git configuration, not from
-    those files. To remove the stale on-disk label, first confirm that the missing
-    object command below prints nothing and that `git fsck` succeeds:
-
-    ```bash
-    git rev-list --objects --missing=print --all | sed -n 's/^?//p'
-    git fsck --full
-    ```
-
-    Then move only the sidecars out of the pack directory, keeping them as a
-    recoverable backup until the next successful Doctor and managed-worktree run:
-
-    ```bash
-    promisor_marker_backup="$(git rev-parse --git-dir)/retired-promisor-markers"
-    mkdir -p "$promisor_marker_backup"
-    find "$(git rev-parse --git-dir)/objects/pack" -maxdepth 1 -type f -name '*.promisor' -exec mv -n {} "$promisor_marker_backup"/ \;
-    git fsck --full
-    ```
-
-    Rerun Doctor afterward. If history or objects remain missing, recover them
-    from the original repository. Origin may not contain local-only snapshots;
-    see [snapshot restore](/concepts/managed-worktrees#snapshots-cleanup-and-restore).
+    private state snapshot. Missing or unreadable clones are reported as skipped.
 
   </Accordion>
   <Accordion title="12. Gateway auth checks (local token)">
@@ -245,6 +208,7 @@ restoration failure; slow startup does not undo a completed repair.
     Notes:
 
     - An older installation marker does not make custom native settings safe to replace. Automatic reconciliation repairs only missing or recognized released defaults; unrecognized base-unit, LaunchAgent, or Scheduled Task settings remain unchanged with a diagnostic. Linux operator drop-ins are never rewritten.
+    - Loaded systemd drop-in files and their containing directories must not be group/world-writable. Directory mode `0700` and file mode `0600` are sufficient examples, not required modes; other modes without group/other write permission can also be safe. On `[unsafe-permissions]`, inspect the named path and its ownership first. Adjust only the affected operator-owned file or directory, preserving required settings such as `IOAccounting=yes` and all other content; otherwise involve the deployment owner. Do not change permissions recursively.
     - On macOS, reconciliation recognizes the complete default PATH generated by the 2026.4.29 installer and refreshes it to the current service PATH after backing up the definition. Added custom entries and other unrecognized values remain protected, including edits inside the generated environment file. If optional user-bin directories have changed since installation, the old PATH remains unrecognized rather than being discarded.
     - If backup or migration subprocess cleanup cannot confirm that owned work stopped, its write-custody blocker remains for the Gateway process lifetime, even after the command reports an error. Automatic maintenance does not clear it on a timeout. The deployment owner must independently verify that the work stopped before replacing the Gateway process.
     - Before service-repair consent, Doctor previews the planned runtime, entrypoint, PATH, and any recorded shutdown-budget repair. The preview names runtime and source-checkout findings the repair will retain, and repeats them after an approved repair. If no supported system Node is available, reinstall can still repair other service settings while retaining the recorded runtime; install a supported system Node and rerun Doctor to resolve that finding. A source-checkout launcher is retained when it remains the intended installation.

@@ -223,7 +223,6 @@ suite.define(() => {
         },
         "node.list": { nodes: [] },
       },
-      // Exercise the legacy /nodes alias while asserting the renamed Devices surface.
       route: "nodes",
     });
     expect(requireConnectAuth(wilfredDevices.connect)).toEqual({
@@ -234,15 +233,14 @@ suite.define(() => {
       has: wilfredDevices.page.getByText("This browser", { exact: true }),
     });
     await deviceEntry.waitFor();
-    await deviceEntry.locator("details.device-entry__details > summary").click();
+    await deviceEntry.locator(":scope > summary").click();
     const revokeButton = deviceEntry.getByRole("button", { name: "Revoke", exact: true });
     await revokeButton.waitFor({ state: "visible" });
     await revokeButton.scrollIntoViewIfNeeded();
     await captureProof(wilfredDevices.page, "wilfred-before-revoke.png");
     await revokeButton.click();
-    // Webviews without a native dialog bridge still need in-page confirmation.
     const revokeConfirm = wilfredDevices.page.locator("openclaw-modal-dialog");
-    await revokeConfirm.getByText("Revoke the operator token?").waitFor();
+    await revokeConfirm.getByText("Revoke the token for This browser?", { exact: true }).waitFor();
     await revokeConfirm.getByText(`Device ID: ${deviceId}`).waitFor();
     await revokeConfirm.getByRole("button", { name: "Revoke", exact: true }).click();
     const revoke = await wilfredDevices.gateway.waitForRequest("device.token.revoke");
@@ -257,10 +255,10 @@ suite.define(() => {
     const wilfredAfterRevoke = await open(WILFRED_GATEWAY_URL, WILFRED_DEVICE_TOKEN);
     expect(readConnectAuth(wilfredAfterRevoke.connect)).toBeUndefined();
 
-    // Rotate last: Escape also exits Settings behind the reveal dialog.
+    await wilfredDevices.page.bringToFront();
     await deviceEntry.getByRole("button", { name: "Rotate", exact: true }).click();
     const rotateReveal = wilfredDevices.page.locator("openclaw-modal-dialog");
-    await rotateReveal.getByText("New operator token").waitFor();
+    await rotateReveal.getByText("New token").waitFor();
     await rotateReveal.getByText(WILFRED_ROTATED_TOKEN).waitFor();
     await captureProof(wilfredDevices.page, "wilfred-rotated-token.png");
     await wilfredDevices.page.keyboard.press("Escape");
@@ -296,7 +294,6 @@ suite.define(() => {
       expect(requireConnectAuth(current.connect).token).toBe(sharedToken);
       await expect.poll(() => storedToken(current.page, gatewayUrl)).toBeDefined();
       if (!sameTab) {
-        // A fresh tab prevents the shared secret from masking stored-token selection.
         await current.page.close();
         current = await open(gatewayUrl, deviceToken);
         const auth = requireConnectAuth(current.connect);
@@ -342,8 +339,6 @@ suite.define(() => {
             return null;
           }),
         ).toBeNull();
-        // Reload must use storage, not #token. The mock grants a new device token
-        // even after credential-free hello, so only shared auth can be checked here.
         await page.evaluate(() => history.replaceState(null, "", location.href.split("#")[0]));
         await page.reload();
         expect(readConnectAuth(await gateway.waitForRequest("connect"))?.token).toBeUndefined();

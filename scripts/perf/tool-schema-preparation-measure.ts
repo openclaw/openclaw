@@ -1,8 +1,3 @@
-/**
- * Source-owner allocation probe; run on the benchmark host with --expose-gc and scripts/tsx.mjs.
- * --schemas accepts a JSON array of tool descriptors (including OpenAI wire descriptors).
- * --golden-output records exact provider JSON outside measurement for base/head comparison.
- */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -156,7 +151,6 @@ const context = (entries: Entry[]): Context => ({
   tools: entries.map(({ tool }) => tool),
 });
 
-// The real Mistral SDK serializes into an in-process fetch; no network or credentials are used.
 let mistralPayload: unknown;
 configureAiTransportHost({
   buildModelFetch: () => async (input, init) => {
@@ -186,11 +180,6 @@ const workloads: Record<string, (entries: Entry[]) => unknown> = {
         tools: entries.map(({ tool }) => tool),
       }),
       { strict: false },
-    ),
-  "responses-strict": (entries) =>
-    convertResponsesToolPayload(
-      entries.map(({ tool }) => tool),
-      { strict: true },
     ),
   completions: (entries) =>
     buildOpenAICompletionsParams(model, context(entries), { cacheRetention: "none" }),
@@ -269,7 +258,6 @@ for (const [name, run] of Object.entries(workloads)) {
     bytes: Buffer.byteLength(json),
     sha256: createHash("sha256").update(json).digest("hex"),
   };
-  // Count only operations on the supplied schema graph, separately from sampled allocations.
   const schemas = new WeakSet<object>();
   const pending: unknown[] = stable.map(({ tool }) => tool.parameters);
   while (pending.length) {
@@ -336,7 +324,6 @@ if (!values["golden-only"]) {
         const stable = publish(catalog());
         await run(stable);
         for (let sample = 0; sample < samples; sample++) {
-          // Fresh input construction is outside sampling; cold publication remains inside it.
           const inputs = Array.from({ length: iterations }, () =>
             mode === "warm-published" ? stable : catalog(),
           );

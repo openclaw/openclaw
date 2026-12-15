@@ -215,8 +215,6 @@ export async function repairIMessageConversationAnchor(
   const repaired = {
     ...message,
     ...projection,
-    // Exact-GUID history is authoritative for this outgoing-only field: when
-    // history omits it, clear any stale notification value instead of inheriting.
     destination_caller_id: projection.destination_caller_id ?? null,
   };
   runtime?.log?.(

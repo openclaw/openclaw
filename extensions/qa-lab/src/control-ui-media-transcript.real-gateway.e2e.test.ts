@@ -36,7 +36,6 @@ const suite = createControlUiE2eSuite({
   resources: {
     retainedState: () => gateway?.gateway.tempRoot,
     run: async (signal) => {
-      // Keep shared Gateway logs while per-test screenshot directories rotate.
       gatewayProofDir = suite.artifactDir;
       signal.throwIfAborted();
       gateway = await startGateway(gatewayOwner);
@@ -72,7 +71,6 @@ type PersistedAssistantMessage = AssistantMessage & {
 
 function startGateway(owner: ReturnType<typeof createQaLiveLaneGateway>) {
   return startControlUiGateway(owner, suite.server.baseUrl, {
-    // Reuse the prepared runtime on restart; repository fixtures stage auth directly.
     command: {
       executablePath: process.execPath,
       argsPrefix: [path.join(process.cwd(), "openclaw.mjs")],
@@ -182,7 +180,6 @@ suite.define(() => {
     const recoveredSessionKey = "agent:qa:recovered-image-history";
     const retainedSessionKey = "agent:qa:retained-image-history";
     const retainedImageUrl = "https://example.invalid/retained-history-image.png";
-    // Startup admits the fixture rows into the child Gateway's resident projection.
     await gateway.gateway.restartAfterStateMutation(async () => {
       await seed("omitted-image-history", { omitted: true, bytes: 12 * 1024 });
       await seed("recovered-image-history", { data: retainedImageBase64 });
@@ -268,7 +265,6 @@ suite.define(() => {
     { timeout: 180_000 },
     async () => {
       const startedAt = performance.now();
-      // Suite deadlines can expire without a Playwright locator stack.
       const reportPhase = (phase: string) =>
         console.info("[media-transcript]", {
           phase,
@@ -286,8 +282,6 @@ suite.define(() => {
         await authenticate(page, gateway.gateway);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:qa:main"));
         await waitForControlUiGatewayReady(page);
-        // Exercise media delivery only after the target session owns its composer;
-        // cold startup can still replace the initial empty draft before this point.
         await page.waitForFunction(() => {
           const pane = document.querySelector<
             HTMLElement & {
@@ -300,7 +294,7 @@ suite.define(() => {
             !pane.state.chatLoading
           );
         });
-        const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+        const stop = page.getByRole("button", { name: "Stop", exact: true });
         await send(page, "Reply exactly `Slides ready\nMEDIA:./slides.pptx`");
         reportPhase("powerpoint-request-sent");
         const card = page.locator(".chat-assistant-attachment-card", {
@@ -311,7 +305,6 @@ suite.define(() => {
         await screenshot(page, "01-pptx-result.png");
         expect(firstCardText).not.toContain("Not sent");
 
-        // Persisted replies can precede the browser's terminal event.
         await stop.waitFor({ state: "hidden" });
         await send(page, "Reply exactly `Session healthy`");
         await healthyReplay(() => history(20), "Session healthy");

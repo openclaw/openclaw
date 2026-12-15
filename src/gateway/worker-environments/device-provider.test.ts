@@ -201,7 +201,6 @@ describe("device worker provider", () => {
       lastConnectedAtMs: DAY_MS,
       ...(disconnectedAtMs === undefined ? {} : { lastDisconnectedAtMs: disconnectedAtMs }),
     });
-    // General device activity must not extend node-worker dormancy.
     device.lastSeenAtMs = nowMs;
     const provider = deviceRuntime({
       getPairedDevice: async () => device,

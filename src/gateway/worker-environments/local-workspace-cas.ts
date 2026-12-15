@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import { serialize } from "node:v8";
 import { deflateRawSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
+import {
+  updateLocalWorkspaceManifestTree,
+  type LocalWorkspaceManifestChange,
+  type LocalWorkspaceManifestRecord,
+} from "./local-workspace-manifest-tree.js";
 
-/** A directory's sibling treap is one immutable content-addressed pack. */
 type LocalWorkspaceTreePack = {
   treeRef: string;
+  baseTreeRef?: string;
   records: LocalWorkspaceManifestRecord[];
   children: string[];
 };
@@ -41,41 +45,80 @@ export function localWorkspaceDigestReference(bytes: Uint8Array): string {
   return `sha256:${Buffer.from(bytes).toString("hex")}`;
 }
 
+export function prepareLocalWorkspaceTreeUpdate(
+  records: Map<string, LocalWorkspaceManifestRecord>,
+  changes: readonly LocalWorkspaceManifestChange[],
+  paths: Iterable<string>,
+  previousTreeRoot: string | null,
+): Uint8Array[] {
+  const basePacks = new Map<string | null, string>();
+  if (previousTreeRoot) {
+    basePacks.set(null, previousTreeRoot);
+    for (const entryPath of ["", ...paths]) {
+      const children = records.get(entryPath)?.children;
+      if (children != null) {
+        basePacks.set(entryPath, records.get(children)!.treeRef);
+      }
+    }
+  }
+  const delta = updateLocalWorkspaceManifestTree(records, changes);
+  return records.get("")!.treeRef === previousTreeRoot
+    ? []
+    : prepareLocalWorkspaceTreePacks(
+        records,
+        previousTreeRoot
+          ? [...delta.records.map(({ node }) => node.path), ...delta.removed]
+          : undefined,
+        undefined,
+        basePacks,
+      );
+}
+
 function encodeLocalWorkspaceTreePacks(
   records: ReadonlyMap<string, LocalWorkspaceManifestRecord>,
   selectedPaths?: Iterable<string>,
+  knownPacks?: ReadonlySet<string>,
+  basePacks?: ReadonlyMap<string | null, string>,
 ): LocalWorkspaceTreePack[] {
+  const selected = selectedPaths && new Set(selectedPaths);
   const roots = new Set<string>([""]);
-  if (selectedPaths === undefined) {
+  if (selected === undefined) {
     for (const record of records.values()) {
       if (record.children !== null) {
         roots.add(record.children);
       }
     }
   } else {
-    // Removed records can promote an unchanged child to the containing pack root.
-    for (const entryPath of selectedPaths) {
+    for (const entryPath of selected) {
       if (entryPath === "") {
         continue;
       }
       const parent = entryPath.slice(0, Math.max(0, entryPath.lastIndexOf("/")));
-      // Descendant deletions can also remove their containing directory.
       const children = records.get(parent)?.children;
       if (children != null) {
         roots.add(children);
       }
     }
   }
-  return [...roots].map((entryPath) => {
+  const packs: LocalWorkspaceTreePack[] = [];
+  for (const entryPath of roots) {
     const root = records.get(entryPath)!;
+    if (knownPacks?.has(root.treeRef)) {
+      continue;
+    }
+    const parent =
+      entryPath === "" ? null : entryPath.slice(0, Math.max(0, entryPath.lastIndexOf("/")));
+    const baseTreeRef = selected && basePacks?.get(parent);
     const packed: LocalWorkspaceManifestRecord[] = [];
     const children: string[] = [];
     const pending = [root];
     while (pending.length) {
       const record = pending.pop()!;
-      packed.push(record);
-      if (record.children !== null) {
-        children.push(records.get(record.children)!.treeRef);
+      if (!baseTreeRef || record === root || selected!.has(record.node.path)) {
+        packed.push(record);
+        if (record.children !== null) {
+          children.push(records.get(record.children)!.treeRef);
+        }
       }
       for (const path of [record.left, record.right]) {
         if (path !== null) {
@@ -83,16 +126,18 @@ function encodeLocalWorkspaceTreePacks(
         }
       }
     }
-    // A very large flat directory rewrites its whole pack on every edit.
-    return { treeRef: root.treeRef, records: packed, children };
-  });
+    packs.push({ treeRef: root.treeRef, baseTreeRef, records: packed, children });
+  }
+  return packs;
 }
 
 export function prepareLocalWorkspaceTreePacks(
   records: ReadonlyMap<string, LocalWorkspaceManifestRecord>,
   selectedPaths?: Iterable<string>,
+  knownPacks?: ReadonlySet<string>,
+  basePacks?: ReadonlyMap<string | null, string>,
 ): Uint8Array[] {
-  const packs = encodeLocalWorkspaceTreePacks(records, selectedPaths);
+  const packs = encodeLocalWorkspaceTreePacks(records, selectedPaths, knownPacks, basePacks);
   const batches: Uint8Array[] = [];
   for (let offset = 0; offset < packs.length; offset += LOCAL_WORKSPACE_CONTENT_BATCH) {
     batches.push(
@@ -105,7 +150,6 @@ export function prepareLocalWorkspaceTreePacks(
 }
 
 export function prepareLocalWorkspaceSourcePathSet(raw: string) {
-  // Array order is part of the admitted document; equal documents share bytes.
   const digest = `sha256:${createHash("sha256").update(raw).digest("hex")}`;
   return { digest, compressed: zstdCompressSync(Buffer.from(raw)) };
 }

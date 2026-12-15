@@ -42,6 +42,12 @@ export const matrixPluginBase = {
     media: true,
   },
   reload: { configPrefixes: ["channels.matrix"], noopPrefixes: ["messages.ackReactionScope"] },
+  lifecycle: {
+    onAccountRemoved: async ({ accountId }: { accountId: string }) => {
+      const { clearMatrixCredentials } = await import("./matrix/credentials.js");
+      await clearMatrixCredentials(process.env, accountId);
+    },
+  },
   configSchema: MatrixChannelConfigSchema,
   config: {
     ...createScopedChannelConfigAdapter<

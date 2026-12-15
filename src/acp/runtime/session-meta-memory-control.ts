@@ -24,7 +24,6 @@ import { resolveSessionStorePathForAcp } from "./session-meta-store.js";
 
 type AcpFact = Extract<SessionRowFacts, { kind: "acp" }>;
 
-/** Keep the shared owner's receipts only for this control operation, never in actor state. */
 export async function prepareMemoryAcpSessionControlRead(params: AcpSessionEntryReadInput) {
   const binding = await acquireAcpMemorySession(params);
   if (!binding) {
@@ -167,7 +166,6 @@ async function prepareBoundMemoryAcpSessionControlRead(
       initialRead,
       readCurrent,
       assertCurrent,
-      // Existing control callers use this hook immediately before their effect.
       assertAcpCurrent(cfg: OpenClawConfig, runtimeLocator?: AcpSessionRuntimeLocator) {
         assertCurrent(cfg);
         if (

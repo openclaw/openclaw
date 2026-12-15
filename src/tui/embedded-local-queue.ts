@@ -49,17 +49,19 @@ export function enqueuePendingLocalMessage(
       });
     }
   }
-  const summaryLines: string[] = [];
+  const overflowMessages: string[] = [];
   const overflowQueue = {
     items: [...pendingMessages],
     cap: params.settings.cap ?? DEFAULT_QUEUE_CAP,
     dropPolicy: params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP,
-    droppedCount: 0,
-    summaryLines,
   };
   const admitted = applyQueueDropPolicy({
     queue: overflowQueue,
-    summarize: (item) => item.message,
+    onDrop: (dropped) => {
+      if (overflowQueue.dropPolicy === "summarize") {
+        overflowMessages.push(...dropped.map((item) => item.message));
+      }
+    },
   });
   if (!admitted) {
     return { kind: "rejected" };
@@ -75,21 +77,17 @@ export function enqueuePendingLocalMessage(
     indices.push(dropped.messageIndex);
     droppedByRun.set(dropped.run, indices);
   }
-  const inheritedSummaryLines: string[] = [];
+  const inheritedOverflowMessages: string[] = [];
   for (const [run, indices] of droppedByRun) {
     for (const index of indices.toSorted((a, b) => b - a)) {
       run.pendingQueue?.messages.splice(index, 1);
     }
     if (run.pendingQueue?.messages.length === 0) {
-      inheritedSummaryLines.push(...run.pendingQueue.summaryLines);
-      overflowQueue.droppedCount += run.pendingQueue.droppedCount;
+      inheritedOverflowMessages.push(...run.pendingQueue.overflowMessages);
       run.controller.abort();
     }
   }
-  overflowQueue.summaryLines.unshift(...inheritedSummaryLines);
-  if (overflowQueue.summaryLines.length > overflowQueue.cap) {
-    overflowQueue.summaryLines.splice(0, overflowQueue.summaryLines.length - overflowQueue.cap);
-  }
+  overflowMessages.unshift(...inheritedOverflowMessages);
 
   const enqueuedAt = Date.now();
   for (const run of runs.values()) {
@@ -109,8 +107,7 @@ export function enqueuePendingLocalMessage(
       const [targetRunId] = target;
       targetQueue.messages.push(params.message);
       targetQueue.dropPolicy = params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP;
-      targetQueue.droppedCount += overflowQueue.droppedCount;
-      targetQueue.summaryLines.push(...overflowQueue.summaryLines);
+      targetQueue.overflowMessages.push(...overflowMessages);
       return { kind: "handled", runId: targetRunId };
     }
   }
@@ -123,8 +120,7 @@ export function enqueuePendingLocalMessage(
       debounceMs: params.settings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS,
       lastEnqueuedAt: enqueuedAt,
       dropPolicy: params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP,
-      droppedCount: overflowQueue.droppedCount,
-      summaryLines: overflowQueue.summaryLines,
+      overflowMessages,
     },
   };
 }

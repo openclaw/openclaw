@@ -8,6 +8,7 @@ import {
   controlUiSessionUrl,
   createChatFlowE2eSuite,
   installMockGateway,
+  waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -40,14 +41,10 @@ suite.define(() => {
     await sessionLink(page, "b").click();
     await gateway.waitForRequest("chat.startup", { after: before, match: { sessionKey: key } });
     const composer = page.locator(`${visiblePane} .agent-chat__composer-combobox textarea`);
-    // An unsubmitted draft owns no delivery read. Enter would deliberately queue
-    // it in the outbox, whose independent startup custody must survive hiding.
     await composer.fill(draft);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await sessionLink(page, "a").click();
     await textInThread(page, "Established conversation", visiblePane).waitFor({ state: "visible" });
-    // Sidebar preview paints before route ownership commits. Only committed hide
-    // retires the old read; resolving it during preview would still be current.
     await page.waitForURL(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
     await page.waitForFunction((parked) => {
       const panes = Array.from(document.querySelectorAll("openclaw-chat-pane"));
@@ -119,7 +116,6 @@ suite.define(() => {
     const loader = page.locator(skeletonSelector);
     await loader.waitFor({ state: "attached" });
     const frames = await loader.evaluate(async (node) => {
-      // Restart the CSS animation for clock samples even if CI reached this node after completion.
       node.style.animationName = "none";
       void getComputedStyle(node).animationName;
       node.style.animationName = "";
@@ -166,7 +162,6 @@ suite.define(() => {
                   entry instanceof CSSAnimation && entry.animationName === "chat-skeleton-reveal",
               );
           };
-          // Retain the reduced-motion clock before its finished effect disappears.
           const observer = new MutationObserver(capture);
           observer.observe(document.body, {
             childList: true,
@@ -307,7 +302,11 @@ suite.define(() => {
     const failure = "History refresh failed.";
     const gateway = await installMockGateway(page, {
       subscriptionInitialHistory: false,
-      historyMessages: [chatMessage("assistant", marker, { timestamp: Date.now() })],
+      historyMessages: Array.from({ length: 50 }, (_, index) =>
+        chatMessage("assistant", index === 49 ? marker : `Retained history ${index}`, {
+          timestamp: Date.now() - 50 + index,
+        }),
+      ),
     });
     await page.goto(`${suite.server.baseUrl}chat`);
     const transcript = textInThread(page, marker);
@@ -325,6 +324,17 @@ suite.define(() => {
     await error.waitFor({ state: "visible", timeout: 5_000 });
     expect(await error.textContent()).toContain(failure);
     await transcript.waitFor({ state: "visible" });
+    await waitForChatScrollIdle(page);
+    const thread = page.locator(".chat-thread");
+    await error.hover();
+    const beforeWheel = await thread.evaluate((element) => element.scrollTop);
+    await page.mouse.wheel(0, -120);
+    await expect
+      .poll(() => thread.evaluate((element) => element.scrollTop))
+      .toBeLessThan(beforeWheel - 80);
+    await waitForChatScrollIdle(page);
+    await page.getByRole("button", { name: "Scroll to latest" }).click();
+    await waitForChatScrollIdle(page);
     const before = (await gateway.getRequests("chat.startup")).length;
     await error.getByRole("button", { name: "Retry" }).click();
     await gateway.waitForRequest("chat.startup", { after: before });

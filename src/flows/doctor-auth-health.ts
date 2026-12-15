@@ -9,7 +9,6 @@ import type { HealthFinding } from "./health-checks.js";
 
 export async function runAuthProfileMigration(ctx: DoctorHealthFlowContext): Promise<void> {
   ctx.authProfileHealthReady = false;
-  // Auth repair depends on the shared-store owner; its receipt records the held-store guidance.
   const sharedAuth = ctx.configResult.stateMigrationStepReceipts?.find(
     (receipt) => receipt.id === "shared-auth-store",
   );
@@ -153,7 +152,7 @@ export async function runAuthProfileDiagnostics(ctx: DoctorHealthFlowContext): P
       }),
     );
   }
-  renderStructuredHealthFindings(ctx, collectLegacyCodexProviderOverrideFindings(ctx.cfg));
-  renderStructuredHealthFindings(ctx, collectSharedAuthStoreFindings(ctx.env));
-  renderStructuredHealthFindings(ctx, collectCopilotAmbientTokenFindings(ctx.cfg, ctx.env));
+  renderStructuredHealthFindings(ctx, await collectLegacyCodexProviderOverrideFindings(ctx.cfg));
+  renderStructuredHealthFindings(ctx, await collectSharedAuthStoreFindings(ctx.env));
+  renderStructuredHealthFindings(ctx, await collectCopilotAmbientTokenFindings(ctx.cfg, ctx.env));
 }

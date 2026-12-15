@@ -2,7 +2,6 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { onSettled, Show } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
-import { copyMarkdownLabel } from "../../../components/copy-button-state.ts";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
@@ -12,12 +11,13 @@ import {
   type ChatMessageRenderPreparation,
 } from "../../../lib/chat/message-display.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
+import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { stripThinkingTags } from "../../../lib/strip-thinking-tags.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import {
   type AssistantMessageExpansionState,
-  resolveCappedMessageId,
+  resolveFullMessageRecovery,
   resolveSourceMessageId,
 } from "../chat-message-recovery.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
@@ -26,9 +26,10 @@ import {
   type MessageActionElements,
 } from "./chat-message-action-elements.ts";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
-import { extractMessageMediaText } from "./chat-message-media.ts";
+import { extractMessageMediaText } from "./chat-message-media-projection.ts";
 import {
   hasActionRowReactionPicker,
+  ownReactionEmoji,
   type MessageReactionOptions,
 } from "./chat-message-reaction-model.ts";
 import { MessageReactionPicker } from "./chat-message-reactions-view.tsx";
@@ -36,7 +37,6 @@ import { ReadAloud } from "./chat-read-aloud.tsx";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
-// Loading and completion each advance the revision: three automatic attempts.
 export const FULL_MESSAGE_RETRY_REVISION_LIMIT = 6;
 
 const streamPreparations = new WeakMap<
@@ -44,7 +44,6 @@ const streamPreparations = new WeakMap<
   ChatMessageRenderPreparation
 >();
 
-/** The rail and bubble consume the same immutable stream snapshot. */
 export function prepareChatStreamRender(part: Extract<ChatItem, { kind: "stream" }>) {
   let prepared = streamPreparations.get(part);
   if (!prepared) {
@@ -74,6 +73,7 @@ export function resolveMessageActionDetails(
   params: {
     messageId: string;
     canFetchFullMessage?: boolean;
+    displayFacts?: ChatDisplayFacts;
     getAssistantMessageExpansion?: (
       messageId: string,
     ) => AssistantMessageExpansionState | undefined;
@@ -81,7 +81,7 @@ export function resolveMessageActionDetails(
     senderLabel: string;
   },
 ): MessageActionDetails | null {
-  const { messageId: renderMessageId, canFetchFullMessage, onReply, senderLabel } = params;
+  const { messageId: renderMessageId, onReply, senderLabel } = params;
   const normalizedRole = normalizeRoleForGrouping(normalizedMessage.role);
   const role =
     normalizedRole === "tool" &&
@@ -91,13 +91,9 @@ export function resolveMessageActionDetails(
       : normalizedRole;
   const pendingInput =
     resolveSourceMessageId(message)?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) === true;
-  const cappedMessageId = canFetchFullMessage ? resolveCappedMessageId(message, role) : undefined;
-  const fullMessage = cappedMessageId
-    ? { messageId: cappedMessageId, state: params.getAssistantMessageExpansion?.(cappedMessageId) }
-    : undefined;
+  const fullMessage = resolveFullMessageRecovery(message, role, params);
   const expansion = fullMessage?.state;
   const expandedMarkdown = expansion?.status === "loaded" ? expansion.markdown : previewMarkdown;
-  // Preparation already filtered the preview; loaded full text is a new display input.
   const visibleMarkdown =
     role === "assistant" && expansion?.status === "loaded"
       ? stripThinkingTags(expandedMarkdown)
@@ -131,11 +127,10 @@ export function resolveMessageActionDetails(
 }
 
 type MessageActionOptions = MessageReactionOptions & {
+  agentId?: string;
+  sessionKey?: string;
   onReply?: (target: MessageReplyTarget) => void;
 };
-
-// The picker never reports an active emoji here: it only renders while the message has no reactions.
-const NO_ACTIVE_REACTIONS: ReadonlySet<string> = new Set();
 
 export function hasMessageActionButtons(
   details: MessageActionDetails | null | undefined,
@@ -170,7 +165,7 @@ export function MessageActions(props: {
       <Show when={props.details?.markdown}>
         <CopyButton
           text={props.details!.markdown!}
-          idleLabel={copyMarkdownLabel()}
+          class="chat-footer-btn"
           bare
           ref={(element) => {
             elements.copy = element;
@@ -179,6 +174,7 @@ export function MessageActions(props: {
       </Show>
       <Show when={props.details?.readAloudText}>
         <ReadAloud
+          sessionKey={props.options.sessionKey}
           text={props.details!.readAloudText!}
           buttonRef={(element) => {
             elements.readAloud = element;
@@ -189,7 +185,10 @@ export function MessageActions(props: {
         <MessageReactionPicker
           class="chat-reaction-action"
           placement={props.options.reactionPlacement ?? "bottom-start"}
-          activeEmoji={NO_ACTIVE_REACTIONS}
+          activeEmoji={ownReactionEmoji(
+            props.options.messageReactions?.get(props.details!.reactionMessageId!),
+            props.options.userId,
+          )}
           onSelect={(emoji: string, remove: boolean) =>
             props.options.onReact?.(props.details!.reactionMessageId!, emoji, remove)
           }
@@ -204,9 +203,9 @@ export function ReplyButton(props: {
   onReply: (target: MessageReplyTarget) => void;
 }) {
   return (
-    <openclaw-tooltip prop:content={t("chat.messages.reply")}>
+    <openclaw-tooltip prop:content={t("chat.messages.reply")} prop:describe={false}>
       <button
-        class="chat-reply-btn"
+        class="chat-reply-btn chat-footer-btn"
         type="button"
         aria-label={t("chat.messages.replyToMessage")}
         onClick={() => props.onReply(props.target)}

@@ -1,19 +1,3 @@
-/**
- * Usage: node --expose-gc scripts/perf/tool-source-reply-completion-measure.mjs BASE_ROOT CANDIDATE_ROOT [CALLS=5000]
- * Exact-owner microbenchmark; no whole-Gateway or provider-performance claim. Each
- * operation creates a 64-cell tool batch, delivers its first cell, waits for its
- * last sibling, settles, rejects replay and cross-input reuse, then accepts a
- * direct final reply. Input-scope lookup and provenance storage are in-memory
- * stubs; the full completion owner is loaded from each root with source hashes.
- * Its single constructor parameter property is mechanically expanded to an own
- * field assignment before Node's native TypeScript stripping.
- * Five serial AB/BA pairs measure untraced CPU, followed by a separate sampled
- * allocation pass (1024-byte interval, including objects collected during it).
- * CPU includes fixture work; owner-attributed allocation excludes fixture code.
- * GC is reported per arm and kind, not a reliable tail gate for this short run.
- * JSON lines include counts, host load, process/main-thread CPU, GC, RSS/heap,
- * sampled bytes, and paired summaries. TMPDIR owns temporary transformed modules.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -43,10 +27,17 @@ async function load(root, side) {
     path.join(root, "src/agents/tool-source-reply-completion.ts"),
     "utf8",
   );
+  const provenanceModule = source.includes('from "./runtime/internal-hooks.js";')
+    ? "./runtime/internal-hooks.js"
+    : "../../packages/agent-core/src/internal-hooks.js";
   const imports = [
     'import { getAgentToolInputScope } from "../../packages/agent-core/src/tool-execution-context.js";',
-    'import {\n  attachInternalToolResultProvenance,\n  getInternalToolResultProvenance,\n} from "./runtime/internal-hooks.js";',
+    `import {\n  attachInternalToolResultProvenance,\n  getInternalToolResultProvenance,\n} from "${provenanceModule}";`,
   ];
+  const errorImport = 'import { isToolResultError } from "./tool-result-error.js";';
+  if (source.includes(errorImport)) {
+    imports.push(errorImport);
+  }
   let transformed = source;
   for (const statement of imports) {
     assert.equal(transformed.split(statement).length, 2, `expected one import: ${statement}`);
@@ -67,6 +58,7 @@ const provenance = new WeakMap();
 function getAgentToolInputScope() { return undefined; }
 function attachInternalToolResultProvenance(value, source) { provenance.set(value, source); return value; }
 function getInternalToolResultProvenance(value) { return provenance.get(value); }
+function isToolResultError() { throw new Error("Progress-card failure classification is outside this benchmark."); }
 `;
   const filename = path.join(generatedRoot, `${side}.mjs`);
   writeFileSync(filename, stripTypeScriptTypes(stubs + transformed));
@@ -78,6 +70,9 @@ const owners = {
   base: await load(baseRoot, "base"),
   candidate: await load(candidateRoot, "candidate"),
 };
+function deliveryBit(result) {
+  return Number(typeof result === "boolean" ? result : result.delivered);
+}
 function operation(owner) {
   const scope = {};
   const completion = owner.createSourceReplyBatchCompletion();
@@ -86,16 +81,15 @@ function operation(owner) {
   const results = cells.map((cell, index) =>
     cell.attach({}, index === cells.length - 1 ? "waiting" : "completed", scope),
   );
-  // Observation and result delivery may both report the same control.
   completion.observe(results[0]);
-  let outcomes = Number(completion.complete(results, false, scope));
+  let outcomes = deliveryBit(completion.complete(results, false, scope));
   const settled = cells.at(-1).attach({}, "completed", scope);
-  outcomes |= Number(completion.complete([settled], false, scope)) << 1;
-  outcomes |= Number(completion.complete(results, false, scope)) << 2;
+  outcomes |= deliveryBit(completion.complete([settled], false, scope)) << 1;
+  outcomes |= deliveryBit(completion.complete(results, false, scope)) << 2;
   const nextScope = {};
   const late = cells[0].attach({}, "completed", nextScope);
-  outcomes |= Number(completion.complete([late], false, nextScope)) << 3;
-  outcomes |= Number(completion.complete([], true, nextScope)) << 4;
+  outcomes |= deliveryBit(completion.complete([late], false, nextScope)) << 3;
+  outcomes |= deliveryBit(completion.complete([], true, nextScope)) << 4;
   return outcomes;
 }
 const expectedOutcomes = 18;

@@ -4,6 +4,7 @@ import {
   WorkerProviderError,
   type WorkerMachineOption,
   type WorkerProfile,
+  type WorkerRetentionPolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isSecretRef, isValidSecretRef } from "openclaw/plugin-sdk/secret-input";
 import type { SecretRef } from "openclaw/plugin-sdk/secret-ref-runtime";
@@ -11,15 +12,21 @@ import {
   asOptionalRecord,
   normalizeOptionalString as nonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  parseCrabboxMachineType,
+  resolveCrabboxMachineType,
+} from "./crabbox-worker-machine-types.js";
 import { CRABBOX_HEARTBEAT_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const PROFILE_KEYS = new Set([
   "azureSandboxDiskId",
   "binary",
   "class",
+  "type",
   "desktop",
   "idleTimeout",
   "provider",
+  "runSetupScript",
   "setup",
   "setupEnv",
   "setupSecrets",
@@ -47,6 +54,7 @@ type CrabboxProfile = {
   azureSandboxDiskId?: string;
   binary?: string;
   class?: string;
+  type?: string;
   desktop?: boolean;
   heartbeatIntervalMs: number;
   heartbeatTimeoutMs: number;
@@ -96,6 +104,7 @@ export type CrabboxMachineShape = Readonly<{
   os: CrabboxOperatingSystem;
   cpu?: number;
   memoryGb?: number;
+  label?: string;
 }>;
 
 export const CRABBOX_WORKER_PROVIDER_ID = "crabbox";
@@ -150,8 +159,6 @@ function parsePositiveGoDurationNanoseconds(duration: string): bigint | undefine
 
 export function heartbeatIntervalMs(idleTimeoutMs: number): number {
   const referenceIntervalMs = Math.max(5_000, Math.min(60_000, idleTimeoutMs / 3));
-  // Crabbox's floor can exceed short accepted timeouts. Keep renewal ahead of
-  // coordinator idle expiry without changing the profile contract.
   return Math.min(referenceIntervalMs, Math.max(1, Math.floor(idleTimeoutMs / 2)));
 }
 
@@ -164,6 +171,7 @@ export function parseCrabboxProfile(profile: Readonly<Record<string, unknown>>):
 
   const provider = nonEmptyString(profile.provider)?.toLowerCase();
   const machineClass = nonEmptyString(profile.class);
+  const machineType = parseCrabboxMachineType(profile, provider);
   const target = parseCrabboxOperatingSystem(profile.target);
   if (!provider) {
     throw new WorkerProviderError("Crabbox profile provider must be a non-empty string");
@@ -219,6 +227,7 @@ export function parseCrabboxProfile(profile: Readonly<Record<string, unknown>>):
     ...(azureSandboxDiskId ? { azureSandboxDiskId } : {}),
     binary,
     class: machineClass,
+    ...(machineType ? { type: machineType } : {}),
     desktop,
     heartbeatIntervalMs: heartbeatIntervalMs(idleTimeoutMs),
     heartbeatTimeoutMs: Math.min(
@@ -236,14 +245,35 @@ export function parseCrabboxProfile(profile: Readonly<Record<string, unknown>>):
   };
 }
 
-/** Existing pre-egress leases retain inspection/release, never new setup or capture. */
-export function parseCrabboxCleanupProfile(profile: WorkerProfile): CrabboxProfile {
+export function parseCrabboxCleanupProfile(
+  profile: Parameters<typeof parseCrabboxProfile>[0],
+): CrabboxProfile {
   const { setupEnv: retiredSetupEnv, ...settings } = profile;
   const parsed = parseCrabboxProfile(settings);
   if (retiredSetupEnv !== undefined) {
     parsed.warmImage = false;
   }
   return parsed;
+}
+
+export function isReservedCrabboxSetupSecretName(name: string): boolean {
+  return (
+    [
+      "CRABBOX_ENV_ALLOW",
+      "HOME",
+      "PATH",
+      "LANG",
+      "NODE_EXTRA_CA_CERTS",
+      "SSL_CERT_FILE",
+      "CURL_CA_BUNDLE",
+      "GIT_SSL_CAINFO",
+      "REQUESTS_CA_BUNDLE",
+      "NODE_USE_ENV_PROXY",
+      "CRABBOX_SETUP_PROXY",
+    ].includes(name) ||
+    /^(?:https?|all|no)_proxy$/iu.test(name) ||
+    name.startsWith("OPENCLAW_")
+  );
 }
 
 export function parseCrabboxSetupSecrets(value: unknown): CrabboxProfile["setupSecrets"] {
@@ -264,23 +294,7 @@ export function parseCrabboxSetupSecrets(value: unknown): CrabboxProfile["setupS
         "Crabbox profile setupSecrets keys must be valid POSIX environment variable names",
       );
     }
-    if (
-      [
-        "CRABBOX_ENV_ALLOW",
-        "HOME",
-        "PATH",
-        "LANG",
-        "NODE_EXTRA_CA_CERTS",
-        "SSL_CERT_FILE",
-        "CURL_CA_BUNDLE",
-        "GIT_SSL_CAINFO",
-        "REQUESTS_CA_BUNDLE",
-        "NODE_USE_ENV_PROXY",
-        "CRABBOX_SETUP_PROXY",
-      ].includes(name) ||
-      /^(?:https?|all|no)_proxy$/iu.test(name) ||
-      name.startsWith("OPENCLAW_")
-    ) {
+    if (isReservedCrabboxSetupSecretName(name)) {
       throw new WorkerProviderError(`Crabbox profile setupSecrets name ${name} is reserved`);
     }
     if (!isSecretRef(ref) || !isValidSecretRef(ref) || ref.source !== "store") {
@@ -293,11 +307,9 @@ export function parseCrabboxSetupSecrets(value: unknown): CrabboxProfile["setupS
   return parsed;
 }
 
-// Resolve defaults only after sizing is known: placement and enrolled lease classes
-// must share the same policy during provisioning and teardown.
 export function resolveCrabboxWarmImageProfile(
   profile: CrabboxProfile,
-  machineClass = profile.class,
+  machineClass = profile.type ?? profile.class,
   target = profile.target,
 ) {
   if (target === "windows/wsl2" && profile.desktop) {
@@ -305,9 +317,12 @@ export function resolveCrabboxWarmImageProfile(
       "Crabbox WSL2 does not support desktops; select native Windows for a desktop viewer",
     );
   }
+  const machineType =
+    profile.provider === "azure-sandbox" ? resolveCrabboxMachineType(machineClass) : undefined;
   return {
     ...profile,
-    class: machineClass,
+    type: machineType,
+    class: machineType ?? machineClass,
     target,
     warmImage: target === "linux" && (profile.warmImage ?? machineClass !== undefined),
   };
@@ -322,7 +337,6 @@ export function resolveCrabboxWarmImageProfileKey(
       JSON.stringify({
         backendProvider: profile.provider,
         ...(profile.azureSandboxDiskId ? { azureSandboxDiskId: profile.azureSandboxDiskId } : {}),
-        // Missing target in persisted Linux keys already means Linux.
         ...(profile.target !== "linux" ? { target: profile.target } : {}),
         setup: profile.setup ?? "",
         setupSecretMode: "protected-egress-v1",
@@ -330,8 +344,8 @@ export function resolveCrabboxWarmImageProfileKey(
           left.localeCompare(right),
         ),
         desktop: profile.desktop ?? false,
-        // Exact class is intentionally conservative; cross-class reuse comes later.
         machineClass: profile.class,
+        ...(profile.type ? { machineType: profile.type } : {}),
         ...(projectKey ? { projectKey } : {}),
       }),
     )
@@ -346,7 +360,7 @@ export function resolveCrabboxPreparationTarget(
   const parsed = parseCrabboxProfile(profile);
   const effective = resolveCrabboxWarmImageProfile(
     parsed,
-    machineClass ?? parsed.class,
+    machineClass ?? parsed.type ?? parsed.class,
     os === undefined ? parsed.target : parseCrabboxOperatingSystem(os),
   );
   return supportsResolvedCrabboxProjectPreparation(effective) &&
@@ -368,13 +382,13 @@ export function supportsCrabboxProjectPreparation(
   const parsed = parseCrabboxProfile(profile);
   const resolved = resolveCrabboxWarmImageProfile(
     parsed,
-    machineClass ?? parsed.class,
+    machineClass ?? parsed.type ?? parsed.class,
     os === undefined ? parsed.target : parseCrabboxOperatingSystem(os),
   );
   return supportsResolvedCrabboxProjectPreparation(resolved);
 }
 
-function supportsResolvedCrabboxProjectPreparation(resolved: CrabboxProfile): boolean {
+export function supportsResolvedCrabboxProjectPreparation(resolved: CrabboxProfile): boolean {
   return (
     Boolean(resolved.warmImage) ||
     Object.keys(resolved.setupSecrets ?? {}).length > 0 ||
@@ -389,14 +403,11 @@ function supportsResolvedCrabboxProjectPreparation(resolved: CrabboxProfile): bo
 
 export function resolveCrabboxPreparedIdleTimeoutMs(profile: WorkerProfile): number | undefined {
   const parsed = parseCrabboxProfile(profile);
-  // The pool passes original settings; placement may supply the required machine class.
   return (parsed.warmImage === false && !parsed.azureSandboxDiskId) || parsed.target !== "linux"
     ? undefined
     : parsed.idleTimeoutMs;
 }
 
-// Setup belongs to the configured target's interpreter, not the requested OS.
-// POSIX-to-POSIX portability remains the profile author's responsibility.
 export function isCrabboxSetupTargetCompatible(
   profile: CrabboxProfile,
   target: CrabboxOperatingSystem,
@@ -424,7 +435,7 @@ export function resolveCrabboxProvisionProfile(
   }
   const resolved = resolveCrabboxWarmImageProfile(
     configured,
-    requestedClass ?? configured.class,
+    requestedClass ?? configured.type ?? configured.class,
     requestedOsValue === undefined
       ? configured.target
       : parseCrabboxOperatingSystem(requestedOsValue),
@@ -435,21 +446,15 @@ export function resolveCrabboxProvisionProfile(
       `Crabbox profile setup for ${configured.target} cannot run on ${resolved.target}; select a profile with settings.target=${resolved.target} and a compatible ${shell} setup command`,
     );
   }
-  let provisionProfile: CrabboxProvisionProfile;
   if (!resolved.warmImage) {
-    provisionProfile = { ...resolved, warmImage: false };
-  } else {
-    // Resolve immutable sizing before allocation and replay.
-    if (!resolved.class) {
-      throw new WorkerProviderError(
-        "Crabbox warmImage requires a configured class or a placement machine class",
-      );
-    }
-    provisionProfile = { ...resolved, class: resolved.class, warmImage: true };
+    return { profile: { ...resolved, warmImage: false } };
   }
-  return {
-    profile: provisionProfile,
-  };
+  if (!resolved.class) {
+    throw new WorkerProviderError(
+      "Crabbox warmImage requires a configured class or a placement machine class",
+    );
+  }
+  return { profile: { ...resolved, class: resolved.class, warmImage: true } };
 }
 
 export function listCrabboxMachineOptions(
@@ -482,13 +487,13 @@ export function listCrabboxMachineOptions(
       options.push({
         id: shape.class,
         os,
-        label: shape.class.replace(/^./u, (initial) => initial.toUpperCase()),
+        label: shape.label ?? shape.class.replace(/^./u, (initial) => initial.toUpperCase()),
         ...(shape.cpu !== undefined ? { cpu: shape.cpu } : {}),
         ...(shape.memoryGb !== undefined ? { memoryGb: shape.memoryGb } : {}),
         ...(shape.class === configuredClass ? { default: true } : {}),
       });
     }
-    if (reserveDefault && remaining > 0 && configuredClass !== undefined) {
+    if (reserveDefault && remaining > 0) {
       options.push({ id: configuredClass, os, label: configuredClass, default: true });
     }
   }
@@ -499,15 +504,24 @@ export function buildCrabboxAllocationArgs(
   profile: CrabboxProfile,
   leaseId: string,
   slug: string,
+  retention?: WorkerRetentionPolicy,
 ): string[] {
   const args = [
     "--provider",
     profile.provider,
+    ...(retention
+      ? [
+          "--azure-sandbox-retention",
+          "session-disk",
+          "--azure-sandbox-owner-binding",
+          retention.ownerBinding,
+        ]
+      : []),
     ...(profile.azureSandboxDiskId ? ["--azure-sandbox-disk-id", profile.azureSandboxDiskId] : []),
     "--network",
     "public",
     "--tailscale=false",
-    ...(profile.class ? ["--class", profile.class] : []),
+    ...(profile.type ? ["--type", profile.type] : profile.class ? ["--class", profile.class] : []),
     ...(profile.target === "linux" ? ["--target", "linux"] : []),
     ...(profile.target === "windows/wsl2" ? ["--target", "windows", "--windows-mode", "wsl2"] : []),
     ...(profile.target === "windows/normal"
@@ -515,7 +529,7 @@ export function buildCrabboxAllocationArgs(
       : []),
     ...(profile.target === "macos" ? ["--target", "macos", "--market", "on-demand"] : []),
     "--ttl",
-    profile.ttl,
+    retention ? `${retention.computeWindowSeconds}s` : profile.ttl,
     "--idle-timeout",
     profile.idleTimeout,
     "--lease-id",
@@ -565,8 +579,6 @@ export function operationLeaseId(operationId: string): string {
     throw new Error("Crabbox provision requires an operation id");
   }
   if (LEGACY_PROVISION_OPERATION_ID_PATTERN.test(operationId)) {
-    // Historical random allocation can exist without a recorded handle; refusing replay
-    // must not terminalize unresolved cleanup responsibility.
     throw new Error(
       "Legacy Crabbox provision state cannot be replayed safely; clean up any prior lease and dispatch again",
     );

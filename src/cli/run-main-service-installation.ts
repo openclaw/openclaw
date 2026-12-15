@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import path from "node:path";
+import { readGatewayServiceCommand } from "../daemon/service-command.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
@@ -6,17 +8,41 @@ import {
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
-import { resolveGatewayService } from "../daemon/service.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import type { GatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { compareOpenClawReleaseVersions } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import {
+  lstatIfExists,
+  resolveIdentityPathViaExistingAncestorSync,
+  statIfExists,
+} from "../infra/path-existence.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
-/** Resolve this Gateway's own manager, never a same-named unit in another scope. */
+async function resolveInspectedServiceDatabasePath(databasePath: string): Promise<string> {
+  let current = databasePath;
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(current), ...suffix.toReversed());
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") || (await lstatIfExists(current, "ENOENT"))) {
+        throw error;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        throw error;
+      }
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 export async function readOwnGatewayServiceCommand(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceCommandConfig | undefined> {
@@ -52,7 +78,6 @@ export async function readOwnGatewayServiceCommand(
           ? "/etc/systemd/system/" + unit
           : resolveSystemdUnitPathForName(env, unit.slice(0, -".service".length)),
     } as const;
-    // Identity only: do not read EnvironmentFile secrets or query enablement.
     const [location, runtime] = await Promise.all([
       readSystemdServiceCommandLocation(env, target),
       readSystemdServiceRuntime(env, {
@@ -62,9 +87,6 @@ export async function readOwnGatewayServiceCommand(
         timeoutMs: 2_000,
       }),
     ]);
-    // Cgroup membership alone is not authority: child CLIs can inherit it.
-    // Both readers require native loaded facts for this explicit manager target.
-    // DelegateSubgroup=gateway leaves the manager's ControlGroup at the unit root.
     return location.kind === "command" &&
       location.command.programArguments.length > 0 &&
       runtime.status === "running" &&
@@ -78,21 +100,27 @@ export async function readOwnGatewayServiceCommand(
       ? location.command
       : undefined;
   } catch {
-    // Failed self-proof must retain the existing installed-service migration guard.
     return undefined;
   }
 }
 
-/** Unknown service installations retain normal CLI behavior; only proven older installs restrict migration. */
 export async function inspectCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceInstallation | undefined> {
+  return await withWorkspaceNeutralProcessExecution(() => readCliGatewayServiceInstallation(env));
+}
+
+async function readCliGatewayServiceInstallation(
+  env: NodeJS.ProcessEnv,
+): Promise<GatewayServiceInstallation | undefined> {
   try {
-    const service = resolveGatewayService();
     const ownCommand = await readOwnGatewayServiceCommand(env);
-    const command = ownCommand ?? (await service.readCommand(env));
-    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+    const command =
+      ownCommand ?? (await readGatewayServiceCommand(env, { inspectStateIdentity: true }));
     const layout = await summarizeGatewayServiceLayout(command);
+    const root = layout?.packageRootReal
+      ? await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })
+      : null;
     const drift = root ? await inspectGatewayServiceInstallationDrift(layout, root) : undefined;
     if (
       !drift?.serviceVersion ||
@@ -100,21 +128,11 @@ export async function inspectCliGatewayServiceInstallation(
     ) {
       return undefined;
     }
-    // A separate installed service does not inherit this CLI's state selectors.
-    // A positively identified running Gateway uses its own live process environment.
     const serviceEnv = ownCommand
       ? env
-      : mergeGatewayServiceEnv(
-          {
-            ...env,
-            OPENCLAW_HOME: undefined,
-            OPENCLAW_STATE_DIR: undefined,
-            OPENCLAW_PROFILE: undefined,
-            OPENCLAW_CONFIG_PATH: undefined,
-          },
-          command,
-        );
-    // The Windows service projection already applies command-line profiles.
+      : command?.foreignServiceAccount !== undefined
+        ? { ...command.environment }
+        : mergeGatewayServiceEnv(env, command);
     if (!ownCommand && command && process.platform !== "win32") {
       const entrypoint = resolveServiceEntrypointIndex(command.programArguments);
       if (entrypoint !== undefined) {
@@ -127,16 +145,44 @@ export async function inspectCliGatewayServiceInstallation(
         }
       }
     }
+    const callerDatabasePath = resolveIdentityPathViaExistingAncestorSync(
+      resolveOpenClawStateSqlitePath(env),
+    );
+    let databasePath = callerDatabasePath;
+    const relativeServiceSelector = [
+      "HOME",
+      "USERPROFILE",
+      "OPENCLAW_HOME",
+      "OPENCLAW_STATE_DIR",
+    ].some((key) => {
+      const value = command?.environment?.[key]?.trim();
+      return value && !path.isAbsolute(value) && !/^~(?:$|[\\/])/u.test(value);
+    });
+    if (!command?.stateIdentityUnverified && !relativeServiceSelector) {
+      try {
+        const serviceDatabasePath = await resolveInspectedServiceDatabasePath(
+          resolveOpenClawStateSqlitePath(serviceEnv),
+        );
+        const [callerDatabase, serviceDatabase] = await Promise.all([
+          statIfExists(callerDatabasePath),
+          statIfExists(serviceDatabasePath),
+        ]);
+        databasePath =
+          callerDatabase &&
+          serviceDatabase &&
+          callerDatabase.dev === serviceDatabase.dev &&
+          callerDatabase.ino === serviceDatabase.ino
+            ? callerDatabasePath
+            : serviceDatabasePath;
+      } catch {}
+    }
     return {
       root: drift.serviceRoot,
       version: drift.serviceVersion,
       cliVersion: VERSION,
-      databasePath: resolveIdentityPathViaExistingAncestorSync(
-        resolveOpenClawStateSqlitePath(serviceEnv),
-      ),
+      databasePath,
     };
   } catch {
-    // Service inspection is best effort and must not make an uninspectable host unusable.
     return undefined;
   }
 }

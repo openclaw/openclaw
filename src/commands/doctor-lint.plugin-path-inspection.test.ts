@@ -81,9 +81,9 @@ function writePlugin(
   writeFixtureJsonSync(path.join(directory, "openclaw.plugin.json"), manifest);
   fs.writeFileSync(path.join(directory, "index.js"), source);
 }
-function expectUninspectedConfig(config: OpenClawConfig) {
+async function expectUninspectedConfig(config: OpenClawConfig) {
   expect(maybeRepairStalePluginConfig(config).config).toEqual(config);
-  expect(maybeRepairInvalidPluginConfig(config).config).toEqual(config);
+  expect((await maybeRepairInvalidPluginConfig(config)).config).toEqual(config);
   expect(applyPluginAutoEnable({ config }).config).toEqual(config);
 }
 function expectIncludes(values: unknown[], fields: object) {
@@ -157,7 +157,7 @@ it.skipIf(process.platform === "win32").each(blockedPaths)(
     writePlugin(pluginPath, { id: pluginId, configSchema: { type: "object" } });
     const entry = {
       enabled: true,
-      hooks: { allowPromptInjection: false },
+      hooks: { allowPromptModification: false },
       config: { nested: { retained: "authored" } },
     };
     const config = f.config({
@@ -171,7 +171,6 @@ it.skipIf(process.platform === "win32").each(blockedPaths)(
     if (block === "world-writable") {
       fs.chmodSync(pluginPath, 0o777);
     } else {
-      // Keep unrelated secure-temp authority real while observing a foreign-owned plugin.
       const pluginRealPath = fs.realpathSync(pluginPath);
       const stat = pluginCacheFiles.pluginCacheStatSync;
       vi.spyOn(pluginCacheFiles, "pluginCacheStatSync").mockImplementation((...args) => {
@@ -278,7 +277,7 @@ it.each(pathFailures)("preserves custom settings through a %s load path", async 
           source: missingPath,
           ...failure,
         });
-        expectUninspectedConfig(config);
+        await expectUninspectedConfig(config);
         expect(repairStaleAgentModelRefs(config).config).toEqual(config);
         const reportText = await lintFinalConfig();
         const report = parseUpdateDoctorLintReport(reportText);

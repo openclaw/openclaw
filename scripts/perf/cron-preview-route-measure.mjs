@@ -1,17 +1,3 @@
-/**
- * Cron delivery route owner: 200 jobs/page, four agents, 40 loaded synthetic plugins.
- * Prepared session contexts isolate route work after cron.list's session read batch;
- * this is not a Gateway, database, or model throughput measurement.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-preview-route-measure.mjs \
- *   --base .local/cron-preview/base.ts --candidate .local/cron-preview/candidate.ts \
- *   --mode timing --operations 20 --pairs 5 --output .local/cron-preview/timing.json
- * Both frozen owners load once against shared dependencies. Serial pairs alternate
- * AB/BA order. Run --mode allocation separately (includes collected objects).
- * Accept identical wire hashes, fewer route calls, and lower CPU/allocation.
- * Tail percentiles include their sample counts.
- * Only delivery-target.ts varies; all dependencies come from this checkout.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -25,6 +11,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { transformSync } from "esbuild";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
@@ -155,12 +142,7 @@ async function measure(owner, pair, order, wireSha256) {
     await nextTurn();
     await nextTurn();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     routeCalls = 0;
     gc.observe({ entryTypes: ["gc"] });
@@ -186,11 +168,9 @@ async function measure(owner, pair, order, wireSha256) {
     await nextTurn();
     gc.disconnect();
     loop.disable();
-    const sampled = (node) =>
-      node.selfSize + node.children.reduce((sum, child) => sum + sampled(child), 0);
     const sampledBytes =
       values.mode === "allocation"
-        ? sampled((await inspector.post("HeapProfiler.stopSampling")).profile.head)
+        ? sumSampledHeapBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head)
         : null;
     assert.equal(hash(await run(owner)), wireSha256);
     global.gc();

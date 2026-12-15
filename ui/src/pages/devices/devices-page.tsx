@@ -14,9 +14,8 @@ import {
   hasOperatorReadAccess,
 } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { readPresenceEntries } from "../../app/user-profile.ts";
-import { LearnMoreLink } from "../../components/solid/settings-ui.tsx";
+import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
@@ -46,7 +45,7 @@ import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
-import { createDevicePolicyReads } from "./devices-policy-reads.ts";
+import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
 import {
   createDeviceInventoryRead,
   type InventoryReadReceipt,
@@ -60,10 +59,11 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   const [gatewaySystemInfo, setGatewaySystemInfo] = createSignal<SystemInfoResult | null>(null, {
     ownedWrite: true,
   });
-  const [desktopEnvironments, setDesktopEnvironments] = createSignal<EnvironmentSummary[]>([], {
+  const [desktopEnvironments, setDesktopEnvironments] = createSignal<
+    EnvironmentSummary[] | undefined
+  >(undefined, {
     ownedWrite: true,
   });
-  // Event admission compares against the latest delivery, before Solid's next flush.
   let connectivitySignature = presenceConnectivitySignature([]);
   function updatePresence(entries: PresenceEntry[]) {
     const signature = presenceConnectivitySignature(entries);
@@ -78,6 +78,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   const [devicesRead, setDevicesRead] = createSignal<InventoryReadReceipt | null>(null);
   let canManagePairing = false;
   let canAdmin = false;
+  let roleAllowsAdmin: boolean | undefined;
   let canRead = true;
   let configGateway: ApplicationContext["gateway"] | null = null;
   let configClient: ApplicationGatewaySnapshot["client"] = null;
@@ -86,7 +87,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let routeDataInitialized = false;
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
-  // Request admission and policy drafts retain their synchronous mutation contract.
   const pageData = projectMutableSource(
     () => dataState,
     (readState) => readState(),
@@ -103,10 +103,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     rotateDevice: (params) =>
       inventoryActions.run(() => runPageTask((pageState) => rotateDeviceToken(pageState, params)))
         .result,
-    setDevicesError: (message) => {
-      dataState.devicesError = message;
-      publishData();
-    },
   });
   const presenceTask = createPageRequest(() => {}, {
     task: async (_args: void, { signal }) =>
@@ -134,7 +130,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
         return;
       }
       setGatewaySystemInfo(result);
-      // Quiet node reloads also fetch stats; a fresh snapshot restarts the periodic deadline.
       systemInfoPolling.stop();
       systemInfoPolling.start();
     },
@@ -160,7 +155,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
         setDesktopEnvironments(result.environments);
       }
     },
-    onError: () => setDesktopEnvironments([]),
+    onError: () => setDesktopEnvironments(undefined),
   });
   const systemInfoPolling = useVisiblePoll(60_000, refreshSystemInfo);
   const polling = useVisiblePoll(30_000, () => {
@@ -170,7 +165,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     }
   });
   const gatewayBinding = useGatewayPage({
-    // Replacement authority must advance while the old save presentation is held.
     getGateway: () => latest(() => context.gateway),
     onIdentityChange: (change) => {
       configGateway = null;
@@ -204,11 +198,9 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       view.state === dataState &&
       view.gateway === context.gateway &&
       view.epoch === gatewayBinding.readEpoch(),
-    read: (kind) => (kind === "bindings" ? configRead : approvalsSnapshot),
-    run: (kind) =>
-      kind === "bindings"
-        ? context.runtimeConfig.save()
-        : runPageTask((pageState) => saveExecApprovals(pageState, resolveExecApprovalsTarget())),
+    read: () => approvalsSnapshot,
+    run: () =>
+      runPageTask((pageState) => saveExecApprovals(pageState, resolveExecApprovalsTarget())),
     publish: () => publishData(),
   });
   const { scope: inventoryScope, read: inventoryRead } = createDeviceInventoryRead({
@@ -230,9 +222,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     publish: () => publishData(),
   });
   onSettled(() => {
-    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     syncConfigCustody();
-    // Config receipts record which connection owns the accepted policy draft.
     const stopConfig = configProjection.subscribe(syncConfigCustody);
     const stopRoute = context.router.subscribe(() => {
       inventoryActions.retire();
@@ -260,6 +250,9 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
 
   function setRouteData(data: DevicesRouteData | undefined) {
     applyRouteData(data);
+    if (data && gatewayBinding.connected && gatewayBinding.isRouteDataCurrent(data)) {
+      void context.runtimeConfig.refresh({ background: true }).catch(() => undefined);
+    }
     ensureInitialData();
     publishData();
   }
@@ -327,7 +320,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     }
     if (connected && !canLoadDesktopEnvironments()) {
       environmentsTask.cancel();
-      setDesktopEnvironments([]);
+      setDesktopEnvironments(undefined);
     }
     if (
       routeDataInitialized &&
@@ -341,6 +334,14 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       }
       void presenceTask.run();
       refreshNodeInventory(true);
+      if (
+        change.becameConnected &&
+        canAdmin &&
+        execApprovalsTarget === "gateway" &&
+        dataState.execApprovalsSnapshot
+      ) {
+        refreshExecApprovals();
+      }
       if (canManagePairing) {
         void refreshDeviceInventory(true);
       }
@@ -366,6 +367,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     dataState.devicesQueuedRefresh = "none";
     dataState.execApprovalsLoading = false;
     dataState.execApprovalsSaving = false;
+    dataState.gatewayHostDefaults = null;
     presenceTask.cancel();
     systemInfoTask.cancel();
     environmentsTask.cancel();
@@ -376,6 +378,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       return;
     }
     const auth = snapshot.hello?.auth ?? null;
+    roleAllowsAdmin = auth?.roleAllowsAdmin;
     const nextRead = hasOperatorReadAccess(auth);
     const nextAdmin = hasOperatorAdminAccess(auth);
     const nextPairing = !auth || hasOperatorPairingAccess(auth);
@@ -399,7 +402,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       dataState.execApprovalsSnapshot = null;
       dataState.execApprovalsForm = null;
       dataState.execApprovalsDirty = false;
-      dataState.execApprovalsSelectedAgent = null;
+      dataState.execApprovalsError = null;
+      dataState.execApprovalsSavedNotice = false;
     }
   }
 
@@ -489,10 +493,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     if (canManagePairing && !pageState.devicesList && !pageState.devicesLoading) {
       void refreshDeviceInventory();
     }
-    const config = context.runtimeConfig.state;
-    if (!config.configSnapshot && !config.configLoading) {
-      void context.runtimeConfig.refresh();
-    }
+    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     if (canAdmin && !pageState.execApprovalsSnapshot && !pageState.execApprovalsLoading) {
       refreshExecApprovals();
     }
@@ -535,7 +536,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const result = runPageTask((current) =>
       kind === "nodes" ? loadNodes(current, { quiet }) : loadDevices(current, { quiet }),
     );
-    // The first promise includes trailing refreshes; queued callers resolve before that drain.
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
       (kind === "nodes" ? setNodesRead : setDevicesRead)(receipt);
@@ -559,14 +559,11 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function clearInventorySamples() {
-    // Binding disposal also resets request state; only live snapshots publish samples.
     updatePresence([]);
     setGatewaySystemInfo(null);
-    setDesktopEnvironments([]);
+    setDesktopEnvironments(undefined);
   }
 
-  // Confirm before discarding a target's dirty draft. Cancellation retains the target, form,
-  // scope, and dirty flag; rendering restores the selector to that retained target.
   async function changeExecApprovalsTarget(kind: "gateway" | "node", nodeId: string | null) {
     const devices = dataState;
     if (devices.execApprovalsDirty && !(await dialogs.confirmExecApprovalsDiscard())) {
@@ -580,10 +577,14 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     execApprovalsTarget = kind;
     execApprovalsTargetNodeId = nodeId;
     devices.execApprovalsSnapshot = null;
+    devices.gatewayHostDefaults = null;
     devices.execApprovalsForm = null;
     devices.execApprovalsDirty = false;
-    devices.execApprovalsSelectedAgent = null;
+    devices.execApprovalsError = null;
     publishData();
+    if (kind === "gateway" || nodeId) {
+      refreshExecApprovals();
+    }
   }
 
   function resolveExecApprovalsTarget(): ExecApprovalsTarget {
@@ -622,7 +623,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       loading: devices.nodesLoading,
       initialInventoryReady: routeDataInitialized,
       inventoryRead,
-      inventoryScope: inventoryScope(),
+      inventoryScope: devices,
       onReloadInventory: () => {
         refreshNodeInventory();
         if (canManagePairing) {
@@ -644,17 +645,10 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canPairDevice: canAdmin,
       canManagePairing,
       canAdmin,
+      roleAllowsAdmin,
       configForm: bindingConfig(config),
-      configLoading: config.configLoading,
-      configSaving: config.configSaving,
-      configDirty: config.configFormDirty,
-      configFormMode: config.configFormMode,
-      execApprovalsLoading: devices.execApprovalsLoading,
-      execApprovalsSaving: devices.execApprovalsSaving,
-      execApprovalsDirty: devices.execApprovalsDirty,
+      ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
-      execApprovalsForm: devices.execApprovalsForm,
-      execApprovalsSelectedAgent: devices.execApprovalsSelectedAgent,
       execApprovalsTarget,
       execApprovalsTargetNodeId,
       onDevicePairSetupOpen: () => {
@@ -682,50 +676,41 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       },
       onDeviceRotate: (device, role, scopes) =>
         void dialogs.reportRotationOutcome(device, role, scopes),
-      onDeviceRevoke: (deviceId, role) => void dialogs.confirmTokenRevoke(deviceId, role),
+      onDeviceRevoke: (device, role) => void dialogs.confirmTokenRevoke(device, role),
       onDeviceRename: (device) => void dialogs.editAlias(device),
       onLoadConfig: () => void context.runtimeConfig.discardDraft({ reloadOnly: true }),
       onLoadExecApprovals: refreshExecApprovals,
       onBindDefault: (nodeId) => policyActions.bindNode(nodeId),
       onBindAgent: (agentId, nodeId) => policyActions.bindNode(nodeId, agentId),
-      onSaveBindings: () => void policyActions.save("bindings"),
       onExecApprovalsTargetChange: (kind, nodeId) => void changeExecApprovalsTarget(kind, nodeId),
-      onExecApprovalsSelectAgent: (agentId) => {
-        devices.execApprovalsSelectedAgent = agentId;
-        publishData();
-      },
       onExecApprovalsPatch: (path, value) =>
         runAdminTask((pageState) => updateExecApprovalsFormValue(pageState, path, value)),
       onExecApprovalsRemove: (path) =>
         runAdminTask((pageState) => removeExecApprovalsFormValue(pageState, path)),
-      onSaveExecApprovals: () => void policyActions.save("approvals"),
+      onSaveExecApprovals: () => void policyActions.save(),
     };
   }
 
   const view = createMemo(viewProps);
   createEffect(
     createMemo(() => props.routeData),
-    // Receipt adoption samples live admission; useGatewayPage owns Gateway observation.
     setRouteData,
   );
   return (
     <openclaw-devices-page>
-      <ShellLayoutBoundary traits={{ toolbarHeader: true }}>
-        <section class="content-header">
-          <div>
-            <h1 class="page-title">{titleForRoute("devices", t)}</h1>
-            <div class="page-subtitle">
-              {subtitleForRoute("devices", t)}{" "}
-              <LearnMoreLink url={"https://docs.openclaw.ai/nodes"} />
-            </div>
-          </div>
-        </section>
-      </ShellLayoutBoundary>
+      <SettingsPageHeader
+        title={titleForRoute("devices", t)}
+        subtitle={
+          <>
+            {subtitleForRoute("devices", t)}{" "}
+            <LearnMoreLink url={"https://docs.openclaw.ai/nodes"} />
+          </>
+        }
+      />
       <SettingsWorkspace>
         <DevicesView
           {...view()}
           inventorySaving={inventoryActions.saving()}
-          configSaving={policyActions.configSaving() || view().configSaving}
           execApprovalsSaving={policyActions.approvalsSaving() || view().execApprovalsSaving}
         />
       </SettingsWorkspace>

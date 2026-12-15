@@ -136,6 +136,19 @@ flow:
             - sessions.list
             - agentId: qa
             - timeoutMs: 30000
+        # The bus ID is synthetic. Use the native root learned by the bound turn.
+        - set: nativeThreadId
+          value:
+            expr: "sessionsBeforeUnbind.sessions.find((session) => session.key === childSession.key)?.lastThreadId"
+        - assert:
+            expr: "typeof nativeThreadId === 'string' && nativeThreadId.startsWith('$')"
+            message: bound child session did not record the native Matrix thread root
+        - set: roomRoute
+          value:
+            expr: "resolveAgentRoute({ cfg: env.cfg, channel: 'matrix', accountId: transport.accountId, peer: { kind: 'channel', id: transport.buildAgentDelivery({ target: 'channel:' + config.conversationId }).replyTo } })"
+        - set: ordinaryThreadKey
+          value:
+            expr: "roomRoute.sessionKey + ':thread:' + nativeThreadId"
         - sendInbound:
             conversation: { id: { ref: config.conversationId }, kind: channel }
             senderId: "@driver:matrix.test"
@@ -172,7 +185,8 @@ flow:
             - lambda:
                 async: true
                 params: []
-                expr: "env.gateway.call('sessions.list', { agentId: 'qa' }, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => session.hasActiveRun === false && !sessionsBeforeUnbind.sessions.some((previous) => previous.key === session.key)))"
+                # The child announcement can already have populated the ordinary thread history.
+                expr: "env.gateway.call('sessions.list', { agentId: 'qa' }, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => session.key === ordinaryThreadKey && session.hasActiveRun === false))"
             - expr: liveTurnTimeoutMs(env, 180000)
         - call: waitForAgentHistoryReply
           args:
@@ -209,4 +223,4 @@ flow:
             expr: "followupReplies.length === 1 && followupReplies[0].conversation.id === config.conversationId && followupReplies[0].threadId === intro.id"
             message:
               expr: "`expected one detached follow-up in thread ${intro.id}, saw ${JSON.stringify(followupReplies)}`"
-      detailsExpr: "JSON.stringify({ verdict: 'PASS', threadId: intro.id, boundSessionKey: childSession.key, unboundSessionKey: unboundSession.key, childSessionPreserved: true, detachedFollowupReplies: followupReplies.length })"
+      detailsExpr: "JSON.stringify({ verdict: 'PASS', threadId: intro.id, boundSessionKey: childSession.key, unboundSessionKey: unboundSession.key, ordinaryThreadPreexisted: sessionsBeforeUnbind.sessions.some((session) => session.key === unboundSession.key), childSessionPreserved: true, detachedFollowupReplies: followupReplies.length })"

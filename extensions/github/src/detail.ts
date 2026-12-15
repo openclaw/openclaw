@@ -20,6 +20,7 @@ import {
 import type { ControlUiGitHubPreviewIdentity } from "./preview-contract.js";
 import {
   assertPublicGitHubRepository,
+  fetchAvatarDataUrl,
   isPublicGitHubRepository,
   parseControlUiGitHubPreviewResponse,
 } from "./preview.js";
@@ -54,12 +55,13 @@ const COMMENT_MAX_CHARS = 4 * 1024;
 const FILE_LIMIT = 30;
 const PATCH_MAX_CHARS = 16 * 1024;
 const PATCH_TOTAL_MAX_CHARS = 96 * 1024;
+const AVATAR_BUDGET_MS = 500;
 const SUCCESS_CACHE_MS = 5 * 60_000;
 const PARTIAL_CACHE_MS = 30_000;
 const CACHE_LIMIT = 32;
 type CachedDocument = {
   document: ControlUiLinkReaderDocument;
-  itemPage: Awaited<ReturnType<ReadDetailPage>>;
+  itemPage?: Awaited<ReturnType<ReadDetailPage>>;
   repositoryId?: number;
   repositoryUrls: string[];
 };
@@ -218,8 +220,6 @@ async function fetchComments(
     return { comments: [], commentsTotal: 0, commentsTruncated: false };
   }
   try {
-    // Each collection has an independent quota so discussion cannot crowd out
-    // published review threads. Never follow arbitrary Link URLs from GitHub.
     const sort = kind === "review" ? "&sort=created&direction=asc" : "";
     const page = await readPage(url + "?per_page=" + COMMENT_LIMIT + sort);
     const comments = parseComments(page.value, kind, host);
@@ -261,7 +261,6 @@ function parseFiles(value: unknown): GitHubFile[] {
       additions: requiredCount(file, "additions"),
       deletions: requiredCount(file, "deletions"),
       patch,
-      // GitHub omits binary/oversized patches; do not imply a complete diff.
       patchTruncated: rawPatch === undefined || patch?.length !== rawPatch.length,
     };
   });
@@ -294,7 +293,7 @@ async function loadGitHubDetailWithIdentity(
     identity?.assertSelected();
   };
   const cached = detailCache.get(key);
-  if (!refresh && cached && cached.expiresAt > Date.now() && (!identity || cached.settled)) {
+  if (!refresh && cached && cached.expiresAt > performance.now() && (!identity || cached.settled)) {
     detailCache.delete(key);
     detailCache.set(key, cached);
     const result = await cached.promise;
@@ -309,14 +308,14 @@ async function loadGitHubDetailWithIdentity(
     }
   }
   detailCache.delete(key);
-  // Only reuse settled data, never a promise still borrowing another caller's
-  // authority. PR files and issue updates need a fresh revision, not this seed.
   const overview =
     parsed.kind !== "issue" && section && section !== "overview" && section !== "files" && !refresh
       ? detailCache.get(sourceKey + "overview")
       : undefined;
   const source =
-    overview?.settled && overview.expiresAt > Date.now() ? await overview.promise : undefined;
+    overview?.settled && overview.expiresAt > performance.now()
+      ? await overview.promise
+      : undefined;
   const load = async (): Promise<CachedDocument> => {
     const repositoryUrl = `${apiBaseUrl}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`;
     const repositoryUrls = new Set([repositoryUrl, ...(source?.repositoryUrls ?? [])]);
@@ -420,7 +419,11 @@ async function loadGitHubDetailWithIdentity(
         };
       }
 
-      const { preview } = parseControlUiGitHubPreviewResponse(parsed, value);
+      const { preview, avatarUrl } = parseControlUiGitHubPreviewResponse(parsed, value);
+      const avatar =
+        section === undefined || section === "overview"
+          ? fetchAvatarDataUrl(avatarUrl, fetchImpl, AbortSignal.timeout(AVATAR_BUDGET_MS))
+          : undefined;
       const content = markdownBody(value.body, BODY_MAX_CHARS);
       const discussionCount = includeDiscussion ? requiredCount(value, "comments") : 0;
       const reviewCount =
@@ -473,13 +476,9 @@ async function loadGitHubDetailWithIdentity(
         parsed.kind === "pull" && includeChecks
           ? await fetchPullChecks(repositoryUrl, head.sha, url + "/checks", readPage)
           : undefined;
-      const view = githubPreviewView(preview, host);
-      const metadata = githubChangeMetadata(
-        preview.additions,
-        preview.deletions,
-        preview.changedFiles,
-        preview.comments,
-      );
+      const avatarDataUrl = await avatar;
+      const view = githubPreviewView(avatarDataUrl ? { ...preview, avatarDataUrl } : preview, host);
+      const metadata = githubChangeMetadata(preview.additions, preview.deletions);
       const headRef = readOptionalGitHubString(head, "ref")?.slice(0, 256);
       const baseRef = readOptionalGitHubString(base, "ref")?.slice(0, 256);
       return {
@@ -494,8 +493,18 @@ async function loadGitHubDetailWithIdentity(
         ...(section === "overview" ? { deferredSections } : {}),
         ...content,
         ...(checks ? { checks } : {}),
-        ...(includeDiscussion ? { comments, commentsTotal, commentsTruncated } : {}),
-        ...(includeFiles ? { files, filesTotal, filesTruncated } : {}),
+        ...(includeDiscussion
+          ? { comments, commentsTotal, commentsTruncated }
+          : {
+              commentsTotal:
+                requiredCount(value, "comments") +
+                (parsed.kind === "pull" ? requiredCount(value, "review_comments") : 0),
+            }),
+        ...(includeFiles
+          ? { files, filesTotal, filesTruncated }
+          : parsed.kind === "pull"
+            ? { filesTotal }
+            : {}),
         partial:
           content.bodyTruncated ||
           commentsTruncated ||
@@ -508,8 +517,6 @@ async function loadGitHubDetailWithIdentity(
     };
     const document = await fetchDetail();
     if (section === "files" && parsed.kind === "pull") {
-      // Files are not addressable by SHA. Refuse a diff if the head moved while
-      // it was read; the next overview can then select the new revision.
       const current = (await readPage(itemUrl)).value;
       if (
         !isRecord(current) ||
@@ -520,37 +527,31 @@ async function loadGitHubDetailWithIdentity(
         throw new ControlUiGitHubError(409, "GitHub pull request changed; refresh the reader");
       }
     }
-    const result = { document, itemPage, repositoryId, repositoryUrls: [...repositoryUrls] };
-    // Public-only delivery is checked after all awaited content reads, including
-    // optional comments/files; a failed authority check cannot become partial data.
+    const result = { document, repositoryId, repositoryUrls: [...repositoryUrls] };
     await assertDelivery(result);
-    return result;
+    return section === "overview" && parsed.kind !== "issue" ? { ...result, itemPage } : result;
   };
   const entry = {
-    expiresAt: Date.now() + SUCCESS_CACHE_MS,
+    expiresAt: performance.now() + SUCCESS_CACHE_MS,
     settled: false,
     promise: load()
       .then((result) => {
         entry.settled = true;
-        // PR checks and heads change independently of the body.
         if (parsed.kind === "pull" || result.document.partial) {
-          entry.expiresAt = Date.now() + PARTIAL_CACHE_MS;
+          entry.expiresAt = performance.now() + PARTIAL_CACHE_MS;
         }
         return result;
       })
       .catch((error: unknown) => {
-        // Caller-lifetime failures must not poison another reader's cache.
         if (error instanceof ControlUiGitHubError && error.statusCode !== 409) {
           entry.settled = true;
-          entry.expiresAt = Date.now() + PARTIAL_CACHE_MS;
+          entry.expiresAt = performance.now() + PARTIAL_CACHE_MS;
         } else if (detailCache.get(key) === entry) {
           detailCache.delete(key);
         }
         throw error;
       }),
   };
-  // Track the newest request immediately so older completions cannot replace a
-  // refresh. Prepared identities reuse only settled, caller-independent results.
   detailCache.set(key, entry);
   pruneMapToMaxSize(detailCache, CACHE_LIMIT);
   const result = await entry.promise;

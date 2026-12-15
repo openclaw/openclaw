@@ -1,10 +1,9 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { observeScrollState, type ScrollState } from "../../components/scroll-state-observer.ts";
-import { revealInScrollRegion } from "../../components/scroll-state.ts";
+import { revealInlineInScrollRegion, revealInScrollRegion } from "../../components/scroll-state.ts";
 import { cancelLayout, scheduleLayout } from "../layout-frame.ts";
 import { listen } from "./listener.ts";
 
-/** Bind the shared scroll observer to a rendered element and its presentation lifetime. */
 export function createScrollStateRef(
   onChange: (element: HTMLElement, state: ScrollState) => void,
   options: {
@@ -65,7 +64,6 @@ type RetainedScrollPosition = {
   presented: boolean;
   ready: boolean;
 };
-/** Apply identity-driven scroll commands; resolve targets after DOM commit or in the requested frame. */
 export function createScrollPosition(
   read: () =>
     | {
@@ -77,7 +75,7 @@ export function createScrollPosition(
     | {
         retain?: never;
         reset?: ScrollTarget;
-        reveal?: ScrollTarget;
+        reveal?: ScrollTarget & { block?: "start" };
         restore?: {
           identity: readonly unknown[];
           target: HTMLElement | null | undefined;
@@ -88,12 +86,15 @@ export function createScrollPosition(
   options: {
     region?: () => HTMLElement;
     revealTiming?: "animation-frame";
+    revealAxis?: "block" | "inline";
+    waitForRevealIn?: () => HTMLElement;
   } = {},
 ) {
   let retained:
     | { identity: readonly unknown[]; target: HTMLElement; top: number; pending: boolean }
     | undefined;
   const retainedLayout = {};
+  let revealPending = false;
   createEffect(read, (next, previous) => {
     if ("retain" in next) {
       const input = next.retain;
@@ -145,7 +146,6 @@ export function createScrollPosition(
             Math.max(0, target.scrollHeight - target.clientHeight),
           );
           return () => {
-            // Cancellation may happen during another owner's read in this frame.
             if (!active || retained !== position || !position.pending) {
               return;
             }
@@ -181,28 +181,50 @@ export function createScrollPosition(
       }
     }
     const request = next.reveal;
-    if (!request || !scrollIdentityChanged(request, previous?.reveal)) {
+    if (!request) {
       return undefined;
     }
+    revealPending ||= scrollIdentityChanged(request, previous?.reveal);
+    if (!revealPending) {
+      return undefined;
+    }
+    let observer: MutationObserver | undefined;
     const reveal = () => {
       const target = request.target();
       if (!target) {
+        if (!observer && options.waitForRevealIn) {
+          observer = new MutationObserver(reveal);
+          observer.observe(options.waitForRevealIn(), {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["hidden"],
+          });
+        }
         return;
       }
+      observer?.disconnect();
+      revealPending = false;
       if (options.region) {
         const region = options.region();
         if (region.contains(target)) {
-          revealInScrollRegion(region, target);
+          (options.revealAxis === "inline" ? revealInlineInScrollRegion : revealInScrollRegion)(
+            region,
+            target,
+          );
         }
       } else {
-        target.scrollIntoView?.({ block: "nearest" });
+        target.scrollIntoView?.({ block: request.block ?? "nearest" });
       }
     };
     if (options.revealTiming === "animation-frame") {
       const frame = requestAnimationFrame(reveal);
-      return () => cancelAnimationFrame(frame);
+      return () => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      };
     }
     reveal();
-    return undefined;
+    return () => observer?.disconnect();
   });
 }

@@ -16,6 +16,17 @@ Remove the service and selected local data first, then [any remaining CLI instal
 
 The command attempts independent requested cleanup scopes and returns a nonzero status if any scope fails or is blocked. Service teardown remains the safety gate for state and workspace deletion; if that gate fails, those data scopes are preserved while app cleanup is still attempted. Partial cleanup is reported explicitly and is never followed by an unconditional completion result.
 
+On Linux hosts without a service manager, service removal is a no-op only when
+OpenClaw can verify that no service or installed definition exists. Selected
+state and workspace cleanup can then proceed. A missing or inaccessible user
+bus alone is not proof of absence. A running Gateway or other live state owner
+still blocks data removal; stop it through its supervisor or terminal first.
+
+Before uninstalling, run `openclaw doctor --fix`. It reclaims retained updater
+runtimes (`openclaw-update-runtime-*` directories in the system temporary
+directory or beside the installation); `openclaw uninstall` has no scope for
+them.
+
 ```bash
 openclaw uninstall
 ```
@@ -24,6 +35,13 @@ The interactive prompt preselects only the Gateway service. For complete local
 removal, also select state, workspace, and app in the prompt, or run
 `openclaw uninstall --all`. State removal preserves configured workspace
 directories unless you also select `--workspace`.
+
+State removal also removes literal completion-cache registrations for that
+state directory before deleting the cache. Registrations for other profiles,
+user-managed portable hooks, unrelated shell settings, and shared PATH entries
+remain intact. If a shell profile cannot be updated, or a concurrent edit is
+detected before replacement, state deletion stops. Resolve the reported profile
+error and retry.
 
 Preview what will be removed (safe):
 
@@ -88,6 +106,55 @@ rm -rf /Applications/OpenClaw.app
 - If you used profiles (`--profile` / `OPENCLAW_PROFILE`), repeat steps 3-4 for each state dir (defaults are `~/.openclaw-<profile>`).
 - In remote mode, the state dir lives on the **gateway host**, so run steps 1-4 there too.
 
+## Workspace-only removal
+
+`openclaw uninstall --workspace` keeps state, configuration, credentials, and
+session stores. Preview and removal refuse a selection that would remove retained
+data or whose retained paths cannot be verified.
+
+The same authored-path check covers custom agent directories, session stores,
+and paths used to discover plugins. The Gateway and uninstall shell can expand
+these values differently. Pin the same existing Gateway location before retrying;
+do not substitute the shell's path. Literal relative `session.store` paths remain
+relative to the selected state directory, and `{agentId}` templates remain supported.
+Plugin discovery requires literal fully qualified load and workspace paths.
+
+For deployment-managed or read-only configuration, update the authoritative
+configuration source and regenerate or redeploy it with the same existing absolute
+Gateway paths before retrying. Do not change permissions or edit the generated
+configuration directly, and do not add `--state` to bypass this check.
+
+This cleanup check also refuses a home-relative workspace when the current shell
+expands it to the expected directory: that alone does not establish the retained
+Gateway's home. Pin the same workspace path before retrying; ordinary Gateway
+configuration continues to support home-relative paths.
+
+When a selected state directory ends in `.openclaw`, cleanup conservatively
+protects the sibling `.config/openclaw/gateway.env` as a potential legacy Gateway
+environment file. This also applies to a custom state override whose parent is
+not the current home; it does not establish that the file is currently loaded.
+
+For a file provider that uses `~`, a relative path, or environment substitutions:
+
+1. Inspect the Gateway's actual service definition or foreground launch context.
+   Identify its provider type and the existing credential file it already uses,
+   including its working directory, `HOME`, `USERPROFILE`, and `OPENCLAW_HOME`.
+   Do not infer these from the current CLI shell. Stop if the context is unknown.
+2. In the configuration or include that declares the provider, pin the **same
+   provider type** and the **same existing file** using a literal fully qualified
+   path: an absolute POSIX path or a drive/UNC-qualified Windows path. Do not
+   create, copy, or replace a secret to satisfy cleanup.
+3. Retry preview, then remove only after the preview succeeds:
+
+   ```bash
+   openclaw uninstall --workspace --yes --non-interactive --dry-run
+   openclaw uninstall --workspace --yes --non-interactive
+   ```
+
+Pinning does not make a workspace containing the retained file removable. Keep
+that workspace while the Gateway still depends on it. File-provider runtime
+configuration remains described in the [SecretRef contract](/gateway/secrets/secretref-contract).
+
 ## Manual service removal (CLI not installed)
 
 Use this if the gateway service keeps running but `openclaw` is missing.
@@ -151,7 +218,13 @@ Git checkouts default to `~/openclaw` (`%USERPROFILE%\openclaw` on Windows); use
 
 Before deleting a prefix, move any state, configuration, and workspaces you want to keep outside it. **Never delete a shared prefix wholesale**: remove only verified OpenClaw files, preserving shared Node runtimes, packages, and tools.
 
-If completion was installed, remove only its `# OpenClaw Completion` block and OpenClaw source line from the [selected shell profile](/cli/completion#install-flow). Remove a legacy `openclaw completion` source/eval line only if it contains no other command; preserve surrounding content.
+If an `openclaw-update-runtime-*` directory remains after the CLI is gone, inspect it before removing it. It mirrors the full installation path, so on Windows its entries can exceed 260 characters, which plain `Remove-Item` in Windows PowerShell 5.1 cannot delete. Use the extended-length prefix with the full drive path (for a network path `\\server\share\...`, use `\\?\UNC\server\share\...` instead):
+
+```powershell
+Remove-Item -LiteralPath "\\?\$env:TEMP\openclaw-update-runtime-XXXXXX" -Recurse -Force
+```
+
+If completion remains after manual state deletion or CLI-only removal, remove only its `# OpenClaw Completion` block and OpenClaw source line from the [selected shell profile](/cli/completion#install-flow). `openclaw uninstall --state` already removes literal registrations for the state it deletes. Remove a legacy `openclaw completion` source/eval line only if it contains no other command; preserve surrounding content.
 
 Remove an installer-added PATH entry only when no other command uses it. Keep shared bin directories such as `~/.local/bin`. On Windows, the same rule applies to portable Node/MinGit and their PATH entries under `%LOCALAPPDATA%\OpenClaw\deps`.
 

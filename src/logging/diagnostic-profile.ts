@@ -15,7 +15,6 @@ const ENGINE_NAMES = new Set([
   "(program)",
   "(idle)",
   "(garbage collector)",
-  // V8's heap sampler names its VM state when no JavaScript frame is available.
   "(GC)",
   "(PARSER)",
   "(COMPILER)",
@@ -40,8 +39,11 @@ type FailureReason =
   | "cancelled"
   | "invalid-profile"
   | "profile-too-large"
+  | "insufficient-disk-space"
   | "capture-failed"
-  | "cleanup-failed";
+  | "cleanup-failed"
+  | "worker-not-found"
+  | "worker-retiring";
 
 export type DiagnosticProfileOutcome<Result> =
   | { status: "complete"; result: Result }
@@ -61,7 +63,6 @@ export function assertProfile(valid: boolean): asserts valid {
 }
 
 export function parseNativeCpuProfile(json: string): Profiler.Profile {
-  // V8 writes names and URLs verbatim. Escape them before decoding its native format.
   const escaped = json.replace(
     /"functionName":"(.*?)"(,"lineNumber":-?\d+,"columnNumber":-?\d+,"scriptId":-?\d+,"url":)"(.*?)"}(?=,"(?:children|deoptReason|positionTicks)":|})/gs,
     (_match, name: string, location: string, url: string) =>
@@ -73,7 +74,6 @@ export function parseNativeCpuProfile(json: string): Profiler.Profile {
       callFrame: Omit<Runtime.CallFrame, "scriptId"> & { scriptId: number };
     })[];
   };
-  // The native serializer owns this shape; inspector consumers require string IDs.
   const nodes: Profiler.ProfileNode[] = [];
   for (const node of profile.nodes) {
     const frame = node.callFrame;
@@ -109,9 +109,7 @@ export function createInspectorProfileCapture<Profile>(
       try {
         await options.disable(session);
         disabled = true;
-      } catch {
-        // Disconnect must still release the inspector after a failed disable.
-      }
+      } catch {}
       session.disconnect();
       if (!disabled) {
         throw new ProfileFailure("cleanup-failed");
@@ -125,7 +123,6 @@ export function createNativeCpuProfileCapture(
 ): ProfileCapture<Profiler.Profile> {
   let handle: v8.SyncCPUProfileHandle | undefined;
   return {
-    // Node shares its native profiler with the stall recorder's overlapping windows.
     start: () => (handle = v8.startCpuProfile({ sampleInterval: intervalMicros / 1_000 })),
     stop: () => handle && { profile: parseNativeCpuProfile(handle.stop()) },
     close: () => handle?.[Symbol.dispose](),
@@ -137,7 +134,6 @@ export function hasProfilerConflict() {
   return (
     options === null ||
     Boolean(process.env.NODE_V8_COVERAGE) ||
-    // Bun's environment-started inspector is not reported by inspector.url().
     Boolean(
       process.versions.bun && (process.env.BUN_INSPECT || process.env.BUN_INSPECT_CONNECT_TO),
     ) ||
@@ -155,7 +151,6 @@ function codeUrl(url: string, packageRoot: string | null): string | undefined {
   if (/^node:[a-zA-Z0-9_./-]+$/.test(url)) {
     return url;
   }
-  // Path normalization can erase suffix segments containing parent traversals.
   if (url.length > 2_048 || /[?#]/.test(url)) {
     return undefined;
   }
@@ -171,7 +166,6 @@ function codeUrl(url: string, packageRoot: string | null): string | undefined {
     return undefined;
   }
   const relative = packageRoot ? codePath(path.relative(packageRoot, filename)) : "";
-  // Ignore the installation's enclosing node_modules; classify only its contents.
   const dependency = (
     packageRoot && !relative.startsWith("..") ? `/${relative}` : codePath(path.normalize(filename))
   ).match(
@@ -187,12 +181,10 @@ function codeUrl(url: string, packageRoot: string | null): string | undefined {
     : undefined;
 }
 
-/** Applies the same code-location and symbol policy to both native profilers. */
 export function sanitizeDiagnosticProfileFrame(
   frame: Runtime.CallFrame,
   packageRoot: string | null,
 ) {
-  // V8 emits signed source offsets and negative script IDs for WebAssembly wrappers.
   assertProfile(
     Boolean(frame) &&
       typeof frame.functionName === "string" &&
@@ -211,7 +203,6 @@ export function sanitizeDiagnosticProfileFrame(
       /^(?:(?:(?:get|set) )?#?[$A-Z_a-z][$\w]*(?:\.#?[$A-Z_a-z][$\w]*)*)?$/.test(
         frame.functionName,
       ));
-  // First-party package symbols identify native work without exposing dependency paths.
   const attribution =
     url?.startsWith("node_modules/") && !(url.startsWith("node_modules/@openclaw/") && safeName)
       ? `[dep:${url.slice(13)}]`
@@ -230,12 +221,10 @@ export function sanitizeDiagnosticProfileFrame(
   };
 }
 
-/** Owns one ephemeral isolate-local capture; it never opens an inspector listener. */
 export async function captureDiagnosticProfile<Profile, Result>(options: {
   signal?: AbortSignal;
   hasAuthority: () => boolean;
   durationMs: number;
-  /** Worker captures require tracing admission from the Gateway; trace_events is main-only. */
   workerTracingInactive?: true;
   create: (inspector: typeof import("node:inspector/promises")) => ProfileCapture<Profile>;
   sanitize: (
@@ -291,16 +280,12 @@ export async function captureDiagnosticProfile<Profile, Result>(options: {
             })
           ).getEnabledCategories;
     const assertTracingInactive = () => {
-      // V8 can stream raw ProfileChunk data to an existing trace writer before
-      // sanitization. Refuse all tracing; legacy and Perfetto match categories differently.
       if (getEnabledCategories()) {
         throw new ProfileFailure("tracing-active");
       }
     };
     packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
     assertActive();
-    // Disconnect also disables precise coverage in V8. Do not disturb a known
-    // debugger/coverage owner; arbitrary third-party in-process sessions are not discoverable.
     if (inspector.url() || hasProfilerConflict()) {
       throw new ProfileFailure("conflict");
     }
@@ -312,12 +297,9 @@ export async function captureDiagnosticProfile<Profile, Result>(options: {
     before = { ...process.memoryUsage(), heapSpaces: v8.getHeapSpaceStatistics() };
     const startedAt = performance.now();
     startAttempted = true;
-    // Inspector dispatch can synchronously scan V8's heap before returning a promise.
     const starting = capture.start();
     startBlockedMs = performance.now() - startedAt;
     await starting;
-    // The event loop owns this timer. Requested duration is not a hard wall-time
-    // or V8 allocation bound when the Gateway is blocked; return native actual timing.
     if (options.durationMs > 0) {
       await delay(options.durationMs, undefined, { signal: options.signal });
     }

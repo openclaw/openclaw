@@ -8,11 +8,9 @@ import {
 } from "../infra/sqlite-schema-sql.js";
 import { readTableColumns } from "./openclaw-state-db-schema-helpers.js";
 
-/** The schema owner holds the migration transaction with foreign keys disabled. */
 export function migrateSqliteTableWithoutRowid(db: DatabaseSync, table: string): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db) ?? captureSqliteSchemaFacts(db);
   const create = schema.tableSql.get(table);
-  // Lazy tables may still be absent, or already created with the current layout.
   if (!create) {
     return false;
   }
@@ -28,7 +26,6 @@ export function migrateSqliteTableWithoutRowid(db: DatabaseSync, table: string):
   const name = quoteSqliteIdentifier(table);
   const temporary = quoteSqliteIdentifier(`${table}_without_rowid_migration`);
   const columns = [...readTableColumns(db, table)].map(quoteSqliteIdentifier).join(", ");
-  // Retain the admitted constraints and compatible local columns, indexes, and triggers.
   db.exec(`CREATE TABLE ${temporary} ${create.slice(open, close + 1)}
       ${options ? `${options}, ` : ""}WITHOUT ROWID;
     INSERT INTO ${temporary} (${columns}) SELECT ${columns} FROM ${name};

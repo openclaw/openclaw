@@ -14,6 +14,7 @@ const configs = Array.isArray(buildConfigs) ? buildConfigs : [buildConfigs];
 const { createTempDir } = createScriptTestHarness();
 const handlersModule = "/src/state/openclaw-state-read-handlers.ts";
 const registryModule = "/src/state/openclaw-agent-db-registry.read.ts";
+const migrationReadModule = "/src/infra/deferred-plugin-migrations.read.kernel.ts";
 const mixedStoreModule = "/src/agents/subagents/registry/subagent-registry.store.worker.ts";
 const streamModules = [
   "/src/agents/subagents/registry/subagent-registry.store.restore.worker.ts",
@@ -26,7 +27,6 @@ it("preserves installed native and asset locations when filesystem helpers are b
   const require = createRequire(import.meta.url);
   const packageRoot = path.dirname(require.resolve("@openclaw/fs-safe/package.json"));
   const root = fs.realpathSync(createTempDir("openclaw-reader-dependency-build-"));
-  // The native dependency and its build run in the shipped reader's process boundary.
   const result = execFileSync(
     process.execPath,
     [
@@ -125,6 +125,7 @@ it.each([
       const owners = [
         ...(entryName === "state/openclaw-state-read.worker" ? [registryModule] : []),
         ...streamModules,
+        migrationReadModule,
       ];
       for (const owner of owners) {
         const targets = [...startup.dynamicImports].filter((name) => {
@@ -137,19 +138,25 @@ it.each([
         expect(targets, owner).toHaveLength(1);
         const loaded = staticClosure(targets[0]!).modules;
         const excluded =
-          owner === registryModule
-            ? [handlersModule, "/src/state/backup-run-records.kernel.ts"]
-            : [
-                handlersModule,
-                mixedStoreModule,
-                ...streamModules.filter((module) => module !== owner),
-              ];
+          owner === migrationReadModule
+            ? [
+                "/src/infra/deferred-plugin-migrations.ts",
+                "/src/infra/deferred-plugin-migrations.cohort.ts",
+                "/src/infra/update-run-recovery-store.ts",
+                "/src/state/openclaw-state-db.ts",
+              ]
+            : owner === registryModule
+              ? [handlersModule, "/src/state/backup-run-records.kernel.ts"]
+              : [
+                  handlersModule,
+                  mixedStoreModule,
+                  ...streamModules.filter((module) => module !== owner),
+                ];
         expect(hasModule(loaded, owner), owner).toBe(true);
         expect(hasModule(loaded, ...excluded), owner).toBe(false);
       }
       if (entryName === "worker/openclaw-state-read.worker") {
         const workerUrl = pathToFileURL(path.join(outDir, `${entryName}${extension}`)).href;
-        // Each cold process must initialize its selected owner through the emitted continuation.
         for (const mode of ["restore", "export"] as const) {
           childrenJoined = false;
           let code: number;
@@ -181,7 +188,6 @@ it.each([
             throw error;
           }
           childrenJoined = true;
-          // The child asserts the emitted URL and ordered results before it exits.
           expect(code, mode).toBe(0);
         }
       }

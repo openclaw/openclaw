@@ -20,10 +20,13 @@ import {
 import { MemoryProviderLifecycle } from "./manager-provider-lifecycle.js";
 import type { MemoryRecallData, MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import { admitMemoryVectorIndex, searchMemoryVectorIndex } from "./manager-search-knn.js";
-import type { MemoryKeywordWorkerQuery } from "./manager-search-types.js";
+import type {
+  ExactPathSpecificity,
+  MemoryKeywordWorkerQuery,
+  MemoryKeywordWorkerResult,
+} from "./manager-search-types.js";
 import { searchVector } from "./manager-search-vector.js";
-import { prepareExactPathMatcher, type ExactPathSpecificity } from "./manager-search.js";
-import type { MemoryKeywordWorkerResult } from "./manager-search.worker.js";
+import { prepareExactPathMatcher } from "./manager-search.js";
 import {
   applyRetrievalRanking,
   prepareActiveProjectKeys,
@@ -84,8 +87,6 @@ function compareKeywordSearchHits(
       return bodyPresenceDelta;
     }
   }
-  // Score carries body relevance plus any configured decay. Exact tiers ignore
-  // path BM25 because specificity already owns path precedence.
   const relevanceDelta = b.score - a.score;
   if (relevanceDelta !== 0) {
     return relevanceDelta;
@@ -138,8 +139,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       );
       this.memorySourceProvenanceRepairPending = result.provenanceRepairPending;
       if (this.memorySourceProvenanceRepairPending) {
-        // Automatic recall runs before the model. Keep repair admitted for teardown
-        // without holding the reply; unclassified sources stay excluded.
         void this.withManagerOperation(() =>
           this.syncAdmitted(
             { reason: "search" },
@@ -207,7 +206,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       sessionSourceMtimes: this.loadSourceMtimes("sessions", params.results),
       memorySourceMtimes: this.loadSourceMtimes("memory", params.results),
     });
-    // Preserve specificity and adjusted body relevance before normalizing exact public scores.
     const ranked = decayed
       .toSorted((left, right) => compareKeywordSearchHits(left, right, !appliesTemporalDecay))
       .map((entry) =>
@@ -260,8 +258,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     results: T[],
     { rows: metadataById, sourceMtimes }: MemoryRecallData,
   ): T[] {
-    // The left-joined metadata reader omits only missing chunks. A forget may
-    // delete one while the worker is reading its earlier snapshot.
     return results
       .filter((entry) => metadataById.has(entry.id))
       .map((entry) => {
@@ -371,7 +367,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       ));
     options?.signal?.throwIfAborted();
     const results = this.resolveKeywordSearchResult(result, query, limit);
-    // Fused reads already observed metadata in the admitted generation.
     return options?.fuseRecallMetadata
       ? results
       : this.attachRecallMetadata(results, options?.signal);
@@ -402,8 +397,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         existing.hasBodyMatch ||= result.hasBodyMatch;
         const bodyScore = Math.max(existingBodyScore, resultBodyScore);
         existing.score = bodyScore > 0 ? bodyScore : existing.pathScore;
-        // Path hits project the first chunk; keep a real body-match snippet
-        // authoritative when both retrieval surfaces find the same document.
         if (
           (resultHasBody && !existingHasBody) ||
           (resultHasBody === existingHasBody && result.snippet.length > existing.snippet.length)
@@ -415,8 +408,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     const merged = [...seenIds.values()];
     for (const result of merged) {
       if (!result.hasBodyMatch) {
-        // A uniform exact-only baseline lets temporal decay order otherwise
-        // equivalent filename hits without reusing incomparable path BM25.
         result.score = result.exactPathSpecificity > 0 ? 1 : result.pathScore;
       }
     }
@@ -530,8 +521,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         ...query,
         signal,
         ensureVectorReady: async () => {
-          // Recovery can carry a large exclusion set. Use the existing worker scan
-          // until cleanup removes it rather than exceed the native subprocess limit.
           if (excludedSessionPaths.length > 0) {
             return false;
           }
@@ -569,8 +558,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         sourceFilterVec: this.buildSourceFilter("c", sourceFilterList, excludedSessionPaths),
       });
     }
-    // Keyword candidates outside the vector window still need their stored
-    // similarity; treating an unqueried vector as zero loses rare-term answers.
     const candidates = [...results];
     const scoredIds = new Set(candidates.map((entry) => entry.id));
     const missingIds = keywordCandidateIds.filter((id) => !scoredIds.has(id));

@@ -259,6 +259,11 @@ test.each([
     });
     const key = "agent:main:dashboard:worktree-allocation-outcome";
     const owner = { ownerKind: "session" as const, ownerId: key, name: "allocation-outcome" };
+    const { storePath } = await createSessionStoreDir();
+    testState.agentConfig = { workspace };
+    testState.sessionConfig = { sharing: { drafts: true } };
+    const cfg = loadGatewayTestConfig();
+    (await getGatewayConfigModule()).setRuntimeConfigSnapshot(cfg);
     const worktree =
       source === "empty"
         ? await managedWorktrees.createEmpty(owner)
@@ -267,11 +272,6 @@ test.each([
     if (change === "restore") {
       await managedWorktrees.remove({ id: worktree.id, reason: "manual-delete" });
     }
-    const { storePath } = await createSessionStoreDir();
-    testState.agentConfig = { workspace };
-    testState.sessionConfig = { sharing: { drafts: true } };
-    const cfg = loadGatewayTestConfig();
-    (await getGatewayConfigModule()).setRuntimeConfigSnapshot(cfg);
     const entered = createDeferredCore();
     const proceed = createDeferredCore();
     const beforeAllocation = async () => {
@@ -418,7 +418,6 @@ test("sessions.create runs an existing managed worktree cwd for initial and foll
           lifecycleRevision: prepared.sessionEntry?.lifecycleRevision,
         });
         opts?.onAgentRunStart?.(prepared.runId);
-        // Completed mock turns must settle the same recovery custody as the real runtime.
         const lifecycle = {
           runId: prepared.runId,
           sessionKey: prepared.sessionKey,
@@ -473,8 +472,6 @@ test("sessions.create runs an existing managed worktree cwd for initial and foll
     ).resolves.toContainEqual(expect.objectContaining({ cwd: requestedCwd, type: "session" }));
     const createRunId = requireNonEmptyString(created.payload?.runId, "roboclaw create run id");
     const pendingCreateWait = rpcReq(ws, "agent.wait", { runId: createRunId, timeoutMs: 10_000 });
-    // Real-IO readers can run after the RPC fixture refresh, before the admitted turn
-    // prepares. They must see the same roster as creation, not pin the disk-only config.
     actualConfigIo.getRuntimeConfig();
     prepareInitialRun.resolve();
     const createWait = await pendingCreateWait;

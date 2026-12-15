@@ -5,6 +5,10 @@ import {
   readProviderJsonResponse,
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type {
   ClickClackBotCommand,
@@ -30,11 +34,6 @@ type ClickClackUpload = {
   created_at: string;
 };
 
-/**
- * Serializes optional provenance into the wire fields. Unknown JSON fields
- * are ignored by servers without the provenance columns, so these are safe
- * to send unconditionally when present.
- */
 function provenanceFields(provenance?: ClickClackMessageProvenance): Record<string, string> {
   const fields: Record<string, string> = {};
   if (provenance?.model?.trim()) {
@@ -74,13 +73,7 @@ const CLICKCLACK_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const CLICKCLACK_CORRELATION_ID_MAX_LENGTH = 128;
 const CLICKCLACK_CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 const CLICKCLACK_CORRELATION_ID_HEADER = "X-Correlation-ID";
-// Keep REST and websocket JSON under the same bounded response budget. ClickClack
-// accepts 1 MiB request bodies, then wraps and re-encodes them as events, so a
-// valid frame can exceed 1 MiB before ws hands it to the event parser.
 const CLICKCLACK_INBOUND_JSON_LIMIT_BYTES = 16 * 1024 * 1024;
-// Match Slack relay / Mattermost / Signal channel gateway handshake floors.
-// Without this, gateway.ts waits forever for close/error when TCP accepts but
-// never upgrades, pinning the monitor reconnect loop.
 const CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
 const CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS = 15_000;
 const CLICKCLACK_MESSAGE_PAGE_LIMIT = 200;
@@ -105,7 +98,6 @@ export class ClickClackHttpError extends Error {
   }
 }
 
-/** Matches the workspace/name uniqueness error returned by current ClickClack servers. */
 export function isClickClackChannelNameConflict(error: unknown): boolean {
   if (!(error instanceof ClickClackHttpError) || (error.status !== 400 && error.status !== 409)) {
     return false;
@@ -118,7 +110,6 @@ export function isClickClackChannelNameConflict(error: unknown): boolean {
   );
 }
 
-/** Accepts the same bounded request-correlation shape as the ClickClack API. */
 export function normalizeClickClackCorrelationId(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -142,7 +133,7 @@ export function createClickClackClient(options: {
   beforeRequest?: () => void;
 }) {
   const baseUrl = options.baseUrl.replace(/\/$/, "");
-  const fetcher = options.fetch ?? fetch;
+  const ssrfPolicy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl);
   const correlationId = normalizeClickClackCorrelationId(options.correlationId);
   const headers = {
     Authorization: `Bearer ${options.token}`,
@@ -164,37 +155,43 @@ export function createClickClackClient(options: {
     if (init.body && !(init.body instanceof FormData)) {
       requestHeaders.set("Content-Type", "application/json");
     }
-    const response = await captureEffectAuthority().initiate(() => {
-      options.beforeRequest?.();
-      return fetcher(`${baseUrl}${path}`, {
-        ...init,
-        ...(requestOptions.timeoutMs !== undefined && !init.signal
-          ? { signal: AbortSignal.timeout(requestOptions.timeoutMs) }
-          : {}),
-        headers: requestHeaders,
+    const { response, release } = await captureEffectAuthority().initiate(() => {
+      return fetchWithSsrFGuard({
+        url: `${baseUrl}${path}`,
+        fetchImpl: options.fetch,
+        beforeRequest: options.beforeRequest,
+        init: {
+          ...init,
+          ...(requestOptions.timeoutMs !== undefined && !init.signal
+            ? { signal: AbortSignal.timeout(requestOptions.timeoutMs) }
+            : {}),
+          headers: requestHeaders,
+        },
+        policy: ssrfPolicy,
+        auditContext: "clickclack-api",
       });
     });
-    if (!response.ok) {
-      const detail = await readResponseTextLimited(response, CLICKCLACK_ERROR_BODY_LIMIT_BYTES);
-      // Remote error bodies are untrusted output; redact them even when the
-      // operator disables log redaction or overrides log-only patterns.
-      throw new ClickClackHttpError(
-        response.status,
-        redactToolPayloadText(detail),
-        response.headers,
-      );
-    }
-    if (requestOptions.responseMode === "none") {
-      try {
-        await response.body?.cancel();
-      } catch {
-        // A successful write does not depend on an optional response body.
+    try {
+      if (!response.ok) {
+        const detail = await readResponseTextLimited(response, CLICKCLACK_ERROR_BODY_LIMIT_BYTES);
+        throw new ClickClackHttpError(
+          response.status,
+          redactToolPayloadText(detail),
+          response.headers,
+        );
       }
-      return undefined as T;
+      if (requestOptions.responseMode === "none") {
+        try {
+          await response.body?.cancel();
+        } catch {}
+        return undefined as T;
+      }
+      return await readProviderJsonResponse<T>(response, "ClickClack response", {
+        maxBytes: CLICKCLACK_INBOUND_JSON_LIMIT_BYTES,
+      });
+    } finally {
+      await release();
     }
-    return await readProviderJsonResponse<T>(response, "ClickClack response", {
-      maxBytes: CLICKCLACK_INBOUND_JSON_LIMIT_BYTES,
-    });
   }
 
   async function requestObject<K extends keyof ResponseObjects>(
@@ -339,10 +336,6 @@ export function createClickClackClient(options: {
       let threadRequestCount = 0;
       let truncated = false;
 
-      // Channel pages contain roots only. Scan their lightweight thread metadata so
-      // an old root with a recent reply can enter the global latest-N window. The
-      // explicit request budgets keep one agent-tool call from walking an unbounded
-      // channel; callers surface truncation rather than implying complete history.
       while (true) {
         rootPageCount += 1;
         const query = new URLSearchParams({ limit: String(CLICKCLACK_MESSAGE_PAGE_LIMIT) });
@@ -377,8 +370,6 @@ export function createClickClackClient(options: {
             `/api/messages/${encodeURIComponent(root.id)}/thread?${threadQuery.toString()}`,
           );
           if (thread.replies.length < root.thread_state.reply_count) {
-            // The portable ClickClack contract returns the oldest capped replies.
-            // Omit an incomplete thread rather than presenting that prefix as latest.
             truncated = true;
             continue;
           }
@@ -424,12 +415,9 @@ export function createClickClackClient(options: {
     createThreadReply: async (
       messageId: string,
       body: string,
-      opts?: { provenance?: ClickClackMessageProvenance; nonce?: string },
+      opts?: MessageCreateOptions,
     ): Promise<ClickClackMessage> =>
-      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, {
-        nonce: opts?.nonce,
-        provenance: opts?.provenance,
-      }),
+      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, opts),
     createDirectConversation: async (
       workspaceId: string,
       memberIds: string[],
@@ -467,11 +455,6 @@ export function createClickClackClient(options: {
         body: JSON.stringify({ upload_id: uploadId }),
       });
     },
-    /**
-     * POSTs a durable agent activity row (agent_commentary / agent_tool)
-     * through the normal message create path. Requires a bot token carrying
-     * the agent_activity:write scope on the ClickClack side.
-     */
     createActivityMessage: async (params: {
       channelId?: string;
       conversationId?: string;
@@ -493,10 +476,6 @@ export function createClickClackClient(options: {
         method: "PATCH",
         body: JSON.stringify({ body }),
       }),
-    /**
-     * Publishes an ephemeral realtime signal such as native agent progress.
-     * These frames are intentionally not persisted as messages.
-     */
     publishEphemeral: async (params: {
       workspaceId: string;
       channelId?: string;

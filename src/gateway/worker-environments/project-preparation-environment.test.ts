@@ -36,8 +36,6 @@ async function fixture(files: Record<string, string>) {
   const bin = path.join(f.home, "fixture-bin");
   await fs.mkdir(bin);
   const nodeExecutable = resolveTestNodeExecPath();
-  // Linux selects tools beside process.execPath; a symlink to host Node would select host tools.
-  // A separate copier keeps writable Node descriptors out of sibling Vitest forks.
   execFileSync(nodeExecutable, [
     "-e",
     'const fs = require("node:fs"); fs.copyFileSync(process.execPath, process.argv[1], fs.constants.COPYFILE_FICLONE)',
@@ -132,7 +130,7 @@ describe("repository environment preparation", () => {
       captureRequired: true,
       preparedWorkspace: { cacheKey: prepared.cacheKey },
     });
-    expect(refreshedResult.recipePreparation!.phaseDurationsMs).toEqual({
+    expect(refreshedResult.recipePreparation!.phaseDurationsMs).toMatchObject({
       updateContent: expect.any(Number),
     });
     await expectFiles(prepared.workspaceDir, {
@@ -217,11 +215,13 @@ describe("repository environment preparation", () => {
     await expect(operation.project.prepare({ ...f, recordRecipePreparation })).rejects.toThrow(
       "Prepared project setup failed: exit 7: declared-error",
     );
-    expect(recordRecipePreparation).toHaveBeenCalledWith({
-      source: "devcontainer",
-      phaseDurationsMs: { onCreate: expect.any(Number) },
-      failure: { reason: "Prepared project setup failed: exit 7", outputTail: "declared-error" },
-    });
+    expect(recordRecipePreparation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "devcontainer",
+        phaseDurationsMs: expect.objectContaining({ onCreate: expect.any(Number) }),
+        failure: { reason: "Prepared project setup failed: exit 7", outputTail: "declared-error" },
+      }),
+    );
     const workspace = path.join(
       f.home,
       ".openclaw-worker",

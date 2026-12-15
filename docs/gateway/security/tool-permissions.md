@@ -13,10 +13,12 @@ sidebarTitle: "Tool permissions"
 
 Two built-in tools remain control-plane sensitive:
 
-- `gateway` reads config with `config.schema.lookup` / `config.get` and starts owner-requested OpenClaw updates with `update.run`. It also exposes `restart` for a runtime-supervised restart and `update.cleanup` for explicit recovery cleanup while serving (`dryRun` previews). It has no config-write action; update restart and completion notices are automatic.
+- `gateway` reads config with `config.schema.lookup` / `config.get` and starts owner-requested OpenClaw updates with `update.run`. It also exposes `restart` for a runtime-supervised restart and `update.cleanup` for explicit recovery cleanup while serving (`dryRun` previews). The full tool also supports [profile role lookup and assignment](/gateway/operator-scopes#named-operator-roles) on the current Gateway under the original operator’s authority. It has no config-write action; update restart and completion notices are automatic.
 - `cron` creates scheduled jobs that keep running after the original chat/task ends.
 
-The `gateway` tool stays owner-only because config reads can expose secrets and host topology, updates change the running installation, and cleanup permanently retires eligible rollback copies. Each maintenance action requires an explicit owner request or operator-scheduled admission. Agents request other persistent config or lifecycle changes through the `openclaw` delegation tool. OpenClaw maps them to typed operations and applies the requesting run's effective permission policy: Full Access, including Default (Full Access), authorizes permitted changes without an approval prompt; restricted runs require human approval. Independent tool, filesystem, sandbox, and operation restrictions still apply, and the host revalidates live authority before execution. See [Session permission modes](/gateway/permission-modes#delegated-setup-and-repair) and [OpenClaw setup agent](/cli/openclaw#operations-and-approval).
+The `gateway` tool stays owner-only because config reads can expose secrets and host topology, updates change the running installation, and cleanup permanently retires eligible rollback copies. Each maintenance action requires an explicit owner request or operator-scheduled admission. Agents request other persistent config or lifecycle changes through the `openclaw` delegation tool. OpenClaw maps them to typed operations and applies the requesting run's current delegation authority. A restricted run needs exact approval unless it has an independent delegation grant.
+
+[`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw) sets standing approval globally or per agent. With `false`, changes need human approval **unless an operator explicitly selected Full Access for that session**. That consent is bound to the session incarnation; a configured Full Access default is not the same thing. Standing approval or explicit consent can authorize administration independently of direct exec or file-tool access. Neither removes containment or operation restrictions. For an agent that must never administer the Gateway, exclude the delegation tool rather than relying on an approval preference. See [delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
 
 For any agent/surface handling untrusted content, deny these by default:
 
@@ -29,6 +31,12 @@ For any agent/surface handling untrusted content, deny these by default:
 ```
 
 `commands.restart=false` disables `/restart`, `/update`, external-chat `gateway` update/restart actions, and external `SIGUSR2` restart requests. Cleanup does not stop the Gateway and does not depend on this flag. Tool maintenance keeps owner/operator and tool-policy gates; it does not require the separate setup-delegation approval path.
+
+## Owner authority after network reads
+
+Tool results marked as network-sourced taint the current turn for [curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine). That taint stays set, including across retries, but does not by itself remove an explicitly attributed owner's live authority. For example, an authorized owner can ask the agent to look up a GitHub profile and then assign a role without the lookup alone blocking the assignment. This is shared owner-tool behavior, not an exemption limited to role assignment or the `openclaw` tool.
+
+External content remains [untrusted input](/gateway/security/prompt-injection), not owner instructions or authorization for additional actions. Tool policy, required operator scopes, sandbox and operation restrictions, and applicable approvals still apply. Live authority is revalidated before effects; revocation still prevents execution. Inherited operator authority without explicit owner attribution remains subject to the network-taint veto and its narrower retained-tool eligibility.
 
 ## Cross-provider messaging
 
@@ -53,7 +61,7 @@ Agents with message-tool access can send across conversations and channel provid
 
 To apply this policy to one agent, put the same `message` block under `agents.entries.<agentId>.tools`. Per-agent values override the matching global settings; omitted fields inherit them.
 
-These controls guard message mutations such as sends, replies, edits, deletes, and thread creation. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
+These controls guard message mutations such as sends, replies, edits, deletes, and thread creation. On Discord, delivery is checked against the channel or thread that receives the message. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
 
 ## Node execution (`system.run`)
 

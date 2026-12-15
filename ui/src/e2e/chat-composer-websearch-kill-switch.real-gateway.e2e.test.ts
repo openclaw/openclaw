@@ -70,7 +70,6 @@ const suite = createControlUiE2eSuite({
       }).loadConfigAsync();
       setRuntimeConfigSnapshot(config);
       try {
-        // Bypass sessions.patch only to seed the legacy true value it now normalizes away.
         await upsertSessionEntryCore(
           { agentId: "main", sessionKey: key, env: owner.env },
           {
@@ -190,12 +189,16 @@ suite.define(() => {
         const item = await openMenu(page, ".agent-chat__input");
         await expect.poll(() => item.getAttribute("aria-checked")).toBe("false");
         expect(await item.isDisabled()).toBe(false);
-        expect(await tooltipTitleText(item)).toContain("clear");
+        expect(await tooltipTitleText(item)).toBe(
+          "Web search is off for this Gateway. Select Web search to clear this session’s choice to turn it on.",
+        );
         await item.click();
         await expect.poll(readOverrides).toEqual(siblings);
         await expect.poll(() => item.isDisabled()).toBe(true);
         expect(await item.getAttribute("aria-checked")).toBe("false");
-        await expect.poll(() => tooltipTitleText(item)).toContain("tools.web.search.enabled");
+        await expect
+          .poll(() => tooltipTitleText(item))
+          .toBe("Web search is off for this Gateway. It can’t be turned on for a single session.");
         await item.evaluate((node) =>
           node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
         );
@@ -206,13 +209,14 @@ suite.define(() => {
         ]);
 
         const newUrl = new URL("new", suite.server.baseUrl);
-        // The first connection consumed the handoff; reload with the paired device credentials.
         expect((await page.goto(newUrl.toString()))?.status()).toBe(200);
         await waitForControlUiGatewayReady(page);
         const draftItem = await openMenu(page, ".new-session-page__composer");
         expect(await draftItem.getAttribute("aria-checked")).toBe("false");
         expect(await draftItem.isDisabled()).toBe(true);
-        expect(await tooltipTitleText(draftItem)).toContain("tools.web.search.enabled");
+        expect(await tooltipTitleText(draftItem)).toBe(
+          "Web search is off for this Gateway. It can’t be turned on for a single session.",
+        );
         await draftItem.evaluate((node) =>
           node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
         );

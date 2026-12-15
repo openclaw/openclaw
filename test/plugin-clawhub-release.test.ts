@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { Header } from "tar";
+import { Header } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildOpenClawReleaseClawHubPlan,
@@ -271,8 +271,10 @@ describe("collectPluginClawHubReleasePlan", () => {
           registryBaseUrl,
           sleep: async () => {},
         }),
-      ).rejects.toThrow(`Failed to query ClawHub package @openclaw/demo-plugin: 503 ${detail}`);
-      expect(packageRequests).toBe(4);
+      ).rejects.toThrow(
+        `Failed to query ClawHub package @openclaw/demo-plugin: HTTP 503 ${detail}`,
+      );
+      expect(packageRequests).toBe(5);
     },
   );
 
@@ -443,8 +445,6 @@ describe("plugin-clawhub-publish.sh", () => {
       const markerPath = join(repoDir, "clawhub-invoked");
       const outputDir = join(repoDir, "clawhub-artifacts");
       writeClawHubPackStub(binDir, markerPath);
-      // Release jobs run trusted tooling from an older candidate; its tsconfig
-      // paths must not redirect tooling workspace imports to candidate source.
       writeFileSync(join(repoDir, "stale-record-coerce.ts"), "export {};\n");
       writeJsonFile(join(repoDir, "tsconfig.json"), {
         compilerOptions: {
@@ -688,7 +688,6 @@ function createClawHubPlanFetch(
         body: { trustedPublisher: state === "available" ? trustedPublisher : null },
       });
     }
-    // The legacy probe stays absent even when publication detail says pending/failed.
     routes.set(`${resource}/versions/2026.4.1`, { status: 404 });
     routes.set(
       `${resource}/versions/2026.4.1/publication`,

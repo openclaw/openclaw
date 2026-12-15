@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { engineUnboundedRowLimit } from "../../infra/database-engine/row-limit.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
@@ -22,7 +20,6 @@ import type {
   ChannelIngressClaimSnapshot,
   ChannelIngressListInput,
   ChannelIngressQueueClaim,
-  ChannelIngressQueuePruneOptions,
   ChannelIngressRow,
   ChannelIngressScope,
 } from "./ingress-queue.types.js";
@@ -43,8 +40,6 @@ function executeMutation(
   return affectedRows(executeSqliteQuerySync(db, query)) > 0;
 }
 
-// Materialize pending rows in bounded chunks because SQLite's json_valid()
-// rejects some payloads accepted by the queue's JSON.stringify/JSON.parse contract.
 const LIST_PENDING_BATCH_SIZE = 100;
 
 function normalizeLimit(limit: number | "all" | undefined): number {
@@ -101,7 +96,6 @@ export function readChannelIngressClaimSnapshotInDatabase(
     input.orderBy === "id"
       ? pending.orderBy("event_id", "asc")
       : pending.orderBy("received_at", "asc").orderBy("event_id", "asc");
-  // Repair can expose up to 100 later rows without changing the caller's scan window.
   return {
     claimed,
     pending: executeSqliteQuerySync(
@@ -164,8 +158,6 @@ export function enqueueChannelIngressInDatabase(
   row: ChannelIngressRow;
   freshClaim?: ChannelIngressQueueClaim<unknown>["claim"];
 }> {
-  // One writer transaction arbitrates the idle shortcut against persisted backlog.
-  // Existing pending rows (including delayed retries) and peer claims keep FIFO.
   const claimOwnerId = input.events.length === 1 ? input.idleClaimOwnerId : undefined;
   const claimAt = claimOwnerId ? transitionNow() : undefined;
   const freshClaim =
@@ -186,8 +178,6 @@ export function enqueueChannelIngressInDatabase(
           claimedAt: claimAt,
         }
       : undefined;
-  // Keep the first payload for duplicate IDs within the adapter batch, just as
-  // ordered individual admissions did. Bound each statement's parameter count.
   const firstById = new Map<string, (typeof input.events)[number]>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
@@ -265,7 +255,6 @@ export function claimChannelIngressInDatabase(
   input: { queueName: string; id: string; ownerId: string; laneKey?: string },
   now: () => number = Date.now,
 ): ChannelIngressRow | null {
-  // Start the lease after worker admission, not while waiting for the writer.
   const transitionAt = now();
   const row = executeSqliteQueryTakeFirstSync(
     db,
@@ -288,7 +277,6 @@ export function claimChannelIngressInDatabase(
     return null;
   }
   if (!baseRecord(row)) {
-    // The claim and corrupt-payload tombstone settle in the same worker transaction.
     tombstoneCorruptRow(db, row, transitionAt, "corrupt_payload");
     return null;
   }
@@ -306,7 +294,6 @@ export function claimNextChannelIngressInDatabase(
   now: () => number = Date.now,
 ): { kind: "conflict" } | { kind: "claimed"; row: ChannelIngressRow | null } {
   const current = readChannelIngressClaimSnapshotInDatabase(db, input.request);
-  // Recheck the full ordered window, including claimed siblings, before using host policy.
   if (JSON.stringify(current) !== JSON.stringify(input.snapshot)) {
     return { kind: "conflict" };
   }
@@ -347,13 +334,11 @@ export function recoverChannelIngressClaimInDatabase(
     db,
     getQueue(db)
       .updateTable("channel_ingress_events")
-      .set((eb) => ({
+      .set({
         status: "pending",
         ...CLEARED_CLAIM_COLUMNS,
-        attempts: eb("attempts", "+", 1),
-        last_attempt_at: input.now,
         updated_at: input.now,
-      }))
+      })
       .where("queue_name", "=", current.queue_name)
       .where("event_id", "=", current.event_id)
       .where("status", "=", "claimed")
@@ -445,8 +430,6 @@ export function releaseChannelIngressInDatabase(
     selectedMutation(db, input).set((eb) => ({
       status: "pending",
       ...CLEARED_CLAIM_COLUMNS,
-      // A claim can lose its owner before processing starts. Returning it
-      // must not consume retry budget or erase the previous real failure.
       ...(input.recordAttempt === false
         ? {}
         : { attempts: eb("attempts", "+", 1), last_attempt_at: input.now }),
@@ -477,85 +460,6 @@ export function failChannelIngressInDatabase(
       updated_at: input.now,
     })),
   );
-}
-
-export function pruneChannelIngressInDatabase(
-  db: EngineConnection,
-  input: {
-    queueName: string;
-    options: Omit<ChannelIngressQueuePruneOptions, "protectIds"> & { protectIds?: string[] };
-    now: number;
-  },
-): number {
-  const kysely = getQueue(db);
-  const protectedIds = (input.options.protectIds ?? []).map((id) => id.trim()).filter(Boolean);
-  // Native text rows cannot match an unpaired surrogate through JS string equality.
-  const protectedMaxIds = protectedIds.filter((id) => id.isWellFormed());
-  let deleted = 0;
-  const policies = [
-    {
-      status: "pending",
-      column: "updated_at",
-      ttl: input.options.pendingTtlMs,
-      max: input.options.pendingMaxEntries,
-    },
-    {
-      status: "completed",
-      column: "completed_at",
-      ttl: input.options.completedTtlMs,
-      max: input.options.completedMaxEntries,
-    },
-    {
-      status: "failed",
-      column: "failed_at",
-      ttl: input.options.failedTtlMs,
-      max: input.options.failedMaxEntries,
-    },
-  ] as const;
-  for (const policy of policies) {
-    if (policy.ttl !== undefined) {
-      let query = kysely
-        .deleteFrom("channel_ingress_events")
-        .where("queue_name", "=", input.queueName)
-        .where("status", "=", policy.status)
-        .where(policy.column, "<", input.now - policy.ttl);
-      if (protectedIds.length) {
-        query = query.where("event_id", "not in", protectedIds);
-      }
-      deleted += affectedRows(executeSqliteQuerySync(db, query));
-    }
-    if (policy.max === undefined) {
-      continue;
-    }
-    // Protected rows occupy their original retention slots.
-    const overflow = kysely
-      .selectFrom("channel_ingress_events")
-      .select("event_id")
-      .where("queue_name", "=", input.queueName)
-      .where("status", "=", policy.status)
-      .orderBy("updated_at", "desc")
-      .orderBy("event_id", "desc")
-      .limit(engineUnboundedRowLimit(db))
-      .offset(Math.max(0, Math.floor(policy.max)));
-    let candidates = kysely.selectFrom(overflow.as("overflow")).select("event_id").limit(500);
-    if (protectedMaxIds.length) {
-      // Apply protection before the batch limit so a protected page cannot hide later overflow.
-      candidates = candidates.where("event_id", "not in", sqliteStringSet(protectedMaxIds));
-    }
-    const query = kysely
-      .deleteFrom("channel_ingress_events")
-      .where("queue_name", "=", input.queueName)
-      .where("status", "=", policy.status)
-      .where("event_id", "in", candidates);
-    while (true) {
-      const removed = affectedRows(executeSqliteQuerySync(db, query));
-      if (!removed) {
-        break;
-      }
-      deleted += removed;
-    }
-  }
-  return deleted;
 }
 
 export function listStaleChannelIngressClaimsInDatabase(
@@ -678,11 +582,20 @@ export function listChannelIngressRowsInDatabase(
   db: EngineConnection,
   input: ChannelIngressListInput,
 ): ChannelIngressRow[] {
-  const select = selectQueueRows(db, input.queueName).where(
+  let select = selectQueueRows(db, input.queueName).where(
     "status",
     "in",
     input.status === "unsettled" ? ["pending", "claimed"] : [input.status],
   );
+  if (input.status === "unsettled" && input.laneKey !== undefined) {
+    select = select.where((eb) =>
+      eb.or([
+        eb("lane_key", "in", [input.laneKey!, ...(input.laneKeyAliases ?? [])]),
+        eb("lane_key", "is", null),
+        ...(input.laneKeyPrefixes ?? []).map((prefix) => eb("lane_key", "like", `${prefix}%`)),
+      ]),
+    );
+  }
   if (input.status === "claimed" || input.status === "failed") {
     const ordered = (
       input.status === "claimed"

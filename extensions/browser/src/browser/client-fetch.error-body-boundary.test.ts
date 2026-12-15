@@ -42,7 +42,6 @@ function streamBody(
     }
     const next = chunk.subarray(0, total - written);
     written += next.byteLength;
-    // Preserve separate event-loop turns and backpressure without wall-clock sleeps.
     if (res.write(next)) {
       setImmediate(writeNext);
     } else {
@@ -73,7 +72,7 @@ describe("fetchHttpJson error body boundary", () => {
     server = http.createServer((req, res) => {
       if (req.url === "/rate-limit") {
         req.socket.once("close", () => streams.large.resolve());
-        res.writeHead(429, { "Content-Type": "application/json" });
+        res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "17" });
         res.write('{"error":"rate-limited"');
         return;
       }
@@ -81,7 +80,6 @@ describe("fetchHttpJson error body boundary", () => {
       if (MALFORMED_UTF8_STATUSES.some((status) => status === malformedStatus)) {
         req.socket.once("close", () => malformedConnectionClosed.get(malformedStatus)?.resolve());
         res.writeHead(malformedStatus, { "Content-Type": "application/json" });
-        // Latin-1 emits a literal 0xff byte, invalid in UTF-8.
         res.end(Buffer.from('{"error":"control \xff"}', "latin1"));
         return;
       }
@@ -113,9 +111,11 @@ describe("fetchHttpJson error body boundary", () => {
   });
 
   it("rejects 429 and closes the hanging loopback socket", async ({ signal }) => {
-    await expect(fetchBrowserJson(`${baseUrl}/rate-limit`, { signal })).rejects.toThrow(
-      /rate[ -]?limit/i,
-    );
+    await expect(fetchBrowserJson(`${baseUrl}/rate-limit`, { signal })).rejects.toMatchObject({
+      status: 429,
+      message:
+        "Browser service rate limit reached. Wait at least 17 seconds before another browser request.",
+    });
     await streams.large.promise;
   });
 

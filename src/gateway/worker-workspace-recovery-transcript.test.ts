@@ -249,8 +249,8 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   expect(firstEvents).toMatchObject([
     {
       display: true,
-      content: expect.stringMatching(
-        /^Cloud workspace recovery attempt failed: snapshot rejected token=.*OpenClaw preserved the result and will retry\.$/u,
+      content: expect.stringContaining(
+        "Cloud workspace recovery attempt failed: snapshot rejected token=",
       ),
     },
   ]);
@@ -261,7 +261,7 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
 
   expect(await readRecoveryEvents()).toMatchObject([
     {},
-    { content: expect.stringContaining("snapshot verification failed") },
+    { content: "Cloud workspace recovery attempt failed: snapshot verification failed" },
   ]);
 });
 

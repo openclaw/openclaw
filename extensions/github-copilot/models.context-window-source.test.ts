@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { fetchCopilotModelCatalog } from "./models.js";
 
 const fixture = vi.hoisted(() => ({ limits: {} as Record<string, unknown> }));
-// Mapping owns these tests; transport cleanup and SSRF have coverage in models.test.ts.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   ssrfPolicyFromHttpBaseUrlAllowedOrigin: () => ({}),
@@ -27,7 +26,6 @@ describe("native context window provenance", () => {
 
   it("keeps a missing native window replaceable instead of fabricating a 128k ceiling", async () => {
     const model = await mapLimits({ max_prompt_tokens: 777_000, max_output_tokens: 128_000 });
-    // The real prompt limit survives and the estimate cannot clamp it.
     expect(model.contextTokens).toBe(777_000);
     expect(model.contextWindow).toBeUndefined();
     expect(model).not.toHaveProperty("contextWindowSource");
@@ -52,7 +50,6 @@ describe("native context window provenance", () => {
       max_context_window_tokens: 128_000,
       max_prompt_tokens: 777_000,
     });
-    // Provenance is reported by the provider, never inferred from the value 128k.
     expect(model.contextWindow).toBe(128_000);
     expect(model).not.toHaveProperty("contextWindowSource");
     expect(model.contextTokens).toBe(777_000);

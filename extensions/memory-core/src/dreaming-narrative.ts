@@ -11,23 +11,10 @@ import {
   clampDreamDiaryContextEntry,
   FALLBACK_NARRATIVE,
 } from "./dreaming-dreams-file.js";
+import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-phase-types.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type DreamingCompletion = Pick<PluginRuntime["subagent"], "complete">;
-
-export type NarrativePhaseData = {
-  phase: "light" | "deep" | "rem";
-  /** Short memory snippets the phase processed. */
-  snippets: string[];
-  /** Concept tags / themes that surfaced (REM and light). */
-  themes?: string[];
-  /** Snippets that were promoted to durable memory (deep). */
-  promotions?: string[];
-  currentDate?: string;
-  recentDiaryEntries?: string[];
-  /** Tracked inputs that must still exist when generated text is published. */
-  sourceEntryKeys?: readonly string[];
-};
 
 type Logger = {
   info: (message: string) => void;
@@ -92,8 +79,6 @@ export async function appendFallbackNarrativeEntry(params: {
     await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
       workspaceFileMode: params.workspaceFileMode,
-      // Raw snippets and promotions are pre-processing memory staging fragments.
-      // Keep fallback diary text generic so DREAMS.md never leaks staging content.
       narrative: FALLBACK_NARRATIVE,
       nowMs: params.nowMs,
       timezone: params.timezone,
@@ -117,8 +102,6 @@ function isConfiguredModelUnavailableNarrativeError(error: unknown): boolean {
   ) {
     errors.push(current);
   }
-  // Runtime wrappers retain provider causes, but denied authority never authorizes
-  // a retry through the default model even if a nested cause names a missing model.
   if (errors.some((entry) => extractErrorCode(entry) === "LLM_COMPLETION_NOT_AUTHORIZED")) {
     return false;
   }
@@ -181,17 +164,13 @@ function buildNarrativePrompt(data: NarrativePhaseData): string {
   return lines.join("\n");
 }
 
-export type DreamNarrativeRequest = {
-  /** Agent whose configured model and credentials own the completion. */
+export type DreamNarrativeRequest = PreparedDreamNarrative & {
   agentId: string;
   timeoutMs: number;
   subagent: DreamingCompletion;
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
-  data: NarrativePhaseData;
   nowMs?: number;
-  timezone?: string;
-  model?: string;
   logger: Logger;
   runInBackground?: <T>(run: () => Promise<T>) => Promise<T>;
 };
@@ -199,8 +178,6 @@ export type DreamNarrativeRequest = {
 export type DreamNarrativeOutcome = {
   status: "completed" | "pending" | "skipped" | "degraded";
 };
-
-export type PreparedDreamNarrative = Pick<DreamNarrativeRequest, "data" | "model" | "timezone">;
 
 async function generateAndAppendDreamNarrative(
   params: DreamNarrativeRequest,
@@ -279,22 +256,13 @@ async function generateAndAppendDreamNarrative(
   return { status: "completed" };
 }
 
-/**
- * Cron sweeps return before inference, but their service retains completion and
- * publication until settlement. Heartbeat callers await the same work.
- */
 export async function runDreamNarrative(
   params: Omit<DreamNarrativeRequest, "agentId"> & { agentId?: string },
 ): Promise<DreamNarrativeOutcome> {
   const { agentId, runInBackground, ...rest } = params;
-  // Nothing to narrate is a no-op on every path; checking ownership first would let an
-  // ownerless empty sweep append a diary entry for material that never existed.
   if (rest.data.snippets.length === 0 && !rest.data.promotions?.length) {
     return { status: "skipped" };
   }
-  // Model and credential selection requires the workspace's owning agent.
-  // Write the local diary fallback instead of skipping the entry without a trace, and
-  // keep it on the same dispatch so a detached cron sweep never awaits a diary write.
   const job = agentId
     ? () => generateAndAppendDreamNarrative({ ...rest, agentId })
     : async () => {
@@ -307,7 +275,6 @@ export async function runDreamNarrative(
         return { status: "completed" as const };
       };
   if (runInBackground) {
-    // Keep completion and publication in the owning instance after the sweep returns.
     void runInBackground(job).catch((error: unknown) => {
       rest.logger.warn(
         `memory-core: detached dreaming narrative failed for ${rest.data.phase} phase: ${formatErrorMessage(error)}`,

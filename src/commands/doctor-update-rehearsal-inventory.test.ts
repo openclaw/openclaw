@@ -29,8 +29,9 @@ import { externalDoctorEnv } from "./doctor-update.test-support.js";
 const selection = vi.hoisted(() => ({
   entries: [] as { pluginId: string; migration: PluginDoctorStateMigration }[],
 }));
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const registry = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+vi.mock("../plugins/doctor-contract-preparation.js", async (importOriginal) => {
+  const registry =
+    await importOriginal<typeof import("../plugins/doctor-contract-preparation.js")>();
   const { preparePluginDoctorMigrationResources } =
     await import("../plugins/doctor-migration-resources.js");
   return {
@@ -93,7 +94,6 @@ function prepareFixture(source: OpenClawTestState) {
   vi.spyOn(entrypoint, "resolveGatewayInstallEntrypoint").mockResolvedValue(
     path.join(source.root, "not-executed.js"),
   );
-  // Inventory, filesystem guards, native state reads and the collector run normally.
   vi.spyOn(snapshots, "prepareUpdateCandidateRehearsal").mockResolvedValue({
     stateDir: root,
     configPath,

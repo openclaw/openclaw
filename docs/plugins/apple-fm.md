@@ -61,7 +61,7 @@ OpenClaw runtime even if your primary model uses a different agent runtime.
 On a fresh installation, onboarding opens the OpenClaw setup assistant. It can
 inspect configuration and help with channels and other setup. The interface keeps
 regular agent setup incomplete until you choose and verify a primary model in
-**Model Setup** or by rerunning `openclaw onboard`. Afterward, Apple remains the
+**Models** or by rerunning `openclaw onboard`. Afterward, Apple remains the
 utility model; the system assistant follows the primary model normally.
 
 On an existing installation, choosing Apple preserves your primary model,
@@ -72,6 +72,18 @@ If that migration is still pending, setup asks you to run `openclaw doctor --fix
 or choose an explicit primary before connecting Apple.
 Explicit utility-model configuration can also be set per agent
 with `agents.entries.<id>.utilityModel`.
+
+To connect Apple Foundation Models after onboarding, run this in an interactive
+terminal on the Gateway's Mac:
+
+```bash
+openclaw models auth login --provider apple-fm
+```
+
+This prepares the same native helper and saves Apple as the utility model if no
+utility model is configured. An existing utility selection is kept, and your
+primary model is unchanged. `--set-default` is ignored with a notice for this
+utility-only provider; it does not make Apple the regular chat model.
 
 Later discovery reuses the prepared helper and checks the current model again.
 To select Apple explicitly from a script:
@@ -87,6 +99,10 @@ OpenClaw's normal execution and approval flow. The helper is started for model
 requests; no HTTP server, launch agent, or separate model daemon is installed.
 OpenClaw retains ownership of tool execution and its normal approval checks.
 
+Each generation is limited to 120 seconds by default. Set
+`models.providers.apple-fm.timeoutSeconds` to change this limit; availability
+checks remain limited to 15 seconds. Canceling the run still stops the helper.
+
 Utility calls power short internal tasks such as session titles and progress
 narration through OpenClaw's existing utility-model routing. Apple is not selected
 as the ordinary agent's primary model by onboarding.
@@ -101,8 +117,9 @@ model on complex requests.
 Native generation supports closed objects, arrays, primitive types, enums,
 nullable values, and supported schema unions. String length and regex constraints
 remain enforced by OpenClaw after generation because Apple does not provide usable
-native guides for them. Structured responses are checked against the caller's
-original schema before publication. Unsupported structural schemas fail explicitly.
+native guides for them. OpenClaw leaves metadata such as `$id` and `examples` out
+of the native generation schema and validates the reply against the caller’s original
+schema before returning it. Unsupported structural schemas fail explicitly.
 
 ## Troubleshooting
 
@@ -112,10 +129,12 @@ the model download to finish. Retry setup after changing its availability.
 If the reported context window is below 8,192 tokens, choose another local or
 cloud model. OpenClaw does not inflate the model's advertised limit.
 
-If the native helper is missing after an update, use **Recheck & repair** on the
-configured utility card in Model Setup, or rerun onboarding and select the
-detected Apple model. This compiles the helper matching the installed plugin and
-verifies the utility route again. Ordinary inference never compiles code or
-installs dependencies.
+After an update, OpenClaw reuses the installed helper when the bundled Swift source
+and macOS major version match. If only an older helper is installed, the configured
+Gateway schedules a rebuild at startup using the same routine as **Recheck & repair**.
+An Apple request during the rebuild returns an out-of-date error immediately. Retry
+once the matching helper is ready. If repair fails or all helpers have been removed,
+use **Recheck & repair** on the configured utility card in Models, or select the
+detected Apple model again in onboarding.
 
 See [Model providers](/concepts/model-providers) for other inference options.

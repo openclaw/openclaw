@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
@@ -95,7 +95,8 @@ function admitted<T>(operation: (owner: SqliteWorkerOperationContext) => T) {
   try {
     return { owner, window: withSqliteWorkerOperationAdmission(owner, () => operation(owner)) };
   } finally {
-    admission.finish();
+    const finishing = admission.finish();
+    onTestFinished(() => finishing);
   }
 }
 
@@ -382,9 +383,13 @@ describe("SQLite trajectory runtime store", () => {
     expect(readRows()).toEqual([existing, ...events].map((event, seq) => ({ event, seq })));
   });
 
-  it.each(["UTF-8", "UTF-16le", "UTF-16be"])(
-    "reads only the expired prefix when a full %s window advances",
-    async (encoding) => {
+  it.each(
+    ["UTF-8", "UTF-16le", "UTF-16be"].flatMap((encoding) =>
+      ["warm", "cold", "cold-under-budget"].map((window) => ({ encoding, window })),
+    ),
+  )(
+    "reads only the expired prefix when a $window $encoding window advances",
+    async ({ encoding, window }) => {
       await seedEncoding(encoding);
       const database = openOpenClawAgentDatabase({
         agentId: "main",
@@ -392,6 +397,7 @@ describe("SQLite trajectory runtime store", () => {
       });
       const event = createTrajectoryEvent({ type: "rolling-window🦞" });
       const bytes = eventBytes([event]);
+      const underBudget = window === "cold-under-budget";
       const append = (
         events: TrajectoryEvent[],
         windowFacts?: { nextSeq: number; retainedBytes: number },
@@ -399,7 +405,7 @@ describe("SQLite trajectory runtime store", () => {
         appendSqliteTrajectoryRuntimeEventsWithWriter(
           {
             sessionId: "session-1",
-            maxRuntimeBytes: bytes * 128,
+            maxRuntimeBytes: bytes * (underBudget ? 129 : 128),
             events: events.map(serialized),
             windowFacts,
           },
@@ -439,14 +445,20 @@ describe("SQLite trajectory runtime store", () => {
         return statement;
       });
       try {
-        expect(append([event], initial)).toEqual({ nextSeq: 129, retainedBytes: bytes * 128 });
+        expect(append([event], window === "warm" ? initial : undefined)).toEqual({
+          nextSeq: 129,
+          retainedBytes: bytes * (underBudget ? 129 : 128),
+        });
       } finally {
         spy.mockRestore();
       }
       expect(readRows()).toEqual(
-        Array.from({ length: 128 }, (_, index) => ({ event, seq: index + 1 })),
+        Array.from({ length: underBudget ? 129 : 128 }, (_, index) => ({
+          event,
+          seq: index + (underBudget ? 0 : 1),
+        })),
       );
-      expect(visited).toBe(1);
+      expect(visited).toBe(encoding !== "UTF-8" && window !== "warm" ? 128 : underBudget ? 0 : 1);
     },
   );
 
@@ -513,9 +525,6 @@ describe("SQLite trajectory runtime store", () => {
 });
 
 describe("SQLite trajectory runtime reader byte and count budgets", () => {
-  // OCTET_LENGTH measures the database encoding, so a UTF-16 store would otherwise
-  // reject an ASCII transcript near half the documented UTF-8 cap and undercount
-  // CJK-heavy text. Admission must measure the UTF-8 byte budget across encodings.
   it.each(
     ["UTF-8", "UTF-16le", "UTF-16be"].flatMap((encoding) => [
       { encoding, payload: "a".repeat(2000), label: "ascii" },
@@ -558,7 +567,6 @@ describe("SQLite trajectory runtime reader snapshot consistency", () => {
     let injected = false;
     const prepareSpy = vi.spyOn(native, "prepare").mockImplementation((sql) => {
       const statement = prepare(sql);
-      // Inject after the budget aggregate, before the payload SELECT iterates rows.
       if (!injected && sql.includes(`"seq", "event_json"`)) {
         insertLegacyEvent(writerDb, competingEvent, 2);
         injected = true;

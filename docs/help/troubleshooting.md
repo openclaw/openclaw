@@ -40,6 +40,12 @@ Good output, one line each:
   config-only summaries when it is not.
 - `openclaw logs --follow` shows steady activity, no repeating fatal errors.
 
+## A reply stopped under the AI provider's cybersecurity policy
+
+The AI provider ended the reply. If tools ran before the stop, check their
+results and any changes they made before continuing. The notice does not mean
+those actions were undone or tell you what triggered the provider's decision.
+
 ## Assistant feels limited or missing tools
 
 Check the effective tool profile:
@@ -63,8 +69,8 @@ Common causes:
   for one agent.
 
 Change the profile, restart or reload the Gateway, then recheck with
-`openclaw status --all`. Check the chat **Execution permissions** menu separately;
-Full tool selection does not grant Full Access or configure missing plugins.
+`openclaw status --all`. Check the chat **Permissions** menu separately;
+Full tool selection does not grant **Full access** or configure missing plugins.
 Full profile/group table: [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
 
 ## Anthropic long context 429

@@ -14,7 +14,7 @@ import {
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
-import type { EmbeddingProviderCreateOptions } from "./embedding-providers.js";
+import type { EmbeddingProviderCreateOptions } from "./embedding-provider-types.js";
 import { openAICompatibleEmbeddingProviderAdapter } from "./openai-compatible-embedding-provider.js";
 
 async function createProvider(options: Partial<EmbeddingProviderCreateOptions> = {}) {
@@ -288,10 +288,21 @@ it("does not lease a configured local service for a remote endpoint override", a
   expect(acquireLocalService).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["http://127.0.0.1:8090/v1", 1],
+  ["http://localhost:8090/v1", 1],
+  ["http://[::1]:8090/v1", 1],
+  ["http://192.168.1.20:8090/v1", undefined],
+])("limits index concurrency only for loopback endpoints (%s)", async (baseUrl, expected) => {
+  const { runtime } = await providerAt(baseUrl);
+  expect(runtime?.inlineIndexConcurrency).toBe(expected);
+});
+
 it("adds non-secret routing headers to runtime cache identity", async () => {
-  const result = await embeddingFixture(undefined, {
+  const result = await createProvider({
     model: "tenant-embedder",
     remote: {
+      baseUrl: "http://127.0.0.1:18001/v1",
       apiKey: "secret-api-key",
       headers: {
         "x-api-key": "also-secret",

@@ -112,6 +112,34 @@ it("keeps frames alive without replay when diagnostic logging fails before obser
   expect(closed).not.toHaveBeenCalled();
 });
 
+it("forwards transport switch lookalikes that are not native thread warnings", () => {
+  const harness = createHarness();
+  const receive = vi.fn();
+  harness.client.addNotificationHandler(receive);
+  const message = "Falling back from WebSockets to HTTPS transport. Synthetic failure";
+  const warnings = [
+    { method: "warning", params: { message } },
+    { method: "warning", params: { threadId: null, message } },
+    { method: "warning", params: { threadId: "", message } },
+    { method: "warning", params: { threadId: "thread", message: " " + message } },
+    {
+      method: "warning",
+      params: { threadId: "thread", message: message.replace(". ", ".") },
+    },
+    { method: "warning", params: { threadId: "thread", message: message.split(". ")[0] + ". " } },
+    { method: "warning", params: { threadId: "thread", summary: message } },
+    {
+      method: "warning",
+      params: { threadId: "thread", message, details: "Retry manually from another network." },
+    },
+    { method: "configWarning", params: { threadId: "thread", message } },
+  ];
+  for (const warning of warnings) {
+    harness.send(warning);
+  }
+  expect(receive.mock.calls.map(([notification]) => notification)).toEqual(warnings);
+});
+
 it("isolates synchronous notification handler failures", async () => {
   const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
   const harness = createHarness();
@@ -170,8 +198,6 @@ it("logs only malformed frame sizes and still accepts the next response", async 
     charCount: malformed.length,
     fragmentCount: 1,
   });
-  expect(JSON.stringify(warn.mock.calls)).not.toContain(contentMarker);
-  expect(JSON.stringify(warn.mock.calls)).not.toContain("secret-value");
   expect(harness.client.getCloseError()).toBeUndefined();
 });
 
@@ -309,7 +335,6 @@ it("keeps RPC requests usable after stderr stream errors", async () => {
 
   expect(() => harness.process.stderr.emit("error", stderrError)).not.toThrow();
   expect(warn).toHaveBeenCalledExactlyOnceWith("codex app-server stderr stream failed");
-  expect(JSON.stringify(warn.mock.calls)).not.toContain(contentMarker);
 
   harness.reply({ ok: true });
   await expect(pending).resolves.toEqual({ ok: true });

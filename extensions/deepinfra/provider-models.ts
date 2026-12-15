@@ -3,7 +3,10 @@ import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-r
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { fetchLiveProviderModelRows } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { getCachedLiveCatalogValue } from "openclaw/plugin-sdk/provider-catalog-shared";
-import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  resolveDefaultModelMaxTokens,
+  type ModelDefinitionConfig,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asPositiveSafeInteger, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -20,7 +23,6 @@ const DEEPINFRA_MODELS_URL = `${DEEPINFRA_BASE_URL}/models?sort_by=openclaw&filt
 const DEEPINFRA_PRICING_URL = "https://api.deepinfra.com/models/list";
 
 const DEEPINFRA_DEFAULT_CONTEXT_WINDOW = 128000;
-const DEEPINFRA_DEFAULT_MAX_TOKENS = 8192;
 
 const DISCOVERY_TIMEOUT_MS = 5000;
 const DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -87,7 +89,9 @@ function chatSurfaceModelToModelDefinition(
     input,
     ...(manifestModel?.compat ? { compat: manifestModel.compat } : {}),
     contextWindow: model.contextWindow ?? DEEPINFRA_DEFAULT_CONTEXT_WINDOW,
-    maxTokens: model.maxTokens ?? DEEPINFRA_DEFAULT_MAX_TOKENS,
+    maxTokens:
+      model.maxTokens ??
+      resolveDefaultModelMaxTokens(model.contextWindow ?? DEEPINFRA_DEFAULT_CONTEXT_WINDOW),
   };
 }
 
@@ -103,7 +107,6 @@ async function canDiscoverDeepInfra(options?: DeepInfraDiscoveryOptions): Promis
   );
 }
 
-// Keep pre-auth offline; successful discovery shares the five-minute live catalog cache.
 export async function discoverDeepInfraSurfaces(
   options?: DeepInfraDiscoveryOptions,
 ): Promise<DeepInfraDiscoveredCatalog | null> {
@@ -198,8 +201,6 @@ export async function discoverDeepInfraModels(
     return DEEPINFRA_MODEL_CATALOG.map(buildDeepInfraModelDefinition);
   }
   const strict = options?.discoveryMode !== "advisory";
-  // Resolve auth once and load independent public facts concurrently within the discovery deadline.
-  // Finish both request releases before publishing; media only loads the projection.
   const [metadata, pricing] = await Promise.allSettled([
     loadDeepInfraSurfaces(),
     discoverDeepInfraPricing(),
@@ -214,7 +215,6 @@ export async function discoverDeepInfraModels(
   }
   const catalog = metadata.status === "fulfilled" ? metadata.value : undefined;
   const chatModels = catalog ? (catalog.chat.length > 0 ? catalog.chat : catalog.vlm) : [];
-  // No price schedule is needed to publish an authoritative empty chat inventory.
   if (strict && chatModels.length === 0) {
     return [];
   }
@@ -233,7 +233,6 @@ export async function discoverDeepInfraModels(
       `Native pricing unavailable or qualified for ${unknownPrices} models; keeping metadata with unknown estimates. Configure explicit model costs if needed.`,
     );
   }
-  // Runtime requires zeros for unknown prices; this is not evidence of free billing.
   return models.map((model) =>
     buildDeepInfraModelDefinition({
       ...model,

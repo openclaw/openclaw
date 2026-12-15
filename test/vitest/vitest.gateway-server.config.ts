@@ -28,7 +28,6 @@ export function createGatewayServerVitestConfig(
     fileParallelism: resolveLocalVitestScheduling(env).fileParallelism,
     intersectIncludeFile: true,
     isolate: false,
-    // The real Gateway owns its SQLite broker on the process main thread.
     pool: "forks" as const,
     name: "gateway-server",
   };
@@ -41,7 +40,6 @@ export function createGatewayServerVitestConfig(
       ...config,
       test: {
         ...config.test,
-        // A file-backed container preserves --project gateway-server for direct invocations.
         projects: ["test/vitest/vitest.gateway-server-projects.config.ts"],
       },
     });
@@ -56,7 +54,6 @@ export function createGatewayServerVitestConfig(
     ...config,
     test: {
       ...config.test,
-      // Config discovery retains the complete inventory; only the inline leaves run.
       projects: [
         {
           ...native,
@@ -73,7 +70,6 @@ export function createGatewayServerVitestConfig(
           test: {
             ...config.test,
             name: "gateway-server-parallel",
-            maxWorkers: undefined,
             exclude: [
               ...(config.test?.exclude ?? []),
               ...relativizeScopedPatterns(gatewayServerSerialTestFiles, options.dir),

@@ -3,6 +3,7 @@ import { listAgentIds } from "../agents/agent-scope.js";
 import { listSubagentSessionListRunsForControllers } from "../agents/subagents/registry/subagent-registry-read.js";
 import { readResolvedSessionEntriesInWorker } from "../config/sessions/session-accessor.entry.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
+import { readSessionEntryListing } from "../config/sessions/session-entry-read-pages.js";
 import {
   withSessionEntriesFromStoresInWorker,
   withSessionStoreReaderInWorker,
@@ -16,11 +17,7 @@ import type {
   SessionEntryReadSource,
 } from "../config/sessions/session-entry-read-source.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
-import {
-  assertSessionStoreReadCandidate,
-  captureSessionStoreCandidateIdentities,
-} from "../config/sessions/session-store-read-candidates.js";
-import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
+import { assertSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
 import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
@@ -50,6 +47,8 @@ import type { GatewaySessionStoreTargetWithStore } from "./session-utils-store.t
 type GatewaySessionStoreReadPlan = {
   reads: readonly SessionEntryWorkerRead[];
   assertCurrent: () => void;
+  assertLegacyCurrent: () => void;
+  revalidate: () => Promise<void>;
   selectPrepared: (
     reads: readonly PreparedSessionEntryWorkerRead[],
   ) => GatewaySessionStoreTargetWithStore;
@@ -58,10 +57,11 @@ type GatewaySessionStoreReadPlan = {
 export type GatewaySessionEntryReadPlan = {
   reads: readonly SessionEntryWorkerRead[];
   assertCurrent: () => void;
+  assertLegacyCurrent: () => void;
+  revalidate: () => Promise<void>;
   selectPrepared: (reads: readonly PreparedSessionEntryWorkerRead[]) => SessionEntry | undefined;
 };
 
-/** Acquire the ordered lookup's data while its discovery and physical readers remain current. */
 export async function resolveGatewaySessionStoreTargetInWorker(
   params: GatewaySessionStoreLookupParams & {
     assertActive?: () => void;
@@ -150,9 +150,7 @@ async function includeDirectChildEntriesInWorker(
         }
       }
     }
-  } catch {
-    // Optional child context keeps the selected parent usable when a child store is unavailable.
-  }
+  } catch {}
   return target;
 }
 
@@ -163,7 +161,6 @@ async function prepareGatewaySessionStoreReadInWorker(
 ): Promise<{ target: GatewaySessionStoreTargetWithStore; readPlan?: GatewaySessionStoreReadPlan }> {
   params.assertActive?.();
   const parsedAgent = parseAgentSessionKey(params.key)?.agentId;
-  // A retained retired-owner row is selected before replacement-owner validation.
   const retiredOwner = parsedAgent && !isConfiguredSessionStoreAgentId(params.cfg, parsedAgent);
   const agentId = retiredOwner
     ? parsedAgent
@@ -173,7 +170,6 @@ async function prepareGatewaySessionStoreReadInWorker(
         agentId: params.agentId,
         preserveQualifiedAddress: params.preserveQualifiedAddress,
       }).agentId;
-  // Ephemeral databases belong to the process and cannot be opened by a worker.
   if (isIncognitoSessionKey(params.key)) {
     const target = resolveNativeGatewaySessionStoreTargetWithStore({
       ...params,
@@ -189,23 +185,24 @@ async function prepareGatewaySessionStoreReadInWorker(
     ...(retiredOwner ? listAgentIds(params.cfg) : []),
     ...(parsedAgent && parsedAgent !== agentId ? [parsedAgent] : []),
   ];
-  // Artifact-preserving reads qualify paths off the Gateway thread; only agent
-  // inspection (Doctor) also copies the source databases.
-  const { candidates, ...inventory } = isArtifactPreservingStateRead()
-    ? {
-        ...(
-          await prepareSessionStoreCandidatesInWorker({
-            config: params.cfg,
-            agentIds,
-            env: { ...(params.env ?? process.env) },
-          })
-        ).inventory!,
-        ...(isArtifactPreservingStateRead("agent")
-          ? { preserveSourceArtifacts: true as const }
-          : {}),
-      }
-    : prepareSessionStoreTargetInventory(params.cfg, agentIds, params.env);
-  const identities = retainPlan ? captureSessionStoreCandidateIdentities(candidates) : undefined;
+  const { candidates, ...inventory } = {
+    ...(
+      await prepareSessionStoreCandidatesInWorker(
+        {
+          config: params.cfg,
+          agentIds,
+          env: { ...(params.env ?? process.env) },
+          captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
+        },
+        undefined,
+        params.signal,
+      )
+    ).inventory!,
+    ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
+  };
+  const readCustody = retainPlan
+    ? candidates.map((candidate) => ({ sourcePath: candidate.path, candidates: [candidate] }))
+    : undefined;
   const inventoryRead = prepareSessionStoreTargetInventoryRead({ ...inventory, candidates });
   const captured = new Map<
     GatewaySessionStoreRead,
@@ -250,8 +247,6 @@ async function prepareGatewaySessionStoreReadInWorker(
       ) => {
         assertCurrent();
         const pending = reads.filter((read) => read.result === undefined);
-        // The public store-returning API retains its full-store default. Authority plans
-        // and explicit exact reads keep the bounded row operation below.
         if (pending.some((read) => read.options.exactKeys === undefined)) {
           const readNext = async (index: number): Promise<T> => {
             const read = pending[index];
@@ -260,18 +255,15 @@ async function prepareGatewaySessionStoreReadInWorker(
             }
             return withSessionStoreReaderInWorker(
               { agentId: read.agentId ?? agentId, storePath: read.storePath, env: inventory.env },
-              async ({ reader, database, continuation, assertCurrent: assertSourceCurrent }) => {
-                const result = await reader.readEntries(
-                  {
-                    agentId: database.agentId,
-                    storePath: database.path,
-                    env: database.env,
-                    projection: read.options.projection === "list" ? "list" : "full",
-                    sessionKeys: read.options.exactKeys,
-                  },
-                  continuation,
-                );
-                assertSourceCurrent();
+              async (source) => {
+                const { database } = source;
+                const result = await readSessionEntryListing(source, {
+                  agentId: database.agentId,
+                  storePath: database.path,
+                  env: database.env,
+                  projection: read.options.projection === "list" ? "list" : "full",
+                  sessionKeys: read.options.exactKeys,
+                });
                 read.result = createGatewaySessionStore(result.entries);
                 read.readSource = { agentId: database.agentId, path: database.path };
                 read.capturedReadSource = result.source;
@@ -302,7 +294,6 @@ async function prepareGatewaySessionStoreReadInWorker(
                 path: preparedRead.database.path,
               };
               preparedRead.assertCurrent();
-              // Inspections retain original provenance, not the private image used for SQL.
               read.capturedReadSource =
                 preparedRead.result.snapshotSource ?? preparedRead.result.source;
               if (retainPlan) {
@@ -313,6 +304,7 @@ async function prepareGatewaySessionStoreReadInWorker(
                     sessionKeys: [...read.options.exactKeys!],
                     projection: "exact",
                     env: inventory.env,
+                    readCustody,
                   },
                   source: read.readSource,
                   expectedSource: read.capturedReadSource,
@@ -341,15 +333,10 @@ async function prepareGatewaySessionStoreReadInWorker(
   if (!retainPlan || !prepared.plan) {
     return { target: prepared.target };
   }
-  const assertCurrent = () => {
-    inventoryRead.assertRegistryCurrent();
-    for (const candidate of candidates) {
-      assertSessionStoreReadCandidate(candidate.path, candidates);
-    }
-    if (!isDeepStrictEqual(captureSessionStoreCandidateIdentities(candidates), identities)) {
-      throw new Error("Prepared session lookup candidates changed");
-    }
-  };
+  const assertCurrent = inventoryRead.assertRegistryCurrent;
+  const sources = candidates.flatMap((candidate) =>
+    candidate.identity ? [{ path: candidate.path, identity: candidate.identity }] : [],
+  );
   const { target: initialTarget, plan } = prepared;
   const selectedSource = {
     agentId: initialTarget.agentId,
@@ -422,6 +409,16 @@ async function prepareGatewaySessionStoreReadInWorker(
     readPlan: {
       reads: reads.map(({ input }) => input),
       assertCurrent,
+      assertLegacyCurrent() {
+        assertCurrent();
+        for (const candidate of candidates) {
+          assertSessionStoreReadCandidate(candidate.path, [candidate]);
+        }
+      },
+      async revalidate() {
+        await prepareSessionStoreCandidatesInWorker({ validate: { candidates, sources } });
+        assertCurrent();
+      },
       selectPrepared(current) {
         return select(
           current.map((read) => ({
@@ -436,7 +433,6 @@ async function prepareGatewaySessionStoreReadInWorker(
   };
 }
 
-/** Entry preparation shares the Gateway's alias, discovery, and reader owners. */
 export async function loadGatewaySessionEntryReadOnlyInWorker(
   params: Parameters<typeof resolveGatewaySessionStoreTargetInWorker>[0] & {
     excludeInternalEffects?: boolean;
@@ -461,7 +457,6 @@ export async function loadGatewaySessionEntryReadOnlyInWorker(
   };
 }
 
-/** Retain the original lookup domain for a later synchronous admission predicate. */
 export async function prepareGatewaySessionEntryReadOnlyInWorker(
   params: Parameters<typeof loadGatewaySessionEntryReadOnlyInWorker>[0],
 ): Promise<{
@@ -496,6 +491,8 @@ export async function prepareGatewaySessionEntryReadOnlyInWorker(
     readPlan: readPlan && {
       reads: readPlan.reads,
       assertCurrent: readPlan.assertCurrent,
+      assertLegacyCurrent: readPlan.assertLegacyCurrent,
+      revalidate: readPlan.revalidate,
       selectPrepared: (reads) => select(readPlan.selectPrepared(reads))?.entry,
     },
   };

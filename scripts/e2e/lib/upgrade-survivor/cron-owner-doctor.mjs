@@ -99,6 +99,9 @@ function snapshot(fixture) {
       ),
     ),
     historicalMarker: config.agents?.entries?.ops?.default === true,
+    workshopMode:
+      config.plugins?.entries?.["skill-workshop"]?.config?.autonomous?.mode ??
+      config.skills?.workshop?.autonomous?.mode,
     legacySourceSha256: fs.existsSync(fixture.storePath)
       ? hash(fs.readFileSync(fixture.storePath))
       : null,
@@ -137,7 +140,6 @@ function observeProcess() {
     return;
   }
   const fixture = readJson(fixturePath);
-  // Canary copies are separate state owners and cannot prove the live update's repair.
   if (fixture.databasePath !== path.join(process.env.OPENCLAW_STATE_DIR, "state/openclaw.sqlite")) {
     return;
   }
@@ -250,7 +252,6 @@ function seed(p) {
   if (baseline.version === "2026.9.4") {
     assert.equal(baseline.buildInfo.commit, "3a9d69db306cd7f081e06254cb89c4bcc14a7107");
   }
-  // This JSON-looking path selects a SQLite partition; no retired source file is written.
   const storePath = path.join(p.stateDir, "custom-cron/jobs.json");
   const config = readJson(p.configPath);
   delete config.agents.ownership;
@@ -376,6 +377,7 @@ function seed(p) {
 
 function assertRepaired(fixture, observed) {
   assert.equal(observed.historicalMarker, false, "Doctor did not retire the repaired marker");
+  assert.equal(observed.workshopMode, "off", "Doctor lost the configured Skill Workshop mode");
   assert.equal(observed.legacySourceSha256, null, "Canonical cron repair created a retired source");
   assert.equal(observed.quarantinedJobs, 0, "Canonical jobs were unexpectedly quarantined");
   assert.deepEqual(

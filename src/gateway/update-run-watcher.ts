@@ -16,14 +16,13 @@ import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 
 const UPDATE_RUN_POLL_MS = 2_000;
 const TERMINAL_SENTINEL_WAIT_MS = 30 * 60_000;
-let wakeCurrentWatcher: (() => void) | undefined;
+let wakeCurrentWatcher: ((runId?: string, advisoryWork?: () => Promise<void>) => void) | undefined;
 
-/** Wake the Gateway-owned watcher when this process admits an update. */
-export function wakeUpdateRunWatcher(): void {
-  wakeCurrentWatcher?.();
+export function wakeUpdateRunWatcher(runId?: string, advisoryWork?: () => Promise<void>): boolean {
+  wakeCurrentWatcher?.(runId, advisoryWork);
+  return wakeCurrentWatcher !== undefined;
 }
 
-/** The update-check lifecycle joins notices and their transport tails before Gateway teardown. */
 export function startUpdateRunWatcher(params: {
   lifecycle: UpdateCheckLifecycle;
   broadcast: GatewayBroadcastFn;
@@ -53,7 +52,6 @@ export function startUpdateRunWatcher(params: {
     try {
       const blocker = await reconcileOpenClawStateSchemaPublicationAsync({ signal: work.signal });
       if (!work.isClosing && blocker?.publishAfterMs != null) {
-        // Deadline belongs to the ledger row, so process restarts never restart the grace.
         publicationTimer = scheduler.schedule({
           id: "update.schema-publication",
           atMs: blocker.publishAfterMs,
@@ -68,8 +66,6 @@ export function startUpdateRunWatcher(params: {
   };
 
   const schedulePoll = () => {
-    // The detached orchestrator writes the shared ledger. Keep observing the
-    // admitted run until terminal or teardown, including across failed reads.
     timer = scheduler.schedule({
       id: "update.run-poll",
       delayMs: UPDATE_RUN_POLL_MS,
@@ -96,14 +92,12 @@ export function startUpdateRunWatcher(params: {
       if (work.isClosing) {
         return;
       }
-      const nextActive = watched?.sentinelDeadline
-        ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
-        : undefined;
+      const nextActive =
+        watched?.sentinelDeadline || (!watched && reconciled.length === 0)
+          ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
+          : undefined;
       const run =
-        nextActive ??
-        (watched
-          ? await getUpdateRunAsync(watched.runId)
-          : (reconciled.shift() ?? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]));
+        nextActive ?? (watched ? await getUpdateRunAsync(watched.runId) : reconciled.shift());
       if (work.isClosing) {
         return;
       }
@@ -133,8 +127,6 @@ export function startUpdateRunWatcher(params: {
         if (work.isClosing || !params.lifecycle.isCurrent()) {
           return;
         }
-        // Older detached updaters may commit terminal history before their notification.
-        // Keep that handoff with this watcher, never with reconnecting status clients.
         if (
           terminal &&
           (sentinelFailed ||
@@ -157,14 +149,13 @@ export function startUpdateRunWatcher(params: {
       }
       if (watched.phase !== run.phase) {
         watched.phase = run.phase;
-        // The command owns refusals before acknowledgement. Only an admitted
-        // conversation with durable ack custody receives an automatic final notice.
         const acknowledged = run.steps.some(
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
         if (run.phase === "activating" || (terminal && acknowledged)) {
+          const previousNotices = notices;
           notices = work.track(() =>
-            notices
+            previousNotices
               .then(async () => {
                 if (work.isClosing) {
                   return;
@@ -225,8 +216,6 @@ export function startUpdateRunWatcher(params: {
       return;
     }
     timer = undefined;
-    // Candidate verification must not delay terminal observations or schema publication.
-    // Other abandonment still waits for candidate verification.
     void scan(false);
     if (polling) {
       pollAgain = true;
@@ -239,10 +228,7 @@ export function startUpdateRunWatcher(params: {
         if (work.isClosing) {
           return;
         }
-        // A delayed worker reply may repeat a terminal broadcast; notice delivery
-        // deduplicates at its durable effect boundary.
         reconciled.push(...settled.filter((run) => run.runId !== watched?.runId));
-        // The first history read may still be pending when verification settles.
         await scan();
       })
       .catch(async (error: unknown) => {
@@ -261,8 +247,31 @@ export function startUpdateRunWatcher(params: {
         }
       });
   };
-  const wake = () => {
-    if (!timer && !watched) {
+  const wake = (runId?: string, advisoryWork?: () => Promise<void>): void => {
+    if (advisoryWork) {
+      void work
+        .track(advisoryWork)
+        .catch((error: unknown) =>
+          params.log.warn(
+            `update run ${runId ?? "unknown"} advisory work failed: ${formatErrorMessage(error)}`,
+          ),
+        )
+        .finally(() => wake(runId));
+      return;
+    }
+    if (runId) {
+      void work
+        .track(async () => {
+          const run = await getUpdateRunAsync(runId);
+          if (run && !work.isClosing) {
+            reconciled.push(run);
+            await scan(false);
+          }
+        })
+        .catch((error: unknown) =>
+          params.log.warn(`update run refresh failed: ${formatErrorMessage(error)}`),
+        );
+    } else if (!timer && !watched) {
       poll();
     }
   };

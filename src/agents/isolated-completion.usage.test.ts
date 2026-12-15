@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -9,6 +11,8 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import * as fixtures from "./isolated-completion.test-support.js";
+import * as modelsConfigState from "./models-config-state.js";
+import type { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 const mocks = fixtures.isolatedCompletionMocks;
 const completePrepared = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply returned provider messages; keep the host result and authority fences real.
@@ -46,18 +50,30 @@ const registerCompletion = (
   >[0]["runIsolatedCompletionV2"],
 ) => fixtures.registerIsolatedHarness({ runIsolatedCompletionV2 });
 
-async function collectCliUsage(purpose: IsolatedCompletionPurpose) {
+async function collectCliUsage(purpose: IsolatedCompletionPurpose, costUsd?: number) {
   mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
   mocks.runCliAgent.mockResolvedValue({
     payloads: [{ text: "done" }],
-    meta: { agentMeta: { usage: cliUsage } },
+    meta: {
+      agentMeta: {
+        usage: {
+          ...cliUsage,
+          ...(costUsd === undefined
+            ? {}
+            : { cost: { total: costUsd, totalOrigin: "provider-billed" } }),
+        },
+      },
+    },
   });
   await runCompletion({ purpose });
   return events;
 }
 
-it("reports completed CLI usage", async () => {
-  expect(await collectCliUsage("session-activity-summary")).toMatchObject([
+it.each([0.0042, 0])("reports completed CLI usage with billed cost %s", async (costUsd) => {
+  using pricing = vi
+    .spyOn(modelsConfigState, "captureModelsJsonCostSource")
+    .mockRejectedValue(new Error("Recorded billing must not prepare fallback pricing"));
+  expect(await collectCliUsage("session-activity-summary", costUsd)).toMatchObject([
     {
       agentId: "main",
       provider: "openai",
@@ -65,8 +81,10 @@ it("reports completed CLI usage", async () => {
       purpose: "session-activity-summary",
       runtimeKind: "cli",
       usage: { input: 10, output: 462, cacheWrite: 4111, total: 4583 },
+      costUsd,
     },
   ]);
+  expect(pricing).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
@@ -208,6 +226,51 @@ it.each(["accepted", "retired", "aborted"] as const)(
     ]);
   },
 );
+
+it.each(["resolved", "rejected"] as const)(
+  "clears the transport deadline after a %s host completion",
+  async (outcome) => {
+    const failure = new Error("fixture transport failed");
+    let transportSignal: AbortSignal | undefined;
+    completePrepared.mockImplementation(
+      async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
+        transportSignal = options?.signal;
+        if (outcome === "rejected") {
+          throw failure;
+        }
+        return fixtures.isolatedReply().assistant;
+      },
+    );
+    registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
+
+    const pending = runOwnedCompletion();
+    if (outcome === "rejected") {
+      await expect(pending).rejects.toBe(failure);
+    } else {
+      await expect(pending).resolves.toMatchObject({ text: "done" });
+    }
+    await delay(30);
+    expect(transportSignal?.aborted).toBe(false);
+  },
+);
+
+it("aborts a pending host completion when its transport deadline expires", async () => {
+  completePrepared.mockImplementation(
+    async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
+      const signal = options?.signal;
+      assert(signal);
+      await once(signal, "abort");
+      signal.throwIfAborted();
+    },
+  );
+  registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
+
+  const controller = new AbortController();
+  await expect(runOwnedCompletion({ abortSignal: controller.signal })).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  expect(controller.signal.aborted).toBe(false);
+});
 
 it("retains each profile attempt rather than deduplicating the whole completion", async () => {
   fixtures.prepareQuotaProfiles();

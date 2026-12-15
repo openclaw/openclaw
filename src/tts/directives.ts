@@ -5,14 +5,14 @@ import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { extractTtsDirectiveFacts } from "./directive-facts.js";
 import { compareSpeechProviderOrder } from "./provider-registry-core.js";
 import { listSpeechProviders } from "./provider-registry.js";
+import type { SpeechModelOverridePolicy } from "./provider-types.js";
 import type {
   SpeechDirectiveTokenParseResult,
-  SpeechModelOverridePolicy,
   SpeechProviderConfig,
   SpeechProviderOverrides,
   TtsDirectiveOverrides,
   TtsDirectiveParseResult,
-} from "./provider-types.js";
+} from "./tts-runtime-types.js";
 
 type ParseTtsDirectiveOptions = {
   cfg?: OpenClawConfig;
@@ -21,7 +21,6 @@ type ParseTtsDirectiveOptions = {
   preferredProviderId?: string;
 };
 
-/** Resolve persisted TTS facts against the active model/provider policy. */
 export function resolveTtsDirectiveFacts(
   facts: AssistantDeliveryTtsFacts | undefined,
   policy: SpeechModelOverridePolicy,
@@ -113,8 +112,13 @@ export function resolveTtsDirectiveFacts(
         handled = true;
         break;
       }
-      if (!handled && declaredProviderId && directiveProviders.length > 0) {
+      if (handled) {
+        continue;
+      }
+      if (declaredProviderId) {
         warnings.push(`unsupported ${declaredProviderId} directive key "${key}"`);
+      } else if (key === "model" && policy.allowModelId) {
+        warnings.push("no speech provider recognized the requested model");
       }
     }
   }
@@ -127,7 +131,6 @@ export function resolveTtsDirectiveFacts(
   };
 }
 
-/** Parse TTS directives from final message text, leaving markdown code spans unchanged. */
 export function parseTtsDirectives(
   text: string,
   policy: SpeechModelOverridePolicy,

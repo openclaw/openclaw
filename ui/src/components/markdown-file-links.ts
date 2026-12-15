@@ -3,24 +3,17 @@ import { MARKDOWN_LINK_START_BOUNDARY_SOURCE } from "./markdown-link-boundary.ts
 const HOST_LOCAL_FILE_HREF_RE =
   /^(?:~\/|\/(?:Users|home|tmp|private\/tmp|var\/folders|private\/var\/folders)\/|\/[A-Za-z]:\/|[A-Za-z]:[\\/])/;
 const FILE_SEGMENT_SOURCE = "[\\p{L}\\p{M}\\p{N}_.@#+-]+";
-// Authored links already delimit the filename; prose scanning must not consume spaces or punctuation.
-// Keep path separators, control characters, and the existing query/line delimiters outside segments.
 const AUTHORED_FILE_SEGMENT_SOURCE = "[^/\\\\:?\\p{Cc}]+";
-// Scanned prose and code spans require a letter-led extension so version numbers ("1.1/1.2") are not
-// files; explicitly authored Markdown links keep digit-led extensions. ":a-b" ranges target line a.
 const SCANNED_EXTENSION_SOURCE = "[A-Za-z][A-Za-z0-9]{0,7}";
 const AUTHORED_EXTENSION_SOURCE = "[A-Za-z0-9]{1,8}";
 const FILE_LINE_SUFFIX_SOURCE = ":\\d{1,6}(?:[-:]\\d{1,6})?";
 function fileGrammar(extension: string, segment = FILE_SEGMENT_SOURCE) {
   const name = `${segment}\\.${extension}`;
   const prefixed = `(?:~\\/|\\.\\.\\/|\\.\\/|\\/)(?:${segment}\\/)*${name}`;
-  // A domain-shaped root is ambiguous, not evidence of a workspace file.
-  // Local directories with that spelling remain addressable with ./ (or an absolute path).
   const domain =
     "[\\p{L}\\p{M}\\p{N}-]+(?:\\.[\\p{L}\\p{M}\\p{N}-]+)*\\.(?:[\\p{L}\\p{M}]{2,}|[xX][nN]--[A-Za-z0-9-]+)";
   const unprefixed = `(?!${domain}\\/)${segment}(?:\\/${segment})*\\/${name}`;
   const windowsAbsolute = `[A-Za-z]:[\\\\/](?:${segment}[\\\\/])*${name}`;
-  // A reference may not stop early inside a longer token ("logs/app.log.1" must not link "logs/app.log").
   const end = "(?!\\.?[\\p{L}\\p{M}\\p{N}_])";
   const multiSegment = `(?:${prefixed}|${windowsAbsolute}|${unprefixed})(?:${FILE_LINE_SUFFIX_SOURCE})?${end}`;
   const bareWithLine = `${name}${FILE_LINE_SUFFIX_SOURCE}${end}`;
@@ -33,13 +26,12 @@ function fileGrammar(extension: string, segment = FILE_SEGMENT_SOURCE) {
 }
 const SCANNED_FILE = fileGrammar(SCANNED_EXTENSION_SOURCE);
 const AUTHORED_FILE = fileGrammar(AUTHORED_EXTENSION_SOURCE, AUTHORED_FILE_SEGMENT_SOURCE);
-// Reject impossible starts before walking a long path candidate.
 export const MARKDOWN_FILE_LINK_SCAN_RE = new RegExp(
   `${MARKDOWN_LINK_START_BOUNDARY_SOURCE}(?:${SCANNED_FILE.source})`,
   "gu",
 );
 const FILE_LINE_SUFFIX_RE = /:(\d{1,6})(?:[-:]\d{1,6})?$/;
-const BARE_FILE_EXTENSIONS = new Set([
+const AUTOLINK_FILE_EXTENSIONS = new Set([
   "astro",
   "bash",
   "c",
@@ -110,7 +102,11 @@ export function markdownFileLinkFromEvent(event: Event): MarkdownFileLinkTarget 
     return null;
   }
   const link = target.closest<HTMLAnchorElement>("a[data-file-path]");
-  const path = link?.dataset.filePath;
+  return link && markdownFileLinkFromAnchor(link);
+}
+
+export function markdownFileLinkFromAnchor(link: HTMLAnchorElement): MarkdownFileLinkTarget | null {
+  const path = link.dataset.filePath;
   if (!path) {
     return null;
   }
@@ -154,7 +150,7 @@ function isAllowlistedBareFilename(raw: string, grammar: RegExp): boolean {
     return false;
   }
   const match = grammar.exec(raw);
-  return Boolean(match?.[1] && BARE_FILE_EXTENSIONS.has(match[1].toLowerCase()));
+  return Boolean(match?.[1] && AUTOLINK_FILE_EXTENSIONS.has(match[1].toLowerCase()));
 }
 
 export function parseMarkdownFileLinkTarget(
@@ -166,19 +162,26 @@ export function parseMarkdownFileLinkTarget(
   if (!grammar.exact.test(target) && !isAllowlistedBareFilename(target, grammar.bare)) {
     return null;
   }
-  return splitMarkdownFileLineSuffix(target);
+  const parsed = splitMarkdownFileLineSuffix(target);
+  if (
+    !options?.authored &&
+    parsed.path.includes("/") &&
+    !/^(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/])/.test(parsed.path) &&
+    !AUTOLINK_FILE_EXTENSIONS.has(parsed.path.slice(parsed.path.lastIndexOf(".") + 1).toLowerCase())
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 export function isHostLocalMarkdownFileHref(href: string): boolean {
   return HOST_LOCAL_FILE_HREF_RE.test(href.trim());
 }
 
-/** Selection cues may drop a query; source-bound reads still reject it. */
 export function parseMarkdownDocumentFileLinkTarget(
   href: string,
   purpose: "read" | "select" = "read",
 ) {
-  // Split URL delimiters before decoding: encoded # and ? belong to the filename.
   const path = href.split(purpose === "select" ? /[?#]/ : "#", 1)[0] ?? "";
   if (!path || path.includes("?")) {
     return null;
@@ -197,6 +200,5 @@ export function parseMarkdownDocumentFileLinkTarget(
   ) {
     return null;
   }
-  // Authored document hrefs already delimit their paths, including extensionless files.
   return target;
 }

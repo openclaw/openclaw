@@ -37,7 +37,6 @@ const claim = {
   runId: "partial-run",
 };
 
-// Bulk fixture writes retain canonical constraints and every sibling index.
 function insertRows(
   db: EngineConnection,
   table: string,
@@ -82,7 +81,6 @@ function orderedOwnerRead<T>(
   let plan: string[] | undefined;
   const capture = vi.spyOn(db, "query").mockImplementation((sql, parameters = []) => {
     if (!plan && matches(sql)) {
-      // EXPLAIN without ANALYZE leaves the owner's DELETE as the only mutation.
       plan = query(`EXPLAIN ${sql}`, parameters).rows.map((row) => String(row["QUERY PLAN"]));
     }
     return query(sql, parameters);
@@ -107,7 +105,6 @@ type JournalResult = {
   turnPlan?: string[];
 };
 
-// A single source worker captures the real kernel statements; the host retains its live grant.
 async function readJournalPlans(
   state: ReturnType<typeof openOpenClawStateDatabase>,
   retainCleanup: (cleanup: () => Promise<void>) => void,
@@ -132,7 +129,6 @@ async function readJournalPlans(
     turn: new URL("../../node-host/node-worker-turn-store.kernel.ts", import.meta.url).href,
     connection: new URL("../sql-connection.ts", import.meta.url).href,
   };
-  // The eval worker inherits the host pool instead of self-rooting four I/O services.
   const postgresPool = createPostgresPoolEndpoints();
   let worker: Worker;
   try {
@@ -213,15 +209,18 @@ async function readJournalPlans(
     );
   } catch (error) {
     postgresPoolTransferList(postgresPool).forEach((port) => port.close());
-    admission.finish();
+    await admission.finish();
     throw error;
   }
   let cleanup: Promise<void> | undefined;
   const stop = () =>
-    (cleanup ??= worker
-      .terminate()
-      .then(() => undefined)
-      .finally(() => admission.finish()));
+    (cleanup ??= (async () => {
+      try {
+        await worker.terminate();
+      } finally {
+        await admission.finish();
+      }
+    })());
   retainCleanup(stop);
   try {
     return await conformanceWorkerResult<JournalResult>(worker, "Partial-index journal");

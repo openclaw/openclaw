@@ -7,6 +7,7 @@ import { crabboxState } from "./crabbox-state.test-support.js";
 import { scenario } from "./crabbox-warm-provider-scenarios.test-support.js";
 import { expectText, updateWarmImage } from "./crabbox-warm-scenarios.test-support.js";
 import { destroyAndWait, commandResult } from "./crabbox-worker-provider.test-support.js";
+import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
 import { listCrabboxWarmImages } from "./crabbox-worker-warm-image-store.js";
 import {
   captureWarmImage,
@@ -118,7 +119,6 @@ it("scrubs every worker identity and workspace before capturing an enrolled leas
   const scrubScript = at("crabbox-workdir/.crabbox/scripts/scrub.sh");
   const tmp = at("tmp");
   const fixedTmp = at("fixed-tmp");
-  // Map the owned Linux /tmp root into the fixture without scanning host temporary files.
   const scrubInput = String(scrub?.options.input).replace('"/tmp"', JSON.stringify(fixedTmp));
   const retained = [
     ".npm/cached-package",
@@ -230,6 +230,81 @@ it("scrubs every worker identity and workspace before capturing an enrolled leas
 });
 
 it.each([
+  ["cwd", "ENOENT"],
+  ["cwd", "ESRCH"],
+  ["environ", "ENOENT"],
+  ["environ", "EACCES"],
+  ["SIGTERM", "ESRCH"],
+  ["SIGKILL", "ESRCH"],
+  ["mismatch", ""],
+])("scrubs stale node PIDs but refuses live mismatches (%s %s)", (failure, code) => {
+  const home = tempDirs.make("openclaw-crabbox-scrub-race-");
+  const state = path.join(home, ".openclaw/cloud-workers/worker");
+  const runtime = path.join(home, ".openclaw-worker/node-runtimes/runtime");
+  const runtimeNode = path.join(home, ".openclaw-worker/runtime-node/node");
+  const tmp = path.join(home, "tmp");
+  for (const directory of [state, runtime, path.dirname(runtimeNode), tmp]) {
+    fs.mkdirSync(directory, { recursive: true });
+  }
+  fs.symlinkSync(process.execPath, runtimeNode);
+  fs.symlinkSync(runtime, path.join(state, "runtime"));
+  fs.writeFileSync(path.join(state, "node.pid"), "424242");
+  const preload = path.join(home, "proc-fixture.cjs");
+  fs.writeFileSync(
+    preload,
+    `const fs = require("node:fs");
+const fail = (operation) => {
+  if (operation === ${JSON.stringify(failure)}) {
+    throw Object.assign(new Error(${JSON.stringify(code)}), { code: ${JSON.stringify(code)} });
+  }
+};
+const read = fs.readFileSync.bind(fs);
+fs.readFileSync = (file, ...args) => {
+  if (file === "/proc/424242/stat") return "424242 (node) S 1 424242";
+  if (file === "/proc/424242/environ") {
+    fail("environ");
+    return ${JSON.stringify(`OPENCLAW_STATE_DIR=${state}`)};
+  }
+  return read(file, ...args);
+};
+const realpath = fs.realpathSync.bind(fs);
+fs.realpathSync = (file, ...args) => {
+  if (file === "/proc/424242/cwd") {
+    fail("cwd");
+    return ${JSON.stringify(failure === "mismatch" ? home : runtime)};
+  }
+  return realpath(file, ...args);
+};
+process.kill = (pid, signal) => {
+  if (pid !== -424242 || !${JSON.stringify(failure)}.startsWith("SIG")) {
+    throw new Error("Unexpected signal");
+  }
+  fail(signal);
+};
+global.setTimeout = (callback) => callback();
+`,
+  );
+  const runScrub = () =>
+    execFileSync("/bin/bash", ["-c", SCRUB_WORKER_STATE.replace('"/tmp"', JSON.stringify(tmp))], {
+      cwd: home,
+      env: {
+        HOME: home,
+        TMPDIR: tmp,
+        PATH: process.env.PATH,
+        NODE_OPTIONS: `--require=${preload}`,
+      },
+      stdio: "pipe",
+    });
+  if (failure === "mismatch") {
+    expect(runScrub).toThrow("Cannot scrub a worker whose live node ownership does not match");
+  } else {
+    runScrub();
+  }
+  expect(fs.existsSync(state)).toBe(failure === "mismatch");
+  expect(fs.existsSync(runtime)).toBe(true);
+});
+
+it.each([
   ["aws", "aws-ebs-snapshot", "completed", 0],
   ["azure", "azure-os-disk-snapshot", "available", 0],
   ["daytona", "daytona-snapshot", "active", 3 * 60_000],
@@ -265,14 +340,12 @@ it.each([
       ...(["azure", "daytona"].includes(backend) ? ["--no-reboot=false"] : []),
       ...(backend === "machine0" ? ["--strategy", "image"] : []),
     ]);
-    // Native capture gets Crabbox's 45m plus command overhead and separate source recovery.
     expect(create?.options.timeoutMs).toBe(48 * 60_000 + sourceLifecycleMs);
     const scrub = calls.find(({ options }) =>
       options.input?.toString().includes("CRABBOX_SCRUB_NODE_SCRIPT"),
     );
     expect(scrub?.options.timeoutMs).toBe(180_000);
     const teardownCalls = calls.slice(calls.indexOf(scrub!));
-    // Include stop after capture: the caller must not time out while either still owns the lease.
     expect(provider.resolveDestroyTimeoutMs?.(profile)).toBeGreaterThanOrEqual(
       teardownCalls.reduce((total, call) => total + call.options.timeoutMs, 0),
     );
@@ -349,7 +422,6 @@ it("verifies an unverified pending image before falling back to cold", async () 
       : undefined,
   );
   await s.capture();
-  // Older captures can retain a pending projection; verify that stored state on reuse.
   updateWarmImage({ state: "pending" });
   s.calls.length = 0;
 

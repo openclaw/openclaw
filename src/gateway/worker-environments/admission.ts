@@ -18,6 +18,7 @@ import type {
 } from "./environment-record.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
+import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
 export type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -56,6 +57,7 @@ export function requireCurrentWorkerTurnEnvironment(params: {
   }
   if (
     !isWorkerEnvironmentAttachedTo(environment, placement) ||
+    !isWorkerRetainedWindowOpen(environment) ||
     !bootstrapReceipt ||
     bootstrapReceipt.bundleHash !== placement.workerBundleHash
   ) {
@@ -73,14 +75,12 @@ type WorkerConnectionAdmissionResult =
   | { ok: true; identity: WorkerConnectionIdentity }
   | { ok: false; reason: WorkerAdmissionFailureReason };
 
-/** Validate an opaque credential and every server-owned worker admission binding. */
 export function admitWorkerConnection(params: {
   store: WorkerEnvironmentStore;
   admission: WorkerConnectParams["admission"];
   expectedBuild: ExpectedWorkerBuild;
   nowMs: number;
   turnClaim?: WorkerSessionTurnClaim;
-  /** Service-only: exact durable turn validation must follow before admission succeeds. */
   allowExpiredCredential?: boolean;
 }): WorkerConnectionAdmissionResult {
   const { admission, store } = params;
@@ -121,7 +121,8 @@ export function admitWorkerConnection(params: {
       environment.state !== "idle" &&
       environment.state !== "attached") ||
     environment.destroyRequestedAtMs !== null ||
-    !environment.bootstrapReceipt
+    !environment.bootstrapReceipt ||
+    !isWorkerRetainedWindowOpen(environment, params.nowMs)
   ) {
     return { ok: false, reason: "environment-unavailable" };
   }
@@ -182,7 +183,6 @@ export function admitWorkerConnection(params: {
   };
 }
 
-/** Revalidate live ownership on every worker RPC so rotation and expiry fence stale sockets. */
 export function validateWorkerConnectionIdentity(params: {
   store: WorkerEnvironmentStore;
   identity: WorkerConnectionIdentity;

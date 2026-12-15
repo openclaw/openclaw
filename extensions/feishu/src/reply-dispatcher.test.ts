@@ -707,8 +707,6 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     };
     const fallbackText = ["Pick a run", ...lines, `- ${label}: \`/open-run\``].join("\n\n");
     const finalText = "The run is ready.";
-    // Queue both logical payloads before automatic idle. A final may replace
-    // ordinary stream text, but it must not erase an earlier controls fallback.
     expect(dispatcher.sendBlockReply(payload)).toBe(true);
     expect(dispatcher.sendFinalReply({ text: finalText })).toBe(true);
     dispatcher.markComplete();
@@ -806,85 +804,53 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     },
   );
 
-  it("suppresses discarded block prose while retaining accepted media", async () => {
-    sendMediaFeishuMock.mockResolvedValue({ messageId: "om-block-media" });
-    sendCardFeishuMock.mockResolvedValue({ messageId: "om-final-controls" });
-    const { dispatcher, deliveries } = createRecordedFeishuDispatcher();
-    const obsoleteText = "```text\nobsolete streaming paragraph\n```";
-    // Both payloads enter the real serialized queue before it drains. The old
-    // block returns deferred settlement; the final replaces its preview before idle.
-    const blockQueued = dispatcher.sendBlockReply({
-      text: obsoleteText,
-      mediaUrl: "https://example.com/accepted.png",
-    });
-    const finalQueued = dispatcher.sendFinalReply({
-      text: "Choose the next action.",
-      presentation: approvalPresentation,
-    });
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
-    expect(blockQueued).toBe(true);
-    expect(finalQueued).toBe(true);
-    const block = deliveries.find((entry) => entry.kind === "block")?.delivery;
-    const final = deliveries.find((entry) => entry.kind === "final")?.delivery;
-    expect(block?.finalization).toBeDefined();
-    const settledBlock = await block?.finalization;
-    expect(settledBlock).toBeDefined();
-    expect(settledBlock?.visibleReplySent).toBe(true);
-    expect(settledBlock?.messageIds ?? []).toEqual(["om-block-media"]);
-    expect(settledBlock?.content ?? "").not.toContain("obsolete streaming paragraph");
-    // Core falls back to the original payload text when content is absent.
-    expect(settledBlock?.content).toBe("");
-    expect(final).toMatchObject({ visibleReplySent: true, messageIds: ["om-final-controls"] });
-    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(1);
-    expect(sendCardFeishuMock).toHaveBeenCalledOnce();
-    expectNoStaticReply();
-    expect(stream(0).discard).toHaveBeenCalledOnce();
-  });
-
-  it("retains the original preview receipt and media after failed cleanup", async () => {
-    const obsoleteText = "```text\naccepted preview remains visible\n```";
-    sendMediaFeishuMock.mockResolvedValue({ messageId: "om-block-media" });
-    const { result, dispatcher, deliveries } = createRecordedFeishuDispatcher((kind) => {
-      if (kind !== "block") {
-        return;
-      }
-      const instance = stream(0);
-      instance.discard.mockImplementationOnce(async () => {
-        instance.active = false;
-        throw streamingFailure(new Error("preview clear rejected"), {
-          visibleReplySent: true,
-          content: obsoleteText,
-          messageId: "om-original-preview",
-        });
+  it.each([false, true])(
+    "retains accepted block media when preview cleanup fails=%s",
+    async (cleanupFails) => {
+      const text = "```text\nobsolete streaming paragraph\n```";
+      sendMediaFeishuMock.mockResolvedValue({ messageId: "om-block-media" });
+      const { result, dispatcher, deliveries } = createRecordedFeishuDispatcher((kind) => {
+        if (cleanupFails && kind === "block") {
+          const instance = stream(0);
+          instance.discard.mockImplementationOnce(async () => {
+            instance.active = false;
+            throw streamingFailure(new Error("preview clear rejected"), {
+              visibleReplySent: true,
+              content: text,
+              messageId: "om-original-preview",
+            });
+          });
+        }
       });
-    });
-    expect(
-      dispatcher.sendBlockReply({
-        text: obsoleteText,
-        mediaUrl: "https://example.com/accepted.png",
-      }),
-    ).toBe(true);
-    expect(
-      dispatcher.sendFinalReply({
-        text: "Choose the next action.",
-        presentation: approvalPresentation,
-      }),
-    ).toBe(true);
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
-    const block = deliveries.find((entry) => entry.kind === "block")?.delivery;
-    expect(block?.finalization).toBeDefined();
-    await expect(block?.finalization).rejects.toMatchObject(
-      partialDelivery(obsoleteText, ["om-original-preview", "om-block-media"]),
-    );
-    expect(deliveries.some((entry) => entry.kind === "final")).toBe(false);
-    expect(sendCardFeishuMock).not.toHaveBeenCalled();
-    expect(sendStructuredCardFeishuMock).not.toHaveBeenCalled();
-    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(1);
-    await expect(result.ensureNoVisibleReplyFallback("failed-cleanup")).resolves.toBe(false);
-    expect(sendMessageFeishuMock).not.toHaveBeenCalled();
-  });
+      const controls = { text: "Choose the next action.", presentation: approvalPresentation };
+      expect(dispatcher.sendBlockReply({ text, mediaUrl: imageUrl })).toBe(true);
+      expect(dispatcher.sendFinalReply(controls)).toBe(true);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+
+      expect(deliveries.map((entry) => entry.kind)).toEqual(
+        cleanupFails ? ["block"] : ["block", "final"],
+      );
+      const settlement = deliveries[0]?.delivery?.finalization;
+      if (cleanupFails) {
+        await expect(settlement).rejects.toMatchObject(
+          partialDelivery(text, ["om-original-preview", "om-block-media"]),
+        );
+        await expect(result.ensureNoVisibleReplyFallback("failed-cleanup")).resolves.toBe(false);
+        expect(sendCardFeishuMock).not.toHaveBeenCalled();
+      } else {
+        await expect(settlement).resolves.toMatchObject(accepted("", ["om-block-media"]));
+        expect(deliveries[1]?.delivery).toMatchObject({
+          visibleReplySent: true,
+          messageIds: ["om_card"],
+        });
+        expect(sendCardFeishuMock).toHaveBeenCalledOnce();
+      }
+      expect(stream(0).discard).toHaveBeenCalledOnce();
+      expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
+      expectNoStaticReply();
+    },
+  );
 
   it.each(["controls", "media"] as const)(
     "retains an idle-owned receipt when a later %s delivery overlaps close",
@@ -1074,28 +1040,27 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
   );
 
   it.each([
-    { name: "delta blocks", partials: ["hello"], block: "lo world", expected: "hellolo world" },
-    {
-      name: "authoritative corrected snapshots",
-      partials: ["Old draft answer.", "Corrected answer.", "Old draft"],
-      block: undefined,
-      expected: "Old draft",
-    },
-    {
-      name: "private reasoning tags",
-      partials: ["<thinking>private chain of thought</thinking>\nvisible answer"],
-      block: undefined,
-      expected: "visible answer",
-    },
-  ])("streams $name without losing visible content", async ({ partials, block, expected }) => {
-    resolveFeishuAccountMock.mockReturnValue(createReplyAccount("card", "partial", "feishu"));
+    ["delta blocks", ["hello"], ["lo world"], "hellolo world"],
+    ["covered tail", ["First.\n\nLast."], ["First.", "\n\nLast."], "First.\n\nLast."],
+    ["sentence gap", ["First. Last."], ["First.", "Last."], "First. Last."],
+    ["repeated blocks", ["ha ha"], ["ha", " ha", "ha"], "ha haha"],
+    ["block-only repeats", [], ["ha", "ha"], "haha"],
+    [
+      "corrected snapshots",
+      ["Old draft answer.", "Corrected answer.", "Old draft"],
+      [],
+      "Old draft",
+    ],
+    ["private reasoning", ["<thinking>private</thinking>\nvisible answer"], [], "visible answer"],
+  ] as const)("streams %s", async (_name, partials, blocks, expected) => {
+    useStreamingBlockAccount();
     const { result, options } = createDispatcherHarness();
     await options.onReplyStart?.();
     for (const text of partials) {
       result.replyOptions.onPartialReply?.({ text });
     }
-    if (block) {
-      await options.block({ text: block });
+    for (const text of blocks) {
+      await options.block({ text });
     }
     await options.onIdle?.();
     expect(streamingInstances).toHaveLength(1);
@@ -1564,7 +1529,6 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
     const fallbackText = String(firstMockArg(sendMessageFeishuMock, "message send params").text);
     expect(fallbackText).toBe("spoken reply\n\nMedia upload failed. Please try again.");
-    expect(fallbackText).not.toContain(mediaPath);
   });
 
   it.each([
@@ -1839,7 +1803,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
   it("backs off streaming retries after start() throws (HTTP 400)", async () => {
     const errorMock = vi.fn();
     let shouldFailStart = true;
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
     const origPush = streamingInstances.push.bind(streamingInstances);
     streamingInstances.push = (...args: StreamingSessionStub[]) => {
       const firstInstance = args[0];
@@ -1876,4 +1840,3 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

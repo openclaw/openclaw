@@ -60,9 +60,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       if (current) {
         try {
           return await (await current).status();
-        } catch {
-          // Static status remains available after a failed or interrupted activation.
-        }
+        } catch {}
       }
       return await inspectFaceTimeStaticStatus({
         config,

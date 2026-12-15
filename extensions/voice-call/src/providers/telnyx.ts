@@ -22,7 +22,6 @@ import { assertVoiceCallProviderSetting, type VoiceCallProvider } from "./base.j
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface TelnyxProviderOptions {
-  /** Skip webhook signature verification (development only, NOT for production) */
   skipVerification?: boolean;
 }
 
@@ -57,7 +56,7 @@ function normalizeTelnyxDirection(
 }
 
 function normalizeBase64ForCompare(value: string): string {
-  return value.replace(/=+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
+  return value.replace(/[=]+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
 }
 
 function decodeClientStateBase64(value: string): string | null {

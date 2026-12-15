@@ -1,9 +1,11 @@
 import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { isPluginOwnedSessionBindingRecord } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveThreadBindingFarewellText,
+  resolveThreadBindingTargetKind,
   type SessionBindingAdapterV2,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import type { MatrixClient } from "./sdk.js";
@@ -28,15 +30,18 @@ export function sameBindingIncarnation(a: MatrixThreadBindingRecord, b: MatrixTh
 function buildMatrixBindingIntroText(params: {
   metadata?: Record<string, unknown>;
   targetSessionKey: string;
+  introText?: unknown;
 }): string {
-  const introText = normalizeOptionalString(params.metadata?.introText);
+  const introText = normalizeOptionalString(params.introText);
   if (introText) {
     return introText;
   }
   const label = normalizeOptionalString(params.metadata?.label);
   const agentId =
     normalizeOptionalString(params.metadata?.agentId) ||
-    resolveAgentIdFromSessionKey(params.targetSessionKey);
+    (isPluginOwnedSessionBindingRecord(params)
+      ? undefined
+      : resolveAgentIdFromSessionKey(params.targetSessionKey));
   const base = label || agentId || "session";
   return `⚙️ ${base} session active. Messages here go directly to this session.`;
 }
@@ -133,7 +138,6 @@ export function createMatrixSessionBindingAdapter(
   };
   const projectCommittedBinding = (record: MatrixThreadBindingRecord) => {
     const observed = manager.getByConversation(record);
-    // Only activity may precede persistence; binding ownership and policy stay committed.
     return toSessionBindingRecord(
       observed && sameBindingIncarnation(record, observed)
         ? { ...record, lastActivityAt: Math.max(record.lastActivityAt, observed.lastActivityAt) }
@@ -157,11 +161,47 @@ export function createMatrixSessionBindingAdapter(
         return null;
       }
 
+      const existing =
+        input.placement !== "child"
+          ? manager.getByConversation({ conversationId, parentConversationId })
+          : undefined;
+      const previous =
+        existing?.targetSessionKey === targetSessionKey &&
+        (existing.targetKind === "subagent") === (input.targetKind === "subagent")
+          ? existing
+          : undefined;
+      const metadata = {
+        ...(previous
+          ? {
+              agentId: previous.agentId,
+              label: previous.label,
+              boundBy: previous.boundBy,
+              ...previous.metadata,
+            }
+          : undefined),
+        ...input.metadata,
+      };
+      const targetKind = await resolveThreadBindingTargetKind({
+        cfg: params.cfg,
+        targetSessionKey,
+        targetKind: input.targetKind,
+        metadata,
+        agentId: normalizeOptionalString(metadata.agentId),
+        channel: "Matrix",
+        assertCurrent: () => {
+          assertManagerCurrent();
+          input.assertCurrent?.();
+        },
+      });
+
+      assertAcceptingMutation();
+      input.assertCurrent?.();
       let boundConversationId = conversationId;
       let boundParentConversationId = parentConversationId;
       const introText = buildMatrixBindingIntroText({
-        metadata: input.metadata,
+        metadata,
         targetSessionKey,
+        introText: input.metadata?.introText,
       });
 
       if (input.placement === "child") {
@@ -186,17 +226,20 @@ export function createMatrixSessionBindingAdapter(
         accountId: params.accountId,
         conversationId: boundConversationId,
         ...(boundParentConversationId ? { parentConversationId: boundParentConversationId } : {}),
-        targetKind: input.targetKind === "subagent" ? "subagent" : "acp",
+        targetKind,
         targetSessionKey,
         agentId:
-          normalizeOptionalString(input.metadata?.agentId) ??
-          resolveSessionAgentIdStrict({ config: params.cfg, sessionKey: targetSessionKey }),
-        label: normalizeOptionalString(input.metadata?.label) || undefined,
-        boundBy: normalizeOptionalString(input.metadata?.boundBy) || "system",
+          normalizeOptionalString(metadata.agentId) ??
+          (isPluginOwnedSessionBindingRecord({ metadata })
+            ? undefined
+            : resolveSessionAgentIdStrict({ config: params.cfg, sessionKey: targetSessionKey })),
+        label: normalizeOptionalString(metadata.label) || undefined,
+        boundBy: normalizeOptionalString(metadata.boundBy) || "system",
         boundAt: now,
         lastActivityAt: now,
         idleTimeoutMs: defaults.idleTimeoutMs,
         maxAgeMs: defaults.maxAgeMs,
+        metadata,
       };
       await mutateBindings(
         (current) => [
@@ -225,7 +268,6 @@ export function createMatrixSessionBindingAdapter(
 
       return toSessionBindingRecord(record, defaults);
     },
-    // Matrix reads its worker-hydrated owner projection; no SQLite runs here.
     listBySessionAsync: async (targetSessionKey) => {
       assertManagerCurrent();
       return [...committedBindings.values()]

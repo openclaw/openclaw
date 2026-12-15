@@ -1,4 +1,3 @@
-/** Owns admission and persistence for isolated cron sessions. */
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import type { LiveSessionModelSelection } from "../../agents/live-model-switch.js";
@@ -15,8 +14,10 @@ import {
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import { mergeSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
+import type { SessionScheduledMemoryParent } from "../../config/sessions/types.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { AmbiguousSessionControllerError } from "../../sessions/session-controller.contracts.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -40,14 +41,13 @@ import { setSessionRuntimeModel } from "./run.runtime.js";
 import type { CronLaneWaitCallback } from "./run.types.js";
 import { loadCronSessionEntryLatest, type resolveCronSession } from "./session.js";
 
-/** Hold the controller claim through preparation, inference, delivery, and cleanup. */
 export async function withCronSessionPreparation<T>(
   params: {
     agentId: string;
     storePath: string;
     sessionKey: string;
     signal?: AbortSignal;
-    onInterrupt: () => void;
+    onInterrupt: (reason?: unknown) => void;
     onLaneWait?: CronLaneWaitCallback;
   },
   run: (signal: AbortSignal) => Promise<T>,
@@ -74,25 +74,25 @@ function clearCronContextOwnerState(entry: SessionEntry) {
   delete entry.contextBudgetStatus;
 }
 
-/** Resolved cron session plus its mutable backing store and active entry. */
-export type MutableCronSession = ReturnType<typeof resolveCronSession>;
+export type MutableCronSession = ReturnType<typeof resolveCronSession> & {
+  contextTotalsAccounted?: true;
+};
 
-/** Commits a closed cron operation and returns its acknowledged entry. */
 export type CronSessionRowWriter = (params: {
   operation: Extract<SessionEntryPatchOperation, { kind: "cron-session" }>;
   resetBoundary?: SessionResetBoundaryWrite;
+  storeAdmission?: object;
   sessionKey: string;
   storePath: string;
   assertCommitAllowed?: () => void;
 }) => Promise<SessionEntry | null>;
 
-/** Persists the currently selected mutable cron session entry to the session store. */
 export type PersistCronSessionEntry = (
   assertCommitAllowed?: () => void,
   entry?: SessionEntry,
+  storeAdmission?: object,
 ) => Promise<void>;
 
-/** Hidden exact-run row retained while detached cron work can still resume. */
 export type CronRunContinuationSession = {
   initialize: () => Promise<void>;
   sync: (
@@ -100,13 +100,13 @@ export type CronRunContinuationSession = {
     execution?: { cliExecutionProvider?: string },
   ) => Promise<void>;
   seal: (options?: { basePersisted?: boolean }) => Promise<void>;
+  recordScheduledMemoryParent: (parent: SessionScheduledMemoryParent | undefined) => Promise<void>;
 };
 
 function resolveCronLifecycleRevisionIdentity(lifecycleRevision: string): string {
   return `cron-lifecycle-revision:${lifecycleRevision}`;
 }
 
-/** Claim the captured session generation before asynchronous run preparation. */
 export async function beginCronPreparationEffect(params: {
   agentId: string;
   cronSession: MutableCronSession;
@@ -114,12 +114,12 @@ export async function beginCronPreparationEffect(params: {
   runSessionKey: string;
   usesDetachedRunSession: boolean;
   signal?: AbortSignal;
-  onInterrupt: () => void;
+  onInterrupt: (reason?: unknown) => void;
 }) {
   const { cronSession, agentSessionKey, runSessionKey } = params;
   const initialSessionEntry = cronSession.initialSessionEntry;
-  // Metadata and workspace custody follows the same controller as native execution.
   return await beginSessionEffect({
+    producer: "cron-session",
     agentId: params.agentId,
     target: captureSessionTarget({
       storeScope: cronSession.storePath,
@@ -127,14 +127,12 @@ export async function beginCronPreparationEffect(params: {
       incarnation: cronSession.sessionEntry.sessionId,
       aliases: [
         agentSessionKey,
-        initialSessionEntry?.sessionId,
         resolveCronLifecycleRevisionIdentity(cronSession.lifecycleRevision),
       ],
     }),
     signal: params.signal,
     onInterrupt: params.onInterrupt,
     assertAllowed: async (signal) => {
-      // Bound sessions borrow workspace authority; detached rows claim only at their write.
       if (params.usesDetachedRunSession) {
         return;
       }
@@ -155,6 +153,21 @@ export async function beginCronPreparationEffect(params: {
         throw new CronSessionLifecycleClaimError(agentSessionKey, archivedSessionError);
       }
     },
+  }).catch((cause: unknown) => {
+    if (!(cause instanceof AmbiguousSessionControllerError)) {
+      throw cause;
+    }
+    const previousId = initialSessionEntry?.sessionId;
+    const previousRunKey = previousId && `${agentSessionKey}:run:${previousId}`;
+    const previousRunHasWork =
+      params.usesDetachedRunSession &&
+      previousRunKey &&
+      previousRunKey !== runSessionKey &&
+      cause.hasWorkFor(previousRunKey);
+    cause.message = previousRunHasWork
+      ? "The agent didn’t start because work from the previous run was still active. Wait a moment, then try running it again."
+      : "The agent didn’t start because OpenClaw found conflicting session records for this run. Wait a moment, then try running it again.";
+    throw cause;
   });
 }
 
@@ -173,7 +186,6 @@ async function cronTranscriptExists(params: {
       sessionKey: params.sessionKey,
       storePath: params.storePath,
     });
-    // Sequence zero is a real header; cold archives retain their last sequence.
     return watermark.maxSeq !== null;
   } catch {
     return false;
@@ -181,7 +193,6 @@ async function cronTranscriptExists(params: {
 }
 
 function projectCronOwnershipFields(entry: SessionEntry): Partial<SessionEntry> {
-  // SQL omits absent fields; published snapshots can retain them as undefined.
   const projected: Partial<SessionEntry> = Object.fromEntries(
     Object.entries(entry).filter(([, value]) => value !== undefined),
   );
@@ -193,8 +204,6 @@ function projectCronOwnershipFields(entry: SessionEntry): Partial<SessionEntry> 
 
 function toNonResumableCronSessionEntry(entry: SessionEntry): SessionEntry {
   const next = { ...entry };
-  // If the transcript never materialized, do not persist stale resume handles
-  // that would make the next cron run believe a resumable CLI session exists.
   delete next.sessionStartedAt;
   delete next.lastInteractionAt;
   delete next.cliSessionIds;
@@ -203,7 +212,6 @@ function toNonResumableCronSessionEntry(entry: SessionEntry): SessionEntry {
   return next;
 }
 
-/** Creates the persistence callback that stores cron session metadata after a run. */
 export function createPersistCronSessionEntry(params: {
   cronSession: MutableCronSession;
   agentSessionKey: string;
@@ -212,9 +220,9 @@ export function createPersistCronSessionEntry(params: {
   workspaceDir: string;
   persistSessionEntry: CronSessionRowWriter;
 }): PersistCronSessionEntry {
-  return async (assertCommitAllowed, liveEntry = params.cronSession.sessionEntry) => {
+  return async (assertCommitAllowed, entry, storeAdmission) => {
+    const liveEntry = entry ?? params.cronSession.sessionEntry;
     const resetBoundaryPending = params.cronSession.resetBoundaryPending !== undefined;
-    // Reset admission completes before a CLI turn can own settlement.
     if (assertCommitAllowed && resetBoundaryPending) {
       throw new CronSessionLifecycleClaimError(params.agentSessionKey);
     }
@@ -236,11 +244,13 @@ export function createPersistCronSessionEntry(params: {
       committedEntry = await params.persistSessionEntry({
         storePath: params.cronSession.storePath,
         sessionKey: params.agentSessionKey,
+        storeAdmission,
         operation: {
           kind: "cron-session",
           sessionKey: params.agentSessionKey,
           initial: params.cronSession.initialSessionEntry,
           next: persistedEntry,
+          contextTotalsAccounted: params.cronSession.contextTotalsAccounted,
           creation: buildSessionCreationStamp({
             via: "cron",
             actor: params.createdActor ?? { type: "system" },
@@ -268,8 +278,7 @@ export function createPersistCronSessionEntry(params: {
       throw new CronSessionLifecycleClaimError(params.agentSessionKey);
     }
     params.cronSession.resetBoundaryPending = undefined;
-    // The storage projection may intentionally omit resume identity until its
-    // transcript exists. Keep that projection out of the active run object.
+    params.cronSession.contextTotalsAccounted = undefined;
     params.cronSession.sessionEntry = mergeSessionSnapshotChanges({
       initial: persistedEntry,
       next: liveEntry,
@@ -280,7 +289,6 @@ export function createPersistCronSessionEntry(params: {
   };
 }
 
-/** Creates the hidden exact-run session owner used by detached media wakes. */
 export function createCronRunContinuationSession(params: {
   cronSession: MutableCronSession;
   runSessionKey: string;
@@ -332,7 +340,14 @@ export function createCronRunContinuationSession(params: {
       : {}),
   };
   let sealed = false;
-  let persistedSnapshot: { source: SessionEntry; continuation: typeof continuation } | undefined;
+  let scheduledMemoryParent: SessionScheduledMemoryParent | undefined;
+  let persistedSnapshot:
+    | {
+        source: SessionEntry;
+        continuation: typeof continuation;
+        scheduledMemoryParent?: SessionScheduledMemoryParent;
+      }
+    | undefined;
   const persist = async (
     create: boolean,
     phase: "running" | "ready",
@@ -349,12 +364,14 @@ export function createCronRunContinuationSession(params: {
     delete source.createdVia;
     delete source.createdActor;
     delete source.createdAt;
-    // Node-local lineage must not leak across keys: generation history and
-    // fork ancestry describe the cron root, not this :run: node.
     delete source.previousSessionId;
     delete source.forkSource;
     delete source.usageFamilySessionIds;
-    const snapshot = { source, continuation: { ...continuation } };
+    const snapshot = {
+      source,
+      continuation: { ...continuation },
+      ...(scheduledMemoryParent ? { scheduledMemoryParent: { ...scheduledMemoryParent } } : {}),
+    };
     if (phase === "running" && isDeepStrictEqual(snapshot, persistedSnapshot)) {
       return;
     }
@@ -367,6 +384,7 @@ export function createCronRunContinuationSession(params: {
           kind: "cron-run-continuation",
           sessionKey: params.runSessionKey,
           source,
+          ...(scheduledMemoryParent ? { scheduledMemoryParent } : {}),
           create,
           creation: buildSessionCreationStamp({
             via: "cron",
@@ -399,8 +417,6 @@ export function createCronRunContinuationSession(params: {
       }
       throw error;
     }
-    // Only acknowledged writes advance the snapshot. After handoff the cron
-    // owner has no further writes, including its unconditional final cleanup.
     persistedSnapshot = snapshot;
     sealed = phase === "ready";
   };
@@ -418,10 +434,13 @@ export function createCronRunContinuationSession(params: {
       await persist(false, "running", false, assertCommitAllowed);
     },
     seal: async (options) => await persist(false, "ready", options?.basePersisted === true),
+    recordScheduledMemoryParent: async (parent) => {
+      scheduledMemoryParent = parent ? { ...parent } : undefined;
+      await persist(false, "running");
+    },
   };
 }
 
-/** Adopts the session id produced by a run and preserves usage-family lineage. */
 export function adoptCronRunSessionMetadata(params: {
   entry: SessionEntry;
   sessionKey: string;
@@ -447,10 +466,6 @@ export function adoptCronRunSessionMetadata(params: {
   return true;
 }
 
-/**
- * Updates the cron selection and drops facts produced by the previous model.
- * Keeping those facts after the owner tuple changes lets a later run relabel stale telemetry.
- */
 export function setCronSessionRuntimeModel(params: {
   entry: SessionEntry;
   provider: string;
@@ -470,7 +485,6 @@ export function setCronSessionRuntimeModel(params: {
   return selectionChanged;
 }
 
-/** Updates the producing harness and drops context facts owned by the previous runtime. */
 export function setCronSessionAgentHarnessId(params: {
   entry: SessionEntry;
   agentHarnessId: string | undefined;
@@ -484,7 +498,6 @@ export function setCronSessionAgentHarnessId(params: {
   return previousRuntime !== nextRuntime;
 }
 
-/** Syncs live model/auth-profile changes from a running cron session back to storage. */
 export function syncCronSessionLiveSelection(params: {
   entry: SessionEntry;
   liveSelection: LiveSessionModelSelection;
@@ -514,7 +527,6 @@ export function syncCronSessionLiveSelection(params: {
     params.entry.authProfileOverride = params.liveSelection.authProfileId;
     params.entry.authProfileOverrideSource = source;
     if (source === "auto") {
-      // Auto pins track their compaction generation; manual pins do not.
       params.entry.authProfileOverrideCompactionCount = params.entry.compactionCount ?? 0;
     } else {
       delete params.entry.authProfileOverrideCompactionCount;

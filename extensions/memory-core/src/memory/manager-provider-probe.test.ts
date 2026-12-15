@@ -1,11 +1,46 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { expect, it, vi } from "vitest";
-import type { EmbeddingProvider } from "./embeddings.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
 const embeddings = await import("./embeddings.js");
 const fixture = createManagerIndexFixture(await import("./index.js"));
+
+it("keeps the vector store ready when an embedding probe fails and recovers", async () => {
+  const cfg = fixture.createConfig({ provider: "ollama", fallback: "none", vectorEnabled: true });
+  const writer = await fixture.getFreshManager(cfg, "cli");
+  await writer.sync({ reason: "cli" });
+  await writer.close();
+
+  const manager = await fixture.getFreshManager(cfg, "status");
+  expect((await manager.statusAsync()).vector?.semanticAvailable).toBeUndefined();
+  await expect(manager.probeVectorStoreAvailability()).resolves.toBe(true);
+  const embed = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error("connection refused"));
+  fixture.provider.beforeEmbedQuery = embed;
+  await expect(manager.probeEmbeddingAvailability()).resolves.toEqual({
+    ok: false,
+    error: "connection refused",
+  });
+  await expect(manager.probeVectorAvailability()).resolves.toBe(false);
+  expect((await manager.statusAsync()).vector).toMatchObject({
+    storeAvailable: true,
+    semanticAvailable: false,
+    available: false,
+  });
+  expect(embed).toHaveBeenCalledTimes(1);
+
+  using now = vi.spyOn(performance, "now");
+  now.mockReturnValue(performance.now() + 30_000);
+  await expect(manager.probeEmbeddingAvailability()).resolves.toEqual({ ok: true });
+  await expect(manager.probeVectorAvailability()).resolves.toBe(true);
+  expect((await manager.statusAsync()).vector).toMatchObject({
+    storeAvailable: true,
+    semanticAvailable: true,
+    available: true,
+  });
+  expect(embed).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   ["openai", 60_000, undefined, false],
@@ -14,9 +49,9 @@ it.each([
   ["openai", 60_000, undefined, true],
 ] as const)("probe %s: %i ms, override=%s, pause=%s", async (id, timeoutMs, override, pause) => {
   const model = id === "local" ? "embeddinggemma" : "mock-embed";
-  const entered = createDeferred<Parameters<EmbeddingProvider["embed"]>[1]>();
+  const entered = createDeferred<Parameters<MemoryEmbeddingProvider["embed"]>[1]>();
   const completion = createDeferred<number[]>();
-  const embed = vi.fn<EmbeddingProvider["embed"]>(async (_input, options) => {
+  const embed = vi.fn<MemoryEmbeddingProvider["embed"]>(async (_input, options) => {
     entered.resolve(options);
     return await completion.promise;
   });

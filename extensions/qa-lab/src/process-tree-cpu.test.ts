@@ -119,29 +119,66 @@ describe("POSIX process tree metrics", () => {
 
   it("parses macOS ps RSS KiB values as bytes", () => {
     usePsOutput("100 0 1024\n101 0 1.5", "darwin");
-    expect([100, 101].map(readProcessTreeRssBytes)).toEqual([1_048_576, 1_536]);
+    expect([100, 101].map((pid) => readProcessTreeRssBytes(pid))).toEqual([1_048_576, 1_536]);
     expectPsCommand("rss");
   });
 
   it("rejects malformed macOS ps RSS values", () => {
     usePsOutput("101 0 nope\n102 0 -1\n103 0 0x10", "darwin");
-    expect([100, 101, 102, 103].map(readProcessTreeRssBytes)).toEqual([null, null, null, null]);
+    expect([100, 101, 102, 103].map((pid) => readProcessTreeRssBytes(pid))).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
   it("reports unavailable RSS when a zombie leader still has live threads", () => {
     usePsOutput("100 0 0");
     readFileSyncMock.mockReturnValue("State:\tZ (zombie)\nThreads:\t2\n");
 
-    expect(readProcessTreeRssBytes(100)).toBeNull();
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBeNull();
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith("vmrss-unavailable pid=100");
   });
 
-  it("keeps unavailable child memory in the tree", () => {
-    usePsOutput("100 0 0\n101 100");
+  it("excludes an exited descendant with no live threads from RSS", () => {
+    usePsOutput("100 0 0\n101 100 0\n102 100 0");
     readFileSyncMock.mockImplementation((path: string) =>
-      path === "/proc/100/status" ? "VmRSS:\t1024 kB\n" : "Threads:\t2\n",
+      path === "/proc/101/status" ? "State:\tZ (zombie)\nThreads:\t1\n" : "VmRSS:\t1024 kB\n",
     );
 
-    expect(readProcessTreeRssBytes(100)).toBeNull();
-    expect(readFileSyncMock).toHaveBeenCalledWith("/proc/101/status", "utf8");
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBe(2_097_152);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it("keeps a zombie descendant with live threads in the tree", () => {
+    usePsOutput("100 0 0\n101 100");
+    readFileSyncMock.mockImplementation((path: string) =>
+      path === "/proc/100/status" ? "VmRSS:\t1024 kB\n" : "State:\tZ (zombie)\nThreads:\t2\n",
+    );
+
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBeNull();
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith("vmrss-unavailable pid=101");
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    expect(
+      readFileSyncMock.mock.calls.filter(([path]) => path === "/proc/101/status"),
+    ).toHaveLength(2);
+  });
+
+  it("rebuilds the tree once when a required child exits during RSS collection", () => {
+    usePsOutput("100 0 0");
+    spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: "100 0 0\n101 100 0" });
+    readFileSyncMock
+      .mockReturnValueOnce("VmRSS:\t1024 kB\n")
+      .mockReturnValueOnce("State:\tZ (zombie)\nThreads:\t2\n")
+      .mockReturnValueOnce("VmRSS:\t2048 kB\n");
+
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBe(2_097_152);
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it("reports unreadable process memory as unavailable", () => {
@@ -150,6 +187,19 @@ describe("POSIX process tree metrics", () => {
       throw Object.assign(new Error("status unavailable"), { code: "ENOENT" });
     });
 
-    expect(readProcessTreeRssBytes(100)).toBeNull();
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBeNull();
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith("proc-status-unreadable pid=100");
+  });
+
+  it("distinguishes snapshot failure from a missing root without retrying", () => {
+    usePsOutput("101 0 0");
+    const unavailable = vi.fn();
+    expect(readProcessTreeRssBytes(100, unavailable)).toBeNull();
+    expect(unavailable).toHaveBeenLastCalledWith("root-missing pid=100");
+    spawnSyncMock.mockReturnValue({ status: null, stdout: "", signal: "SIGKILL" });
+    expect(readProcessTreeRssBytes(100, unavailable)).toBeNull();
+    expect(unavailable).toHaveBeenLastCalledWith("ps-failed status=null");
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
   });
 });

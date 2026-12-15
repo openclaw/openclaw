@@ -9,6 +9,7 @@ import {
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { pickPrimaryTailnetIPv4, pickPrimaryTailnetIPv6 } from "../infra/tailnet.js";
 import {
   getWideAreaZonePath,
@@ -17,11 +18,11 @@ import {
   resolveWideAreaDiscoveryDomain,
 } from "../infra/widearea-dns.js";
 import { defaultRuntime } from "../runtime.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 
 type RunOpts = { allowFailure?: boolean; inherit?: boolean; timeoutMs?: number };
 
-// Report a deadline kill or signal by name instead of a bare launch error or "exit unknown".
 function assertSpawnSucceeded(
   label: string,
   res: SpawnSyncReturns<string>,
@@ -48,9 +49,6 @@ function run(cmd: string, args: string[], opts?: RunOpts): string {
   const res = spawnSync(cmd, args, {
     encoding: "utf-8",
     stdio: opts?.inherit ? "inherit" : "pipe",
-    // Timeout stays opt-in: install/restart/sudo-write steps may legitimately run
-    // long, so only fast probes pass a deadline. SIGKILL guarantees a
-    // signal-resistant hung probe still dies at the deadline.
     ...(opts?.timeoutMs === undefined
       ? {}
       : { timeout: opts.timeoutMs, killSignal: "SIGKILL" as const }),
@@ -60,7 +58,6 @@ function run(cmd: string, args: string[], opts?: RunOpts): string {
 }
 
 function writeFileSudoIfNeeded(filePath: string, content: string): void {
-  // Zone/CoreDNS paths may be root-owned; fall back to sudo tee only after normal write fails.
   try {
     fs.writeFileSync(filePath, content, "utf-8");
     return;
@@ -128,13 +125,15 @@ export function registerDnsCli(program: Command) {
       const tailnetIPv6 = pickPrimaryTailnetIPv6();
       const explicitDomain = (opts.domain as string | undefined) ?? cfg.discovery?.wideArea?.domain;
       if (explicitDomain) {
-        // Throw on invalid CLI/config input before resolveWideAreaDiscoveryDomain
-        // silently swallows the validation error and falls back to env.
-        normalizeWideAreaDomain(explicitDomain);
+        try {
+          normalizeWideAreaDomain(explicitDomain);
+        } catch (err) {
+          throwExpectedCliError(formatErrorMessage(err));
+        }
       }
       const wideAreaDomain = resolveWideAreaDiscoveryDomain({ configDomain: explicitDomain });
       if (!wideAreaDomain) {
-        throw new Error(
+        throwExpectedCliError(
           "No wide-area domain configured. Set discovery.wideArea.domain or pass --domain.",
         );
       }
@@ -189,13 +188,14 @@ export function registerDnsCli(program: Command) {
       }
 
       if (process.platform !== "darwin") {
-        throw new Error("dns setup is currently supported on macOS only");
+        throwExpectedCliError("dns setup is currently supported on macOS only");
       }
       if (!tailnetIPv4 && !tailnetIPv6) {
-        throw new Error("no tailnet IP detected; check that Tailscale is running on this machine");
+        throwExpectedCliError(
+          "no tailnet IP detected; check that Tailscale is running on this machine",
+        );
       }
 
-      // A hung brew shim can block setup indefinitely; bound only this fast probe.
       const out = run("brew", ["--prefix"], { timeoutMs: 15_000 });
       const prefix = out.trim();
       if (!prefix) {
@@ -240,7 +240,6 @@ export function registerDnsCli(program: Command) {
       ].join("\n");
       writeFileSudoIfNeeded(serverPath, server);
 
-      // Ensure the gateway can write its zone file path.
       if (zoneFileNeedsBootstrap(zonePath)) {
         const y = new Date().getUTCFullYear();
         const m = String(new Date().getUTCMonth() + 1).padStart(2, "0");

@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isPathInside } from "@openclaw/fs-safe/path";
+import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
 import { readExistingWorktreePaths } from "../agents/worktrees/registry-read.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import {
   createConfigIO,
@@ -18,13 +19,16 @@ import {
   resolveBackupConfigCapture,
   type BackupConfigCapture,
 } from "../infra/backup-config-capture.js";
+import type { ReportBackupProgress } from "../infra/backup-progress.js";
+import { resolveAgentPortRoots } from "../infra/database-engine/agent-port.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import {
   getDatabaseEngineInput,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { expandHomePrefix } from "../infra/home-dir.js";
+import { expandHomePrefix, resolveFilesystemPath } from "../infra/home-dir.js";
+import { canonicalizeContainmentRoot } from "../infra/path-containment.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { assertNotUpdateCapturePath, isUpdateCapturePath } from "../infra/update-capture-paths.js";
 import {
@@ -41,7 +45,10 @@ import {
 } from "../skills/loading/skill-root-discovery.js";
 import { tryRealpath } from "../skills/loading/symlink-targets.js";
 import { recordBackupRunOutcome } from "../state/backup-run-records.js";
-import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
+import {
+  executeExistingOpenClawStateRead,
+  withOpenClawStateDatabaseReadSnapshot,
+} from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { pathExists, resolveUserPath, shortenHomePath } from "../utils.js";
 import {
@@ -50,13 +57,11 @@ import {
   type BackupRegenerableKind,
 } from "./backup-resource-inventory.js";
 import { buildCleanupPlan } from "./cleanup-utils.js";
+import { isDoctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 import { resolveLegacyConfigSnapshotForBackup } from "./doctor/shared/automatic-config-repair.js";
 
-// DEFLATE can legitimately encode zero-filled sparse ranges just over 1000:1.
-// Keep bounded headroom without disabling node-tar's decompression bomb guard.
 export const BACKUP_MAX_DECOMPRESSION_RATIO = 1100;
 
-/** Route only the ledger write; archive creation keeps its existing backup owner. */
 async function recordBackupRunOutcomeWithOwner(
   params: Omit<Parameters<typeof recordBackupRunOutcome>[0], "env">,
 ): Promise<void> {
@@ -74,7 +79,6 @@ async function recordBackupRunOutcomeWithOwner(
     params: { outcome },
     target: "backup outcome ledger",
     recoveryCommand: "openclaw gateway call backup.status",
-    // Config loading must not recreate a database removed while ownership was acquired.
     assertTargetCurrent: () => {
       if (!existsSync(databasePath)) {
         throw new Error("The state database disappeared; the backup outcome was not recorded.");
@@ -90,7 +94,6 @@ export async function recordBackupOutcomeBestEffort(
   params: Parameters<typeof recordBackupRunOutcomeWithOwner>[0],
 ): Promise<void> {
   try {
-    // A rejected private input must not be reopened for best-effort outcome writes.
     assertNotUpdateCapturePath(resolveOpenClawStateSqlitePath(), resolveStateDir());
     await recordBackupRunOutcomeWithOwner(params);
   } catch (error) {
@@ -107,7 +110,7 @@ export function resolveRequiredBackupPath(
 ): string {
   const trimmed = value?.trim();
   if (!trimmed) {
-    throw new Error(`Missing required ${label} value.`);
+    throwExpectedCliError(`Missing required ${label} value.`);
   }
   return resolveUserPath(trimmed);
 }
@@ -117,13 +120,19 @@ export function resolveBackupArchivePath(
   label: "--output" | "<archive>" | "--target",
 ): string {
   if (!value?.trim()) {
-    throw new Error(`Missing required ${label} value.`);
+    throwExpectedCliError(`Missing required ${label} value.`);
   }
-  return path.resolve(expandHomePrefix(value));
+  try {
+    return resolveFilesystemPath(expandHomePrefix(value));
+  } catch (error) {
+    return throwExpectedCliError(
+      terminalText`Could not resolve ${label}: ${formatErrorMessage(error)}`,
+    );
+  }
 }
 
 type BackupAssetKind = "state" | "config" | "credentials" | "workspace" | "agent" | "managed skill";
-type BackupSkipReason = "covered" | "missing" | "regenerable" | "private";
+type BackupSkipReason = "covered" | "missing" | "regenerable" | "private" | "excluded";
 
 export type BackupAsset = {
   kind: BackupAssetKind;
@@ -133,7 +142,7 @@ export type BackupAsset = {
 };
 
 type SkippedBackupAsset = {
-  kind: BackupAssetKind | BackupRegenerableKind;
+  kind: BackupAssetKind | BackupRegenerableKind | "migration backup";
   sourcePath: string;
   displayPath: string;
   reason: BackupSkipReason;
@@ -156,7 +165,6 @@ const BACKUP_ASSET_PRIORITY = {
   "managed skill": 5,
 } satisfies Record<BackupAssetKind, number>;
 
-/** Format a filesystem-safe local timestamp with explicit UTC offset for backup names. */
 export function buildBackupArchiveRoot(nowMs = Date.now()): string {
   const offsetMinutes = -new Date(nowMs).getTimezoneOffset();
   const shifted = nowMs + offsetMinutes * 60_000;
@@ -179,19 +187,22 @@ export function buildBackupArchiveBasename(nowMs = Date.now()): string {
   return `${buildBackupArchiveRoot(nowMs)}.tar.gz`;
 }
 
-/** Resolve a backup plan from explicit paths, deduplicating assets already covered by parents. */
 async function resolveBackupPlanFromPaths(params: {
   stateDir: string;
   configPath: string;
   oauthDir: string;
   workspaceDirs?: string[];
+  excludedWorktreeTemplateDirs?: string[];
+  excludedMigrationBackupPaths?: string[];
   agentRoots?: readonly BackupAgentRoot[];
   pluginInventory?: ActivatedPluginBackupInventory;
   configCapture?: BackupConfigCapture;
+  localCompanion?: boolean;
   includeWorkspace?: boolean;
   onlyConfig?: boolean;
   skillDiscoveryLimits?: ResolvedSkillDiscoveryLimits;
   nowMs?: number;
+  onProgress?: ReportBackupProgress;
 }) {
   const includeWorkspace = params.includeWorkspace ?? true;
   const onlyConfig = params.onlyConfig ?? false;
@@ -223,11 +234,6 @@ async function resolveBackupPlanFromPaths(params: {
     workspaceDirs: await Promise.all(
       workspaceDirs.map((workspaceDir) => canonicalizePathForContainment(workspaceDir)),
     ),
-    // Walker sees lexical state-tree names. A workspace-root symlink's
-    // canonical target does not contain that entry; keep both so
-    // --no-include-workspace still excludes it before the symlink guard.
-    // Drop any alias that is the state root or contains it — otherwise
-    // ordinary state/config/credential files disappear from the archive.
     excludedWorkspaceDirs: (
       await Promise.all(
         excludedWorkspaceDirs.map(async (workspaceDir) =>
@@ -237,10 +243,28 @@ async function resolveBackupPlanFromPaths(params: {
         ),
       )
     ).flat(),
+    excludedWorktreeTemplateDirs: (
+      await Promise.all(
+        (params.excludedWorktreeTemplateDirs ?? []).map(async (directory) => [
+          path.resolve(directory),
+          await canonicalizePathForContainment(directory),
+        ]),
+      )
+    ).flat(),
+    excludedMigrationBackupPaths: (
+      await Promise.all(
+        (params.excludedMigrationBackupPaths ?? []).map(async (file) => [
+          path.resolve(file),
+          await canonicalizePathForContainment(file),
+        ]),
+      )
+    ).flat(),
     agentRoots,
     pluginResources: params.pluginInventory?.resources ?? [],
     pluginRoots: params.pluginInventory?.pluginRoots ?? [],
+    localCompanion: params.localCompanion,
     onlyConfig,
+    onProgress: params.onProgress,
   });
 
   if (onlyConfig) {
@@ -311,7 +335,6 @@ async function resolveBackupPlanFromPaths(params: {
     { kind: "credentials" as const, sourcePath: path.resolve(oauthDir) },
   ]) {
     if (isSymlinkPath(configuredPath.sourcePath)) {
-      // The target owns content; the lexical path owns the portable link.
       candidates.push({
         ...configuredPath,
         canonicalPath: configuredPath.sourcePath,
@@ -336,7 +359,6 @@ async function resolveBackupPlanFromPaths(params: {
   const skipped: SkippedBackupAsset[] = [];
   const seenCanonicalPaths = new Set<string>();
   for (const candidate of candidates.toSorted(compareCandidates)) {
-    // Check both the original selection and the already resolved target before deduplication.
     const privateSelection = isUpdateCapturePath(candidate.sourcePath, stateDir);
     const privateTarget =
       candidate.canonicalPath !== candidate.sourcePath &&
@@ -422,6 +444,14 @@ async function resolveBackupPlanFromPaths(params: {
       reason: "regenerable",
     });
   }
+  for (const file of params.excludedMigrationBackupPaths ?? []) {
+    skipped.push({
+      kind: "migration backup",
+      sourcePath: path.resolve(file),
+      displayPath: shortenHomePath(path.resolve(file)),
+      reason: "excluded",
+    });
+  }
 
   return {
     stateDir,
@@ -443,8 +473,6 @@ function compareCandidates(left: BackupAssetCandidate, right: BackupAssetCandida
   );
 }
 
-// Managed skill roots support operator-created directory links outside the root.
-// The archive guard requires each such target to be a declared asset.
 function resolveManagedSkillSymlinkTargetCandidates(params: {
   stateDir: string;
   ownerRoots: readonly string[];
@@ -459,7 +487,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
     allowedSymlinkTargetRealPaths: [],
   });
   for (const candidate of discovered.candidates) {
-    // Preserve the operator's lexical selection before promoting its real target.
     if (isUpdateCapturePath(candidate.skillDir, params.stateDir)) {
       continue;
     }
@@ -482,8 +509,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
     ) {
       continue;
     }
-    // The archive preserves every lexical link component, so each external
-    // ancestor target needs its own asset before the accepted skill can restore.
     const components = [managedSkillsDir];
     for (const segment of relativeSkillDir.split(path.sep).filter(Boolean)) {
       components.push(path.join(components.at(-1) ?? managedSkillsDir, segment));
@@ -493,8 +518,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
         continue;
       }
       const targetPath = tryRealpath(component);
-      // A broader target must not swallow another owner root during dedupe.
-      // An inner target is already covered and needs no separate asset.
       if (
         !targetPath ||
         params.ownerRoots.some(
@@ -509,26 +532,7 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
   return [...targets];
 }
 
-/** Resolve symlinks in the existing prefix while retaining a not-yet-created suffix. */
-export async function canonicalizePathForContainment(targetPath: string): Promise<string> {
-  const resolved = path.resolve(targetPath);
-  const suffix: string[] = [];
-  let probe = resolved;
-
-  while (true) {
-    try {
-      const realProbe = await fs.realpath(probe);
-      return suffix.length === 0 ? realProbe : path.join(realProbe, ...suffix.toReversed());
-    } catch {
-      const parent = path.dirname(probe);
-      if (parent === probe) {
-        return resolved;
-      }
-      suffix.push(path.basename(probe));
-      probe = parent;
-    }
-  }
-}
+export const canonicalizePathForContainment = canonicalizeContainmentRoot;
 
 export async function resolveBackupAgentRoot(
   config: OpenClawConfig,
@@ -550,11 +554,35 @@ export async function resolveBackupAgentRoots(config: OpenClawConfig): Promise<B
   );
 }
 
+async function listDoctorMigrationBackups(databasePaths: readonly string[]): Promise<string[]> {
+  const physicalPaths = await Promise.all(databasePaths.map(realpathOrResolve));
+  const listed = await Promise.all(
+    [...new Set([...databasePaths, ...physicalPaths])].map(async (configuredPath) => {
+      const databasePath = path.resolve(configuredPath);
+      const directory = path.dirname(databasePath);
+      const names = await fs.readdir(directory).catch((error: unknown) => {
+        if (isNotFoundPathError(error)) {
+          return [];
+        }
+        throw error;
+      });
+      return names
+        .map((name) => path.join(directory, name))
+        .filter((file) => isDoctorMigrationBackupPath(databasePath, file));
+    }),
+  );
+  return [...new Set(listed.flat())].toSorted();
+}
+
 export async function resolveBackupPlanFromDisk(
   params: {
     includeWorkspace?: boolean;
+    excludeWorktreeTemplates?: boolean;
+    excludeMigrationBackups?: boolean;
+    localCompanion?: boolean;
     onlyConfig?: boolean;
     nowMs?: number;
+    onProgress?: ReportBackupProgress;
   } = {},
 ) {
   if (params.onlyConfig) {
@@ -565,7 +593,6 @@ export async function resolveBackupPlanFromDisk(
     };
   }
   assertNotUpdateCapturePath(resolveOpenClawStateSqlitePath(), resolveStateDir());
-  // Admit the engine choice without opening state before its stable discovery snapshot.
   const configSnapshot = await createConfigIO({
     observe: false,
     pluginValidation: "core-only",
@@ -581,8 +608,12 @@ export async function resolveBackupPlanFromDisk(
 
 async function resolveBackupPlanFromState(params: {
   includeWorkspace?: boolean;
+  excludeWorktreeTemplates?: boolean;
+  excludeMigrationBackups?: boolean;
+  localCompanion?: boolean;
   onlyConfig?: boolean;
   nowMs?: number;
+  onProgress?: ReportBackupProgress;
 }) {
   const includeWorkspace = params.includeWorkspace ?? true;
   const onlyConfig = params.onlyConfig ?? false;
@@ -601,7 +632,6 @@ async function resolveBackupPlanFromState(params: {
     });
   }
 
-  // Backup discovery must not initialize or migrate the state DB before snapshot validation.
   const postgresState = getDatabaseEngineInput("state") !== undefined;
   const configOptions = {
     observe: false,
@@ -637,8 +667,6 @@ async function resolveBackupPlanFromState(params: {
         ).preparePostgresBackupDiscovery(discoveryInput)
       ).pluginInventory
     : resolveActivatedPluginBackupInventory(discoveryInput);
-  // Effective agent workspaces omit managed chat worktrees and can omit their shared base.
-  // Keep these exclusions here so full backups and destructive cleanup retain their selection.
   if (!includeWorkspace && discoverySnapshot.valid) {
     discoveredWorkspaceDirs.push(...(await readExistingWorktreePaths(process.env)));
     const sharedWorkspaceBase = discoverySnapshot.config.agents?.defaults?.workspace?.trim();
@@ -646,15 +674,30 @@ async function resolveBackupPlanFromState(params: {
       discoveredWorkspaceDirs.push(resolveUserPath(sharedWorkspaceBase));
     }
   }
+  const templates = params.excludeWorktreeTemplates
+    ? await executeExistingOpenClawStateRead(
+        { env: process.env },
+        { type: "worktrees.templates.list", input: undefined },
+      )
+    : undefined;
   return await resolveBackupPlanFromPaths({
     stateDir,
     configPath,
     oauthDir,
     workspaceDirs: discoveredWorkspaceDirs,
+    excludedWorktreeTemplateDirs: templates?.records.map((template) => template.path),
+    excludedMigrationBackupPaths: params.excludeMigrationBackups
+      ? await listDoctorMigrationBackups([
+          resolveOpenClawStateSqlitePath(),
+          ...(await resolveAgentPortRoots(discoveryInput)),
+        ])
+      : undefined,
     agentRoots,
     pluginInventory,
     configCapture,
+    localCompanion: params.localCompanion,
     includeWorkspace,
+    onProgress: params.onProgress,
     onlyConfig,
     skillDiscoveryLimits: resolveSkillDiscoveryLimits(discoverySnapshot.config),
     nowMs: params.nowMs,

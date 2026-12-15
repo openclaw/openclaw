@@ -3,11 +3,21 @@ import {
   type OpenClawPluginServiceContextV2,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveMcpEventsConfig } from "./src/config.js";
+import { resolveMcpEventSourceOptions, resolveMcpEventsConfig } from "./src/config.js";
 import { createCallbackHandler } from "./src/http.js";
 import { CALLBACK_PREFIX, MCP_EVENTS_PROFILE } from "./src/protocol.js";
 import { McpEventsService } from "./src/service.js";
 import type { EventCron } from "./src/types.js";
+
+const McpEventsParameters = {
+  type: "object",
+  properties: {
+    serverName: { type: "string", minLength: 1, maxLength: 256 },
+    cursor: { type: "string", minLength: 1, maxLength: 16384 },
+  },
+  required: ["serverName"],
+  additionalProperties: false,
+};
 
 function currentCron(context: OpenClawPluginServiceContextV2): EventCron {
   const cron = context.getCron?.();
@@ -67,15 +77,7 @@ export default definePluginEntry({
           label: "MCP Events",
           description:
             "List webhook events and subscription argument schemas from a configured MCP server. Use the descriptors to create an Automation event source; this tool does not schedule or subscribe by itself. Pass nextCursor as cursor for another page.",
-          parameters: {
-            type: "object",
-            properties: {
-              serverName: { type: "string", minLength: 1, maxLength: 256 },
-              cursor: { type: "string", minLength: 1, maxLength: 16384 },
-            },
-            required: ["serverName"],
-            additionalProperties: false,
-          },
+          parameters: McpEventsParameters,
           execute: async (_id, input) => {
             context.assertInvocationCurrent();
             const params = record(input);
@@ -109,7 +111,6 @@ export default definePluginEntry({
       match: "prefix",
       handler: createCallbackHandler(() => service),
     });
-    // Hooks carry change notifications, never retained caller-scoped scheduler handles.
     api.on("cron_changed", (event) => {
       if (event.action === "finished") {
         service?.requestDrain(event.jobId);
@@ -139,6 +140,9 @@ export default definePluginEntry({
       id: "mcp-events",
       apiVersion: 2,
       reload: { configPrefixes: ["plugins.entries.mcp-events", "mcp"] },
+      validateCronEventOptions(options) {
+        resolveMcpEventSourceOptions(options);
+      },
       async start(context: OpenClawPluginServiceContextV2) {
         const config = resolveMcpEventsConfig(
           context.config.plugins?.entries?.["mcp-events"]?.config,
@@ -154,14 +158,12 @@ export default definePluginEntry({
           config,
           scheduler: context.scheduler,
           prepareSource: context.mcpEvents.prepareSource,
-          // Reacquire after Cron reconciliation: each native facade owns one scheduler lifetime.
           cron: {
             readEventSources: () => currentCron(context).readEventSources(),
             runEvent: (id, input) => currentCron(context).runEvent(id, input),
           },
           logger: context.logger,
         });
-        // Verification can arrive during the first subscribe request, before start resolves.
         service = active;
         try {
           await active.start();

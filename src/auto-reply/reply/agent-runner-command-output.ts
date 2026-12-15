@@ -1,12 +1,11 @@
 import { asFiniteNumber as readFiniteNumberValue } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readRecordValue } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { stripOpenClawMcpToolPrefix } from "../../agents/cli-runner/tool-policy.js";
 import type { EmbeddedAgentEvent } from "../../agents/embedded-agent-subscribe.shared-types.js";
+import { stripOpenClawMcpToolPrefix } from "../../agents/tool-display-call.js";
 import { inferToolMetaFromArgsCore, isShellToolDisplayName } from "../../agents/tool-display.js";
 import type { GetReplyOptions } from "../types.js";
 
-/** CLI outcomes use raw strings/text blocks; structured runners supply records. */
 function readToolResultText(value: unknown): string | undefined {
   const direct = readStringValue(value);
   if (direct !== undefined) {
@@ -51,10 +50,6 @@ export function buildCommandOutputFromToolResultEvent(
   const cwd = evt.data.cwd;
   const errorStatus =
     evt.data.isError === true ? "failed" : evt.data.isError === false ? "completed" : undefined;
-  // A bare result carries no outcome of its own: runners that report one send a
-  // separate command_output event, and synthesizing here would duplicate it.
-  // A CLI result is different because its content *is* the outcome, which
-  // readToolResultText surfaces as output above.
   const hasConcreteCommandResult =
     output !== undefined ||
     explicitStatus !== undefined ||
@@ -66,8 +61,6 @@ export function buildCommandOutputFromToolResultEvent(
   if (!hasConcreteCommandResult) {
     return undefined;
   }
-  // Keep the line describing the command, not its output: without a title the
-  // terminal line would replace the request with whatever the tool printed.
   const args = evt.data.args;
   const title =
     evt.data.title ??

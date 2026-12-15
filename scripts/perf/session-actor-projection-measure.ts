@@ -1,11 +1,3 @@
-/**
- * Owner-only projection benchmark; no Gateway, SQLite, or operator state access.
- * Run timing and allocation in separate processes for each revision, alternating AB/BA:
- * node --import ./scripts/tsx.mjs scripts/perf/session-actor-projection-measure.ts --iterations 20000
- * Add --allocations for sampled allocation, --output <file> to save JSON.
- * --owner <path> selects the real hydration module from a prepared revision. Alternatively,
- * preload worker-retained-heap-preload.ts with OPENCLAW_BENCH_BASELINE_DIR for source overrides.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -154,7 +146,7 @@ function digest() {
   }
   return hash.digest("hex");
 }
-run(actors); // Warm every distinct state and establish the canonical projected shape.
+run(actors);
 const expected = digest();
 const inspector = new Session();
 inspector.connect();

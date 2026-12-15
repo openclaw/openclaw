@@ -92,7 +92,6 @@ export function buildBrowserDoctorReport(params: {
       ? params.extensionVersion
       : undefined;
     const bundledVersion = chromeExtensionManifest.version;
-    // Chrome treats absent version components as zero, so trailing zeroes do not indicate drift.
     const mismatch = Boolean(
       runningVersion &&
       runningVersion.replace(/(?:\.0)+$/, "") !== bundledVersion.replace(/(?:\.0)+$/, ""),
@@ -180,7 +179,7 @@ export function buildBrowserDoctorReport(params: {
         ? "CDP WebSocket is reachable"
         : status.running
           ? "CDP WebSocket is not reachable"
-          : "Browser is launchable but not running",
+          : "Browser is not currently running",
       ...(status.cdpReady || !status.running
         ? {}
         : { fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts." }),

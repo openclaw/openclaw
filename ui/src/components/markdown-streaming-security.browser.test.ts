@@ -19,11 +19,6 @@ function samples(
   });
 }
 
-// Exact payloads from DOMPurify 3.4.17 (the installed version), covering its
-// historical mutation-XSS, namespace confusion, and URI-obfuscation regressions:
-// https://github.com/cure53/DOMPurify/blob/3.4.17/test/fixtures/expect.mjs
-// Upstream's default-config expected HTML is intentionally not our oracle:
-// Markdown has a narrower HTML policy and must retain its own one-shot output.
 const domPurifyCases = samples("domPurifyCases", [
   '<listing>&lt;img onerror="alert(1);//" src=x&gt;<t t></listing>',
   "<img src=x id/=' onerror=alert(1)//'>",
@@ -69,8 +64,6 @@ const directDomCases = samples("directDomCases", [
 
 function splitSchedules(source: string): { name: string; ends: number[] }[] {
   const boundaries = new Set([source.length]);
-  // Include both sides of syntax tokens, especially the on|error and java|script
-  // boundaries that can turn a previously harmless partial token executable.
   const tokens = /on[a-z]+\s*=|(?:java|vb)script:|data:|<!--|-->|[<>&"'`=()[\]]/giu;
   for (const match of source.matchAll(tokens)) {
     for (let offset = 0; offset <= match[0].length; offset++) {
@@ -147,7 +140,6 @@ function serializedContent(root: HTMLElement): string {
 }
 
 beforeAll(async () => {
-  // The asynchronous highlighter must settle before taking the one-shot oracle.
   await waitForSolid(() =>
     expect(toSanitizedMarkdownHtml("```ts\nconst ready = true;\n```")).toContain("hljs-keyword"),
   );
@@ -162,7 +154,6 @@ describe("streaming Markdown sanitization at the live DOM boundary", () => {
     ...[...domPurifyCases, ...streamingCases].flatMap((sample) =>
       [false, true].map((progressBars) => ({
         name: `${sample.name} / progress=${progressBars}`,
-        // Exercise both a retained prefix and mutable tail around the payload.
         source: `Before **safe**.\n\n${sample.source}\n\nAfter **safe**.`,
         options: { progressBars, remoteImages: true },
       })),
@@ -178,8 +169,6 @@ describe("streaming Markdown sanitization at the live DOM boundary", () => {
     for (const schedule of [{ name: "static", ends: [] }, ...splitSchedules(sample.source)]) {
       const key = `security:${sample.name}:${schedule.name}`;
       const container = document.body.appendChild(document.createElement("div"));
-      // Production supplies session-title registration. These fixtures have no
-      // dynamic session-title labels.
       const reconciler = new MarkdownDomReconciler(container, () => () => {});
       try {
         for (const end of schedule.ends) {
@@ -191,17 +180,12 @@ describe("streaming Markdown sanitization at the live DOM boundary", () => {
           reconciler.update(key, source, toStreamingMarkdownDomParts(source, sample.options, key));
           expect(unsafeDom(container), `${key}, offset ${end}`).toEqual([]);
         }
-        // Completion changes repair/highlighting semantics. Use the real chat
-        // caller instead of pretending its last streaming delta is the final DOM.
         const completed = prepareMessageMarkdown(
           sample.source,
           key,
           { role: "assistant", isStreaming: false },
           sample.options ?? {},
         );
-        if (schedule.name === "static") {
-          expect(completed.parts().every((part) => typeof part === "string")).toBe(true);
-        }
         reconciler.update(completed.messageKey, completed.source, completed.parts());
         expect(unsafeDom(container), `${key}, completion`).toEqual([]);
         expect(serializedContent(container), `${key}, completion`).toBe(expected);

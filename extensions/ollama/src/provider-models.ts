@@ -3,12 +3,17 @@ import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import {
+  readProviderJsonResponse,
+  resolveProviderRequestHeaders,
+} from "openclaw/plugin-sdk/provider-http";
 import {
   isCloudModelRef,
+  resolveDefaultModelMaxTokens,
   type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-onboard";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isHostedOllamaCloud,
@@ -103,7 +108,6 @@ export type OllamaModelShowInfo = {
   capabilities?: string[];
   thinkingLevelMap?: ModelDefinitionConfig["thinkingLevelMap"];
   parameterCount?: number;
-  /** Distinguishes a failed request from a successful response that omitted capabilities. */
   showInspectionFailed?: boolean;
 };
 
@@ -130,7 +134,6 @@ export const mergeOllamaModelShowInfo = (
           ...new Set([
             ...(model.capabilities ?? []),
             ...(info.showInspectionFailed ? [] : ["tools"]),
-            ...(isReasoningModelHeuristic(model.name) ? ["thinking"] : []),
           ]),
         ]
       : (info.capabilities ?? model.capabilities),
@@ -144,6 +147,7 @@ const OLLAMA_FAILED_SHOW_INFO: OllamaModelShowInfo = Object.freeze({
 
 type OllamaModelRequestOptions = {
   apiKey?: string;
+  headers?: Record<string, string>;
   timeoutMs?: number;
   signal?: AbortSignal;
   discoveryMode?: "strict";
@@ -159,16 +163,37 @@ export function throwIfOllamaRequestAborted(signal?: AbortSignal): void {
   }
 }
 
+function buildOllamaModelRequestHeaders(
+  baseUrl: string,
+  opts?: OllamaModelRequestOptions,
+  json = false,
+) {
+  return omitNullRequestHeaders(
+    resolveProviderRequestHeaders({
+      provider: "ollama",
+      baseUrl,
+      defaultHeaders: {
+        ...(json ? { "Content-Type": "application/json" } : {}),
+        ...opts?.headers,
+      },
+      callerHeaders: opts?.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : undefined,
+      precedence: "caller-wins",
+    }),
+  );
+}
+
 function buildOllamaModelShowCacheKey(
   apiBase: string,
   model: Pick<OllamaTagModel, "name" | "digest" | "modified_at">,
-  apiKey?: string,
+  opts?: OllamaModelRequestOptions,
 ): string | undefined {
   const version = model.digest?.trim() || model.modified_at?.trim();
   if (!version) {
     return undefined;
   }
-  const authScope = apiKey ? createHash("sha256").update(apiKey).digest("hex") : "anonymous";
+  const authScope = createHash("sha256")
+    .update(JSON.stringify([...new Headers(buildOllamaModelRequestHeaders(apiBase, opts))]))
+    .digest("hex");
   return `${resolveOllamaApiBase(apiBase)}|${model.name}|${version}|${authScope}`;
 }
 
@@ -224,10 +249,7 @@ export async function readOllamaModelShowInfo(
 ): Promise<OllamaModelShowInfo> {
   const normalizedApiBase = resolveOllamaApiBase(apiBase);
   const auditContext = opts?.auditContext ?? "ollama-provider-models.show";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (opts?.apiKey) {
-    headers.Authorization = `Bearer ${opts.apiKey}`;
-  }
+  const headers = buildOllamaModelRequestHeaders(normalizedApiBase, opts, true);
   const { response, release } = await fetchWithSsrFGuard({
     url: `${normalizedApiBase}/api/show`,
     init: {
@@ -235,7 +257,6 @@ export async function readOllamaModelShowInfo(
       headers,
       body: JSON.stringify({ model: modelName }),
     },
-    // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
     timeoutMs: Math.min(opts?.timeoutMs ?? OLLAMA_SHOW_TIMEOUT_MS, OLLAMA_SHOW_TIMEOUT_MS),
     ...(opts?.signal ? { signal: opts.signal } : {}),
     policy: buildOllamaBaseUrlSsrFPolicy(normalizedApiBase),
@@ -243,8 +264,6 @@ export async function readOllamaModelShowInfo(
   });
   try {
     if (!response.ok) {
-      // Capture can retain a cloned tee branch, so cancellation must not delay
-      // the guard's bounded dispatcher release.
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`Ollama model inspection failed with HTTP ${response.status}`);
     }
@@ -316,14 +335,13 @@ export async function queryOllamaModelShowInfo(
   }
 }
 
-async function queryOllamaModelShowInfoCached(
+export async function queryOllamaModelShowInfoCached(
   apiBase: string,
   model: Pick<OllamaTagModel, "name" | "digest" | "modified_at">,
   opts?: OllamaModelRequestOptions,
 ): Promise<OllamaModelShowInfo> {
   const normalizedApiBase = resolveOllamaApiBase(apiBase);
-  const cacheKey = buildOllamaModelShowCacheKey(normalizedApiBase, model, opts?.apiKey);
-  // Caller-owned deadlines and cancellation must not affect a shared catalog probe.
+  const cacheKey = buildOllamaModelShowCacheKey(normalizedApiBase, model, opts);
   if (!cacheKey || opts?.timeoutMs !== undefined || opts?.signal) {
     return await queryOllamaModelShowInfo(normalizedApiBase, model.name, opts);
   }
@@ -360,7 +378,6 @@ export async function enrichOllamaModelsWithContext(
     try {
       enriched.push(...(await Promise.all(probes)));
     } catch (error) {
-      // A canceled probe must join sibling HTTP cleanup before the node becomes idle.
       await Promise.allSettled(probes);
       throw error;
     }
@@ -410,22 +427,16 @@ export function isOllamaCloudModel(modelName: string | undefined): boolean {
 }
 
 export function isOllamaEmbeddingOnlyModel(model: OllamaTagModel): boolean {
-  // Advertised tools do not turn an embedding-only row into a chat model.
   return (
     model.capabilities?.includes("embedding") === true && !model.capabilities.includes("completion")
   );
 }
 
 export function isOllamaRemoteModel(model: OllamaTagModel): boolean {
-  // Remote stubs can identify only the upstream model, without a host or cloud suffix.
   return (
     Boolean(model.remote_host?.trim() || model.remote_model?.trim()) ||
     isOllamaCloudModel(model.name)
   );
-}
-
-export function isReasoningModelHeuristic(modelId: string): boolean {
-  return /r1|reasoning|think|reason/i.test(modelId);
 }
 
 export function buildOllamaModelDefinition(
@@ -435,6 +446,9 @@ export function buildOllamaModelDefinition(
   opts?: OllamaModelShowInfo & { remote?: boolean },
 ): ModelDefinitionConfig {
   const cloudModel = resolveOllamaCloudDefaultModel(modelId);
+  const remote = opts?.remote || isOllamaCloudModel(modelId);
+  const inputCapabilities: readonly string[] | undefined =
+    capabilities ?? (remote ? cloudModel?.capabilities : undefined);
   const resolvedContext =
     contextWindow ?? cloudModel?.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
   return {
@@ -445,17 +459,16 @@ export function buildOllamaModelDefinition(
           Boolean(readOllamaThinkingMapValue(value)),
         )
       : supportsOllamaCloudFullThinkingEffort(modelId) ||
-        (capabilities === undefined
-          ? isReasoningModelHeuristic(modelId)
-          : capabilities.includes("thinking")),
-    input: capabilities?.includes("vision") ? ["text", "image"] : ["text"],
+        (capabilities ?? (remote ? cloudModel?.capabilities : undefined))?.includes("thinking") ===
+          true,
+    input: inputCapabilities?.includes("vision") ? ["text", "image"] : ["text"],
     cost: OLLAMA_DEFAULT_COST,
     contextWindow: resolvedContext,
-    maxTokens: resolveOllamaOutputBudget({
-      modelId,
-      contextWindow: resolvedContext,
-      remote: opts?.remote,
-    }),
+    maxTokens:
+      resolveOllamaOutputBudget({ modelId, remote: opts?.remote }) ??
+      resolveDefaultModelMaxTokens(
+        remote ? resolvedContext : Math.min(resolvedContext, OLLAMA_LOCAL_CONTEXT_TOKENS),
+      ),
     ...(opts?.parameterCount !== undefined ? { parameterCount: opts.parameterCount } : {}),
     ...(opts?.thinkingLevelMap ? { thinkingLevelMap: opts.thinkingLevelMap } : {}),
     compat: {
@@ -520,7 +533,6 @@ export function capLocalOllamaModelContext(
   model: ModelDefinitionConfig,
   baseUrl: string,
 ): ModelDefinitionConfig {
-  // Direct hosted routes use bare model IDs; their context is not a local KV allocation.
   if (
     isHostedOllamaCloud(baseUrl) ||
     isOllamaCloudModel(model.id) ||
@@ -530,8 +542,6 @@ export function capLocalOllamaModelContext(
   }
   return {
     ...model,
-    // Local Ollama allocates KV cache from num_ctx. Keep native metadata, but cap
-    // setup-assistant and typical agent turns at 32k; config overlays remain authoritative.
     contextTokens: Math.min(OLLAMA_LOCAL_CONTEXT_TOKENS, model.contextWindow),
   };
 }
@@ -554,11 +564,8 @@ async function fetchOllamaModelRows(params: {
     const { response, release } = await fetchWithSsrFGuard({
       url: `${apiBase}/api/${params.endpoint}`,
       init: {
-        headers: params.opts?.apiKey
-          ? { Authorization: `Bearer ${params.opts.apiKey}` }
-          : undefined,
+        headers: buildOllamaModelRequestHeaders(apiBase, params.opts),
       },
-      // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
       timeoutMs: Math.min(params.opts?.timeoutMs ?? OLLAMA_TAGS_TIMEOUT_MS, OLLAMA_TAGS_TIMEOUT_MS),
       ...(params.opts?.signal ? { signal: params.opts.signal } : {}),
       policy: buildOllamaBaseUrlSsrFPolicy(apiBase),
@@ -566,8 +573,6 @@ async function fetchOllamaModelRows(params: {
     });
     try {
       if (!response.ok) {
-        // Capture can retain a cloned tee branch, so cancellation must not delay
-        // the guard's bounded dispatcher release.
         void response.body?.cancel().catch(() => undefined);
         if (params.opts?.discoveryMode === "strict") {
           throw new LiveModelCatalogHttpError("ollama", response.status);
@@ -631,13 +636,14 @@ export async function buildOllamaProvider(
   configuredBaseUrl?: string,
   opts?: {
     apiKey?: string;
+    headers?: Record<string, string>;
     quiet?: boolean;
     discoveryMode?: "strict";
     onListedModels?: (names: string[]) => void;
   },
 ): Promise<ModelProviderConfig> {
   const apiBase = resolveOllamaApiBase(configuredBaseUrl);
-  const auth = opts?.apiKey ? { apiKey: opts.apiKey } : undefined;
+  const auth = { apiKey: opts?.apiKey, headers: opts?.headers };
   const { reachable, models } = await fetchOllamaModels(apiBase, opts);
   if (!reachable && !opts?.quiet) {
     console.warn(`Ollama could not be reached at ${apiBase}.`);

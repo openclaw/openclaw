@@ -173,7 +173,6 @@ export function sessionPullRequestsForGateway(
     return orderedWatchedKeys;
   };
 
-  // Passive rows request only durable receipts; active viewers also poll Git/GitHub.
   const requestedKeys = () => {
     watchedKeys();
     return orderedRequestedKeys;
@@ -347,10 +346,15 @@ export function sessionPullRequestsForGateway(
         );
         next = {
           ...next,
-          // Membership is authoritative even when passive reads omit GitHub metadata.
-          taskPullRequests: snapshot.taskPullRequests?.map((task) =>
-            Object.assign({}, task, { pullRequest: task.pullRequest ?? retained.get(task.url) }),
-          ),
+          taskPullRequests: snapshot.taskPullRequests?.map((task) => {
+            const prior = retained.get(task.url);
+            return Object.assign({}, task, {
+              pullRequest:
+                prior && prior.state === (task.pullRequest?.state ?? prior.state)
+                  ? prior
+                  : task.pullRequest,
+            });
+          }),
         };
       }
       snapshots.set(sessionKey, next);
@@ -397,7 +401,6 @@ export function sessionPullRequestsForGateway(
     const sessionKeys = hidden ? [] : desiredKeys;
     const passiveSessionKeys = hidden ? [] : orderedPassiveKeys;
     const signature = JSON.stringify([sessionKeys.toSorted(), passiveSessionKeys.toSorted()]);
-    // Capability changes do not clear a subscription already sent on this connection.
     if (sessionKeys.length === 0 && passiveSessionKeys.length === 0 && !subscriptionMayExist) {
       if (!isActive()) {
         lifecycle.detach();
@@ -406,8 +409,6 @@ export function sessionPullRequestsForGateway(
     }
     const sameRequest = lifecycle.matchesRequest(signature);
     if (refreshing !== null && !sameRequest) {
-      // A replacement retires the old acknowledgement, not its retained intent.
-      // Hidden tabs keep desired keys so their refresh resumes when shown again.
       retainRefreshIntent(desiredKeys);
     }
     const sessionKeySet = new Set(sessionKeys);
@@ -418,8 +419,6 @@ export function sessionPullRequestsForGateway(
       }
       return;
     }
-    // Repeated hints for the same watched union coalesce behind its current
-    // request. Membership changes still supersede immediately (notably hide).
     if (refreshing !== null && sameRequest) {
       return;
     }
@@ -542,8 +541,6 @@ export function sessionPullRequestsForGateway(
       const loadToken = {};
       loadTokens.set(owner, loadToken);
       const alreadyRequested = requestedKeys().includes(key);
-      // A one-shot load owns a foreground watch until it settles, which attaches the store
-      // before the waiter is registered and keeps gateway events available for resolution.
       watch(owner, [key], { foreground: true });
       try {
         if (!canReadPullRequests()) {

@@ -4,7 +4,6 @@ import {
   normalizeSecretInputString,
 } from "openclaw/plugin-sdk/secret-input";
 
-/** Mirror Teams auth-mode requirements without loading the Azure SDK or full channel. */
 export function hasConfiguredMSTeamsChannelState(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

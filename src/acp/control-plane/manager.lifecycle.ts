@@ -1,4 +1,3 @@
-/** Internal process-lifecycle registry for ACP session manager instances. */
 type AcpSessionManagerDisposer = (reason: string) => Promise<void>;
 
 const ACP_SESSION_MANAGER_DISPOSERS = new WeakMap<object, AcpSessionManagerDisposer>();
@@ -10,7 +9,6 @@ export function registerAcpSessionManagerDisposer(
   ACP_SESSION_MANAGER_DISPOSERS.set(manager, dispose);
 }
 
-/** Stops active turns and closes process-local handles without widening the public manager API. */
 export async function disposeAcpSessionManagerInstance(
   manager: object,
   reason: string,

@@ -363,7 +363,7 @@ suite.define(() => {
                   await element.play();
                   element.pause();
                 });
-                expect(await page.locator(".chat-bubble audio").count()).toBe(total);
+                await expect.poll(() => page.locator(".chat-bubble audio").count()).toBe(total);
                 expect(
                   await page
                     .locator(".chat-bubble")
@@ -382,8 +382,6 @@ suite.define(() => {
                   .toBe(true);
                 await expect.poll(() => provider.speech.length).toBe(index + 1);
                 if (index === 1) {
-                  // The first turn covers live delivery; this turn covers speech after hydration.
-                  // Persist before reload so startup must reconcile the warm snapshot.
                   await page.evaluate(async () => {
                     const pane = document.querySelector<
                       HTMLElement & { sessionSnapshotStore?: SessionSnapshotStore }
@@ -399,7 +397,6 @@ suite.define(() => {
                   await expect
                     .poll(
                       async () => {
-                        // A hydrated answer can be validated by an empty history delta.
                         const hydrationResponses = history.filter(
                           ({ connection }) => connection > previousConnection,
                         );
@@ -480,7 +477,7 @@ suite.define(() => {
                 provider.release(index);
                 await assertSpeech(text, index + 1);
                 await page
-                  .getByRole("button", { name: "Stop generating", exact: true })
+                  .getByRole("button", { name: "Stop", exact: true })
                   .waitFor({ state: "detached" });
                 await page.reload();
                 await waitForControlUiGatewayReady(page);
@@ -491,7 +488,7 @@ suite.define(() => {
               await send("Please give a text-only answer.");
               await expect.poll(() => answer(replies[2]).count()).toBe(1);
               await page
-                .getByRole("button", { name: "Stop generating", exact: true })
+                .getByRole("button", { name: "Stop", exact: true })
                 .waitFor({ state: "detached" });
               await expect.poll(() => answer(replies[2]).count()).toBe(1);
               await answer(replies[2]).waitFor();

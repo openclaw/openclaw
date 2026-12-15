@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse } from "acorn";
 import type { BuildOptions, BuildResult, PluginBuild } from "esbuild";
+import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { createSolidControlUiBuildPlugin } from "./plugins-build-solid.js";
 
 const moduleLocationImport = "openclaw-plugin-bundle:module-location";
@@ -36,10 +37,9 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     // SAFETY: Resolve the compiler installed by the author in the plugin package.
     builder = require("esbuild") as typeof import("esbuild");
   } catch (cause) {
-    throw new Error(
-      "Install esbuild in this plugin's devDependencies, then run plugins build again.",
-      { cause },
-    );
+    const message =
+      "Install esbuild in this plugin's devDependencies, then run plugins build again.";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message, cause });
   }
   const backend = options.platform === "node";
   const recovery = backend
@@ -60,11 +60,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       logLevel: "silent",
       logOverride: {
         ...loadDiagnostics,
-        // Dependencies can contain unused loaders. Check retained imports after tree shaking.
         "unsupported-dynamic-import": "silent",
       },
-      // ESM output omits require.resolve from esbuild's import metadata. Inject
-      // location bindings hygienically; syntax folding also handles ["resolve"].
       inject: [moduleLocationImport],
       plugins: [
         ...(!backend ? [createSolidControlUiBuildPlugin(options.absWorkingDir)] : []),
@@ -77,8 +74,6 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
               sideEffects: false,
             }));
             build.onLoad({ filter: /.*/, namespace: "plugin-bundle" }, () => ({
-              // Injected files are parsed first, so only this compiler-owned require
-              // uses the artifact URL; author module locations still hit the sentinel.
               contents: [
                 `export { ${bindings} } from "${runtimeFilesImport}";`,
                 ...(backend
@@ -95,8 +90,6 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
               sideEffects: false,
             }));
             if (backend) {
-              // Builtins keep Node's CJS exports. Host imports must pass through
-              // the plugin loader's SDK aliases even when it transforms source.
               build.onResolve({ filter: /.*/ }, ({ path, kind }) =>
                 kind === "require-call" && isPluginBundleHostImport(path)
                   ? { path, namespace: "plugin-bundle-host" }
@@ -125,7 +118,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
           Object.hasOwn(loadDiagnostics, diagnostic.id),
       )
     ) {
-      throw new Error(`${cause.message}\n${recovery}`, { cause });
+      const message = `${cause.message}\n${recovery}`;
+      throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message, cause });
     }
     throw cause;
   }
@@ -135,7 +129,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     const reason = backend
       ? "Plugin artifacts cannot use module-relative runtime files or require.resolve."
       : "Control UI builds cannot use require.resolve.";
-    throw new Error(`${reason} ${recovery}`);
+    throwExpectedCliError(`${reason} ${recovery}`);
   }
   const outputPaths = new Set(
     Object.keys(outputs).map((file) => resolve(options.absWorkingDir, file)),
@@ -148,7 +142,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     ) ||
     (backend && result.outputFiles.some((file) => !file.path.endsWith(".js")))
   ) {
-    throw new Error(
+    throwExpectedCliError(
       backend
         ? "Plugin artifact must bundle all dependencies into its JavaScript runtime files."
         : "Control UI builds must bundle their browser dependencies.",
@@ -165,7 +159,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
             outputPaths.has(resolve(dirname(file.path), specifier))),
       )
     ) {
-      throw new Error(
+      throwExpectedCliError(
         `Dynamic imports in plugin builds must use bundled literal paths; a retained import expression in ${file.path} will not be bundled. ${recovery}`,
       );
     }
@@ -177,24 +171,26 @@ function hasUnbundledDynamicImport(
   node: unknown,
   isBundled: (specifier: string) => boolean,
 ): boolean {
-  if (!isRecord(node)) {
-    return false;
-  }
-  if (node.type === "ImportExpression") {
-    const source = node.source;
-    if (
-      !isRecord(source) ||
-      source.type !== "Literal" ||
-      typeof source.value !== "string" ||
-      !isBundled(source.value)
-    ) {
-      return true;
+  const pending: unknown[] = [node];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!isRecord(current)) {
+      continue;
     }
-  }
-  for (const value of Object.values(node)) {
-    for (const child of Array.isArray(value) ? value : [value]) {
-      if (hasUnbundledDynamicImport(child, isBundled)) {
+    if (current.type === "ImportExpression") {
+      const source = current.source;
+      if (
+        !isRecord(source) ||
+        source.type !== "Literal" ||
+        typeof source.value !== "string" ||
+        !isBundled(source.value)
+      ) {
         return true;
+      }
+    }
+    for (const value of Object.values(current)) {
+      for (const child of Array.isArray(value) ? value : [value]) {
+        pending.push(child);
       }
     }
   }

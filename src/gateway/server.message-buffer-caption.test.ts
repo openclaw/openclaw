@@ -2,14 +2,16 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type {
   ArtifactsDownloadResult,
   ArtifactsListResult,
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as catalogPersistence from "../agents/plugin-model-catalog-save.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
@@ -18,6 +20,7 @@ import {
   listenProvider,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
+import * as sessionFacts from "./session-sharing-preparation.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createGatewayArtifactTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -41,11 +44,11 @@ const captionCases = [
 it(
   "chat.send publishes sanitized message buffers through history and authorized artifacts.download",
   { timeout: 180_000 },
-  async () => {
+  async ({ signal }) => {
     const root = tempDirs.make("openclaw-message-buffer-");
     const state = path.join(root, "state");
     const workspace = path.join(root, "workspace");
-    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory)));
+    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory, { mode: 0o700 })));
     const explicitBytes = Buffer.from("explicit source wins");
     const explicitMedia = path.join(workspace, "explicit.txt");
     const deniedMedia = path.join(root, "private.txt");
@@ -118,7 +121,7 @@ it(
       setTestEnvValue(key, value);
     }
     let selected = cases[0];
-    let requests: Array<Record<string, unknown>> = [];
+    let primaryRequests = 0;
     const provider = createServer((request, response) => {
       void (async () => {
         const text = await readRequestText(request);
@@ -130,8 +133,13 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid completion request");
         }
-        requests.push(body);
-        if (body.model !== "buffer-proof") {
+        const offersMessage =
+          Array.isArray(body.tools) &&
+          body.tools.some((tool) => isRecord(tool) && tool.name === "message");
+        const returnsToolOutput =
+          Array.isArray(body.input) &&
+          body.input.some((item) => isRecord(item) && item.type === "function_call_output");
+        if (body.model !== "buffer-proof" || (!offersMessage && !returnsToolOutput)) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,
@@ -139,7 +147,8 @@ it(
           });
           return;
         }
-        if (requests.filter((candidate) => candidate.model === "buffer-proof").length === 1) {
+        primaryRequests += 1;
+        if (primaryRequests === 1) {
           writeToolCall(
             response,
             "message",
@@ -164,12 +173,46 @@ it(
       })().catch((error: unknown) => response.destroy(error instanceof Error ? error : undefined));
     });
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    const captured = createDeferred();
+    const saved = createDeferred();
+    const prepareSave = catalogPersistence.preparePluginModelCatalogSave;
+    const prepareFacts = sessionFacts.prepareSessionMutationFacts;
+    let delayedSave = false;
+    const saveSpy = vi
+      .spyOn(catalogPersistence, "preparePluginModelCatalogSave")
+      .mockImplementation(async (...args) => {
+        const save = await prepareSave(...args);
+        return async (catalogs) => {
+          if (delayedSave) {
+            return save(catalogs);
+          }
+          delayedSave = true;
+          await withinTest(captured.promise, signal);
+          try {
+            await save(catalogs);
+          } finally {
+            saved.resolve();
+          }
+        };
+      });
+    const factsSpy = vi
+      .spyOn(sessionFacts, "prepareSessionMutationFacts")
+      .mockImplementation(async (params) => {
+        const facts = await prepareFacts(params);
+        if (params.sessionKey === "agent:main:buffer-ordinary" && !capturedDone) {
+          capturedDone = true;
+          captured.resolve();
+          await withinTest(saved.promise, signal);
+        }
+        return facts;
+      });
+    let capturedDone = false;
     try {
       const model = buildMockOpenAiResponsesProvider(
         await listenProvider(provider),
         "buffer-proof",
       );
-      Object.assign(model.config.models[0], { contextWindow: 16000, maxTokens: 256 });
+      Object.assign(model.config.models[0], { contextWindow: 32768, maxTokens: 256 });
       gateway = await startGatewayWithClient({
         cfg: {
           agents: {
@@ -187,7 +230,6 @@ it(
             mode: "replace",
             providers: { openai: { ...model.config, request: { allowPrivateNetwork: true } } },
           },
-          // This provider scripts direct message calls to prove buffer handling, not discovery.
           tools: { profile: "messaging", toolSearch: false },
           plugins: {
             allow: ["openai"],
@@ -207,7 +249,7 @@ it(
         );
       for (const scenario of cases) {
         selected = scenario;
-        requests = [];
+        primaryRequests = 0;
         const sessionKey = `agent:main:buffer-${scenario.name}`;
         const send = () =>
           gateway!.client.request<{ runId: string }>("chat.send", {
@@ -270,24 +312,28 @@ it(
             .soft(Buffer.from(await response.arrayBuffer()), scenario.name)
             .toEqual(scenario.bytes);
         }
-        const primaryCount = requests.filter((request) => request.model === "buffer-proof").length;
+        const requestsBeforeReplay = primaryRequests;
         const replay = await send();
         expect(replay.runId).toBe(started.runId);
         await waitForRun(replay.runId);
         expect(
           await gateway.client.request("artifacts.list", { sessionKey, messageRole: "assistant" }),
         ).toEqual(listed);
-        expect(requests.filter((request) => request.model === "buffer-proof")).toHaveLength(
-          primaryCount,
-        );
+        expect(primaryRequests, scenario.name).toBe(requestsBeforeReplay);
       }
+      expect(capturedDone).toBe(true);
+      expect(delayedSave).toBe(true);
     } finally {
+      captured.resolve();
+      saved.resolve();
       try {
         if (gateway) {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close();
         }
       } finally {
+        saveSpy.mockRestore();
+        factsSpy.mockRestore();
         await closeProvider(provider);
         snapshot.restore();
         clearRuntimeConfigSnapshot();

@@ -7,16 +7,20 @@ import { resolveArchiveKind } from "../infra/archive.js";
 import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 import { looksLikeLocalInstallSpec } from "../infra/install-spec.js";
 import { resolveUserPath } from "../utils.js";
 import { findBundledPluginSource, type BundledPluginSource } from "./bundled-sources.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
-import { parseGitPluginSpec } from "./git-install.js";
+import { parseGitPluginSpec } from "./git-source-spec.js";
 import {
   resolveOpenClawTrustedNpmPackageInstall,
   type NonClawHubInstallSourceClass,
 } from "./install-provenance.js";
 import {
+  parseDefaultClawHubPluginSpec,
+  shouldCheckLocalPluginInstallPath,
   isBareNpmPackageName,
   resolveBundledInstallPlanBeforeNpm,
   type BundledLookup,
@@ -48,7 +52,6 @@ function isLocalGitUrl(url: string): boolean {
   );
 }
 
-/** Local artifacts belong to the connecting host, not a remote Gateway's filesystem. */
 export function pluginInstallRequiresLocalHost(request: PluginsInstallParams): boolean {
   if (
     request.source === "local" ||
@@ -99,8 +102,16 @@ export function resolvePluginInstallSourcePlan(params: {
     return fileSpec;
   }
   const normalized = fileSpec?.path ?? params.raw;
-  const resolved = resolveUserPath(normalized);
-  if (fs.existsSync(resolved)) {
+  let resolved: string | undefined;
+  let untraversable: unknown;
+  if (shouldCheckLocalPluginInstallPath(params.raw)) {
+    try {
+      resolved = resolveUserFilesystemPath(normalized);
+    } catch (error) {
+      untraversable = error;
+    }
+  }
+  if (resolved && fs.existsSync(resolved)) {
     const recordSource = resolveArchiveKind(resolved) ? "archive" : "path";
     const bundled =
       recordSource === "path"
@@ -122,7 +133,11 @@ export function resolvePluginInstallSourcePlan(params: {
   if (npmPackPath !== null) {
     return npmPackPath
       ? sourcePlan(
-          { source: "npm-pack", archivePath: resolveUserPath(npmPackPath), mode: params.mode },
+          {
+            source: "npm-pack",
+            archivePath: resolveUserFilesystemPath(npmPackPath),
+            mode: params.mode,
+          },
           params.raw,
           "npm-pack",
         )
@@ -137,7 +152,7 @@ export function resolvePluginInstallSourcePlan(params: {
             source: "git",
             spec:
               isLocalGitUrl(git.url) && !git.url.startsWith("file:")
-                ? `git:${pathToFileURL(resolveUserPath(git.url)).href}${git.ref ? `@${git.ref}` : ""}`
+                ? `git:${pathToFileURL(resolveUserPath(git.url)).href.replaceAll("@", "%40")}${git.ref ? `#${git.ref}` : ""}`
                 : params.raw,
             mode: params.mode,
           },
@@ -175,7 +190,12 @@ export function resolvePluginInstallSourcePlan(params: {
         params.raw.includes("/") ? [] : [".tgz", ".tar.gz", ".tar", ".zip"],
       ))
   ) {
-    return { ok: false, error: `Plugin path not found: ${resolved}` };
+    return {
+      ok: false,
+      error: untraversable
+        ? `Plugin path not found: ${normalized} (${formatErrorMessage(untraversable)})`
+        : `Plugin path not found: ${resolved}`,
+    };
   }
 
   const bundledPlan = resolveBundledInstallPlanBeforeNpm({
@@ -210,11 +230,7 @@ export function resolvePluginInstallSourcePlan(params: {
     );
   }
   if (explicitNpm === null) {
-    // Keep the selected registry explicit downstream, including persisted update provenance.
-    const defaultClawHub = params.raw.includes(":")
-      ? null
-      : parseClawHubPluginSpec(`clawhub:${params.raw}`);
-    return planClawHub(defaultClawHub);
+    return planClawHub(parseDefaultClawHubPluginSpec(params.raw));
   }
   const trusted = resolveOpenClawTrustedNpmPackageInstall(explicitNpm);
   return sourcePlan(
@@ -262,7 +278,6 @@ export function resolveBundledInstallPlanForCatalogEntry(params: {
   return { bundledSource: bundledById };
 }
 
-/** Explicitly declared runtime id, ignoring the entry-id fallback used for display. */
 function resolveDeclaredOfficialPluginId(
   entry: OfficialExternalPluginCatalogEntry,
 ): string | undefined {
@@ -286,7 +301,6 @@ function resolveOfficialEntryByClawHubPackage(
   );
 }
 
-/** Public requests carry intent and constraints; catalog provenance is resolved by this owner. */
 export function resolveManagedPluginInstallRequest(
   request: PluginsInstallParams,
   officialEntries: readonly OfficialExternalPluginCatalogEntry[],
@@ -339,7 +353,6 @@ export function resolveManagedPluginInstallRequest(
     }
     case "clawhub": {
       const packageName = request.packageName.trim();
-      // Public catalog identity and artifact pins do not describe another registry's package.
       const useOfficialCatalog = isDefaultClawHubBaseUrl(clawhubUrl);
       const official = useOfficialCatalog
         ? resolveOfficialEntryByClawHubPackage(
@@ -347,8 +360,6 @@ export function resolveManagedPluginInstallRequest(
             packageName,
           )
         : undefined;
-      // Pin the runtime id only when the catalog entry declares one; the entry-id
-      // fallback is just the package name and would reject legitimate installs.
       const expectedPluginId = official ? resolveDeclaredOfficialPluginId(official) : undefined;
       const hostedOfficial = useOfficialCatalog
         ? resolveOfficialEntryByClawHubPackage(officialEntries, packageName)

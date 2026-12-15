@@ -1,4 +1,3 @@
-/** Runtime facade for compact command dependencies. */
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -65,6 +64,7 @@ export async function prepareCurrentSessionEntry(params: {
 }
 
 export { compactEmbeddedAgentSession } from "../../agents/embedded-agent.js";
+export { resolveManualCompactionRunTarget } from "../../agents/sessions/manual-compaction-run-target.js";
 export {
   captureSessionTarget,
   runSessionMutation,

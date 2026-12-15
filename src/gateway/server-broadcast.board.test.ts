@@ -84,6 +84,7 @@ describe("board and progress event session ownership", () => {
   it.each([
     { scope: "global", feature: "progress" },
     { scope: "global", feature: "process" },
+    { scope: "global", feature: "run-settled" },
     { scope: "per-sender", feature: "board" },
   ] as const)(
     "delivers $feature events only to the canonical draft owner in $scope mode",
@@ -150,6 +151,21 @@ describe("board and progress event session ownership", () => {
         const createTab = (target: Record<string, unknown>, tabId: string, title: string) =>
           invoke("board.update", { ...target, ops: [{ kind: "tab_create", tabId, title }] });
         try {
+          if (feature === "run-settled") {
+            const publish = createLifecycleEventBroadcastHandler({
+              broadcastToConnIds,
+              sessionEventSubscribers: { getAll: context.getSessionEventSubscriberConnIds },
+              getSessionRowProjection: () => projection,
+            });
+            const invalidation = { sessionKey: "global", agentId: "work", reason: "run-settled" };
+            await publish(invalidation);
+            expect(received()).toEqual([
+              [{ event: "sessions.changed", payload: { ...invalidation, ts: expect.any(Number) } }],
+              [],
+              [],
+            ]);
+            return;
+          }
           if (feature === "process") {
             const target = { sessionKey: "global", agentId: "work" };
             broadcast("sessions.processes.changed", target, {
@@ -665,6 +681,7 @@ describe("operator event scope guards", () => {
     ["talk.voice.change", ["talk", "write", "admin"], true, "talk"],
     ["update.run.changed", ["admin"], false, "admin"],
     ["plugins.install.progress", ["admin"], true, "admin"],
+    ["templates.add.progress", ["admin"], true, "admin"],
     ["device.pair.setup.completed", ["pairing", "admin"]],
   ])("delivers %s only to authorized recipients", (event, allowed, targeted, nodeScope) => {
     const payload = { marker: event };

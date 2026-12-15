@@ -7,8 +7,8 @@ import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { inspectUpdateRepairDriverAdmission } from "./update-repair-driver-admission.js";
 import { sendUpdateResultTelemetry } from "./update-result-telemetry.js";
-import { inspectUpdateRepairDriverAdmission } from "./update-run-activity.js";
 import type { UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { InterruptedUpdateGatewayObservation } from "./update-run-interruption-health.js";
 import {
@@ -22,14 +22,14 @@ import {
 } from "./update-run-interruption-worker.js";
 import { hasStoredUpdateRecovery, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { upsertStep } from "./update-run-step-upsert.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
-import { persistRun, updateRunLedgerSchema, upsertStep } from "./update-run-write.js";
+import { persistRun, updateRunLedgerSchema } from "./update-run-write.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 export { readInstalledUpdateCandidate } from "./update-run-interruption-store.js";
 
 const CANDIDATE_STEP = "finalize:installed-candidate";
 
-/** Shipped parents can terminate the post-core child as soon as its result appears. */
 export function recordPostCoreUpdateEvidence(
   runId: string,
   input: {
@@ -54,8 +54,6 @@ export function recordPostCoreUpdateEvidence(
         upsertStep(run, step);
       }
       if (candidate.success && !hasStoredUpdateRecovery(db, runId)) {
-        // Keep after.version empty until serving verification: released rollback
-        // readers use that absence to recognize restored-generation observations.
         upsertStep(run, {
           step: CANDIDATE_STEP,
           status: "completed",
@@ -78,15 +76,12 @@ export function recordPostCoreUpdateEvidence(
   );
 }
 
-/** Correct only a proven interrupted completion; all other terminal outcomes remain immutable. */
 export async function reconcileInterruptedUpdateRuns(
   input: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; candidate?: UpdateRunRecord } = {},
 ): Promise<UpdateRunRecord[]> {
   const env = { ...(input.env ?? process.env) };
   const options = { env, path: resolveOpenClawStateSqlitePath(env) };
   const context = captureOpenClawStateWorkerContext(options);
-  // A later invocation may have installed the same build. Never attribute its
-  // serving result to an older occurrence merely because the versions agree.
   const expected =
     "candidate" in input
       ? input.candidate
@@ -179,7 +174,6 @@ export async function reconcileInterruptedUpdateRuns(
   };
   const recorded = record(expected, observation);
   if (observation.cleanup === "pending" && cleanup) {
-    // Preserve late custody facts without extending the operator-visible observation deadline.
     void cleanup
       .then(async (outcome) => {
         const initial = await recorded;

@@ -2,6 +2,7 @@ import type {
   BrowserAnnotationDraft,
   BrowserAnnotationEvent,
 } from "../../components/browser/browser-annotation.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { canAdmitBrowserAnnotation } from "./browser-annotation-admission.ts";
@@ -17,13 +18,12 @@ export function focusBrowserAnnotationComposerAfterUpdate(host: {
   updateComplete: Promise<unknown>;
 }): void {
   void host.updateComplete.then(() => {
-    host.composer()?.focus({
+    focusComposerInput(host.composer(), {
       preventScroll: true,
     });
   });
 }
 
-/** Adopts one complete browser annotation without mixing generated context into the user's draft. */
 export function receiveBrowserAnnotation(
   state: ChatPageHost | null | undefined,
   active: boolean,
@@ -35,7 +35,7 @@ export function receiveBrowserAnnotation(
     return false;
   }
   if (!uploadsEnabled(state.uploadConfig)) {
-    showToast({ message: uploadsDisabledMessage() });
+    showToast({ severity: "error", message: uploadsDisabledMessage() });
     return false;
   }
   const detail = event.detail as BrowserAnnotationDraft | null;
@@ -48,7 +48,6 @@ export function receiveBrowserAnnotation(
     return false;
   }
   if (!canAdmitBrowserAnnotation(state.chatAttachments, detail.modelContext)) {
-    // A rejected capture remains editable in the browser panel for a later retry.
     (event as BrowserAnnotationEvent).rejection = "limit";
     return false;
   }

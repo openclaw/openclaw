@@ -122,8 +122,12 @@ export async function handleDiscordAction(
     }
     const command = readDiscordModerationCommand(action, params);
     const senderUserId = readStringParam(params, "senderUserId");
-    const withOpts = () => createDiscordActionOptions({ cfg, accountId });
-    // CLI/manual flows may not have sender context; enforce only when present.
+    const withOpts = () =>
+      createDiscordActionOptions({
+        cfg,
+        accountId,
+        ...(options?.callerSignal ? { extra: { callerSignal: options.callerSignal } } : {}),
+      });
     const hasPermission = await (senderUserId
       ? discordModerationActionRuntime.hasAnyGuildPermissionDiscord(
           command.guildId,
@@ -192,7 +196,6 @@ export async function handleDiscordAction(
         );
       }
       const activity: Activity = { name: activityName ?? "", type: typeNum };
-      // Streaming URL (Twitch/YouTube). May not render for bots but is the correct payload shape.
       if (typeNum === 1) {
         const url = readStringParam(params, "activityUrl");
         if (url) {

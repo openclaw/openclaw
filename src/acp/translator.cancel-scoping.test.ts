@@ -45,6 +45,35 @@ function expectAbort(h: Harness, runId: string) {
   expect(h.request).toHaveBeenCalledWith("chat.abort", { sessionKey: SESSION_KEY, runId });
 }
 
+it("delivers an offline Stop for the original run after reconnect, once", async () => {
+  let connected = true;
+  const delivered: unknown[] = [];
+  const h = createHarness({
+    accepted: true,
+    request(method, params) {
+      if (!connected) {
+        throw new Error("gateway not connected");
+      }
+      if (method === "chat.abort") {
+        delivered.push(params);
+      }
+      return {};
+    },
+  });
+  const first = await h.active();
+  connected = false;
+  h.agent.handleGatewayDisconnect("socket closed");
+  await h.agent.cancel({ sessionId: SESSION_ID });
+  await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
+  connected = true;
+  h.agent.handleGatewayReconnect();
+  const next = await h.active();
+  h.agent.handleGatewayDisconnect("socket closed again");
+  h.agent.handleGatewayReconnect();
+  await h.finish(next);
+  expect(delivered).toEqual([{ sessionKey: SESSION_KEY, runId: first.runId }]);
+});
+
 async function blockedReplacement(accepted = false, text = "hello") {
   const h = createHarness({ accepted });
   const first = await h.active();
@@ -98,6 +127,31 @@ it("settles shutdown when a superseded prompt's abort never returns", async () =
   expect(result).toBe("closed");
   expect(h.runIds).toEqual([first.runId]);
   await expect(replacement).resolves.toEqual({ stopReason: "cancelled" });
+});
+
+it("cancels a prompt before its session subscription acknowledges", async ({ signal }) => {
+  const started = createDeferred();
+  const subscription = createDeferred<Record<string, unknown>>();
+  const h = createHarness({
+    request(method) {
+      if (method === "sessions.messages.subscribe") {
+        started.resolve();
+        return subscription.promise;
+      }
+      return {};
+    },
+  });
+  const prompt = h.prompt();
+  await withinTest(started.promise, signal);
+  const cancellation = h.agent.cancel({ sessionId: SESSION_ID });
+  try {
+    await withinTest(cancellation, signal);
+    await expect(prompt).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.runIds).toEqual([]);
+  } finally {
+    subscription.resolve({});
+    await cancellation;
+  }
 });
 
 it("shutdown interrupts a blocked final snapshot", async ({ signal }) => {

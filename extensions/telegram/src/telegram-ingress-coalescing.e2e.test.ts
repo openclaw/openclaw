@@ -1,7 +1,3 @@
-// Telegram ingress coalescing regression: durable queue → core drain → grammY → inbound buffer.
-// Both Telegram inbound buffers (album, forward-burst debounce) defer their spooled
-// participant the same way, so both depend on deferredLaneOccupancy="release" to admit
-// later same-lane members. Cover them together — a lane regression breaks both at once.
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
@@ -26,6 +22,7 @@ import {
   forwardedPhotoUpdate,
   forwardedTextUpdate,
   textUpdate,
+  voiceUpdate,
 } from "./telegram-ingress-coalescing.test-support.js";
 
 const downstreamTurns = vi.hoisted(() =>
@@ -109,7 +106,6 @@ vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   resolveHumanDelayConfig: vi.fn(() => undefined),
 }));
 
-// Preserve production initialization order before the fixture imports those modules.
 await import("./bot.js");
 await import("openclaw/plugin-sdk/reply-runtime");
 await import("./telegram-ingress-drain-factory.js");
@@ -182,10 +178,147 @@ describe("Telegram durable ingress coalescing", () => {
     }
   }
 
+  function createHangingGetFileTransport() {
+    const firstGetFile = createDeferred<void>();
+    const getFileCalls: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      if (!url.includes("/getFile")) {
+        return Response.json({ ok: true, result: true });
+      }
+      getFileCalls.push(url);
+      firstGetFile.resolve();
+      return await new Promise<Response>((_resolve, reject) => {
+        const requestSignal = init?.signal;
+        if (requestSignal?.aborted) {
+          reject(new Error("getFile aborted"));
+        }
+        requestSignal?.addEventListener("abort", () => reject(new Error("getFile aborted")), {
+          once: true,
+        });
+      });
+    }) as unknown as typeof fetch;
+    return {
+      firstGetFile: firstGetFile.promise,
+      getFileCalls,
+      telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
+    };
+  }
+
+  async function advanceInsideWatchdog(totalMs: number, signal: AbortSignal) {
+    for (let elapsedMs = 0; elapsedMs < totalMs; elapsedMs += 5_000) {
+      await withinTest(vi.advanceTimersByTimeAsync(5_000), signal);
+    }
+  }
+
+  it("delivers a voice note whose getFile hangs as text and does not hold the chat behind it", async ({
+    signal,
+  }) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const { firstGetFile, getFileCalls, telegramTransport } = createHangingGetFileTransport();
+    const { monitor } = await createMonitor({
+      telegramTransport,
+      adoptionStallTimeoutMs: 300_000,
+      pollIntervalMs: 60_000,
+      onRuntimeError: vi.fn(),
+    });
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      monitor.start();
+      await withinTest(monitor.admit(voiceUpdate({ updateId: 901, messageId: 1 })), signal);
+      await withinTest(
+        monitor.admit(textUpdate({ updateId: 902, messageId: 2, text: "are you there?" })),
+        signal,
+      );
+      await withinTest(firstGetFile, signal);
+      expect(getFileCalls).toHaveLength(1);
+      await advanceInsideWatchdog(130_000, signal);
+      expect(getFileCalls).toHaveLength(3);
+      await withinTest(
+        vi.waitFor(
+          async () => {
+            monitor.requestDrain();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(await queue.listPending({ limit: "all" })).toEqual([]);
+            expect(await queue.listClaims()).toEqual([]);
+          },
+          { timeout: 10_000 },
+        ),
+        signal,
+      );
+      expect(getFileCalls).toHaveLength(3);
+      const bodies = downstreamTurns.mock.calls.map(([ctx]) => ctx.Body).join("\n");
+      expect(bodies).toContain("[media unavailable: download failed]");
+      expect(bodies).toContain("are you there?");
+      await tombstones(901, 902);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("delivers an album whose every getFile hangs before the adoption watchdog fires", async ({
+    signal,
+  }) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const { getFileCalls, telegramTransport } = createHangingGetFileTransport();
+    const { monitor } = await createMonitor({
+      telegramTransport,
+      adoptionStallTimeoutMs: 300_000,
+      pollIntervalMs: 60_000,
+      onRuntimeError: vi.fn(),
+    });
+    const queue = openTelegramIngressQueue({ stateDir });
+    const album = [911, 912, 913, 914].map((updateId, index) => {
+      const update = photoUpdate({
+        updateId,
+        messageId: index + 1,
+        ...(index === 0 ? { caption: "four photos" } : {}),
+      });
+      update.message.media_group_id = "album-hanging";
+      return update;
+    });
+    try {
+      monitor.start();
+      for (const update of album) {
+        await withinTest(monitor.admit(update), signal);
+      }
+      await withinTest(
+        vi.waitFor(async () => {
+          await vi.advanceTimersByTimeAsync(40);
+          expect(getFileCalls).toHaveLength(1);
+        }),
+        signal,
+      );
+      await advanceInsideWatchdog(140_000, signal);
+      await withinTest(
+        vi.waitFor(
+          async () => {
+            monitor.requestDrain();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(await queue.listPending({ limit: "all" })).toEqual([]);
+            expect(await queue.listClaims()).toEqual([]);
+          },
+          { timeout: 10_000 },
+        ),
+        signal,
+      );
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(downstreamTurns.mock.calls[0]?.[0].Body).toContain(
+        "[media unavailable: 4 of 4 attachments could not be downloaded]",
+      );
+      await tombstones(911, 912, 913, 914);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it("keeps a timed-out update retryable while its original middleware is still waiting", async ({
     signal,
   }) => {
-    // The monitor captures Date.now at construction, so install the clock first.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const enteredBlocker = createDeferred<void>();
     const finishBlocker = createDeferred<void>();
@@ -237,7 +370,6 @@ describe("Telegram durable ingress coalescing", () => {
         }),
         signal,
       );
-      // A pending duplicate must not let its same-lane follower overtake it.
       await withinTest(
         vi.waitFor(async () => {
           expect(await queue.listPending({ limit: "all" })).toMatchObject([
@@ -281,7 +413,6 @@ describe("Telegram durable ingress coalescing", () => {
     monitor.start();
     try {
       await withinTest(admitAlbum(monitor, "A", 1_001), signal);
-      // Freeze the claim clock while dispatch finishes its real worker I/O.
       await withinTest(headDispatched.promise, signal);
       await withinTest(admitAlbum(monitor, "B", 1_003), signal);
       await withinTest(vi.advanceTimersByTimeAsync(3_000), signal);
@@ -314,7 +445,6 @@ describe("Telegram durable ingress coalescing", () => {
       );
       await withinTest(monitor.waitForIdle(), signal);
       await withinTest(vi.advanceTimersByTimeAsync(1_000), signal);
-      // Freeze the claim clock while each flushed turn finishes its real worker I/O.
       await withinTest(turnsDeferred[0].promise, signal);
       await withinTest(
         monitor.admit(forwardedTextUpdate({ updateId: 1_402, messageId: 2, text: "Batch B" })),
@@ -322,7 +452,6 @@ describe("Telegram durable ingress coalescing", () => {
       );
       await withinTest(monitor.waitForIdle(), signal);
       await withinTest(vi.advanceTimersByTimeAsync(1_000), signal);
-      // A deferred head releases the sender key; B queues behind it in the session lane.
       await withinTest(turnsDeferred[1].promise, signal);
       await withinTest(vi.advanceTimersByTimeAsync(9_000), signal);
       const queue = openTelegramIngressQueue({ stateDir });
@@ -359,7 +488,6 @@ describe("Telegram durable ingress coalescing", () => {
     const headFinished = createDeferred<void>();
     saveRemoteMedia.mockImplementationOnce(async () => {
       fetchStarted.resolve();
-      // An uncooperative download must not retain the queue after its claim settles.
       await releaseFetch.promise;
       throw new Error("released stuck album download");
     });
@@ -375,10 +503,8 @@ describe("Telegram durable ingress coalescing", () => {
       await fetchStarted.promise;
       await admitAlbum(monitor, "B", 1_103);
       expect(downstreamTurns).not.toHaveBeenCalled();
-      // Observe this attempt's disposition without the monitor reclaiming retryable rows.
       await monitor.pause();
       await vi.advanceTimersByTimeAsync(1_000);
-      // B's dispatch needs worker I/O after A's claims settle; keep time frozen.
       await followerDispatched;
       await monitor.waitForDeferredClaims();
       expect(downstreamTurns).toHaveBeenCalledOnce();
@@ -428,7 +554,6 @@ describe("Telegram durable ingress coalescing", () => {
           await vi.advanceTimersByTimeAsync(10);
         }
       }
-      // B closes at 50 ms; A's last member moves its close to 60 ms.
       await vi.advanceTimersByTimeAsync(40);
       await monitor.waitForDeferredClaims();
       expect(downstreamTurns.mock.calls.map(([turn]) => turn.RawBody)).toEqual([
@@ -468,7 +593,6 @@ describe("Telegram durable ingress coalescing", () => {
     const dispatched = captureNextDownstreamTurn();
     const queue = openTelegramIngressQueue({ stateDir });
     try {
-      // Pause the pump, not durable admission: the next member has not reached the buffer.
       await spoolBehindPausedPump({ monitor, queue, stateDir, ...testCase });
       const held = createDeferred<void>();
       const scheduleHeldTimer = quietTimers.getMockImplementation();
@@ -687,7 +811,6 @@ describe("Telegram durable ingress coalescing", () => {
 
     await monitor.admit(forwardedTextUpdate({ updateId: 301, messageId: 1, text: "First note" }));
     await monitor.waitForIdle();
-    // Live Test Server bursts delivered the photo member up to 790 ms after the text.
     await vi.advanceTimersByTimeAsync(790);
     await monitor.admit(forwardedPhotoUpdate({ updateId: 302, messageId: 2 }));
     await monitor.waitForIdle();
@@ -706,11 +829,10 @@ describe("Telegram durable ingress coalescing", () => {
     await telegramTransport.close();
   });
 
-  it("keeps a forwarded burst pending when its deferred attachment download fails transiently", async () => {
-    const downloadError = new MediaFetchError("http_error", "Telegram file download HTTP 502", {
-      status: 502,
-    });
-    saveRemoteMedia.mockRejectedValueOnce(downloadError);
+  it("delivers a forwarded burst without its attachment when the deferred download fails", async () => {
+    saveRemoteMedia.mockRejectedValueOnce(
+      new MediaFetchError("http_error", "Telegram file download HTTP 502", { status: 502 }),
+    );
     await spool(
       forwardedTextUpdate({ updateId: 601, messageId: 1, text: "Forwarded context" }),
       forwardedPhotoUpdate({ updateId: 602, messageId: 2 }),
@@ -721,7 +843,6 @@ describe("Telegram durable ingress coalescing", () => {
     try {
       monitor.start();
       await monitor.waitForIdle();
-      // Both members are buffered before either attachment downloads.
       expect(saveRemoteMedia).not.toHaveBeenCalled();
       forwardWindow.flush();
       await monitor.waitForDeferredClaims();
@@ -731,25 +852,8 @@ describe("Telegram durable ingress coalescing", () => {
     }
 
     expect(saveRemoteMedia).toHaveBeenCalledOnce();
-    expect(downstreamTurns).not.toHaveBeenCalled();
-    const queue = openTelegramIngressQueue({ stateDir });
-    await expectOnlyPending(queue, [
-      { id: telegramQueueEventId(601), attempts: 1, lastError: downloadError.message },
-      { id: telegramQueueEventId(602), attempts: 1, lastError: downloadError.message },
-    ]);
-    // Released dispatch claims let the replay process both messages again.
-    const replayGuard = messageDispatchDedupe.createTelegramMessageDispatchReplayGuard();
-    for (const update of [
-      forwardedTextUpdate({ updateId: 601, messageId: 1, text: "Forwarded context" }),
-      forwardedPhotoUpdate({ updateId: 602, messageId: 2 }),
-    ]) {
-      expect(
-        await replayGuard.hasRecent({
-          accountId: "default",
-          botUserId: telegramBotInfoForTest.id,
-          msg: update.message,
-        }),
-      ).toBe(false);
-    }
+    expect(downstreamTurns).toHaveBeenCalledOnce();
+    expect(downstreamTurns.mock.calls[0]?.[0].Body).toContain("Forwarded context");
+    await tombstones(601, 602);
   });
 });

@@ -1,4 +1,3 @@
-/** Redaction policy surface: Git snapshots may omit these credential-bearing tables. */
 export const STATE_SECRET_TABLE_NAMES = [
   "audit_identity_keys",
   "apns_registrations",
@@ -9,6 +8,7 @@ export const STATE_SECRET_TABLE_NAMES = [
   "device_auth_tokens",
   "device_bootstrap_tokens",
   "device_identities",
+  "device_pairing_browser_requests",
   "device_pairing_join_codes",
   "device_pairing_paired",
   "gateway_origin_device_tokens",
@@ -16,20 +16,17 @@ export const STATE_SECRET_TABLE_NAMES = [
   "mcp_oauth_stores",
   "native_hook_relay_bridges",
   "secret_store_entries",
-  // Delivery receipts cannot survive omission of their subscription parent.
   "web_push_approval_deliveries",
   "web_push_subscriptions",
   "worker_environment_credentials",
 ] as const;
 
-/** Secret-redacted Git backups must never carry machine-state values under these prefixes. */
 export const STATE_SECRET_CONFIG_STATE_KEY_PREFIXES = [
   "authProfiles.",
   "nodeHost.",
   "webPush.vapidKeys",
 ] as const;
 
-/** Omit bundled plugin credentials without discarding unrelated durable plugin state. */
 export const STATE_SECRET_PLUGIN_SCOPES: readonly {
   pluginId: string;
   namespace: RegExp;
@@ -53,7 +50,6 @@ export const STATE_SECRET_PLUGIN_SCOPES: readonly {
   { pluginId: "zalouser", namespace: /^credentials$/u },
 ];
 
-/** Redaction policy surface for credential-bearing per-agent database tables. */
 export const AGENT_SECRET_TABLE_NAMES = [
   "auth_profile_state",
   "auth_profile_store",

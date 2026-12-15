@@ -1,60 +1,39 @@
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 
-/** Provider descriptor fields needed for explicit or automatic selection. */
 export type AutoSelectableProvider = {
-  /** Provider id used for explicit config lookup and selected result metadata. */
   id: string;
-  /** Declared aliases, in preference order, used for automatic config defaults. */
   aliases?: readonly string[];
-  /** Lower values win when no explicit provider is configured. */
   autoSelectOrder?: number;
 };
 
-/** Provider selection result before capability-specific configuration checks run. */
 export type ProviderSelection<TProvider> = {
-  /** Normalized explicit provider id, when the caller supplied one. */
   configuredProviderId?: string;
-  /** True when an explicit provider id was configured but no provider was registered. */
   missingConfiguredProvider: boolean;
-  /** Selected provider, either explicit or the first auto-selectable provider. */
   provider: TProvider | undefined;
 };
 
-/** Final provider resolution result including capability-specific config. */
 export type ResolvedConfiguredProvider<TProvider, TConfig> =
   | {
-      /** Provider exists and passed the capability-specific configuration check. */
       ok: true;
-      /** Normalized explicit provider id, when the caller supplied one. */
       configuredProviderId?: string;
-      /** Selected provider plugin/descriptor. */
       provider: TProvider;
-      /** Capability-specific provider config resolved for the selected provider. */
       providerConfig: TConfig;
     }
   | {
-      /** Provider selection failed before a configured provider could be used. */
       ok: false;
-      /** Stable failure code for setup/runtime callers. */
       code:
         | "missing-configured-provider"
         | "no-registered-provider"
         | "provider-not-configured"
         | "provider-unavailable";
-      /** Normalized explicit provider id, when the caller supplied one. */
       configuredProviderId?: string;
-      /** Candidate provider that existed but failed configuration checks. */
       provider?: TProvider;
     };
 
-/** Select an explicit provider when configured, otherwise the lowest-order auto provider. */
 export function selectConfiguredOrAutoProvider<TProvider extends AutoSelectableProvider>(params: {
-  /** Optional explicit provider id from config or user input. */
   configuredProviderId?: string;
-  /** Lookup for an explicit provider id after normalization. */
   getConfiguredProvider: (providerId: string | undefined) => TProvider | undefined;
-  /** Iterable of providers eligible for auto-selection. */
   listProviders: () => Iterable<TProvider>;
 }): ProviderSelection<TProvider> {
   const configuredProviderId = normalizeOptionalString(params.configuredProviderId);
@@ -77,19 +56,12 @@ export function selectConfiguredOrAutoProvider<TProvider extends AutoSelectableP
   };
 }
 
-/** Merge automatic alias defaults, canonical config, and explicit selected overrides. */
 export function resolveProviderRawConfig(params: {
-  /** Canonical provider id whose config overrides automatic alias defaults. */
   providerId: string;
-  /** Declared aliases used only for automatic selection; earlier aliases take precedence. */
   providerAliases?: readonly string[];
-  /** Optional selected/alias provider id whose config overrides canonical values. */
   configuredProviderId?: string;
-  /** Provider config map keyed by canonical and configured provider ids. */
   providerConfigs?: Record<string, Record<string, unknown> | undefined>;
 }): Record<string, unknown> {
-  // Canonical values beat automatic alias defaults. Explicit selection retains
-  // its canonical-plus-selected merge without inheriting unrelated alias config.
   const providerIds = params.configuredProviderId
     ? [params.providerId, params.configuredProviderId]
     : [...(params.providerAliases ?? []).toReversed(), params.providerId];
@@ -102,19 +74,12 @@ export function resolveProviderRawConfig(params: {
 }
 
 type CapabilityProviderSelectionParams<TFullConfig, TProvider extends AutoSelectableProvider> = {
-  /** Optional explicit provider id from config or user input. */
   configuredProviderId?: string;
-  /** Provider config map used to merge alias defaults, canonical settings, and explicit overrides. */
   providerConfigs?: Record<string, Record<string, unknown> | undefined>;
-  /** Current full config used only for configured-state checks. */
   cfg: TFullConfig | undefined;
-  /** Full config passed to provider config resolution. */
   cfgForResolve: TFullConfig;
-  /** Lookup for an explicit provider id after normalization. */
   getConfiguredProvider: (providerId: string | undefined) => TProvider | undefined;
-  /** Iterable of providers eligible for auto-selection. */
   listProviders: () => Iterable<TProvider>;
-  /** Availability gate checked before provider-specific config normalization. */
   isProviderAvailable?: (params: { provider: TProvider }) => boolean;
 };
 
@@ -128,6 +93,7 @@ type ProviderConfiguredContext<TProvider, TFullConfig, TConfig> = {
   provider: TProvider;
   cfg: TFullConfig | undefined;
   providerConfig: TConfig;
+  selectedExplicitly: boolean;
 };
 
 function prepareProviderCandidates<TFullConfig, TProvider extends AutoSelectableProvider>(
@@ -183,6 +149,7 @@ export function resolveConfiguredCapabilityProvider<
     replacement: "await resolveConfiguredCapabilityProviderAsync()",
   });
   const { configuredProviderId, providers } = prepareProviderCandidates(params);
+  const selectedExplicitly = configuredProviderId !== undefined;
   if (providers.length === 0) {
     return {
       ok: false,
@@ -205,7 +172,9 @@ export function resolveConfiguredCapabilityProvider<
     const providerConfig = params.resolveProviderConfig(
       providerConfigContext(params, provider, configuredProviderId),
     );
-    if (params.isProviderConfigured({ provider, cfg: params.cfg, providerConfig })) {
+    if (
+      params.isProviderConfigured({ provider, cfg: params.cfg, providerConfig, selectedExplicitly })
+    ) {
       return { ok: true, configuredProviderId, provider, providerConfig };
     }
     if (configuredProviderId) {
@@ -222,7 +191,6 @@ export function resolveConfiguredCapabilityProvider<
   };
 }
 
-/** Async configuration and availability preserve provider selection order. */
 export async function resolveConfiguredCapabilityProviderAsync<
   TConfig,
   TFullConfig,
@@ -238,6 +206,7 @@ export async function resolveConfiguredCapabilityProviderAsync<
   },
 ): Promise<ResolvedConfiguredProvider<TProvider, TConfig>> {
   const { configuredProviderId, providers } = prepareProviderCandidates(params);
+  const selectedExplicitly = configuredProviderId !== undefined;
   if (providers.length === 0) {
     return {
       ok: false,
@@ -260,7 +229,14 @@ export async function resolveConfiguredCapabilityProviderAsync<
     const providerConfig = await params.resolveProviderConfig(
       providerConfigContext(params, provider, configuredProviderId),
     );
-    if (await params.isProviderConfigured({ provider, cfg: params.cfg, providerConfig })) {
+    if (
+      await params.isProviderConfigured({
+        provider,
+        cfg: params.cfg,
+        providerConfig,
+        selectedExplicitly,
+      })
+    ) {
       return { ok: true, configuredProviderId, provider, providerConfig };
     }
     if (configuredProviderId) {

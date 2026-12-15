@@ -13,14 +13,11 @@ describe("Buzz relay authentication", () => {
       socket.close();
     });
     await once(relay, "listening");
-    // Listening with a numeric port yields a TCP address, not a named-pipe path.
     const { port } = relay.address() as AddressInfo;
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on("unhandledRejection", onUnhandled);
     try {
-      // When Buzz sends AUTH while the relay still counts as connected, the close
-      // rejects the pending AUTH instead; both end the attempt without a crash.
       await expect(
         connectAuthenticatedBuzzRelay({
           relayUrl: `ws://127.0.0.1:${port}`,
@@ -29,7 +26,6 @@ describe("Buzz relay authentication", () => {
       ).rejects.toThrow(
         /^(Buzz relay closed before NIP-42 authentication completed|relay connection closed)$/,
       );
-      // A dropped AUTH send surfaces on the next macrotask; nothing may escape.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

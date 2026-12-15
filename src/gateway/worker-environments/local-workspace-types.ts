@@ -1,3 +1,4 @@
+import type { LocalWorkspacePausePhase } from "../../agents/sandbox/types.js";
 import type {
   ManagedWorktreeRecord,
   WorktreeWorkerAuthority,
@@ -9,8 +10,21 @@ export type LocalWorkspaceOwner = {
   sessionId: string;
   lifecycleRevision: string | null;
   worktree: ManagedWorktreeRecord;
-  /** Complete effect authority, including any allocation or caller authority in workerAuthority. */
   assertCurrent: () => void;
   workerAuthority?: WorktreeWorkerAuthority;
+  reportNote?: (message: string, omissionId: string) => Promise<void>;
   env?: NodeJS.ProcessEnv;
+};
+
+export type LocalWorkspaceCustody = {
+  worktreeId: string;
+  projectionPath?: string;
+  projectionRevision?: number;
+  archiveSnapshot?: (snapshot: string) => Promise<void>;
+  canonicalPaths?: () => Promise<Set<string>>;
+  resume?: () => Promise<void>;
+  synchronizeProjection?: () => Promise<void>;
+  markPhase?: (phase: LocalWorkspacePausePhase) => void;
+  assertCurrent: () => void;
+  workerAuthority: WorktreeWorkerAuthority;
 };

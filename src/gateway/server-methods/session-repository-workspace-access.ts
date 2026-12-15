@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { literalAtPathCandidate } from "../../agents/path-policy.js";
 import { retainPreparedSessionSharingFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
@@ -13,20 +16,427 @@ import { assertRepositoryWorkspaceDiskIdentity } from "../../state/session-repos
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import {
   parseWorkspaceInspectionResult,
+  projectWorkspaceInspectionActivity,
   WORKSPACE_INSPECTION_COMMAND,
   type WorkspaceInspectionInput,
   type WorkspaceInspectionResult,
 } from "../../worker/workspace-inspection-protocol.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
 import type { GatewaySessionEntryRead } from "../session-utils.js";
+import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-record.js";
 import type { WorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
+import { isWorkerRetainedWindowOpen } from "../worker-environments/retained-work-window.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import type { GatewayRequestContext } from "./types.js";
+import { literalWorkspaceRelativePath } from "./workspace-fs.js";
 
 type LoadedSession = GatewaySessionEntryRead;
 type Operation = WorkspaceInspectionInput["operation"];
+type ActivePlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
+type WorkspaceInspection = <T extends Operation>(
+  operation: T,
+  request: Omit<Extract<WorkspaceInspectionInput, { operation: T }>, "operation" | "sessionKey">,
+  authorize?: () => void,
+  signal?: AbortSignal,
+) => Promise<WorkspaceInspectionResult<T>>;
 
-/** Repository identity never resolves through the Gateway's local workspace defaults. */
+async function runPlacementInspection<T extends Operation>(params: {
+  environments: NonNullable<GatewayRequestContext["workerEnvironmentService"]>;
+  placement: ActivePlacement;
+  sessionKey: string;
+  operation: T;
+  request: Omit<Extract<WorkspaceInspectionInput, { operation: T }>, "operation" | "sessionKey">;
+  assertCurrent: () => void;
+  errors: { ownerChanged: string; failed: string };
+  signal?: AbortSignal;
+}): Promise<WorkspaceInspectionResult<T>> {
+  const { environments, placement, operation, assertCurrent } = params;
+  const tunnel = await environments.startTunnel({
+    environmentId: placement.environmentId,
+    ownerEpoch: placement.activeOwnerEpoch,
+    authorize: assertCurrent,
+  });
+  assertCurrent();
+  if (
+    tunnel.environmentId !== placement.environmentId ||
+    tunnel.ownerEpoch !== placement.activeOwnerEpoch
+  ) {
+    throw new Error(params.errors.ownerChanged);
+  }
+  const result = await tunnel.runWorkspaceCommand({
+    argv: [WORKSPACE_INSPECTION_COMMAND],
+    input: JSON.stringify({ ...params.request, operation, sessionKey: params.sessionKey }),
+    transportRetry: operation === "set" ? "never" : "idempotent",
+    assertCurrent,
+    timeoutMs: 30_000,
+    ...(params.signal && { signal: params.signal }),
+  });
+  assertCurrent();
+  if (result.termination !== "exit" || result.code !== 0 || result.outputLimitExceeded) {
+    throw new Error(params.errors.failed);
+  }
+  return parseWorkspaceInspectionResult(operation, result.stdout);
+}
+
+export class DeviceFolderOfflineError extends Error {
+  constructor() {
+    super(
+      "The device for this folder is offline or no longer runs this session; reconnect it and retry.",
+    );
+  }
+}
+
+const LITERAL_NAME_REMEDIES = {
+  "@": "rename the file without the leading @",
+  "~": "rename the folder named ~",
+  "\\": "rename the folder without the backslash",
+} as const;
+
+export function deviceFolderFileUrlPath(
+  source: string,
+  folder: { path: string },
+): string | undefined {
+  if (!/^file:/i.test(source)) {
+    return source;
+  }
+  try {
+    return fileURLToPath(source, { windows: !path.posix.isAbsolute(folder.path) });
+  } catch {
+    return undefined;
+  }
+}
+
+export class DeviceFolderLiteralNameError extends Error {
+  constructor(name: string, marker: keyof typeof LITERAL_NAME_REMEDIES = "@") {
+    super(
+      `The device opened a different ${marker === "\\" ? "folder" : "file"} than ${name}. Update OpenClaw on the device, or ${LITERAL_NAME_REMEDIES[marker]}.`,
+    );
+  }
+}
+
+export async function resolveDeviceFolderWorkspaceAccess(
+  loaded: Pick<LoadedSession, "agentId" | "canonicalKey" | "entry">,
+  context:
+    | Pick<
+        GatewayRequestContext,
+        "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
+      >
+    | undefined,
+  assertCallerCurrent: () => void,
+) {
+  const entry = loaded.entry;
+  const folder = entry?.deviceFolder;
+  if (!folder || !entry.sessionId) {
+    return undefined;
+  }
+  const sessionId = entry.sessionId;
+  const environments = context?.workerEnvironmentService;
+  const observed = context
+    ? await readSessionWorkerPlacementAsync({ context, sessionId })
+    : undefined;
+  const placement = observed?.state === "active" ? observed : undefined;
+  let active = true;
+  const release = () => {
+    active = false;
+  };
+  const assertCurrent = () => {
+    assertCallerCurrent();
+    if (!active) {
+      throw new Error("This device folder read has ended.");
+    }
+    const environment = placement && environments?.get(placement.environmentId);
+    if (
+      !placement ||
+      placement.remoteWorkspaceDir !== folder.path ||
+      !context?.nodeRegistry.get(folder.deviceId) ||
+      environment?.state !== "attached" ||
+      environment.ownerEpoch !== placement.activeOwnerEpoch ||
+      environment.attachedSessionIds.length !== 1 ||
+      !environment.attachedSessionIds.includes(sessionId)
+    ) {
+      throw new DeviceFolderOfflineError();
+    }
+  };
+  assertCurrent();
+  const inspect: WorkspaceInspection = async (operation, query, authorize, signal) => {
+    const request =
+      "files" in query && Array.isArray(query.files)
+        ? {
+            ...query,
+            files: operation === "list" ? projectWorkspaceInspectionActivity(query.files) : [],
+          }
+        : query;
+    const assertOperation = () => {
+      signal?.throwIfAborted();
+      assertCurrent();
+      authorize?.();
+    };
+    assertOperation();
+    if (!placement || !environments) {
+      throw new DeviceFolderOfflineError();
+    }
+    const run = <U extends Operation>(
+      step: U,
+      input: Omit<Extract<WorkspaceInspectionInput, { operation: U }>, "operation" | "sessionKey">,
+    ) =>
+      runPlacementInspection({
+        environments,
+        placement,
+        sessionKey: loaded.canonicalKey,
+        operation: step,
+        request: input,
+        assertCurrent: assertOperation,
+        errors: {
+          ownerChanged: "The device folder tunnel owner changed; retry.",
+          failed: "Reading the device folder failed; reconnect the device and retry.",
+        },
+        signal,
+      });
+    const devicePaths = path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
+    const selection = (value: string) => {
+      const text = deviceFolderFileUrlPath(value, folder);
+      if (text === undefined) {
+        return undefined;
+      }
+      if (devicePaths === path.win32 ? /^~(?:$|[\\/])/.test(text) : /^~(?:$|\/)/.test(text)) {
+        const home = devicePaths === path.win32 ? text.replaceAll("\\", "/") : text;
+        const segments = home.split("/").slice(1);
+        return segments.includes("~")
+          ? { home, marker: "~" as const }
+          : segments.some((segment) => segment.startsWith("@"))
+            ? { home }
+            : undefined;
+      }
+      const relative = devicePaths
+        .relative(folder.path, devicePaths.resolve(folder.path, text))
+        .split(devicePaths.sep)
+        .join("/");
+      return relative.startsWith("@")
+        ? { relative }
+        : /^~(?:$|\/)/.test(relative)
+          ? { relative, marker: "~" as const }
+          : undefined;
+    };
+    const openedRealPath = (identity: string) => {
+      try {
+        const parsed: unknown = JSON.parse(identity);
+        const realPath: unknown = Array.isArray(parsed) ? parsed[0] : undefined;
+        return typeof realPath === "string"
+          ? devicePaths === path.win32
+            ? realPath.replaceAll("\\", "/")
+            : realPath
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const requestedPath =
+      "path" in request && typeof request.path === "string" ? request.path : undefined;
+    const selected = requestedPath === undefined ? undefined : selection(requestedPath);
+    const literalPath = selected?.relative ?? selected?.home;
+    const requestedRelative =
+      selected?.relative ??
+      (requestedPath === undefined ||
+      selected?.home ||
+      (devicePaths === path.win32 ? /^~(?:$|[\\/])/ : /^~(?:$|\/)/).test(requestedPath)
+        ? undefined
+        : devicePaths
+            .relative(folder.path, devicePaths.resolve(folder.path, requestedPath))
+            .split(devicePaths.sep)
+            .join("/"));
+    const assertListed = (browser: { path: string; search?: string } | undefined) => {
+      if (operation !== "list" || !browser || browser.search || requestedRelative === undefined) {
+        return;
+      }
+      if (
+        devicePaths === path.posix &&
+        requestedRelative.includes("\\") &&
+        browser.path.replace(/^\.\//, "") !== requestedRelative
+      ) {
+        throw new DeviceFolderLiteralNameError(requestedRelative, "\\");
+      }
+      if (/^~(?:$|\/)/.test(requestedRelative) && browser.path !== `./${requestedRelative}`) {
+        throw new DeviceFolderLiteralNameError(requestedRelative, "~");
+      }
+    };
+    const comparable = (value: string) =>
+      devicePaths === path.win32 ? value.replaceAll("\\", "/").toLowerCase() : value;
+    const literalName = (value: string) =>
+      devicePaths.isAbsolute(value)
+        ? value
+        : literalWorkspaceRelativePath(
+            value.replace(devicePaths === path.win32 ? /^\.[\\/]/ : /^\.\//, ""),
+          );
+    const reusableFile = (file: { hash?: string; workspacePath?: string }) => {
+      delete file.hash;
+      if (file.workspacePath) {
+        file.workspacePath = literalName(file.workspacePath);
+      }
+    };
+    const reusableEntries = (entries: { path: string }[]) => {
+      for (const browserEntry of entries) {
+        browserEntry.path = literalName(browserEntry.path);
+      }
+    };
+    const droppedLiteralAt = async (requested: string, resolved: string) => {
+      const literal = literalAtPathCandidate(requested)?.slice(2);
+      if (!literal) {
+        return false;
+      }
+      const opened = comparable(resolved).replace(/^\.\//, "");
+      const named = comparable(literal);
+      const plain = named.slice(1);
+      if (
+        opened === named ||
+        opened.endsWith(`/${named}`) ||
+        !(opened === plain || opened.endsWith(`/${plain}`))
+      ) {
+        return false;
+      }
+      if (devicePaths.isAbsolute(resolved)) {
+        return true;
+      }
+      const prefix = resolved.slice(0, resolved.length - plain.length);
+      // One exact lookup of the literal spelling, as the read tool would check it now; a large
+      // parent folder cannot hide it. An older device that opens another file for it falls back
+      // to the parent folder page.
+      const found = (
+        await run("get", { path: `./${prefix}@${resolved.slice(prefix.length)}`, files: [] })
+      ).file;
+      if (!found || found.missing || found.workspacePath === undefined) {
+        return false;
+      }
+      const foundPath = comparable(found.workspacePath).replace(/^\.\//, "");
+      if (foundPath === named || foundPath.endsWith(`/${named}`)) {
+        return true;
+      }
+      const directory = prefix.replace(/[\\/]+$/, "");
+      const entryName = comparable(`@${resolved.slice(prefix.length).split(/[\\/]/)[0]}`);
+      const listed = await run("list", {
+        ...(directory ? { path: `./${directory}` } : {}),
+        files: [],
+      });
+      const browser = "browser" in listed ? listed.browser : undefined;
+      if (!browser || browser.truncated) {
+        return true;
+      }
+      return browser.entries.some(
+        (browserEntry) =>
+          comparable(browserEntry.path.replace(/^\.\//, "").split("/").at(-1) ?? "") === entryName,
+      );
+    };
+    const reusableActivity = async (
+      files: {
+        path: string;
+        name?: string;
+        workspacePath?: string;
+        missing?: boolean;
+        size?: number;
+        updatedAtMs?: number;
+      }[],
+    ) => {
+      for (const file of files) {
+        if (!file.workspacePath || file.missing) {
+          continue;
+        }
+        const resolved = literalName(file.workspacePath);
+        if (await droppedLiteralAt(file.path, resolved)) {
+          file.missing = true;
+          delete file.workspacePath;
+          delete file.size;
+          delete file.updatedAtMs;
+          continue;
+        }
+        file.workspacePath = resolved;
+        file.path = resolved;
+        file.name = devicePaths.basename(resolved) || resolved;
+      }
+    };
+    if (!literalPath) {
+      const result = await run(operation, request);
+      assertListed("browser" in result ? result.browser : undefined);
+      if ("file" in result && result.file) {
+        reusableFile(result.file);
+      }
+      if ("browser" in result && result.browser) {
+        reusableEntries(result.browser.entries);
+      }
+      if (operation === "list" && "files" in result && Array.isArray(result.files)) {
+        await reusableActivity(result.files);
+      }
+      return result;
+    }
+    const literal = {
+      ...request,
+      path: selected?.relative ? `./${selected.relative}` : (requestedPath ?? literalPath),
+    };
+    const expectedPath = selected?.relative
+      ? literalPath
+      : path.posix.normalize(literalPath.replace(/^~\/*/, "")).replace(/^(?:\.\.\/)+/, "");
+    const marker = selected && "marker" in selected ? selected.marker : "@";
+    const expected = comparable(expectedPath);
+    const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
+      const opened =
+        file?.workspacePath === undefined
+          ? undefined
+          : comparable(file.workspacePath).replace(/^\.\//, "");
+      const folderPath = comparable(folder.path).replace(/\/+$/, "");
+      const matches = selected?.relative
+        ? opened === comparable(literalPath)
+        : Boolean(
+            opened &&
+            (expected === opened ||
+              opened.endsWith(`/${expected}`) ||
+              (expected.endsWith(`/${opened}`) &&
+                folderPath.endsWith(`/${expected.slice(0, -opened.length - 1)}`))),
+          );
+      if (file && !file.missing && !matches) {
+        throw new DeviceFolderLiteralNameError(literalPath, marker);
+      }
+    };
+    const preparing =
+      operation === "download" && !("offset" in request && request.offset !== undefined);
+    if (preparing && marker === "@") {
+      assertOpened((await run("get", { path: literal.path, files: [] })).file);
+    }
+    const result = await run(operation, literal);
+    assertListed("browser" in result ? result.browser : undefined);
+    if (operation === "get" && "file" in result) {
+      assertOpened(result.file);
+    }
+    if (preparing && marker === "~" && "status" in result) {
+      if (result.status === "ok") {
+        const realPath = openedRealPath(result.identity);
+        if (!realPath || !comparable(realPath).endsWith(`/${expected}`)) {
+          throw new DeviceFolderLiteralNameError(literalPath, "~");
+        }
+      } else if (!("reason" in result && result.reason)) {
+        const found = (await run("get", { path: literal.path, files: [] })).file;
+        if (found && !found.missing) {
+          throw new DeviceFolderLiteralNameError(literalPath, "~");
+        }
+      }
+    }
+    if ("file" in result && result.file) {
+      reusableFile(result.file);
+    }
+    if ("browser" in result && result.browser) {
+      reusableEntries(result.browser.entries);
+    }
+    if (operation === "list" && "files" in result && Array.isArray(result.files)) {
+      await reusableActivity(result.files);
+    }
+    return result;
+  };
+  return {
+    kind: "active" as const,
+    workspaceDir: folder.path,
+    assertCurrent,
+    inspect,
+    [Symbol.dispose]: release,
+  };
+}
+
 export async function resolveRepositoryWorkspaceAccess(
   loaded: LoadedSession,
   context: GatewayRequestContext | undefined,
@@ -177,6 +587,7 @@ export async function resolveRepositoryWorkspaceAccess(
     };
     return {
       kind: "active" as const,
+      workspaceDir: placement.remoteWorkspaceDir,
       assertCurrent: () => assertCurrent(repository.revision),
       repository,
       [Symbol.dispose]: release,
@@ -194,34 +605,31 @@ export async function resolveRepositoryWorkspaceAccess(
         };
         const run = async (assertOperation = assertAuthorized) => {
           assertOperation();
-          const tunnel = await environments.startTunnel({
-            environmentId: placement.environmentId,
-            ownerEpoch: placement.activeOwnerEpoch,
-          });
-          assertOperation();
           if (
-            tunnel.environmentId !== placement.environmentId ||
-            tunnel.ownerEpoch !== placement.activeOwnerEpoch
+            operation !== "set" &&
+            repository.diskAuthority &&
+            !isWorkerRetainedWindowOpen(environments.get(placement.environmentId))
           ) {
-            throw new Error("The cloud workspace tunnel owner changed.");
+            await environments.ensureRetainedRunning({
+              environmentId: placement.environmentId,
+              expectedOwnerEpoch: placement.activeOwnerEpoch,
+              assertCurrent: assertOperation,
+            });
+            assertOperation();
           }
-          const result = await tunnel.runWorkspaceCommand({
-            argv: [WORKSPACE_INSPECTION_COMMAND],
-            input: JSON.stringify({ ...request, operation, sessionKey: repository.sessionKey }),
-            transportRetry: operation === "set" ? "never" : "idempotent",
+          return runPlacementInspection({
+            environments,
+            placement,
+            sessionKey: repository.sessionKey,
+            operation,
+            request,
             assertCurrent: assertOperation,
-            timeoutMs: 30_000,
+            errors: {
+              ownerChanged: "The cloud workspace tunnel owner changed.",
+              failed: "Cloud workspace inspection failed; reconnect the session runner and retry.",
+            },
           });
-          assertOperation();
-          if (result.termination !== "exit" || result.code !== 0 || result.outputLimitExceeded) {
-            throw new Error(
-              "Cloud workspace inspection failed; reconnect the session runner and retry.",
-            );
-          }
-          return parseWorkspaceInspectionResult(operation, result.stdout);
         };
-        // Stop, sharing changes, and identity rewrites use this same lifecycle owner.
-        // They must not rotate authority while an admitted editor save is in flight.
         if (operation !== "set") {
           return await run();
         }
@@ -246,7 +654,6 @@ export async function resolveRepositoryWorkspaceAccess(
               sessionId,
               sessionKey: repository.sessionKey,
               agentId: repository.agentId,
-              // Native grants retain caller lifetime without invoking host row readers.
               assertCurrent: () => {
                 authorize?.();
                 assertRoutingCurrent(
@@ -272,3 +679,15 @@ export async function resolveRepositoryWorkspaceAccess(
     throw error;
   }
 }
+
+export async function resolveSessionWorkspaceAccess(
+  loaded: LoadedSession,
+  context: GatewayRequestContext | undefined,
+  assertCallerCurrent: () => void,
+) {
+  return loaded.entry?.deviceFolder
+    ? await resolveDeviceFolderWorkspaceAccess(loaded, context, assertCallerCurrent)
+    : await resolveRepositoryWorkspaceAccess(loaded, context, assertCallerCurrent);
+}
+
+export type SessionWorkspaceAccess = Awaited<ReturnType<typeof resolveSessionWorkspaceAccess>>;

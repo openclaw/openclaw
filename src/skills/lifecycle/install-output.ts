@@ -2,7 +2,6 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SkillInstallResult } from "./install-types.js";
 
-// Prefer explicit error lines, then the last useful line, to keep CLI failures compact.
 function summarizeInstallOutput(text: string): string | undefined {
   const lines = normalizeStringEntries(text.trim().split("\n"));
   const preferred =
@@ -18,7 +17,6 @@ function summarizeInstallOutput(text: string): string | undefined {
   return normalized.length > maxLen ? `${truncateUtf16Safe(normalized, maxLen - 1)}…` : normalized;
 }
 
-/** Formats a bounded install failure message from command exit and output. */
 export function formatInstallFailureMessage(
   result: Pick<SkillInstallResult, "code" | "stdout" | "stderr">,
 ): string {

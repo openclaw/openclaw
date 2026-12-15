@@ -1,6 +1,7 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
+import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -91,7 +92,6 @@ function buildDiagnostics(params: {
   };
 }
 
-/** Executes a cron command payload without starting an agent/model run. */
 export async function runCronCommandJob(params: {
   job: CronJob;
   abortSignal?: AbortSignal;
@@ -119,15 +119,14 @@ export async function runCronCommandJob(params: {
     : undefined;
   let failure: unknown;
   try {
-    // Scope settlement replaces an already-produced command result with its cleanup
-    // failure. Keep that result so the command's own outcome stays terminal while
-    // the cleanup uncertainty is recorded beside it and still reaches custody.
     const produced: { result?: SpawnResult } = {};
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;
     try {
       result = await withCommandProcessScope(async () => {
-        produced.result = await runCommandWithTimeout(payload.argv, {
+        const launch = resolveShellCommandLaunch(payload.argv);
+        produced.result = await runCommandWithTimeout(launch.argv, {
+          ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
           ...(payload.input !== undefined ? { input: payload.input } : {}),
@@ -139,6 +138,7 @@ export async function runCronCommandJob(params: {
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
+          hostBoundTree: releaseCustody ? "require-extinction" : "release-on-success",
         });
         return produced.result;
       });
@@ -203,7 +203,9 @@ export async function runCronCommandJob(params: {
             errorClassification:
               failureNotificationDetail.kind === "command-timeout"
                 ? ({ kind: "reason", reason: "timeout" } as const)
-                : ({ kind: "permanent" } as const),
+                : cleanupFailure
+                  ? ({ kind: "permanent" } as const)
+                  : ({ kind: "permanent", recovery: "schedule" } as const),
           }
         : ok && cleanupFailure
           ? { errorClassification: { kind: "permanent" as const } }
@@ -228,7 +230,7 @@ export async function runCronCommandJob(params: {
       status: "error",
       error,
       ...(err instanceof Error && "code" in err && err.code === "ENOENT"
-        ? { errorClassification: { kind: "permanent" as const } }
+        ? { errorClassification: { kind: "permanent", recovery: "enable" } as const }
         : {}),
       diagnostics: {
         summary: error,

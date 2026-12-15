@@ -37,8 +37,10 @@ function declarationPath(file: string) {
   );
 }
 
-function assertRegularPath(root: string, file: string) {
-  const boundary = createDeclarationInputBoundary(root);
+function assertRegularPath(
+  boundary: ReturnType<typeof createDeclarationInputBoundary>,
+  file: string,
+) {
   const target = boundary.assert(file);
   for (let current = target; current !== boundary.root; current = path.dirname(current)) {
     if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
@@ -48,11 +50,16 @@ function assertRegularPath(root: string, file: string) {
   return target;
 }
 
-function currentSdk(root: string) {
+function currentSdk(root: string, onMismatch?: (reason: string) => void) {
   const unit = sdkBoundaryUnit();
   const inputReceipt = `${unit.outDir}/.inputs.json`;
   const record = readArtifactRecord(path.join(root, recordName));
-  if (!record || !fs.existsSync(path.join(root, inputReceipt))) {
+  if (!record) {
+    onMismatch?.("SDK artifact record is missing or invalid");
+    return undefined;
+  }
+  if (!fs.existsSync(path.join(root, inputReceipt))) {
+    onMismatch?.("SDK compiler receipt is missing");
     return undefined;
   }
   const snapshot = new BoundaryInputSnapshot(root);
@@ -63,12 +70,12 @@ function currentSdk(root: string) {
     [...unit.required, inputReceipt],
     inputReceipt,
     path.join(root, unit.outDir),
+    onMismatch,
   )
-    ? record
+    ? { record, snapshot }
     : undefined;
 }
 
-/** Conservative source key locates candidates; the native receipt remains authoritative. */
 function cacheIdentity(root: string) {
   const boundary = createDeclarationInputBoundary(root);
   const require = createRequire(path.join(root, "package.json"));
@@ -114,20 +121,21 @@ function cacheIdentity(root: string) {
 }
 
 function pack(root: string) {
-  const record = currentSdk(root);
-  if (!record) {
+  const current = currentSdk(root);
+  if (!current) {
     throw new Error("Only a current full SDK receipt can be published");
   }
-  const names = [...Object.keys(record.outputs), recordName].toSorted();
+  const boundary = createDeclarationInputBoundary(root);
+  const names = [...Object.keys(current.record.outputs), recordName].toSorted();
   const files = names.map((file) => {
     if (!declarationPath(file)) {
       throw new Error("SDK receipt contains a non-declaration transport path");
     }
-    const target = assertRegularPath(root, file);
+    const target = assertRegularPath(boundary, file);
     if (!fs.statSync(target).isFile()) {
       throw new Error("SDK transport requires regular declaration files");
     }
-    return [file, fs.readFileSync(target, "utf8")];
+    return [file, current.snapshot.readText(target)];
   });
   const key = cacheIdentity(root).key;
   const bytes = Buffer.from(JSON.stringify({ version: 1, key, files }));
@@ -138,7 +146,7 @@ function pack(root: string) {
   if (packed.length > maxArchiveBytes) {
     throw new Error("Prepared SDK archive exceeds the transport size limit");
   }
-  const archive = assertRegularPath(root, archiveName);
+  const archive = assertRegularPath(boundary, archiveName);
   fs.mkdirSync(path.dirname(archive), { recursive: true });
   fs.writeFileSync(archive, packed);
   console.log(`Prepared SDK archive: ${files.length} files, ${packed.length} bytes`);
@@ -146,7 +154,8 @@ function pack(root: string) {
 }
 
 function restore(root: string, required: boolean) {
-  const archive = assertRegularPath(root, archiveName);
+  const boundary = createDeclarationInputBoundary(root);
+  const archive = assertRegularPath(boundary, archiveName);
   const bytes = fs.readFileSync(archive);
   if (bytes.length > maxArchiveBytes) {
     throw new Error("Prepared SDK archive exceeds the transport size limit");
@@ -182,13 +191,13 @@ function restore(root: string, required: boolean) {
       throw new Error("Invalid or repeated prepared SDK file");
     }
     seen.add(entry[0]);
-    return { path: assertRegularPath(root, entry[0]), content: entry[1] };
+    return { path: assertRegularPath(boundary, entry[0]), content: entry[1] };
   });
   if (!seen.has(recordName) || !seen.has(`${LOCAL_SDK_ROOT}/.inputs.json`)) {
     throw new Error("Prepared SDK archive is missing its native receipt");
   }
-  const sdk = assertRegularPath(root, LOCAL_SDK_ROOT);
-  const record = assertRegularPath(root, recordName);
+  const sdk = assertRegularPath(boundary, LOCAL_SDK_ROOT);
+  const record = assertRegularPath(boundary, recordName);
   fs.rmSync(record, { force: true });
   fs.rmSync(sdk, { recursive: true, force: true });
   try {
@@ -196,8 +205,15 @@ function restore(root: string, required: boolean) {
       fs.mkdirSync(path.dirname(file.path), { recursive: true });
       fs.writeFileSync(file.path, file.content);
     }
-    if (!currentSdk(root)) {
-      throw new Error("Prepared SDK receipt does not match current inputs and toolchain");
+    let mismatch: string | undefined;
+    if (
+      !currentSdk(root, (reason) => {
+        mismatch = reason;
+      })
+    ) {
+      throw new Error(
+        `Prepared SDK receipt does not match current inputs and toolchain: ${mismatch}`,
+      );
     }
     console.log(`Prepared SDK restored and validated: ${files.length} files`);
   } catch (error) {
@@ -247,8 +263,15 @@ async function main() {
         );
       }
     } else if (operation === "validate") {
-      if (!currentSdk(root)) {
-        throw new Error("Prepared SDK receipt does not match current inputs and toolchain");
+      let mismatch: string | undefined;
+      if (
+        !currentSdk(root, (reason) => {
+          mismatch = reason;
+        })
+      ) {
+        throw new Error(
+          `Prepared SDK receipt does not match current inputs and toolchain: ${mismatch}`,
+        );
       }
       console.log("Prepared SDK receipt is current");
     } else {

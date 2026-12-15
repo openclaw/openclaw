@@ -51,7 +51,6 @@ async function relayVersionStatus(port: number): Promise<number> {
   return response.status;
 }
 
-/** A paired extension that holds its relay connection and answers heartbeats. */
 async function connectExtension(port: number): Promise<WebSocket> {
   const extension = new WebSocket(
     `ws://127.0.0.1:${port}/extension`,
@@ -75,7 +74,6 @@ async function connectExtension(port: number): Promise<WebSocket> {
         tabs: [],
       }),
     );
-    // Legacy discovery answers 200 only once the relay counts the extension as connected.
     await vi.waitFor(async () => expect(await relayVersionStatus(port)).toBe(200));
     return extension;
   } catch (error) {
@@ -84,7 +82,6 @@ async function connectExtension(port: number): Promise<WebSocket> {
   }
 }
 
-/** Start a daemon from a staged entry file with a connected extension holding it. */
 async function startInstalledDaemonWithExtension() {
   await stageRelaySecret();
   const installationPath = path.join(
@@ -95,7 +92,6 @@ async function startInstalledDaemonWithExtension() {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const run = await runExtensionRelayDaemon({
     port: 0,
-    // Only so legacy discovery can observe the extension connection; v2 is the default.
     allowLegacyAuth: true,
     installationPath,
   });
@@ -165,7 +161,6 @@ it.each([
   [
     "replaced in place",
     async (file: string) => {
-      // An app or package update swaps in new files at the same path.
       await fs.writeFile(`${file}.next`, "// installation B\n");
       await fs.rename(`${file}.next`, file);
     },
@@ -173,7 +168,6 @@ it.each([
   [
     "rewritten in place",
     async (file: string) => {
-      // `cp` over an existing file keeps its inode; the content still changes.
       await fs.writeFile(file, "// installation B, rewritten over A\n");
     },
   ],
@@ -186,7 +180,6 @@ it.each([
     try {
       await retireInstallation(installationPath);
       await vi.advanceTimersByTimeAsync(30 * 1000);
-      // The port is free for the current installation's native host to spawn its own relay.
       await vi.waitFor(async () => expect(await isPortServed(port)).toBe(false));
       await expect(run.done).resolves.toBe("superseded");
       await extensionClosed;

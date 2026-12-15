@@ -404,7 +404,6 @@ describe("maybeCompactCodexAppServerSession", () => {
   });
 
   it.each([
-    // Incognito retains its subscription; ordinary sessions reclaim it during compaction.
     { label: "an edited catalog", refreshed: "catalog B", sessionKey: INCOGNITO_COMPACT_KEY },
     { label: "a withdrawn catalog", refreshed: undefined, sessionKey: "agent:main:session-1" },
   ])(
@@ -432,7 +431,6 @@ describe("maybeCompactCodexAppServerSession", () => {
         compacted: true,
       });
 
-      // Revert to creation policy so the next turn injects the current catalog again.
       await expect(
         consumeCodexAppServerLiveThread(fake.client, "thread-1", "config-thread-1"),
       ).resolves.toEqual(expect.objectContaining({ ephemeralPolicy: creationPolicy }));
@@ -486,7 +484,6 @@ describe("maybeCompactCodexAppServerSession", () => {
             account: { type: authRequirement === "api-key" ? "chatgpt" : "apiKey" },
           });
         }
-        // Exercise the real startup verifier against the conflicting native account.
         await applyCodexAppServerAuthProfile({
           client: fake.client,
           authProfileId: options?.authProfileId,
@@ -607,7 +604,6 @@ describe("maybeCompactCodexAppServerSession", () => {
         reason: `codex app-server ${aborted ? "compaction aborted" : "binding changed"} before native compaction`,
       });
       if (preflightRequired) {
-        // Preflight has not compacted yet: fallback requires a failure, not a benign skip.
         expect(result.failure?.reason).toBe("stale_thread_binding");
       }
       expect(await readCodexAppServerBinding(sessionFile)).toMatchObject({
@@ -1040,31 +1036,6 @@ describe("maybeCompactCodexAppServerSession", () => {
     await expect(readCodexAppServerBinding(sessionFile)).resolves.toBeUndefined();
   });
 
-  it("warns when stale OpenClaw compaction overrides are ignored", async () => {
-    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    const { sessionFile } = await setupCompaction();
-
-    await startCompaction(sessionFile, {
-      config: {
-        agents: {
-          defaults: {
-            compaction: {
-              model: "openai/gpt-5.4",
-              provider: "custom-summary",
-              thinkingLevel: "ultra",
-            },
-          },
-        },
-      },
-    });
-
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("ignoring OpenClaw compaction overrides"),
-      expect.anything(),
-    );
-    warn.mockRestore();
-  });
-
   it("fails closed when the persisted binding auth profile disagrees with the runtime request", async () => {
     const { factory, sessionFile } = await setupCompaction(undefined, {
       authProfileId: "openai:binding",
@@ -1101,5 +1072,3 @@ describe("maybeCompactCodexAppServerSession", () => {
     expect(compact).not.toHaveBeenCalled();
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

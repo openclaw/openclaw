@@ -43,7 +43,7 @@ it("reports logical bytes and distinct eligibility counts by kind through status
           {
             serviceRunning: true,
             versionMatch: true,
-            settled: true,
+            settled: now === 1_000,
             coreReady: true,
             pluginErrors: [],
           },
@@ -65,8 +65,10 @@ it("reports logical bytes and distinct eligibility counts by kind through status
     fs.mkdirSync(state.statePath("state"), { recursive: true });
     const original = state.statePath("state", "openclaw.sqlite.pre-startup-migration-old.bak");
     fs.writeFileSync(original, Buffer.alloc(19));
-    const usage = collectRecoveryDiskUsage({ cfg: {}, env: state.env });
-    expect(usage.incomplete).toBe(false);
+    using scanClock = vi.spyOn(performance, "now");
+    scanClock.mockReturnValue(0);
+    const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+    expect(usage.incomplete, usage.incompleteReasons.join(", ")).toBe(false);
     expect(usage.total).toEqual({
       count: 4,
       logicalBytes: 60,
@@ -95,7 +97,6 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     await withOpenClawTestState({ label: "recovery-usage-bounded" }, async (state) => {
       fs.mkdirSync(state.statePath("state"), { recursive: true });
       if (reason === "metadata-byte-limit") {
-        // This deliberately invalid, oversized ledger must never be copied/opened for status.
         fs.writeFileSync(
           state.statePath("state", "openclaw.sqlite"),
           Buffer.alloc(3 * 1024 * 1024),
@@ -117,7 +118,7 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
       if (reason === "time-limit") {
         clock.mockReturnValueOnce(0);
       }
-      const usage = collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+      const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
       expect(usage.incomplete).toBe(true);
       expect(usage.incompleteReasons).toContain(reason);
       expect(formatRecoveryDiskUsage(usage)).toContain("Incomplete estimate");
@@ -128,6 +129,20 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     });
   },
 );
+
+it("charges rollback receipts to the status metadata budget", async () => {
+  await withOpenClawTestState({ label: "recovery-usage-receipts" }, async (state) => {
+    fs.mkdirSync(state.statePath("state"), { recursive: true });
+    for (let index = 0; index < 40; index++) {
+      fs.writeFileSync(
+        state.statePath("state", `openclaw.sqlite.migrated-run${index}.receipt.json`),
+        `{"padding":"${"x".repeat(60 * 1024)}"}`,
+      );
+    }
+    const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+    expect(usage.incompleteReasons).toContain("metadata-byte-limit");
+  });
+});
 
 it("includes the same read-only recovery inventory in Doctor lint JSON", async () => {
   await withOpenClawTestState({ label: "doctor-recovery-usage", applyEnv: true }, async (state) => {
@@ -192,11 +207,13 @@ it("keeps originals protected after incomplete dependency discovery skips anothe
       writeSessionSqliteMigrationManifest(completed);
       using clock = vi.spyOn(performance, "now");
       clock.mockReturnValue(0);
-      expect(collectRecoveryDiskUsage({ cfg: {}, env: state.env }).total.retirable.count).toBe(1);
+      expect(
+        (await collectRecoveryDiskUsage({ cfg: {}, env: state.env })).total.retirable.count,
+      ).toBe(1);
       const unfinished = createSessionSqliteMigrationRun(state.env, [target]);
       recordPlannedMigrationMoves(unfinished, target, [move]);
       fs.appendFileSync(unfinished.manifestPath, " ".repeat(3 * 1024 * 1024));
-      const usage = collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+      const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
       expect(usage).toMatchObject({
         incomplete: true,
         incompleteReasons: expect.arrayContaining(["metadata-byte-limit"]),

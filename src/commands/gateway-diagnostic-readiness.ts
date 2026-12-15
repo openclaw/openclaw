@@ -2,10 +2,10 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import { buildGatewayProbeConnectionDetails } from "../gateway/call.js";
+import { GatewayClientRequestError } from "../gateway/client.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
-/** Keep startup progress separate from terminal diagnostic failure. */
 export async function waitForGatewayDiagnostic(
   opts: Parameters<typeof waitForGatewayDiagnosticReadiness>[0] & { json?: boolean },
   runtime: RuntimeEnv,
@@ -17,19 +17,27 @@ export async function waitForGatewayDiagnostic(
     ...opts,
     deadlineMs,
     onProgress: (phase) => {
-      if (!opts.json) {
+      if (!opts.json && !opts.signal?.aborted) {
         runtime.log(`Gateway is still starting (phase: ${sanitizeTerminalText(phase)}).`);
       }
     },
   });
-  // RPC timeout fields require integer milliseconds.
+  opts.signal?.throwIfAborted();
+  if (readiness?.waitOutcome === "connected-no-operator-scope") {
+    throw new GatewayClientRequestError({
+      code: "FORBIDDEN",
+      message: readiness.operatorScopeWarning,
+      details: {
+        code: "MISSING_SCOPE",
+        missingScope: "operator.read",
+        requiredScopes: ["operator.read"],
+      },
+    });
+  }
   const remainingMs = Math.max(0, Math.ceil(deadlineMs - performance.now()));
   if (
     remainingMs > 0 &&
-    (!readiness ||
-      readiness.healthy ||
-      readiness.waitOutcome === "channel-errors" ||
-      readiness.waitOutcome === "plugin-errors")
+    (!readiness || readiness.healthy || readiness.waitOutcome === "channel-errors")
   ) {
     return remainingMs;
   }

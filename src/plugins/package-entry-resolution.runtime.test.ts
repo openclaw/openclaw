@@ -78,7 +78,6 @@ it.each([
 it("rejects published source-only entries while allowing linked source checkouts", async () => {
   const { sourceEntry, resolution } = fixture(".ts", ["index.js"]);
   const { packageDir, manifest } = resolution;
-  // A valid JS extension lets the source-only setup entry reach its own validation.
   for (const extensions of [[sourceEntry], ["./index.js"]]) {
     const installParams = {
       packageDir,

@@ -25,6 +25,7 @@ import {
   sidebarActivePanel,
   sidebarMainPanel,
   type SidebarLayout,
+  type SidebarSlotId,
 } from "./sidebar-layout.ts";
 
 function board(face: ResolvedBoardView["face"] = "dashboard") {
@@ -43,8 +44,12 @@ function createContainer() {
   return container;
 }
 
+function singleSlot(slot: SidebarSlotId) {
+  return openSlot({ columns: [] }, slot);
+}
+
 function resolveBoard(layout: SidebarLayout = { columns: [] }, view = board(), paneWidth = 1_400) {
-  return resolveSidebarLayoutForBoard({ board: view, layout, paneWidth });
+  return resolveSidebarLayoutForBoard({ board: view, layout, paneWidth: () => paneWidth });
 }
 
 async function settledRegion(container: HTMLElement) {
@@ -96,19 +101,12 @@ function panels(slots: string[], detail = <DetailContent />, native = false) {
   );
 }
 
-type LayoutState = {
-  layout: SidebarLayout;
-  narrow: boolean;
-  presentationId: string;
-  availableWidth: number;
-};
+type LayoutState = Pick<RegionProps, "layout" | "narrow" | "presentationId" | "availableWidth">;
 
 const layouts = new Map<HTMLElement, Setter<LayoutState>>();
 
 async function nativeCloseLayoutFixture() {
-  const [layout, setLayout] = createSignal(
-    openSlot(openSlot({ columns: [] }, "workspace"), "detail"),
-  );
+  const [layout, setLayout] = createSignal(openSlot(singleSlot("workspace"), "detail"));
   const { container } = mountSolid(() => {
     const definitions = panels(
       ["detail", "workspace"],
@@ -133,10 +131,10 @@ async function nativeCloseLayoutFixture() {
 async function renderLayout(
   container: HTMLElement,
   layout: SidebarLayout,
-  narrow = false,
-  presentationId = "sidebar-layout-fixture",
-  availableWidth = narrow ? 620 : 1_400,
+  options: Partial<Omit<LayoutState, "layout">> = {},
 ) {
+  const { narrow = false, presentationId = "sidebar-layout-fixture" } = options;
+  const availableWidth = options.availableWidth ?? (narrow ? 620 : 1_400);
   const next = { layout, narrow, presentationId, availableWidth };
   const update = layouts.get(container);
   if (update) {
@@ -150,10 +148,7 @@ async function renderLayout(
         return (
           <Region
             panelIdPrefix={`chat-panel-${encodeURIComponent(state().presentationId)}`}
-            presentationId={state().presentationId}
-            availableWidth={state().availableWidth}
-            layout={state().layout}
-            narrow={state().narrow}
+            {...state()}
             panelDefinitions={definitions}
             primary={
               <main data-primary>
@@ -184,7 +179,7 @@ describe("chat pane sidebar layout", () => {
   it.each(["surviving opener", "removed opener", "outside focus"] as const)(
     "restores side-panel focus with a %s",
     async (scenario) => {
-      const layout = openSlot({ columns: [] }, "detail");
+      const layout = singleSlot("detail");
       let update!: Setter<{ locked: boolean; showOpener: boolean; open: boolean }>;
       const { container } = mountSolid(() => {
         const [state, setState] = createSignal({ locked: false, showOpener: true, open: true });
@@ -245,7 +240,7 @@ describe("chat pane sidebar layout", () => {
     "keeps the selected %s after the native launcher closes and the owner refreshes",
     async (slot) => {
       const { pane, state } = createMountedPanes([]);
-      getPaneTestRuntime(pane).mergedChrome = false;
+      getPaneTestRuntime(pane).viewport = { mergedChrome: false };
       state.updateSidebarLayout(openSlot({ columns: [] }, "workspace"));
       const [layout, setLayout] = createSignal(state.sidebarLayout);
       const mounted = mountSolid(() => {
@@ -286,7 +281,6 @@ describe("chat pane sidebar layout", () => {
       );
       expect(option).toBeDefined();
       option!.click();
-      // The user action must open the panel; a later owner update must not manufacture success.
       expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(true);
       await draw();
       expect(mounted.container.querySelector(".side-panel-launcher")).toBeNull();
@@ -306,7 +300,7 @@ describe("chat pane sidebar layout", () => {
     const container = createApplicationContextProvider({} as ApplicationContext);
     containers.push(container);
     document.body.append(container);
-    const layout = openSlot({ columns: [] }, "detail");
+    const layout = singleSlot("detail");
     await renderLayout(container, layout);
     const region = container.querySelector("openclaw-chat-sidebar-region")!;
     const primary = container.querySelector("[data-primary]");
@@ -314,7 +308,6 @@ describe("chat pane sidebar layout", () => {
     const checkbox = detail.querySelector("input")!;
     checkbox.checked = true;
 
-    // Native JSX content stays with its parent Solid owner when the DOM provider changes.
     container.setContext({} as ApplicationContext);
     await region.updateComplete;
     expect(container.querySelector("[data-detail]")).toBe(detail);
@@ -331,7 +324,7 @@ describe("chat pane sidebar layout", () => {
   });
 
   it("keeps tab targets within split and retained conversation presentations", async () => {
-    const layout = openSlot({ columns: [] }, "detail");
+    const layout = singleSlot("detail");
     const presentations = [
       ["left", "session-a"],
       ["right", "session-a"],
@@ -342,11 +335,11 @@ describe("chat pane sidebar layout", () => {
     for (const presentation of presentations) {
       const container = createContainer();
       const presentationId = JSON.stringify(presentation);
-      await renderLayout(container, layout, false, presentationId);
+      await renderLayout(container, layout, { presentationId });
       const detail = container.querySelector("[data-detail]")!;
       const primary = container.querySelector("[data-primary]")!;
       for (const next of [layout, promoteSidebarPanel(layout, "detail"), layout]) {
-        await renderLayout(container, next, false, presentationId);
+        await renderLayout(container, next, { presentationId });
         const tab = container.querySelector(".tabstrip-tab[active]")!;
         const targetId = tab.getAttribute("aria-controls")!;
         const target = document.getElementById(targetId);
@@ -389,7 +382,7 @@ describe("chat pane sidebar layout", () => {
 
   it("preserves drafts and panel state across swapping, docking, focus, minimize, and mobile", async () => {
     const container = createContainer();
-    const open = openSlot({ columns: [] }, "detail");
+    const open = singleSlot("detail");
 
     await renderLayout(container, { columns: [], open: false });
     const primary = container.querySelector("[data-primary]");
@@ -420,7 +413,7 @@ describe("chat pane sidebar layout", () => {
     expect(detail.closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
     await renderLayout(container, setSidebarOpen(promoted, false));
     expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
-    await renderLayout(container, setSidebarOpen(promoted, true), true);
+    await renderLayout(container, setSidebarOpen(promoted, true), { narrow: true });
     expect(primary?.closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
     expect(container.querySelector(".sidebar-region--narrow")).not.toBeNull();
     const conversation = promoted.columns[0]!.panels.find(
@@ -436,13 +429,7 @@ describe("chat pane sidebar layout", () => {
 
   it("keeps an unmeasured shell in the wide layout", async () => {
     const container = createContainer();
-    await renderLayout(
-      container,
-      openSlot({ columns: [] }, "detail"),
-      false,
-      "sidebar-layout-fixture",
-      0,
-    );
+    await renderLayout(container, singleSlot("detail"), { availableWidth: 0 });
     expect(container.querySelector(".sidebar-region--narrow")).toBeNull();
   });
 
@@ -457,26 +444,18 @@ describe("chat pane sidebar layout", () => {
   });
 
   it.each([
-    [
-      "saved bottom dock",
-      { ...openSlot({ columns: [] }, "terminal"), dock: "bottom" },
-      "dashboard",
-    ],
-    ["closed browser", { ...openSlot({ columns: [] }, "browser"), open: false }, "dashboard"],
-    [
-      "selected companion",
-      openSlot(openSlot({ columns: [] }, "dashboard"), "companion"),
-      "dashboard",
-    ],
-    ["dashboard on chat", { ...openSlot({ columns: [] }, "dashboard"), open: false }, "chat"],
+    ["saved bottom dock", { ...singleSlot("terminal"), dock: "bottom" }, "dashboard"],
+    ["closed browser", { ...singleSlot("browser"), open: false }, "dashboard"],
+    ["selected companion", openSlot(singleSlot("dashboard"), "companion"), "dashboard"],
+    ["dashboard on chat", { ...singleSlot("dashboard"), open: false }, "chat"],
   ] as const)("preserves %s", (_name, layout, face) => {
     expect(resolveBoard(layout, board(face))).toEqual(layout);
   });
 
   it("routes container expansion and docking without changing the selected tab", () => {
     const { pane, state } = createMountedPanes([]);
-    getPaneTestRuntime(pane).mergedChrome = false;
-    state.updateSidebarLayout(openSlot({ columns: [] }, "detail"));
+    getPaneTestRuntime(pane).viewport = { mergedChrome: false };
+    state.updateSidebarLayout(singleSlot("detail"));
     const selectedPanel = state.sidebarLayout.columns[0]?.activePanelId;
     const controls = () => pane.render().layout!.region.callbacks;
 
@@ -493,10 +472,7 @@ describe("chat pane sidebar layout", () => {
   });
 
   it("keeps an empty dashboard open and only removes it when dashboard support is unavailable", () => {
-    const layout = promoteSidebarPanel(
-      openSlot(openSlot({ columns: [] }, "dashboard"), "detail"),
-      "dashboard",
-    );
+    const layout = promoteSidebarPanel(openSlot(singleSlot("dashboard"), "detail"), "dashboard");
     const loading = { ...board(), hasBoard: false };
     expect(resolveBoard(layout, loading)).toEqual(layout);
     const removed = resolveBoard(layout, { ...loading, available: false });
@@ -505,11 +481,7 @@ describe("chat pane sidebar layout", () => {
   });
 
   it("fits only the one canonical panel width", () => {
-    const layout = resolveBoard(
-      openSlot(openSlot({ columns: [] }, "detail"), "discussion"),
-      board("chat"),
-      1_000,
-    );
+    const layout = resolveBoard(openSlot(singleSlot("detail"), "discussion"), board("chat"), 1_000);
     expect(layout.columns).toHaveLength(1);
     expect(layout.columns[0]?.width).toBe(480);
   });

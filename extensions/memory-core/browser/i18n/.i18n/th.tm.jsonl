@@ -1,0 +1,11 @@
+{"source_path":"extensions/memory-core/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"th"}
+["memoryPage.memories.fileOpenFailed","Couldn’t open this memory file.","ไม่สามารถเปิดไฟล์ความทรงจำนี้ได้","2026-11-29T03:13:40.803Z"]
+["memoryPage.memories.fileTooLarge","This memory file is too large to preview.","ไฟล์ความทรงจำนี้มีขนาดใหญ่เกินกว่าจะแสดงตัวอย่างได้","2026-11-29T03:13:40.803Z"]
+["memoryPage.memories.resultOne","{count} result","{count} ผลลัพธ์","2026-11-03T21:08:17.179Z"]
+["memoryPage.memories.searchFailed","Couldn’t search memories.","ไม่สามารถค้นหาความทรงจำได้","2026-11-29T03:13:40.803Z"]
+["memoryPage.overview.activity.phaseHitValue","{light} light · {rem} REM","หลับตื้น {light} · REM {rem}","2026-11-03T21:08:17.179Z"]
+["memoryPage.overview.activity.promoted","Promoted","ยกระดับแล้ว","2026-11-03T21:08:17.179Z"]
+["memoryPage.overview.activity.promotedValue","{today} today · {total} total","วันนี้ {today} · ทั้งหมด {total}","2026-11-03T21:08:17.179Z"]
+["memoryPage.overview.hero.unavailable","Memory is unavailable","ไม่สามารถใช้งานหน่วยความจำได้","2026-11-15T22:41:45.510Z"]
+["memoryPage.overview.schedule.guide","Guide","แนะนำ","2026-11-03T21:08:17.179Z"]
+["memoryPage.overview.schedule.sweep","Sweep","กวาดล้าง","2026-11-03T21:08:17.179Z"]

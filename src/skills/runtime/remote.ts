@@ -14,6 +14,7 @@ import { sleepWithAbort } from "../../infra/backoff.js";
 import { updatePairedNodeBins } from "../../infra/device-pairing-node-facts.js";
 import { listNodePairing } from "../../infra/device-pairing-node.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import { isOsRequirementSatisfied } from "../../shared/requirements.js";
 import type { SkillEligibilityContext, SkillEntry } from "../types.js";
 import { bumpSkillsSnapshotVersion } from "./refresh-state.js";
@@ -195,8 +196,6 @@ function logRemoteBinProbeFailure(
     );
     return;
   }
-  // Node unavailable errors (not connected or disconnected mid-operation) are expected
-  // when nodes have transient connections - log at info level instead of warn
   if (message?.includes("node not connected") || message?.includes("node disconnected")) {
     log.info(`remote bin check skipped: node unavailable (${label}; ${details})`);
     return;
@@ -328,8 +327,6 @@ export function recordRemoteNodeInfo(node: Omit<RemoteNodeRecord, "bins" | "conn
   }
   upsertNode({ ...node, connected: true }, { pairingGenerationAuthoritative: true });
   if (wasEligible !== isRemoteSkillEligibilityNode(remoteNodes.get(node.nodeId))) {
-    // Connectivity and command-surface changes affect OS-only skills even before
-    // the delayed bin probe; the probe emits a second invalidation if bins change.
     bumpSkillsSnapshotVersion({ reason: "remote-node" });
   }
   recordRemoteSkillNodeInfo(node);
@@ -345,8 +342,6 @@ export function removeRemoteNodeInfo(nodeId: string) {
   removeRemoteNodeSkills(nodeId);
   const probeState = remoteNodeProbeStates.get(nodeId);
   if (probeState && !probeState.bins) {
-    // A new connection is a new recovery opportunity. Keep successful bin
-    // snapshots across reconnects, but never carry failure backoff forward.
     remoteNodeProbeStates.delete(nodeId);
   }
   if (
@@ -358,7 +353,6 @@ export function removeRemoteNodeInfo(nodeId: string) {
   }
 }
 
-/** Remove remote projections only while they still belong to the invalidated connection. */
 export function removeRemoteNodeInfoForConnection(nodeId: string, connId: string): boolean {
   if (remoteNodes.get(nodeId)?.connId !== connId) {
     return false;
@@ -396,8 +390,6 @@ export async function refreshRemoteNodeBins(params: RemoteNodeBinRefreshParams):
       ) {
         return;
       }
-      // Replacement waiters resume together. Recheck the live owner and map
-      // before starting another probe so they stay coalesced.
       continue;
     }
     const run = refreshRemoteNodeBinsUncoalesced(params).finally(() => {
@@ -420,7 +412,6 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
       }
     }
   }
-  // Retire an idle connect probe on shutdown; started probes still finish below.
   if (params.readinessSignal?.aborted) {
     return;
   }
@@ -428,8 +419,6 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
     return;
   }
   const { prepareWorkspaceSkillEntries } = await import("../loading/workspace-skill-loader.js");
-  // Pairing can replace the command surface while the connect-time readiness
-  // delay or loader import is pending. Probe the live session after both settle.
   const liveSession = remoteRegistry?.get(params.nodeId);
   if (params.readinessSignal?.aborted || !liveSession?.pairingGeneration) {
     return;
@@ -453,7 +442,6 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
   const requiredBins = new Set<string>();
   for (const agentId of listAgentIds(params.cfg)) {
     const workspaceDir = resolveAgentWorkspaceDir(params.cfg, agentId);
-    // Probe prerequisites before host eligibility can hide remote-only skills.
     const { entries } = await prepareWorkspaceSkillEntries(workspaceDir, {
       config: params.cfg,
       agentId,
@@ -484,7 +472,7 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
   if (
     cachedProbe?.pairingGeneration === probeOwner.pairingGeneration &&
     cachedProbe.signature === probeSignature &&
-    Date.now() < cachedProbe.nextProbeAfterMs
+    monotonicNow() < cachedProbe.nextProbeAfterMs
   ) {
     const node = remoteNodes.get(params.nodeId);
     if (
@@ -505,7 +493,7 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
     phase?: "preflight" | "probe",
   ) => {
     const nodeId = params.nodeId;
-    const nowMs = Date.now();
+    const nowMs = monotonicNow();
     if (!isCurrentRemoteNodeOwner(nodeId, probeOwner)) {
       return;
     }
@@ -601,7 +589,7 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
     remoteNodeProbeStates.set(params.nodeId, {
       signature: probeSignature,
       pairingGeneration: probeOwner.pairingGeneration,
-      nextProbeAfterMs: Date.now() + REMOTE_BIN_PROBE_SUCCESS_TTL_MS,
+      nextProbeAfterMs: monotonicNow() + REMOTE_BIN_PROBE_SUCCESS_TTL_MS,
       failedProbeCount: 0,
       bins: nextBins,
     });
@@ -634,7 +622,10 @@ export function getRemoteSkillEligibility(options?: {
       bins.add(bin);
     }
   }
-  const labels = macNodes.map((node) => node.displayName ?? node.nodeId).filter(Boolean);
+  const labels = macNodes
+    .map((node) => node.displayName ?? node.nodeId)
+    .filter(Boolean)
+    .toSorted();
   const note =
     options?.advertiseExecNode === false
       ? undefined
@@ -664,7 +655,6 @@ export async function refreshRemoteBinsForConnectedNodes(cfg: OpenClawConfig) {
         cfg,
       });
     } catch (err) {
-      // A failed node must not abort refreshes for the remaining connected nodes.
       log.warn(`failed to refresh remote bins for ${describeNode(node.nodeId)}: ${String(err)}`);
     }
   }

@@ -118,26 +118,13 @@ async function normalizeRow(
           sessionId: current.entry.sessionId,
           ...(requester.kind === "session-key" ? { sessionKey: current.sessionKey } : {}),
         });
-        let unknownLifecycle = false;
-        assignments = assignments.filter((assignment) => {
-          if (
-            currentKey !== entry.key ||
-            assignment.owner.sessionId !== current.entry.sessionId ||
-            assignment.owner.connectionFingerprint !== fingerprint
-          ) {
-            return false;
-          }
-          if (!assignment.owner.lifecycleRevision || !current.entry.lifecycleRevision) {
-            unknownLifecycle = true;
-            return true;
-          }
-          return assignment.owner.lifecycleRevision === current.entry.lifecycleRevision;
-        });
-        if (unknownLifecycle) {
-          warnings.push(
-            `Preserved Codex assignments with unknown lifecycle evidence in ${entry.key}.`,
-          );
-        }
+        assignments = assignments.filter(
+          (assignment) =>
+            currentKey === entry.key &&
+            assignment.owner.sessionId === current.entry.sessionId &&
+            assignment.owner.connectionFingerprint === fingerprint &&
+            assignment.owner.lifecycleRevision === current.entry.lifecycleRevision,
+        );
       } else {
         warnings.push(
           `Preserved Codex assignments with unknown requester evidence in ${entry.key}.`,
@@ -212,11 +199,8 @@ async function* inspect(params: Params) {
     let evidence: IdentityEvidence[] = [];
     if (requested.length && params.context.readSessionIdentityEvidenceBatch) {
       try {
-        // The host verifies each legacy source once within this bounded page.
         evidence = await params.context.readSessionIdentityEvidenceBatch(requested);
-      } catch {
-        // Missing evidence preserves every affected row with its existing warning.
-      }
+      } catch {}
     }
     let evidenceIndex = 0;
     for (const row of prepared) {
@@ -233,7 +217,6 @@ async function* inspect(params: Params) {
       return;
     }
     after = rows.at(-1)?.key;
-    // Synchronous evidence reads and settled promises must still admit timers and owner messages.
     await nextTurn();
   }
 }

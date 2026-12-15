@@ -1,4 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { getConfigResolutionFacts } from "./resolution-facts.js";
 import {
   captureRuntimeConfigWithSource,
   getPublishedRuntimeConfigSource,
@@ -8,7 +10,8 @@ import { getRuntimeConfigSnapshot, getRuntimeConfigSourceSnapshot } from "./runt
 import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
 import type { OpenClawConfig } from "./types.js";
 
-/** Captures runtime and authored values together for one admitted preparation generation. */
+const immutableCaptures = new WeakMap<OpenClawConfig, OpenClawConfig>();
+
 export function captureRuntimeConfig(config: OpenClawConfig): OpenClawConfig {
   if (config === getRuntimeConfigSnapshot()) {
     return getRuntimeConfigSnapshot({ capture: true })!;
@@ -16,10 +19,19 @@ export function captureRuntimeConfig(config: OpenClawConfig): OpenClawConfig {
   if (getRuntimeConfigCapture(config)) {
     return config;
   }
-  return captureRuntimeConfigWithSource(config, projectConfigOntoRuntimeSourceSnapshot(config));
+  const source = projectConfigOntoRuntimeSourceSnapshot(config);
+  const reusable = config === source && isDeeplyFrozenPlainData(config);
+  const previous = reusable ? immutableCaptures.get(config) : undefined;
+  if (previous && getConfigResolutionFacts(previous) === getConfigResolutionFacts(config)) {
+    return previous;
+  }
+  const captured = captureRuntimeConfigWithSource(config, source);
+  if (reusable) {
+    immutableCaptures.set(config, captured);
+  }
+  return captured;
 }
 
-/** Projects a runtime-derived config back onto the active authored source snapshot. */
 export function projectConfigOntoRuntimeSourceSnapshot(config: OpenClawConfig): OpenClawConfig {
   const captured = getRuntimeConfigCapture(config);
   if (captured) {
@@ -60,7 +72,6 @@ export function projectConfigOntoRuntimeSourceSnapshot(config: OpenClawConfig): 
   ) as OpenClawConfig;
 }
 
-/** Projects partial legacy inputs without persisting deleted runtime-only parents. */
 export function projectLegacyRuntimeConfigWrite(
   config: OpenClawConfig,
   runtimeSnapshot = getRuntimeConfigSnapshot(),
@@ -69,7 +80,6 @@ export function projectLegacyRuntimeConfigWrite(
   if (!runtimeSnapshot || !sourceSnapshot) {
     return config;
   }
-  // Legacy partial writes alone omit parents created only by removing runtime defaults.
   return (asOptionalRecord(
     projectRuntimeChangesOntoSource(sourceSnapshot, runtimeSnapshot, config, {
       pruneUnauthoredDeletions: true,

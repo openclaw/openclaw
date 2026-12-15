@@ -70,6 +70,41 @@ function createProjectionFixture(
 }
 
 describe("plugin inventory install health", () => {
+  it("reports the reinstall command for a disabled bundled plugin with a missing install path", async () => {
+    const root = tempDirs.make("missing-bundled-install-");
+    const pluginId = "bundled-demo";
+    const bundledDir = path.join(root, "bundled");
+    const pluginDir = path.join(bundledDir, pluginId);
+    fs.mkdirSync(pluginDir, { recursive: true });
+    createColdPluginFixture({ rootDir: pluginDir, pluginId });
+    const env = {
+      ...createColdPluginHermeticEnv(root, { bundledPluginsDir: bundledDir }),
+      OPENCLAW_STATE_DIR: path.join(root, "state"),
+    };
+    const config = { plugins: { entries: { [pluginId]: { enabled: false } } } };
+    const installPath = path.join(root, "old", "dist", "extensions", pluginId);
+    await refreshPluginRegistry({
+      config,
+      env,
+      reason: "manual",
+      installRecords: { [pluginId]: { source: "path", installPath } },
+    });
+
+    const status = buildPluginRegistrySnapshotReport({ config, env });
+    const management = await listManagedPlugins({ config, env, officialCatalog: { entries: [] } });
+    for (const report of [status, management]) {
+      expect(report.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: "plugin-install-path-missing",
+          level: "warn",
+          pluginId,
+          source: installPath,
+          fixHint: `openclaw plugins install --bundled ${pluginId}`,
+        }),
+      );
+    }
+  });
+
   it.skipIf(process.platform === "win32")(
     "reports a blocked linked path without missing-metadata or reinstall diagnostics",
     () => {

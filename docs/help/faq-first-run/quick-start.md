@@ -21,15 +21,17 @@ where to run the Gateway see
     ```
 
     The installer starts guided onboarding for you, so there is no separate
-    onboarding command to run. When onboarding finishes, press **Ctrl+C** to
-    stop the foreground Gateway and install the background service:
+    onboarding command to run. If you answered no to Quick start's background
+    question, press **Ctrl+C** to stop the foreground Gateway, install the
+    background service, and wait for it to be ready:
 
     ```bash
     openclaw gateway install
+    openclaw gateway start
     ```
 
     Prefer the classic step-by-step wizard and a service install in one
-    command? Run `openclaw onboard --install-daemon` instead of the two
+    command? Run `openclaw onboard --install-daemon` instead of the
     commands above. That flag selects the classic flow, so you do not see the
     guided **Quick start** and **Custom setup** choice.
 
@@ -195,8 +197,10 @@ where to run the Gateway see
   </Accordion>
 
   <Accordion title="It is stuck on wake up my friend / onboarding will not hatch. What now?">
-    That screen depends on the Gateway being reachable and authenticated. The TUI also sends
-    "Wake up, my friend!" automatically on first hatch when a model provider is configured. If
+    That screen depends on the Gateway being reachable and authenticated. On a fresh
+    single-agent setup, the TUI opens **🦞 Welcome to OpenClaw** without sending a message.
+    When the welcome isn't available, the TUI can still send "Wake up, my friend!"
+    to start the first chat. If
     you skipped model/auth setup, onboarding shows a "Model auth missing" note and opens the
     TUI without sending anything — add a provider by running `openclaw onboard` again.
     That is the one command for changing the model provider or its authentication.
@@ -491,8 +495,8 @@ where to run the Gateway see
 
     - **Quick start** detects the AI access you already have, waits for you to
       choose a connection, verifies that one choice with a real completion,
-      prepares the agent workspace, and then starts the Gateway in the
-      foreground and opens the browser dashboard. It uses the default agent
+      prepares the agent workspace, offers to keep the Gateway running in the
+      background, and opens the browser dashboard. It uses the default agent
       name `main` and full access, and skips memory import and app
       recommendations. Choose **Skip for now** in the picker to prepare the
       local baseline and exit without starting the Gateway or AI chat.

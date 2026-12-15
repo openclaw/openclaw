@@ -2,17 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { WorkerResourceReceipt } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/** Azure Sandbox status carries provider-observed identity labels, not local inventory guesses. */
 export function readCrabboxResourceReceipt(
   value: Record<string, unknown>,
 ): WorkerResourceReceipt | undefined {
   if (value.provider !== "azure-sandbox") {
     return undefined;
-  }
-  if (value.retention !== undefined) {
-    throw new Error(
-      "Retained Crabbox allocations require the session-disk lifecycle; adoption refused",
-    );
   }
   const labels = isRecord(value.labels) ? value.labels : {};
   const fields = {
@@ -34,7 +28,6 @@ export function readCrabboxResourceReceipt(
       field.length > 2048 ||
       /\p{Cc}/u.test(field)
     ) {
-      // Deleted/legacy observations need not carry labels; they cannot qualify a live resource.
       return undefined;
     }
     identity[key] = field;

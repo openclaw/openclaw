@@ -60,8 +60,6 @@ async function resolveControlUiDistIndexPath(opts: { moduleUrl?: string }): Prom
   }
   const entrypointCandidates = resolveControlUiEntrypointPaths(argv1);
 
-  // Case 1: entrypoint is directly inside dist/ (e.g., dist/entry.js).
-  // Include symlink-resolved argv1 so global wrappers (e.g. Bun) still map to dist/control-ui.
   for (const entrypoint of entrypointCandidates) {
     const distDir = path.dirname(entrypoint);
     if (path.basename(distDir) === "dist") {
@@ -122,15 +120,12 @@ export function resolveControlUiRootSync(opts: ControlUiRootResolveOptions = {})
     cwd,
   });
 
-  // Support legacy packaged runtimes that place assets alongside the executable.
   addCandidate(execPath ? path.join(path.dirname(execPath), "control-ui") : null);
   if (moduleDir) {
-    // Bundle, nested Gateway bundle, then source Gateway module.
     for (const relative of ["control-ui", "../control-ui", "../../dist/control-ui"]) {
       addCandidate(path.join(moduleDir, relative));
     }
   }
-  // Keep the lexical launcher before its target for symlinked global wrappers.
   for (const entrypoint of entrypointPaths) {
     const directory = path.dirname(entrypoint);
     addCandidate(path.join(directory, "dist", "control-ui"));
@@ -213,8 +208,6 @@ function inspectControlUiAssetHealth(
     }
     return { kind: "missing-index", indexPath };
   }
-  // Route templates are mutually exclusive. Inspect the same documents the
-  // Gateway serves, retaining the reference limit and integrity checks per page.
   const documents = new Set(
     ([null, "chat", "new"] as const).map((route) => selectControlUiRoutePreloads(html, route)),
   );
@@ -246,8 +239,6 @@ function inspectControlUiAssetHealth(
   const publicAssetBuildId = new RegExp(
     `${CONTROL_UI_BUILD_ID_ATTRIBUTE}="([a-zA-Z0-9._-]{1,161})"`,
   ).exec(html)?.[1];
-  // Vite appends a public-file digest to the runtime ID; the cache namespace
-  // must not substitute for the identity used by same-origin admission.
   const buildId = publicAssetBuildId?.match(/^([a-zA-Z0-9._-]{1,96})-[a-f0-9]{64}$/u)?.[1] ?? null;
   if (expectedBuildId && buildId !== "dev" && buildId !== expectedBuildId) {
     return { kind: "stale", indexPath, buildId };
@@ -271,7 +262,6 @@ function summarizeCommandOutput(text: string): string | undefined {
   if (!lines.length) {
     return undefined;
   }
-  // Keep the error and its context, not a warning preamble or a stack/object tail.
   const errorIndex = lines.findIndex((line) =>
     /^(?:\[[^\]]+\]\s*)?(?:\w*error|fatal)\b/iu.test(line),
   );
@@ -321,8 +311,6 @@ export async function ensureControlUiAssetsBuilt(
         root !== null && fs.existsSync(path.join(root, "ui", "vite.config.ts")),
     ) ?? null;
   const indexPath = repoRoot ? resolveControlUiDistIndexPathForRoot(repoRoot) : null;
-  // Only the selected source tree owns its output. A healthy checkout beside a
-  // damaged app's Resources directory cannot repair the assets that app serves.
   if (
     !repoRoot ||
     !indexPath ||
@@ -367,6 +355,7 @@ export async function ensureControlUiAssetsBuilt(
     build = await runCommandWithTimeout([process.execPath, uiScript, "build"], {
       cwd: repoRoot,
       timeoutMs: CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS,
+      killGraceMs: 15_000,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
   } catch (error) {

@@ -1,5 +1,7 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
+import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
+import type { ChatComposerSnapshot } from "../session-message-cache.ts";
 
 const CHAT_MODEL_PROVIDER_GROUP_ALIASES: Readonly<Record<string, string>> = {
   "google-gemini-cli": "google",
@@ -17,8 +19,6 @@ export function normalizeChatModelProviderGroupId(provider: string): string {
 export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
   const qualified = new Map<string, ModelCatalogEntry[]>();
   const ids = new Map<string, ModelCatalogEntry[]>();
-  // Keep source order and duplicate rows: display metadata prefers the first
-  // canonical entry, while a raw id is unambiguous only with exactly one row.
   for (const entry of catalog) {
     const id = entry.id.trim().toLowerCase();
     const key = `${normalizeChatModelProviderId(entry.provider)}/${id}`;
@@ -96,4 +96,27 @@ export function resolveChatModelPickerLabel(
     ...(entry.runtimeChoices ?? []).map((choice) => choice.agentRuntime.id),
   ]);
   return runtimeIds.has("openclaw") && runtimeIds.has("codex") ? `${label} codex` : label;
+}
+
+export function resolveChatModelSnapshot(
+  saved: ChatComposerSnapshot | undefined,
+  sessionKey: string,
+) {
+  const catalogState: ChatModelCatalogState = { hasSnapshot: true, status: "offline" };
+  return saved
+    ? {
+        catalog: [saved],
+        catalogState,
+        thinkingSession: { ...saved, model: saved.id, modelProvider: saved.provider },
+        session: {
+          key: sessionKey,
+          kind: "direct" as const,
+          updatedAt: 0,
+          model: saved.id,
+          modelProvider: saved.provider,
+          modelOverrideSource: "user" as const,
+          ...saved.contextWindowDisplay,
+        },
+      }
+    : undefined;
 }

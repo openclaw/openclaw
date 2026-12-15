@@ -99,7 +99,7 @@ describe("ACP routed delivery custody", () => {
           })
           .mockResolvedValueOnce({ ok: true, delivered: true });
       }
-      const coordinator = createVisibleChatAcpCoordinator(
+      const coordinator = await createVisibleChatAcpCoordinator(
         createAcpTestConfig(),
         dispatcher,
         routed,
@@ -136,7 +136,7 @@ describe("ACP routed delivery custody", () => {
       const dispatcher = createReplyDispatcher({
         deliver: async () => ({ visibleReplySent: true }),
       });
-      const coordinator = createVisibleChatAcpCoordinator(
+      const coordinator = await createVisibleChatAcpCoordinator(
         createAcpTestConfig({ tts: { auto: "always" } }),
         dispatcher,
         routed,
@@ -167,7 +167,7 @@ describe("ACP routed delivery custody", () => {
   );
 
   it("keeps an explicit runtime final canonical when its caption is retried", async () => {
-    const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig());
+    const coordinator = await createVisibleChatAcpCoordinator(createAcpTestConfig());
     await coordinator.deliver("block", { text: "Earlier block." }, { skipTts: true });
     deliveryMocks.routeReply
       .mockResolvedValueOnce({
@@ -221,7 +221,7 @@ describe("ACP routed delivery custody", () => {
         queueCustody,
         error: "later chunk failed",
       });
-      const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig());
+      const coordinator = await createVisibleChatAcpCoordinator(createAcpTestConfig());
 
       await expect(
         coordinator.deliver("final", { text: "hello" }, { skipTts: true }),
@@ -235,61 +235,32 @@ describe("ACP routed delivery custody", () => {
     },
   );
 
-  it.each([{ ok: true, queueCustody: undefined, ambiguous: true }] as const)(
-    "handles pending TTS before caption fallback with custody=$queueCustody and ambiguous=$ambiguous",
-    async ({ ok, queueCustody, ambiguous }) => {
-      deliveryMocks.routeReply.mockResolvedValueOnce({
-        ok,
-        delivered: false,
-        queueCustody,
-        ambiguous,
-      });
-      const dispatcher = createDispatcher();
-      const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig(), dispatcher);
-      const payload = markReplyPayloadAsTtsSupplement({
-        text: "hello",
-        mediaUrl: "/tmp/openclaw-media/acp-tts.ogg",
-        audioAsVoice: true,
-      });
-
-      await expect(coordinator.deliver("final", payload, { skipTts: true })).resolves.toBe(true);
-      await coordinator.settleVisibleText();
-
-      expect(deliveryMocks.routeReply).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ payload, replyKind: "final" }),
+  it.each([
+    { outcome: "pending ambiguous", pending: true, provenUnsent: false },
+    { outcome: "released without proof", pending: false, provenUnsent: false },
+    { outcome: "released with no-send proof", pending: false, provenUnsent: true },
+  ])(
+    "retries a TTS caption only with no-send proof: $outcome",
+    async ({ pending, provenUnsent }) => {
+      deliveryMocks.routeReply.mockResolvedValueOnce(
+        pending
+          ? { ok: true, delivered: false, queueCustody: undefined, ambiguous: true }
+          : {
+              ok: false,
+              delivered: false,
+              queueCustody: "released",
+              error: "voice delivery failed",
+              ...(provenUnsent
+                ? {
+                    cause: new PlatformMessageNotDispatchedError("voice rejected before dispatch", {
+                      cause: undefined,
+                    }),
+                  }
+                : {}),
+            },
       );
-      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-      expect(coordinator.hasDeliveredFinalReply()).toBe(false);
-      expect(coordinator.hasDeliveredFinalTtsMedia()).toBe(false);
-      expect(coordinator.hasDeliveredVisibleText()).toBe(false);
-      expect(coordinator.hasFailedVisibleTextDelivery()).toBe(false);
-      expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 })).toEqual({
-        tool: 0,
-        block: 0,
-        final: 0,
-      });
-      await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
-    },
-  );
-
-  it.each([true, false])(
-    "retries released TTS only with no-send proof, provenUnsent=%s",
-    async (provenUnsent) => {
-      deliveryMocks.routeReply.mockResolvedValueOnce({
-        ok: false,
-        delivered: false,
-        queueCustody: "released",
-        error: "voice delivery failed",
-        ...(provenUnsent
-          ? {
-              cause: new PlatformMessageNotDispatchedError("voice rejected before dispatch", {
-                cause: undefined,
-              }),
-            }
-          : {}),
-      });
       const dispatcher = createDispatcher();
-      const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig(), dispatcher);
+      const coordinator = await createVisibleChatAcpCoordinator(createAcpTestConfig(), dispatcher);
       const payload = markReplyPayloadAsTtsSupplement({
         text: "hello",
         mediaUrl: "/tmp/openclaw-media/acp-tts.ogg",
@@ -298,6 +269,9 @@ describe("ACP routed delivery custody", () => {
 
       await expect(coordinator.deliver("final", payload, { skipTts: true })).resolves.toBe(true);
 
+      if (pending) {
+        await coordinator.settleVisibleText();
+      }
       if (!provenUnsent) {
         expect(deliveryMocks.routeReply).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ payload, replyKind: "final" }),
@@ -306,6 +280,9 @@ describe("ACP routed delivery custody", () => {
         expect(coordinator.hasDeliveredFinalReply()).toBe(false);
         expect(coordinator.hasDeliveredFinalTtsMedia()).toBe(false);
         expect(coordinator.hasDeliveredVisibleText()).toBe(false);
+        if (pending) {
+          expect(coordinator.hasFailedVisibleTextDelivery()).toBe(false);
+        }
         expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 })).toEqual({
           tool: 0,
           block: 0,
@@ -345,7 +322,7 @@ describe("ACP routed delivery custody", () => {
         delivered: false,
         queueCustody: "held",
       });
-      const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig());
+      const coordinator = await createVisibleChatAcpCoordinator(createAcpTestConfig());
       await expect(
         coordinator.deliver("block", { text: "Working on it.", ...classification }),
       ).resolves.toBe(true);
@@ -380,7 +357,11 @@ describe("ACP direct identityless delivery", () => {
         });
       },
     });
-    const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig(), dispatcher, false);
+    const coordinator = await createVisibleChatAcpCoordinator(
+      createAcpTestConfig(),
+      dispatcher,
+      false,
+    );
     for (const text of ["uncovered", "pending"]) {
       await coordinator.deliver("block", { text }, { skipTts: true });
     }
@@ -410,7 +391,7 @@ describe("ACP partial direct delivery", () => {
         throw failure;
       },
     });
-    const coordinator = createAcpDispatchDeliveryCoordinator({
+    const coordinator = await createAcpDispatchDeliveryCoordinator({
       preparedTtsPreferences: {},
       cfg: createAcpTestConfig(),
       ctx: buildTestCtx({ Provider: "visiblechat", Surface: "visiblechat" }),
@@ -453,7 +434,7 @@ it("releases outer cancellation while retaining admitted final ownership and tra
       return { visibleReplySent: false, finalization: finalization.promise };
     },
   });
-  const coordinator = createVisibleChatAcpCoordinator(
+  const coordinator = await createVisibleChatAcpCoordinator(
     createAcpTestConfig(),
     dispatcher,
     false,

@@ -28,8 +28,6 @@ export function readInterceptedNativePatchInput(
   }
   const lines = command.replace(/\r\n?/gu, "\n").split("\n");
   const patchStart = lines.indexOf("*** Begin Patch");
-  // Nested heredocs and shell expansion can hide extra commands. Trust only
-  // a top-level patch, an inert cd, and a single-quoted matching delimiter.
   const invocation =
     /^[\t ]*(?:cd[\t ]+(?:'([^'\n]+)'|([A-Za-z0-9_./-]+))[\t ]+&&[\t ]+)?apply_patch[\t ]*<<-?[\t ]*'([^'\n]+)'[\t ]*$/u.exec(
       lines[0] ?? "",
@@ -59,8 +57,6 @@ export function projectCodexToolActivity(
   meta?: string,
 ) {
   const name = itemName(item) ?? auditNativeToolName(item);
-  // Semantic summaries are optional. Keep large recorded commands intact in the card,
-  // without repeatedly shell-parsing them while fitting native history pages.
   const summarizeArgs = !(
     phase === "history" &&
     item.type === "commandExecution" &&
@@ -75,7 +71,6 @@ export function projectCodexToolActivity(
         : unknownItemStatus(item)
           ? "unknown"
           : itemStatus(item);
-  // Recorded terminal facts can establish an outcome without claiming current liveness.
   if (phase === "history" && status !== "blocked") {
     if (
       item.error != null ||
@@ -92,7 +87,6 @@ export function projectCodexToolActivity(
         toolCallId: item.id,
         name,
         phase: phase === "history" ? "result" : phase,
-        // Native dynamic items retain requested args, not host-hook execution facts.
         args: item.type === "dynamicToolCall" || !summarizeArgs ? undefined : itemToolArgs(item),
         meta: meta ?? (phase === "history" && summarizeArgs ? itemMeta(item) : undefined),
         status: status === "cancelled" ? "failed" : status,
@@ -109,8 +103,6 @@ export function isNativePostToolUseRelayItem(item: CodexThreadItem): boolean {
 }
 
 export function shouldSuppressChannelProgressForItem(item: CodexThreadItem): boolean {
-  // Dynamic OpenClaw tool requests are emitted at the item/tool/call request
-  // boundary. Re-emitting item notifications can duplicate start/result progress.
   return isProjectedNativeToolItem(item) || item.type === "dynamicToolCall";
 }
 
@@ -333,7 +325,7 @@ function itemObservedOutputText(
   outputTextByItem?: ReadonlyMap<string, string>,
 ): string | undefined {
   if (item.type === "commandExecution") {
-    return item.aggregatedOutput ?? outputTextByItem?.get(item.id);
+    return item.aggregatedOutput ?? outputTextByItem?.get(item.id) ?? "";
   }
   if (item.type === "dynamicToolCall") {
     return collectDynamicToolContentText(item.contentItems);

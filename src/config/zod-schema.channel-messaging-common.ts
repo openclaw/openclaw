@@ -17,13 +17,9 @@ import {
 export { ChannelBotLoopProtectionSchema } from "./zod-schema.channel-bot-loop.js";
 
 export const UnifiedStreamingModeSchema = z.enum(["off", "partial", "block", "progress"]);
-/** Shared DM switches; channels can specialize their group identifier validator. */
 export const ChannelGroupDmSchema = z.strictObject({
-  /** If false, ignore incoming DMs. Default: true. */
   enabled: z.boolean().optional(),
-  /** Allow group DMs. Default: false. */
   groupEnabled: z.boolean().optional(),
-  /** Optional allowlist for group DM channels (ids or slugs). */
   groupChannels: z.array(z.union([z.string(), z.number()])).optional(),
 });
 export const ChannelThreadBindingsSchema = z.strictObject({
@@ -64,14 +60,11 @@ const CommonStreamingSchema = ChannelDeliveryStreamingConfigSchema.optional();
 const CommonMediaMaxMbSchema = z.number().positive().optional();
 const CommonReplyToModeSchema = ReplyToModeSchema.optional();
 
-// Defaults belong only to the channel root: materializing them on an account
-// shadows explicit root policy, while removing them entirely can fail open.
 const ChannelAccountPolicyDefaults = {
   dmPolicy: DmPolicySchema.optional().default("pairing"),
   groupPolicy: GroupPolicySchema.optional().default("allowlist"),
 };
 
-/** Canonical optional account contract shared by bundled messaging channels. */
 export const CommonChannelAccountSchema = z.strictObject({
   name: z.string().optional(),
   capabilities: CommonCapabilitiesSchema,
@@ -98,7 +91,6 @@ export const CommonChannelAccountSchema = z.strictObject({
 
 type CommonChannelAccountField = keyof typeof CommonChannelAccountSchema.shape;
 
-/** Build optional account leaves and separate root-only policy defaults. */
 export function buildChannelAccountSchemaParts<
   TCapabilities extends ZodTypeAny = typeof CommonCapabilitiesSchema,
   TAllowFrom extends z.ZodType<Array<string | number> | undefined> = typeof CommonIdListSchema,
@@ -147,7 +139,6 @@ export function buildChannelAccountSchemaParts<
 export const ChannelDangerouslyAllowNameMatchingSchema = z.boolean().optional();
 export const ChannelSendReadReceiptsSchema = z.boolean().optional();
 
-/** Build the shared allowBots leaf without widening boolean-only channels. */
 type ChannelAllowBotsSchema<TAllowMentions extends boolean | undefined> =
   TAllowMentions extends true
     ? z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodLiteral<"mentions">]>>
@@ -163,7 +154,6 @@ export function buildChannelAllowBotsSchema<
   return schema as ChannelAllowBotsSchema<TAllowMentions>;
 }
 
-/** Build native exec-approval routing with channel-specific approver ids and extras. */
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- A keyless Zod shape preserves named fields without a string index signature.
 export function buildChannelExecApprovalsSchema<T extends ZodRawShape = Record<never, never>>(
   approverSchema: ZodTypeAny,
@@ -205,7 +195,6 @@ type ChannelReactionShape<TOptions extends ChannelReactionShapeOptions> = ZodRaw
     : object) &
   (TOptions["ackReaction"] extends ZodTypeAny ? { ackReaction: TOptions["ackReaction"] } : object);
 
-/** Build the repeated reaction leaves while retaining each channel's exact enum. */
 export function buildChannelReactionShape<const TOptions extends ChannelReactionShapeOptions>(
   options: TOptions,
 ): ChannelReactionShape<TOptions> {

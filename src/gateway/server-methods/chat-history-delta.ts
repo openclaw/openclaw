@@ -29,6 +29,7 @@ import {
   type SessionMessageProjectionState,
 } from "../session-transcript-message.js";
 import type { SubagentCoordinationDisplayResolver } from "../session-transcript-read.types.js";
+import type { ChatHistoryMessageProjector } from "./chat-history-pages.js";
 
 const CHAT_HISTORY_DELTA_MAX_EVENTS = 200;
 const CHAT_HISTORY_DELTA_MAX_BYTES = 1_000_000;
@@ -56,6 +57,7 @@ function chatHistoryDeltaLimits(params: ChatHistoryDeltaParams) {
 export async function readChatHistoryDelta(
   params: ChatHistoryDeltaParams & { incognito?: boolean },
   signal?: AbortSignal,
+  displayProjector?: ChatHistoryMessageProjector,
 ) {
   signal?.throwIfAborted();
   const memory = captureSessionActorTranscriptRead(params.scope, signal);
@@ -76,7 +78,12 @@ export async function readChatHistoryDelta(
         ),
       );
     }
-    const result = await projectChatHistoryDelta(params, delta, readers.subagentCoordination);
+    const result = await projectChatHistoryDelta(
+      params,
+      delta,
+      readers.subagentCoordination,
+      displayProjector,
+    );
     signal?.throwIfAborted();
     memory.assertCurrent();
     return result;
@@ -109,6 +116,7 @@ export async function readChatHistoryDelta(
       result.subagentCoordination,
       result.assertCurrent,
     ),
+    displayProjector,
   );
 }
 
@@ -116,19 +124,23 @@ async function projectChatHistoryDelta(
   params: ChatHistoryDeltaParams,
   result: SessionTranscriptDisplayDeltaResult,
   subagentCoordination: SubagentCoordinationDisplayResolver,
+  displayProjector?: ChatHistoryMessageProjector,
 ) {
   const maxBytes = Math.min(params.maxBytes ?? Infinity, CHAT_HISTORY_DELTA_MAX_BYTES);
   subagentCoordination.assertCurrent?.();
   if (!isAppendOnlySessionHistoryDelta(result)) {
     return { kind: "reset" as const };
   }
-  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
-    result.events.flatMap((row) =>
-      row.messageSeq === undefined
-        ? []
-        : [projectTranscriptEntryMessage(row.event, row.messageSeq, row.displayPosition)],
-    ),
+  const entryMessages = result.events.map((row) =>
+    row.messageSeq === undefined
+      ? undefined
+      : projectTranscriptEntryMessage(row.event, row.messageSeq, row.displayPosition),
   );
+  const displayed = displayProjector
+    ? await displayProjector.project(entryMessages)
+    : entryMessages;
+  subagentCoordination.assertCurrent?.();
+  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(entryMessages);
   subagentCoordination.assertCurrent?.();
   let projectionState: SessionMessageProjectionState = {
     assistantErrorPending: false,
@@ -139,21 +151,16 @@ async function projectChatHistoryDelta(
   );
   const messages: Record<string, unknown>[] = [];
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
-  // Include array brackets and separators without serializing the whole page.
   let messagesBytes = 2;
   const envelopeBytes =
     result.events.length > 1
       ? createChatHistoryDeltaByteCounter(params.sessionSnapshot)
       : undefined;
-  for (const row of result.events) {
+  for (const [index, row] of result.events.entries()) {
     if (row.messageSeq === undefined) {
       continue;
     }
-    const entryMessage = projectTranscriptEntryMessage(
-      row.event,
-      row.messageSeq,
-      row.displayPosition,
-    );
+    const entryMessage = asOptionalRecord(displayed[index]);
     if (!entryMessage) {
       continue;
     }
@@ -162,11 +169,9 @@ async function projectChatHistoryDelta(
       asOptionalRecord(asOptionalRecord(entryMessage)?.openclawDeliveryMirror)?.kind ===
         "channel-final"
     ) {
-      // Mirror suppression needs the preceding reply, which can be before this cursor.
       return { kind: "reset" as const };
     }
     if (isAssistantTtsSupplementMessage(entryMessage)) {
-      // Full history owns merging audio into a reply that can precede this cursor.
       return { kind: "reset" as const };
     }
     const messageId = asOptionalRecord(row.event)?.id;
@@ -191,8 +196,6 @@ async function projectChatHistoryDelta(
       return { kind: "reset" as const };
     }
     projectionState = projected.projectionState;
-    // Recovery can remove this row from history, which an append-only delta cannot express.
-    // Keep the last accepted cursor before the error and let a full tail own reconciliation.
     if (projectionState.assistantErrorPending) {
       return { kind: "reset" as const };
     }

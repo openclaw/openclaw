@@ -3,16 +3,18 @@ import {
   isNativeHookRelayBridgeStaleRegistrationError,
   renderNativeHookRelayUnavailableResponse,
 } from "../agents/harness/native-hook-relay-client.js";
+import { NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD } from "../agents/harness/native-hook-relay-constants.js";
 import { invokeRemoteNativeHookRelay } from "../agents/harness/native-hook-relay-remote-client.js";
 import type { NativeHookRelayProcessResponse } from "../agents/harness/native-hook-relay-types.js";
+import { isJsonObject } from "../agents/harness/native-hook-relay-utils.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { ADMIN_SCOPE } from "../gateway/operator-scopes.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
 
 const MAX_NATIVE_HOOK_STDIN_BYTES = 1024 * 1024;
+const MAX_INEXACT_NUMBER_PATHS_LENGTH = 64 * 1024;
 
-/** User-facing flags for the native hook relay command. */
 export type NativeHookRelayCliOptions = Partial<
   Record<(typeof NATIVE_HOOK_RELAY_VALUE_FLAGS)[keyof typeof NATIVE_HOOK_RELAY_VALUE_FLAGS], string>
 >;
@@ -37,7 +39,6 @@ class NativeHookRelayDeadlineError extends Error {
   }
 }
 
-/** Parse and run the internal native relay directly from the process argument vector. */
 export async function runNativeHookRelayCliFromArgv(argv: string[]): Promise<number> {
   const relayIndex = argv.findIndex((arg, index) => arg === "relay" && argv[index - 1] === "hooks");
   if (relayIndex < 0) {
@@ -61,7 +62,6 @@ export async function runNativeHookRelayCliFromArgv(argv: string[]): Promise<num
   return await runNativeHookRelayCli(opts);
 }
 
-/** Run one native hook relay invocation from stdin JSON to stdout/stderr response streams. */
 export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Promise<number> {
   const { stdin, stdout, stderr } = process;
   const provider = readRequiredOption(opts.provider, "provider");
@@ -99,19 +99,25 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
     let rawPayload: unknown;
     try {
       const rawInput = await readStreamText(stdin, MAX_NATIVE_HOOK_STDIN_BYTES, deadline);
-      rawPayload = rawInput.trim() ? JSON.parse(rawInput) : null;
+      if (!rawInput.trim()) {
+        rawPayload = null;
+      } else {
+        rawPayload =
+          event === "pre_tool_use" ? parsePreToolUseStdin(rawInput) : JSON.parse(rawInput);
+      }
     } catch (error) {
       if (isNativeHookRelayDeadlineError(error)) {
         return timedOut(error);
       }
       writeText(stderr, formatRelayCliError("failed to read native hook input", error));
-      return 1;
+      return unavailable(
+        "Native hook input could not be read; shorten or split tool input and retry",
+      );
     }
 
     try {
       const remoteCredential = opts.remoteCredential;
       if (remoteCredential) {
-        // Dedicated mode never falls back to local storage or operator credentials.
         return writeResponse(
           await withNativeHookRelayDeadline(deadline, () =>
             invokeRemoteNativeHookRelay(
@@ -145,8 +151,6 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
         ) {
           throw error;
         }
-        // Fall through to the gateway path for embedded/local gateway cases and
-        // older registrations that predate the direct relay bridge.
       }
       const response = await withNativeHookRelayDeadline(deadline, () =>
         callGatewayLazy<NativeHookRelayProcessResponse>({
@@ -168,6 +172,42 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
   } finally {
     deadline.dispose();
   }
+}
+
+function parsePreToolUseStdin(rawInput: string): unknown {
+  const inexactKeys = new Map<object, Set<string>>();
+  const payload: unknown = JSON.parse(
+    rawInput,
+    function (this: object, key, value: unknown, context?: { source?: string }) {
+      if (typeof value === "number" && context?.source !== JSON.stringify(value)) {
+        inexactKeys.set(this, (inexactKeys.get(this) ?? new Set()).add(key));
+      }
+      return value;
+    },
+  );
+  if (!isJsonObject(payload)) {
+    return payload;
+  }
+  const paths: string[][] = [];
+  const collectPaths = (value: unknown, path: string[]) => {
+    if (value === null || typeof value !== "object") {
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (inexactKeys.get(value)?.has(key)) {
+        paths.push([...path, key]);
+      } else {
+        collectPaths(child, [...path, key]);
+      }
+    }
+  };
+  collectPaths(payload.tool_input, []);
+  const serializedPaths = JSON.stringify(paths);
+  return {
+    ...payload,
+    [NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD]:
+      serializedPaths.length <= MAX_INEXACT_NUMBER_PATHS_LENGTH ? serializedPaths : null,
+  };
 }
 
 async function callGatewayLazy<T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> {
@@ -229,13 +269,14 @@ function formatRelayCliError(prefix: string, error: unknown): string {
 
 function createNativeHookRelayDeadline(timeoutMs: number) {
   const controller = new AbortController();
+  const expiresAtMs = timeoutMs;
   const timer = setSafeTimeout(
     () => controller.abort(new NativeHookRelayDeadlineError(timeoutMs)),
-    timeoutMs,
+    expiresAtMs - performance.now(),
   );
   timer.unref?.();
   return {
-    expiresAtMs: performance.now() + timeoutMs,
+    expiresAtMs,
     signal: controller.signal,
     timeoutMs,
     dispose: () => clearTimeout(timer),
@@ -260,13 +301,10 @@ async function withNativeHookRelayDeadline<T>(
 ): Promise<T> {
   remainingNativeHookRelayDeadlineMs(deadline);
   try {
-    // The deadline aborts the actual transport. Join its socket/worker cleanup
-    // before emitting a response; a losing Promise.race branch is still live work.
     const result = await run();
     remainingNativeHookRelayDeadlineMs(deadline);
     return result;
   } catch (error) {
-    // Promise reactions may precede an overdue timer after an event-loop stall.
     remainingNativeHookRelayDeadlineMs(deadline);
     throw error;
   }

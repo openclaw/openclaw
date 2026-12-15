@@ -14,6 +14,7 @@ import { getMatrixRuntime } from "../../runtime.js";
 import {
   readMatrixIdbSnapshotOwnerGeneration,
   sealMatrixIdbSnapshotOwnerGeneration,
+  type MatrixSnapshotStateAccess,
   type MatrixSnapshotStateReader,
   type MatrixSnapshotStateRuntime,
 } from "../crypto-state-store.js";
@@ -59,7 +60,6 @@ function poisonPath(snapshotPath: string): string {
   return `${snapshotPath}.owner.poisoned`;
 }
 
-/** Doctor-only lock: inspect and recover refusal state without entering crypto. */
 export async function withMatrixCryptoStoreRecoveryLock<T>(
   snapshotPath: string,
   inspect: (markerPath: string) => Promise<T>,
@@ -86,7 +86,6 @@ async function syncParentDirectory(filePath: string): Promise<void> {
   }
 }
 
-/** Null is a legacy/fresh store without a guard; empty means an invalid or old refusal marker. */
 async function readOwnerGuard(snapshotPath: string): Promise<string | null> {
   const marker = poisonPath(snapshotPath);
   let stat;
@@ -115,7 +114,6 @@ async function readOwnerGuard(snapshotPath: string): Promise<string | null> {
   }
 }
 
-/** Flush the guard before Rust mutates state; retain its inode across clean generations. */
 async function writeOwnerGuard(
   snapshotPath: string,
   generation: string,
@@ -144,7 +142,6 @@ async function writeOwnerGuard(
   }
 }
 
-/** The caller holds custody. Snapshot checksum and schema validation remain the restore owner's job. */
 export async function isMatrixCryptoStoreUnsafe(
   snapshotPath: string,
   stateRuntime: MatrixSnapshotStateReader = getMatrixRuntime().state,
@@ -160,10 +157,9 @@ export async function isMatrixCryptoStoreUnsafe(
   return guard === null ? cleanGeneration !== undefined : guard !== cleanGeneration;
 }
 
-/** Doctor has already validated the snapshot and obtained explicit rollback consent under custody. */
 export async function sealMatrixCryptoStoreRecovery(
   snapshotPath: string,
-  stateRuntime: MatrixSnapshotStateRuntime = getMatrixRuntime().state,
+  stateRuntime: MatrixSnapshotStateAccess = getMatrixRuntime().state,
 ): Promise<void> {
   const guard = await readOwnerGuard(snapshotPath);
   const generation = randomUUID().replaceAll("-", "");
@@ -179,7 +175,6 @@ export async function acquireMatrixCryptoStoreOwnership(
   let lock: FileLockHandle;
   options.signal?.throwIfAborted();
   try {
-    // Slow shutdown can retain crypto beyond the Gateway's bounded channel close.
     lock = await acquireFileLock(`${snapshotPath}.owner`, {
       ...LOCK_OPTIONS,
       retries: { retries: 25, factor: 1, minTimeout: 200, maxTimeout: 200 },
@@ -193,7 +188,6 @@ export async function acquireMatrixCryptoStoreOwnership(
   let previousGuard: string | null;
   try {
     options.signal?.throwIfAborted();
-    // Inspect only under custody: a live owner intentionally keeps its guard ahead of the seal.
     if (await isMatrixCryptoStoreUnsafe(snapshotPath, stateRuntime)) {
       throw new Error(
         "Matrix crypto state has an unresolved unsafe final state (discarded, failed, or lost save); refusing another owner. " +
@@ -210,17 +204,14 @@ export async function acquireMatrixCryptoStoreOwnership(
   const generation = randomUUID().replaceAll("-", "");
   let guardChanged = false;
   let armPromise: Promise<void> | undefined;
-  // Client initialization and shutdown already await these operations in lifecycle order.
   return {
     armUnsafeState: async () => {
       armPromise ??= writeOwnerGuard(snapshotPath, generation, previousGuard === null, () => {
-        // Cancellation must undo even a write whose durability operation failed.
         guardChanged = true;
       });
       await armPromise;
     },
     cancelUnsafeState: async () => {
-      // Only initialization that never entered Rust may restore the previously admitted guard.
       if (!guardChanged) {
         return;
       }
@@ -245,7 +236,6 @@ export async function acquireMatrixCryptoStoreOwnership(
           stateRuntime,
         );
       } catch (error) {
-        // A lost write acknowledgment can be reconciled without surrendering custody.
         const committed = await readMatrixIdbSnapshotOwnerGeneration(
           path.dirname(snapshotPath),
           stateRuntime,

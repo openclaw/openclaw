@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { AgentToolModelConfig } from "../config/types.agents-shared.js";
+import type { MusicGenerationProvider, MusicGenerationRequest } from "./provider-types.js";
 import type { GenerateMusicParams } from "./runtime-types.js";
 import { generateMusic } from "./runtime.js";
-import type { MusicGenerationProvider, MusicGenerationRequest } from "./types.js";
 
 let providers: MusicGenerationProvider[] = [];
 const listProviders = vi.fn(() => providers);
@@ -109,6 +109,37 @@ it("clamps duration and records normalization metadata", async () => {
   expect(result).toMatchObject({
     metadata: { requestedDurationSeconds: 45, normalizedDurationSeconds: 30 },
   });
+});
+
+it.each([
+  { model: "automatic", durationSeconds: 42, rejected: true },
+  { model: "bounded", durationSeconds: 191, rejected: true },
+  { model: "bounded", durationSeconds: 1.5, rejected: true },
+  { model: "bounded", durationSeconds: 190, rejected: false },
+  { model: "fractional", durationSeconds: 30.5, rejected: false },
+])("enforces exact $model durations before normalization ($durationSeconds)", async (testCase) => {
+  providers[0]!.capabilities = {
+    generate: {
+      supportsDuration: true,
+      maxDurationSeconds: 240,
+      durationConstraintsByModel: {
+        automatic: false,
+        bounded: { minSeconds: 1, maxSeconds: 190, integer: true },
+        fractional: { minSeconds: 5, maxSeconds: 240 },
+      },
+    },
+  };
+  const result = runGenerateMusic(
+    { durationSeconds: testCase.durationSeconds, autoProviderFallback: false },
+    { primary: `music/${testCase.model}` },
+  );
+  if (testCase.rejected) {
+    await expect(result).rejects.toThrow("durationSeconds");
+    expect(providers[0]!.generateMusic).not.toHaveBeenCalled();
+  } else {
+    expect((await result).normalization).toBeUndefined();
+    expectRequest({ durationSeconds: testCase.durationSeconds });
+  }
 });
 
 it("skips candidates with insufficient reference-image capacity", async () => {

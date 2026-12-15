@@ -1,5 +1,3 @@
-// Gateway live agent probe helpers.
-// Builds prompts and verification helpers for live image and cron probe tests.
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,7 +40,6 @@ type LiveCronProbeSpec = {
   argsJson: string;
 };
 
-/** Selects the packaged launcher when built, otherwise the canonical source runner. */
 export function resolveOpenClawCliProcessArgs(
   args: readonly string[],
   hasBuildOutput: boolean,
@@ -58,13 +55,11 @@ export function resolveOpenClawCliProcessArgs(
   ];
 }
 
-/** Return true for live agents that expose Claude-style MCP tool names. */
 function isClaudeLikeLiveAgent(raw: string): boolean {
   const normalized = normalizeOptionalLowercaseString(raw);
   return normalized === "claude" || normalized === "claude-cli";
 }
 
-/** Assert the live image probe answered with the expected cat description. */
 export function assertLiveImageProbeReply(text: string): void {
   const normalized = normalizeOptionalLowercaseString(text);
   if (normalized !== "cat" && !/(^|[^a-z])cat[.!?`'")\]]*$/.test(normalized ?? "")) {
@@ -72,7 +67,6 @@ export function assertLiveImageProbeReply(text: string): void {
   }
 }
 
-/** Resolve whether a live image probe should run for this agent/override. */
 export function shouldRunLiveImageProbe(params: { agent: string; override?: string }): boolean {
   const override = params.override?.trim();
   if (override) {
@@ -101,7 +95,6 @@ export function createLiveCronProbeSpec(
       name,
       schedule: { kind: "at", at },
       payload: { kind: "agentTurn", message, ...(params.model ? { model: params.model } : {}) },
-      // Live harnesses use synthetic channels that must not become announce targets.
       delivery: { mode: "none" },
       sessionTarget: params.sessionKey ? `session:${params.sessionKey}` : "current",
       ...(params.agentId ? { agentId: params.agentId } : {}),

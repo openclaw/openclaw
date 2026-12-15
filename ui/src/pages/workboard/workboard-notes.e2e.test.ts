@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 
 const suite = createControlUiE2eSuite({ name: "Workboard card notes" });
@@ -21,14 +21,13 @@ const config = { plugins: { entries: { workboard: { enabled: true } } } };
 
 suite.define(() => {
   it("lets card notes be drag-selected without opening the editor", async () => {
-    // A sliding drawer would move the text between measuring and dragging.
     const context = await suite.newBrowserContext({
       reducedMotion: "reduce",
       viewport: { width: 1440, height: 1000 },
     });
     const page = await context.newPage();
     try {
-      await installMockGateway(page, {
+      await installNativePluginMockGateway(page, {
         ...workboardUi,
         methodResponses: {
           "config.get": {
@@ -75,7 +74,6 @@ suite.define(() => {
       await page.mouse.down();
       await page.mouse.move(line.right - 1, line.y, { steps: 5 });
       await page.mouse.up();
-      // The base role="button" style disables selection; this proves the notes opt back in.
       expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(command);
       expect(await editor.count()).toBe(0);
 

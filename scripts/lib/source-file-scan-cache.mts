@@ -1,4 +1,3 @@
-// Caches source file discovery and bounded-concurrency reads for guard scripts.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import pMap from "p-map";
@@ -66,9 +65,41 @@ function assertSourceFileWithinLimit(relativeFile: string, bytes: number, maxFil
   );
 }
 
-/**
- * Collects sorted source files and cached contents for configured scan roots.
- */
+export async function mapSourceFileContents<T>(
+  params: SourceScanParams,
+  map: (file: SourceFileContent) => T,
+) {
+  const files = (
+    await Promise.all(
+      params.scanRoots.map(async (root) => walkFiles(params, path.join(params.repoRoot, root))),
+    )
+  )
+    .flat()
+    .map((filePath) => ({ filePath, relativeFile: normalizeRepoPath(params.repoRoot, filePath) }))
+    .toSorted((left, right) => left.relativeFile.localeCompare(right.relativeFile));
+
+  const readFile = params.readFile ?? fs.readFile;
+  const statFile = params.statFile ?? fs.stat;
+  const maxFileBytes = normalizePositiveInteger(params.maxFileBytes, DEFAULT_SOURCE_FILE_MAX_BYTES);
+  return await pMap(
+    files,
+    async ({ filePath, relativeFile }) => {
+      const stat = await statFile(filePath);
+      assertSourceFileWithinLimit(relativeFile, stat.size, maxFileBytes);
+      const content = await readFile(filePath, "utf8");
+      assertSourceFileWithinLimit(relativeFile, Buffer.byteLength(content, "utf8"), maxFileBytes);
+      return map({ filePath, relativeFile, content });
+    },
+    {
+      concurrency: normalizePositiveInteger(
+        params.maxConcurrentReads,
+        DEFAULT_SOURCE_FILE_READ_CONCURRENCY,
+      ),
+      stopOnError: true,
+    },
+  );
+}
+
 export async function collectSourceFileContents(params: SourceScanParams) {
   const useCache = !params.readFile;
   const cacheKey = JSON.stringify({
@@ -87,40 +118,7 @@ export async function collectSourceFileContents(params: SourceScanParams) {
     }
   }
 
-  const promise = (async () => {
-    const files = (
-      await Promise.all(
-        params.scanRoots.map(async (root) => walkFiles(params, path.join(params.repoRoot, root))),
-      )
-    )
-      .flat()
-      .map((filePath) => ({ filePath, relativeFile: normalizeRepoPath(params.repoRoot, filePath) }))
-      .toSorted((left, right) => left.relativeFile.localeCompare(right.relativeFile));
-
-    const readFile = params.readFile ?? fs.readFile;
-    const statFile = params.statFile ?? fs.stat;
-    const maxFileBytes = normalizePositiveInteger(
-      params.maxFileBytes,
-      DEFAULT_SOURCE_FILE_MAX_BYTES,
-    );
-    return await pMap(
-      files,
-      async ({ filePath, relativeFile }) => {
-        const stat = await statFile(filePath);
-        assertSourceFileWithinLimit(relativeFile, stat.size, maxFileBytes);
-        const content = await readFile(filePath, "utf8");
-        assertSourceFileWithinLimit(relativeFile, Buffer.byteLength(content, "utf8"), maxFileBytes);
-        return { filePath, relativeFile, content };
-      },
-      {
-        concurrency: normalizePositiveInteger(
-          params.maxConcurrentReads,
-          DEFAULT_SOURCE_FILE_READ_CONCURRENCY,
-        ),
-        stopOnError: true,
-      },
-    );
-  })();
+  const promise = mapSourceFileContents(params, (file) => file);
 
   if (useCache) {
     scanCache.set(cacheKey, promise);

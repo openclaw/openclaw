@@ -1,19 +1,10 @@
-/**
- * Checked metadata reuse for 44 plugins across discovery, registry, and index reads.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-metadata-read-measure.ts
- *   --iterations 2000 [--allocations] [--owner .local/plugin-cache-files-base.ts]
- * Save the baseline owner before editing; the hook preserves its import resolution.
- * Alternate base/candidate in separate processes. Setup, admission, verification,
- * and forced GC are outside measurement; allocation sampling is a separate pass.
- * Accept identical bytes/identity with lower CPU/allocation. This measures warm
- * metadata reads, not cold file admission or whole-Gateway startup latency.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -63,12 +54,7 @@ try {
   run(100);
   global.gc();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoad = loadavg();
   const memoryBefore = process.memoryUsage();

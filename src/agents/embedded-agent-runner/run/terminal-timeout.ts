@@ -3,6 +3,7 @@ import {
   isHostNoticePayload,
   isReplyPayloadTerminalContent,
 } from "../../../auto-reply/reply-payload.js";
+import { formatDurationHuman } from "../../../infra/format-time/format-duration.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
@@ -21,6 +22,7 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
   terminalPrepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
+  runParams: { timeoutMs: number };
   attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
@@ -39,7 +41,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout
     ) &&
     input.terminalPrepared.replyDeliveryState === "missing" &&
-    // Tool artifacts are retained for delivery, but cannot complete the source reply.
     !input.terminalPrepared.payloads?.some((payload) => {
       const metadata = getReplyPayloadMetadata(payload);
       return (
@@ -51,7 +52,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     }) &&
     !hasRunContinuationEvidence(input.attempt);
   if (
-    (!input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
+    (!timeoutFinal && !input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
     (!unfinishedWorkTimeout &&
       !timeoutFinal &&
       (input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout ||
@@ -59,17 +60,22 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   ) {
     return undefined;
   }
-  const defaultTimeoutText = timedOutDuringCompaction
-    ? "Context compaction timed out before a response was generated. Please try again."
-    : idleTimedOut
-      ? "The model did not produce a response before the model idle timeout. " +
-        "Please try again, or increase `models.providers.<id>.timeoutSeconds` for slow local or self-hosted providers. " +
-        "If `agents.defaults.timeoutSeconds` or a run-specific timeout is lower, raise that ceiling too; provider timeouts cannot extend a model attempt budget."
-      : "Request timed out before a response was generated. " +
-        "Please try again, or increase `agents.defaults.timeoutSeconds` in your config.";
-  const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
   const replayInvalid =
     input.attempt.promptTimeoutOutcome?.replayInvalid ?? input.resolveReplayInvalid(null);
+  const defaultTimeoutText = timedOutDuringToolExecution
+    ? "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation."
+    : timedOutDuringCompaction
+      ? replayInvalid
+        ? "This request timed out. Check what already happened before trying again."
+        : "Context compaction timed out before a response was generated. Please try again."
+      : idleTimedOut
+        ? "The model did not produce a response before the model idle timeout. " +
+          "Please try again, or increase `models.providers.<id>.timeoutSeconds` for slow local or self-hosted providers. " +
+          "If `agents.defaults.timeoutSeconds` or a run-specific timeout is lower, raise that ceiling too; provider timeouts cannot extend a model attempt budget."
+        : "Request timed out before a response was generated: the run reached its " +
+          `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
+          "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
+  const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
   const livenessState =
     input.attempt.promptTimeoutOutcome?.livenessState ??
     resolveRunLivenessState({
@@ -88,8 +94,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     input.attempt.promptTimeoutOutcome?.providerStarted ??
     input.terminalState.outcome.providerStarted;
   const timeoutAttribution = {
-    ...(unfinishedWorkTimeout && timedOutDuringCompaction ? { stopReason: "timeout" } : {}),
-    ...(timeoutPhase ? { timeoutPhase } : {}),
+    ...(timeoutPhase ? { timeoutPhase } : { stopReason: "timeout" }),
     ...(typeof providerStarted === "boolean" ? { providerStarted } : {}),
   };
   input.setTerminalLifecycleMeta({ replayInvalid, livenessState, ...timeoutAttribution });
@@ -116,14 +121,12 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       replayInvalid,
       livenessState,
       ...timeoutAttribution,
-      // Recovery and eligible fallback already ran. Keep this final timeout out
-      // of successful settlement and prevent earlier tool errors from reopening replay.
       error: {
         kind: "incomplete_turn",
         message: timeoutText,
         fallbackSafe: false,
       },
-      toolSummary: input.terminalPrepared.attemptToolSummary,
+      toolSummary: input.terminalPrepared.runToolSummary,
       ...(input.terminalPrepared.failureSignal
         ? { failureSignal: input.terminalPrepared.failureSignal }
         : {}),

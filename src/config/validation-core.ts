@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
+import { withAgentRosterFactsBatch } from "../agents/agent-roster.js";
 import {
   listAgentEntries,
   listAgentEntriesWithSource,
@@ -9,7 +10,12 @@ import {
   resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
 import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
+import {
+  isToolPolicyPath,
+  TOOL_POLICY_ROOTS,
+} from "../commands/doctor/shared/legacy-tool-policy-scopes.js";
 import { collectLegacyToolsBySenderIssues } from "../commands/doctor/shared/legacy-tools-by-sender.js";
 import { getContainerEnvFileEntryIssue } from "../infra/container-env-file.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -32,10 +38,7 @@ import { attachAgentListProjection } from "./agent-list-projection.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
 import { findLegacyConfigRuleIssues } from "./legacy.shared.js";
 import { materializeRuntimeConfig } from "./materialize.js";
-import {
-  createModelPolicyRefValidator,
-  parseOperatorModelPolicyWildcardRef,
-} from "./model-policy-ref.js";
+import { createModelPolicyRefValidator } from "./model-policy-ref.js";
 import { isBuiltInModelProviderOverlayId } from "./model-provider-overlay-ids.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import { collectRawBundledChannelConfigIssues } from "./validation-channel-rules.js";
@@ -48,8 +51,6 @@ import {
 import { OpenClawSchema } from "./zod-schema.js";
 import { McpServerNameSchema, NodeHostMcpServerNameSchema } from "./zod-schema.root-support.js";
 
-// The schema accepts any string, but log redaction drops entries the safe-regex compiler
-// rejects; warn so operators do not rely on a mask that never applies.
 export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
   const patterns = config.logging?.redactPatterns;
   if (!Array.isArray(patterns)) {
@@ -57,7 +58,6 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
   }
   const warnings: ConfigValidationIssue[] = [];
   patterns.forEach((raw, index) => {
-    // Built-in sources resolve to their own matchers before regex compilation.
     if (raw === PEM_REDACT_PATTERN_SOURCE || LINEAR_MATCHER_SOURCES.has(raw)) {
       return;
     }
@@ -73,6 +73,58 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
       });
     }
   });
+  return warnings;
+}
+
+export function collectDeniedWritePatchWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
+  const warnings: ConfigValidationIssue[] = [];
+  const visit = (value: unknown, segments: string[]): void => {
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => visit(entry, [...segments, String(index)]));
+      return;
+    }
+    if (!isRecord(value)) {
+      return;
+    }
+    const { allow, deny } = value;
+    if (
+      isToolPolicyPath(segments) &&
+      Array.isArray(allow) &&
+      allow.length > 0 &&
+      allow.every((entry): entry is string => typeof entry === "string") &&
+      Array.isArray(deny) &&
+      deny.length > 0 &&
+      deny.every((entry): entry is string => typeof entry === "string")
+    ) {
+      const explicitlyAllows = createToolPolicyMatcher({ allow }, false);
+      if (
+        explicitlyAllows("write") &&
+        !createToolPolicyMatcher({ deny })("write") &&
+        !explicitlyAllows("apply_patch") &&
+        !createToolPolicyMatcher({ allow, deny })("apply_patch")
+      ) {
+        warnings.push(
+          withConfigIssuePath(
+            {
+              path: segments.join("."),
+              errorCode: "tool-policy-denied-write-patch",
+              message:
+                "write matches both allow and deny. Deny wins, so this policy does not grant apply_patch through write. If patching is intended, explicitly allow apply_patch; other restrictions still apply.",
+            },
+            segments,
+          ),
+        );
+      }
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      visit(entry, [...segments, key]);
+    }
+  };
+  for (const root of TOOL_POLICY_ROOTS) {
+    if (root !== "gateway") {
+      visit(config[root], [root]);
+    }
+  }
   return warnings;
 }
 
@@ -257,24 +309,20 @@ function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidation
     refs: readonly string[] | undefined,
     configPath: string,
     agentModels?: typeof defaultModels,
-    allowModelPrefix = false,
   ) => {
     if (!refs?.length) {
       return;
     }
     const isValidRef = createModelPolicyRefValidator(defaultModels, agentModels);
     for (const [index, raw] of refs.entries()) {
-      if (isValidRef(raw) || (allowModelPrefix && parseOperatorModelPolicyWildcardRef(raw))) {
+      if (isValidRef(raw)) {
         continue;
       }
       issues.push({
         path: `${configPath}.${index}`,
         message:
           `invalid model policy ref: ${sanitizeForLog(JSON.stringify(raw))}. ` +
-          'Use a configured alias, an exact "provider/model" ref, or a trailing prefix wildcard such as "provider/*" or "provider/namespace/*".' +
-          (allowModelPrefix
-            ? ' Role policies also accept a model-name prefix such as "provider/family-*".'
-            : ""),
+          'Use a configured alias, an exact "provider/model" ref, or a trailing prefix wildcard such as "provider/*", "provider/namespace/*" or "provider/family-*".',
       });
     }
   };
@@ -305,8 +353,8 @@ function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidation
       continue;
     }
     const models = listAgentEntries(config).find((agent) => agent.id === sourceAgent)?.models;
-    validateRefs(policy.allow, `${pathPrefix}.allow`, models, true);
-    validateRefs(policy.deny, `${pathPrefix}.deny`, models, true);
+    validateRefs(policy.allow, `${pathPrefix}.allow`, models);
+    validateRefs(policy.deny, `${pathPrefix}.deny`, models);
   }
   return issues;
 }
@@ -384,10 +432,6 @@ function collectSandboxContainerEnvIssues(
   return issues;
 }
 
-/**
- * Validates config without applying runtime defaults.
- * Use this when you need the raw validated config (e.g., for writing back to file).
- */
 export function validateConfigObjectRaw(
   raw: unknown,
   opts?: {
@@ -400,15 +444,13 @@ export function validateConfigObjectRaw(
   },
 ): { ok: true; config: OpenClawConfig } | { ok: false; issues: ConfigValidationIssue[] } {
   const normalizedRaw = stripPreservedLegacyRootKeysForValidation(
-    raw,
+    applyImplicitAgentRosterDefaults(raw),
     opts?.preservedLegacyRootKeys,
   );
   const rosterIssues = findLegacyConfigRuleIssues(normalizedRaw, LEGACY_AGENT_ROSTER_RULES);
   if (rosterIssues.length > 0) {
     return { ok: false, issues: rosterIssues };
   }
-  // Generic config transforms can rebuild records before schema validation, so
-  // validate authored MCP names from the parsed source when it is available.
   const normalizedMcpServerNameIssueKeys = new Set(
     collectMcpServerNameIssues(normalizedRaw).map((issue) =>
       JSON.stringify([issue.path, issue.message]),
@@ -456,7 +498,9 @@ export function validateConfigObjectRaw(
   if (sandboxContainerEnvIssues.length > 0) {
     return { ok: false, issues: sandboxContainerEnvIssues };
   }
-  const duplicates = findDuplicateAgentDirs(validatedConfig, opts);
+  const duplicates = withAgentRosterFactsBatch(validatedConfig, () =>
+    findDuplicateAgentDirs(validatedConfig, opts),
+  );
   if (duplicates.length > 0) {
     return {
       ok: false,
@@ -483,7 +527,7 @@ export function validateConfigObject(
     sourceRaw?: unknown;
   },
 ): { ok: true; config: OpenClawConfig } | { ok: false; issues: ConfigValidationIssue[] } {
-  const result = validateConfigObjectRaw(applyImplicitAgentRosterDefaults(raw), opts);
+  const result = validateConfigObjectRaw(raw, opts);
   if (!result.ok) {
     return result;
   }
