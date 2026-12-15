@@ -718,6 +718,8 @@ button.chat-working-indicator__subagents:is(:hover, :focus-visible) {
 }
 
 .chat-handoff-sessions__status {
+  flex: none;
+  align-self: start;
   margin-inline-start: auto;
   padding: 0 8px;
   border: 1px solid var(--border);

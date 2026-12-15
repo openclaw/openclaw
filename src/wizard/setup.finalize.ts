@@ -29,6 +29,7 @@ import {
   resolveLocalControlUiProbeLinks,
 } from "../commands/onboard-helpers.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
+import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
@@ -66,6 +67,7 @@ type FinalizeOnboardingOptions = {
   opts: OnboardOptions;
   baseConfig: OpenClawConfig;
   hadExistingConfig?: boolean;
+  requestWelcome?: typeof requestOnboardingWelcome;
   nextConfig: OpenClawConfig;
   workspaceDir: string;
   settings: GatewayWizardSettings;
@@ -704,13 +706,16 @@ export async function finalizeSetupWizard(
 
     let launchedTui = false;
     const shouldLaunchTui = !opts.skipUi;
+    const requestWelcome = gatewayProbe.ok ? options.requestWelcome : undefined;
 
     if (shouldLaunchTui) {
       if (hasBootstrap) {
         await prompter.note(
           [
             t("wizard.finalize.workspaceReady"),
-            ...(shouldSeedBootstrapHatch ? [t("wizard.finalize.firstTerminalChat")] : []),
+            ...(shouldSeedBootstrapHatch && !requestWelcome
+              ? [t("wizard.finalize.firstTerminalChat")]
+              : []),
             t("wizard.finalize.editBootstrap"),
           ].join("\n"),
           t("wizard.finalize.hatchYourAgent"),
@@ -890,6 +895,11 @@ export async function finalizeSetupWizard(
       }
       restoreTerminalState("pre-setup tui", { resumeStdinIfPaused: false });
       try {
+        const welcomeSession = await requestWelcome?.(nextConfig, {
+          localPortOverride: settings.port,
+          token: settings.authMode === "token" ? settings.gatewayToken : undefined,
+          password: probePassword,
+        });
         await runTui({
           ...(gatewayProbe.ok
             ? {
@@ -914,9 +924,11 @@ export async function finalizeSetupWizard(
               }
             : { local: true }),
           deliver: false,
-          message: shouldSeedBootstrapHatch
-            ? t("wizard.finalize.bootstrapHatchMessage")
-            : undefined,
+          ...(welcomeSession ? { session: welcomeSession } : {}),
+          message:
+            shouldSeedBootstrapHatch && !welcomeSession
+              ? t("wizard.finalize.bootstrapHatchMessage")
+              : undefined,
           initialMessageTimeoutMs: HATCH_TUI_TIMEOUT_MS,
         });
       } finally {

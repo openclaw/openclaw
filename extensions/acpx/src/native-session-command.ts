@@ -1,0 +1,198 @@
+import {
+  resolveActiveEmbeddedRunSessionId,
+  resolveUserPath,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  OpenClawPluginCommandDefinition,
+  PluginCommandContext,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  escapeChatDisplayText,
+  sanitizeChatDisplayText,
+} from "openclaw/plugin-sdk/string-normalization-runtime";
+import type { OpenClawPluginApi } from "../runtime-api.js";
+import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
+
+const COMMAND = "acpx";
+const LIST_LIMIT = 10;
+const SAFE_SESSION_ID = /^[A-Za-z0-9._:-]+$/;
+const USAGE = [
+  `Usage: /${COMMAND} threads [filter] [--agent <id>]`,
+  `Usage: /${COMMAND} resume <session-id> [--fork] [--agent <id>]`,
+].join("\n");
+
+export type AcpxSessionAgent = {
+  label: string;
+  controls: ReturnType<typeof createAcpNativeSessionControls>;
+  containedTurns: boolean;
+  isEnabled: () => boolean;
+};
+
+function escapeText(value: string): string {
+  return escapeChatDisplayText(sanitizeChatDisplayText(value).trim() || "<unknown>");
+}
+
+export function createAcpxNativeSessionCommand(params: {
+  api: OpenClawPluginApi;
+  agents: ReadonlyMap<string, AcpxSessionAgent>;
+}): OpenClawPluginCommandDefinition {
+  async function resolveChat(ctx: PluginCommandContext, args: string[]) {
+    const flag = args.indexOf("--agent");
+    const requested = flag < 0 ? undefined : (args[flag + 1] ?? "");
+    const rest = args.filter(
+      (arg, i) => arg !== "--fork" && (flag < 0 || i < flag || i > flag + 1),
+    );
+    const agentId = ctx.agentId;
+    if (!agentId || !ctx.sessionKey || !ctx.sessionId) {
+      return "This command needs an OpenClaw chat session.";
+    }
+    const entry = await getSessionEntryAsync({
+      agentId,
+      sessionKey: ctx.sessionKey,
+      storePath: ctx.sessionTarget?.storePath,
+      hydrateSkillPromptRefs: false,
+    });
+    const bound = entry?.agentHarnessId;
+    const harnessId = requested !== undefined ? `acp-${requested.replace(/^acp-/, "")}` : bound;
+    const agent = harnessId ? params.agents.get(harnessId) : undefined;
+    if (!agent) {
+      const installed = [...params.agents]
+        .filter(([, candidate]) => candidate.controls.installed())
+        .map(([id]) => id.slice("acp-".length))
+        .join(", ");
+      return `${requested !== undefined ? `Unknown ACP agent ${escapeText(requested)}.` : "This chat has no ACP agent session yet."} Add --agent <id> with one of: ${installed || "none installed"}.`;
+    }
+    if (!agent.isEnabled()) {
+      return `${agent.label} is disabled. Enable it in Models settings to use /${COMMAND}.`;
+    }
+    const workspaceDir = params.api.runtime.agent.resolveAgentWorkspaceDir(ctx.config, agentId);
+    const chat: AcpNativeSessionChat = {
+      agentId,
+      sessionId: ctx.sessionId,
+      sessionKey: ctx.sessionKey,
+      workspaceDir,
+      cwd:
+        entry?.spawnedCwd?.trim() ||
+        resolveUserPath(
+          ctx.config.agents?.entries?.[agentId]?.cwd?.trim() ||
+            ctx.config.agents?.defaults?.cwd?.trim() ||
+            "",
+        ) ||
+        workspaceDir,
+    };
+    const agentFlag = bound === harnessId ? "" : ` --agent ${requested}`;
+    return { chat, agent, rest, fork: args.includes("--fork"), agentFlag };
+  }
+
+  async function listSessions(ctx: PluginCommandContext, args: string[]): Promise<string> {
+    const resolved = await resolveChat(ctx, args);
+    if (typeof resolved === "string") {
+      return resolved;
+    }
+    const { agent, chat, rest, agentFlag } = resolved;
+    const page = await agent.controls.list(chat, AbortSignal.timeout(120_000));
+    const needle = rest.join(" ").trim().toLowerCase();
+    const sessions = page.sessions
+      .filter(
+        (session) =>
+          !needle ||
+          session.title?.toLowerCase().includes(needle) ||
+          session.sessionId.toLowerCase().includes(needle),
+      )
+      .slice(0, LIST_LIMIT);
+    const note = agent.containedTurns
+      ? `\nRestricted turns run ${agent.label} in a private session store and do not continue these sessions.`
+      : "";
+    if (sessions.length === 0) {
+      return `No ${agent.label} sessions returned for this chat's directory.${note}`;
+    }
+    return (
+      [
+        `${agent.label} sessions:`,
+        ...sessions.map((session) => {
+          const id = escapeText(session.sessionId);
+          const details = [session.cwd, session.updatedAt]
+            .filter((value): value is string => Boolean(value))
+            .map(escapeText);
+          const resume = SAFE_SESSION_ID.test(session.sessionId)
+            ? `/${COMMAND} resume ${session.sessionId}${agentFlag}`
+            : `copy the session id above and run /${COMMAND} resume <session-id>${agentFlag}`;
+          return `- ${id}${session.title ? ` - ${escapeText(session.title)}` : ""}${
+            details.length > 0 ? ` (${details.join(", ")})` : ""
+          }\n  Resume: ${resume}`;
+        }),
+      ].join("\n") + note
+    );
+  }
+
+  async function resumeSession(ctx: PluginCommandContext, args: string[]): Promise<string> {
+    const resolved = await resolveChat(ctx, args);
+    if (typeof resolved === "string") {
+      return resolved;
+    }
+    const { agent, chat, rest, fork, agentFlag } = resolved;
+    const [target] = rest;
+    if (rest.length !== 1 || !target) {
+      return USAGE;
+    }
+    if (
+      resolveActiveEmbeddedRunSessionId(chat.sessionKey, undefined, {
+        executionStartedOnly: true,
+      })
+    ) {
+      return `A turn is running in this chat. Run /${COMMAND} resume again when it finishes.`;
+    }
+    const sessionId = fork
+      ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
+      : target;
+    ctx.assertOwnerCurrent?.();
+    try {
+      await agent.controls.bind(chat, sessionId);
+    } catch (error) {
+      if (!fork) {
+        throw error;
+      }
+      return `Forked into ${escapeText(sessionId)}, but attaching it failed: ${escapeText(error instanceof Error ? error.message : String(error))}. Run /${COMMAND} resume ${sessionId}${agentFlag} to attach the fork.`;
+    }
+    const attached = fork
+      ? `Forked ${agent.label} session ${escapeText(target)} into ${escapeText(sessionId)} and attached this OpenClaw session to the fork. The original session is unchanged.`
+      : `Attached this OpenClaw session to ${agent.label} session ${escapeText(sessionId)}.`;
+    return `${attached} Messages continue it while this chat uses ${agent.label}.${
+      agent.containedTurns ? ` Restricted turns still use a private session store.` : ""
+    }`;
+  }
+
+  return {
+    name: COMMAND,
+    description: "List and resume the current ACP agent's own sessions",
+    acceptsArgs: true,
+    requireAuth: true,
+    requiredScopes: ["operator.admin"],
+    handler: async (ctx) => {
+      const [subcommand = "", ...args] = (ctx.args ?? "").trim().split(/\s+/).filter(Boolean);
+      try {
+        if (subcommand === "threads") {
+          return { text: await listSessions(ctx, args) };
+        }
+        if (subcommand === "resume") {
+          return { text: await resumeSession(ctx, args) };
+        }
+        return { text: USAGE };
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "ACP_BACKEND_UNSUPPORTED_CONTROL"
+        ) {
+          return {
+            text: `This agent does not support ${subcommand === "threads" ? "listing" : args.includes("--fork") ? "forking" : "resuming"} its sessions.`,
+          };
+        }
+        return {
+          text: `/${COMMAND} ${subcommand} failed: ${escapeText(error instanceof Error ? error.message : String(error))}\nCheck the session id with /${COMMAND} threads and that the agent is installed and signed in, then run the command again.`,
+        };
+      }
+    },
+  };
+}
