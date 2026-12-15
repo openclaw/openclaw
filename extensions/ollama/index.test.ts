@@ -221,7 +221,12 @@ describe("ollama compaction policy", () => {
   } as const;
   it.each([
     { ...localRoute, providerBaseUrl: cloudBaseUrl, output: undefined, reservation: 8_192 },
-    { ...localRoute, providerBaseUrl: cloudBaseUrl, output: -1, reservation: null },
+    {
+      ...localRoute,
+      providerBaseUrl: cloudBaseUrl,
+      output: -1,
+      reservation: { maxTokens: null, contextWindow: 7_000 },
+    },
     {
       ...localRoute,
       baseUrl: cloudBaseUrl,
@@ -239,7 +244,11 @@ describe("ollama compaction policy", () => {
         api: route.api,
         baseUrl: route.baseUrl,
         ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
-        params: { think: true, num_predict: route.output },
+        params: {
+          think: true,
+          num_predict: route.output,
+          num_ctx: route.output === -1 ? 7_000 : undefined,
+        },
       };
       const config =
         "providerBaseUrl" in route
@@ -255,8 +264,13 @@ describe("ollama compaction policy", () => {
           config,
         }) ?? model;
       expect(resolved.compactionThinkingDefault).toBe(expected);
-      expect(await provider.resolveRequestOutputTokens?.(model, {})).toBe(route.reservation);
-      expect(await provider.resolveRequestOutputTokens?.(model, { maxTokens: 1_200 })).toBe(1_200);
+      expect(await provider.resolveRequestOutputTokens?.(model, {})).toEqual(route.reservation);
+      if (route.output === -1) {
+        expect(await provider.resolveRequestOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
+          maxTokens: 1_200,
+          contextWindow: 7_000,
+        });
+      }
       expect(resolved).toMatchObject(model);
       expect(model).not.toHaveProperty("compactionThinkingDefault");
     },

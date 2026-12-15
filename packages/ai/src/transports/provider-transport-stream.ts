@@ -64,7 +64,7 @@ function createProviderOwnedGoogleTransportStreamFn(
 }
 
 type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets">;
-type OutputLimit = number | { maxTokens: number; contextWindow: number } | null | undefined;
+type OutputLimit = number | { maxTokens: number | null; contextWindow: number } | null | undefined;
 type OutputReservation = (
   model: Model,
   options: OutputOptions,

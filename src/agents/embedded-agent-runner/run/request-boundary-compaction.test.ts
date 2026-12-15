@@ -1,6 +1,9 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
+import {
+  createBoundaryAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+} from "@openclaw/ai/transports";
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
@@ -316,7 +319,13 @@ async function outputResolver(selected: Model, provider?: string | null) {
     id: provider,
     name: provider,
   });
-  return requireRegisteredProvider(providers, provider).resolveRequestOutputTokens;
+  const owner = requireRegisteredProvider(providers, provider);
+  return owner.wrapStreamFn && !owner.createStreamFn
+    ? resolveWrappedOutputReservation(
+        createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens,
+        owner.resolveRequestOutputTokens,
+      )
+    : owner.resolveRequestOutputTokens;
 }
 
 async function fixture(
@@ -990,6 +999,20 @@ describe("warm text compaction at the request boundary", () => {
       false,
       false,
       null,
+    ],
+    [
+      {
+        ...model,
+        api: "openai-completions",
+        provider: "deepseek",
+        id: "deepseek-v4-pro",
+        maxTokens: 384_000,
+        reasoning: true,
+      },
+      { maxTokens: 1_200, reasoning: "off" },
+      true,
+      false,
+      "deepseek",
     ],
     [google, googleOff, true, false, "google"],
     [{ ...google, api: "google-vertex" }, googleOff, true, false, "google"],
