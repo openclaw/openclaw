@@ -9,6 +9,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { resolveSkillCommandInvocation } from "../discovery/chat-command-invocation.js";
 import { prepareSkillCommandsForWorkspace } from "../discovery/chat-commands.js";
 import * as librarySelection from "../library/selection.js";
 import { saveSkillLibrary } from "../library/service.js";
@@ -36,11 +37,11 @@ async function fixture() {
     getConfig: () => config,
     assertCurrent() {},
   };
-  const save = (body: string, prior?: { skillId: string; revision: string }) =>
+  const save = (body: string, prior?: { skillId: string; revision: string }, slug = "guide") =>
     saveSkillLibrary(
       authority,
       {
-        slug: "guide",
+        slug,
         content: body,
         expectedRevision: prior?.revision ?? null,
         ...(prior ? { skillId: prior.skillId } : {}),
@@ -65,6 +66,8 @@ async function fixture() {
     config,
     pin,
     updated,
+    rename: () =>
+      save(content.replace("Saved procedure", "Replacement procedure"), updated.entry, "new-guide"),
     loadOptions,
     run: <T>(use: () => Promise<T>) =>
       withEnvAsync(
@@ -140,6 +143,7 @@ it("prepares cold and warm pinned commands without parent SQL and preserves filt
         expect(commands.map((command) => command.skillName)).toEqual(["local", test.pin.name]);
         const selected = commands[1]!;
         expect(selected.description).toBe("Saved procedure");
+        expect(selected.librarySlug).toBe("guide");
         expect(selected.skillFile).toContain(`${path.sep}${test.pin.revision}${path.sep}`);
         expect(fs.readFileSync(selected.skillFile!, "utf8")).toBe(content);
       }
@@ -157,6 +161,31 @@ it("prepares cold and warm pinned commands without parent SQL and preserves filt
   } finally {
     sql.restore();
   }
+});
+
+it("uses the renamed library slug after warming commands for the same session pin", async () => {
+  const test = await fixture();
+  const commandParams = {
+    workspaceDir: test.workspaceDir,
+    cfg: test.config,
+    sessionEntry: {
+      permissionMode: "full" as const,
+      skillLibrarySelections: [test.pin],
+    },
+  };
+  await test.run(async () => {
+    const resolve = async (slug: string) =>
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: `/skill ${slug}`,
+        skillCommands: await prepareSkillCommandsForWorkspace(commandParams),
+      });
+    expect((await resolve("guide"))?.command.name).toBe(test.pin.name);
+
+    await test.rename();
+
+    expect((await resolve("new-guide"))?.command.name).toBe(test.pin.name);
+    expect(await resolve("guide")).toBeNull();
+  });
 });
 
 it("refresh retries retain captured Library root and pin values", async () => {
