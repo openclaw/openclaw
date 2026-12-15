@@ -468,43 +468,21 @@ function unanalyzablePlan(params: {
 // undefined means the original request; null means multiple or unknown directories.
 type Directory = string | null | undefined;
 
-async function literalCd(
-  step: CommandStep,
-  cwd: Directory,
-  context: PlanningContext,
-): Promise<Directory> {
-  const env = context.env ?? process.env;
+// Relative and home paths depend on live shell state, not just the request env.
+async function literalCd(step: CommandStep): Promise<Directory> {
   const target = step.argv[1];
   if (
     !target ||
     step.argv.length !== 2 ||
-    !/^cd[ \t]+[~a-zA-Z0-9_./-]+$/u.test(step.text.trim()) ||
-    target.startsWith("-") ||
+    !path.posix.isAbsolute(target) ||
+    !/^cd[ \t]+\/[a-zA-Z0-9_./-]*$/u.test(step.text.trim()) ||
     target.split("/").includes("..") ||
     target.startsWith("//")
   ) {
     return null;
   }
-  let destination = target;
-  if (target.startsWith("~/")) {
-    if (!env.HOME || !path.isAbsolute(env.HOME)) {
-      return null;
-    }
-    destination = path.join(env.HOME, target.slice(2));
-  } else if (!path.isAbsolute(target)) {
-    const base = cwd === undefined ? context.cwd : cwd;
-    if (!base || !path.isAbsolute(base) || env.CDPATH || target.startsWith("~")) {
-      return null;
-    }
-    destination = path.resolve(base, target);
-  }
-  // Do not translate logical symlink paths into grants for their current targets.
-  const normalized = path.resolve(destination);
+  const normalized = path.posix.resolve(target);
   return (await realpath(normalized).catch(() => null)) === normalized ? normalized : null;
-}
-
-function mergeDirectory(a: Directory, b: Directory): Directory {
-  return a === b ? a : null;
 }
 
 async function applyDirectoryContext(
@@ -513,6 +491,7 @@ async function applyDirectoryContext(
   context: PlanningContext,
 ) {
   const links = new Map(operators.map((op) => [op.fromCommandId, op.kind]));
+  const mergeDirectory = (a: Directory, b: Directory): Directory => (a === b ? a : null);
   let success: Directory;
   let failure: Directory;
   let link: CommandOperator["kind"] | undefined;
@@ -524,19 +503,27 @@ async function applyDirectoryContext(
     let failed: Directory = input;
     for (const candidate of group.candidates) {
       const step = candidate.sourceStep;
-      if (passed !== undefined || failed !== undefined) {
+      const head = step.argv[0];
+      if (input !== undefined) {
         candidate.allowAlways = false;
-        candidate.effectiveCwd = mergeDirectory(passed, failed);
-        if (
-          candidate.trustMode !== "prompt-only" &&
-          isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform })
-        ) {
-          candidate.shellBuiltinOnly = true;
-        }
+        candidate.effectiveCwd = input;
       }
-      const head = step.argv[0]?.trim();
-      if (head === "cd" && group.candidates.length === 1) {
-        passed = await literalCd(step, input, context);
+      // Pin cd to the same builtin decision used by allowlist evaluation and rendering.
+      if (
+        (head === "cd" || input !== undefined) &&
+        candidate.trustMode !== "prompt-only" &&
+        isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform })
+      ) {
+        candidate.shellBuiltinOnly = true;
+        candidate.allowAlways = false;
+      }
+      // Earlier stages cannot change the parent. The final stage may run in it.
+      if (candidate !== group.candidates.at(-1)) {
+        continue;
+      }
+      if (head === "cd" && candidate.shellBuiltinOnly && group.candidates.length === 1) {
+        const destination = await literalCd(step);
+        passed = destination !== null && destination === context.cwd ? undefined : destination;
       } else if (
         head === "cd" ||
         head === "pushd" ||
@@ -544,7 +531,8 @@ async function applyDirectoryContext(
         head === "builtin" ||
         head === "command"
       ) {
-        passed = failed = null;
+        passed = null;
+        failed = null;
       }
     }
     success = link === "or" ? mergeDirectory(success, passed) : passed;

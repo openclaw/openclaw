@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +10,7 @@ import {
   makeMockCommandResolution,
   makeMockExecutableResolution,
 } from "./exec-approvals-test-helpers.js";
+import { buildAuthorizedShellCommandFromPlan } from "./exec-authorization-render.js";
 import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 
@@ -92,31 +94,67 @@ describe.skipIf(process.platform === "win32")(
     it.each([
       ["cd / && git status", "/", true],
       ["cd / && git status", "/tmp", false],
-      ["cd ~/usr && git status", "/usr", true],
+      ["cd ~/usr && git status", "/usr", false],
+      ["cd usr && git status", "/usr", false, "/"],
+      ["cd /; git status", "/", true, "/"],
+      ["cd / | true; git status", "/tmp", true],
       ["cd / || git status", "/tmp", true],
       ["cd / && pwd && git status", "/", true],
       ["cd /; git status", "/", false],
       ["cd / && pwd || git status", "/", false],
-    ] as const)("checks the reachable directory for %s", async (command, directory, expected) => {
+    ] as const)(
+      "checks the reachable directory for %s",
+      async (command, directory, expected, cwd = "/tmp") => {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command,
+          cwd,
+          env: { ...process.env, HOME: "/" },
+          safeBins: new Set(),
+          allowlist: [
+            {
+              pattern: "**/git",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern(
+                ["git", "status"],
+                directory,
+                process.platform,
+              ),
+            },
+          ],
+        });
+        expect(result.analysisOk).toBe(true);
+        expect(result.allowlistSatisfied).toBe(expected);
+      },
+    );
+
+    it("runs the enforced builtin in the directory used for the grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({
-        command,
+        command: "cd / && /bin/pwd",
         cwd: "/tmp",
-        env: { ...process.env, HOME: "/" },
         safeBins: new Set(),
         allowlist: [
+          { pattern: "**/cd" },
           {
-            pattern: "**/git",
+            pattern: "**/pwd",
             source: "allow-always",
-            argPattern: buildCwdBoundHashedArgPattern(
-              ["git", "status"],
-              directory,
-              process.platform,
-            ),
+            argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], "/", process.platform),
           },
         ],
       });
-      expect(result.analysisOk).toBe(true);
-      expect(result.allowlistSatisfied).toBe(expected);
+      expect(result.allowlistSatisfied).toBe(true);
+      expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
+      const rendered = buildAuthorizedShellCommandFromPlan({
+        plan: expectDefined(result.authorizationPlan, "expected shell plan"),
+        mode: "enforced",
+        segmentSatisfiedBy: result.segmentSatisfiedBy,
+      });
+      if (!rendered.ok) {
+        throw new Error(rendered.reason);
+      }
+      expect(rendered.command).toMatch(/^cd \/ && /u);
+      expect(
+        execFileSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" }).trim(),
+      ).toBe("/");
     });
 
     it("non-allowlisted binary still gates after a safe builtin", async () => {
