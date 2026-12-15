@@ -1,8 +1,12 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import {
   extractMessagingToolSend,
   extractMessagingToolSendResult,
@@ -13,6 +17,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
+import { createTempHomeEnv } from "../../test-utils/temp-home.js";
 import { OutboundDeliveryError } from "./deliver-types.js";
 import { getToolResult, runMessageAction as runAction } from "./message-action-runner.js";
 import { registerSlackTextPlugin } from "./message-action-runner.test-support.js";
@@ -111,6 +116,57 @@ describe("runMessageAction core send routing", () => {
       "provider rejected the message",
     );
     expect(sendText).toHaveBeenCalledOnce();
+  });
+
+  it("checks relative attachments against the DM sender's read policy before Gateway delivery", async ({
+    onTestFinished,
+  }) => {
+    const { home, restore } = await createTempHomeEnv("gateway-media-");
+    onTestFinished(restore);
+    const workspace = path.join(home, "workspace");
+    await fs.mkdir(workspace);
+    const image = createSolidPngBuffer(4096, 16, { r: 255, g: 255, b: 255 });
+    await fs.writeFile(path.join(workspace, "chart.png"), image);
+    registerTestChatPlugin({ deliveryMode: "gateway", sendText: vi.fn() });
+    const request = vi.fn().mockResolvedValue({ messageId: "sent" });
+    const sessionKey = "agent:main:testchat:direct:peer";
+    const send = (senderId: string, mediaAccess?: SendInput["mediaAccess"]) =>
+      runMessageAction({
+        cfg: {
+          agents: { entries: { main: { workspace } } },
+          tools: { toolsBySender: { "channel:testchat:limited": { deny: ["read"] } } },
+        },
+        sessionKey,
+        agentId: "main",
+        requesterSenderId: senderId,
+        messageActionAuthorization: { requesterSenderId: senderId },
+        mediaAccess,
+        params: { media: "chart.png", forceDocument: true },
+        gateway: {
+          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+          mode: GATEWAY_CLIENT_MODES.BACKEND,
+          request,
+        },
+      });
+
+    await expect(
+      send("allowed", { workspaceDir: workspace, localRoots: [] }),
+    ).rejects.toMatchObject({ code: "path-not-allowed" });
+    await expect(send("limited")).rejects.toMatchObject({ code: "path-not-allowed" });
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await send("allowed");
+    const staged = result.kind === "send" && result.sendResult?.mediaUrl;
+    assert(staged);
+    expect(path.isAbsolute(staged)).toBe(true);
+    expect(staged).not.toBe(path.join(workspace, "chart.png"));
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "send",
+        params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
+      }),
+    );
+    await expect(fs.readFile(staged)).resolves.toEqual(image);
   });
 
   it("does not misclassify send as poll when zero-valued poll params are present", async () => {

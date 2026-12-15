@@ -38,6 +38,13 @@ function stageMedia(contentType: string, fileName?: string, trustedGeneratedHtml
 }
 
 describe("resolveOutboundAttachmentFromUrl", () => {
+  it("keeps default image optimization for callers with extra options", async () => {
+    stageMedia("image/png", "chart.png");
+    const options = { localRoots: ["/workspace"], optimizeImages: false };
+    await resolveOutboundAttachmentFromUrl("chart.png", 1024, options);
+    expect(loadWebMedia.mock.calls[0]?.[1]).not.toHaveProperty("optimizeImages");
+  });
+
   it("preserves the loaded file name when staging outbound media", async () => {
     const buffer = stageMedia("application/pdf", "report.pdf");
 

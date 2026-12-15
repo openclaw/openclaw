@@ -202,6 +202,16 @@ export function collectActionMediaSourceHints(
   );
 }
 
+export function isLocalMessageMediaSource(source: string): boolean {
+  const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source.trim()));
+  return (
+    !reference.hasUnsupportedScheme &&
+    !reference.isHttpUrl &&
+    !reference.isDataUrl &&
+    !reference.isMediaStoreUrl
+  );
+}
+
 /** Local references need the checkout; remote and already-managed media keep their own lifetimes. */
 export async function waitForLocalMessageMedia(params: {
   sources: readonly string[];
@@ -210,18 +220,7 @@ export async function waitForLocalMessageMedia(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const readiness = params.workspaceReadiness;
-  if (
-    !readiness ||
-    !params.sources.some((source) => {
-      const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source.trim()));
-      return (
-        !reference.hasUnsupportedScheme &&
-        !reference.isHttpUrl &&
-        !reference.isDataUrl &&
-        !reference.isMediaStoreUrl
-      );
-    })
-  ) {
+  if (!readiness || !params.sources.some(isLocalMessageMediaSource)) {
     return;
   }
   params.assertCurrent?.();
