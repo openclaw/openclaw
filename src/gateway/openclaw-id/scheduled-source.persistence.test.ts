@@ -127,7 +127,7 @@ it.each(edits)("narrows %s to the editor's access", async (action) => {
         const sessionKey = "agent:main:garden";
         const createConversation = () =>
           replaceSessionEntry(
-            { ...a.target, sessionKey, sessionId: "garden" },
+            { agentId: a.target.agentId, storePath: a.target.storePath, sessionKey },
             { ...a.entry, sessionId: "garden" },
           );
         const payload = { kind: "agentTurn", message: "Check the garden", toolsAllow: [] };
