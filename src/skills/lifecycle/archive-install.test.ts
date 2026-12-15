@@ -284,7 +284,7 @@ describe("skill archive install", () => {
   it.each([
     ["alpha", "a/b/c/d/e", true],
     ["skills", "a/b/c/d/e/f", false],
-  ] as const)("preserves the installed scan budget for %s", async (slug, child, sibling) => {
+  ] as const)("keeps the deep child of %s discoverable", async (slug, child, sibling) => {
     const { workspaceDir, extractedRoot } = await fixture("Parent");
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
     if (sibling) {
@@ -301,12 +301,8 @@ describe("skill archive install", () => {
       discoveryLimits: { maxCandidatesPerRoot: 1 },
     });
     expect(result.ok).toBe(true);
-    const dir = path.join(workspaceDir, "skills", slug);
-    if (sibling) {
-      await expect(read(dir)).resolves.toBe("Parent");
-    } else {
-      expect(await fs.readdir(dir)).not.toContain("SKILL.md");
-    }
+    const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
+    expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
   });
 
   it("discovers an oversized child when the file limit is raised after install", async () => {
@@ -388,6 +384,10 @@ describe("skill archive install", () => {
   it.each([
     ["examples/SKILL.md", "# Example without a description"],
     ["notes/SKILL.md", "# Notes".padEnd(resolveSkillDiscoveryLimits().maxSkillFileBytes + 1)],
+    [
+      "child/SKILL.md",
+      "---\n- not a mapping\n---\n".padEnd(resolveSkillDiscoveryLimits().maxSkillFileBytes + 1),
+    ],
     ["a/b/c/d/e/f/SKILL.md", skillFileContent("Too deep")],
   ])("keeps the parent usable when discovery skips %s", async (child, content) => {
     const dir = await installClawHubZip({

@@ -112,7 +112,7 @@ function readDeclaredField(
         return parsed.frontmatter[field]?.trim() ?? "";
       }
       if (!parsed.issues.some((issue) => issue.code === "UNTERMINATED_FRONTMATTER")) {
-        return undefined;
+        return field === "description" ? "" : undefined;
       }
     }
     if (used < size) {

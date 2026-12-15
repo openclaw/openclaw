@@ -132,14 +132,14 @@ async function normalizeClawHubInstructions(
           return false;
         }
       }
-      if (scan.stagedGroupUnscanned) {
-        if (hadNoParent) {
-          return false;
-        }
-        break;
+      if (scan.stagedGroupUnscanned && hadNoParent) {
+        return false;
       }
       const width = Math.max(scan.stagedGroupWidth ?? 0, defaults.maxCandidatesPerRoot);
-      if ((!scan.stagedGroupWidth && !hadNoParent) || width <= maxCandidatesPerRoot) {
+      if (
+        width <= maxCandidatesPerRoot ||
+        (!scan.stagedGroupUnscanned && !scan.stagedGroupWidth && !hadNoParent)
+      ) {
         break;
       }
       maxCandidatesPerRoot = width;
