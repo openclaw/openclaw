@@ -283,6 +283,19 @@ leaves it unchanged. Move any chat routes to another provider and remove those
 model entries before retrying. An existing external llama.cpp server config
 must also be removed before OpenClaw can manage embeddings.
 
+### Connect a trusted browser client
+
+The current bundled loopback server accepts same-origin browser requests by
+default. A page on a different port is a different origin, even on localhost.
+Native OpenClaw clients need no change.
+
+If you already use a trusted browser app, set `LLAMA_ARG_CORS_ORIGINS` in the
+environment of the Gateway that launches the server to the app's exact origin,
+for example `http://localhost:4000`. Restart the managed server so it inherits
+the setting. If you already set `--cors-origins` in the launch arguments,
+edit that option instead: it takes precedence over the environment. Allow only
+origins you trust with the local server. Avoid the wildcard `*`.
+
 ### Refresh an older managed runtime
 
 An OpenClaw update does not replace the executable saved by a previous managed

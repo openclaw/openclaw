@@ -74,8 +74,10 @@ describe("saved managed server launch policy", () => {
   });
   it("applies the default only to all-loopback listeners", () => {
     const service = managed();
-    const args = ["--host", "127.0.0.1,::1"];
-    expect(launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
+    for (const value of ["127.0.0.1,::1", "127.0.0.1,", '"127.0.0.1",,"::1",']) {
+      const args = ["--host", value];
+      expect(launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
+    }
     const mixed = ["--host", "127.0.0.1,0.0.0.0"];
     expect(launch({ ...service, args: mixed })).toBe(mixed);
   });
@@ -98,8 +100,14 @@ describe("saved managed server launch policy", () => {
         writeFileSync(file, policy);
         expect(launch(service)).toBe(service.args);
       }
-      writeFileSync(file, "[model]\nhost = 0.0.0.0");
-      expect(launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
+      for (const policy of [
+        "[model]\nhost = 0.0.0.0",
+        "[default]\ncors-origins = http://localhost:4000\n[default]\nport = 19432",
+        "[*]\nhost = 0.0.0.0\n[*]\nport = 19432",
+      ]) {
+        writeFileSync(file, policy);
+        expect(launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

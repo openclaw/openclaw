@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
@@ -45,31 +46,40 @@ type LaunchContext = {
   getEnv: (name: string) => string | undefined;
 };
 
+function accountConfigDir(home: string | undefined) {
+  try {
+    return path.join(home || userInfo().homedir, ".config");
+  } catch {
+    return undefined;
+  }
+}
+
 // b12774 common_params_apply_system_config applies [*] then the default
 // preset in each file, before the environment and command line.
 function nativePolicy({ getEnv, cwd }: LaunchContext) {
-  const home = getEnv("HOME");
   const roots =
     process.platform === "win32"
       ? [getEnv("PROGRAMDATA"), getEnv("APPDATA")]
-      : ["/etc", getEnv("XDG_CONFIG_HOME") || (home && path.join(home, ".config"))];
+      : ["/etc", getEnv("XDG_CONFIG_HOME") || accountConfigDir(getEnv("HOME"))];
   let host: string | undefined;
   for (const root of roots) {
     if (!root) {
       continue;
     }
     const file = path.resolve(cwd ?? process.cwd(), root, "llama.cpp", "config.ini");
-    const stat = statSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile()) {
+    if (!existsSync(file)) {
       continue;
     }
     let section = "default";
-    let globalHost: string | undefined;
-    let defaultHost: string | undefined;
+    type Policy = { host?: string; explicit?: boolean };
+    const sections: Record<"default" | "*", Policy> = { default: {}, "*": {} };
     for (const raw of readFileSync(file, "utf8").split(/[\r\n]/u)) {
       const line = raw.split(/[;#]/u, 1)[0]?.trim() ?? "";
       if (line.startsWith("[")) {
         section = line.slice(1, -1).trim();
+        if (section === "default" || section === "*") {
+          sections[section] = {};
+        }
         continue;
       }
       if (section !== "*" && section !== "default") {
@@ -81,20 +91,42 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       }
       const key = line.slice(0, index).trim();
       if (key === "cors-origins" || key === "LLAMA_ARG_CORS_ORIGINS") {
-        return { explicit: true };
-      }
-      if (key === "host" || key === "LLAMA_ARG_HOST") {
-        const value = line.slice(index + 1).trim();
-        if (section === "*") {
-          globalHost = value;
-        } else {
-          defaultHost = value;
-        }
+        sections[section].explicit = true;
+      } else if (key === "host" || key === "LLAMA_ARG_HOST") {
+        sections[section].host = line.slice(index + 1).trim();
       }
     }
-    host = defaultHost ?? globalHost ?? host;
+    if (sections.default.explicit || sections["*"].explicit) {
+      return { explicit: true };
+    }
+    host = sections.default.host ?? sections["*"].host ?? host;
   }
   return { explicit: false, host };
+}
+
+// Match b12774 parse_csv_row and the host handler's empty-field filtering.
+function listeners(value: string) {
+  const result: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '"' && (quoted || !field)) {
+      if (quoted && value[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (ch === "," && !quoted) {
+      result.push(field.trim());
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+  result.push(field.trim());
+  return result.filter(Boolean);
 }
 
 export function resolveLocalServiceArgs(ctx: LaunchContext): string[] {
@@ -118,7 +150,8 @@ export function resolveLocalServiceArgs(ctx: LaunchContext): string[] {
       host = arg.slice(7);
     }
   }
-  return host.split(",").every((listener) => isLoopbackHost(listener.trim()))
+  const hosts = listeners(host);
+  return hosts.length > 0 && hosts.every((listener) => isLoopbackHost(listener))
     ? [...args, "--cors-origins", "localhost"]
     : args;
 }
