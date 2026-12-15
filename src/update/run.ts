@@ -122,6 +122,7 @@ export async function prepareUpdate(params: {
   timeoutMs?: number;
   acceptCapabilities?: boolean;
   forecastStateCheck?: boolean;
+  onProgress?: (record: UpdateRunRecord) => void;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -129,9 +130,18 @@ export async function prepareUpdate(params: {
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
-  const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
-  const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
-    recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
+  const recordStep = async (step: UpdateRunStep) => {
+    const record = await recordUpdateRunStepAsync(params.runId, step, { env });
+    if (record) {
+      params.onProgress?.(record);
+    }
+    return record;
+  };
+  const recordPhase = async (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) => {
+    const record = await recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
+    params.onProgress?.(record);
+    return record;
+  };
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;

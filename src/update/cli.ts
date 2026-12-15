@@ -407,14 +407,21 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let expiredBeforeRestart = false;
   try {
     let restartConnection: RestartConnection | null | undefined;
+    const logProgress = opts.json ? undefined : createRunProgressLogger(false);
     const result = request
-      ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
-          if (opts.restart) {
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-          await saveChannel();
-        });
+      ? await followRun(request.runId, request.connection, opts.json, deadline, logProgress)
+      : await updateWithoutGateway(
+          opts,
+          deadline,
+          installStatus,
+          async () => {
+            if (opts.restart) {
+              restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+            }
+            await saveChannel();
+          },
+          logProgress,
+        );
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(opts.gitTag && channelChanged);
@@ -430,7 +437,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
+        record =
+          (await followRun(record.runId, connection, opts.json, deadline, logProgress)) ?? record;
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -662,13 +670,25 @@ async function requestGatewayUpdate(
   }
 }
 
+function createRunProgressLogger(json: boolean): (record: UpdateRunRecord) => void {
+  let lastLine = "";
+  return (record) => {
+    const step = record.steps.at(-1)?.step ?? record.phase;
+    const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
+    if (!json && line !== lastLine) {
+      defaultRuntime.log(line);
+      lastLine = line;
+    }
+  };
+}
+
 async function followRun(
   runId: string,
   connection: RestartConnection,
   json: boolean,
   deadline: ReleaseUpdateDeadline,
+  logProgress: (record: UpdateRunRecord) => void = createRunProgressLogger(json),
 ): Promise<UpdateRunRecord | undefined> {
-  let lastLine = "";
   let record: UpdateRunRecord | undefined;
   while (remainingUpdateBudget(deadline) > 0) {
     try {
@@ -695,12 +715,7 @@ async function followRun(
       }
     }
     if (record) {
-      const step = record.steps.at(-1)?.step ?? record.phase;
-      const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
-      if (!json && line !== lastLine) {
-        defaultRuntime.log(line);
-        lastLine = line;
-      }
+      logProgress(record);
       if (record.status !== "running") {
         return record;
       }
@@ -718,6 +733,7 @@ async function updateWithoutGateway(
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   beforeFirstSwitch: () => Promise<void>,
+  onProgress?: (record: UpdateRunRecord) => void,
 ) {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
@@ -754,6 +770,7 @@ async function updateWithoutGateway(
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
     forecastStateCheck: !opts.restart,
+    ...(onProgress ? { onProgress } : {}),
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
