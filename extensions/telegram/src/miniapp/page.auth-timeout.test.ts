@@ -8,11 +8,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function preparePage(scriptNonce = "test-nonce") {
+function preparePage(scriptNonce = "test-nonce", portal = false) {
   const ready = vi.fn();
   const location = { hash: "#launchTicket=ticket", replace: vi.fn() };
   const rendered = new DOMParser().parseFromString(
-    renderTelegramMiniAppPage({ accountId: "ops", scriptNonce }),
+    renderTelegramMiniAppPage({ accountId: "ops", scriptNonce, portal }),
     "text/html",
   );
   const script = rendered.querySelector("script:not([src])");
@@ -93,4 +93,42 @@ it("redirects with the authenticated handoff", async () => {
       "https://a/ui#gatewayUrl=wss%3A%2F%2Fb&bootstrapToken=token",
     );
   });
+});
+
+it("embeds only the selected Portal without navigating the WebView", async () => {
+  const { location, run } = preparePage("nonce", true);
+  const portalUrl = "https://preview.example/app?openclaw_portal=fixture";
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ portalUrl }) })
+    .mockResolvedValueOnce({});
+  run(fetch);
+  await vi.waitFor(() => expect(document.querySelector("iframe")?.src).toBe(portalUrl));
+  expect(fetch).toHaveBeenLastCalledWith(
+    "https://preview.example",
+    expect.objectContaining({ method: "HEAD", credentials: "omit" }),
+  );
+  expect(document.querySelector("iframe")?.referrerPolicy).toBe("no-referrer");
+  expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe(
+    "allow-forms allow-same-origin allow-scripts",
+  );
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it("does not fall back to the dashboard when the Portal cannot be reached", async () => {
+  const { location, run } = preparePage("nonce", true);
+  run(
+    vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ portalUrl: "https://preview.example/" }),
+      })
+      .mockRejectedValueOnce(new Error("offline")),
+  );
+  await vi.waitFor(() =>
+    expect(document.getElementById("status")?.textContent).toContain("request a fresh link"),
+  );
+  expect(location.replace).not.toHaveBeenCalled();
+  expect(document.querySelector("iframe")).toBeNull();
 });
