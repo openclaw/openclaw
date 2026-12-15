@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import * as publicSurfaceLoader from "../../plugins/public-surface-loader.js";
 import { resolveRelativeBundledPluginPublicModuleId } from "../../test-utils/bundled-plugin-public-surface.js";
 
-/** Keep genuine provider policy artifacts in the test runner's SDK module graph. */
 export function useBundledProviderPolicyArtifactsForTest(pluginIds: readonly string[]): void {
   const artifacts = new Map<string, object>();
   const loadArtifact = publicSurfaceLoader.loadBundledPluginPublicArtifactModuleFromCandidatesSync;

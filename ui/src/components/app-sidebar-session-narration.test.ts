@@ -9,7 +9,6 @@ import type { SidebarNarrationSyncInput } from "./app-sidebar-narration-subscrip
 import { createStandaloneSidebarNarration } from "./app-sidebar-session-narration.ts";
 import "../test-helpers/app-sidebar-tool-activity-cases.ts";
 
-// Assert the protocol throttle through timers without a production-only export.
 const SIDEBAR_NARRATION_THROTTLE_MS = 2_000;
 const runKey = "agent:main:run";
 
@@ -113,8 +112,6 @@ describe("createSidebarNarration", () => {
   });
 
   afterEach(() => {
-    // isolate:false shares the worker clock: a leaked fake timer deterministically
-    // times out unrelated later files.
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -225,7 +222,6 @@ describe("createSidebarNarration", () => {
     emit(snapshot("Hidden update."));
     expect(narration.read().lines.size).toBe(0);
 
-    // Rows can settle or change while this tab is hidden.
     narration.sync({
       ...input,
       rows: [runningRow(selectedPane.key), runningRow("agent:main:new")],

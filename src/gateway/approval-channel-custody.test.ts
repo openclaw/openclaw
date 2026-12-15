@@ -293,5 +293,7 @@ it("enforces owner and channel-account custody on channels without approver sett
   expect(await linkedExecCustody?.authorizes(crossAccountExec)).toBe(false);
   expect(linkedExecCustody?.isCurrent(sameChannelExec)).toBe(true);
   mocks.linkedAdminSenders.delete("irc:default:carol");
-  expect(linkedExecCustody?.isCurrent(sameChannelExec)).toBe(false);
+  expect(linkedExecCustody?.isCurrent(sameChannelExec)).toBe(true);
+  using nextCustody = prepare("exec", linkedAdmin, {});
+  expect(await nextCustody?.authorizes(sameChannelExec)).toBe(false);
 });

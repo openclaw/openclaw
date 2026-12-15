@@ -50,7 +50,6 @@ export function mountSkills(
     ...initialRoute
   } = initialData;
   let nextReport = report;
-  // Fixture inventories enter through the same request owner as live route adoption.
   const client = {
     request: (
       method: string,
@@ -90,7 +89,6 @@ export function mountSkills(
     ],
   });
   onTestFinished(() => router.stop());
-  // Also read by the skill dialog: a loaded config with no stored skill keys.
   const runtimeConfig = {
     state: { configSnapshot: { config: {} }, lastError: null },
     subscribe: () => () => undefined,
@@ -117,7 +115,6 @@ export function mountSkills(
       undefined,
       { requireConfiguredAgent: true },
     ),
-    // Skill pages are addresses: navigation moves the fixture router like the app's.
     navigate: vi.fn(
       (routeId: "skills" | "skill-settings", options?: { pathname?: string; search?: string }) =>
         void router.navigate(

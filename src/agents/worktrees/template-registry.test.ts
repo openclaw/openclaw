@@ -280,7 +280,6 @@ it("isolates cancellation of the initiating capture and its waiting callers", as
 });
 
 it("evicts the least recently used compressed manifest when the byte budget fills", async () => {
-  // Incompressible synthetic bytes exceed the 64 MiB budget with only three entries.
   const document = {
     rawManifest: randomBytes(24 * 1024 * 1024).toString("base64"),
     manifestRef: "x",

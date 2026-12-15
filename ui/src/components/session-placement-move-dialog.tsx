@@ -40,7 +40,6 @@ export type SessionPlacementSource = {
   providerId?: string;
 };
 
-/** The parent owns navigation and mounts render once; release removes that mount. */
 export type SessionPlacementPresentation = (request: {
   title: string;
   render: () => JSX.Element;
@@ -150,8 +149,6 @@ function renderSessionPlacementPicker(
     if (!profile) {
       return machines;
     }
-    // Running machines can outlive catalog choices. Seed only supported values;
-    // the native state owner supplies defaults for a removed class or OS.
     const operatingSystems = profile.operatingSystems?.filter((os) => !os.disabledReason);
     const os =
       operatingSystems?.find((entry) => entry.id === sourceTarget.os) ??
@@ -559,7 +556,6 @@ function DestinationGroup(props: {
             aria-expanded={expanded() ? "true" : "false"}
             onClick={(event: MouseEvent) => {
               prepare(event.detail === 0);
-              // A keyboard-selected deep destination remains visible when explicitly collapsed.
               if (expanded() && props.rows.some((row) => row.key === props.selectedKey)) {
                 retain(props.selectedKey);
               }

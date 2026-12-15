@@ -63,7 +63,6 @@ function isPendingRecord(value: unknown): value is ManagedWorktreeRecord {
   return Value.Check(WorktreeRecordSchema, value);
 }
 
-/** One statement observes publication as either pending or live, never neither or both. */
 function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
   const k = query(db);
   const rows = executeSqliteQuerySync(
@@ -95,7 +94,6 @@ function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
 }
 
 function readPendingWorktreesInDatabase(db: EngineConnection): PendingWorktreeSlot[] {
-  // Backup discovery precedes schema validation; an absent lease table has no pending paths.
   if (!tableExists(db, "state_leases")) {
     return [];
   }
@@ -130,7 +128,6 @@ export function reservePendingWorktreeInDatabase(
       state: "pending",
     })),
   ];
-  // Explicit restores may revive older checkouts alongside their owner's current one.
   const restoring = getRegistryWorktreeInDatabase(db, record.id)?.removedAt !== undefined;
   if (
     slots.some(
@@ -168,7 +165,6 @@ function retainCheckoutForRecovery(
   db: EngineConnection,
   slot: ReturnType<typeof decodeSlot>,
 ): void {
-  // Reclaim admission only: native children may still write the retained checkout.
   executeSqliteQuerySync(
     db,
     query(db)
@@ -231,7 +227,6 @@ export function publishPendingWorktreeInDatabase(
   leases: readonly OpenClawStateLeaseIdentity[] = [],
 ): void {
   const slot = readSlots(db).find((candidate) => candidate.record.id === id);
-  // Remote base-ref resolution can finish after reservation; checkout identity stays fixed.
   if (
     !slot ||
     slot.state !== "pending" ||

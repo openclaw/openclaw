@@ -38,7 +38,6 @@ const missingTool = { metadata: '{"openclaw":{"requires":{"bins":["fixture-missi
 const temps = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     try {
-      // Reclamation workers retain the original shared database until lease cleanup settles.
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
       await closeStateDatabaseForTest();
@@ -218,7 +217,6 @@ it("does not revive an ineligible source during cold snapshot hydration", async 
   expect(snapshot.prompt).toBe(original.prompt);
   expect(names(snapshot.resolvedSkills)).toEqual(["visible"]);
   expect(names(snapshot.discoverySkills)).toEqual(["visible"]);
-  // Discovery already excluded the ineligible source; hydration retains that selection.
   expect(snapshot.discoverySkills).toBe(selectedSkills);
 });
 
@@ -368,7 +366,6 @@ it("observes abort before applying a skill environment and leaves no override be
     await rejected;
     expect(process.env.ASYNC_SKILL_FIXTURE).toBeUndefined();
   } finally {
-    // Also release custody when this regression is run against the original synchronous owner.
     const prepared = await pending.catch(() => undefined);
     prepared?.restoreSkillEnv();
   }

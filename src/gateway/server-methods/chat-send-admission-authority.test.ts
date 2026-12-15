@@ -103,7 +103,6 @@ it("clears a pending reservation when its retained reader is revoked after publi
         const reservation = fixture.context.dedupe.get(pendingKey);
         if (reservation && !closing) {
           reservedIdentity = reservation.requestIdentity;
-          // The revoker is independent of the admission's writer custody.
           closing = runInDetachedAsyncContext(closeOpenClawAgentDatabasesAsync);
         }
         return value;
@@ -147,7 +146,6 @@ it("retains callback custody during database closure", async () => {
   const finishCallback = createDeferred();
   let closing: Promise<void> | undefined;
   const onAdmissionOwned = vi.fn(async () => {
-    // Only the admission's borrowed custody survives the initiating request.
     root.release();
     caller.release();
     closing = runInDetachedAsyncContext(closeOpenClawAgentDatabasesAsync);

@@ -1,4 +1,3 @@
-// Discord tests cover native command.command arg plugin behavior.
 import type { ChatCommandDefinition } from "openclaw/plugin-sdk/command-auth-native";
 import * as commandRegistryModule from "openclaw/plugin-sdk/command-auth-native";
 import { afterEach, describe, expect, it, vi } from "vitest";

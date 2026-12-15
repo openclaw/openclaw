@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 
 const observer = fileURLToPath(new URL("./cli-process-tree.test-support.cjs", import.meta.url));
 
-/** Capture outside the child, before signaling can change the blocked state. */
 export function captureCliProcessTree(pid: number | undefined): Promise<string> {
   if (pid === undefined || process.platform === "win32") {
     return Promise.resolve("Process tree unavailable: no PID or unsupported platform.");

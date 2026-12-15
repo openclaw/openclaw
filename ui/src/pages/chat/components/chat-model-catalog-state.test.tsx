@@ -55,7 +55,6 @@ it.each([
   }
 });
 
-// Catalog readiness does not identify the execution host’s login state.
 it.each([
   [
     "anthropic",

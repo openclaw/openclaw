@@ -135,8 +135,6 @@ describe("openai completions DSML", () => {
   });
 
   it("parses repeated DeepSeek DSML calls with response-unique ids", async () => {
-    // Guards the cached attribute matchers: repeated parses must stay identical
-    // apart from invocation identity (no stale RegExp lastIndex).
     const model = createDeepSeekCompletionsModel();
     const content =
       '<｜DSML｜tool_calls>\n<｜DSML｜invoke name="session_status">\n<｜DSML｜parameter name="sessionKey" string="true">current</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>';

@@ -77,10 +77,6 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
   );
 }
 
-/**
- * Mirrors attempt-recovery's supersession refresh predicate at attempt finalization
- * so `agent_end` and `llm_output` stay deferred until the final attempt of the logical turn.
- */
 export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   attempt: Pick<EmbeddedRunAttemptParams, "abortSignal" | "modelRun" | "promptMode">;
   terminal: AgentRunAttemptTerminal;

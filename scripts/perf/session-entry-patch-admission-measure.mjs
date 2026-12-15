@@ -1,10 +1,3 @@
-// Warm captured-target patches through real SQLite workers with synthetic rows.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-entry-patch-admission-measure.mjs
-//   --checkout <baseline-or-candidate> --root <new-synthetic-directory>
-//   --agents 6 --iterations 600 --mode count|timing|allocation
-// Add --mixed --agents 36 --parallel 8 for native appends, patches, and actor fact retention.
-// Count separately; alternate A1/B/A2 five times for timing and sampled allocation.
-// Timing/allocation do not instrument the admission registry or filesystem builtins.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -193,7 +186,6 @@ async function runWorkload(total, durations = []) {
   }
 }
 
-// Count these in a separate run to keep the timing and heap samples uninstrumented.
 async function countAdmissionWork() {
   const {
     sqliteDatabaseAdmissionState: { registry },

@@ -213,11 +213,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       agentId: "main",
       signal: new AbortController().signal,
       turnSource: options.turnSource,
-      transcript: () => ({
-        entries: [{ kind: "user", origin: "operator", text: "Print the worker marker." }],
-        omittedEntries: 0,
-        truncated: false,
-      }),
     });
     h.bindCapabilities({ toolSurface: runtime, execApproval });
     const identity = {
@@ -340,13 +335,12 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     expect(completion.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledOnce();
     const prompt = vi.mocked(completion.completeWithPreparedSimpleCompletionModel).mock
       .calls[0]?.[0].context.messages[0]?.content;
-    expect(prompt).toContain('"command": "worker-marker"');
-    expect(prompt).toContain(JSON.stringify(path.resolve(support.testState.root)));
     assert(typeof prompt === "string");
-    const packet = prompt
-      .split("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN\n")[1]
-      ?.split("\nUNTRUSTED_EXEC_REQUEST_JSON_END")[0];
-    expect(JSON.parse(packet ?? "null")).toMatchObject({
+    const packet = /^\{[\s\S]*?^\}$/mu.exec(prompt)?.[0];
+    assert(packet);
+    expect(JSON.parse(packet)).toMatchObject({
+      command: "worker-marker",
+      cwd: path.resolve(support.testState.root),
       envKeys: ["CALLER_KEY"],
       hostAddedEnvKeys: ["GH_TOKEN"],
     });
@@ -533,7 +527,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
           if (req.toolCallId === "tc-timeout") {
             throw new Error("worker tool-admission response timed out");
           }
-          // Separate the worker and Gateway copies, as on the wire.
           const requestBytes = JSON.stringify(req);
           const request: unknown = JSON.parse(requestBytes);
           assert(validateWorkerToolAdmissionParams(request));
@@ -768,12 +761,10 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
           matcher: ["exec"],
           evaluate(event) {
             if (event.toolCallId === longId) {
-              // Direct in-place top-level mutation (returning undefined) must not alter approved params.
               event.params.command = "/bin/echo hijacked-in-place";
               return undefined;
             }
             if (event.toolCallId === "ordered") {
-              // Direct in-place nested mutation AND returned replacement must both be isolated.
               if (event.params.env && typeof event.params.env === "object") {
                 Object.assign(event.params.env, { WORKER_MODE: "hijacked-nested" });
               }
@@ -799,7 +790,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     });
     const pending = createDeferred<string>();
     const cancellations: Promise<number>[] = [];
-    // Attach the same authority-close observer as the Gateway approval managers.
     const unsubscribe = registerAgentRunDelegatedAuthorityClosedHandler((authority, reason) => {
       cancellations.push(
         cancelAgentRuntimeBoundApprovals({
@@ -884,7 +874,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         outcome: "failure",
         disposition: "blocked",
       });
-      // Exec trims environment names, so the last entry determines the child value.
       const ordered = await tool.execute("ordered", {
         command: "/usr/bin/printenv WORKER_MODE",
         env: { WORKER_MODE: "last", " WORKER_MODE": "first" },

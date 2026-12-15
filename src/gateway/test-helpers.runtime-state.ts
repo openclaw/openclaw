@@ -28,7 +28,7 @@ type AgentCommandFn = (
   ...args: unknown[]
 ) => Promise<AgentCommandResult | void>;
 type SendWhatsAppFn = (...args: unknown[]) => Promise<{ messageId: string; toJid: string }>;
-export type RunBtwSideQuestionFn = (...args: unknown[]) => Promise<unknown>;
+export type RunSessionSideForkFn = (...args: unknown[]) => Promise<unknown>;
 type DispatchInboundMessageFn = (
   ...args: Parameters<typeof import("../auto-reply/dispatch.js").dispatchInboundMessage>
 ) => Promise<unknown>;
@@ -36,7 +36,6 @@ type CompactEmbeddedAgentSessionFn = (...args: unknown[]) => Promise<unknown>;
 
 const GATEWAY_TEST_CONFIG_ROOT_KEY = Symbol.for("openclaw.gatewayTestHelpers.configRoot");
 
-// Typed defaults keep mutable fixture fields wide without duplicating their full shape.
 const initial = <T>(value: T): T => value;
 
 const mutableValue = <T>(value: T) => ({ value });
@@ -73,7 +72,7 @@ const gatewayTestHoisted = resolveGatewayTestFileFixture(
     },
     cronIsolatedRun: vi.fn<CronIsolatedRunFn>(async () => ({ status: "ok", summary: "ok" })),
     agentCommand: vi.fn<AgentCommandFn>().mockResolvedValue(undefined),
-    runBtwSideQuestion: vi.fn<RunBtwSideQuestionFn>().mockResolvedValue(undefined),
+    runSessionSideFork: vi.fn<RunSessionSideForkFn>().mockResolvedValue(undefined),
     dispatchInboundMessage: vi.fn<DispatchInboundMessageFn>(),
     testIsNixMode: { value: false },
     embeddedRunMock: {

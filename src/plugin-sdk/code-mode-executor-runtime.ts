@@ -1,4 +1,3 @@
-/** Shared guest protocol for Code Mode executor plugins. Host tool authority remains in core. */
 export {
   CodeModeHeadlessAbortError,
   CodeModeHeadlessTimeoutError,

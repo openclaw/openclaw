@@ -49,7 +49,6 @@ def main():
     git("config", "remote.origin.url", "https://github.com/example/projection.git")
     git("config", "gc.auto", "0")
     git("config", "maintenance.auto", "false")
-    # Keep synthetic output deterministic and bounded independently of host settings.
     git("config", "pack.threads", "1")
     with (root / "fast-import.log").open("wb") as log:
         process = subprocess.Popen(
@@ -74,8 +73,6 @@ def main():
 
         def file(index, revision, size):
             header = f"// synthetic file {index}, revision {revision}\n".encode()
-            # Unique source-like payload: history has real entropy, while current
-            # files also include repetitive text, as ordinary source trees do.
             entropy = hashlib.shake_256(header).hexdigest(768).encode()
             body = header + entropy + b"\n"
             filler = b"export const syntheticFixture = 'workspace source only';\n"
@@ -110,7 +107,6 @@ def main():
         if process.wait() != 0:
             raise RuntimeError(f"fast-import failed; inspect {root / 'fast-import.log'}")
     git("checkout", "--quiet", "main")
-    # Newly imported main is already HEAD; checkout explicitly populates its index/tree.
     git("read-tree", "--reset", "-u", "HEAD")
     report = {
         "source": str(source),

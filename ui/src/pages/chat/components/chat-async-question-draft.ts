@@ -5,8 +5,6 @@ import type {
 import { nextDraftRevision } from "../../../lib/chat/outbox-store-draft-state.ts";
 import type { AsyncQuestionDraft } from "./chat-async-question.types.ts";
 
-// Presentation owns these drafts; this adapter only snapshots them into the
-// existing composer store, whose authenticated scope and CAS fence every write.
 export type AsyncQuestionDraftSession = {
   scope: DurableComposerDraftScope;
   drafts: Map<string, AsyncQuestionDraft>;
@@ -68,9 +66,6 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
       result.revision !== undefined &&
       result.revision >= (session.intentRevision ?? 0)
     ) {
-      // Deletion/Incognito can retire this scope while its first read is pending.
-      // A newer tombstone fences edits made before that retirement, not just writes
-      // that had already observed the old row. Never mint a fresh revision for them.
       session.drafts.clear();
     }
     const stored = result.status === "found" ? (result.draft.questionDrafts ?? []) : [];
@@ -78,9 +73,6 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
     for (const draft of stored) {
       const current = session.drafts.get(draft.itemId);
       const admitted = current?.status === "submitted" && current.admittedQueueId;
-      // A user can type while storage opens. Hydration never replaces that newer intent,
-      // and a reused item ID never inherits answers to a different question. An outbox
-      // projection can precede hydration; restore its draft without retiring admission.
       if (
         session.resolved.has(draft.itemId) ||
         current?.edited ||
@@ -130,15 +122,12 @@ export function persistAsyncQuestionDrafts(
       const questionDrafts = snapshot(session);
       const signature = JSON.stringify(questionDrafts);
       if (signature === session.saved) {
-        // Undo can return to the stored draft without writing. A later dismissal is a new attempt.
         session.attempted = undefined;
         return;
       }
       if (signature === session.attempted) {
         return;
       }
-      // A failed snapshot stays visible but must not reschedule itself on every render.
-      // Only changed user/history intent may attempt a different snapshot.
       session.attempted = signature;
       const revision = nextDraftRevision(session.revision);
       const writeId = `question:${crypto.randomUUID()}`;

@@ -28,7 +28,6 @@ it.each([
       messages.append(row);
     }
     document.body.append(messages);
-    // Execute the outgoing browser action against real Chromium layout and scroll offsets.
     const request = vi
       .fn()
       .mockImplementation(async (_method: string, params: { body: { fn: string } }) => ({

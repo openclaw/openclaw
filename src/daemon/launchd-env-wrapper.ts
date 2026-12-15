@@ -19,8 +19,6 @@ exec "$@"
 `;
 }
 
-// Published installations used this wrapper; recognize its exact bytes so an
-// update can replace it without treating installer output as operator behavior.
 export function isGeneratedLaunchAgentEnvironmentWrapper(contents: string): boolean {
   return (
     contents === buildLaunchAgentEnvironmentWrapper() ||

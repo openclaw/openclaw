@@ -198,7 +198,6 @@ it("holds an adopted child's old wake until its current requester turn yields", 
   expect(await markRequesterTurnYieldedWithAuthority(requester)).toBe(1);
   expect(await settleChildren(requester, [child], true)).toBe(true);
   requesterTurn.end(requesterTurnRunId);
-  // Settlement rearms the adopted wake for the new turn's complete child batch.
   const published = runs.get(child.runId)!;
   expect(published).toMatchObject({
     requesterSettleWake: { rearmGeneration: 2 },
@@ -227,7 +226,6 @@ it.each([
       makeChild({
         runId,
         requesterTurnRunId,
-        // These are the completion owner's confirmed in-turn delivery facts.
         delivery: { status: index === 0 || allDelivered ? "delivered" : "pending" },
         completion: { required: true, resultText: `retry result ${index}` },
       }),
@@ -244,7 +242,6 @@ it.each([
       requesterTurn.end(requesterTurnRunId);
       requesterTurn.restore();
     }
-    // The delivery fixture mutates its snapshots; published registry rows are immutable.
     for (const [runId, child] of runs) {
       runs.set(runId, copySubagentRunRuntimeOwner(child, { ...child }));
     }

@@ -128,7 +128,6 @@ export function registerNativeAdmissionTests() {
         });
         const candidate = async ({ validateCandidate }: Candidate) => {
           await validateCandidate(dir);
-          // Models the package/Git publisher which follows successful validation.
           events.push("publish");
           return successfulUpdate;
         };
@@ -185,8 +184,6 @@ export function registerNativeAdmissionTests() {
     async (_name, overrides) => {
       const scenario = { shared: true, running: true, late: false, refused: true, ...overrides };
       if (process.platform === "darwin") {
-        // Model the Linux service reader, while retaining the real host self
-        // identity used by the executor's POSIX lease and SQLite lifecycle.
         expect(getFileLockProcessStartTime(process.pid)).not.toBeNull();
         mockProcessPlatform("linux");
       }

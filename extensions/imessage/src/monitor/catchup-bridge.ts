@@ -12,7 +12,6 @@ import {
 import { parseIMessageNotification } from "./parse-notification.js";
 import type { IMessagePayload } from "./types.js";
 
-// imsg returns newest-first: fetch the full page before choosing the global oldest rows.
 const PER_CHAT_HISTORY_LIMIT = 500;
 
 const CATCHUP_CHATS_LIST_LIMIT = 200;
@@ -38,22 +37,11 @@ type RunIMessageCatchupParams = {
   accountId: string;
   config: ResolvedCatchupConfig;
   includeAttachments: boolean;
-  /**
-   * The durable admission handler shared with live `imsg watch` notifications.
-   * Catchup feeds rows oldest-first by rowid. Throws are recorded as admission
-   * failures; non-throw returns mean the row is durably queued.
-   */
   dispatchPayload: (message: IMessagePayload, rawEnvelope: unknown) => Promise<void>;
-  /**
-   * Called for `is_from_me=true` rows that catchup intentionally does not
-   * dispatch. The live inbound path still needs to observe those rows so
-   * self-chat reflected companion rows can be deduped.
-   */
   observeSkippedFromMePayload?: (message: IMessagePayload) => Promise<void> | void;
   runtime?: RuntimeLogger;
 };
 
-/** Replay oldest-first through durable admission; tombstones reject live/watch overlap. */
 export async function runIMessageCatchup(
   params: RunIMessageCatchupParams,
 ): Promise<IMessageCatchupSummary> {
@@ -86,7 +74,6 @@ export async function runIMessageCatchup(
     const chats = chatsResult?.chats ?? [];
     const collected: IMessageCatchupRow[] = [];
     let historyFetchFailed = false;
-    // Include parse-rejected rows so corrupt history cannot stall the next startup.
     let rawWatermarkRowid = -Infinity;
     let rawWatermarkMs = -Infinity;
 
@@ -170,12 +157,10 @@ export async function runIMessageCatchup(
       );
     }
 
-    // Never advance past valid rows excluded by perRunLimit.
     let effectiveWatermarkRowid = rawWatermarkRowid;
     let effectiveWatermarkMs = rawWatermarkMs;
     if (isCapTruncated) {
       const last = capped.at(-1);
-      // A zero cap produces NaN watermarks and preserves the prior cursor.
       effectiveWatermarkRowid = last ? Math.min(rawWatermarkRowid, last.rowid) : Number.NaN;
       effectiveWatermarkMs = last ? Math.min(rawWatermarkMs, last.date) : Number.NaN;
     }

@@ -138,7 +138,6 @@ async function createDescendantScope(
     scopeKey,
     cleanup,
     readPid: async (signal: AbortSignal) => {
-      // The Windows root may exit before native child boot; readiness belongs to the descendant.
       await withinTest(receipts.waitFor(descendantPidPath, "ready"), signal);
       const pid = Number(await readFile(descendantPidPath, "utf8"));
       activePids.add(pid);
@@ -260,7 +259,6 @@ describe("supervisor anchored shell real process ownership", () => {
       );
       command = `"${commandPath}"`;
     }
-    // A separate host has no Vitest timers or IPC keeping admission alive.
     const host = spawnSync(
       process.execPath,
       [

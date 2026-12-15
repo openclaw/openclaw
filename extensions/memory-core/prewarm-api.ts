@@ -5,8 +5,6 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 
 export async function prewarmMemorySearchWorker(cfg: OpenClawConfig): Promise<void> {
-  // Capability registration also serves non-search memory features. Only warm a
-  // retrieval worker when at least one configured agent can actually use it.
   if (!listAgentIds(cfg).some((id) => resolveMemorySearchSyncConfig(cfg, id))) {
     return;
   }

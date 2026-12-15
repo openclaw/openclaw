@@ -1,9 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ApprovalChannelReviewer } from "../../packages/gateway-protocol/src/index.js";
-import {
-  prepareCommandOwnerAuthority,
-  type PreparedCommandOwnerAuthority,
-} from "../auto-reply/command-owner-facts.js";
+import { prepareCommandOwnerAuthority } from "../auto-reply/command-owner-facts.js";
 import {
   getLoadedChannelPlugin,
   resolveChannelApprovalCapability,
@@ -64,47 +61,40 @@ export function prepareApprovalChannelCustody(params: {
   const authorizeActorAction =
     capability?.authorizeActorActionAsync ?? capability?.authorizeActorAction;
   const configCurrent = () =>
-    (!params.getCfg || params.getCfg() === params.cfg) &&
-    getLoadedChannelPlugin(channel) === plugin;
+    !authorizeActorAction ||
+    ((!params.getCfg || params.getCfg() === params.cfg) &&
+      getLoadedChannelPlugin(channel) === plugin);
   if (!authorizeActorAction && params.approvalKind === "system-agent") {
-    const prepared = new Map<
-      ApprovalRequestLike,
-      { authorized: boolean; isCurrent: () => boolean }
-    >();
+    const admitted = new Map<ApprovalRequestLike, boolean>();
     let active = true;
-    const assertCurrent = () => {
-      params.assertCurrent?.();
-      if (!active || !configCurrent()) {
-        throw new Error("approval reviewer policy changed during preparation");
-      }
-    };
     return {
       resolverId: `${channel}:${accountId}`,
       async authorizes(request) {
-        const existing = prepared.get(request);
-        if (existing) {
-          return active && configCurrent() && existing.authorized && existing.isCurrent();
+        if (!active) {
+          return false;
         }
-        assertCurrent();
+        const existing = admitted.get(request);
+        if (existing !== undefined) {
+          return existing;
+        }
+        params.assertCurrent?.();
         const owner = await prepareCommandOwnerAuthority(params.cfg, {
           channel,
           accountId,
           senderId,
         });
-        assertCurrent();
-        const isCurrent = () =>
-          owner.isCurrent(params.getCfg?.() ?? params.cfg) && !owner.signal?.aborted;
-        const authorized = Boolean(owner.source) && isCurrent();
-        prepared.set(request, { authorized, isCurrent });
-        return authorized && isCurrent();
+        params.assertCurrent?.();
+        const authorized =
+          active && Boolean(owner.source) && owner.isCurrent(params.cfg) && !owner.signal?.aborted;
+        admitted.set(request, authorized);
+        return authorized;
       },
       isCurrent(request) {
-        const state = prepared.get(request);
-        return active && configCurrent() && state?.authorized === true && state.isCurrent();
+        return active && admitted.get(request) === true;
       },
       [Symbol.dispose]() {
         active = false;
-        prepared.clear();
+        admitted.clear();
       },
     };
   }
@@ -189,50 +179,35 @@ export function prepareApprovalChannelCustody(params: {
           });
         }
         const accountIds = plugin.config.listAccountIds(params.cfg);
-        const ownerAuthorities = new Map<string, PreparedCommandOwnerAuthority>();
-        const eligibleAccountIds = authorizeActorAction
-          ? (
-              await Promise.all(
-                accountIds.map(async (candidateAccountId) => {
-                  const result = await authorizeActorAction({
-                    cfg: params.cfg,
-                    accountId: candidateAccountId,
-                    senderId,
-                    action: "approve",
-                    approvalKind: params.approvalKind,
-                    request,
-                    conversationId: params.reviewer.conversationId,
-                    sessionDelivery: delivery,
-                  });
-                  return result.authorized ? candidateAccountId : undefined;
-                }),
-              )
-            ).filter((value): value is string => value !== undefined)
-          : (
-              await Promise.all(
-                accountIds.map(async (candidateAccountId) => {
-                  const owner = await prepareCommandOwnerAuthority(params.cfg, {
-                    channel,
-                    accountId: candidateAccountId,
-                    senderId,
-                  });
-                  if (owner.source && owner.isCurrent(params.cfg) && !owner.signal?.aborted) {
-                    ownerAuthorities.set(candidateAccountId, owner);
-                    return candidateAccountId;
-                  }
-                  return undefined;
-                }),
-              )
-            ).filter((value): value is string => value !== undefined);
+        const eligibleAccountIds = (
+          await Promise.all(
+            accountIds.map(async (candidateAccountId) => {
+              if (!authorizeActorAction) {
+                const owner = await prepareCommandOwnerAuthority(params.cfg, {
+                  channel,
+                  accountId: candidateAccountId,
+                  senderId,
+                });
+                return owner.source && owner.isCurrent(params.cfg) && !owner.signal?.aborted
+                  ? candidateAccountId
+                  : undefined;
+              }
+              const result = await authorizeActorAction({
+                cfg: params.cfg,
+                accountId: candidateAccountId,
+                senderId,
+                action: "approve",
+                approvalKind: params.approvalKind,
+                request,
+                conversationId: params.reviewer.conversationId,
+                sessionDelivery: delivery,
+              });
+              return result.authorized ? candidateAccountId : undefined;
+            }),
+          )
+        ).filter((value): value is string => value !== undefined);
         assertCurrent();
-        const accountOwner = ownerAuthorities.get(accountId);
-        const deliveryIsCurrent = isCurrent;
-        const entryIsCurrent = accountOwner
-          ? () =>
-              deliveryIsCurrent() &&
-              accountOwner.isCurrent(params.getCfg?.() ?? params.cfg) &&
-              !accountOwner.signal?.aborted
-          : deliveryIsCurrent;
+        // The Gateway commit guard owns request authority. Retain only delivery integrity here.
         const authorized =
           eligibleAccountIds.includes(accountId) &&
           doesApprovalRequestSelectChannelAccountFromDelivery(
@@ -246,8 +221,8 @@ export function prepareApprovalChannelCustody(params: {
             },
             delivery,
           );
-        prepared.set(request, { authorized, isCurrent: entryIsCurrent, release });
-        return authorized && entryIsCurrent();
+        prepared.set(request, { authorized, isCurrent, release });
+        return authorized && isCurrent();
       } catch (error) {
         release();
         throw error;

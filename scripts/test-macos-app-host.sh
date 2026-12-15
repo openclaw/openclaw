@@ -8,7 +8,7 @@ case "${1:-}" in
 esac
 [[ "$#" -le 1 ]]
 
-# The caller owns a disposable macOS worker and a completed exact-source build.
+
 [[ "${CI:-}" == "true" && "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_OS:-}" == "macOS" && -n "${RUNNER_TEMP:-}" ]]
 host_repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 host_build="$(cd "$host_repo/apps/macos/.build/debug" && pwd -P)"
@@ -30,7 +30,7 @@ for host_resource in "$host_build"/*.bundle; do
   [[ -d "$host_resource" ]] && cp -R "$host_resource" "$host_startup_app/Contents/Resources/"
 done
 
-# Bundle.main must identify the test helper's real .app, never a mocked bundle.
+
 python3 - "$host_repo/dist/build-info.json" "$host_app/Contents/Info.plist" "$(git -C "$host_repo" rev-parse HEAD)" \
   "$host_repo/apps/macos/Sources/OpenClaw/Resources/Info.plist" "$host_startup_app/Contents/Info.plist" <<'PY'
 import json, plistlib, sys
@@ -61,7 +61,7 @@ PY
 /bin/bash "$host_repo/scripts/stage-mac-runtime.sh" "$host_app/Contents/Resources/runtime" "$(uname -m)"
 cp -R "$host_app/Contents/Resources/runtime" "$host_startup_app/Contents/Resources/runtime"
 
-# Match the production bundle's framework search path on this staged debug copy.
+
 host_startup_executable="$host_startup_app/Contents/MacOS/OpenClaw"
 host_startup_load_commands="$(/usr/bin/otool -l "$host_startup_executable")"
 if ! printf '%s\n' "$host_startup_load_commands" | /usr/bin/awk '
@@ -75,8 +75,8 @@ fi
 /usr/bin/codesign --force --sign - --timestamp=none "$host_startup_executable"
 /usr/bin/codesign --verify --strict "$host_startup_executable"
 
-# The existing resource owner joins each fresh host, then retires its unique service.
-# Retain a failed host's payload beside the native diagnostic output for investigation.
+
+
 DYLD_FRAMEWORK_PATH="$host_platform/Library/Frameworks:$host_platform/Library/PrivateFrameworks" \
 DYLD_LIBRARY_PATH="$host_build:$host_platform/usr/lib" \
 node "$host_repo/scripts/test-macos-native.mts" app-host "$host_app" "$host_tests" \

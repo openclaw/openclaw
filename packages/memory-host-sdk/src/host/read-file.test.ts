@@ -113,7 +113,6 @@ it.each(["EAGAIN", "EIO"])("preserves read-time %s handling for workspace memory
       throw failure;
     }
   };
-  // POSIX traversal is asynchronous; Windows retains synchronous metadata reads.
   if (process.platform === "win32") {
     const lstat = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
@@ -240,7 +239,6 @@ it.each(["EACCES", "EPERM", "EIO"])(
       }
       return await lstat(...args);
     });
-    // Windows and older fs-safe versions inspect children synchronously.
     const lstatSync = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       if (path.resolve(String(args[0])) === blockedTarget) {
@@ -252,7 +250,6 @@ it.each(["EACCES", "EPERM", "EIO"])(
       relPath: string,
       extraPaths: Parameters<typeof readMemoryFile>[0]["extraPaths"] = [extraDir, healthyDir],
     ) => {
-      // Fail this configured-entry scan, while leaving later explicit-file admission real.
       failedDirectoryScan = false;
       return readMemoryFile({ workspaceDir, extraPaths, relPath });
     };

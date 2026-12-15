@@ -45,7 +45,6 @@ const privateAccessByLoader = new WeakMap<
   GatewayModelCatalogPrivateAccess
 >();
 
-/** Keeps prepared auth, metadata, and registry ownership behind the Gateway loader boundary. */
 export function registerGatewayModelCatalogPrivateAccess(
   loader: GatewayRequestContext["loadGatewayModelCatalogSnapshot"],
   access: GatewayModelCatalogPrivateAccess,

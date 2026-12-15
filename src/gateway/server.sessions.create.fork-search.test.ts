@@ -68,7 +68,6 @@ test("an explicit API chat fork preserves searchable history larger than its mod
   const receipt = "VaultSlipRaven91";
   const decision = "The QA canary code is CobaltTrellis49.";
   const continuation = "What was the QA canary code we chose?";
-  // Real, distinct ledger rows in the selected branch, not a large recorded usage counter.
   const ledger = Array.from({ length: 400 }, (_, i) =>
     createHash("sha256").update(String(i)).digest("hex"),
   ).join(" ");
@@ -91,7 +90,6 @@ test("an explicit API chat fork preserves searchable history larger than its mod
   const { ws } = await openClient();
   onTestFinished(() => closeGatewayTestWebSocket(ws));
   const createParams = { agentId: "main", parentSessionKey: "main", fork: true };
-  // The same branch must actually overflow the selected window when admission is bounded.
   const bounded = await rpcReq(ws, "sessions.create", { ...createParams, spawnDepth: 1 });
   expect(bounded).toMatchObject({
     ok: false,
@@ -127,7 +125,6 @@ test("an explicit API chat fork preserves searchable history larger than its mod
   const forkedSessionId = requireNonEmptyString(created.payload?.sessionId, "forked session id");
   const key = requireNonEmptyString(created.payload?.key, "forked session key");
   const childScope = { sessionId: forkedSessionId, sessionKey: key, storePath };
-  // Only the header changes in this linear branch: preserve every selected event and its identity.
   expect((await loadTranscriptEvents(childScope)).slice(1)).toEqual(parentEvents.slice(1));
   const match = await rpcReq<SessionsSearchResult>(ws, "sessions.search", {
     agentId: "main",
@@ -167,7 +164,6 @@ test("an explicit API chat fork preserves searchable history larger than its mod
     }>;
   }>(ws, "sessions.list", {});
   expect(listed.payload?.sessions?.find((row) => row.key === key)?.forkedFromParent).toBe(true);
-  // Persist the neutral child turn via chat.send without invoking an inference provider.
   dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
     await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
     return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
@@ -183,7 +179,6 @@ test("an explicit API chat fork preserves searchable history larger than its mod
     identities: [key, forkedSessionId],
   });
   expect(JSON.stringify((await loadTranscriptEvents(childScope)).at(-1))).toContain(continuation);
-  // Byte-identical serialized events include the original parent chain and leaf.
   expect(JSON.stringify(await loadTranscriptEvents(parentScope))).toBe(
     JSON.stringify(parentEvents),
   );
@@ -248,7 +243,6 @@ test.each([false, true])("does not revive reset context in forks (active=%s)", a
   const parentMessages = await contextMessages();
   expect(parentMessages).toMatchObject(activeMessages);
 
-  // The shared fixture simulates run liveness; reset, fork, and transcript reads stay real.
   if (active) {
     embeddedRunMock.activeIds.add(parentSessionId);
   }

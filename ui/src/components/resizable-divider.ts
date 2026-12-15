@@ -17,7 +17,6 @@ type ResizableDividerProps = {
 
 type ResizableDividerElement = SolidBridgeElement<ResizableDividerProps>;
 
-/** Dispatches resize-start, resize, and resize-end from the split-view separator. */
 defineSolidBridge<ResizableDividerProps>(
   "resizable-divider",
   (props, host) => {
