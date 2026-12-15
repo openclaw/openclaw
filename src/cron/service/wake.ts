@@ -113,8 +113,8 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
-    ...(kind === "auto-disabled" && notification.agentHandoff
-      ? { agentHandoff: notification.agentHandoff }
+    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
+      ? { skipRepairAfterPost: true as const }
       : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),

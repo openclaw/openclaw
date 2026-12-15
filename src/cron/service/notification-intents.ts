@@ -142,15 +142,8 @@ type CronFailureAlertNotification = {
   route: CronFailureAlertRoute;
 };
 
-export type CronNoticeAgentHandoff = "on-post-failure" | "never";
-
 export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
-  | {
-      kind: "auto-disabled";
-      job: CronNotificationJob;
-      text: string;
-      agentHandoff?: CronNoticeAgentHandoff;
-    }
+  | { kind: "auto-disabled"; job: CronNotificationJob; text: string; skipRepairAfterPost?: true }
   | {
       kind: "failure-repair";
       job: CronNotificationJob;

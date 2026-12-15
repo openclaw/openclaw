@@ -101,44 +101,36 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   expect(handoff).not.toHaveBeenCalled();
 });
 
-it.each([
-  { stage: "delivery", reason: "overloaded", fallback: false },
-  { stage: "transcript", reason: "overloaded", fallback: false },
-  { stage: "delivery", reason: "auth", fallback: true },
-] as const)(
-  "owner notice for $reason failed at $stage: agent fallback is $fallback",
-  async ({ stage, reason, fallback }) => {
-    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
-    const { context, job, resolver } = await createNoticeFixture({
-      runIsolatedAgentJob: async () => ({
-        status: "error",
-        error: "Request failed",
-        errorClassification: { kind: "reason", reason },
-        hadPotentialSideEffects: reason === "overloaded",
-      }),
-      enqueueSessionEvent: enqueue,
-    });
-    await context.cron.update(job.id, { failureAlert: { after: 1 } });
-    enqueue.mockImplementation(resolver.enqueueSessionEvent);
-    const notices = await import("../sessions/session-notice.js");
-    using post = vi.spyOn(notices, "postSessionNotice").mockResolvedValue({
-      status: "failed",
-      stage,
-      error: "synthetic post failure",
-    });
-    using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockReturnValue({
-      id: "notice-fallback",
-      cancel: () => false,
-      accepted: Promise.resolve({ ok: true }),
-      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
-    });
-    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
-    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
-    await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: fallback });
-    expect(post).toHaveBeenCalledOnce();
-    expect(handoff).toHaveBeenCalledTimes(fallback ? 1 : 0);
-  },
-);
+it("preserves the agent fallback when direct sign-in notice delivery fails", async () => {
+  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+  const { context, job, resolver } = await createNoticeFixture({
+    runIsolatedAgentJob: async () => ({
+      status: "error",
+      error: "Request failed",
+      errorClassification: { kind: "reason", reason: "auth" },
+    }),
+    enqueueSessionEvent: enqueue,
+  });
+  await context.cron.update(job.id, { failureAlert: { after: 1 } });
+  enqueue.mockImplementation(resolver.enqueueSessionEvent);
+  const notices = await import("../sessions/session-notice.js");
+  using post = vi.spyOn(notices, "postSessionNotice").mockResolvedValue({
+    status: "failed",
+    stage: "delivery",
+    error: "synthetic post failure",
+  });
+  using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockReturnValue({
+    id: "notice-fallback",
+    cancel: () => false,
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+  });
+  expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
+  expect(post).toHaveBeenCalledOnce();
+  expect(handoff).toHaveBeenCalledOnce();
+});
 
 it("shows a cron system notice once when the owner conversation's model cannot run", async () => {
   const { enqueueNotice } = await createNoticeFixture();

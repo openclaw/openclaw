@@ -185,6 +185,9 @@ describe("cron failure alert outcome write-back", () => {
   );
 
   it.each([
+    ["post-write", "not-delivered"],
+    ["post-write", "delivered"],
+    ["post-write", "unknown"],
     ["execution", "not-delivered"],
     ["execution", "delivered"],
     ["execution", "unknown"],
@@ -200,11 +203,14 @@ describe("cron failure alert outcome write-back", () => {
       const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
       job.agentId = "main";
       job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
-      job.delivery = {
-        mode: failure === "delivery" ? "webhook" : "none",
-        to: "https://primary.example.test",
-        failureDestination: { mode: "webhook", to: "https://alerts.example.test" },
-      };
+      job.delivery =
+        failure === "post-write"
+          ? { mode: "none" }
+          : {
+              mode: failure === "delivery" ? "webhook" : "none",
+              to: "https://primary.example.test",
+              failureDestination: { mode: "webhook", to: "https://alerts.example.test" },
+            };
       const send = vi.fn<SendCronFailureAlert>(async (params) => {
         await params.onDeliverySettled({
           status: deliveryStatus,
@@ -230,14 +236,21 @@ describe("cron failure alert outcome write-back", () => {
             activeJobMarker: markCronJobActive(job.id),
             ...authorCronRunCompletion(
               current,
-              failure === "execution"
-                ? { status: "error", error: "same execution failure" }
-                : {
-                    status: "ok",
-                    delivered: false,
-                    deliveryAttempted: true,
-                    deliveryError: "same delivery rejection",
-                  },
+              failure === "post-write"
+                ? {
+                    status: "error",
+                    error: "Request failed",
+                    errorClassification: { kind: "reason", reason: "overloaded" },
+                    hadPotentialSideEffects: true,
+                  }
+                : failure === "execution"
+                  ? { status: "error", error: "same execution failure" }
+                  : {
+                      status: "ok",
+                      delivered: false,
+                      deliveryAttempted: true,
+                      deliveryError: "same delivery rejection",
+                    },
             ),
             startedAt: now,
             endedAt: now + 10,
@@ -247,7 +260,7 @@ describe("cron failure alert outcome write-back", () => {
         const attempts = initialStatus === "not-delivered" ? Math.min(run + 1, 3) : 1;
         expect(send).toHaveBeenCalledTimes(attempts);
         expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
-          initialStatus === "not-delivered" ? 1 : 0,
+          initialStatus === "not-delivered" && failure !== "post-write" ? 1 : 0,
         );
         expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
         expect((await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureAlertAtMs).toBe(

@@ -834,7 +834,7 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, agentHandoff, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({
         ok: false,
@@ -880,16 +880,13 @@ export function createGatewayCronTargetResolver(
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
           }
-          if (agentHandoff) {
+          if (skipRepairAfterPost) {
             return { ok: true as const };
           }
           posted = true;
         } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
-      }
-      if (agentHandoff === "never") {
-        return { ok: false as const, error: "The automation notice could not be posted directly." };
       }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,

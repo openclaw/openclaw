@@ -521,12 +521,12 @@ function maybeEmitFailureAlert(
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const agentHandoff = params.hadPotentialSideEffects ? "never" : "on-post-failure";
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
+      !params.hadPotentialSideEffects &&
       (terminal || isJobEnabled(params.job)) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
@@ -545,7 +545,7 @@ function maybeEmitFailureAlert(
       }
       params.deferredNotifications.push({
         kind: "auto-disabled",
-        agentHandoff,
+        skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
         text: [
           `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
@@ -575,7 +575,9 @@ function maybeEmitFailureAlert(
         route.threadId !== undefined ||
         route.accountId !== undefined),
   );
-  let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let plainOnly =
+    params.hadPotentialSideEffects === true ||
+    params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
@@ -585,10 +587,9 @@ function maybeEmitFailureAlert(
     (terminal || isJobEnabled(params.job));
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
-  const noticeOnly = params.hadPotentialSideEffects || isSignInFailure(params.errorReason);
   const repair =
     ownerConversation &&
-    !noticeOnly &&
+    !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
@@ -611,7 +612,7 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(plainOnly || params.hadPotentialSideEffects ? { plainOnly: true as const } : {}),
+    ...(plainOnly ? { plainOnly: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -644,10 +645,10 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (ownerConversation && noticeOnly && !plainOnly) {
+  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
-      agentHandoff,
+      skipRepairAfterPost: true,
       job,
       text: alert.payload.text ?? "",
     });

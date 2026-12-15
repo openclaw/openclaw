@@ -101,9 +101,9 @@ describe("CronService failure repair", () => {
     expectDisabled(job, 1);
     expect(deferredNotifications).toMatchObject([
       {
-        kind: "auto-disabled",
-        agentHandoff: "never",
-        text: expect.stringContaining("Cause: overloaded"),
+        kind: "failure-alert",
+        plainOnly: true,
+        payload: { text: expect.stringContaining("Cause: overloaded") },
       },
     ]);
   });
