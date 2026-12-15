@@ -254,6 +254,134 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     expect(result.localRoots).not.toContain("/Users/peter/Pictures");
   });
 
+  it("waives the sender wildcard for an owner turn on the internal surface", () => {
+    const cfg: OpenClawConfig = {
+      tools: {
+        allow: ["read"],
+        toolsBySender: { "*": { deny: ["read"] } },
+      },
+    };
+
+    for (const identity of [
+      // Production reply-media call sites omit the provider when the session key is set.
+      { sessionKey: "agent:main:webchat:owner", senderIsOwner: true },
+      { messageProvider: "webchat", senderIsOwner: true },
+      // The Control UI's default main session has no channel segment; the surface the
+      // Gateway authenticated is the fact that marks it as the internal surface.
+      { sessionKey: "agent:main:main", requesterSurface: "webchat", senderIsOwner: true },
+    ]) {
+      const result = resolveAgentScopedOutboundMediaAccess({
+        cfg,
+        ...identity,
+        requesterSenderId: "owner",
+        mediaSources: ["/Users/peter/Pictures/photo.png"],
+      });
+      expect.soft(result.readFile).toBeTypeOf("function");
+      expect.soft(result.localRoots).toContain(path.resolve("/Users/peter/Pictures"));
+    }
+
+    // A WebChat room session resolves the room policy under the same owner sender mode:
+    // the room's toolsBySender wildcard is skipped, its ordinary tools policy is not.
+    // A WebChat owner replying in an existing channel-room session resolves the room
+    // policy under the same owner sender mode: its toolsBySender wildcard is skipped,
+    // its ordinary tools policy is not.
+    const roomCfg = {
+      tools: { allow: ["read"] },
+      channels: {
+        telegram: {
+          groups: {
+            ops: {
+              toolsBySender: { "*": { deny: ["read"] } },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+    const roomResult = resolveAgentScopedOutboundMediaAccess({
+      cfg: roomCfg,
+      sessionKey: "agent:main:telegram:group:ops",
+      requesterSurface: "webchat",
+      senderIsOwner: true,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+    expect(roomResult.readFile).toBeTypeOf("function");
+    expect(roomResult.localRoots).toContain(path.resolve("/Users/peter/Pictures"));
+
+    const roomDenyCfg = {
+      tools: { allow: ["read"] },
+      channels: {
+        telegram: {
+          groups: {
+            ops: {
+              tools: { deny: ["read"] },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+    const roomDenyResult = resolveAgentScopedOutboundMediaAccess({
+      cfg: roomDenyCfg,
+      sessionKey: "agent:main:telegram:group:ops",
+      requesterSurface: "webchat",
+      senderIsOwner: true,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+    expect(roomDenyResult.readFile).toBeUndefined();
+
+    // A preserved external requester stays authoritative on a WebChat staging surface:
+    // the admitted owner bit does not replace the originating sender's policy.
+    const preservedOriginResult = resolveAgentScopedOutboundMediaAccess({
+      cfg,
+      sessionKey: "agent:main:webchat:owner",
+      requesterSurface: "webchat",
+      requesterOrigin: {
+        sessionKey: "agent:main:requestchat:group:ops",
+        messageProvider: "requestchat",
+        senderId: "owner",
+      },
+      senderIsOwner: true,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+    expect(preservedOriginResult.readFile).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: "a non-owner WebChat requester",
+      identity: { sessionKey: "agent:main:webchat:guest", senderIsOwner: false },
+    },
+    {
+      name: "an owner on an external channel",
+      identity: { sessionKey: "agent:main:requestchat:group:ops", senderIsOwner: true },
+    },
+    {
+      name: "a WebChat requester without the owner fact",
+      identity: { sessionKey: "agent:main:webchat:owner" },
+    },
+    {
+      name: "an owner on the main session with no authenticated surface",
+      identity: { sessionKey: "agent:main:main", senderIsOwner: true },
+    },
+  ])("keeps the sender wildcard for $name", ({ identity }) => {
+    const result = resolveAgentScopedOutboundMediaAccess({
+      cfg: {
+        tools: {
+          allow: ["read"],
+          toolsBySender: { "*": { deny: ["read"] } },
+        },
+      } as OpenClawConfig,
+      ...identity,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+
+    expect(result.readFile).toBeUndefined();
+    expect(result.localRoots).not.toContain(path.resolve("/Users/peter/Pictures"));
+  });
+
   it("keeps host reads enabled when agent sender policy allows the requester", () => {
     const cfg: OpenClawConfig = {
       tools: {

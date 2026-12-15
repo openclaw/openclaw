@@ -31,6 +31,8 @@ import {
   captureChannelReadAuthority,
   withChannelReadAuthority,
 } from "../../shared/channel-read-authority.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { readInternalTurnAdmission } from "../operator-admission.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { loadIncognitoGatewaySessionEntryReadOnly } from "../session-utils.js";
@@ -60,6 +62,8 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "GroupSpace"
   | "Provider"
   | "Surface"
+  | "GatewayClientScopes"
+  | "TurnGrant"
 >;
 
 type WebchatReplyMediaScope = {
@@ -74,6 +78,8 @@ type WebchatReplyMediaScope = {
 };
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
+  const messageProvider = requester?.Surface ?? requester?.Provider;
+  const admission = readInternalTurnAdmission(requester);
   return {
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
@@ -81,7 +87,9 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
     requesterSenderE164: requester?.SenderE164,
     groupChannel: requester?.GroupChannel,
     groupSpace: requester?.GroupSpace,
-    messageProvider: requester?.Surface ?? requester?.Provider,
+    messageProvider,
+    requesterSurface: messageProvider,
+    senderIsOwner: isInternalMessageChannel(messageProvider) && admission.grant.owner,
   };
 }
 
