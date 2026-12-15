@@ -36,6 +36,7 @@ import {
   MobileExecApprovalBody,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -256,6 +257,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
+            <PluginApprovalArguments approval={approval()} />
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>

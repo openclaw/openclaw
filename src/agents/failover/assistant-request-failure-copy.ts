@@ -31,12 +31,12 @@ import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
 import { isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
-  isRejectedApiKeyMessage,
   isServerErrorMessage,
   isSessionTranscriptValidationErrorMessage,
   isUnsupportedReasoningEffortParameterError,
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -94,38 +94,6 @@ export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
-
-export function classifySpecificProviderAccessFailure(facts: {
-  message?: string;
-  body?: string;
-  code?: string;
-  errorType?: string;
-  status?: number;
-}):
-  | typeof API_KEY_EXPIRED_ERROR_CODE
-  | "api_key_rejected"
-  | "free_tier_client_restricted"
-  | undefined {
-  const { message, body, code, errorType, status } = facts;
-  const response = parseApiErrorInfo(message);
-  const bodyInfo = parseApiErrorInfo(body);
-  const codes = [code, response?.code, bodyInfo?.code];
-  if (codes.includes(API_KEY_EXPIRED_ERROR_CODE)) {
-    return API_KEY_EXPIRED_ERROR_CODE;
-  }
-  if (status === 403 && [errorType, response?.type, bodyInfo?.type].includes("FreeTierError")) {
-    return "free_tier_client_restricted";
-  }
-  if (
-    (status === 401 || status === 403) &&
-    [...codes, response?.message ?? message, bodyInfo?.message].some(
-      (value) => value !== undefined && isRejectedApiKeyMessage(value),
-    )
-  ) {
-    return "api_key_rejected";
-  }
-  return undefined;
-}
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,

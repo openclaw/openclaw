@@ -32,7 +32,7 @@ async function seedGoalStore(status?: "active" | "paused", budgetLimited = false
       updatedAt: 1,
       tokenStart: 0,
       tokenStartFresh: true,
-      tokensUsed: 0,
+      tokensUsed: budgetLimited ? 25 : 0,
       continuationTurns: 0,
       ...(budgetLimited ? { tokenBudget: 20 } : {}),
     };
