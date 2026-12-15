@@ -79,6 +79,25 @@ it.each(["user", "generation", "access", "binding"] as const)(
   },
 );
 
+it("retires an embedded App when its document relay is revoked", async () => {
+  const { view, frame, request } = await mountBridge("view-inner-navigation");
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: new URL(frame.src).origin,
+      data: { method: "ui/notifications/sandbox-inner-navigated" },
+    }),
+  );
+  await waitForSolid(() => {
+    expect(frame.isConnected).toBe(false);
+    expect(view.querySelector(".error")?.textContent).toContain("navigated away");
+  });
+  expect(viewCalls(request)).toHaveLength(1);
+  const retry = view.querySelector<HTMLButtonElement>(".error button");
+  retry?.click();
+  await waitForSolid(() => expect(viewCalls(request)).toHaveLength(2));
+});
+
 it("keeps one pending setup and retires it on reconnect, teardown, and rebinding", async () => {
   const response = deferred<unknown>();
   const request = createGatewayRequestMock(() => response.promise);

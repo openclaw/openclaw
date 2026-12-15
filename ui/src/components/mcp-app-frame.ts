@@ -51,6 +51,7 @@ export function loadMcpAppSandbox(
   url: string,
   addCleanup: AddCleanup,
   onReload: () => void,
+  onRevoked: () => void,
   sandboxShellHtml?: string,
 ): Promise<void> {
   const sandboxOrigin = new URL(url).origin;
@@ -77,6 +78,14 @@ export function loadMcpAppSandbox(
           },
           sandboxOrigin,
         );
+        return;
+      }
+      if (event.data?.method === "ui/notifications/sandbox-inner-navigated") {
+        cleanup();
+        if (!readyReceived) {
+          reject(new Error(t("mcpApp.errors.sandboxNavigated")));
+        }
+        onRevoked();
         return;
       }
       if (event.data?.method === "ui/notifications/sandbox-proxy-ready") {

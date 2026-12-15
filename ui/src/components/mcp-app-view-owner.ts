@@ -459,6 +459,19 @@ export function createMcpAppView(
         ),
         addCleanup,
         () => void setup(currentBinding()),
+        () => {
+          if (activeResources !== createdResources || createdResources.disposed) {
+            return;
+          }
+          void teardown().then(() => {
+            if (disposed || activeResources) {
+              return;
+            }
+            errorState = new Error(translate("mcpApp.errors.sandboxNavigated"));
+            updateReservedHeight();
+            publishState();
+          });
+        },
         payload.sandboxShellHtml,
       );
       signal.throwIfAborted();

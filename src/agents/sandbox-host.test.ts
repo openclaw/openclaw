@@ -25,9 +25,11 @@ describe("buildSandboxHostProxyHtml", () => {
     // replacement document after navigation.
     expect(html).toContain("openclaw:sandbox-inner-port");
     expect(html).toContain("innerPort?.postMessage(event.data)");
-    // The in-document bridge dispatches SDK-compatible events while marking
-    // only its own events for the private first-party widget listeners.
+    // Private widget credentials never enter authored-observable window events.
+    expect(html).toContain("registerPrivateHostMessage");
+    expect(html).toContain("openclaw:widget-board-host");
+    expect(html).not.toContain("trustedPortMessages");
+    // Non-private SDK replies retain the parent-source event contract.
     expect(html).toContain("new MessageEvent(");
-    expect(html).toContain("trustedPortMessages.add(message)");
   });
 });

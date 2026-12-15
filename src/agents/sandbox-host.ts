@@ -43,28 +43,34 @@ function buildSandboxInnerUnloadSignalHtml(): string {
 // The same port acknowledges App-to-host messages before the proxy forwards
 // them, so the frame's reusable WindowProxy alone never grants admission.
 function buildSandboxInnerPortBridgeHtml(): string {
-  // Keep the first-party listeners inside the same lexical scope as the port
-  // bridge. Only the bridge can mark a synthetic event as port-delivered.
+  // Keep first-party widget handlers in the port bridge's lexical scope.
+  // Private gesture credentials must never enter authored-observable events.
   const shortcutBridge = buildSandboxShortcutBridgeHtml().slice(8, -9);
   const scrollBridge = buildSandboxWidgetScrollBridgeHtml().slice(8, -9);
   return `<script>(()=>{
   const windowRef=window;
   const parentRef=window.parent;
-  const trustedPortMessages=new WeakSet();
+  const privateHostMessages=[];
+  const registerPrivateHostMessage=handler=>privateHostMessages.push(handler);
+  const apply=Reflect.apply;
+  const portDataGetter=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;
   ${shortcutBridge}
   ${scrollBridge}
   try{
     const channel=new MessageChannel();
     channel.port1.onmessage=(event)=>{
       try{
-        if(event.data?.type==="openclaw:relay-challenge"){
-          channel.port1.postMessage({type:"openclaw:relay-response",id:event.data.id});
+        const data=apply(portDataGetter,event,[]);
+        if(data?.type==="openclaw:relay-challenge"){
+          channel.port1.postMessage({type:"openclaw:relay-response",id:data.id});
           return;
         }
-        const message=new MessageEvent("message",{data:event.data,source:parentRef});
-        trustedPortMessages.add(message);
-        try { windowRef.dispatchEvent(message); }
-        finally { trustedPortMessages.delete(message); }
+        if(data?.type==="openclaw:widget-board-host"||data?.type==="openclaw:widget-shortcut-host"||data?.type==="openclaw:widget-shortcut-focus"){
+          for(let index=0;index<privateHostMessages.length;index++)privateHostMessages[index](data);
+          return;
+        }
+        const message=new MessageEvent("message",{data,source:parentRef});
+        windowRef.dispatchEvent(message);
       }catch{}
     };
     parentRef.postMessage({type:"openclaw:sandbox-inner-port",token:"OPENCLAW_INNER_PORT_TOKEN"},"*",[channel.port2]);
@@ -81,9 +87,6 @@ function buildSandboxShortcutBridgeHtml(): string {
   const create=Object.create;
   const descriptor=Object.getOwnPropertyDescriptor;
   const prevent=Event.prototype.preventDefault;
-  const stop=Event.prototype.stopImmediatePropagation;
-  const dataGetter=descriptor(MessageEvent.prototype,"data").get;
-  const sourceGetter=descriptor(MessageEvent.prototype,"source").get;
   const preventedGetter=descriptor(Event.prototype,"defaultPrevented").get;
   const repeatGetter=descriptor(KeyboardEvent.prototype,"repeat").get;
   const connectedGetter=descriptor(Node.prototype,"isConnected").get;
@@ -97,19 +100,15 @@ function buildSandboxShortcutBridgeHtml(): string {
   const applePlatform=matcher.isApplePlatform();
   let nonce="";
   let returnFocus=null;
-  listen("message",event=>{
-    if(!(event.isTrusted||trustedPortMessages.has(event))||apply(sourceGetter,event,[])!==parent)return;
-    const data=apply(dataGetter,event,[]);
+  registerPrivateHostMessage(data=>{
     if(data?.type==="openclaw:widget-shortcut-host"&&typeof data.nonce==="string"){
       nonce=data.nonce;
-      apply(stop,event,[]);
     }else if(nonce&&data?.type==="openclaw:widget-shortcut-focus"&&data.nonce===nonce){
-      apply(stop,event,[]);
       const target=returnFocus;
       returnFocus=null;
       if(target&&apply(connectedGetter,target,[]))apply(focus,target,[{preventScroll:true}]);
     }
-  },true);
+  });
   listen("keydown",event=>{
     if(!nonce||!event.isTrusted||apply(preventedGetter,event,[])||apply(repeatGetter,event,[]))return;
     const snapshot=create(null);

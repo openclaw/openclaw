@@ -45,6 +45,16 @@ suite.define(() => {
             expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
           );
         const app = `<script>
+          const nativeDispatch=window.dispatchEvent;
+          window.dispatchEvent=function(event){
+            if(event.data?.nonce)parent.postMessage({probe:'nonce-leaked'},'*');
+            return nativeDispatch.call(this,event);
+          };
+          const NativeMessageEvent=window.MessageEvent;
+          window.MessageEvent=function(type,options){
+            if(options?.data?.nonce)parent.postMessage({probe:'nonce-leaked'},'*');
+            return new NativeMessageEvent(type,options);
+          };
           addEventListener('message',e=>{
             parent.postMessage({probe:'app-received',data:e.data,sourceIsParent:e.source===parent},'*');
             if(e.data?.probe==='navigate')location=${JSON.stringify(new URL("document-relay-replacement", suite.server.baseUrl).href)};
@@ -63,20 +73,24 @@ suite.define(() => {
           app,
         );
         await expect.poll(messages).toContainEqual(expect.objectContaining({ probe: "app-ready" }));
-        await page
-          .locator("#sandbox")
-          .evaluate((frame) =>
-            (frame as HTMLIFrameElement).contentWindow?.postMessage(
-              { probe: "original-reply" },
-              "*",
-            ),
+        await page.locator("#sandbox").evaluate((frame) => {
+          const proxy = (frame as HTMLIFrameElement).contentWindow;
+          proxy?.postMessage({ type: "openclaw:widget-board-host", nonce: "private-board" }, "*");
+          proxy?.postMessage(
+            { type: "openclaw:widget-shortcut-host", nonce: "private-shortcut" },
+            "*",
           );
+          proxy?.postMessage({ probe: "original-reply" }, "*");
+        });
         await expect.poll(messages).toContainEqual(
           expect.objectContaining({
             probe: "app-received",
             data: { probe: "original-reply" },
             sourceIsParent: true,
           }),
+        );
+        expect(await messages()).not.toContainEqual(
+          expect.objectContaining({ probe: "nonce-leaked" }),
         );
         await page.locator("#sandbox").evaluate((frame) => {
           const proxy = (frame as HTMLIFrameElement).contentWindow;
