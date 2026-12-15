@@ -101,6 +101,18 @@ export function createToolResultsFixture() {
       });
     const registeredTools = () =>
       [...factories.values()].flatMap((factory) => factory(context) ?? []);
-    return { attach, f, call, tool, ui, context, detail, write, correctEvent, registeredTools };
+    return {
+      actions,
+      attach,
+      f,
+      call,
+      tool,
+      ui,
+      context,
+      detail,
+      write,
+      correctEvent,
+      registeredTools,
+    };
   };
 }

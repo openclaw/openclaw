@@ -711,7 +711,9 @@ stay under the maintenance policy above.
 Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](/concepts/retry#managed-git-operations).
 
 If a fetch finds a ref tip in the commit graph but not in the object store,
-OpenClaw attempts one bounded repair before retrying. It prunes only origin
+OpenClaw attempts one bounded repair before retrying. For Git versions that
+report only the missing object ID, repair requires a physically missing commit
+that was explicitly requested or is named by a local ref or worktree HEAD. It prunes only origin
 tracking branches confirmed deleted upstream (unless the fetch explicitly uses
 `--no-prune`), preserving tracking refs required by local symbolic refs or
 worktree HEADs, then fetches missing ref and
@@ -724,6 +726,11 @@ are never deleted. Repair is
 limited to 50,000 refs, 4,096 missing tips, and five minutes; healthy fetches do
 not scan repository health. Managed project refresh retains its isolated,
 URL-pinned transport during recovery.
+
+Pinned project fetches also verify that the requested commit is present after
+Git reports success. A commit that still exists only in the commit graph enters
+the same bounded repair path. The requested commit stays in that repair plan
+even if local refs moved or are pruned.
 
 Repair may clear empty origin-tracking ref locks on supported local Linux
 filesystems when their unchanged inode timestamps prove they predate the current
@@ -1043,7 +1050,7 @@ An orphan retired without a snapshot no longer appears in `worktrees list` and c
 
 Run-end cleanup records its outcome on the worktree record: lossless removal, retention because the checkout is busy, dirty, unpushed, or has provisioned-file drift, or failure with an error reason. Inspect the recorded outcome with `openclaw worktrees list --json` or `worktrees.list`.
 
-Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
+Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. The Gateway can resume interrupted deletion at startup or during periodic cleanup. In a custom location, OpenClaw keeps the linked checkout’s `.git` marker until the last deletion batch so cleanup can verify the directory even after `worktreeRoot` changes. Cleanup needs the removed worktree record and the marker. It leaves custom directories without that evidence alone, including older interrupted deletions whose marker is already gone. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
 
 On Linux, the cleanup worker uses `btrfs subvolume delete` for a retired checkout
 that is a Btrfs subvolume when the command and filesystem permissions allow it.
@@ -1082,7 +1089,7 @@ directories, both totals are lower bounds and the receipt sets
 scan sets `bytesComplete` to false. Shared file extents can keep some of those bytes
 allocated after deletion.
 
-Orphan cleanup shares the serialized, paced deletion worker and leaves queued or active background deletions with their owner. Interrupted deletion can be reclaimed by a later orphan sweep. Orphan cleanup retries permission-denied deletion once after restoring owner write permission on directories owned by the Gateway user. It never changes file permissions or follows symlink targets. If deletion still fails, cleanup reports the orphan and warns once while continuing with other orphans. Automatic passes skip that directory until the Gateway restarts, the directory is replaced, or you run `openclaw worktrees gc --retry-deferred` after repairing access. Spawn broker unavailability instead pauses orphan cleanup until the next sweep, which retries automatically. Gateway orphan deletion shares the removal rate limit and host I/O backoff with checkout and template cleanup.
+Orphan cleanup shares the serialized, paced deletion worker and leaves queued or active background deletions with their owner. If a writer adds files during deletion, cleanup defers that directory until the next sweep. In a custom location, retries require the Git marker and stop when the removed record expires. Orphan cleanup retries permission-denied deletion once after restoring owner write permission on directories owned by the Gateway user. It never changes file permissions or follows symlink targets. If the permission repair fails, cleanup reports the orphan and warns once while continuing with other orphans. Automatic passes skip that directory until the Gateway restarts, the directory is replaced, or you run `openclaw worktrees gc --retry-deferred` after repairing access. Spawn broker unavailability instead pauses orphan cleanup until the next sweep, which retries automatically. Gateway orphan deletion shares the removal rate limit and host I/O backoff with checkout and template cleanup.
 
 Idle artifact sweeps skip the allocation lease when all observed checkout directories are already registered and no pending creation or expired snapshot needs work. Unknown paths still take the lease and receive the full cleanup checks. A checkout that becomes unregistered during this read-only inspection is reconsidered on a later sweep.
 
