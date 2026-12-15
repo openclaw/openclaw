@@ -365,14 +365,14 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
     "--one-file-system",
     "--anchored",
     "--no-wildcards",
-    "--exclude=./tmp/host",
-    "--exclude=./tmp/volume",
+    "--exclude=tmp/host",
+    "--exclude=tmp/volume",
     "-C",
     "/proc/1/root",
     "-cf",
     "-",
     "--",
-    "./tmp",
+    "tmp",
   ]);
   expect(archiveArgs[1]).toContain("--one-file-system");
   expect(archiveArgs[1]).toContain("/proc/1/root");

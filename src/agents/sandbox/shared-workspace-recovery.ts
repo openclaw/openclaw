@@ -277,13 +277,16 @@ export async function preserveSharedWorkspaceRuntime(params: {
                       mount.type !== "tmpfs" &&
                       isPathInsideContainerRoot(destination, mount.destination),
                   )
-                  .map((mount) => `--exclude=.${mount.destination}`),
+                  .map(
+                    (mount) =>
+                      `--exclude=${destination === "/" ? `.${mount.destination}` : mount.destination.slice(1)}`,
+                  ),
                 "-C",
                 "/proc/1/root",
                 "-cf",
                 "-",
                 "--",
-                destination === "/" ? "." : `.${destination}`,
+                destination.slice(1) || ".",
               ],
               path.join(attempt, `tmpfs-${index}.tar`),
               assertCurrent,
