@@ -1,3 +1,4 @@
+import { sanitizeInlineImageBase64 } from "@openclaw/media-core/inline-image-data-url";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
@@ -87,7 +88,16 @@ export async function prepareAgentCommandExecution(
   const isRawModelRun = opts.modelRun === true || opts.promptMode === "none";
   const message = opts.message ?? "";
   if (!message.trim()) {
-    throw new Error("Message (--message) is required");
+    const images = opts.images;
+    if (
+      !images?.length ||
+      !images.every(
+        ({ data, mimeType }) =>
+          sanitizeInlineImageBase64({ base64: data, mimeType })?.mimeType === mimeType,
+      )
+    ) {
+      throw new Error("Message (--message) is required");
+    }
   }
   const rawExplicitSessionKey = opts.sessionKey?.trim();
   const requestedSessionId = opts.sessionId?.trim() || undefined;
