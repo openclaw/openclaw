@@ -220,6 +220,9 @@ export async function assertLegacySharedWorkspaceRetired(
     selected.configured ||= configured;
     return selected;
   };
+  for (const backend of configuredBackends) {
+    await addEngine(backend, await currentTarget(backend), true);
+  }
   for (const runtime of registered) {
     if (runtime.entry.workspaceLayoutVersion === 1) {
       continue;
@@ -244,7 +247,9 @@ export async function assertLegacySharedWorkspaceRetired(
         }
         continue;
       }
-      const selected = await addEngine(backend, recordedTarget ?? (await currentTarget(backend)));
+      const selected =
+        (backend === "docker" && recordedTarget ? engines.get(recordedTarget.key) : undefined) ??
+        (await addEngine(backend, recordedTarget ?? (await currentTarget(backend))));
       if (receipt && selected.store !== receipt.engineStore) {
         throw new Error("The original container store changed.");
       }
@@ -258,9 +263,6 @@ export async function assertLegacySharedWorkspaceRetired(
         throw recoveryError(runtime, cause);
       }
     }
-  }
-  for (const backend of configuredBackends) {
-    await addEngine(backend, await currentTarget(backend), true);
   }
   params.assertCurrent();
   for (const { engine, target, store, configured, owners } of engines.values()) {
@@ -282,12 +284,8 @@ export async function assertLegacySharedWorkspaceRetired(
       ) {
         continue;
       }
-      const recoveryEngine =
-        migration.engineId === "docker" && migration.engineTarget
-          ? bindSharedWorkspaceDockerTarget(migration.engineTarget)
-          : engine;
       if (!relevant(runtime, migration)) {
-        const original = await containerState(recoveryEngine, migration.id, {
+        const original = await containerState(engine, migration.id, {
           strict: true,
           signal: probeSignal(),
         }).catch((cause: unknown) => {
@@ -303,13 +301,13 @@ export async function assertLegacySharedWorkspaceRetired(
       }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
-        engine: recoveryEngine,
+        engine,
         id: migration.id,
         rootDir: migration.rootDir,
         guard: params.guard,
         assertCurrent: params.assertCurrent,
         signal: params.signal,
-        pending: migration,
+        pending: engine.id === "docker" ? { ...migration, engineTarget: target } : migration,
       });
       inventory.retire(engine, migration.id);
     }
@@ -547,16 +545,18 @@ export async function assertLegacySharedWorkspaceRetired(
           `Legacy sandbox ${id} no longer matches its recorded owner; recovery retained`,
         );
       }
-      const selectedMigration =
-        migration ??
-        createSharedWorkspaceMigration({
-          runtime,
-          engine,
-          target,
-          engineStore: store,
-          id,
-          rootDir: canonicalRoot,
-        });
+      const selectedMigration = migration
+        ? engine.id === "docker"
+          ? { ...migration, engineTarget: target }
+          : migration
+        : createSharedWorkspaceMigration({
+            runtime,
+            engine,
+            target,
+            engineStore: store,
+            id,
+            rootDir: canonicalRoot,
+          });
       try {
         await retireLegacySharedWorkspaceRuntime({
           runtime,

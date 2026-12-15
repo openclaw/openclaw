@@ -256,8 +256,8 @@ it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
     Destination: "/explicit",
     RW: false,
   };
-  await registerLegacy("shared", "docker", true, {
-    recoveryRoot: path.join(state.root, "previous-root"),
+  await registerLegacy("shared", "docker", false, {
+    workspaceDir: path.join(state.root, "previous-root"),
   });
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
@@ -1492,4 +1492,43 @@ it("recognizes a recorded Docker owner through a context alias of the same daemo
   expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
     1,
   );
+});
+
+it("replays interrupted Docker recovery through a validated current alias", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      await remove();
+      throw new Error("interrupted after physical removal");
+    },
+  );
+  await expect(prepare()).rejects.toThrow("interrupted after physical removal");
+  const receipt = (await readSharedWorkspaceMigrations(root))[0]!;
+  vi.stubEnv("DOCKER_CONTEXT", "replacement-route");
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.globalArgs?.[0] === "--host" && args[0] === "info") {
+      throw new Error("old endpoint unavailable");
+    }
+    if (args[0] === "context" && args[1] === "inspect") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ Host: "unix:///tmp/replacement-route.sock" }),
+        stderr: "",
+      };
+    }
+    return await execute(engine, args, options);
+  });
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(vi.mocked(preserveSharedWorkspaceRuntime).mock.lastCall?.[0].migration).toMatchObject({
+    key: receipt.key,
+    id: receipt.id,
+    recoveryDirectory: receipt.recoveryDirectory,
+    engineTarget: { key: dockerTarget.key, globalArgs: ["--context", "replacement-route"] },
+  });
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  expect((await readRegistry()).entries).toEqual([]);
 });

@@ -240,6 +240,19 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
         }
         assertCurrent();
         migration = await writeSharedWorkspaceMigration(runtime, migration, guard, true);
+        if (
+          engine.id === "docker" &&
+          JSON.stringify(migration.engineTarget) !== JSON.stringify(target)
+        ) {
+          if (migration.engineTarget?.key !== target.key) {
+            throw new Error("Original Docker daemon changed; recovery retained");
+          }
+          migration = await writeSharedWorkspaceMigration(
+            runtime,
+            { ...migration, engineTarget: target },
+            guard,
+          );
+        }
         const remove = async (selected: SharedWorkspaceRuntime) => {
           await validateSharedWorkspaceEngineTarget(engine, target);
           if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
@@ -271,6 +284,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
             runtime: selected,
             database,
             engine,
+            ...(engine.id === "docker" ? { dockerTarget: target } : {}),
             id: params.id,
             bridges:
               selected.kind === "browser"

@@ -6,7 +6,10 @@ import {
   stopCachedBrowserBridge,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
-import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
+import {
+  SandboxContainerEngineNotFoundError,
+  type SandboxContainerEngineTarget,
+} from "./container-engine.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
 import {
@@ -128,6 +131,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   signal?: AbortSignal;
   preserve?: (remove: () => Promise<void>) => Promise<void>;
   retainRegistry?: boolean;
+  dockerTarget?: SandboxContainerEngineTarget;
 }): Promise<void> {
   const { runtime, engine, id } = params;
   const revalidateGeneration = async () => {
@@ -143,10 +147,20 @@ export async function removeSandboxRuntimeGeneration(params: {
   }
   await revalidateGeneration();
   assertCurrent();
-  await validateSandboxContainerEngineTarget(
-    engine,
-    runtime.kind === "container" ? runtime.entry.backendTarget : undefined,
-  );
+  const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+  if (params.dockerTarget) {
+    if (
+      engine.id !== "docker" ||
+      (recordedTarget && recordedTarget.key !== params.dockerTarget.key) ||
+      JSON.stringify(engine.globalArgs ?? []) !== JSON.stringify(params.dockerTarget.globalArgs)
+    ) {
+      throw new Error("Original Docker daemon changed; runtime retained");
+    }
+    const { validateSharedWorkspaceEngineTarget } = await import("./shared-workspace-engine.js");
+    await validateSharedWorkspaceEngineTarget(engine, params.dockerTarget, params.signal);
+  } else {
+    await validateSandboxContainerEngineTarget(engine, recordedTarget);
+  }
   await revalidateGeneration();
   assertCurrent();
   await removeSandboxContainerRuntime(engine, runtime.entry.containerName, {
