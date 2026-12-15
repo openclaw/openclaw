@@ -9,6 +9,7 @@ import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
+import * as bindings from "../../../infra/outbound/session-binding-service.js";
 import { recordOperationBackendRunId } from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { isPidAlive } from "../../../shared/pid-alive.js";
@@ -55,6 +56,14 @@ const yieldRun = (runId: string) =>
 
 function lifecycle(runId: string, childKey: string, data: Record<string, unknown>) {
   emitAgentEvent({ runId, sessionKey: childKey, sessionId: runId, stream: "lifecycle", data });
+}
+
+async function renameRun(runId: string) {
+  await mutateSubagentRuns([runId], (rows) => ({
+    value: undefined,
+    postimages: new Map([[runId, { ...structuredClone(rows.get(runId)!), label: "renamed" }]]),
+  }));
+  await fixture.settle();
 }
 
 function failure(data: Record<string, unknown>) {
@@ -123,6 +132,7 @@ const liveInScope = (childKey: string) =>
 type EndCause = {
   cause: string;
   keeps?: boolean;
+  retryBinding?: boolean;
   spawnMode?: "session";
   sessionKind?: "dashboard";
   end: (runId: string, childKey: string) => unknown;
@@ -163,6 +173,12 @@ it.each<EndCause>([
     end: yieldRun,
   },
   {
+    cause: "retry cleanup on a later publication after a failed binding read",
+    spawnMode: "session",
+    retryBinding: true,
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
+  {
     cause: "visible session (keeps)",
     keeps: true,
     spawnMode: "session",
@@ -176,14 +192,15 @@ it.each<EndCause>([
   },
 ])(
   "subagent task end: $cause",
-  async ({ cause, end, keeps, spawnMode, sessionKind = "subagent" }) => {
+  async ({ cause, end, keeps, retryBinding, spawnMode, sessionKind = "subagent" }) => {
     if (process.platform === "win32") {
       return;
     }
     const runId = cause.replace(/\W+/g, "-");
     const childKey = `agent:main:${sessionKind}:${runId}`;
     const storePath = await writeChildSession(fixture.stateDir, parentKey, "parent");
-    await writeChildSession(fixture.stateDir, childKey, runId);
+    const revision = retryBinding ? "revision" : undefined;
+    await writeChildSession(fixture.stateDir, childKey, runId, revision);
     await registerSubagentRun({
       runId,
       childSessionKey: childKey,
@@ -197,14 +214,24 @@ it.each<EndCause>([
       expectsCompletionMessage: false,
       ...(spawnMode ? { spawnMode } : {}),
     });
-    const pids = await startChildProcesses(childKey);
+    const pids = await startChildProcesses(childKey, retryBinding ? runId : undefined);
     try {
       expect(pids.every(isPidAlive)).toBe(true);
+      using lookup = retryBinding
+        ? vi
+            .spyOn(bindings, "listSessionBindingsBySessionAsync")
+            .mockRejectedValue(new Error("Binding service unavailable"))
+        : undefined;
       await end(runId, childKey);
       await vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.endedAt).toBeDefined(), {
         timeout: 30_000,
       });
       await fixture.settle();
+      if (lookup) {
+        expect(pids.filter(isPidAlive)).toEqual(pids);
+        lookup.mockResolvedValue([]);
+        await renameRun(runId);
+      }
       if (keeps) {
         expect(pids.filter(isPidAlive)).toEqual(pids);
         expect(liveInScope(childKey)).toHaveLength(3);
@@ -255,7 +282,6 @@ it.skipIf(process.platform === "win32")(
     const other = await startChildProcesses(childSessionKey);
     const owned: number[] = [];
     const binding = createDeferredCore<[]>();
-    const bindings = await import("../../../infra/outbound/session-binding-service.js");
     using _ = vi
       .spyOn(bindings, "listSessionBindingsBySessionAsync")
       .mockReturnValueOnce(binding.promise);
@@ -344,11 +370,7 @@ it("a later publication of an ended child's row leaves a replacement session's p
   await fixture.settle();
   const pids = await startChildProcesses(childKey);
   try {
-    await mutateSubagentRuns([runId], (rows) => ({
-      value: undefined,
-      postimages: new Map([[runId, { ...structuredClone(rows.get(runId)!), label: "renamed" }]]),
-    }));
-    await fixture.settle();
+    await renameRun(runId);
     expect(pids.filter(isPidAlive)).toEqual(pids);
   } finally {
     for (const pid of pids) {

@@ -536,6 +536,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     runInDetachedAsyncContext(() => {
       void hasActiveBinding(run.childSessionKey).then((active) => {
         if (active === undefined) {
+          boundAtCompletion.delete(key);
           return;
         }
         boundAtCompletion.set(key, active);
