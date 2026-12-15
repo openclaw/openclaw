@@ -438,14 +438,7 @@ function selectSessionColdCleanupSessions(
             "mark.session_id",
             "cold.session_id",
           )
-          .select([
-            "mark.archive_sha256 as markArchiveSha256",
-            "mark.archived_at as markArchivedAt",
-            "mark.epoch as markEpoch",
-            "mark.verified_rule as verifiedRule",
-            "mark.verified_at as verifiedAt",
-            "mark.verified_max_seq as verifiedMaxSeq",
-          ])
+          .select(["mark.epoch as markEpoch"])
           .select((eb) =>
             eb
               .case()
@@ -460,14 +453,21 @@ function selectSessionColdCleanupSessions(
                 ]),
               )
               .then(
-                eb
-                  .selectFrom("transcript_events")
-                  .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
-                  .whereRef("transcript_events.session_id", "=", "cold.session_id"),
+                eb(
+                  eb.fn.coalesce(
+                    eb
+                      .selectFrom("transcript_events")
+                      .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
+                      .whereRef("transcript_events.session_id", "=", "cold.session_id"),
+                    eb.val(-1),
+                  ),
+                  "=",
+                  eb.ref("mark.verified_max_seq"),
+                ),
               )
-              .else(null)
+              .else(false)
               .end()
-              .as("verifiedCurrentMaxSeq"),
+              .as("verifiedClean"),
           ),
       )
       .select(["cold.session_id", "cold.archive_sha256", "cold.archived_at"])
@@ -507,16 +507,7 @@ function selectSessionColdCleanupSessions(
     if (!needsCleanup) {
       const sessionId = cold.session_id;
       const afterSeq = cursor?.sessionId === sessionId ? (cursor.afterSeq ?? -1) : -1;
-      if (
-        afterSeq === -1 &&
-        cold.verifiedRule === SESSION_COLD_CLEANUP_RULE_VERSION &&
-        cold.markArchiveSha256 === cold.archive_sha256 &&
-        cold.markArchivedAt === cold.archived_at &&
-        typeof cold.verifiedAt === "number" &&
-        now >= cold.verifiedAt &&
-        now - cold.verifiedAt < SESSION_COLD_CLEANUP_MARK_REVERIFY_MS &&
-        cold.verifiedMaxSeq === (cold.verifiedCurrentMaxSeq ?? -1)
-      ) {
+      if (afterSeq === -1 && Boolean(cold.verifiedClean)) {
         continue;
       }
       const rows = filterCleanupPage

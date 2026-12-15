@@ -1,6 +1,5 @@
 import {
   executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -37,51 +36,27 @@ type SessionStateDeleteSnapshotDatabase = Pick<
   | "transcript_rewrite_watermarks"
 >;
 
-export function readSessionStateDeleteSnapshot(
-  database: import("../../infra/sql-connection.js").EngineConnection,
-  sessionId: string,
+type SessionStateDeleteSnapshotRow = {
+  acp_parent_stream_event_count: number | bigint | null;
+  generation: number | null;
+  last_seq: number | null;
+  session_key: string | null;
+  trajectory_last_seq: number | null;
+  transcript_updated_at: number | null;
+  updated_at: number | null;
+};
+
+const DELETE_SNAPSHOT_WINDOW_COLUMNS = [
+  "window.session_key",
+  "window.transcript_updated_at",
+  "window.updated_at",
+  "watermark.generation",
+] as const;
+
+function toSessionStateDeleteSnapshot(
+  snapshot: SessionStateDeleteSnapshotRow | undefined,
   cold?: ReturnType<typeof readSessionColdTranscript> | null,
 ): SessionStateDeleteSnapshot {
-  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
-  const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
-  const snapshot = executeSqliteQueryTakeFirstSync(
-    database,
-    db
-      .selectFrom(target)
-      .leftJoin("session_windows as window", "window.session_id", "target.session_id")
-      .leftJoin(
-        "transcript_rewrite_watermarks as watermark",
-        "watermark.session_id",
-        "target.session_id",
-      )
-      .select([
-        "window.session_key",
-        "window.transcript_updated_at",
-        "window.updated_at",
-        "watermark.generation",
-      ])
-      .select((eb) => [
-        eb
-          .selectFrom("transcript_events")
-          .select("seq")
-          .whereRef("transcript_events.session_id", "=", "target.session_id")
-          .orderBy("seq", "desc")
-          .limit(1)
-          .as("last_seq"),
-        eb
-          .selectFrom("trajectory_runtime_events")
-          .select("seq")
-          .whereRef("trajectory_runtime_events.session_id", "=", "target.session_id")
-          .orderBy("seq", "desc")
-          .limit(1)
-          .as("trajectory_last_seq"),
-        eb
-          .selectFrom("acp_parent_stream_events")
-          .select((inner) => inner.fn.countAll<number | bigint>().as("event_count"))
-          .whereRef("acp_parent_stream_events.session_id", "=", "target.session_id")
-          .as("acp_parent_stream_event_count"),
-      ]),
-  );
   return {
     acpParentStreamEventCount: sqliteNumber(snapshot?.acp_parent_stream_event_count ?? 0),
     ...(cold !== undefined && { coldArchiveSha256: cold?.archive_sha256 ?? null }),
@@ -92,6 +67,66 @@ export function readSessionStateDeleteSnapshot(
     trajectoryLastSeq: snapshot?.trajectory_last_seq ?? null,
     transcriptUpdatedAt: snapshot?.transcript_updated_at ?? null,
   };
+}
+
+function selectDeleteSnapshotEventFacts<TB extends "target" | "window">(
+  eb: import("kysely").ExpressionBuilder<
+    SessionStateDeleteSnapshotDatabase & Record<TB, { session_id: string }>,
+    TB | "window" | "watermark"
+  >,
+  sessionIdRef: `${TB}.session_id`,
+) {
+  return [
+    eb
+      .selectFrom("transcript_events")
+      .select("seq")
+      .whereRef("transcript_events.session_id", "=", sessionIdRef)
+      .orderBy("seq", "desc")
+      .limit(1)
+      .as("last_seq"),
+    eb
+      .selectFrom("trajectory_runtime_events")
+      .select("seq")
+      .whereRef("trajectory_runtime_events.session_id", "=", sessionIdRef)
+      .orderBy("seq", "desc")
+      .limit(1)
+      .as("trajectory_last_seq"),
+    eb
+      .selectFrom("acp_parent_stream_events")
+      .select((inner) => inner.fn.countAll<number | bigint>().as("event_count"))
+      .whereRef("acp_parent_stream_events.session_id", "=", sessionIdRef)
+      .as("acp_parent_stream_event_count"),
+  ];
+}
+
+export function readSessionStateDeleteSnapshot(
+  database: import("../../infra/sql-connection.js").EngineConnection,
+  sessionId: string,
+  cold?: ReturnType<typeof readSessionColdTranscript> | null,
+): SessionStateDeleteSnapshot {
+  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
+  const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
+  const snapshot = readDeleteSnapshotRows(
+    database,
+    db
+      .selectFrom(target)
+      .leftJoin("session_windows as window", "window.session_id", "target.session_id")
+      .leftJoin(
+        "transcript_rewrite_watermarks as watermark",
+        "watermark.session_id",
+        "target.session_id",
+      )
+      .select(DELETE_SNAPSHOT_WINDOW_COLUMNS)
+      .select((eb) => selectDeleteSnapshotEventFacts(eb, "target.session_id")),
+  )[0];
+  return toSessionStateDeleteSnapshot(snapshot, cold);
+}
+
+function readDeleteSnapshotRows<Row>(
+  database: import("../../infra/sql-connection.js").EngineConnection,
+  query: import("kysely").Compilable<Row>,
+): Row[] {
+  return executeSqliteQuerySync(database, query).rows;
 }
 
 /** Batch variant for callers whose candidate IDs come from session_windows in the same snapshot. */
@@ -105,7 +140,7 @@ export function readSessionStateDeleteSnapshots(
     return snapshots;
   }
   const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
-  const rows = executeSqliteQuerySync(
+  const rows = readDeleteSnapshotRows(
     database,
     db
       .selectFrom("session_windows as window")
@@ -114,51 +149,12 @@ export function readSessionStateDeleteSnapshots(
         "watermark.session_id",
         "window.session_id",
       )
-      .select([
-        "window.session_id",
-        "window.session_key",
-        "window.transcript_updated_at",
-        "window.updated_at",
-        "watermark.generation",
-      ])
-      .select((eb) => [
-        eb
-          .selectFrom("transcript_events")
-          .select("seq")
-          .whereRef("transcript_events.session_id", "=", "window.session_id")
-          .orderBy("seq", "desc")
-          .limit(1)
-          .as("last_seq"),
-        eb
-          .selectFrom("trajectory_runtime_events")
-          .select("seq")
-          .whereRef("trajectory_runtime_events.session_id", "=", "window.session_id")
-          .orderBy("seq", "desc")
-          .limit(1)
-          .as("trajectory_last_seq"),
-        eb
-          .selectFrom("acp_parent_stream_events")
-          .select((inner) => inner.fn.countAll<number | bigint>().as("event_count"))
-          .whereRef("acp_parent_stream_events.session_id", "=", "window.session_id")
-          .as("acp_parent_stream_event_count"),
-      ])
+      .select(["window.session_id", ...DELETE_SNAPSHOT_WINDOW_COLUMNS])
+      .select((eb) => selectDeleteSnapshotEventFacts(eb, "window.session_id"))
       .where("window.session_id", "in", sqliteStringSet(uniqueIds)),
-  ).rows;
+  );
   for (const row of rows) {
-    snapshots.set(row.session_id, {
-      acpParentStreamEventCount: sqliteNumber(row.acp_parent_stream_event_count ?? 0),
-      generation: row.generation ?? null,
-      lastSeq: row.last_seq ?? null,
-      sessionKey: row.session_key ?? null,
-      sessionUpdatedAt: row.updated_at ?? null,
-      trajectoryLastSeq: row.trajectory_last_seq ?? null,
-      transcriptUpdatedAt: row.transcript_updated_at ?? null,
-    });
-  }
-  for (const sessionId of uniqueIds) {
-    if (!snapshots.has(sessionId)) {
-      snapshots.set(sessionId, readSessionStateDeleteSnapshot(database, sessionId));
-    }
+    snapshots.set(row.session_id, toSessionStateDeleteSnapshot(row));
   }
   return snapshots;
 }

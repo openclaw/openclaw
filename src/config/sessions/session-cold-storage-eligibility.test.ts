@@ -254,7 +254,7 @@ it("filters valid unreferenced nodes in SQL and skips JSON parsing when entry_js
   addWindow(escaped.key, "escaped-history");
   database.exec("UPDATE session_nodes SET entry_valid = 1");
   database
-    .prepare("UPDATE session_nodes SET updated_at = ? WHERE session_key = ?")
+    .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE session_key = ?")
     .run(cutoff, recent.key);
   addNode("reference-owner", { previousSessionId: "referenced-old" });
   const invalid = addNode("invalid-node", {}, "not-json");
