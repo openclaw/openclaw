@@ -148,6 +148,24 @@ it("retains ignored user files outside snapshot custody", async () => {
   await expect(remove()).resolves.toBe(true);
 });
 
+it("retains an ignored provisioned file recreated after snapshot capture", async () => {
+  const file = path.join(record.path, "ignored.txt");
+  await updateRegistryWorktree(process.env, record.id, { provisionedPaths: ["ignored.txt"] });
+  const inspect = checkoutInspection.inspectManagedWorktreeCheckout;
+  vi.spyOn(checkoutInspection, "inspectManagedWorktreeCheckout").mockImplementation(
+    async (...args) => {
+      if (args[1] === "custody") {
+        await fs.writeFile(file, "only copy", { flag: "wx" });
+      }
+      return inspect(...args);
+    },
+  );
+  await expect(remove()).resolves.toBe(false);
+  expect(await fs.readFile(file, "utf8")).toBe("only copy");
+  expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
+  await noPendingRemoval();
+});
+
 it.each(["lossless", "custody"])(
   "retains an owner binding changed after %s inspection",
   async (kind) => {
@@ -466,7 +484,7 @@ it.each(process.platform === "linux" ? ["device", "subvolume", "bind mount"] : [
     const inspect = () =>
       executeGitWorktreeOperation({
         type: "worktree.cleanup-inspection",
-        input: { kind: "custody", checkoutPath: record.path, provisionedPaths: [] },
+        input: { kind: "custody", checkoutPath: record.path },
       });
     await expect(inspect()).resolves.toEqual({ retainedReason: undefined });
     if (kind === "bind mount") {

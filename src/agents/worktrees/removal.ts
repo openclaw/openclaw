@@ -571,7 +571,6 @@ async function removeSettledManagedWorktree(
           getConfig,
           signal: params.signal,
           beforeRun: params.commitGuard,
-          provisionedPaths: capturedProvisionedPaths,
         });
         if (custody.retainedReason) {
           throw new WorktreeRemovalLockError(

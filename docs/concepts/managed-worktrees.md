@@ -971,9 +971,10 @@ activity. Active controller work and live worker placements retain the
 checkout even if there is no worktree run lease. Listing a terminal session is
 not removal authorization.
 
-This stronger mode retains ignored files outside ordinary snapshot custody,
-including `node_modules`. It conservatively retains collapsed ignored directories
-rather than assuming their contents are disposable or fully provisioned. Nested
+This stronger mode retains the checkout if the final scan finds any ignored or
+untracked files or directories, including `node_modules` and files originally
+copied through `.worktreeinclude`. A provisioned path does not prove the snapshot
+contains the current file contents. Nested
 repositories and filesystems, preserved checkouts, and stopped retries remain
 protected. The existing seven-day GC policy and ordinary run-end cleanup are
 unchanged.

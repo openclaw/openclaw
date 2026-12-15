@@ -85,8 +85,9 @@ export type GitWorktreeOperations = {
   "worktree.cleanup-inspection": {
     input:
       | { kind: "nested-repository"; checkoutPath: string }
+      | { kind: "custody"; checkoutPath: string }
       | {
-          kind: "lossless" | "provisioned" | "custody";
+          kind: "lossless" | "provisioned";
           checkoutPath: string;
           provisionedPaths: readonly string[] | undefined;
         };

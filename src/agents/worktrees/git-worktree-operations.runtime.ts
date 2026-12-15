@@ -107,26 +107,16 @@ async function inspectCleanup(
     };
   }
   if (input.kind === "custody") {
-    // Ordinary snapshots exclude dependency paths even when provisioned. A
-    // collapsed directory is not proof of custody: retain it, including empty
-    // ignored directories/subvolumes, rather than treating its name as disposable.
-    const covered = new Set(
-      (input.provisionedPaths ?? [])
-        .filter((entry) => !/(^|\/)node_modules\//u.test(entry))
-        .map((entry) => gitPathKey(Buffer.from(entry))),
-    );
     for (const ignored of [true, false]) {
-      const paths = splitNullBuffer(
-        await requireGitBuffer(input.checkoutPath, [
-          "ls-files",
-          "--others",
-          ...(ignored ? ["--ignored"] : []),
-          "--exclude-standard",
-          "--directory",
-          "-z",
-        ]),
-      );
-      if (paths.some((entry) => !covered.has(gitPathKey(entry)))) {
+      const paths = await requireGitBuffer(input.checkoutPath, [
+        "ls-files",
+        "--others",
+        ...(ignored ? ["--ignored"] : []),
+        "--exclude-standard",
+        "--directory",
+        "-z",
+      ]);
+      if (paths.length > 0) {
         return { retainedReason: "ignored-files" };
       }
     }

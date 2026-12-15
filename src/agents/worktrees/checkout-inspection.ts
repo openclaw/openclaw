@@ -44,18 +44,15 @@ export async function inspectManagedWorktreeCheckout(
     getConfig: () => OpenClawConfig;
     signal?: AbortSignal;
     beforeRun?: () => void;
-    provisionedPaths?: readonly string[];
   },
 ) {
   const input =
-    kind === "nested-repository"
+    kind === "nested-repository" || kind === "custody"
       ? { kind, checkoutPath: record.path }
       : {
           kind,
           checkoutPath: record.path,
-          provisionedPaths:
-            context.provisionedPaths ??
-            (await getRegistryWorktreeProvisionedPaths(context.env, record.id)),
+          provisionedPaths: await getRegistryWorktreeProvisionedPaths(context.env, record.id),
         };
   const guard = { signal: context.signal, assertCurrent: context.beforeRun };
   if (input.kind === "provisioned" && input.provisionedPaths !== undefined) {
