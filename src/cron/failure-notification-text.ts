@@ -101,14 +101,7 @@ export function cronFailureDetailLines(
     legacySetupTimeout?: boolean;
   } = {},
 ): readonly string[] {
-  if (
-    failureNotificationDetail?.kind === "scheduler-execution-deadline" ||
-    (errorReason === "timeout" &&
-      failureNotificationDetail?.kind === "agent-stall" &&
-      failureNotificationDetail.classification === "execution_deadline")
-  ) {
-    return [EXECUTION_DEADLINE_DETAIL, CHECK_WHERE_RUN_STOPPED];
-  }
+  const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
   if (
     errorReason === "timeout" &&
     failureNotificationDetail?.kind === "command-timeout" &&
@@ -116,25 +109,35 @@ export function cronFailureDetailLines(
   ) {
     return [EXECUTION_DEADLINE_DETAIL];
   }
-  if (errorReason) {
-    let detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
+  if (schedulerDeadline || errorReason) {
+    const confirmedDeadline =
+      schedulerDeadline ||
+      (errorReason === "timeout" &&
+        failureNotificationDetail?.kind === "agent-stall" &&
+        failureNotificationDetail.classification === "execution_deadline");
+    const detail = confirmedDeadline
+      ? ([EXECUTION_DEADLINE_DETAIL, CHECK_WHERE_RUN_STOPPED] as const)
+      : errorReason && CLASSIFIED_FAILURE_DETAIL[errorReason];
     if (!detail) {
       return [GENERIC_FAILURE_DETAIL];
     }
-    if (
-      (errorReason === "rate_limit" && !options.nextRunShown) ||
-      (errorReason === "timeout" && !options.legacySetupTimeout)
-    ) {
-      detail = [...detail, CHECK_WHERE_RUN_STOPPED];
-    }
-    if (failureNotificationDetail || (!options.latestRun && !options.modelTarget)) {
-      return detail;
-    }
     const [cause, ...guidance] = detail;
+    if (
+      !confirmedDeadline &&
+      ((errorReason === "rate_limit" && !options.nextRunShown) ||
+        (errorReason === "timeout" && !options.legacySetupTimeout))
+    ) {
+      guidance.push(CHECK_WHERE_RUN_STOPPED);
+    }
+    // Only modern model causes participate in the streak qualifier. Keep the
+    // older structured command, script and stall detail paths as written.
+    const latestRun = options.latestRun && (confirmedDeadline || !failureNotificationDetail);
     const conversationGuidance =
-      options.modelTarget === "conversation" ? CONVERSATION_MODEL_GUIDANCE[errorReason] : undefined;
+      errorReason && !failureNotificationDetail && options.modelTarget === "conversation"
+        ? CONVERSATION_MODEL_GUIDANCE[errorReason]
+        : undefined;
     return [
-      options.latestRun ? `Latest run: ${cause}` : cause,
+      latestRun ? `Latest run: ${cause}` : cause,
       ...(conversationGuidance ? [conversationGuidance] : guidance),
     ];
   }

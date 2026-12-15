@@ -493,6 +493,55 @@ describe("CronService failure alerts", () => {
       );
     }));
 
+  it.each(["ambiguous", "key", "missing-account"] as const)(
+    "qualifies only the latest access failure in a streak (%s)",
+    (latest) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Access report", {
+          delivery: { mode: "none" },
+          failureAlert: { ...telegramRoute, after: 2 },
+        });
+        const typed = {
+          ambiguous: { kind: "none" },
+          key: { kind: "api-key-rejected" },
+          "missing-account": { kind: "no-usable-account" },
+        } as const;
+        await runJob(job, 0, {
+          status: "error",
+          error: "Synthetic model access failure",
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+          terminalAuthRecovery: latest === "ambiguous" ? typed.key : typed.ambiguous,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error: "Synthetic model access failure",
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+          terminalAuthRecovery: typed[latest],
+        });
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          lastErrorReason: "auth_permanent",
+          consecutiveErrors: 2,
+        });
+        const recovery =
+          latest === "key"
+            ? ["Check or replace the provider’s API key under Models in the OpenClaw app."]
+            : latest === "missing-account"
+              ? [
+                  "Check or add a provider account under Models in the OpenClaw app.",
+                  "This automation is still scheduled.",
+                ]
+              : [];
+        expect(alertCallArg(sendCronFailureAlert).payload.text).toBe(
+          [
+            'Automation "Access report" failed 2 times in a row',
+            "Latest run: OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+            ...recovery,
+          ].join("\n"),
+        );
+      }),
+  );
+
   it.each(["announce", "webhook"] as const)(
     "reports the current cause without counting unrelated failures as a streak on %s",
     (mode) =>

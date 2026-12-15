@@ -14,7 +14,10 @@ describe("cronFailureDetailLines", () => {
     [
       "timeout",
       { kind: "agent-stall", classification: "execution_deadline" },
-      ["The automation ran out of time.", "Check automation history to see where it stopped."],
+      [
+        "Latest run: The automation ran out of time.",
+        "Check automation history to see where it stopped.",
+      ],
     ],
     [
       "server_error",
@@ -25,7 +28,7 @@ describe("cronFailureDetailLines", () => {
       ],
     ],
   ] as const)(
-    "preserves unlabelled classified %s copy with producer detail in a streak",
+    "qualifies only modern model %s copy with producer detail in a streak",
     (reason, detail, expected) => {
       expect(
         cronFailureDetailLines(reason, detail, { latestRun: true, modelTarget: "automation" }),
