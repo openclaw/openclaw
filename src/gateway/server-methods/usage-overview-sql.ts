@@ -19,7 +19,7 @@ import {
 } from "../../infra/session-cost-usage.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
-import { usageOverviewRowKey } from "../../shared/usage-overview.js";
+import { rankUsageOverviewPageRows, usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
@@ -64,20 +64,7 @@ function usageOverviewSqlPageKeys(
       rows.set(usageOverviewRowKey({ agentId: agent.agentId, key: row.sessionKey }), row);
     }
   }
-  if (page.days && page.selected.length > 0) {
-    return [...rows.keys()];
-  }
-  const direction = page.ascending ? -1 : 1;
-  return [...rows]
-    .toSorted(
-      ([, left], [, right]) =>
-        direction *
-        (right.metric - left.metric ||
-          right.updatedAt - left.updatedAt ||
-          (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0)),
-    )
-    .slice(page.offset, page.offset + page.limit)
-    .map(([id]) => id);
+  return rankUsageOverviewPageRows(rows, page);
 }
 
 export async function loadUsageOverviewSqlAgents(params: {
