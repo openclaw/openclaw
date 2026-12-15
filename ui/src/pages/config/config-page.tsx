@@ -14,6 +14,7 @@ import {
   SettingsToggleRow,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
+import { i18n } from "../../i18n/index.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { configSettingSection } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -66,6 +67,8 @@ export function preloadConfigPage(
   }
   return Promise.all([
     preloadConfigSection(section),
+    // Schema hints have no static English catalog. Load them before labels sort the rows.
+    ...(pageId === "advanced" ? [i18n.preloadNamespace("configHints")] : []),
     ...(pageId === "mcp" ? [Mcp.preload()] : []),
     ...(pageId === "security" ? [SecurityPage.preload()] : []),
     ...(pageId === "communications" && section === "transcripts"

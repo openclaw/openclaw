@@ -9,6 +9,7 @@ import { resetServerUiPrefsSync } from "../../app/server-prefs.ts";
 import type { ConfigFormProps, JsonSchema } from "../../components/config-form.shared.ts";
 import * as tiers from "../../components/config-form.tiers.ts";
 import { i18n } from "../../i18n/index.ts";
+import { createLazyLocaleCatalog } from "../../i18n/lib/lazy-catalog.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
@@ -66,6 +67,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("prepares translated field hints before Advanced renders, but not for Appearance", async () => {
+  const load = vi.fn(async () => ({ default: { configHints: { label: "缓存跟踪" } } }));
+  i18n.registerTranslation("zh-CN", createLazyLocaleCatalog({}, { configHints: load }));
+  await i18n.setLocale("zh-CN");
+  await preloadConfigPage("appearance");
+  expect(load).not.toHaveBeenCalled();
+
+  await preloadConfigPage("advanced");
+  expect(i18n.translateActive("configHints.label")).toBe("缓存跟踪");
+  await preloadConfigPage("advanced");
+  expect(load).toHaveBeenCalledOnce();
 });
 
 it.each(["advanced", "security"] as const)(
