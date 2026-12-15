@@ -339,6 +339,20 @@ it("preserves unrelated Gateway send failures", async () => {
 });
 
 describe("sendPoll channel normalization", () => {
+  beforeEach(() => {
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function dispatchDisabled(method: "send" | "poll", gateway?: OutboundMessageGatewayOptionsInput) {
+    const cfg = { channels: { "demo-alias-channel": { enabled: false } } };
+    const params = { cfg, gateway, channel: "demo-alias-channel" };
+    return method === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+  }
+
   it("checks the prepared poll channel before dispatching through the Gateway", async () => {
     const preparedPlugin = {
       ...createChannelTestPluginBase({ id: "demo-alias-channel" }),
@@ -404,11 +418,8 @@ describe("sendPoll channel normalization", () => {
     "honors the selected Gateway endpoint for %s without enabling local delivery",
     async (method) => {
       setDemoPollRegistry({ deliveryMode: "gateway" });
-      const cfg = { channels: { "demo-alias-channel": { enabled: false } } };
-      const dispatch = (gateway: OutboundMessageGatewayOptionsInput) => {
-        const params = { cfg, gateway, channel: "demo-alias-channel" };
-        return method === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
-      };
+      const dispatch = (gateway: OutboundMessageGatewayOptionsInput) =>
+        dispatchDisabled(method, gateway);
       await expect(dispatch({ config: { gateway: { mode: "local" } } })).rejects.toThrow(
         "Channel demo-alias-channel is disabled",
       );
@@ -434,6 +445,29 @@ describe("sendPoll channel normalization", () => {
         );
       }
       expect(callGatewayMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "honors environment-selected Gateways for %s and rejects ignored or invalid overrides",
+    async (method) => {
+      setDemoPollRegistry({ deliveryMode: "gateway" });
+      const dispatch = (gateway?: OutboundMessageGatewayOptionsInput) =>
+        dispatchDisabled(method, gateway);
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", "invalid");
+      await expect(dispatch()).rejects.toThrow("Channel demo-alias-channel is disabled");
+      vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://gateway.example");
+      await expect(dispatch({ ignoreEnvUrlOverride: true })).rejects.toThrow(
+        "Channel demo-alias-channel is disabled",
+      );
+      expect(callGatewayMock).not.toHaveBeenCalled();
+      callGatewayMock.mockResolvedValueOnce({ messageId: "url" });
+      await expect(dispatch()).resolves.toMatchObject({ result: { messageId: "url" } });
+      vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", "18789");
+      callGatewayMock.mockResolvedValueOnce({ messageId: "port" });
+      await expect(dispatch()).resolves.toMatchObject({ result: { messageId: "port" } });
+      expect(callGatewayMock).toHaveBeenCalledTimes(2);
     },
   );
 

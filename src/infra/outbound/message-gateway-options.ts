@@ -1,5 +1,6 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { parseGatewayPortEnvValue } from "../../config/paths.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import {
@@ -62,6 +63,24 @@ export type OutboundMessageGatewayOptionsInput = Pick<
   ) => Promise<T>;
   resolveAgentRuntimeIdentityToken?: () => Promise<string | undefined>;
 };
+
+export function hasExplicitMessageGateway(gateway?: OutboundMessageGatewayOptionsInput): boolean {
+  if (gateway?.request) {
+    return true;
+  }
+  const options = resolveOutboundMessageGatewayOptions(gateway);
+  if (
+    options.url?.trim() ||
+    options.localPortOverride !== undefined ||
+    (!options.ignoreEnvUrlOverride && process.env.OPENCLAW_GATEWAY_URL?.trim())
+  ) {
+    return true;
+  }
+  const configured = options.config?.gateway;
+  return configured?.mode === "remote"
+    ? Boolean(configured.remote?.url?.trim())
+    : parseGatewayPortEnvValue(process.env.OPENCLAW_GATEWAY_PORT) !== null;
+}
 
 export function resolveOutboundMessageGatewayOptions(gateway?: OutboundMessageGatewayOptionsInput) {
   const clientName = gateway?.clientName ?? GATEWAY_CLIENT_NAMES.CLI;

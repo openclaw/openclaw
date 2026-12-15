@@ -2,10 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import {
-  assertChannelEnabled,
-  channelDisabledReason,
-} from "../../channels/account-config-enabled.js";
+import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
@@ -39,6 +36,7 @@ import {
 import type { ConversationDeliveryTarget } from "./delivery-completion.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
+  hasExplicitMessageGateway,
   isUnsettledGatewayRequestTimeout,
   loadMessageGatewayRuntime,
   resolveGatewayIdempotencyKey,
@@ -285,28 +283,25 @@ async function resolveSendChannel(
   >,
   cfg: OpenClawConfig,
 ) {
-  const gateway =
-    params.gateway && !params.gatewayOwnedDelivery && !params.dryRun
-      ? resolveOutboundMessageGatewayOptions(params.gateway)
-      : undefined;
-  const boundGateway =
-    gateway &&
-    (params.gateway?.request ||
-      gateway.url?.trim() ||
-      gateway.localPortOverride !== undefined ||
-      (gateway.config?.gateway?.mode === "remote" && gateway.config.gateway.remote?.url?.trim()));
-  let plugin = params.preparedPlugin;
-  if (!plugin && boundGateway) {
-    const channel = normalizeMessageChannel(params.channel);
-    if (channel && channelDisabledReason(cfg, channel)) {
-      plugin = resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
+  const plugin = params.preparedPlugin;
+  const channel = plugin?.id ?? normalizeMessageChannel(params.channel);
+  const disabled = channel && channelDisabledReason(cfg, channel);
+  if (channel && disabled) {
+    if (
+      !params.gatewayOwnedDelivery &&
+      !params.dryRun &&
+      hasExplicitMessageGateway(params.gateway)
+    ) {
+      const adapter =
+        plugin ?? resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
+      if (adapter?.outbound?.deliveryMode === "gateway") {
+        return { channel: adapter.id, plugin: adapter };
+      }
     }
+    throw new Error(disabled);
   }
   if (!plugin) {
     return resolveMessageChannelSelection({ cfg, channel: params.channel });
-  }
-  if (!boundGateway || plugin.outbound?.deliveryMode !== "gateway") {
-    assertChannelEnabled(cfg, plugin.id);
   }
   return { channel: plugin.id, plugin };
 }
