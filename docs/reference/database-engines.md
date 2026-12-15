@@ -750,26 +750,32 @@ Session-state history pruning compares sequence watermarks as integers on both
 engines. PostgreSQL batches explicitly cast bound watermark values to `bigint`;
 this does not change the schema or the existing history retention limits.
 
-Writers use `READ COMMITTED` and a transaction-scoped advisory lock derived from
-the store identity. Transactions take the exclusive lock by default. Explicitly
+Top-level managed write transactions use `READ COMMITTED` and a transaction-scoped advisory
+lock derived from the store identity. Transactions take the exclusive lock by default. Explicitly
 opted-in non-credential machine-state writes, config-health patches and scheduled
 batched lease renewals take its shared form, so independent atomic writes can overlap. PostgreSQL still locks conflicting rows.
-Read-modify-write transactions, source fences, and maintenance retain exclusive
-access; a pending exclusive lock can also hold up later shared-lock writers.
+Within this managed path, read-modify-write work, source fences, and maintenance
+retain exclusive store coordination; a pending exclusive lock can also hold up
+later shared-lock writers.
 
 The generic single-statement helper and managed `singleStatement: true` calls
 remain exclusive. Managed state callers must explicitly select
 `singleStatement: "concurrent"` to opt in; bounded audit pruning, signed-feed
 monotonicity and credential writes retain their existing transaction modes.
-Heartbeat activation, explicit renewals and process-bound renewals also retain
-their existing exclusive transaction path. The single-statement opt-in is only for atomic mutations whose correctness
+Heartbeat activation, explicit renewal, and process-identity repair use the
+existing exclusive path. Process-bound leases are not permanently exclusive:
+once their identity is known or repaired, scheduled renewals may join the shared
+batch. The single-statement opt-in is only for atomic mutations whose correctness
 does not depend on a preceding read or a cross-row predicate. Concurrent statement
 callbacks cannot contain nested transactions. A concurrent statement inside an
 existing exclusive transaction retains that outer transaction's protection.
 
 Managed writes enter the adapter's `runTransaction`, directly or through a
-managed helper, and retain the advisory lock through commit and write-token
-publication. Raw SQL APIs such as `exec()` or `prepare(...).run()` on an idle connection can
+managed helper. PostgreSQL releases the transaction-scoped advisory lock when
+the database transaction ends. Committed write-token publication follows the
+commit reply, so acquiring that advisory lock does not establish that token
+publication has finished. Nested operations inherit their outer transaction;
+raw `BEGIN` does not acquire managed store coordination. Raw SQL APIs such as `exec()` or `prepare(...).run()` on an idle connection can
 autocommit without that lock. Writers that need maintenance or source-fence
 exclusion must enter a managed transaction.
 

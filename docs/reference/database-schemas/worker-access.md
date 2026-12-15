@@ -3395,7 +3395,11 @@ Matching renewal intervals share a deadline; joining one may renew a lease early
 State leases default to one third of their TTL without a fixed 30-second cap.
 The Gateway SQL owner explicitly requests a 15-second interval for its
 300-second lease TTL. The separate filesystem owner also uses a 15-second
-interval. Heartbeat age is diagnostic and never proves that an owner stopped. Renewal keeps its FULL commit
+interval. Heartbeat age is not proof that a process exited. However, when
+`OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF` is not enabled, the compatibility
+fallback can classify an owner in a foreign Linux namespace as dead once its
+heartbeat is over 90 seconds old, allowing replacement. Strict namespace proof
+disables this heartbeat-based fallback. Renewal keeps its FULL commit
 durability: an in-progress commit can still hold SQLite's single writer lock.
 Startup identity repair and
 explicit verification retain their current checks. Closing one lease leaves its siblings running;
