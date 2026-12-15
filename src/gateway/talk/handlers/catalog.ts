@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -74,6 +75,7 @@ import { buildTalkTtsConfig } from "./speech-config.js";
 
 type TalkCatalogSnapshot = Awaited<ReturnType<typeof buildTalkCatalog>>;
 type TalkCatalogEntry = {
+  route: readonly unknown[];
   snapshot?: TalkCatalogSnapshot;
   revision?: readonly unknown[];
   refreshAfter: number;
@@ -105,26 +107,26 @@ function readTalkCatalog(
     talkCatalogs.set(owner, entries);
     lifetime?.addEventListener("abort", () => ownedEntries.clear(), { once: true });
   }
-  // A retained result may outlive a config save. Do not reuse its setup owner
-  // or effective dictation route across a change to either selection.
-  const key = JSON.stringify([
-    agentId,
-    params.provider?.trim(),
-    params.model?.trim(),
+  const key = JSON.stringify([agentId, params.provider?.trim(), params.model?.trim()]);
+  // Keep warm results across unrelated saves, never across dictation routes.
+  const route = [
     tryResolveAmbientOwnerAgentId(config),
     config.talk?.transcription?.provider,
-    getRuntimeConfigSnapshotMetadata()?.revision,
-  ]);
+    config.plugins?.entries?.["voice-call"]?.config?.streaming,
+    config.agents?.defaults?.voiceModel,
+    config.tools?.media?.audio,
+    config.tools?.media?.models,
+  ];
   let entry = entries.get(key);
-  if (!entry) {
-    if (entries.size >= 64) {
+  if (!entry || !isDeepStrictEqual(entry.route, route)) {
+    if (!entry && entries.size >= 64) {
       const oldest = [...entries].find(([, candidate]) => !candidate.pending);
       if (!oldest) {
         return undefined;
       }
       entries.delete(oldest[0]);
     }
-    entry = { refreshAfter: 0 };
+    entry = { route, refreshAfter: 0 };
     entries.set(key, entry);
   }
   const registry = getPluginRegistryForContext();

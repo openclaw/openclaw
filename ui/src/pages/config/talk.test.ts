@@ -1113,7 +1113,12 @@ describe("Talk settings page revamp", () => {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
     const navigate = vi.fn();
+    const snapshot = {
+      hash: "alias",
+      config: { talk: { transcription: { provider: "KEY-ALIAS" } } },
+    };
     const { page, runtimeConfig } = await readyTalk({
+      configSnapshot: snapshot,
       schema,
       navigate,
       modelAuthStatus: {
@@ -1201,6 +1206,12 @@ describe("Talk settings page revamp", () => {
       search: "?provider=keyed&connect=1",
     });
     expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("ops");
+    select("acme");
+    stt(page)?.params.onChange("keyed");
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "transcription", "provider"],
+      "KEY-ALIAS",
+    );
     select("");
     expect(stt(page)?.params.options[0]?.description).toBe(
       t("talkPage.transcription.automaticHint"),

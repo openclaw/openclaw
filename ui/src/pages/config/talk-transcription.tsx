@@ -81,6 +81,22 @@ type TranscriptionOption = {
   ready?: boolean;
 };
 
+function canonicalChoice(catalog: TalkTranscriptionCatalog | undefined, id: string) {
+  const providers =
+    catalog?.source === MEDIA_UNDERSTANDING ? catalog.streamingProviders : catalog?.providers;
+  const normalized = id.toLowerCase();
+  if (!normalized || normalized === MEDIA_UNDERSTANDING) {
+    return id;
+  }
+  return (
+    providers?.find((item) => item.id.trim().toLowerCase() === normalized)?.id ??
+    providers?.find((item) =>
+      item.aliases?.some((alias) => alias.trim().toLowerCase() === normalized),
+    )?.id ??
+    id
+  );
+}
+
 function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
   saved: string,
@@ -91,17 +107,7 @@ function transcriptionOptions(
   const hasKeyOwner = Boolean(catalog?.keyOwnerAgentId);
   const media = catalog?.source === MEDIA_UNDERSTANDING;
   const providers = media ? catalog.streamingProviders : catalog?.providers;
-  // Resolve saved aliases for display only, with canonical IDs taking precedence.
-  let selected = saved;
-  const normalized = saved.toLowerCase();
-  if (normalized && normalized !== MEDIA_UNDERSTANDING) {
-    selected =
-      providers?.find((item) => item.id.trim().toLowerCase() === normalized)?.id ??
-      providers?.find((item) =>
-        item.aliases?.some((alias) => alias.trim().toLowerCase() === normalized),
-      )?.id ??
-      saved;
-  }
+  const selected = canonicalChoice(catalog, saved);
   // The catalog describes the saved route, not edits in the voice notes form.
   const voiceNotesDescription =
     !media || catalog.ready === undefined
@@ -224,6 +230,7 @@ function TalkProviderPicker(props: {
   const providerId = (config: unknown) =>
     readTrimmedString(readRecord(readRecord(readRecord(config)?.talk)?.transcription)?.provider) ??
     "";
+  const committed = () => providerId(context.runtimeConfig.state.configSnapshot?.config);
   const keyOwner = () => loaded()?.keyOwnerAgentId;
   const options = createMemo(() =>
     transcriptionOptions(
@@ -231,7 +238,7 @@ function TalkProviderPicker(props: {
       providerId(props.configObject),
       props.modelCapabilities,
       Boolean(props.retrySetup),
-      Boolean(providerId(context.runtimeConfig.state.configSnapshot?.config)),
+      Boolean(committed()),
     ),
   );
   const selected = () => options()[0]!;
@@ -241,7 +248,11 @@ function TalkProviderPicker(props: {
       return;
     }
     if (next) {
-      context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
+      const original = committed();
+      context.runtimeConfig.patchForm(
+        ["talk", "transcription", "provider"],
+        canonicalChoice(loaded(), original) === next ? original : next,
+      );
     } else {
       context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
     }
