@@ -4,7 +4,10 @@ import * as configSnapshot from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionReader from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { buildWatchedSessionsHarnessContext as harnessContext } from "../plugin-sdk/agent-harness-runtime.js";
+import {
+  buildWatchedSessionsHarnessContext as harnessContext,
+  prepareWatchedSessionsHarnessContext,
+} from "../plugin-sdk/agent-harness-runtime.js";
 import * as sessionState from "../sessions/session-state-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import * as stateRead from "../state/openclaw-state-db-readonly.js";
@@ -124,7 +127,6 @@ it.each([
   { sessionKey: "agent:main:subagent:worker" },
   { sessionKey: groupKey() },
   { toolNames: ["sessions_list"] },
-  { capabilityToolNames: [] },
   { sessionKey: "agent:other:main" },
 ])("omits inaccessible or unwatched sessions: %j", async (input) => {
   await watchGroup();
@@ -208,7 +210,11 @@ it("rejects title database replacement during a worker read", async () => {
 it("renders the per-turn harness context block", async () => {
   await watchGroup();
 
-  const context = harnessContext({ ...promptInput, toolNames: ["sessions_history"] });
+  const input = { ...promptInput, toolNames: ["sessions_history"], capabilityToolNames: [] };
+  const context = harnessContext(input);
+  expect(await prepareWatchedSessionsHarnessContext({ ...input, assertCurrent: () => {} })).toBe(
+    context,
+  );
   expect(context?.split("\n")).toEqual([
     "## Watched Sessions",
     expect.stringContaining("sessions_history"),

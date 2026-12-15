@@ -18,6 +18,7 @@ import {
   clearMemoryPluginState,
   registerTestMemoryPromptBuilder,
 } from "../../../plugins/memory-state.test-fixtures.js";
+import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as sessionReader from "../../../sessions/session-controller.session-reader.js";
 import {
   registerMainSessionGroupWatch,
@@ -103,6 +104,7 @@ async function preparePermissionPrompt({
   attemptOverrides,
   toolSearchCatalogRef,
   suppliedTools,
+  visibleAllowedToolNames,
   additionalToolNames = [],
 }: {
   additionalToolNames?: string[];
@@ -115,6 +117,7 @@ async function preparePermissionPrompt({
   attemptOverrides?: Partial<EmbeddedRunAttemptParams>;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   suppliedTools?: AgentTool[];
+  visibleAllowedToolNames?: Set<string>;
 } = {}) {
   const read = tool("read");
   const write = tool("write");
@@ -185,6 +188,7 @@ async function preparePermissionPrompt({
     activeContextEngine: undefined,
     bootstrap: createEmptyPromptBootstrap(),
     capabilityToolNames,
+    visibleAllowedToolNames,
     effectiveTools,
     setup: createAttemptSetupFixture({
       effectiveCwd: "/tmp/openclaw",
@@ -651,6 +655,36 @@ describe("buildAttemptSystemPrompt", () => {
     expect(prompts[0]).not.toBe("");
     expect(prompts[1]).toBe(prompts[0]);
     expect(prompts[2]).toBe(prompts[0]);
+  });
+
+  it("removes and restores direct MCP instructions without changing the schema", async () => {
+    const search = tool("research_search");
+    setPluginToolMeta(search, {
+      pluginId: "bundle-mcp",
+      optional: false,
+      mcp: {
+        serverName: "research",
+        safeServerName: "research",
+        toolName: "search",
+        operation: "tool",
+        instructions: "Cite primary sources.",
+      },
+    });
+    const visibleAllowedToolNames = new Set([search.name]);
+    const { prepared, capabilityToolNames } = await preparePermissionPrompt({
+      suppliedTools: [search],
+      visibleAllowedToolNames,
+      attemptOverrides: { promptMode: "minimal" },
+    });
+    capabilityToolNames.clear();
+    const refresh = async (text: string) => (await prepared.prepareToolPrompt!([search]))(text);
+    const initial = await refresh(prepared.systemPromptText);
+    expectText(initial, ["- research_search", "Cite primary sources."]);
+    visibleAllowedToolNames.clear();
+    const restricted = await refresh(initial);
+    expectText(restricted, [], ["- research_search", "Cite primary sources."]);
+    visibleAllowedToolNames.add(search.name);
+    expect(await refresh(restricted)).toBe(initial);
   });
 
   it("marks rebuilt prompts as fresh even when restoring the original bytes", async () => {
