@@ -14,6 +14,7 @@ import {
   REQUEST,
   createCoordinatorTestService,
 } from "./placement-dispatch-coordinator.test-support.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
 import { runIdentity } from "./worker-turn-launcher-flow.test-support.js";
 import * as fx from "./worker-turn-launcher.test-support.js";
@@ -33,7 +34,7 @@ describe("worker turn launcher terminal results", () => {
     );
     const tunnel = fx.createRemoteExecTunnel({
       reconcileWorkspace: vi
-        .fn(async () => {
+        .fn<WorkerTunnelHandle["reconcileWorkspace"]>(async () => {
           entered.resolve();
           await released.promise;
           throw transferError;
