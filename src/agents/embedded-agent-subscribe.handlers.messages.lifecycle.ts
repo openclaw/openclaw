@@ -15,6 +15,7 @@ import {
   type AssistantSnapshotReasoning,
 } from "./embedded-agent-subscribe.assistant-snapshot.js";
 import {
+  hasAssistantVisibleReply,
   recordPendingAssistantReplyDirectives,
   resolveManagedStreamMediaUrls,
 } from "./embedded-agent-subscribe.handlers.messages.replies.js";
@@ -96,7 +97,9 @@ export function handleMessageEnd(
       lastAssistant: ctx.state.lastAssistant,
       keptAnswer: ctx.state.keptAnswer,
       sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
+      hasSendableReply: ctx.state.segmentHasSendableReply,
     });
+    ctx.state.segmentHasSendableReply = false;
     ctx.state.inputAnswer = undefined;
     ctx.state.keptAnswer = undefined;
     ctx.state.sourceReplyDeliveryState = "missing";
@@ -316,6 +319,17 @@ export function handleMessageEnd(
     );
   }
 
+  if (
+    !ctx.params.silentExpected &&
+    (hasAssistantVisibleReply({
+      text: cleanedText,
+      mediaUrls,
+      audioAsVoice: parsedText.audioAsVoice || assistantMessage.openclawDelivery?.audioAsVoice,
+    }) ||
+      Boolean(assistantMessage.openclawDelivery?.tts?.text?.trim()))
+  ) {
+    ctx.state.segmentHasSendableReply = true;
+  }
   const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
   const lastVisibleItemRecorded =
     lastSourceIndex !== undefined &&

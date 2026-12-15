@@ -262,6 +262,16 @@ it.each([
     content: [{ type: "text" as const, text: "Earlier reply." }, readCall()],
     hasEarlierAnswerSegment: true,
   },
+  {
+    earlier: "a silent reply",
+    content: [{ type: "text" as const, text: "NO_REPLY" }, readCall()],
+    hasEarlierAnswerSegment: false,
+  },
+  {
+    earlier: "an attachment without a caption",
+    content: [{ type: "text" as const, text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+    hasEarlierAnswerSegment: true,
+  },
 ])(
   "reports an earlier answer to the gate only after $earlier before a steer",
   async ({ content, hasEarlierAnswerSegment }) => {
@@ -277,6 +287,30 @@ it.each([
     expect(onBeforeTerminalDelivery).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ hasEarlierAnswerSegment }),
     );
+  },
+);
+
+it.each([undefined, { suppressTerminalDelivery: true as const }])(
+  "keeps an earlier assistant attachment when the final draft is %s",
+  async (decision) => {
+    const h = setup({ onBeforeTerminalDelivery: async () => decision });
+    const toolTurn = assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    );
+    h.message(toolTurn);
+    h.tool("read");
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
+    const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
+    // A rejected draft drops only its own text; the earlier attachment is sent once either way.
+    expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
+      media: ["/tmp/earlier-chart.png"],
+      pending: [],
+      texts: decision ? [] : ["Draft answer."],
+    });
   },
 );
 

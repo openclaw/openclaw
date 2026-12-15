@@ -496,6 +496,8 @@ describe("embedded run session prompt state", () => {
 
       expect(state.activePrompt.override).toContain("Tighten the final wording.");
       expect(state.activePrompt.override).not.toContain("continue after compaction");
+      // The next attempt keeps the rewound tip, such as a steer, as sent history.
+      expect(state.activePrompt.afterRevisionRewind).toBe(true);
       let resumed = false;
       const retryReady = state
         .settleOwnedTranscriptProjection(BASE_RUN_PARAMS.sessionTarget)

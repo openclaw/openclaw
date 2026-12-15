@@ -275,19 +275,14 @@ function emitLifecycleAgentEvent(
   });
 }
 
-// A segment closed by a steered message answered it only if it kept an answer or produced
-// visible text; a tool-call-only message before the steer leaves nothing to lose.
+// A segment closed by a steered message holds a reply only if it kept an answer or one of its
+// assistant messages had sendable text or media; a tool-call-only message leaves nothing to lose.
 function hasEarlierSegmentAnswer(
-  state: Pick<EmbeddedAgentSubscribeContext["state"], "answerSegments" | "assistantTexts">,
+  state: Pick<EmbeddedAgentSubscribeContext["state"], "answerSegments">,
 ) {
-  let textStart = 0;
-  return state.answerSegments.some((segment) => {
-    const texts = state.assistantTexts.slice(textStart, segment.textEnd);
-    textStart = segment.textEnd;
-    return (
-      segment.keptAnswer !== undefined || texts.some((text) => hasAssistantVisibleReply({ text }))
-    );
-  });
+  return state.answerSegments.some(
+    (segment) => segment.keptAnswer !== undefined || segment.hasSendableReply === true,
+  );
 }
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {

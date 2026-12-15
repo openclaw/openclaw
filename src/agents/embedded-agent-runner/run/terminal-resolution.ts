@@ -403,6 +403,7 @@ export async function resolveEmbeddedRunTerminal(input: {
       `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
     );
     sessionPromptState.markOwnedTranscriptRetry();
+    sessionPromptState.activePrompt.afterRevisionRewind = true;
     log.warn(
       `before_agent_finalize requested one more pass: ${runLogContext} ` +
         `attempt=${retryState.beforeFinalizeRevisionAttempts}/${MAX_BEFORE_AGENT_FINALIZE_REVISIONS}`,

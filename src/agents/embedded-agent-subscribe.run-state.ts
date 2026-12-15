@@ -97,7 +97,10 @@ export class EmbeddedAgentSubscribeState {
     lastAssistant: AssistantHistoryMessage;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
+    /** An assistant message in the segment had sendable text or media. */
+    hasSendableReply?: boolean;
   }> = [];
+  segmentHasSendableReply = false;
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;
   toolMetas: Array<

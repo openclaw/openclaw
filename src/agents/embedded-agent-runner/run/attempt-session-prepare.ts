@@ -310,7 +310,16 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
+        // After a finalize revision the tip is a message this run already sent, such as a steer:
+        // keep it as history and send the revision prompt after it.
+        const consumedRevisionTip = attempt.afterRevisionRewind === true;
+        if (
+          reconciledCurrentUser ||
+          preserveUnansweredUser ||
+          resumeChildResult ||
+          foreignOrphan ||
+          consumedRevisionTip
+        ) {
           return undefined;
         }
         if (candidate?.removeLeaf) {

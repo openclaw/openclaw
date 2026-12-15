@@ -36,6 +36,7 @@ type ActivePrompt = {
   includeToolFailureInstruction?: true;
   resumeAfterEngineCompaction?: true;
   afterRepetition?: true;
+  afterRevisionRewind?: true;
 };
 
 export async function createEmbeddedRunSessionPromptState(input: {

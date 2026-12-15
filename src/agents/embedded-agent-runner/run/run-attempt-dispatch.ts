@@ -96,9 +96,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
-  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
+  const { resumeAfterEngineCompaction, afterRepetition, afterRevisionRewind } =
+    sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
   delete sessionPromptState.activePrompt.afterRepetition;
+  delete sessionPromptState.activePrompt.afterRevisionRewind;
 
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.workspace);
@@ -539,6 +541,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
     afterRepetition,
+    ...(afterRevisionRewind ? { afterRevisionRewind } : {}),
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
     currentInboundContext,

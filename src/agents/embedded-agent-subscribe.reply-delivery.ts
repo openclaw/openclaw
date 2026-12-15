@@ -554,12 +554,30 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     if (!options?.keepToolMedia) {
       return;
     }
-    // A discarded draft takes only its text: tool media it absorbed goes back to pending.
+    // A discarded draft takes only its own text. Messages before it keep their media, as a
+    // release keeps the media of superseded messages, and tool media the draft absorbed goes
+    // back to pending for the revision pass.
+    const earlier: BlockReplyPayload[] = [];
     for (const payload of replies.toReversed()) {
+      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+      if (
+        !payload.isReasoning &&
+        index !== undefined &&
+        index < state.assistantMessageStartIndex &&
+        payload.mediaUrls?.length
+      ) {
+        payload.text = undefined;
+        setReplyPayloadMetadata(payload, { blockSourceText: undefined });
+        earlier.unshift(payload);
+        continue;
+      }
       const deferred = deferredToolMediaReplies.get(payload);
       if (deferred) {
         restorePendingToolMediaReply(state, deferred.pendingToolMedia);
       }
+    }
+    for (const payload of earlier) {
+      emitBlockReplySafely(payload, deferredToolMediaReplies.get(payload));
     }
   };
 
