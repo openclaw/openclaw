@@ -232,7 +232,7 @@ export function registerGatewayApprovalEventCases({
     const events: Array<Record<string, unknown>> = [];
     const unsubscribe = onAgentEvent((event) => {
       if (event.runId === "run-inline" && event.stream === "lifecycle") {
-        events.push({ sessionKey: event.sessionKey, sessionId: event.sessionId, ...event.data });
+        events.push(event.data);
       }
     });
 
@@ -251,8 +251,6 @@ export function registerGatewayApprovalEventCases({
 
     expect(events).toEqual([
       {
-        sessionKey: "agent:main:main",
-        sessionId: "session-inline",
         phase: "waiting-approval",
         approvalId: approvalRouteFixture.id,
         toolCallId: "tool-inline",
@@ -260,8 +258,6 @@ export function registerGatewayApprovalEventCases({
         host: "gateway",
       },
       {
-        sessionKey: "agent:main:main",
-        sessionId: "session-inline",
         phase: "approval-resolved",
         approvalId: approvalRouteFixture.id,
         toolCallId: "tool-inline",

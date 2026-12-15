@@ -106,6 +106,7 @@ beforeEach(() => {
     options,
     runtime: { callTool: mocks.call },
     catalog,
+    canSignInToPlugin: async (name: string) => name === "issues",
     agentId: "main",
     sessionKey: "agent:main:test",
     requesterId: "alice",
@@ -164,6 +165,29 @@ describe("registered MCP App extensions", () => {
     );
     expect(mocks.call).not.toHaveBeenCalled();
   });
+  it.each(["absent", "empty"])("shows sign-in recovery for an %s plugin server", async (state) => {
+    if (state === "empty") {
+      catalog.servers.issues = { serverName: "issues", launchSummary: "Tracker", toolCount: 0 };
+    }
+    const launch = (serverName: string) =>
+      invoke("mcp.app.launch", { serverName, toolName: "show", entrypointType: "global" });
+    expect(await launch("issues")).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("start a new chat") }),
+    );
+    expect(await launch("unknown")).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: "MCP App tool is unavailable or denied" }),
+    );
+    expect(mocks.call).not.toHaveBeenCalled();
+    expect(await launch("demo")).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ viewId: "mcp-app-demo" }),
+    );
+  });
+
   it("calls the entrypoint exactly once and seeds the view with that result", async () => {
     const respond = await invoke("mcp.app.launch", {
       serverName: "demo",
