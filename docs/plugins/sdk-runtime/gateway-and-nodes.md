@@ -190,7 +190,11 @@ submit its notice through `system.enqueueSessionEvent` with a stable
 ### Session resource methods
 
 Require a Gateway version that supports read mode before registering this descriptor.
-Older Gateways reject the declaration. They do not provide a read-only fallback.
+Older Gateways reject the declaration during method registration. For external
+plugins that require read mode, set [`openclaw.install.minHostVersion`](/plugins/manifest/package-json)
+to the first compatible release so older hosts skip the plugin. If you also
+support older hosts, leave the viewer method disabled there. Never substitute
+a write grant for a missing read grant.
 
 For a viewer, register a read method and use the authenticated caller's existing
 session access. The Gateway checks the role, agent and session visibility,

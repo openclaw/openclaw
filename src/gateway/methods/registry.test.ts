@@ -37,10 +37,19 @@ describe("gateway method registry", () => {
       { scope: WRITE_SCOPE },
       { scope: READ_SCOPE },
       { profileAccess: "independent" },
-      { controlPlaneWrite: true },
     ] satisfies Partial<GatewayMethodDescriptorInput>[]) {
       expect(() => createGatewayMethodRegistry([{ ...reader, ...invalid }])).toThrow(
         "require operator.sessions.read",
+      );
+    }
+    for (const [option, invalid] of [
+      ["controlPlaneWrite", { controlPlaneWrite: true }],
+      ["allowOwnSessionScope", { sessionAccess: { mode: "read", allowOwnSessionScope: false } }],
+      ["requiredTool", { sessionAccess: { mode: "read", requiredTool: "read" } }],
+    ] as const) {
+      const descriptor = Object.assign({}, reader, invalid);
+      expect(() => createGatewayMethodRegistry([descriptor])).toThrow(
+        `read method example.view cannot use write-only option ${option}`,
       );
     }
   });
