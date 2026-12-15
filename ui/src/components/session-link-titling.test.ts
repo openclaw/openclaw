@@ -56,8 +56,8 @@ function renderMarkdown(
   registerTargets(titler, host);
   return () => host.querySelector<HTMLAnchorElement>("a.markdown-session-link")!;
 }
-function observe(host: HTMLElement, onChange: MutationCallback = () => undefined) {
-  const observer = new MutationObserver(onChange);
+function observe(host: HTMLElement) {
+  const observer = new MutationObserver(() => undefined);
   observer.observe(host, { attributes: true, childList: true, subtree: true });
   return observer;
 }
@@ -594,30 +594,8 @@ describe("SessionLinkTitler", () => {
 });
 
 describe("producer-owned session titles", () => {
-  async function waitForSessionLinks(host: HTMLElement, signal: AbortSignal, ready: () => boolean) {
-    signal.throwIfAborted();
-    if (ready()) {
-      return;
-    }
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const observer = observe(host, () => {
-      if (ready()) {
-        resolve();
-      }
-    });
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      await promise;
-    } finally {
-      signal.removeEventListener("abort", abort);
-      observer.disconnect();
-    }
-  }
-
   it("keeps stored labels searchable without live or saved title substitution", async ({
     onTestFinished,
-    signal,
   }) => {
     const rows = [row("Live name")];
     const source = formatComposerSessionLink("Stored name", SESSION_KEY, "").replace(
@@ -663,8 +641,9 @@ describe("producer-owned session titles", () => {
     expectTitle(link, "Stored name");
     expect(link.classList.contains("markdown-session-link--titled")).toBe(true);
     expect(link.querySelector(".session-label")?.firstChild).toBe(child);
-    await waitForSessionLinks(link, signal, () => link.dataset.sessionKey === SESSION_KEY);
-    expect(link.dataset.sessionKey).toBe(SESSION_KEY);
+    await customElements.whenDefined(provider.localName);
+    await provider.updateComplete;
+    await waitForSolid(() => expect(link.dataset.sessionKey).toBe(SESSION_KEY));
     const matches = (query: string) =>
       compileTranscriptSearch(query, (key, href) => provider.readSessionLinkTitle(key, href))
         .matches!(message);
@@ -737,19 +716,28 @@ describe("producer-owned session titles", () => {
         const markdown = new MarkdownDomReconciler(host, (anchor, label) =>
           registerSessionTitleTarget(anchor, label, display),
         );
+        const titled = host.isConnected ? Promise.withResolvers<void>() : undefined;
+        const observer =
+          titled &&
+          new MutationObserver(() => {
+            if (host.querySelectorAll("a.markdown-session-link--titled").length === count) {
+              titled.resolve();
+            }
+          });
+        observer?.observe(host, { attributeFilter: ["class"], childList: true, subtree: true });
+        const abort = () => titled?.reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
         try {
           markdown.updateHtml(html);
-          if (host.isConnected) {
-            await waitForSessionLinks(
-              host,
-              signal,
-              () => host.querySelectorAll("a.markdown-session-link--titled").length === count,
-            );
+          if (titled) {
+            await titled.promise;
           }
           expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(
             rows.map((r) => r.displayName),
           );
         } finally {
+          signal.removeEventListener("abort", abort);
+          observer?.disconnect();
           markdown.dispose();
         }
       }

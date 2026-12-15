@@ -333,6 +333,33 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
+  it("surfaces a rejected local speed tier as a format failure without empty-error retries", async () => {
+    const errorMessage = "gpt-test does not support Ultrafast. Choose a supported speed.";
+    const input = makeAssistantFailureInput({
+      provider: "openai",
+      model: "gpt-test",
+      content: [],
+      errorMessage,
+      errorType: "invalid_request_error",
+    });
+    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(FailoverError);
+    expect(error).toMatchObject({ reason: "format" });
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    expect(
+      buildExternalRunFailureReply(
+        { message, error },
+        {
+          failoverFacts,
+          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+        },
+      ).text,
+    ).toBe(
+      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+    );
+  });
+
   it.each(["none", "succeeds", "fails"] as const)(
     "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
     async (fallback) => {
