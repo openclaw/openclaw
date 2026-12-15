@@ -603,7 +603,7 @@ data class GatewayConnectionProblem(
           !pauseReconnect ||
           recommendedNextStep == "wait_then_retry"
       )
-  val stopsReconnecting: Boolean = !canAutoRetry && (pauseReconnect || !retryable)
+  val stopsReconnecting: Boolean = pauseReconnect && !canAutoRetry
 }
 
 data class GatewayConnectionDisplay(

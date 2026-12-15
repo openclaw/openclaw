@@ -329,6 +329,27 @@ class MainViewModelTest {
     }
 
   @Test
+  fun assistantTalkWaitsThroughStoredDeviceTokenRetryUntilConnected() =
+    runBlocking {
+      val (viewModel, prefs) = createViewModel()
+      prefs.setOnboardingCompleted(true)
+      withFixtureRuntime(viewModel, prefs) { display ->
+        display.value =
+          GatewayConnectionDisplay(
+            isConnected = false,
+            statusText = "Token mismatch",
+            problem = GatewayConnectionProblem("AUTH_TOKEN_MISMATCH", "Token mismatch", null, null, "retry_with_device_token", pauseReconnect = false, retryable = false),
+          )
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))))
+        val admission = async { viewModel.awaitAssistantTalkRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value)) }
+        yield()
+        assertFalse(admission.isCompleted)
+        display.value = GatewayConnectionDisplay(isConnected = true, statusText = "Connected", problem = null)
+        assertNull(admission.await())
+      }
+    }
+
+  @Test
   fun assistantTalkStopsWaitingOnProblemThatPausesReconnect() =
     runBlocking {
       val (viewModel, prefs) = createViewModel()
