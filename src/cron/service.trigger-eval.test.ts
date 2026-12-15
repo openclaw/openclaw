@@ -17,6 +17,7 @@ import {
   writeCronStoreSnapshot,
 } from "./service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
+import { applyJobPatch } from "./service/jobs.js";
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
@@ -24,6 +25,7 @@ import {
   createCronServiceState,
   type CronAddOptions,
   type CronServiceDeps,
+  type CronUpdateOptions,
 } from "./service/state.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
 import { onTimer } from "./service/timer.test-support.js";
@@ -682,6 +684,7 @@ describe("cron trigger evaluation", () => {
     { label: "reduced scopes", direct: true, armed: true },
     { label: "new generation", direct: true, armed: true },
     { label: "rotated credential", direct: true, armed: true },
+    { label: "changed model policy", direct: true, armed: true },
     { label: "legacy grant", direct: undefined, armed: false },
     { label: "inherited", direct: false, armed: true },
   ] as const;
@@ -695,6 +698,14 @@ describe("cron trigger evaluation", () => {
       ? operatorRecoverySnapshotFixture("owner", label === "new generation" ? "new" : "current", {
           device: label === "new device" ? secondDevice : firstDevice,
           sharedGeneration: label === "rotated credential" ? "rotated" : "original",
+          modelPolicy:
+            label === "changed model policy"
+              ? {
+                  models: [{ provider: "first", model: "test" }],
+                  allowed: { exact: ["first/test"], wildcards: [] },
+                  denied: { exact: [], wildcards: [] },
+                }
+              : undefined,
           scopes: [label === "reduced scopes" ? "operator.write" : "operator.admin"],
         })
       : operatorSource.snapshot;
@@ -1031,49 +1042,104 @@ describe("cron trigger evaluation", () => {
     expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
   });
 
-  function deliverySource(requestHost: string | undefined, scoped: boolean, change?: string) {
+  function deliverySource(
+    requestHost: string | undefined,
+    scoped: boolean,
+    change?: "generation" | "scopes" | "equivalent" | "device",
+  ) {
     const browserOrigin = requestHost ? { requestHost, origin: "https://ui.example" } : undefined;
+    const verifiedIdentity = "owner@example.test";
     const policy = captureGatewayAuthPolicy(
-      { gateway: { controlUi: { allowedOrigins: ["https://ui.example"] } } },
-      { role: "operator", authMethod: "token", browserOrigin },
+      {
+        gateway: {
+          controlUi: { allowedOrigins: ["https://ui.example"] },
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: { userHeader: "x-user", allowUsers: [verifiedIdentity] },
+            identityScopes: {
+              [verifiedIdentity]:
+                change === "equivalent"
+                  ? ["operator.write", "operator.approvals", "operator.cron"]
+                  : ["operator.write", "operator.approvals"],
+            },
+          },
+        },
+      },
+      { role: "operator", authMethod: "trusted-proxy", verifiedIdentity, browserOrigin },
     );
-    const grantGeneration = change === "new grant" ? "changed" : policy.grantGeneration;
+    const grantGeneration = change === "generation" ? "changed" : policy.grantGeneration;
     const scopes =
-      change === "reduced scopes" ? ["operator.write"] : ["operator.write", "operator.approvals"];
+      change === "scopes" ? ["operator.write"] : ["operator.write", "operator.approvals"];
     return {
       ...gatewaySource,
       snapshot: operatorRecoverySnapshotFixture("owner", grantGeneration, {
         grant: scoped ? grantedSource.snapshot.grant : null,
         scopes: requestHost ? scopes.toReversed() : scopes,
         sourceIngress: requestHost ? "control-ui" : "internal",
-        device: firstDevice,
+        device: change === "device" ? secondDevice : firstDevice,
         authPolicy: {
           generation: "",
           grantGeneration,
           role: "operator",
-          authMethod: "token",
+          authMethod: "trusted-proxy",
+          verifiedIdentity,
           browserOrigin,
         },
       }),
     };
   }
 
+  const reduced = { change: "scopes", status: "ok", armed: true } as const;
+  const switchDevice = { change: "device", scoped: false, status: "ok" } as const;
   const deliveryCases = [
+    { label: "direct device switch", direct: true, armed: false, ...switchDevice },
+    { label: "legacy device switch", direct: undefined, armed: true, ...switchDevice },
     { label: "legacy ok", direct: undefined, scoped: false, status: "ok", armed: false },
     { label: "legacy error", direct: undefined, scoped: false, status: "error", armed: true },
     { label: "unknown", direct: undefined, scoped: false, status: "unknown", armed: true },
     { label: "error", direct: true, scoped: true, status: "error", armed: true },
     { label: "client change", direct: true, scoped: true, status: "ok", armed: false },
-    { label: "new grant", direct: true, scoped: true, status: "ok", armed: true },
-    { label: "reduced scopes", direct: true, scoped: true, status: "ok", armed: true },
+    {
+      label: "new grant",
+      change: "generation",
+      direct: true,
+      scoped: true,
+      status: "ok",
+      armed: true,
+    },
+    { label: "reduced scopes", direct: true, scoped: true, ...reduced },
+    { label: "no grant, reduced scopes", direct: true, scoped: false, ...reduced },
     { label: "inherited", direct: false, scoped: false, status: "ok", armed: true },
+    { label: "inherited grant", direct: false, scoped: true, status: "ok", armed: true },
+    { label: "legacy reduced scopes", direct: undefined, scoped: true, ...reduced },
+    {
+      label: "reduced scopes error",
+      direct: true,
+      scoped: false,
+      change: "scopes",
+      status: "error",
+      armed: true,
+    },
+    {
+      label: "equivalent grant",
+      direct: undefined,
+      scoped: true,
+      change: "equivalent",
+      status: "ok",
+      armed: false,
+    },
     { label: "legacy grant error", direct: undefined, scoped: true, status: "error", armed: true },
-    { label: "legacy grant success", direct: undefined, scoped: true, status: "ok", armed: true },
+    { label: "legacy grant success", direct: undefined, scoped: true, status: "ok", armed: false },
   ] as const;
-  it.each(deliveryCases)("delivery on $label", async ({ label, direct, scoped, status, armed }) => {
+  it.each(deliveryCases)("delivery on $label", async (scenario) => {
+    const { direct, scoped, status, armed } = scenario;
     const reset = Date.now() + 3_600_000;
     const operatorSource = deliverySource(direct ? undefined : "first.example", scoped);
-    const renewed = deliverySource("second.example", scoped, label);
+    const renewed = deliverySource(
+      "second.example",
+      scoped,
+      "change" in scenario ? scenario.change : undefined,
+    );
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
@@ -1119,10 +1185,11 @@ describe("cron trigger evaluation", () => {
     }
   });
 
-  const retryEdits = ["timer", "repeat", "early", "overdue", "prompt"];
+  const retryEdits = ["timer", "repeat", "early", "overdue", "prompt", "inherited prompt"];
   it.each(retryEdits)("replacement retry on %s", async (edit) => {
     const reset = Date.now() + 3_600_000;
-    const promptOnly = edit === "prompt";
+    const inherited = edit === "inherited prompt";
+    const promptOnly = edit === "prompt" || inherited;
     let nextCheck: number | undefined;
     let changeId: string | undefined;
     let receiptId: string | undefined;
@@ -1135,10 +1202,21 @@ describe("cron trigger evaluation", () => {
         ) {
           return { status: "ok", delivered: true };
         }
-        const saved = await h.cron.update(job.id, {
+        const patch = {
           payload: promptOnly ? messageEdit.payload : modelEdit.payload,
           ...(edit === "repeat" ? { trigger: { script: "fire", once: false } } : {}),
-        });
+        };
+        let renewal: CronUpdateOptions | undefined;
+        if (inherited) {
+          const revised = structuredClone(h.cron.getJob(job.id)!);
+          applyJobPatch(revised, patch, { cronConfig: h.deps.cronConfig });
+          renewal = {
+            directGatewayCapture: false,
+            operatorSource: { ...gatewaySource, sourceRunId: "renew" },
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(revised),
+          };
+        }
+        const saved = await h.cron.update(job.id, patch, renewal);
         nextCheck = saved.state.nextRunAtMs;
         changeId = saved.state.runningScheduleChangeId;
         receiptId = saved.state.runningReceiptId;
@@ -1154,6 +1232,7 @@ describe("cron trigger evaluation", () => {
         payload: { kind: "agentTurn", model: "first/test", message: "check" },
         delivery: { mode: "none" },
       }),
+      inherited ? { operatorSource: gatewaySource, directGatewayCapture: false } : undefined,
     );
     if (promptOnly || edit === "timer" || edit === "repeat") {
       vi.setSystemTime(job.state.nextRunAtMs!);
@@ -1162,6 +1241,7 @@ describe("cron trigger evaluation", () => {
       await h.cron.run(job.id, "if-enabled");
     }
     const saved = h.cron.getJob(job.id)!;
+    expect(saved.state.lastError).toContain("429 rate limited");
     expect(saved).toMatchObject({
       enabled: true,
       payload: promptOnly
@@ -1169,6 +1249,9 @@ describe("cron trigger evaluation", () => {
         : { model: "second/test" },
       state: { lastRunStatus: "error" },
     });
+    if (inherited) {
+      expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
+    }
     expect(nextCheck).toBeLessThan(reset);
     if (promptOnly) {
       expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
