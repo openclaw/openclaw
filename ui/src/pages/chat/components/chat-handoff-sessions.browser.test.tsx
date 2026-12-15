@@ -51,7 +51,18 @@ it("keeps handoff status pills compact when session titles wrap and the viewport
     for (const row of rows) {
       const name = row.firstElementChild!.getBoundingClientRect();
       const status = row.querySelector<HTMLElement>(".chat-handoff-sessions__status")!;
+      expect(status.checkVisibility({ visibilityProperty: true, opacityProperty: true })).toBe(
+        true,
+      );
       const badge = status.getBoundingClientRect();
+      // Measure the same styled label outside flex layout, without disturbing the row.
+      const intrinsic = status.cloneNode(true) as HTMLElement;
+      intrinsic.style.cssText = "position:absolute;width:max-content;min-width:0;max-width:none";
+      row.append(intrinsic);
+      const intrinsicWidth = intrinsic.getBoundingClientRect().width;
+      intrinsic.remove();
+      expect(intrinsicWidth).toBeGreaterThan(0);
+      expect(Math.abs(badge.width - intrinsicWidth)).toBeLessThan(1);
       const lineHeight = Number.parseFloat(getComputedStyle(status).lineHeight);
       expect(badge.height).toBeLessThanOrEqual(lineHeight + 2.5);
       expect(Math.abs(badge.top - name.top)).toBeLessThan(1);
