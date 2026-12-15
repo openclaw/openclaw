@@ -209,6 +209,7 @@ function Invoke-NpmCommand {
     }
 }
 function Invoke-GitCli {
+    if ($args[0] -eq 'daemon') { return '{"service":{"loaded":true,"runtime":{"state":"Disabled"}}}' }
     if ($script:Removed -or ($args -join ' ') -ne "gateway install --force --stage-only $fixtureRoot") { throw 'Unexpected Gateway activation or late refresh' }
     $global:LASTEXITCODE = $script:StageExit
 }

@@ -18,6 +18,8 @@ import {
   installDurableServiceCli,
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
+import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
+import { resolveGatewayTaskScriptPath } from "../../daemon/paths.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
@@ -35,7 +37,10 @@ import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import {
+  resolveServiceEntrypoint,
+  resolveServiceEntrypointIndex,
+} from "../../daemon/service-layout.js";
 import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
@@ -158,12 +163,58 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   const service = resolveGatewayService();
-  const previousRoot = typeof opts.stageOnly === "string" ? opts.stageOnly : undefined;
-  if (
-    previousRoot !== undefined &&
-    (process.platform !== "win32" || !previousRoot || !opts.force)
-  ) {
-    fail("Staging from a previous installation requires --force and a Windows package path.");
+  if (typeof opts.stageOnly === "string") {
+    const env = process.env;
+    const previousRoot = opts.stageOnly;
+    if (process.platform !== "win32" || !previousRoot || !opts.force) {
+      fail("Staging from a previous installation requires --force and a Windows package path.");
+      return;
+    }
+    try {
+      const command = await service.readCommand(env, { requireLoaded: true });
+      const saved = resolveManagedGatewayServiceCommand(command);
+      const entry = saved && resolveServiceEntrypoint(saved);
+      if (
+        !command ||
+        !saved ||
+        command.startupEntryPaths ||
+        !entry ||
+        !isPathInside(previousRoot, entry) ||
+        (await service.isEnabled?.({ env })) !== false
+      ) {
+        emitMessage({ ok: true, result: "already-installed", message: "Gateway unchanged." });
+        return;
+      }
+      if (command.sourcePath !== resolveGatewayTaskScriptPath(env)) {
+        fail("The disabled Gateway uses a custom launcher. Update it before removing npm.");
+        return;
+      }
+      const index = resolveServiceEntrypointIndex(saved.programArguments);
+      const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+      const replacement = await resolveGatewayInstallEntrypoint(root ?? undefined);
+      if (index === undefined || !replacement) {
+        fail("Could not locate the Gateway entry point.");
+        return;
+      }
+      const pin = await withDaemonRuntimePinMigration(env, () =>
+        readDaemonRuntimePinForInstall({ kind: "gateway", env }, command, false),
+      );
+      await service.stage({
+        ...saved,
+        programArguments: saved.programArguments.with(index, replacement),
+        env,
+        stdout,
+        preserveAutoStart: true,
+        runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+      });
+      emitMessage({
+        ok: true,
+        result: "installed",
+        message: "Updated the disabled Gateway launcher.",
+      });
+    } catch (error) {
+      fail(`Gateway refresh failed: ${String(error)}`);
+    }
     return;
   }
   if (
@@ -217,25 +268,13 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
-  const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
-  if (previousRoot) {
-    const entry = existingManagedCommand && resolveServiceEntrypoint(existingManagedCommand);
-    if (
-      !loaded ||
-      existingServiceCommand?.startupEntryPaths ||
-      !entry ||
-      !isPathInside(previousRoot, entry) ||
-      (await service.isEnabled?.({ env: process.env })) !== false
-    ) {
-      emitMessage({ ok: true, result: "already-installed", message: "Gateway unchanged." });
-      return;
-    }
-  } else if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
+  if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
     fail(
       "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
     );
     return;
   }
+  const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingServiceEnv = existingManagedCommand?.environment;
   const installEnv = mergeInstallInvocationEnv({
     env: process.env,
@@ -338,7 +377,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       : null;
   const port =
     portOverride ??
-    (previousRoot ? parseTcpPortFromArgs(existingManagedCommand?.programArguments) : null) ??
     resolveGatewayPort({ gateway: { port: cfg.gateway?.port ?? installedPort ?? undefined } });
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(formatInvalidConfigPort("gateway.port"));
@@ -609,7 +647,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     warn(autoRefreshMessage);
   }
 
-  if (!previousRoot && configSnapshot.valid && cfg.gateway?.mode === undefined) {
+  if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
     const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
     await replaceConfigFile({
       sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
@@ -653,9 +691,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     config: cfg,
     env: installEnv,
     explicitToken: opts.token,
-    generateIfMissing: previousRoot
-      ? undefined
-      : { snapshot: configSnapshot, writeOptions: configWriteOptions },
+    generateIfMissing: { snapshot: configSnapshot, writeOptions: configWriteOptions },
   });
   if (tokenResolution.unavailableReason) {
     fail(`Gateway install blocked: ${tokenResolution.unavailableReason}`);
@@ -683,9 +719,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       await write({
         beforeMutation,
         beforeRecovery,
-        ...(previousRoot ? { preserveAutoStart: true } : {}),
         runtimePinUpdate: {
-          ...(previousRoot ? { requireDefinitionMatch: true } : {}),
           expected: pinSnapshot,
           pin: pinnedRuntimePath ? { runtime, path: pinnedRuntimePath } : undefined,
           ...(opts.expectedRuntimePin !== undefined
