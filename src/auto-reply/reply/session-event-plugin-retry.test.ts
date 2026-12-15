@@ -227,7 +227,7 @@ it.for(["plugin", "human"] as const)(
         onTestFinished(
           onAgentEvent((event) => {
             if (event.sessionKey === scope.sessionKey && event.stream === "lifecycle") {
-              gateway.handler(event);
+              writes.push(Promise.resolve(gateway.handler(event)));
             }
           }),
         );
