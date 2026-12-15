@@ -108,9 +108,9 @@ export function createSteeredCliMessageInjection(params: {
             await withMessageInjectionAdmission(prepareCurrent, () => {
               assertInjectionCurrent();
               readPromptContext();
+              endRunningWaits = captureLoopbackToolWaits(params.context.params.runId);
               submit();
               submitted = true;
-              endRunningWaits = captureLoopbackToolWaits(params.context.params.runId);
               params.onInputSubmitted?.(fromUser ? recorder : undefined);
             });
           } catch (cause) {

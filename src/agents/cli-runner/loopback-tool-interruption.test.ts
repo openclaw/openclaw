@@ -58,12 +58,16 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   };
   const acknowledged = createDeferredCore();
   const written = createDeferredCore();
-  let write: "succeeds" | "fails" | "is not reported" = "succeeds";
+  let write: "succeeds" | "succeeds at once" | "fails" | "is not reported" = "succeeds";
   const injection = createSteeredCliMessageInjection({
     getInjection: () => ({
       isAvailable: () => true,
       queueMessage: async (_text, withCurrent, options) => {
-        await withCurrent(() => {});
+        await withCurrent(() => {
+          if (write === "succeeds at once") {
+            options?.onInputWritten?.();
+          }
+        });
         if (write === "fails") {
           throw new Error("write EPIPE");
         }
@@ -138,4 +142,12 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
       isError: false,
     })),
   );
+
+  write = "succeeds at once";
+  const next = call("sleep");
+  await expect.poll(() => waits.length).toBe(7);
+  await steer({ isInboundUserMessage: true });
+  await expect(next).resolves.toMatchObject({
+    content: [{ text: "Interrupted by a new message." }],
+  });
 });
