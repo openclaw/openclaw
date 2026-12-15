@@ -277,13 +277,26 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
-function resolveFailureAlertLoginRecovery(recovery?: CronAuthRecovery) {
-  return recovery?.kind === "oauth"
-    ? buildProviderLoginRecovery({
-        provider: normalizeOptionalString(recovery.provider),
-        oauthReason: recovery.reason,
-      })
-    : undefined;
+function resolveFailureAlertAuthRecovery(
+  reason: FailoverReason | undefined,
+  error: string | undefined,
+  terminalAuthRecovery?: CronAuthRecovery,
+) {
+  const recovery = terminalAuthRecovery ?? resolveCronAuthRecovery(error);
+  return {
+    keyHint:
+      recovery.kind === "api-key-rejected" &&
+      (reason === "auth_permanent" || terminalAuthRecovery !== undefined)
+        ? REJECTED_API_KEY_HINT
+        : undefined,
+    login:
+      recovery.kind === "oauth"
+        ? buildProviderLoginRecovery({
+            provider: normalizeOptionalString(recovery.provider),
+            oauthReason: recovery.reason,
+          })
+        : undefined,
+  };
 }
 
 function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
@@ -331,6 +344,16 @@ function buildFailureAlertPayload(params: {
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
+  const signInFailure = isSignInFailure(errorReason);
+  const recovery = signInFailure
+    ? resolveFailureAlertAuthRecovery(
+        errorReason,
+        params.error,
+        params.route.mode === "webhook" ? undefined : params.terminalAuthRecovery,
+      )
+    : undefined;
+  const keyHint = params.route.mode === "webhook" ? undefined : recovery?.keyHint;
+  const providerLoginRecovery = recovery?.login;
   const payloadKind = params.job.payload.kind;
   const modelTarget =
     payloadKind === "agentTurn"
@@ -354,10 +377,14 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail, {
-            modelTarget,
-            latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
-          });
+        : cronFailureDetailLines(
+            keyHint ? "auth_permanent" : errorReason,
+            params.failureNotificationDetail,
+            {
+              modelTarget,
+              latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
+            },
+          );
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
@@ -375,14 +402,9 @@ function buildFailureAlertPayload(params: {
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");
-  const signInFailure = params.status === "error" && isSignInFailure(errorReason);
-  const recovery = signInFailure
-    ? ((params.route.mode === "webhook" ? undefined : params.terminalAuthRecovery) ??
-      resolveCronAuthRecovery(params.error))
-    : undefined;
-  const providerLoginRecovery = resolveFailureAlertLoginRecovery(recovery);
   const accessHint =
-    signInFailure &&
+    keyHint ??
+    (signInFailure &&
     (errorReason === "auth" || providerLoginRecovery || params.route.mode === "webhook")
       ? [
           providerLoginRecovery?.hint ??
@@ -393,9 +415,7 @@ function buildFailureAlertPayload(params: {
             ? ["OpenClaw will check again on a later scheduled run."]
             : []),
         ].join("\n")
-      : errorReason === "auth_permanent" && recovery?.kind === "api-key-rejected"
-        ? REJECTED_API_KEY_HINT
-        : undefined;
+      : undefined);
   const payload: ReplyPayload = {
     text: accessHint ? `${text}\n${accessHint}` : text,
     ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
@@ -539,22 +559,20 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
-      const recovery =
-        params.errorReason === "auth_permanent"
-          ? (params.terminalAuthRecovery ?? resolveCronAuthRecovery(params.error))
-          : undefined;
-      const accessHint =
-        recovery?.kind === "api-key-rejected"
-          ? REJECTED_API_KEY_HINT
-          : resolveFailureAlertLoginRecovery(recovery)?.hint;
+      const { keyHint, login } = resolveFailureAlertAuthRecovery(
+        params.errorReason,
+        params.error,
+        params.terminalAuthRecovery,
+      );
+      const accessHint = keyHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: (params.errorReason === "auth_permanent"
+        text: (keyHint || params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
-              ...cronFailureDetailLines(params.errorReason),
+              ...cronFailureDetailLines("auth_permanent"),
               ...(accessHint ? [accessHint] : []),
             ]
           : [

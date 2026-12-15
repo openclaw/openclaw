@@ -31,6 +31,7 @@ const scenarios = {
   status: ["key", "status"],
   unmarked: ["key", "unmarked"],
   single_key: ["key"],
+  classified_key: ["key"],
   single_oauth: ["oauth"],
   single_neutral: ["workspace"],
   oauth_to_key: ["oauth", "key"],
@@ -106,6 +107,7 @@ const cases: NoticeCase[] = [
 ];
 for (const [scenario, expected] of [
   ["single_key", "key"],
+  ["classified_key", "key"],
   ["single_oauth", "oauth"],
   ["single_neutral", "none"],
   ["oauth_to_key", "key"],
@@ -175,14 +177,18 @@ function failWithSummary(scenario: Scenario): never {
           : kind === "oauth"
             ? oauthError
             : apiKeyError;
+    const classifiedKey = scenario === "classified_key";
     lastError = new FailoverError(
-      scenario === "single_key" ? "The model provider rejected your API key." : message,
+      scenario === "single_key" || classifiedKey
+        ? "The model provider rejected your API key."
+        : message,
       {
-        reason: "auth_permanent",
+        reason: classifiedKey ? "auth" : "auth_permanent",
+        ...(classifiedKey ? { code: "invalid_api_key" } : {}),
         provider: candidate.provider,
         model: candidate.model,
         status: kind === "workspace" ? 403 : 401,
-        rawError: kind === "unmarked" ? undefined : message,
+        rawError: kind === "unmarked" || classifiedKey ? undefined : message,
         ...(kind === "oauth" ? { authMode: "oauth" } : {}),
       },
     );
@@ -198,7 +204,7 @@ function failWithSummary(scenario: Scenario): never {
         provider + "/" + model + ": " + error + (reason ? " (" + reason + ")" : ""),
     });
   } catch (error) {
-    if (scenario === "single_key") {
+    if (scenario === "single_key" || scenario === "classified_key") {
       expect(error).toBe(lastError);
       expect(lastError?.attempts).toBeUndefined();
       throw new Error("The model provider rejected your API key.", { cause: error });
@@ -222,12 +228,20 @@ async function collectAggregateNotices() {
     );
     expect(outcome, last + ": " + outcome.error).toMatchObject({
       status: "error",
-      errorClassification: { kind: "reason", reason: "auth_permanent" },
+      errorClassification: {
+        kind: "reason",
+        reason: last === "classified_key" ? "auth" : "auth_permanent",
+      },
     });
+    if (last === "classified_key") {
+      expect(outcome.terminalAuthRecovery).toEqual({ kind: "api-key-rejected" });
+    }
     if (scenarios[last].length === 2) {
       expect(outcome.error).toContain("All models failed (2): ");
     } else if (last === "single_key") {
       expect(outcome.error).toBe("The model provider rejected your API key.");
+    } else if (last === "classified_key") {
+      expect(outcome.error).toBe("The model provider rejected your API key. | invalid_api_key");
     }
     outcomes.set(last, outcome);
   }
@@ -266,7 +280,9 @@ async function collectAggregateNotices() {
         });
         await expect(cron.run(job.id, "force")).resolves.toEqual({ ok: true, ran: true });
         const state = cron.getJob(job.id);
-        expect(state?.state.lastErrorReason).toBe("auth_permanent");
+        expect(state?.state.lastErrorReason).toBe(
+          item.scenario === "classified_key" ? "auth" : "auth_permanent",
+        );
         expect(state?.enabled).toBe(!item.terminal);
         expect(state?.state.nextRunAtMs ?? null).toBe(item.terminal ? null : now + 60_000);
         expect(state?.state.lastError).toBe(outcome.error);
@@ -322,6 +338,12 @@ it("uses only the selected terminal credential failure through the real Cron cat
   for (const row of humanNotices) {
     const item = cases.find((entry) => entry.id === row.id);
     expect(row.text).not.toContain(apiKeyError);
+    if (item?.scenario === "classified_key") {
+      expect(row.text?.split(keyHint)).toHaveLength(2);
+      expect(row.text).not.toMatch(
+        /sign in|signed in|\/login|rerun|run it again|check the provider account|invalid_api_key/i,
+      );
+    }
     if (row.surface === "matrix" && item?.expected === "oauth") {
       expect(row.payload?.presentation).toMatchObject({
         blocks: [
