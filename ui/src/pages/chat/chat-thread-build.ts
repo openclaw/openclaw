@@ -214,10 +214,7 @@ export function buildChatItems(
   let transitions: Transition[] = [];
   const handoffs = new Map<string, ContextHandoffFact>();
   const settleHandoff = () => {
-    const target = transitions.findLast((entry) => {
-      const handoff = handoffs.get(entry.to);
-      return handoff !== undefined && !handoff.idle;
-    });
+    const target = transitions.findLast((entry) => handoffs.has(entry.to));
     if (target) {
       const { index, timestamp, to, description } = target;
       const handoff = handoffs.get(to)!;
@@ -251,8 +248,8 @@ export function buildChatItems(
       // Every reply of the request records its view, failed attempts included.
       const handoff = readContextHandoffFact(msg);
       // A cold return of the same model has no change to relabel; its turn gets its own line.
-      if (handoff?.idle && !handoffs.has(handoff.route)) {
-        handoffs.set(handoff.route, handoff);
+      if (handoff?.idle && !handoffs.has(`idle:${handoff.route}`)) {
+        handoffs.set(`idle:${handoff.route}`, handoff);
         items.push({
           kind: "notice",
           key: `notice:idle-handoff:${itemKey}`,
