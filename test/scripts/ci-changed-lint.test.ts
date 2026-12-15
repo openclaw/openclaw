@@ -46,7 +46,6 @@ vi.mock("../../scripts/test-projects.test-support.mts", async (importOriginal) =
     await importOriginal<typeof import("../../scripts/test-projects.test-support.mts")>();
   return {
     ...original,
-    // Repository cases prove stripe placement; synthetic workspaces prove real reachability.
     resolveImportGraphDependents: (
       ...args: Parameters<typeof original.resolveImportGraphDependents>
     ) =>
@@ -165,7 +164,6 @@ describe("CI changed lint", () => {
     ]) {
       expect(() => createOxlintFileScope(files, cwd)).toThrow("canonical source paths");
     }
-    // Existing selections carry admitted facts; a later worker must reject a missing source.
     unlinkSync(path.join(cwd, "packages/example/callee.ts"));
     expect(
       fileScope
@@ -317,7 +315,6 @@ describe("CI changed lint", () => {
       write("src/changed.ts", "export const changed = 1;\n");
       mkdirSync(path.join(cwd, "ui"));
       mkdirSync(path.join(cwd, "packages"));
-      // This preexisting violation belongs to the full lane, outside the changed dependency graph.
       write(`${consumerDir}/unrelated.ts`, "Promise.resolve(1);\n");
       const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
       const driver = `

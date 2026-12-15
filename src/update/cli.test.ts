@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -52,7 +54,7 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git" }));
+const install = vi.hoisted(() => ({ kind: "git", untrackedBranch: "" }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -93,7 +95,9 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: "origin/main", tag: "v2026.11.6", branch: null },
+      git: install.untrackedBranch
+        ? { sha: "b".repeat(40), branch: install.untrackedBranch, upstream: null }
+        : { upstream: "origin/main", tag: "v2026.11.6", branch: null },
     },
     installReceipt: null,
   }),
@@ -192,6 +196,7 @@ afterEach(async () => {
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
+  install.untrackedBranch = "";
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -208,6 +213,13 @@ afterEach(async () => {
   useWireGateway.enabled = false;
   vi.unstubAllEnvs();
   process.exitCode = undefined;
+});
+
+it("prepares a pinned commit locally from main without a tracking branch", async () => {
+  const sha = "a".repeat(40);
+  install.untrackedBranch = "main";
+  await runReleaseUpdateCli({ json: true, yes: true, restart: false, runningRoot: root, sha });
+  expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
@@ -328,6 +340,53 @@ it("keeps following the run while the restarting Gateway refuses connections", a
   await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
   expect(process.exitCode).toBe(0);
 });
+
+it.each(["missing", "committed", "unreadable"] as const)(
+  "stops following when the Gateway preparing the update has exited (trial: %s)",
+  async (trialFile) => {
+    const { GatewayClientRequestError } = await import("../gateway/client.js");
+    const owner = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+    await once(owner, "exit");
+    const lock = path.join(resolvePrefix(), "releases", ".update.lock");
+    await fs.mkdir(path.dirname(lock), { recursive: true });
+    await fs.writeFile(
+      lock,
+      JSON.stringify({
+        runId: gatewayRunId,
+        pid: owner.pid,
+        startedAt: Date.now(),
+        deadlineMs: 60_000,
+      }),
+    );
+    const unavailable = () => {
+      throw new GatewayClientRequestError({
+        code: "UNAVAILABLE",
+        retryable: true,
+        message: "gone",
+      });
+    };
+    const finished = () => ({ run: { status: "succeeded" as const, phase: "finished" as const } });
+    runsGet.push(unavailable, unavailable, finished);
+    if (trialFile === "committed") {
+      // A previous update's committed trial stays on disk and must not hide this exit.
+      await fs.writeFile(
+        path.join(path.dirname(lock), ".trial"),
+        JSON.stringify({ runId: "earlier-run", phase: "committed" }),
+      );
+    }
+    if (trialFile === "unreadable") {
+      // An unreadable trial is inconclusive, so the CLI keeps polling until the run finishes.
+      await fs.writeFile(path.join(path.dirname(lock), ".trial"), "{");
+      await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
+      expect(process.exitCode).toBe(0);
+      return;
+    }
+    await expect(
+      runReleaseUpdateCli({ json: true, restart: true, runningRoot: root }),
+    ).rejects.toThrow(`The Gateway exited while preparing update ${gatewayRunId}.`);
+    expect(runsGet).toHaveLength(2);
+  },
+);
 
 registerReleaseUpdateGatewayTests(() => ({
   home,
@@ -645,6 +704,50 @@ it.each(
   },
 );
 
+it.each(["succeeded", "refused", "failed", "local-failed", "rolled-back"] as const)(
+  "leaves openclaw.json untouched after %s when --channel already matches storedChannel",
+  async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const initialRaw = JSON.stringify({ update: { channel: "beta", checkOnStart: false } });
+    await fs.writeFile(configPath, initialRaw);
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    if (outcome === "local-failed") {
+      const reason = "database-schema-preflight";
+      prepareReply.mockResolvedValueOnce({
+        status: "failed",
+        reason,
+        message: "Target schema is older",
+        record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+      });
+      vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
+    } else if (outcome !== "refused") {
+      runsGet.push(() => ({ run: { status: outcome, phase: "staging" } }));
+    }
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: outcome !== "local-failed",
+      runningRoot: root,
+      channel: "beta",
+      storedChannel: "beta",
+      timeoutMs: 5_000,
+    });
+    if (outcome === "refused") {
+      await expect(update).rejects.toThrow("refused for the test");
+    } else {
+      await update;
+    }
+    expect(mutateConfig).not.toHaveBeenCalled();
+    expect(await fs.readFile(configPath, "utf8")).toBe(initialRaw);
+  },
+);
+
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
@@ -835,6 +938,34 @@ it.each([{ restart: false }, { restart: true, tag: "beta" }])(
     expect(createRun).not.toHaveBeenCalled();
   },
 );
+
+it.each([false, true])("shows the next-start state check estimate (JSON: %s)", async (json) => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const warning = {
+    code: "startup-state-database-check",
+    message: "The next Gateway start will run a full check of the state database (8.6 GB).",
+  };
+  localRun.origin.releaseAdmission = {
+    owner: "candidate",
+    candidateVersion: VERSION,
+    verdict: "admit",
+    warnings: [warning],
+  };
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  prepareReply.mockResolvedValueOnce({ status: "pending" });
+  await runReleaseUpdateCli({ json, restart: false, runningRoot: root, yes: true, tag: VERSION });
+  expect(sent).toEqual([]);
+  if (json) {
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: { releaseAdmission: localRun.origin.releaseAdmission } }),
+    );
+  } else {
+    expect(log).toHaveBeenCalledWith(warning.message);
+  }
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";

@@ -20,8 +20,12 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 import plugin from "./index.js";
 
-const { postJsonRequestMock, fetchWithTimeoutMock, resolveProviderHttpRequestConfigMock } =
-  getProviderHttpMocks();
+const {
+  postJsonRequestMock,
+  fetchWithTimeoutMock,
+  pollProviderOperationJsonMock,
+  resolveProviderHttpRequestConfigMock,
+} = getProviderHttpMocks();
 const prompt = "a tiny lobster DJ under neon lights";
 const defaults = { provider: "runway", model: "gen4.5", prompt };
 const outputUrl = "https://example.com/out.mp4";
@@ -284,6 +288,20 @@ it("keeps the resolved proxy and private-network route while polling", async () 
       policy: expect.objectContaining({ allowPrivateNetwork: true }),
     }),
   );
+});
+
+it.each([
+  ["non-object", [], "failed: malformed JSON response"],
+  ["numeric ID", { id: 42 }, "response missing task id"],
+  ["blank ID", { id: " " }, "response missing task id"],
+] as const)("rejects a submit response with %s before polling", async (_name, payload, error) => {
+  const release = mockSubmission(Response.json(payload));
+
+  await expect(generateVideo()).rejects.toMatchObject({
+    message: `Runway video generation ${error}`,
+  });
+  expect(release).toHaveBeenCalledOnce();
+  expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
 });
 
 type FailureSetup = () => ReturnType<typeof mockSubmission>;

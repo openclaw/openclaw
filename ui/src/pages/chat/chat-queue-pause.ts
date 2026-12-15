@@ -10,7 +10,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQueueItem[] };
 
-const parkedRows = new Map<string, ReadonlySet<string>>();
+const parkedRows = new Map<string, Set<string>>();
 const IN_FLIGHT = new Set<ChatQueueItem["sendState"]>([
   "submitting",
   "sending",
@@ -46,6 +46,22 @@ export function parkedChatQueueRows(
   scope = paneScope(host),
 ): ReadonlySet<string> | undefined {
   return parkedRows.get(pauseKey(host, scope));
+}
+
+export function resumeParkedChatQueueItem(
+  host: Host,
+  scope: StoredChatOutboxScope,
+  id: string,
+): void {
+  const key = pauseKey(host, scope);
+  const rows = parkedRows.get(key);
+  if (!rows?.delete(id)) {
+    return;
+  }
+  if (!rows.size) {
+    parkedRows.delete(key);
+  }
+  chatOutboxOwner(host).publish();
 }
 
 export function isChatQueuePaused(host: Host): boolean {

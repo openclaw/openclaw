@@ -20,6 +20,7 @@ import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
   assistantMessageIsAutomationResult,
+  assistantMessageIsDeliveredSend,
   chatItemStartsDisplayTurn,
   chatItemStartsUserTurn,
   hasForwardedSource,
@@ -280,7 +281,8 @@ export function groupPreparedChatMessages(
       if (
         item.role !== "assistant" ||
         hasForwardedSource(item) ||
-        assistantGroupIsIndependentBoundary(item)
+        assistantGroupIsIndependentBoundary(item) ||
+        item.messages.some((source) => assistantMessageIsDeliveredSend(source.message))
       ) {
         continue;
       }

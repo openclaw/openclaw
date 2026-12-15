@@ -1,3 +1,4 @@
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
@@ -11,7 +12,8 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
+import { renderUpdateRunNotice } from "../../infra/update-run-conversation-notice.js";
+import { UPDATE_RESTART_WAIT_STEP } from "../../infra/update-run-record.js";
 import {
   createUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -25,10 +27,10 @@ import {
 } from "../../utils/message-channel.js";
 import { VERSION } from "../../version.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "../events.js";
 import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { admitGatewayUpdateRequest } from "./update-admission.js";
-import { appUpdateNoticePublisher } from "./update-app-notice.js";
 import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
 import { updateReportHandler } from "./update-report.js";
 import { updateStatusHandlers } from "./update-status.js";
@@ -68,8 +70,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   }
   const config = context.getRuntimeConfig();
   const requester = params.requester;
-  const fromChat = Boolean(requester?.channel && !isInternalMessageChannel(requester.channel));
-  if (fromChat && requester) {
+  const internalChat = isInternalMessageChannel(requester?.channel);
+  const sessionKey = requester?.channel ? params.sessionKey : undefined;
+  if (requester?.channel && !internalChat) {
     const authority = await prepareCommandOwnerAuthority(config, requester);
     const reason = !authority?.isCurrent(config)
       ? "owner_required"
@@ -116,22 +119,23 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
   const tag = campaign?.target.kind === "package" ? campaign.target.version : undefined;
-  const trigger = fromChat
+  const noticeInApp =
+    !requester?.channel &&
+    !client?.internal?.syntheticClient &&
+    isControlUiClient(client?.connect.client);
+  const trigger = requester?.channel
     ? "chat"
-    : isBrowserOperatorUiClient(client?.connect.client) || params.sessionKey
+    : noticeInApp || isBrowserOperatorUiClient(client?.connect.client)
       ? "control-ui"
       : "api";
-  const publishAppUpdate = fromChat
-    ? undefined
-    : appUpdateNoticePublisher(request, requester?.channel);
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {
-      ...(publishAppUpdate ? { noticeSurface: "app" as const } : {}),
+      ...(noticeInApp ? { noticeSurface: "app" as const } : {}),
       ...(campaign ? { campaignId: campaign.campaignId } : {}),
       ...(requester ? { requester } : {}),
-      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      ...(fromChat ? {} : { deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL } }),
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(internalChat ? { deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL } } : {}),
     },
     before: { version: VERSION },
     ...(sha ? { target: { kind: "git", sha } } : {}),
@@ -140,7 +144,14 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   if (campaign) {
     currentUpdateCheckLifecycle().campaign?.bindRun(campaign.campaignId, run.runId);
   }
-  publishAppUpdate?.(run);
+  if (noticeInApp) {
+    context.broadcast?.(GATEWAY_EVENT_UPDATE_RUN_CHANGED, {
+      runId: run.runId,
+      phase: run.phase,
+      status: run.status,
+      updatedAtMs: run.updatedAtMs,
+    });
+  }
   context.logGateway?.info(
     `update.run ${run.runId} ${formatControlPlaneActor(resolveControlPlaneActor(client))}`,
   );
@@ -152,7 +163,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ok: true,
     ackDelivered: ack.delivered,
     ackQueued: ack.owned,
-    ...(publishAppUpdate
+    ...(noticeInApp
       ? { noticeInApp: true }
       : ack.skipped
         ? {
@@ -175,7 +186,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     timeoutMs: params.timeoutMs,
     acceptCapabilities: params.acceptCapabilities,
     restartDelayMs: params.restartDelayMs,
-    sessionKey: params.sessionKey,
+    sessionKey,
   }).catch((error: unknown) => {
     context.logGateway?.warn(`update.run ${run.runId} failed: ${String(error)}`);
   });
@@ -221,7 +232,9 @@ async function runUpdateInBackground(
   if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
     scheduleGatewayRestart(restart);
     if (outcome.status === "pending") {
-      await recordUpdateRunPhaseAsync(runId, "restarting");
+      await recordUpdateRunPhaseAsync(runId, "restarting", {
+        step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
+      });
     }
   }
 }

@@ -4,8 +4,6 @@ import { resolveCiCheckFamilyScope } from "../../scripts/lib/ci-check-family-sco
 type Scope = Partial<ReturnType<typeof resolveCiCheckFamilyScope>>;
 const kit = "apps/shared/OpenClawKit/Sources";
 const noTs = { madgeImportCycles: false, kyselyGuardrails: false };
-// Source/test/extension/style manifest wiring is exercised by
-// ci-workflow-planning.test.ts: "emits and wires narrow families for $path".
 it.each(
   Object.entries({
     "packages/gateway-protocol/README.md": { fastTasks: [] },

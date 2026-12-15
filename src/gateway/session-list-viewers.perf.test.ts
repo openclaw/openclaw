@@ -145,7 +145,8 @@ test("profile reads reuse roster facets and select only associated rows after me
     const cfg = initialize();
     const reader = viewer("reader");
     const selected = viewer("selected").authenticatedUserProfile!.profileId;
-    const unrelated = viewer("unrelated").authenticatedUserProfile!.profileId;
+    const other = viewer("unrelated");
+    const unrelated = other.authenticatedUserProfile!.profileId;
     const now = 1_800_000_000_000;
     using _ = vi.spyOn(Date, "now").mockReturnValue(now);
     let random = 3034;
@@ -177,6 +178,7 @@ test("profile reads reuse roster facets and select only associated rows after me
     let indexed = false;
     let rosterRows = 0;
     let candidateRows = 0;
+    let referenceRows = 0;
     using selectionSpy = vi
       .spyOn(rowSelection, "createSessionRowSelection")
       .mockImplementation((...args) => {
@@ -197,7 +199,12 @@ test("profile reads reuse roster facets and select only associated rows after me
               indexed && index
                 ? {
                     activityFacetRevision: index.activityFacetRevision,
-                    references: (reference) => index.references(reference),
+                    *references(...referenceArgs) {
+                      for (const pair of index.references(...referenceArgs)) {
+                        referenceRows++;
+                        yield pair;
+                      }
+                    },
                     *entries(profileId) {
                       for (const pair of index.entries(profileId)) {
                         candidateRows++;
@@ -245,6 +252,7 @@ test("profile reads reuse roster facets and select only associated rows after me
         expect(baseline.sessions.every((row) => row.visibility !== "draft")).toBe(true);
         indexed = true;
         candidateRows = 0;
+        referenceRows = 0;
         const current = await listProjectedSessions({
           projection: after,
           client: reader,
@@ -255,9 +263,20 @@ test("profile reads reuse roster facets and select only associated rows after me
           expect(rosterRows - baselineVisits).toBe(0);
         }
         expect(candidateRows).toBeLessThan(256);
+        expect(referenceRows).toBeLessThanOrEqual(1);
       }
       const partitionMisses = () =>
         getSessionRowSelectionMetrics().partitions.reduce((sum, part) => sum + part.misses, 0);
+      const anotherProfile = { ...opts, involvingProfileId: unrelated };
+      const beforeSwitch = partitionMisses();
+      const readOther = (client: GatewayClient) =>
+        listProjectedSessions({ projection: after, client, opts: anotherProfile });
+      const switched = await readOther(reader);
+      expect(switched.involvingProfileId).toBe(unrelated);
+      expect(partitionMisses()).toBe(beforeSwitch);
+      assert(switched.totalCount !== undefined);
+      expect((await readOther(other)).totalCount).toBeGreaterThan(switched.totalCount);
+      expect(digest(await readOther(reader))).toBe(digest(switched));
       const misses = partitionMisses();
       const selectionBuilds = selectionSpy.mock.calls.length;
       patchEntry(store, "agent:main:activity-20", { label: "Renamed" });
@@ -676,6 +695,11 @@ test.each([true, false])("shares unchanged list selection (wire=%s)", async (wir
       expect(
         renamed.owners?.find((actor) => actor.id === alice.authenticatedUserProfile!.profileId)
           ?.label,
+      ).toBe("Renamed Alice");
+      expect(
+        (await people()).people?.find(
+          (person) => person.identity.id === alice.authenticatedUserProfile!.profileId,
+        )?.label,
       ).toBe("Renamed Alice");
     } finally {
       projection.dispose();

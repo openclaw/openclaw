@@ -65,6 +65,22 @@ export function notifySessionControllerInputSteering(input: SessionControllerInp
   });
 }
 
+/** Marks a queued input as waiting behind a stuck turn and asks clients to reread its row. */
+export function markSessionControllerInputQueuedBehindStuckRun(
+  input: SessionControllerInput,
+): void {
+  if (input.queuedBehindStuckRun) {
+    return;
+  }
+  input.queuedBehindStuckRun = true;
+  emitSessionLifecycleEvent({
+    sessionKey: input.mailbox.key,
+    agentId: input.mailbox.owner.target?.agentId,
+    reason: "agent.input.queue-status",
+    scope: "runtime",
+  });
+}
+
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
   options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
