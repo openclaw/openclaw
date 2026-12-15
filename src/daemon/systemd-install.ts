@@ -657,10 +657,10 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
-  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
+  const selectedName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   const fragment = await execSystemctlUser(
     env,
-    ["show", "--property=FragmentPath", "--value", unitName],
+    ["show", "--property=FragmentPath", "--value", selectedName],
     5000,
   );
   if (
@@ -674,10 +674,22 @@ export async function uninstallSystemdService({
     );
   }
   const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
+  const profileUnit =
+    implicitGateway && !installed && !fragmentPath
+      ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+      : undefined;
+  const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
+  if (typeof legacy === "string") {
+    throw new Error(
+      `OpenClaw left the old service unchanged. Check it with systemctl --user status ${profileUnit}`,
+    );
+  }
+  const unitName = legacy?.unitName ?? selectedName;
   const unitPath =
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
-      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
+      : (legacy?.unitPath ?? installed?.unitPath ?? resolveSystemdUnitPath(env));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
@@ -697,11 +709,7 @@ export async function uninstallSystemdService({
   } else {
     stdout.write(`Systemd service not found at ${unitPath}\n`);
   }
-  if (
-    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-    !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
-    !isNodeSystemdEnvironment(env)
-  ) {
+  if (implicitGateway && !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
       const legacyName = `${name}.service`;
       const target = await resolveLegacySystemdUninstallTarget(env, legacyName);

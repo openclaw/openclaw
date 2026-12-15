@@ -1747,6 +1747,7 @@ describe("systemd service install and uninstall", () => {
     ["custom", false],
     ["shared", false],
     ["profile", true],
+    ["profile-xdg", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
@@ -1764,7 +1765,11 @@ describe("systemd service install and uninstall", () => {
     "handles a %s legacy service with current unit present: %s",
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
-      const name = "clawdbot-gateway.service";
+      const name = kind === "profile-xdg" ? "openclaw-work.service" : "clawdbot-gateway.service";
+      if (kind === "profile-xdg") {
+        env.OPENCLAW_PROFILE = "work";
+        env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
+      }
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({
         ...account,
@@ -1813,7 +1818,7 @@ describe("systemd service install and uninstall", () => {
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = ["owned", "historical", "custom"].includes(kind);
+      const removed = ["owned", "historical", "custom", "profile-xdg"].includes(kind);
       const definition =
         `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
@@ -1826,7 +1831,7 @@ describe("systemd service install and uninstall", () => {
         programArguments: effective,
         fragmentPath: legacy,
         environment:
-          kind === "profile"
+          kind === "profile" || kind === "profile-xdg"
             ? ["OPENCLAW_PROFILE=work"]
             : kind === "clawdbot-config"
               ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
