@@ -489,9 +489,10 @@ internal class WearGatewayRepository(
     sessionKey: String,
     expectedNodeId: String,
     gatewayRoute: String? = null,
+    requirePreferredNode: Boolean = false,
   ): WearTranscript {
     val response =
-      request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = false) {
+      request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = requirePreferredNode) {
         gatewayRoute?.let { put("gatewayRoute", it) }
         put("sessionKey", sessionKey)
         put("limit", 20)

@@ -391,13 +391,12 @@ internal class WearProxyController(
   private suspend fun chatHistory(params: JsonObject): JsonObject {
     params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute")
     val expected = params.optionalStringParam("gatewayRoute", 64)
-    if (expected != null && expected != gatewayRoute) throw WearProxyGatewayException("gateway_changed", "Chat is on another Gateway")
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val limit = params.intParam("limit", default = DEFAULT_HISTORY_LIMIT, range = 1..MAX_HISTORY_LIMIT)
     val maxChars = params.intParam("maxChars", default = DEFAULT_HISTORY_CHARS, range = 1..MAX_HISTORY_CHARS)
     val offset = params.optionalIntParam("offset", range = 0..MAX_HISTORY_OFFSET)
     val result =
-      requestObject("chat.history") {
+      requestObject("chat.history", sendRoute = expected) {
         put("sessionKey", sessionKey)
         put("limit", limit)
         put("maxChars", maxChars)

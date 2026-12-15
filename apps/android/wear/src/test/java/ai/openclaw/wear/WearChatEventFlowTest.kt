@@ -1071,6 +1071,7 @@ class WearChatEventFlowTest {
         flow.failedSendRunId = original
         flow.sendErrorCode = "UNAVAILABLE"
         flow.changeReachablePhone("phone-a")
+        if (missedAck) flow.restartProxyClient()
         if (!missedAck) {
           flow.vm.refresh()
           finishReply()
@@ -3859,7 +3860,9 @@ class WearChatEventFlowTest {
     private var replyObserver: ActivityController<out ComponentActivity>? = null
     private var reachablePhone: String? = "phone-a"
     private var discoveryGate: CompletableDeferred<Unit>? = null
-    private val client =
+    private var client = createProxyClient()
+
+    private fun createProxyClient() =
       WearProxyClient(
         nodeResolver =
           WearNodeResolver {
@@ -3868,6 +3871,7 @@ class WearChatEventFlowTest {
           },
         transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
       )
+
     var vm: WearViewModel
       private set
     val state: WearUiState get() = vm.state.value
@@ -3883,6 +3887,12 @@ class WearChatEventFlowTest {
     fun stopObserving() {
       owner.viewModelStore.clear()
       idle()
+    }
+
+    fun restartProxyClient() {
+      client = createProxyClient()
+      clientField.set(app, lazyOf(client))
+      repositoryField.set(app, lazyOf(WearGatewayRepository(client)))
     }
 
     fun recreateViewModel() {

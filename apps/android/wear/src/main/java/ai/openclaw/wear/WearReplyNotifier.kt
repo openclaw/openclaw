@@ -304,12 +304,17 @@ class WearReplyReceiver : BroadcastReceiver() {
       try {
         withTimeout(REPLY_BROADCAST_TIMEOUT_MS) {
           if (retryingPending && gatewayRoute != null) {
-            val transcript = app.gatewayRepository.history(sessionKey, phoneNodeId, gatewayRoute)
+            val transcript =
+              try {
+                app.gatewayRepository.history(sessionKey, phoneNodeId, gatewayRoute, requirePreferredNode = true)
+              } catch (_: WearProxyException) {
+                null
+              }
             val terminal =
               transcript
-                .takeIf { it.sessionKey == sessionKey && it.phoneNodeId == phoneNodeId }
+                ?.takeIf { it.sessionKey == sessionKey && it.phoneNodeId == phoneNodeId }
                 ?.terminalFor(inputId)
-            if (terminal != null) {
+            if (transcript != null && terminal != null) {
               WearReplyNotifier(context).reconcileHistory(transcript, gatewayRoute)
               if (terminal.outcome != WearReplyOutcome.Error) return@withTimeout
               NotificationManagerCompat.from(context).cancel(inputId, NOTIFICATION_ID)
