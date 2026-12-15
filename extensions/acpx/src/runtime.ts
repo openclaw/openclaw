@@ -693,7 +693,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const worker = this.liveWorkers.get(record.pid);
     if (
       worker?.scope.kind !== "runtime-session" ||
-      worker.scope.sessionKey !== generation.resource ||
+      worker.scope.sessionKey !== resolveAcpxSessionResource(handle) ||
       worker.startedAt !== record.agentStartedAt
     ) {
       return;
