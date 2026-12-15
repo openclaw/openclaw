@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { resolveClaudeCommand } from "./cli-command.js";
 import { parseClaudeCodeVersion, supportsClaudeDynamicSystemPromptSections } from "./cli-shared.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 
@@ -12,6 +13,13 @@ type VersionProbe = {
   version: string | undefined;
   result: Promise<string | undefined>;
 };
+
+function versionExecutable() {
+  const command = resolveClaudeCommand();
+  return command === "claude"
+    ? resolveClaudeTerminalExecutable(process.env, { pathStrategy: "direct" })?.executable
+    : command;
+}
 
 async function readExecutableIdentity(executable: string): Promise<string> {
   const realPath = await fs.realpath(executable);
@@ -56,9 +64,7 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
     let key: string | undefined;
     let failure = "executable-missing";
     try {
-      executable = resolveClaudeTerminalExecutable(process.env, {
-        pathStrategy: "direct",
-      })?.executable;
+      executable = versionExecutable();
       if (executable) {
         failure = "probe-error";
         key = await withTimeout(readExecutableIdentity(executable), 1_500);
@@ -66,11 +72,7 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
       if (current && current.key === key) {
         return current.result;
       }
-      if (
-        key &&
-        resolveClaudeTerminalExecutable(process.env, { pathStrategy: "direct" })?.executable !==
-          executable
-      ) {
+      if (key && versionExecutable() !== executable) {
         key = undefined;
       }
     } catch {

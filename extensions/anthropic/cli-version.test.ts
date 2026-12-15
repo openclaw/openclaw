@@ -17,6 +17,7 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { runCommandWithTimeout as runFixtureCommand } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commandResult } from "../test-support/command-result.test-support.js";
+import { claudeInstallLocation } from "./cli-command.js";
 import { makeModel } from "./model-contract-cases.test-support.js";
 import { registerAnthropicPlugin } from "./register.runtime.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
@@ -318,3 +319,23 @@ it("uses the transport floor after a failed replacement and recovers when the CL
   expect(request.headers(2)?.["user-agent"]).toBe("claude-cli/2.1.402");
   expect(runner).toHaveBeenCalledTimes(3);
 });
+
+it.each([false, true])(
+  "probes the private Claude launcher when a PATH alternative exists: %s",
+  async (hasAlternative) => {
+    vi.stubEnv("HOME", cliDirectory);
+    vi.stubEnv("USERPROFILE", cliDirectory);
+    const { launcher } = claudeInstallLocation(process.env);
+    mkdirSync(path.dirname(launcher), { recursive: true });
+    writeCli("2.1.400 (Claude Code)", launcher);
+    if (!hasAlternative) {
+      vi.mocked(resolveClaudeTerminalExecutable).mockReturnValue(undefined);
+    }
+    const probe = register();
+    await probe.prepare();
+    expect(probe.runCommandWithTimeout).toHaveBeenCalledWith(
+      [launcher, "--version"],
+      expect.anything(),
+    );
+  },
+);
