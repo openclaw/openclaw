@@ -495,7 +495,7 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["billing", "Check the provider’s billing or quota"],
-    ["auth", "The provider didn’t accept this key. Enter a different one."],
+    ["auth", "OpenClaw couldn’t verify access with this key. Check the key and its permissions."],
   ] as const)("keeps saved-key feedback specific to %s", async (status, feedback) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
@@ -521,7 +521,7 @@ describe("ModelProvidersPage agent scope", () => {
     if (status === "billing") {
       expect(message).toContain("API key saved");
       expect(message).toContain("Provider diagnostic.");
-      expect(message).not.toContain("Enter a different one");
+      expect(message).not.toContain("Check the key and its permissions.");
     } else {
       const row = await expandProvider(page, "openai");
       expect(

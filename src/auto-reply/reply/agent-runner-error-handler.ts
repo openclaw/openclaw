@@ -48,6 +48,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -164,6 +165,14 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    if (!summaryAsTitle) {
+      payload.text = appendAudienceFailureDetail(
+        payload.text,
+        err,
+        turn.sessionCtx,
+        params.runtimeConfig,
+      );
+    }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
         errorNotice: payload.text,

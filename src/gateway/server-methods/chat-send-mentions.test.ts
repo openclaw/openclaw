@@ -456,7 +456,7 @@ describe("committed human mentions", () => {
     expect(call[1]).toBeDefined();
     await removeSessionMember(fixture.scope, fixture.bobId, undefined, fixture.scope.sessionId);
     await expect(fixture.inbox.recordCommittedInputAsync(...call)).rejects.toThrow(
-      "mention notifications could not be delivered",
+      "may not get an Inbox notification",
     );
     expect(await fixture.members()).toEqual([]);
     expect(await fixture.read()).toEqual([]);
@@ -634,7 +634,7 @@ describe("committed human mentions", () => {
         }
         expect(recorder.hasPersisted()).toBe(true);
         await fixture.finishDispatch();
-        await fixture.read();
+        expect(await fixture.read()).toEqual([]);
         expect(fixture.readTranscript()).toContainEqual(
           expect.objectContaining({
             type: "message",
@@ -651,7 +651,8 @@ describe("committed human mentions", () => {
           "mentions.failed",
           expect.objectContaining({
             sessionKey: fixture.scope.sessionKey,
-            errorMessage: expect.stringContaining("mention notifications could not be delivered"),
+            errorMessage:
+              "Your message was posted, but the people you mentioned may not get an Inbox notification. You don’t need to post it again.",
           }),
           new Set([fixture.client.connId]),
         );
@@ -906,7 +907,7 @@ describe("committed human mentions", () => {
             "mentions.failed",
             expect.objectContaining({
               sessionKey: fixture.scope.sessionKey,
-              errorMessage: expect.stringContaining("mention notifications could not be delivered"),
+              errorMessage: expect.stringContaining("may not get an Inbox notification"),
             }),
             new Set([fixture.client.connId]),
           );
