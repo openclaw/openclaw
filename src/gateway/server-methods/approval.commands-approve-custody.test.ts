@@ -14,6 +14,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createAdminMemberRoleConfig } from "../operator-role.test-support.js";
+import { createTestNativeApprovalRuntime } from "../server-channels.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import {
   cleanupApprovalHandlerFixtures,
@@ -69,7 +70,7 @@ function buildLineApproveParams(params: {
 
 describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
   afterEach(async () => {
-    clearActivePluginRegistry();
+    await clearActivePluginRegistry();
     await cleanupApprovalHandlerFixtures();
   });
 
@@ -115,6 +116,7 @@ describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
     };
 
     const nativeRuntime = {
+      ...createTestNativeApprovalRuntime(),
       request: async <T = unknown>(method: string, reqParams: Record<string, unknown>) => {
         if (method === "openclaw.approval.list") {
           return [] as T;
