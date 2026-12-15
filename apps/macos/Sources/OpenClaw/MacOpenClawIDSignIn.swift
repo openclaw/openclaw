@@ -72,7 +72,9 @@ final class MacOpenClawIDSignIn: NSObject, ASWebAuthenticationPresentationContex
         let callback = try await self.authenticate(authorize)
         let code = try Self.code(from: callback, state: state, issuer: self.configuration.issuer)
         let tokens = try await issuer.exchange(
-            code: code, verifier: verifier, redirectURI: MacOpenClawIDConfiguration.redirectURI,
+            code: code,
+            verifier: verifier,
+            redirectURI: MacOpenClawIDConfiguration.redirectURI,
             endpoint: metadata.token)
         guard Self.nonce(of: tokens.idToken) == nonce else { throw MacOpenClawIDSignInError.stateMismatch }
         return tokens
