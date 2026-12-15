@@ -140,117 +140,129 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.history")).toEqual([]);
   });
 
-  it("retries a connected message lookup by touch with late device warnings", async () => {
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, hasTouch: true },
-      async ({ page }) => {
-        const now = Date.now();
-        const sessionKey = "agent:main:main";
-        const warning = cloudSession(
-          sessionKey,
-          "Field trip",
-          now + 1,
-          activePlacement(now, {
-            updatedAtMs: now + 1,
-            workerRuntimeInstall: {
-              phase: "installing",
-              transferredBytes: 100,
-              totalBytes: 100,
-              startedAtMs: now - 100,
-              updatedAtMs: now,
-            },
-            diskSpace: {
-              status: "warning",
-              availableBytes: 10,
-              totalBytes: 100,
-              observedAtMs: now,
-            },
-          }),
-        );
-        const gateway = await installMockGateway(page, {
-          sessionKey,
-          methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
-          historyMessages: [
-            {
-              role: "user",
-              content: "Field notes",
-              __openclaw: { id: "notes", seq: 1, truncated: true },
-            },
-          ],
-        });
-        const chunk = "**/chat-notices-runtime-*.js*";
-        await page.route(chunk, (route) => route.abort("internetdisconnected"));
-        await page.goto(suite.server.baseUrl + "chat/main");
-        const bubble = page.locator(".chat-group.user .chat-bubble").first();
-        await bubble.waitFor();
-        const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
-        const notices = page.locator(".chat-topbar-notices");
-        const reload = notices.getByRole("button", { name: "Reload chat notices" });
-        await input.fill("Unsent");
-        await input.press("Control+Home");
-        await page.evaluate(() => document.fonts.ready);
-        const before = await bubble.boundingBox();
-        const publishWarnings = async () => {
-          await gateway.setSessionsListResponse(cloudSessionList(warning));
-          await gateway.emitGatewayEvent("sessions.changed", {
-            reason: "worker-disk-space",
+  it.each([false, true])(
+    "keeps late device warnings clear of chat and touch retry (capped: %s)",
+    (capped) =>
+      suite.withPage(
+        { viewport: { width: 390, height: capped ? 844 : 360 }, hasTouch: true },
+        async ({ page }) => {
+          const now = Date.now();
+          const sessionKey = "agent:main:main";
+          const session = cloudSession(sessionKey, "Field trip", now, activePlacement(now));
+          const warning = cloudSession(
             sessionKey,
+            "Field trip",
+            now + 1,
+            activePlacement(now, {
+              updatedAtMs: now + 1,
+              workerRuntimeInstall: {
+                phase: "installing",
+                transferredBytes: 100,
+                totalBytes: 100,
+                startedAtMs: now - 100,
+                updatedAtMs: now,
+              },
+              diskSpace: {
+                status: "warning",
+                availableBytes: 10,
+                totalBytes: 100,
+                observedAtMs: now,
+              },
+            }),
+          );
+          const gateway = await installMockGateway(page, {
+            sessionKey,
+            ...(capped ? {} : { sessions: [session], sessionInfo: session }),
+            methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
+            historyMessages: [
+              {
+                role: "user",
+                content: "Field notes",
+                __openclaw: { id: "notes", seq: 1, truncated: capped },
+              },
+            ],
           });
-        };
-        await publishWarnings();
-        await notices.getByText("Preparing this device…").waitFor();
-        expect(await bubble.boundingBox()).toEqual(before);
-        await input.press("ArrowUp");
-        await gateway.waitForRequest("chat.message.get");
-        const notice = notices.getByRole("alert");
-        const dismiss = notice.getByRole("button", { name: "Cancel loading the earlier message" });
-        await notice.waitFor();
-        expect(await dismiss.count()).toBe(1);
-        expect(await reload.count()).toBe(1);
-        expect(await notice.textContent()).toContain(
-          "Couldn’t load the full text of your earlier message.",
-        );
-        const retry = notice.getByRole("button", {
-          name: "Retry loading the full message",
-          exact: true,
-        });
-        await retry.waitFor();
-        expect(await bubble.boundingBox()).toEqual(before);
-        expect(await notices.textContent()).toContain("Preparing this device…");
-        expect(await notices.textContent()).toContain("Cloud session disk space is low");
-        const box = await notices.boundingBox();
-        expect(box!.y + box!.height).toBeLessThanOrEqual(before!.y);
-        const send = page.locator(".chat-send-btn--send:visible").first();
-        expect(await send.isDisabled()).toBe(true);
-        await input.press("Enter");
-        expect(await input.inputValue()).toBe("Unsent");
-        await dismiss.tap();
-        await notice.waitFor({ state: "detached" });
-        expect(await bubble.boundingBox()).toEqual(before);
-        expect(await send.isEnabled()).toBe(true);
-        await input.press("Control+Home");
-        await input.press("ArrowUp");
-        await retry.waitFor();
-        await gateway.setMethodResponse("chat.message.get", {
-          ok: true,
-          message: { role: "user", content: "Field notes in full" },
-        });
-        await retry.tap();
-        await expect.poll(() => input.inputValue()).toBe("Field notes in full");
-        await notice.waitFor({ state: "detached" });
-        expect(await gateway.getRequests("chat.message.get")).toHaveLength(3);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        await page.unroute(chunk);
-        const started = await page.evaluate(() => performance.timeOrigin);
-        await reload.tap();
-        await page.waitForFunction((time) => performance.timeOrigin !== time, started);
-        await bubble.waitFor();
-        await publishWarnings();
-        await page.locator(".chat-cloud-disk-space-notice").waitFor();
-        await page.locator(".chat-worker-runtime-install-notice").waitFor();
-      },
-    );
-  });
+          const chunk = "**/chat-notices-runtime-*.js*";
+          await page.route(chunk, (route) => route.abort("internetdisconnected"));
+          await page.goto(suite.server.baseUrl + "chat/main");
+          const bubble = page.locator(".chat-group.user .chat-bubble").first();
+          await bubble.waitFor();
+          const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
+          const notices = page.locator(".chat-topbar-notices");
+          const reload = notices.getByRole("button", { name: "Reload chat notices" });
+          await input.fill("Unsent");
+          await input.press("Control+Home");
+          await page.evaluate(() => document.fonts.ready);
+          const before = await bubble.boundingBox();
+          const publishWarnings = async () => {
+            await gateway.setSessionsListResponse(cloudSessionList(warning));
+            await gateway.emitGatewayEvent("sessions.changed", {
+              reason: "worker-disk-space",
+              sessionKey,
+            });
+          };
+          await publishWarnings();
+          await notices.getByText("Preparing this device…").waitFor();
+          const checkPosition = async () => {
+            expect(await bubble.boundingBox()).toEqual(before);
+            const box = await notices.boundingBox();
+            expect(box!.y + box!.height).toBeLessThanOrEqual(before!.y);
+          };
+          await checkPosition();
+          if (!capped) {
+            return;
+          }
+          await input.press("ArrowUp");
+          await gateway.waitForRequest("chat.message.get");
+          const notice = notices.getByRole("alert");
+          const dismiss = notice.getByRole("button", {
+            name: "Cancel loading the earlier message",
+          });
+          await notice.waitFor();
+          expect(await dismiss.count()).toBe(1);
+          expect(await reload.count()).toBe(1);
+          expect(await notice.textContent()).toContain(
+            "Couldn’t load the full text of your earlier message.",
+          );
+          const retry = notice.getByRole("button", {
+            name: "Retry loading the full message",
+            exact: true,
+          });
+          await retry.waitFor();
+          expect(await notices.textContent()).toContain("Preparing this device…");
+          expect(await notices.textContent()).toContain("Cloud session disk space is low");
+          await checkPosition();
+          const send = page.locator(".chat-send-btn--send:visible").first();
+          expect(await send.isDisabled()).toBe(true);
+          await input.press("Enter");
+          expect(await input.inputValue()).toBe("Unsent");
+          await dismiss.tap();
+          await notice.waitFor({ state: "detached" });
+          expect(await bubble.boundingBox()).toEqual(before);
+          expect(await send.isEnabled()).toBe(true);
+          await input.press("Control+Home");
+          await input.press("ArrowUp");
+          await retry.waitFor();
+          await gateway.setMethodResponse("chat.message.get", {
+            ok: true,
+            message: { role: "user", content: "Field notes in full" },
+          });
+          await retry.tap();
+          await expect.poll(() => input.inputValue()).toBe("Field notes in full");
+          await notice.waitFor({ state: "detached" });
+          expect(await gateway.getRequests("chat.message.get")).toHaveLength(3);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await page.unroute(chunk);
+          const started = await page.evaluate(() => performance.timeOrigin);
+          await reload.tap();
+          await page.waitForFunction((time) => performance.timeOrigin !== time, started);
+          await bubble.waitFor();
+          await publishWarnings();
+          await page.locator(".chat-cloud-disk-space-notice").waitFor();
+          await page.locator(".chat-worker-runtime-install-notice").waitFor();
+        },
+      ),
+  );
 
   it.each([false, true])(
     "keeps keyboard focus in chat after a cold history retry (empty: %s)",

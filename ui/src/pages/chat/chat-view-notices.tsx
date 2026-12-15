@@ -1,8 +1,10 @@
 import { createMemo, lazy, Loading, Show } from "solid-js";
+import { isCloudWorkerPlacementState } from "../../../../packages/gateway-protocol/src/schema/session-placement-state.ts";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -43,6 +45,7 @@ export type ChatPlacementStartupNoticeProps = {
 
 export type ChatViewNoticesProps = {
   messages?: readonly unknown[];
+  selectedSession?: GatewaySessionRow;
   diskSpace?: SessionPlacementDiskSpace;
   workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
   error?: string | null;
@@ -67,11 +70,15 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
-  const capped = createMemo(() => hasCappedChatInput(props.messages));
+  const reserve = createMemo(
+    () =>
+      isCloudWorkerPlacementState(props.selectedSession?.placement?.state) ||
+      hasCappedChatInput(props.messages),
+  );
   const disk = () => props.diskSpace?.status;
   const low = () => disk() === "warning" || disk() === "critical";
   return (
-    <div class={["chat-topbar-notices", { "chat-topbar-notices--recall": capped() }]}>
+    <div class={["chat-topbar-notices", { "chat-topbar-notices--reserved": reserve() }]}>
       <Show when={props.recallError}>
         {(notice) => (
           <InlineAlert
