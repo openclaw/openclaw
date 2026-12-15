@@ -89,6 +89,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         props.selectedAgentRuntime,
         props.modelSelectionLocked,
         props.sessionRowCurrent,
+        Boolean(session),
         session?.model,
         session?.modelProvider,
         session?.modelDisplayName,
@@ -123,6 +124,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedRuntimeOverride,
       modelSelectionLocked,
       sessionRowCurrent,
+      hasSelectedSession,
       sessionModel,
       sessionProvider,
       sessionModelDisplayName,
@@ -179,6 +181,12 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       modelCatalog,
     );
     const selectedValue = currentOverride || defaultModel;
+    const modelSettingsPending =
+      modelSwitching ||
+      (hasSelectedSession &&
+        modelOverrides !== undefined &&
+        Object.hasOwn(modelOverrides, sessionKey) &&
+        selectedValue !== sessionModelValue);
     const selectedEntry = catalog.entry(selectedValue);
     const labelValue =
       uninitialized && !retired && sessionRowCurrent ? rawCurrentOverride : selectedValue;
@@ -371,6 +379,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      modelSettingsPending,
       triggerBrandedLabel:
         brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
           ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
@@ -446,6 +455,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      modelSettingsPending,
       triggerBrandedLabel,
       triggerRuntime,
     } = selection();
@@ -471,7 +481,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const presentedFastMode = props.fastModeDisplay
       ? { ...currentFastMode, ...props.fastModeDisplay }
       : currentFastMode;
-    const fastMode = props.modelSwitching
+    const fastMode = modelSettingsPending
       ? { ...presentedFastMode, disabled: true }
       : presentedFastMode;
     const catalogTriggerStatus =
@@ -498,7 +508,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       !retired &&
       (catalogState.status === "loading" || catalogState.status === "idle") &&
       props.sessionRowCurrent &&
-      !props.modelSwitching &&
+      !modelSettingsPending &&
       props.selectedSession?.thinkingLevels?.length &&
       (thinking.selection.kind === "anchored" ||
         thinking.defaultOnly ||
@@ -506,7 +516,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
-    const commonDisabled = modelControlsDisabled || props.loading;
+    const commonDisabled = modelControlsDisabled || modelSettingsPending || props.loading;
     const effortMutationDisabled = Boolean(props.effortMutationDisabledReason);
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
     const thinkingSelectable =
@@ -526,7 +536,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       triggerRuntime,
     );
     const effectiveAccessProgram =
-      !retired && !uninitialized && !props.modelSwitching
+      !retired && !uninitialized && !modelSettingsPending
         ? accessProgramModel?.cyberAccessProgramDefault
         : undefined;
     const accessPrograms =
@@ -535,7 +545,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       catalogState.status === "ready" &&
       !retired &&
       !uninitialized &&
-      !props.modelSwitching
+      !modelSettingsPending
         ? accessProgramModel?.availableAccessPrograms?.cyber
         : undefined;
     const daybreak = resolveDaybreakAccessProgram(

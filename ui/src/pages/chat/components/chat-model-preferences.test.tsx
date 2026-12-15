@@ -203,7 +203,7 @@ it("refreshes context choices when a replaced session has unchanged model facts"
   expect(view.container.querySelector(".chat-controls__context-trigger")).toBeNull();
 });
 
-it("updates model selection against a retained and replaced catalog", async () => {
+it("keeps optimistic model labels responsive without editing unconfirmed settings", async () => {
   const view = await controls({});
   const option = (id: string) =>
     view.container.querySelector<HTMLButtonElement>(`[data-chat-model-option="example/${id}"]`);
@@ -213,10 +213,56 @@ it("updates model selection against a retained and replaced catalog", async () =
       modelProvider: "example",
       modelOverrideSource: "user",
     });
-    view.update({ selectedSession: sessions.sessions[0], sessionsResult: sessions });
+    const selectedSession = {
+      ...sessions.sessions[0]!,
+      thinkingLevel: "high",
+      thinkingLevels: [
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+      ],
+    };
+    view.update({
+      modelOverrides: {},
+      selectedSession,
+      thinkingSession: selectedSession,
+      sessionsResult: sessions,
+    });
   };
 
+  view.update({ modelOverrides: { main: "example/other" } });
+  expect(view.model.textContent).toContain("other");
+  expect(view.model.getAttribute("aria-disabled")).toBe("false");
+  expect(view.effort.textContent).toContain("High");
+  expect(view.effort.getAttribute("aria-disabled")).toBe("true");
+  expect(view.slider.disabled).toBe(true);
+  expect(view.speed.disabled).toBe(true);
+  view.slider.value = "0";
+  view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+  view.speed.click();
+  expect(view.onThinkingSelect).not.toHaveBeenCalled();
+  expect(view.onFastModeSelect).not.toHaveBeenCalled();
+  const picker = view.effort.closest("details")!;
+  picker.open = false;
+  view.effort.click();
+  expect(picker.open).toBe(false);
+
+  view.update({ modelOverrides: {} });
+  expect(view.model.textContent).toContain("primary");
+  expect(view.effort.textContent).toContain("High");
+  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+  expect(view.slider.disabled).toBe(false);
+  expect(view.slider.dataset.chatThinkingValues).toBe("low,high");
+  expect(view.speed.disabled).toBe(false);
+  view.effort.click();
+  expect(picker.open).toBe(true);
+
+  view.update({ modelOverrides: { main: "example/other" } });
   selectSession("other");
+  expect(view.effort.textContent).toContain("High");
+  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+  expect(view.slider.disabled).toBe(false);
+  expect(view.slider.dataset.chatThinkingValues).toBe("medium,high");
+  expect(view.speed.disabled).toBe(false);
   await waitForSolid(() => {
     expect(option("other")?.getAttribute("aria-selected")).toBe("true");
     expect(option("primary")?.getAttribute("aria-selected")).toBe("false");
@@ -243,6 +289,24 @@ it("updates model selection against a retained and replaced catalog", async () =
   expectDefined(option("other"), "refreshed model option").click();
   expect(view.onModelSelect).toHaveBeenCalledWith("example/other", "main", undefined);
 });
+
+it.each(["draft", "alias", "default"] as const)(
+  "keeps coherent %s model settings editable",
+  async (selection) => {
+    const view = await controls({});
+    view.update({
+      modelOverrides: { main: selection === "default" ? null : "primary" },
+      ...(selection === "draft" ? { selectedSession: undefined } : {}),
+      agentDefaultModel: "example/primary",
+    });
+    expect(view.model.textContent).toContain("primary");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+    expect(view.slider.disabled).toBe(false);
+    view.slider.value = "0";
+    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "main");
+  },
+);
 
 it("prepares account headings only when the model picker opens", async () => {
   let profileReads = 0;
