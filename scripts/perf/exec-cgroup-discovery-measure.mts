@@ -1,12 +1,3 @@
-/**
- * Replay exec placement/budget/release against real files in a synthetic cgroup tree.
- * Run: pnpm exec tsx scripts/perf/exec-cgroup-discovery-measure.mts <baseline-module>
- * Materialize baseline beside its imports with git show; remove it after measurement.
- * Fifteen concurrent sessions draw from 4,000 synthetic identities. Database and
- * workspace size are not inputs to this owner; no application data is accessed.
- * Acceptance: zero warm discovery reads/accesses, identical placement/writes,
- * lower median CPU/allocation, no >20% cold or p95 regression. Five AB and AA pairs.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -73,7 +64,6 @@ Object.assign(fs, {
   },
   mkdirSync(file: string) {
     original.mkdir(mapped(file), { recursive: true });
-    // Another active command retains this session while the measured command exits.
     put(`${file}/cgroup.events`, "populated 1\n");
   },
   watch() {

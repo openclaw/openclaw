@@ -70,7 +70,6 @@ describe("compaction hook wiring", () => {
       incrementCompactionCount: vi.fn(),
       getCompactionCount: () => compactionCount,
       noteCompactionTokensAfter: vi.fn(),
-      getLastCompactionTokensAfter: vi.fn(() => undefined),
       ...(withRetryHooks
         ? {
             noteCompactionRetry: vi.fn(),
@@ -225,7 +224,6 @@ describe("compaction hook wiring", () => {
       expect(subscription.getCompactionCount()).toBe(0);
       expect(hookMocks.runner.runAfterCompaction).not.toHaveBeenCalled();
 
-      // The end event is already queued behind delivery when teardown closes the subscription.
       subscription.unsubscribe();
       flush.resolve();
       await subscription.waitForPendingEvents();

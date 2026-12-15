@@ -29,7 +29,6 @@ import { projectsHandlers as registeredProjectsHandlers } from "./projects.js";
 import { initializeRepository, invokeProjectMethod } from "./projects.test-support.js";
 
 beforeEach(() => {
-  // Read-scoped listings check repository visibility; recents must not depend on live GitHub.
   const visibility = vi
     .spyOn(globalThis, "fetch")
     .mockResolvedValue(Response.json({ visibility: "public" }));
@@ -249,7 +248,6 @@ test("projects.list returns only the caller's deterministic resolved recents", a
         return result;
       });
     try {
-      // The changed read restarts against current facts instead of surfacing the race.
       expectRecents(await list(), tiedRecents);
       expect(repositoryRead).toHaveBeenCalledTimes(2);
     } finally {
@@ -263,7 +261,6 @@ test("projects.list returns only the caller's deterministic resolved recents", a
     releaseCatalog();
     releaseCatalog = undefined;
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
-    // External repairs require offline custody; live writes use the profile owner.
     const external = new (requireNodeSqlite().DatabaseSync)(databasePath);
     try {
       external
@@ -313,7 +310,6 @@ test("projects.list retries recents when the caller's profile is merged mid-read
         mergeProfiles(caller.id, canonical.id);
         return result;
       });
-    // The merge retires the prepared alias cohort; the retry reads the canonical one.
     expectRecents(
       await invokeProjectMethod(
         "projects.list",

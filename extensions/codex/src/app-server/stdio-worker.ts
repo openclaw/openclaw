@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   createCpuTrackedWorker,
@@ -19,7 +21,6 @@ type WorkerReply =
   | { type: "exit"; code: number | null; signal: NodeJS.Signals | null }
   | { type: "error"; error: NodeJS.ErrnoException & { message: string } };
 
-/** Native process facts plus bounded stdio streams; the Worker is not the process. */
 export type CodexStdioChild = EventEmitter & {
   stdin: Writable;
   stdout: Readable;
@@ -38,14 +39,31 @@ export function spawnCodexStdio(
   assertCurrent?: () => void | Promise<void>,
 ): CodexStdioChild {
   const url = resolveRuntimeWorkerUrl(codexStdioWorkerEntrypoint);
-  const worker = createCpuTrackedWorker(url, {
-    // The worker imports only built-ins; supported Node and Bun run its source
-    // TypeScript directly, without inheriting the host's CLI preloads.
-    execArgv: [],
-    stdin: true,
-    stdout: true,
-    stderr: true,
-  });
+  const worker = runInDetachedAsyncContext(() =>
+    createCpuTrackedWorker(url, {
+      execArgv: [],
+      stdin: true,
+      stdout: true,
+      stderr: true,
+    }),
+  );
+  return observeStdioWorker(
+    worker,
+    AsyncLocalStorage.bind(async () => {
+      await assertCurrent?.();
+      worker.postMessage(
+        { type: "launch", command, args, options } satisfies CodexStdioWorkerRequest,
+        [],
+      );
+    }),
+  );
+}
+
+function observeStdioWorker(
+  worker: ReturnType<typeof createCpuTrackedWorker>,
+  startLaunch: () => Promise<void>,
+): CodexStdioChild {
+  let launch: (() => Promise<void>) | undefined = startLaunch;
   const streams: Omit<CodexStdioChild, keyof EventEmitter> = {
     stdin: worker.stdin!,
     stdout: worker.stdout!,
@@ -70,24 +88,21 @@ export function spawnCodexStdio(
     }
     child.emit("error", toErrorObject(error, "Codex stdio worker failed"));
   };
-  worker.on("error", (error) => fail(error));
+  worker.on("error", (error) => {
+    launch = undefined;
+    fail(error);
+  });
   worker.on("message", (message: WorkerReply) => {
     switch (message.type) {
-      case "ready":
-        // Worker startup can await filesystem I/O; admission belongs to the live caller.
-        void Promise.resolve()
-          .then(() => assertCurrent?.())
-          .then(() =>
-            worker.postMessage(
-              { type: "launch", command, args, options } satisfies CodexStdioWorkerRequest,
-              [],
-            ),
-          )
-          .catch((error: unknown) => {
-            worker.postMessage({ type: "close" } satisfies CodexStdioWorkerRequest, []);
-            fail(error, true);
-          });
+      case "ready": {
+        const start = launch;
+        launch = undefined;
+        void start?.().catch((error: unknown) => {
+          worker.postMessage({ type: "close" } satisfies CodexStdioWorkerRequest, []);
+          fail(error, true);
+        });
         break;
+      }
       case "spawn":
         child.pid = message.pid;
         child.emit("spawn");
@@ -96,7 +111,6 @@ export function spawnCodexStdio(
         child.exitCode = message.code;
         child.signalCode = message.signal;
         child.emit("exit", message.code, message.signal);
-        // Match ChildProcess's exit drain, including pipes without active readers.
         process.nextTick(() => {
           child.stdout.resume();
           child.stderr.resume();
@@ -111,6 +125,7 @@ export function spawnCodexStdio(
     }
   });
   worker.once("exit", () => {
+    launch = undefined;
     if (!failureReported && child.exitCode === null && child.signalCode === null) {
       fail(new Error("Codex stdio worker exited before observing process exit"));
     }

@@ -311,8 +311,6 @@ export class DiscordVoiceFollowing {
     const start = this.reconcileCursor % totalSlots;
     const visitedGuilds = new Set<string>();
 
-    // One cursor walks users and then the bot in each guild. Large lists converge
-    // over multiple runs without separate user, guild, and bot scheduling state.
     for (
       let offset = 0;
       offset < Math.min(totalSlots, FOLLOW_USERS_RECONCILE_MAX_REST_LOOKUPS_PER_RUN);

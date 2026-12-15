@@ -1,18 +1,3 @@
-/**
- * Real idle-expiry probe for Code Mode and Git content owners, with synthetic data only.
- * node --import ./scripts/tsx.mjs scripts/perf/worker-warm-floor-measure.mjs \
- *   --output .local/warm-floor/candidate.json --expect-floor
- * Baseline: omit --expect-floor and add --baseline-dir <source-overlay-directory>.
- * Run arms serially in AB/BA order with the SAME --built-root (default cwd).
- * Overlay the five owner files listed below using their repository-relative paths.
- * --gap-ms defaults to 310000 (must exceed 300000); --iterations defaults to 1000.
- * One real idle gap tests both owners; tails from its single cold call are not inferred.
- * Worker entries are hashed; retain the same build and shared chunks between arms.
- * Source-host cold work may include tooling compilation. Post-idle/warm work reuses it.
- * CPU/allocations include owner calls; native counters include bootstrap and probes.
- * Heap is unforced usage, RSS is process-wide, and Git subprocess CPU is excluded.
- * This is owner-path proof, not a full Gateway or a production arrival reconstruction.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -171,7 +156,7 @@ const onWorker = (worker) => {
   });
 };
 process.on("worker", onWorker);
-await setImmediate(); // Drain delayed creation events from the source tooling helper.
+await setImmediate();
 const lifecycle = (kind) =>
   getTrackedWorkerLifecycleSnapshot().workerLifecycle.find((row) => row.script === scripts[kind]);
 const started = (kind) => lifecycle(kind)?.started ?? 0;

@@ -47,7 +47,6 @@ export function resolveSystemdHandoffLauncher(params: {
   const normalized = params.handoffId.trim().replace(/[^A-Za-z0-9_.:@-]+/gu, "-");
   const suffix = normalized.replace(/^-+|-+$/gu, "").slice(0, 80) || `${process.pid}-${Date.now()}`;
   const unit = `openclaw-${params.triage ? "triage" : "update"}-${suffix}.${params.triage ? "scope" : "service"}`;
-  // Manager-owned services escape exec's subreaper as well as the Gateway cgroup.
   return {
     command: systemdRun,
     unit,
@@ -76,7 +75,6 @@ export function resolveSystemdHandoffLauncher(params: {
   };
 }
 
-/** Transfer exact prepared bytes without exposing values in the launcher argv. */
 export async function writeSystemdHandoffEnvironment(
   environmentPath: string,
   env: NodeJS.ProcessEnv,

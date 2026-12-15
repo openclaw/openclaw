@@ -40,7 +40,8 @@ import { deliverReplies } from "./monitor/replies.js";
 import { slackOutbound } from "./outbound-adapter.js";
 import { SLACK_QUESTION_FINALIZATION_BLOCKS } from "./reply-action-ids.js";
 import { prepareSlackReply } from "./reply-blocks.js";
-import { sendMessageSlack, type SlackSendResult } from "./send.js";
+import type { SlackSendResult } from "./send-results.js";
+import { sendMessageSlack } from "./send.js";
 
 function jsonRoundTrip<T>(value: T): T {
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- This test exercises JSON transport.
@@ -379,7 +380,6 @@ describe("Slack question finalization", () => {
           await options.onDeliveryResult?.(result);
         },
       };
-      // This presentation test uses method mocks rather than the real request boundary.
       delete sendOptions.assertDirectAdapterHandoff;
       const result = await sendMessageSlack(to, text, sendOptions);
       if (result.meta) {

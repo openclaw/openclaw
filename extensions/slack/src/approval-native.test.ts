@@ -427,9 +427,7 @@ describe("slack native approval adapter", () => {
     ]);
     await expectAuthorized(cfg, "U0123ABCD", true);
     await expectAuthorized(cfg, "U0666NOPE", false);
-    // Explicit account approvers still replace the global owner fallback.
     await expectAuthorized(cfg, "U0123ABCD", false, "ops");
-    // Authority is read from the config current at decision time.
     await expectAuthorized(
       { ...cfg, commands: { ownerAllowFrom: ["slack:user:U0888NEXT"] } },
       "U0123ABCD",

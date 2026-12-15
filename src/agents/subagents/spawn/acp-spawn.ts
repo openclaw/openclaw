@@ -80,7 +80,6 @@ import {
   resolveAcpSpawnRequesterState,
   readAcpSpawnParentDeliveryContext,
   resolveRequesterInternalSessionKey,
-  shouldStreamAcpSpawnToParent,
 } from "./acp-spawn-requester.js";
 import {
   buildAcpSpawnError,
@@ -133,7 +132,6 @@ type SpawnAcpContext = SpawnRequesterConversationSource & {
   onSpawnEffectsStart?: () => void;
   assertActive?: SessionSourceAssertion;
   agentSessionKey?: string;
-  /** Trusted parent tool construction facts; never read from model arguments. */
   senderIsOwner?: boolean;
   gitContributorProfileId?: string;
   expectedParentSessionId?: string;
@@ -143,11 +141,8 @@ type SpawnAcpContext = SpawnRequesterConversationSource & {
   agentChannel?: string;
   agentAccountId?: string;
   currentMessageId?: string | number;
-  /** Group chat ID for channels that distinguish group vs. topic (e.g. Telegram). */
   agentGroupId?: string;
-  /** Group space label (guild/team id) from the originating channel context. */
   agentGroupSpace?: string | null;
-  /** Trusted provider role ids for the requester in this group turn. */
   agentMemberRoleIds?: string[];
   sandboxed?: boolean;
   inheritedToolAllowlist?: string[];
@@ -284,6 +279,9 @@ export async function spawnAcpDirect(
     parentSessionKey,
     requesterAgentId,
     ownerAgentId,
+    spawnMode,
+    requestThreadBinding,
+    streamToParentRequested,
     ctx,
     assertActive: ctx.assertActive,
   });
@@ -356,13 +354,6 @@ export async function spawnAcpDirect(
   if (!runtimeOptionsResult.ok) {
     return buildAcpSpawnError("spawn_failed", runtimeOptionsResult.error);
   }
-  const effectiveStreamToParent = shouldStreamAcpSpawnToParent({
-    spawnMode,
-    requestThreadBinding,
-    streamToParentRequested,
-    requester: requesterState,
-  });
-
   const sessionKey = mintSpawnSessionKey({ targetAgentId: ownerAgentId, backend: "acp" });
   const resolvedCwd = resolveSpawnedWorkspaceInheritance({
     config: cfg,
@@ -406,29 +397,42 @@ export async function spawnAcpDirect(
   let childCreationEntry: SessionEntry | undefined;
   let closeRuntimeOnFailure: (() => Promise<void>) | undefined;
   const childIdem = crypto.randomUUID();
-  // Resolve parent session delivery context so system events route to the
-  // correct thread/topic instead of falling back to the main DM.
-  const parentDeliveryCtx =
-    effectiveStreamToParent && parentSessionKey
-      ? await readAcpSpawnParentDeliveryContext({
+  const parentRelayContext =
+    requesterState.streamToParent && parentSessionKey
+      ? {
           parentSessionKey,
-          requesterAgentId,
-          assertActive: ctx.assertActive,
-        })
+          deliveryContext: await readAcpSpawnParentDeliveryContext({
+            parentSessionKey,
+            requesterAgentId,
+            assertActive: ctx.assertActive,
+          }),
+        }
       : undefined;
   ctx.assertActive?.();
 
-  const parentRelayStateEnv = { ...process.env };
-  const parentEventRouting = parentSessionKey
-    ? resolveEventSessionRoutingPolicy({ cfg, sessionKey: parentSessionKey })
-    : undefined;
-  const parentEventTarget =
-    effectiveStreamToParent && parentSessionKey && parentEventRouting
-      ? await captureSessionEventTarget(
-          requesterAgentId,
-          resolveEventSessionKeyForPolicy(parentSessionKey, parentEventRouting),
-        )
-      : undefined;
+  let parentRelayParams:
+    | Omit<Parameters<typeof startAcpSpawnParentStreamRelay>[0], "runId">
+    | undefined;
+  if (parentRelayContext) {
+    const { parentSessionKey: relayParentSessionKey, deliveryContext } = parentRelayContext;
+    const eventRouting = resolveEventSessionRoutingPolicy({
+      cfg,
+      sessionKey: relayParentSessionKey,
+    });
+    parentRelayParams = {
+      parentSessionKey: relayParentSessionKey,
+      requesterAgentId,
+      expectedTarget: await captureSessionEventTarget(
+        requesterAgentId,
+        resolveEventSessionKeyForPolicy(relayParentSessionKey, eventRouting),
+      ),
+      childSessionKey: sessionKey,
+      agentId: targetAgentId,
+      eventRouting,
+      deliveryContext,
+      cfg,
+    };
+  }
   const gatewayAttachments = toGatewayImageAttachments(params.attachments);
   const requesterOrigin = requesterState.origin;
   const progressOrigin = {
@@ -472,7 +476,6 @@ export async function spawnAcpDirect(
       const parentEntry = isIncognitoSessionKey(requesterInternalKey)
         ? undefined
         : await readParentEntry();
-      // Incognito parents are never read here, so like rowless parents they record no incarnation.
       const creation = prepareAcpSpawnCreation({
         cfg,
         parentEntry,
@@ -500,10 +503,11 @@ export async function spawnAcpDirect(
           { storePath, sessionKey, agentId: ownerAgentId },
           {
             ...creation.stamp,
+            ...(spawnMode === "run" && !requestThreadBinding && !admission.childSessionPatch
+              ? { lifecycleRevision: crypto.randomUUID() }
+              : {}),
             spawnedBy: requesterInternalKey,
             completionOwnerSessionKey: ownership.completionRequesterSessionKey,
-            // Navigation parent is stamped at creation so the durable tree edge
-            // does not depend on the control-lineage field.
             parentSessionKey: requesterInternalKey,
             ...childSessionPatch,
             inheritedToolPolicyVersion: 1,
@@ -521,7 +525,6 @@ export async function spawnAcpDirect(
                 }
               : {}),
             ...(params.label ? { label: params.label } : {}),
-            // Same trust rules as native spawn: stamped last, from trusted host facts only.
             ...creation.parentPatch,
           },
           sessionEntryCommitGuardOptions(creation.assertCurrent),
@@ -569,12 +572,11 @@ export async function spawnAcpDirect(
       const deliveryPlan = resolveAcpSpawnBootstrapDeliveryPlan({
         cfg,
         spawnMode,
-        effectiveStreamToParent,
+        effectiveStreamToParent: requesterState.streamToParent,
         requester: requesterState,
         binding: state.binding,
       });
       state.deliveryPlan = deliveryPlan;
-      // ACP bypasses the native adapter, so seed the same child lineage before dispatch.
       if (childCreationEntry) {
         await recordSessionCreated(cfg, {
           sessionKey,
@@ -589,21 +591,8 @@ export async function spawnAcpDirect(
         agentId: ownerAgentId,
       });
       const startParentRelay = (runId: string) =>
-        effectiveStreamToParent && parentSessionKey && parentEventRouting && parentEventTarget
-          ? startAcpSpawnParentStreamRelay({
-              runId,
-              parentSessionKey,
-              requesterAgentId,
-              expectedTarget: parentEventTarget,
-              childSessionKey: sessionKey,
-              childSessionId: state.initializedSession.sessionId,
-              agentId: targetAgentId,
-              ownerAgentId,
-              env: parentRelayStateEnv,
-              eventRouting: parentEventRouting,
-              deliveryContext: parentDeliveryCtx,
-              cfg,
-            })
+        parentRelayParams
+          ? startAcpSpawnParentStreamRelay({ ...parentRelayParams, runId })
           : undefined;
       state.parentRelay = startParentRelay(childIdem);
       const response = await runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
@@ -637,7 +626,6 @@ export async function spawnAcpDirect(
       );
       const runId = readGatewayRunId(response) ?? childIdem;
       if (state.parentRelay && runId !== childIdem) {
-        // Seal the old relay now; its Gateway owner joins diagnostic settlement.
         void state.parentRelay.dispose();
         state.parentRelay = startParentRelay(runId);
       }
@@ -668,7 +656,6 @@ export async function spawnAcpDirect(
   if (admissionReservation && !admissionReservation.ok) {
     return buildAcpSpawnError("subagent_policy", admissionReservation.error, "forbidden");
   }
-  // Admission may already hold a slot; initialization and cleanup can mutate session state.
   ctx.onSpawnEffectsStart?.();
   let expectsCompletionMessage = false;
   const pipelineResult = await runSpawnPipeline({
@@ -702,7 +689,6 @@ export async function spawnAcpDirect(
         runTimeoutSeconds,
         expectsCompletionMessage,
         spawnMode,
-        // ACP's Gateway manager publishes the task; avoid a second registry projection.
       };
     },
   });

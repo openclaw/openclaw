@@ -1,10 +1,3 @@
-/** Real SQLite transcript writes, actor replicas, row preparation and event broadcast.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-fingerprint-pipeline.mjs
- * --diagnostic records field names/bytes/frozen state/identity only, never field contents.
- * Defaults: 2,000 synthetic sessions, 64 children, 20 clients across 3 audiences.
- * --allocations samples allocations separately; no production database contents are used.
- * In-process transport peers replace sockets; no synthetic prepared/frozen row inputs.
- */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -82,7 +75,6 @@ const hook = registerHooks({
       url === new URL("../../src/gateway/session-row-delta-fields.ts", import.meta.url).href
     ) {
       let source = readFileSync(new URL(url), "utf8");
-      // The diagnostic hook is confined to this process; production has no probe seam.
       source = source.replace(
         "    const value = row[field];",
         '    const value = row[field];\n    Reflect.get(globalThis, "rowHashVisit")(row.key, field, value);',
@@ -260,7 +252,6 @@ try {
       });
     }
     const seedStarted = performance.now();
-    // Seed before readers subscribe; measured actor publications remain individual commits.
     runOpenClawAgentWriteTransaction(
       (database) => {
         for (let i = 0; i < sessions; i++) {

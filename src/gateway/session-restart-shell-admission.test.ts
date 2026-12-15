@@ -70,7 +70,10 @@ it.each([
   },
 );
 
-it("launches the native shell only after a fenced write and reconciles only its saved result", async () =>
+it.each([
+  { label: "short", callId: "actual-call" },
+  { label: "long", callId: `call_123__thought__${"YWJj".repeat(7_500)}` },
+])("launches and reconciles only the saved result for a $label call ID", async ({ callId }) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const runId = "original";
     const { db, target, seed, attempt, admit, pendingShellCalls } = seedShellSession(runId);
@@ -93,8 +96,7 @@ it("launches the native shell only after a fenced write and reconciles only its 
         },
       });
     const file = state.statePath("shell-effect");
-    const invoke = () =>
-      shell.execute("actual-call", { command: `printf ok > '${file}'; printf done` });
+    const invoke = () => shell.execute(callId, { command: `printf ok > '${file}'; printf done` });
     const denied = createLazyExecTool({ ...options, security: "deny" });
     await expect(
       denied.execute("denied-command", { command: "printf prohibited" }),
@@ -103,15 +105,30 @@ it("launches the native shell only after a fenced write and reconciles only its 
     const result = await invoke();
     expect(readFileSync(file, "utf8")).toBe("ok");
     expect(result.content).toMatchObject([{ text: expect.stringContaining("done") }]);
-    const key = shellCallResultKey(result, runId, "actual-call");
+    const key = shellCallResultKey(result, runId, callId);
     expect(shellCallResultKey(result, runId, "outer-controller")).toBeUndefined();
-    // Successful execution alone cannot acknowledge an effect. A stale whole-row save cannot erase it.
     writeSessionEntry(db, target.sessionKey, { ...seed, label: "renamed" });
     const pending = (await pendingShellCalls())?.calls;
     expect(pending).toHaveLength(1);
+    if (callId.length > 1024) {
+      expect(pending?.[0]?.callId).toBeUndefined();
+      expect(pending?.[0]?.callIdDigest).toMatch(/^[\w-]{43}$/);
+    }
     expect(key?.startsWith(pending![0]!.key + "/")).toBe(true);
     await expect(invoke()).rejects.toThrow("already admitted");
-    await saveResult("exec", "actual-call", result);
+    if (callId.length > 1024) {
+      const siblingId = `${callId.slice(0, -4)}YWJk`;
+      const sibling = await shell.execute(siblingId, { command: "printf sibling" });
+      expect(sibling.content).toMatchObject([{ text: expect.stringContaining("sibling") }]);
+      expect(shellCallResultKey(result, runId, siblingId)).toBeUndefined();
+      await saveResult("exec", siblingId, sibling);
+      expect((await pendingShellCalls())?.calls).toEqual(pending);
+    }
+    await saveResult("exec", callId, result);
+    const saved = loadTranscriptEventsSync(target).map(readTranscriptEventMessage);
+    expect(saved).toContainEqual(
+      expect.objectContaining({ role: "toolResult", toolCallId: callId }),
+    );
     expect(await pendingShellCalls()).toBeUndefined();
     const running = await shell.execute("background", {
       command: "sleep 0.15 && printf polled",
@@ -120,7 +137,6 @@ it("launches the native shell only after a fenced write and reconciles only its 
     expect(running.details).toMatchObject({ status: "running" });
     expect(shellCallResultKey(running, runId, "background")).toBeUndefined();
     const sessionId = (running.details as { sessionId: string }).sessionId;
-    // Poll can wake on fresh output before exit. Join the actual process owner before testing terminal observations.
     const processSession = getSession(sessionId);
     if (processSession) {
       await waitForExecSession(processSession);
@@ -140,10 +156,8 @@ it("launches the native shell only after a fenced write and reconciles only its 
     expect(observation).not.toBe(shellCallResultKey(result1, runId, "poll-one"));
     expect(shellCallResultKey(result2, "another-run", "poll-two")).toBeUndefined();
     expect((await pendingShellCalls())?.calls).toHaveLength(1);
-    // The second poll can settle an earlier command even if the first result never attached.
     await saveResult("process", "poll-two", result2);
     expect(await pendingShellCalls()).toBeUndefined();
-    // Unacknowledged effects are bounded. Refuse before starting the next command.
     for (let index = 0; index < 64; index++) {
       const call = { callId: `pending-${index}`, key: `receipt-${index}` };
       await applySessionEntryOperation(
@@ -152,10 +166,10 @@ it("launches the native shell only after a fenced write and reconciles only its 
         shellWriteOptions,
       );
     }
-    const expectRefused = async (callId: string, message: string) => {
-      const path = state.statePath(callId);
+    const expectRefused = async (refusedId: string, message: string) => {
+      const path = state.statePath(refusedId);
       await expect(
-        shell.execute(callId, { command: `printf unexpected > '${path}'` }),
+        shell.execute(refusedId, { command: `printf unexpected > '${path}'` }),
       ).rejects.toThrow(message);
       expect(existsSync(path)).toBe(false);
     };
@@ -163,7 +177,8 @@ it("launches the native shell only after a fenced write and reconciles only its 
     writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
     await expectRefused("new-call", "restart receipt could not be saved");
     expect(createShellCallAdmission({ ...attempt, oneShotCliRun: true })).toBeUndefined();
-  }));
+  }),
+);
 
 it("keeps pending approvals uncertain and records a deferred outcome only for its original call", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -172,7 +187,6 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
     const denied = await admit("denied");
     await denied.recordDeferredOutcome({ kind: "not-dispatched" });
     await denied.recordDeferredOutcome({ kind: "not-dispatched" });
-    // A settled approval releases its slot for the next command even while a sibling is pending.
     for (let index = 0; index < 65; index++) {
       const completed = await admit(`completed-${index}`);
       await completed.recordDeferredOutcome({ kind: "exited", exitCode: index === 0 ? 3 : 0 });
@@ -187,7 +201,6 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
     expect(outcomes).toHaveLength(66);
     expect(outcomes).toContainEqual({ kind: "not-dispatched", toolCallId: "denied" });
     expect(outcomes).toContainEqual({ kind: "exited", exitCode: 3, toolCallId: "completed-0" });
-    // A late callback must not append a result after another turn takes custody.
     writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
     await applySessionEntryOperation(target, {
       kind: "shell-call",

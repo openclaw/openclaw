@@ -11,7 +11,10 @@ import { resolveMaterializedSandboxSkillsWorkspaceDir } from "./workspace-mounts
 const WORKSPACE_SCOPE_SUFFIX_RE = /:workspace:[a-f0-9]{32}$/i;
 const WORKSPACE_RUNTIME_SLUG_RE = /^workspace-[a-f0-9]{32}$/i;
 
-/** Converts an arbitrary session key into a bounded filesystem/container-safe slug. */
+export function isSandboxRuntimeWorkspaceSlug(name: string): boolean {
+  return WORKSPACE_RUNTIME_SLUG_RE.test(name);
+}
+
 export function slugifySessionKey(value: string) {
   const trimmed = value.trim() || "session";
   if (WORKSPACE_SCOPE_SUFFIX_RE.test(trimmed)) {
@@ -25,7 +28,6 @@ export function slugifySessionKey(value: string) {
   return `${base}-${hash}`;
 }
 
-/** Builds a bounded Docker name without truncating the scope-identity slug. */
 export function buildSandboxContainerName(prefix: string, slug: string): string {
   const maxLength = 63;
   const fullName = `${prefix}${slug}`;
@@ -33,8 +35,6 @@ export function buildSandboxContainerName(prefix: string, slug: string): string 
     return fullName;
   }
   if (WORKSPACE_RUNTIME_SLUG_RE.test(slug)) {
-    // Preserve all 128 scope bits. Only the prefix is shortened, while the
-    // trailing hash keeps custom prefixes distinct when Docker's limit applies.
     const identitySuffix = `-${slug}-${hashTextSha256(fullName).slice(0, 12)}`;
     const prefixBudget = maxLength - identitySuffix.length;
     const boundedPrefix = prefix.slice(0, prefixBudget);
@@ -44,14 +44,12 @@ export function buildSandboxContainerName(prefix: string, slug: string): string 
   return `${fullName.slice(0, maxLength - identitySuffix.length)}${identitySuffix}`;
 }
 
-/** Resolves the per-session sandbox workspace directory under the configured sandbox root. */
 function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   const resolvedRoot = resolveUserPath(root);
   const slug = slugifySessionKey(sessionKey);
   return path.join(resolvedRoot, slug);
 }
 
-/** Resolves workspace-qualified registry identity for non-shared sandbox lifetimes. */
 function resolveSandboxScopeKey(
   scope: "session" | "agent" | "shared",
   sessionKey: string,
@@ -63,15 +61,11 @@ function resolveSandboxScopeKey(
   if (scope === "shared" && !isolationSubject) {
     return "shared";
   }
-  // Co-hosted workspaces may reuse agent and session keys, but must never
-  // converge on one runtime, registry entry, or materialized skills workspace.
   const workspaceSuffix = `:workspace:${hashTextSha256(resolveUserPath(workspaceDir)).slice(0, 32)}`;
   if (isolationSubject) {
     const resolvedAgentId = agentId
       ? normalizeAgentId(agentId)
       : resolveAgentIdFromSessionKey(trimmed);
-    // Preserve existing profile paths. Other creators cannot adopt a profile's resources,
-    // even when their raw IDs collide; their canonical session owns a separate namespace.
     const subject =
       isolationSubject.kind === "profile"
         ? `principal:${hashTextSha256(isolationSubject.profileId).slice(0, 32)}`
@@ -87,7 +81,6 @@ function resolveSandboxScopeKey(
   return `agent:${resolvedAgentId}${workspaceSuffix}`;
 }
 
-/** Extracts the agent id represented by a sandbox scope key, when one exists. */
 export function resolveSandboxAgentId(scopeKey: string): string | undefined {
   const trimmed = scopeKey.trim();
   if (!trimmed || trimmed === "shared") {
@@ -100,7 +93,6 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
   return resolveAgentIdFromSessionKey(trimmed);
 }
 
-/** Resolves the host-side workspace paths shared by diagnostics and runtime setup. */
 export function resolveSandboxWorkspaceLayoutPaths(params: {
   cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot">;
   rawSessionKey: string;

@@ -188,7 +188,6 @@ describe("performMatrixRequest", () => {
 
     await withServer(
       (_req, res) => {
-        // Flush headers without sending the declared oversized body.
         res.writeHead(200, { "content-length": String(overCapBytes) });
         res.write(Buffer.alloc(1));
       },
@@ -199,7 +198,6 @@ describe("performMatrixRequest", () => {
             endpoint: "/_matrix/media/v3/download/example/id",
             timeoutMs: 10_000,
             raw: true,
-            // intentionally omitting maxBytes — fix applies MATRIX_SDK_RESPONSE_MAX_BYTES as default
           }),
         ).rejects.toBeInstanceOf(MatrixMediaSizeLimitError);
       },
@@ -278,10 +276,9 @@ describe("createMatrixGuardedFetch", () => {
 });
 
 describe("matrix transport streaming OOM guard — real HTTP server without Content-Length", () => {
-  // No Content-Length: only the streaming byte cap can stop this response.
   it("rejects oversized streaming raw response before fully buffering 20 MiB (OOM guard)", async () => {
-    const CHUNK = Buffer.alloc(1024 * 1024, 0x61); // 1 MiB per chunk
-    const TOTAL_CHUNKS = 20; // 20 MiB total — above 16 MiB cap
+    const CHUNK = Buffer.alloc(1024 * 1024, 0x61);
+    const TOTAL_CHUNKS = 20;
     let chunksWritten = 0;
 
     await withServer(
@@ -321,11 +318,9 @@ describe("matrix transport streaming OOM guard — real HTTP server without Cont
             endpoint: "/_matrix/media/v3/download/example/id",
             timeoutMs: 30_000,
             raw: true,
-            maxBytes: 16 * 1024 * 1024, // 16 MiB cap — readResponseWithLimit enforces this
+            maxBytes: 16 * 1024 * 1024,
           }),
         ).rejects.toBeInstanceOf(MatrixMediaSizeLimitError);
-        // Mutation-control: bare response.arrayBuffer() would buffer all 20 MiB.
-        // readResponseWithLimit cancels the stream mid-flight so chunksWritten < TOTAL_CHUNKS.
         expect(chunksWritten).toBeLessThan(TOTAL_CHUNKS);
       },
     );

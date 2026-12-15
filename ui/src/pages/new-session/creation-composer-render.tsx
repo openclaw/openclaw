@@ -12,7 +12,6 @@ import type { ChatComposerProps } from "../chat/components/chat-composer-types.t
 import { ChatComposer, resetChatComposerState } from "../chat/components/chat-composer.tsx";
 import type { CreationComposer as CreationComposerOwner } from "./creation-composer.ts";
 
-/** This view has no Gateway client: it can compose and stage, never execute session controls. */
 export function CreationComposer(props: {
   composer: CreationComposerOwner | undefined;
   mobileComposer?: boolean;
@@ -93,6 +92,7 @@ export function CreationComposer(props: {
           };
         });
         const questions = createComposerQuestions("creation-" + composer.id, prepared);
+        const setupStatus = () => owner()?.read().setupStatus;
         const error = () => {
           owner()?.read();
           return composer.error ?? composer.recovery?.error;
@@ -107,6 +107,26 @@ export function CreationComposer(props: {
             class="creation-composer"
             aria-label={t("newSession.followUps")}
           >
+            <Show when={setupStatus()}>
+              {(status) => (
+                <InlineAlert
+                  tone="info"
+                  action={
+                    <Show when={status().check}>
+                      <button
+                        type="button"
+                        class="btn btn--sm"
+                        onClick={() => status().check?.read()}
+                      >
+                        {status().check?.label}
+                      </button>
+                    </Show>
+                  }
+                >
+                  {status().message}
+                </InlineAlert>
+              )}
+            </Show>
             <Show when={error()}>
               <InlineAlert
                 tone="danger"

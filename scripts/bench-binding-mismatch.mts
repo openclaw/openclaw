@@ -1,6 +1,3 @@
-/** Native synthetic ACP binding mismatch reproduction; never operator state. */
-// Reproduces only on heads whose generic binding-ID parser truncated conversation ids at
-// U+241F; later heads decode B's id, so B's unbind removes B and this mismatch cannot occur.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
@@ -67,8 +64,6 @@ assert.notEqual(
   "Choose exactly one of --expect-base or --expect-candidate",
 );
 
-// The caller owns build provenance, frozen-hash verification, proof slot and timing lock.
-// Exclusive creation prevents accidentally opening an existing or live state directory.
 mkdirSync(output);
 const fixture = path.join(output, "fixture");
 const workspace = path.join(fixture, "workspace");
@@ -78,7 +73,6 @@ mkdirSync(controlDir);
 const origin = "https://binding-measure.example.invalid";
 const identityName = "binding-measure";
 const scopes = ["operator.read", "operator.write", "operator.admin"];
-// Keep one sender identity across the cold restart, including its device identity.
 const identity = {
   id: "openclaw-control-ui",
   version: "1.0.0",
@@ -511,7 +505,6 @@ function summarizeObserver() {
       }
     }
   }
-  // Reuse the frozen SQLite-aware splitter once after shutdown; no second SQL parser.
   const splitOutput = execFileSync(
     "python3",
     [
@@ -583,8 +576,6 @@ function summarizeObserver() {
     if (Array.isArray(target) && typeof target[1] === "string") {
       return target[1];
     }
-    // Frozen314 does not expose discriminators for state-broker execute payloads.
-    // Native generic unbind/touch retain these named caller and worker frames.
     const frames = [...(isStringArray(cause.originStack) ? cause.originStack : []), ...stack];
     if (
       frames.some((frame) =>
@@ -877,7 +868,6 @@ try {
     "Restart changed seeded bindings",
   );
   for (let index = 0; index <= warmSamples; index++) {
-    // Direct read-only proof stays outside Gateway counts and measured command latency.
     setPhase(index === 0 ? "cold-before-proof" : `warm-before-proof-${index}`);
     const beforeA = row(a);
     assert.ok(beforeA, "Protected sibling A disappeared before the mismatch");

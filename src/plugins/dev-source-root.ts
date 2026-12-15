@@ -12,10 +12,8 @@ import {
 } from "./plugin-cache-files.js";
 import { getPluginCache } from "./plugin-cache.js";
 
-/** Env var that points bundled-plugin lookup at an OpenClaw source checkout. */
 const OPENCLAW_DEV_SOURCE_ROOT_ENV = "OPENCLAW_DEV_SOURCE_ROOT";
 
-/** Packaging records this only for same-commit plugins in a non-release image. */
 function readStagedOfficialPluginIds(packageRoot: string): readonly unknown[] {
   const result = readPluginCacheJsonFile(path.join(packageRoot, "dist", "build-info.json"));
   if (!result.ok || !isRecord(result.value)) {
@@ -40,7 +38,6 @@ function readPackageName(packageJsonPath: string): string | null {
   }
 }
 
-/** Resolves and validates the configured OpenClaw development source root. */
 export function resolveOpenClawDevSourceRoot(env: NodeJS.ProcessEnv = process.env): string | null {
   const rawRoot = env[OPENCLAW_DEV_SOURCE_ROOT_ENV]?.trim();
   if (!rawRoot) {
@@ -62,7 +59,6 @@ export function resolveOpenClawDevSourceRoot(env: NodeJS.ProcessEnv = process.en
   return result;
 }
 
-/** Source builds own their bundled SDK consumers even without an explicit development selector. */
 export function resolveBundledPluginSourceRoot(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
@@ -81,7 +77,6 @@ export function formatSourceBundledPluginNotice(pluginId: string): string {
   return `Kept bundled plugin "${pluginId}" from the OpenClaw source build; the registry artifact has no matching host SDK build identity. Matching version strings do not establish SDK compatibility.`;
 }
 
-/** Prioritizes already-bundled candidates; the selector itself never grants provenance. */
 export function isBundledPluginInsideDevSourceRoot(params: {
   rootDir: string;
   env: NodeJS.ProcessEnv;
@@ -101,7 +96,6 @@ export function isBundledPluginInsideDevSourceRoot(params: {
   if (resolveOpenClawDevSourceRoot(params.env)) {
     return true;
   }
-  // Raw source can opt out of host builds; only compiled bundles gain automatic priority.
   const hostRoot = pluginCacheRealpathSync(devSourceRoot);
   const pluginRoot = pluginCacheRealpathSync(resolveUserPath(params.rootDir, params.env));
   if (!isSourceCheckoutRoot(devSourceRoot)) {

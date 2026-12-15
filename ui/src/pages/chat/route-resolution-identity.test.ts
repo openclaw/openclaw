@@ -86,7 +86,6 @@ describe("resolved exact session identity", () => {
       );
       const loaded = canonicalSession(await load(opened.context, targetLocation(target)));
       expect(loaded).toMatchObject({ kind: "session", sessionKey: selected.key, face });
-      // A new connection cannot reuse the first load's in-memory navigation handoff.
       const reloaded = createContext();
       await expect(load(reloaded.context, loaded.canonicalLocation, face)).resolves.toMatchObject({
         kind: "session",

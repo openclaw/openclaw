@@ -1,3 +1,4 @@
+import { ToolInputError } from "../agents/tool-input-error.js";
 import { parseAutomationResult } from "../cron/automation-result.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
@@ -12,15 +13,7 @@ import type { AutomationResult } from "./agent-run-registry.types.js";
 
 export const CRON_RUN_ENDED_ERROR = "cron run has ended; inspect the result in its run record";
 
-/**
- * A cron run is one-shot: once its executor's own run (the one carrying the job invocation) no
- * longer owns execution, it has finalized and no later turn may start there. An accepted
- * follow-up turn on the same session does not keep the origin alive. Results stay in their
- * durable records.
- */
 export function isEndedCronRun(sessionKey: string): boolean {
-  // The run id is part of the key, so the key alone names this run's one executor; callers
-  // that have not resolved a physical session id yet get the same answer.
   return (
     isCronRunSessionKey(sessionKey) &&
     !listAgentRunsForSession({ sessionKey, anySessionId: true }).some(
@@ -31,10 +24,6 @@ export function isEndedCronRun(sessionKey: string): boolean {
   );
 }
 
-/**
- * Checks a producer's acceptance condition and the ended-cron-run rule now, and returns both for
- * the admission owner to recheck until it accepts (and then clears) the occurrence.
- */
 export function cronRunAcceptance(
   sessionKey: string,
   producer: (() => void) | undefined,
@@ -49,7 +38,6 @@ export function cronRunAcceptance(
   return assertAccepted;
 }
 
-/** Presentation reads the existing invocation; it never decides execution or delivery. */
 export function readAutomationDisplayState(
   runId: string | undefined,
 ): "ordinary" | "checking" | "quiet" {
@@ -65,7 +53,6 @@ export function readAutomationDisplayState(
   return "checking";
 }
 
-/** A meaningful recorded result is the scheduled run's authored outcome, like a visible reply. */
 export function hasMeaningfulAutomationResult(runId: string | undefined): boolean {
   const invocations = runId ? getAgentRunContext(runId)?.cronRunsByJobId : undefined;
   return [...(invocations?.values() ?? [])].some(
@@ -73,7 +60,6 @@ export function hasMeaningfulAutomationResult(runId: string | undefined): boolea
   );
 }
 
-/** Records the latest next-check proposal on the matching live cron run. */
 export function recordCronNextCheckProposal(runId: string, jobId: string, delayMs: number): void {
   const context = getAgentRunContext(runId);
   const cronRun = context?.cronRunsByJobId?.get(jobId);
@@ -86,7 +72,6 @@ export function recordCronNextCheckProposal(runId: string, jobId: string, delayM
   cronRun.nextCheckMs = delayMs;
 }
 
-/** Capture the invocation itself so recycled run and job IDs never renew a retained tool. */
 export function createAutomationRunGuard(runId: string, jobId: string): () => void {
   const context = getAgentRunContext(runId);
   const run = context?.cronRunsByJobId?.get(jobId);
@@ -113,7 +98,6 @@ export function createAutomationRunGuard(runId: string, jobId: string): () => vo
   };
 }
 
-/** Accept one structured result while this exact invocation still owns execution. */
 export function createAutomationResultRecorder(
   runId: string,
   jobId: string,
@@ -127,15 +111,14 @@ export function createAutomationResultRecorder(
     }
     const normalized = parseAutomationResult(result);
     if (run.result) {
-      // Repeating the accepted result changes nothing, so it is not a failure.
       if (normalized?.outcome === run.result.outcome && normalized.summary === run.result.summary) {
         return run.result;
       }
       throw new Error("record_result already accepted for this automation run");
     }
     if (!normalized) {
-      throw new Error(
-        "record_result requires a valid outcome and trimmed summary of 1–2000 characters (optional only for no_change)",
+      throw new ToolInputError(
+        "Set outcome to no_change, progress, done, blocked, or needs_attention. Include a trimmed summary of 1–2000 characters unless outcome is no_change.",
       );
     }
     run.result = normalized;
@@ -143,7 +126,6 @@ export function createAutomationResultRecorder(
   };
 }
 
-/** Consumes one successful cron run's proposal so it cannot affect a later run. */
 export function consumeCronNextCheckProposal(runId: string, jobId: string): number | undefined {
   const context = getAgentRunContext(runId);
   const cronRuns = context?.cronRunsByJobId;

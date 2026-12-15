@@ -7,7 +7,6 @@ export const shippedNativeSessionCatalogs: readonly (PluginManifestNativeSession
   pluginId: string;
 })[] = catalogs;
 
-/** Only host-generated declarations can carry a shipped implicit-on upgrade contract. */
 export function hasLegacyNativeSessionCatalogDefault(pluginId: string): boolean {
   return shippedNativeSessionCatalogs.some(
     (catalog) => catalog.pluginId === pluginId && catalog.legacyDefaultEnabled === true,
@@ -25,7 +24,6 @@ export function readNativeSessionCatalogPreference(config: NativeCatalogConfig, 
   return typeof catalog?.enabled === "boolean" ? catalog.enabled : undefined;
 }
 
-/** A first-write privacy preference alone does not request plugin installation. */
 export function isNativeSessionCatalogOptOutOnly(pluginId: string, entry: unknown): boolean {
   if (
     !shippedNativeSessionCatalogs.some((catalog) => catalog.pluginId === pluginId) ||
@@ -67,7 +65,6 @@ export function applyNativeSessionCatalogPreference(
   return changed ? { ...config, plugins: { ...config.plugins, entries } } : config;
 }
 
-/** Called only by the config writer after its snapshot proves the file is absent. */
 export function initializeNativeSessionCatalogPreferences(config: OpenClawConfig): OpenClawConfig {
   return applyNativeSessionCatalogPreference(
     config,

@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Download parent release approval
@@ -134,7 +134,9 @@ jobs:
             :
           elif [[ "${RELEASE_TAG}" =~ -[1-9][0-9]*$ && "${package_version}" == "${android_release_version}" ]]; then
             fallback_base_tag="v${package_version}"
-            fallback_base_sha="$(git rev-parse "${fallback_base_tag}^{commit}")"
+            fallback_base_ref="refs/tags/${fallback_base_tag}"
+            timeout --signal=TERM --kill-after=10s 120s git fetch --depth=1 --no-tags origin "${fallback_base_ref}:${fallback_base_ref}"
+            fallback_base_sha="$(git rev-parse "${fallback_base_ref}^{commit}")"
             release_sha="$(git rev-parse HEAD)"
             if [[ "${fallback_base_sha}" != "${release_sha}" ]]; then
               echo "Fallback correction ${RELEASE_TAG} must resolve to the same source commit as ${fallback_base_tag}." >&2
@@ -179,6 +181,7 @@ jobs:
           ref: main
           path: apps/android/build/release-signing/apps-signing
           token: ${{ steps.apps-signing-token.outputs.token }}
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Materialize Android release signing

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
   buildExecApprovalContinuationPrompt as buildPrompt,
@@ -100,10 +101,11 @@ describe("approved exec continuation producer", () => {
   it.runIf(process.platform !== "win32")(
     "preserves real multiline output beyond the legacy 16k boundary",
     async () => {
-      const spillOwner = { agentId: "main", sessionKey: randomUUID() };
+      const spillOwner = { agentId: "main", sessionId: randomUUID() };
       const handle = await runExecProcess({
-        command:
-          "/usr/bin/printf '%0200000d\\n' 0; /usr/bin/printf 'first line\\n\\tindented\\n\\n'; /usr/bin/printf '%017000d' 0",
+        command: `${quoteCliArg(process.execPath)} -e ${quoteCliArg(
+          'process.stdout.write("0".repeat(200_000) + "\\nfirst line\\n\\tindented\\n\\n" + "0".repeat(17_000))',
+        )}`,
         spillOwner,
         workdir: process.cwd(),
         env: {
@@ -126,11 +128,9 @@ describe("approved exec continuation producer", () => {
       expect(source).toBe(outcome.aggregated);
       const result = buildExecForegroundResult({ outcome, session: handle.session });
       const file =
-        result.details && "fullOutputPath" in result.details
-          ? result.details.fullOutputPath
-          : undefined;
+        result.details && "spill" in result.details ? result.details.spill?.path : undefined;
       if (!file) {
-        throw new Error("Expected exec fullOutputPath");
+        throw new Error("Expected exec spill path");
       }
       onTestFinished(() => rm(file, { force: true }));
       const root = await mkdtemp(path.join(tmpdir(), "exec-spill-workspace-"));

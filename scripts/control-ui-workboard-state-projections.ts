@@ -8,7 +8,6 @@ import {
   WORKBOARD_STATE_LABELS,
 } from "../ui/src/test-helpers/control-ui-workboard-states.ts";
 
-/** Only the opt-in native fixture imports these projections. Persisted cards stay unchanged. */
 export const getFixtureLifecycle: typeof getWorkboardLifecycle = (card, sessions, resolution) => {
   const cell = getWorkboardStateCell(card.id);
   if (cell?.state === "unavailable" || cell?.state === "ambiguous") {

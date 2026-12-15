@@ -1,4 +1,3 @@
-// Github Copilot tests cover connection bound ids plugin behavior.
 import {
   stream as streamModel,
   type AssistantMessage,

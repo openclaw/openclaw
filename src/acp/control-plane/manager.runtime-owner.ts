@@ -8,7 +8,6 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
 import type { AcpSessionTarget } from "./manager.types.js";
 
-/** Old backends can isolate qualified keys, but silently ignore an added owner field. */
 export function assertAcpRuntimeOwnerSupport(runtime: AcpRuntime, target: AcpSessionTarget): void {
   if (!parseAgentSessionKey(target.sessionKey) && runtime.ownerAwareSessions !== 1) {
     throw new AcpRuntimeError(
@@ -19,7 +18,6 @@ export function assertAcpRuntimeOwnerSupport(runtime: AcpRuntime, target: AcpSes
   }
 }
 
-/** These operator repairs must never become resume recovery, failover, or a successful reset. */
 export function isAcpOwnerRepairRequired(error: unknown): boolean {
   let current = error;
   for (let depth = 0; current instanceof Error && depth < 8; depth++) {

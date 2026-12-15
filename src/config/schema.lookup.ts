@@ -85,7 +85,7 @@ function resolveItemsSchema(schema: JsonSchemaObject, index?: number): JsonSchem
   return schema.items && typeof schema.items === "object" ? schema.items : null;
 }
 
-function resolveLookupChildSchema(
+export function resolveLookupChildSchema(
   schema: JsonSchemaObject,
   segment: string,
 ): JsonSchemaObject | null {
@@ -102,9 +102,7 @@ function resolveLookupChildSchema(
       if (new RegExp(pattern).test(segment)) {
         return asSchemaObject(child);
       }
-    } catch {
-      // Config validation reports malformed plugin schemas; lookup remains available.
-    }
+    } catch {}
   }
 
   const itemIndex = parseConfigPathArrayIndex(segment);
@@ -251,7 +249,6 @@ function propertyNameSchemaAllows(schema: unknown, value: string): boolean {
   return true;
 }
 
-/** Classify one already-parsed path segment without losing dots inside record keys. */
 export function classifyConfigSchemaPathSegment(
   response: ConfigSchemaResponse,
   parentParts: readonly string[],
@@ -418,7 +415,6 @@ export function lookupConfigSchema(
     return null;
   }
 
-  // Parent and child lookups share path parsing only for this response.
   const hintParts = new Map<string, string[]>();
   const splitHintPath = schemaHasChildren(current)
     ? (hintPath: string): string[] => {

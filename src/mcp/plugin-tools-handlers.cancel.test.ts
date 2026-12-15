@@ -72,7 +72,6 @@ describe("plugin tools MCP cancellation", () => {
         expect.soft(reads).toEqual([{ value: 42 }]);
         expect(database.isOpen).toBe(false);
 
-        // The SDK Server supports a new connection after its preceding close settles.
         database = new DatabaseSync(":memory:");
         const nextClient = await connect();
         await expect(
@@ -210,7 +209,6 @@ describe("plugin tools MCP cancellation", () => {
             params: { requestId: responseId, reason },
           });
         }
-        // A public ping reply follows the preceding cancellation notification.
         await client.ping();
         expect(abortCount).toBe(phase === "send-pending" ? 1 : 0);
         expect(requestSignal?.aborted).toBe(phase === "send-pending");
