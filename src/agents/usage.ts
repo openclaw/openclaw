@@ -195,7 +195,13 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
     }
   }
   const costStatus =
-    raw.costStatus === "complete" || raw.costStatus === "unavailable" ? raw.costStatus : undefined;
+    raw.costStatus === "unavailable" ||
+    raw.cost?.status === "partial" ||
+    raw.cost?.status === "unavailable"
+      ? "unavailable"
+      : raw.costStatus === "complete" || raw.cost?.status === "complete"
+        ? "complete"
+        : undefined;
   if (raw.usageReport?.state === "unavailable") {
     return {
       usageReport: { state: "unavailable" },

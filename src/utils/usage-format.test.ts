@@ -122,6 +122,60 @@ describe("usage cost estimation", () => {
     expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
   });
 
+  it.each([
+    {
+      name: "unavailable without a total",
+      cost: { status: "unavailable" as const },
+      expected: undefined,
+    },
+    {
+      name: "partial subtotal",
+      cost: { total: 0.4, status: "partial" as const },
+      expected: undefined,
+    },
+    {
+      name: "unavailable subtotal",
+      cost: { total: 0.4, status: "unavailable" as const },
+      expected: undefined,
+    },
+    {
+      name: "complete reported zero",
+      cost: { total: 0, status: "complete" as const },
+      expected: 0.25,
+    },
+    {
+      name: "complete reported amount",
+      cost: { total: 0.4, status: "complete" as const },
+      expected: 0.65,
+    },
+  ])("keeps $name through repeated raw aggregation", ({ cost, expected }) => {
+    const primary = normalizeUsage({ input: 100, cost });
+    expect(primary?.costStatus).toBe(expected === undefined ? "unavailable" : "complete");
+    const mixed = toNormalizedUsage(
+      accumulate(primary, { input: 50, cost: { total: 0.25 }, costStatus: "complete" }),
+    );
+    const usage = toNormalizedUsage(accumulate(mixed));
+    expect(usage?.input).toBe(150);
+    expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toEqual(
+      expected === undefined ? undefined : expect.closeTo(expected, 10),
+    );
+  });
+
+  it("keeps nested incomplete cost authoritative over a complete top-level marker", () => {
+    const usage = normalizeUsage({
+      input: 100,
+      costStatus: "complete",
+      cost: { total: 0.4, status: "partial" },
+    });
+    expect(usage?.costStatus).toBe("unavailable");
+    expect(
+      estimateAggregateUsageCost({
+        usage: toNormalizedUsage(accumulate(usage)),
+        cost: inputRates(10),
+      }),
+    ).toBeUndefined();
+  });
+
   it("never reprices an incomplete mixed-model total after another aggregation", () => {
     const attempt = accumulate(
       { input: 100, costStatus: "unavailable" },
