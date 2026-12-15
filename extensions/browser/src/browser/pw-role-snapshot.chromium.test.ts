@@ -396,6 +396,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <h2>Unrelated heading</h2>
           <input type="password" value="RiverSpruce">
           <h2 aria-label="Account"><strong>River</strong><span role="group" aria-label="Details"><em>Spruce</em></span></h2>
+          <h2 aria-label="Store"><span role="group" aria-label="First River"><strong>River</strong></span><span role="group" aria-label="Second Spruce"><em>Spruce</em></span></h2>
           <input autocomplete="one-time-code" value="321321">
           <button>321</button>
           <input type="password" value="AlphaBetaGammaDelta">
@@ -472,7 +473,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             expect(masked.aiFull.snapshot).toContain(`: "${part}"`);
             expect(masked.cdpRole.snapshot).toContain(`StaticText "${part}"`);
           }
-          expect(masked.cdpRole.snapshot).toContain('button "321"');
+          for (const result of [masked.aiFull, masked.cdpRole]) {
+            expect(result.snapshot).toContain('button "321"');
+            expect(result.snapshot).toContain('group "Details"');
+            expect(JSON.stringify(result)).not.toMatch(/River|Spruce/);
+          }
           expect(masked.aiFull.snapshot).toContain("Step 2");
           expect(masked.aiFull.snapshot).toContain("Maple");
           expect(masked.aiFull.snapshot).toContain("Ordinary");

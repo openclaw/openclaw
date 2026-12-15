@@ -579,8 +579,22 @@ export class SnapshotLabelFragments {
       if (leaves.length > 1 && leaves.length !== fragments.length) {
         compare(leaves);
       }
+      if (!matched.size) {
+        continue;
+      }
+      // Accessible captions can repeat a matched piece with extra words. Keep these
+      // shorter comparisons inside the same label and charge the capture budget.
+      const pieces = new SensitiveSnapshotValues(this.sensitive);
+      for (const leaf of leaves) {
+        if (matched.has(leaf.first)) {
+          pieces.add(leaf.text);
+        }
+      }
       for (const fragment of fragments) {
-        if (matched.has(fragment.first)) {
+        if (
+          matched.has(fragment.first) ||
+          (fragment.children && pieces.redact(fragment.text) !== fragment.text)
+        ) {
           fragment.mask();
         }
       }
