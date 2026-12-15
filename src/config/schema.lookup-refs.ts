@@ -172,12 +172,16 @@ export function lookupSchemaType(node: LookupSchemaNode): JsonSchemaObject["type
   return node.parts.find((part) => part.schema.type !== undefined)?.schema.type;
 }
 
+export function lookupSchemaRejectsAll(node: LookupSchemaNode): boolean {
+  return node.parts.some(({ schema }) => schema.not === true || isDeepStrictEqual(schema.not, {}));
+}
+
 export function lookupSchemaHasChildren(
   node: LookupSchemaNode,
   seen = new Set<JsonSchemaObject>(),
   budget = createLookupExpansionBudget(),
 ): boolean {
-  if (seen.has(node.identity)) {
+  if (seen.has(node.identity) || lookupSchemaRejectsAll(node)) {
     return false;
   }
   const visited = new Set(seen).add(node.identity);

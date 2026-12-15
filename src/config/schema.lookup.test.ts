@@ -301,6 +301,73 @@ describe("plugin config schema lookup", () => {
     });
   });
 
+  it("gives fields that a closed referenced object forbids no usable descendants", () => {
+    const response = schemaResponse({
+      $defs: {
+        account: {
+          type: "object",
+          additionalProperties: false,
+          properties: { host: { type: "string" } },
+        },
+      },
+      properties: {
+        accounts: {
+          type: "object",
+          additionalProperties: {
+            $ref: "#/$defs/account",
+            properties: { user: { type: "object", properties: { name: { type: "string" } } } },
+            additionalProperties: { type: "string" },
+          },
+        },
+      },
+    });
+
+    expect(
+      lookupConfigSchema(response, "accounts.main")?.children.map(({ key, hasChildren }) => [
+        key,
+        hasChildren,
+      ]),
+    ).toEqual([
+      ["host", false],
+      ["user", false],
+    ]);
+    expect(lookupConfigSchema(response, "accounts.main.user")).toMatchObject({
+      schema: { type: "object", not: {} },
+      children: [],
+    });
+    expect(lookupConfigSchema(response, "accounts.main.user.name")).toBeNull();
+    expect(classifyConfigSchemaPathSegment(response, ["accounts", "main", "user"], "name")).toBe(
+      null,
+    );
+  });
+
+  it("prefers declared fields to record fallbacks across references and unions", () => {
+    const response = schemaResponse({
+      $defs: { labels: { type: "object", additionalProperties: { type: "string" } } },
+      properties: {
+        direct: {
+          $ref: "#/$defs/labels",
+          properties: { label: { type: "string", description: "Label" } },
+        },
+        union: {
+          anyOf: [
+            { $ref: "#/$defs/labels" },
+            { type: "object", properties: { label: { type: "integer" } } },
+          ],
+        },
+      },
+    });
+
+    expect(classifyConfigSchemaPathSegment(response, ["direct"], "label")).toBe("property");
+    expect(classifyConfigSchemaPathSegment(response, ["direct"], "other")).toBe("record-key");
+    expect(lookupConfigSchema(response, "direct.label")?.schema).toEqual({
+      type: "string",
+      description: "Label",
+    });
+    expect(classifyConfigSchemaPathSegment(response, ["union"], "label")).toBe("property");
+    expect(lookupConfigSchema(response, "union.label")?.schema).toEqual({ type: "integer" });
+  });
+
   it("resolves a reference and its siblings in their own resources", () => {
     const response = schemaResponse({
       $defs: {
