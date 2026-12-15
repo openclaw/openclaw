@@ -2,16 +2,20 @@ import {
   readSessionMessageIdentity,
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
+import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
+import { resolveChatAgentId } from "./chat-agent-id.ts";
 import {
   type AutomationProjection,
   hasAutomationActivity,
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   captureOlderHistoryWindow,
   loadOlderChatHistoryPage,
@@ -20,13 +24,14 @@ import {
 } from "./chat-history-request.ts";
 import {
   commitCurrentChatHistorySnapshot,
-  reopenChatHistoryBoundary,
   resolveChatHistoryPagination,
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
-import { requiresChatHistoryReload, reloadChatHistoryWindow } from "./chat-history.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import { loadChatHistory, requiresChatHistoryReload } from "./chat-history.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
 import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
@@ -36,6 +41,7 @@ import {
   retireChatSubmissionDisplay,
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 
 export type StagedOlderHistory = {
   controller: AbortController;
@@ -294,4 +300,53 @@ export async function catalogPageVisibility(
     ? await loadAutomationProjection()
     : undefined;
   return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
+}
+
+function clearHistoryCursor(state: ChatState, sessionKey: string, agentId?: string): void {
+  delete state.chatHistoryCursor;
+  if (!state.chatMessagesBySession) {
+    return;
+  }
+  const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
+    sessionKey,
+    agentId,
+  });
+  if (snapshot?.deltaCursor === undefined && snapshot?.historyState === undefined) {
+    return;
+  }
+  const { deltaCursor: _deltaCursor, historyState: _historyState, ...withoutCursor } = snapshot;
+  cacheChatSessionSnapshot(
+    state.chatMessagesBySession,
+    state,
+    { sessionKey, agentId },
+    withoutCursor,
+  );
+}
+
+async function reloadChatHistoryWindow(state: ChatHistoryHost): Promise<void> {
+  const ownsConnection = captureChatConnectionOwner(state);
+  const sessionKey = state.sessionKey;
+  const agentId = resolveChatAgentId(state);
+  chatHistoryRequests(state).windowReset = {
+    isCurrent: () =>
+      ownsConnection() && state.sessionKey === sessionKey && resolveChatAgentId(state) === agentId,
+  };
+  clearHistoryCursor(state, sessionKey, agentId);
+  if (!(await loadChatHistory(state, { supersedeInFlight: true }))) {
+    throw new Error(state.chatError ?? t("chat.thread.earlierInterrupted"));
+  }
+}
+
+function reopenChatHistoryBoundary(
+  state: ChatState,
+  boundary: string,
+  pagination: ChatHistoryPagination,
+): void {
+  if (
+    nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages)) !== boundary
+  ) {
+    throw new Error(t("chat.thread.earlierInterrupted"));
+  }
+  state.chatHistoryPagination = pagination;
+  commitCurrentChatHistorySnapshot(state);
 }
