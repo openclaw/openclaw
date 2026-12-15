@@ -450,6 +450,28 @@ describe("MCP App gateway bridge", () => {
     },
   );
 
+  it.each([
+    ["mcp.app.readResource", "resources_read", "readResource"],
+    ["mcp.app.listResources", "resources_list", "listResources"],
+    ["mcp.app.listResourceTemplates", "resources_list", "listResourceTemplates"],
+  ] as const)(
+    "restores %s for a view opened under a denial",
+    async (method, operation, upstream) => {
+      const active = runtime();
+      active.peekCatalog().servers.demo!.deniedToolNames = [operation];
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      policyEntry.toolOverrides = { mcpToolsDeny: { demo: [operation] } };
+      const params = { uri: "fixture://private" };
+      expect((await invoke("mcp.app.view")).mock.calls[0]?.[0]).toBe(true);
+      const denied = await invoke(method, params);
+      expect(denied.mock.calls[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
+      expect(active[upstream]).not.toHaveBeenCalled();
+      policyEntry.toolOverrides = undefined;
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
+      expect(active[upstream]).toHaveBeenCalledOnce();
+    },
+  );
+
   it("applies current server and effective agent policy to App resources", async () => {
     const active = runtime();
     mocks.peekSessionMcpRuntime.mockReturnValue(active);

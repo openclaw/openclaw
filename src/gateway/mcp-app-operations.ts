@@ -140,6 +140,7 @@ async function projectedMcpAppTool(
     await import("../agents/agent-bundle-mcp-materialize.js");
   return buildBundleMcpToolsFromCatalog({
     catalog,
+    includeSessionDenied: operation !== "tool",
     includeAppOnlyInventory: operation === "tool",
   }).find((entry) => {
     const mcp = getPluginToolMeta(entry)?.mcp;
