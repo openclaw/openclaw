@@ -324,8 +324,10 @@ const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
   "route_unavailable",
 ]);
 
-const SHARED_DETAIL_PATTERNS: ReadonlyArray<[RegExp, string]> = [
-  [/```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu, "[output]"],
+const ECHOED_OUTPUT_PATTERN =
+  /```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu;
+
+const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
   [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
   [
@@ -340,14 +342,18 @@ const SHARED_DETAIL_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   ],
 ];
 
+function stripIdentifiers(detail: string): string {
+  return IDENTIFIER_PATTERNS.reduce(
+    (value, [pattern, label]) => value.replace(pattern, label),
+    detail,
+  );
+}
+
 function sanitizeSharedErrorMessage(message: string): string {
   const sentence = sanitizeProviderErrorMessage(message.split(/\r?\n/u)[0] ?? "").split(
     /(?<=[.!?])\s/u,
   )[0];
-  const detail = SHARED_DETAIL_PATTERNS.reduce(
-    (value, [pattern, label]) => value.replace(pattern, label),
-    sentence ?? "",
-  );
+  const detail = stripIdentifiers((sentence ?? "").replace(ECHOED_OUTPUT_PATTERN, "[output]"));
   return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
 }
 
@@ -378,7 +384,7 @@ export function appendProviderErrorDetail(
       ? ""
       : shared
         ? sanitizeSharedErrorMessage(message)
-        : sanitizeProviderErrorMessage(message);
+        : stripIdentifiers(sanitizeProviderErrorMessage(message));
   return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
     ? copy
     : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;

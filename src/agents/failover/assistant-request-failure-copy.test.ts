@@ -377,3 +377,25 @@ it("reads the requested model's reason after fallbacks fail", () => {
     "⚠️ Failed.\n\nError details: Upstream gateway failed",
   );
 });
+
+it("strips account identifiers from the provider's reason for every audience", () => {
+  const live = (message: string) =>
+    formatUserFacingAssistantErrorText(
+      makeAssistant({ errorMessage: `429 ${JSON.stringify({ error: { message } })}` }),
+    ).split("\n\nError details: ")[1];
+  expect(
+    live(
+      "Rate limit reached for gpt-6.3-astra in organization org-Xy12AbCdEf on tokens per min (TPM): Limit 2000000, Used 1998500, Requested 4200. Please try again in 30ms.",
+    ),
+  ).toBe(
+    "Rate limit reached for gpt-6.3-astra in organization [id] on tokens per min (TPM): Limit 2000000, Used 1998500, Requested 4200. Please try again in 30ms.",
+  );
+  expect(live("Quota exceeded for proj_Ab12Cd34Ef. Contact owner@example.com.")).toBe(
+    "Quota exceeded for [id]. Contact [email].",
+  );
+  expect(
+    renderRecordedAssistantFailureCopy(
+      makeAssistant({ errorMessage: '502 {"error":{"message":"Upstream org-Xy12AbCdEf failed"}}' }),
+    ),
+  ).toContain("Error details: Upstream [id] failed");
+});
