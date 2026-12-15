@@ -680,6 +680,20 @@ it("separates background deliveries from the yielded reply that actually stopped
   expect(JSON.stringify(rows)).not.toContain("PRIVATE_DIAGNOSTIC");
 });
 
+it("projects only explicitly titled failure summaries as guidance", () => {
+  const receipt = terminal();
+  const [guided, ordinary] = projectStable([
+    { ...receipt, details: { ...receipt.details, summaryAsTitle: true } },
+    terminal("run-b"),
+  ]);
+  expect(guided?.openclawRunError).toMatchObject({
+    summary: receipt.content,
+    summaryAsTitle: true,
+    presentation: { title: receipt.content },
+  });
+  expect(ordinary?.openclawRunError).not.toHaveProperty("presentation");
+});
+
 it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   "preserves shared failure text while projecting desktop notice %j",
   (desktopNotice) => {
