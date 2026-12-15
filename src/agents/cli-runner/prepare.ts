@@ -141,7 +141,11 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
+import {
+  admitCliHistoryAccount,
+  CLI_FORK_HISTORY_REFUSAL,
+  resolvePreparedChildEnv,
+} from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -391,10 +395,20 @@ async function prepareCliRunContextWithinReadFence(
     if (backendResolved.id !== "claude-cli" || nodeClaudePlacement) {
       throw new Error("This subscription requires Claude Code on the Gateway computer.");
     }
+    const env = resolvePreparedChildEnv(params, { backend: backendResolved.config });
+    if (env.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR) {
+      throw new Error(
+        "Could not verify a Claude subscription in a different Claude Code directory.",
+      );
+    }
     const { loadBundledPluginPublicArtifactModuleSync } =
       await import("../../plugins/public-surface-loader.js");
     const { probeClaudeCliAuthStatus } = loadBundledPluginPublicArtifactModuleSync<{
-      probeClaudeCliAuthStatus: (params: { command: string; signal?: AbortSignal }) => Promise<{
+      probeClaudeCliAuthStatus: (params: {
+        command: string;
+        env: NodeJS.ProcessEnv;
+        signal?: AbortSignal;
+      }) => Promise<{
         status: string;
         authMethod?: string;
         subscriptionType?: string;
@@ -402,6 +416,7 @@ async function prepareCliRunContextWithinReadFence(
       }>;
     }>({ dirName: "anthropic", artifactBasename: "cli-auth-api.js" });
     const status = await probeClaudeCliAuthStatus({
+      env,
       command: backendResolved.config.command,
       signal: params.abortSignal,
     });

@@ -52,7 +52,11 @@ import {
   select as clackSelect,
   text as clackText,
 } from "../configure.shared.js";
-import { applyOnboardingUtilityModel, prepareAgentModelDefaults } from "../onboard-agent-target.js";
+import {
+  applyOnboardingPrimaryModel,
+  applyOnboardingUtilityModel,
+  prepareAgentModelDefaults,
+} from "../onboard-agent-target.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { resolveModelsAuthContext, type ResolvedModelsAuthContext } from "./auth-context.js";
@@ -291,6 +295,15 @@ async function runProviderAuthMethod(
               : applyOnboardingUtilityModel(separated, login, defaultModel);
           }
           if (setPrimaryDefault && defaultModel) {
+            if (!profiles.length && login.agent && login.result.agentRuntimeId) {
+              return applyOnboardingPrimaryModel(
+                next,
+                login,
+                defaultModel,
+                login.result.agentRuntimeId,
+                "agent",
+              );
+            }
             return profiles.length > 0
               ? applyProviderLoginDefaultModel(next, defaultModel)
               : applyPrimaryModel(next, defaultModel, {

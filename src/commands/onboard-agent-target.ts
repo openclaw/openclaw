@@ -139,9 +139,10 @@ export function applyOnboardingPrimaryModel(
   target: OnboardingAgentTarget,
   model: string,
   agentRuntimeId?: string,
+  scope?: "agent",
 ): OpenClawConfig {
   const entry = resolveMutableAgentEntry(config, target.agentId);
-  if (entry?.model === undefined && config.agents?.ownership !== "explicit") {
+  if (scope !== "agent" && entry?.model === undefined && config.agents?.ownership !== "explicit") {
     return applyPrimaryModel(config, model, { agentRuntimeId });
   }
 

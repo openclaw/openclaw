@@ -804,6 +804,33 @@ it("binds the runtime returned by profile-free login to the selected default", a
   });
 });
 
+it("keeps an explicit subscription default on the requested agent", async () => {
+  useCoderAgentConfig();
+  const model = "anthropic/claude-opus-5-5";
+  const defaults = { model, models: { [model]: { agentRuntime: { id: "openclaw" } } } };
+  currentConfig = {
+    agents: { defaults, entries: { main: {}, coder: { models: defaults.models } } },
+  };
+  useProvider("anthropic", "Anthropic", [
+    {
+      id: "subscription",
+      label: "Claude subscription",
+      kind: "oauth",
+      run: async () => ({ profiles: [], defaultModel: model, agentRuntimeId: "claude-cli" }),
+    },
+  ]);
+  await loginCommand({
+    provider: "anthropic",
+    agent: "coder",
+    method: "subscription",
+    setDefault: true,
+  });
+  expect(currentConfig.agents?.defaults).toEqual(defaults);
+  expect(currentConfig.agents?.entries?.coder?.models?.[model]?.agentRuntime).toEqual({
+    id: "claude-cli",
+  });
+});
+
 it("keeps workspace plugins untrusted while applying the selected login model", async () => {
   currentConfig = { agents: { defaults: claudeDefaults("anthropic") } };
   const migrated = claudeDefaults("claude-cli");

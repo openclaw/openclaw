@@ -964,6 +964,24 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
       expect(prepareExecution).toHaveBeenCalledWith(
         expect.objectContaining({ authProfileId: undefined, authCredential: undefined }),
       );
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+      await expect(
+        fixture.prepare({
+          provider: "claude-cli",
+          model: "sonnet",
+          subscriptionOnly: true,
+          skillsSnapshot: { prompt: "", skills: [{ name: "different-login" }] },
+          config: {
+            skills: {
+              entries: {
+                "different-login": {
+                  env: { CLAUDE_CONFIG_DIR: path.join(fixture.session.dir, "other") },
+                },
+              },
+            },
+          },
+        }),
+      ).rejects.toThrow("Could not verify a Claude subscription");
       status("api_key");
       await expect(prepare()).rejects.toThrow("Could not verify a Claude subscription");
       expect(prepareExecution).toHaveBeenCalledOnce();
