@@ -52,24 +52,35 @@ const startupCaseSchema = z.object({
     .optional(),
 });
 
-const startupSuiteSchema = z.object({
-  cases: z.array(startupCaseSchema).superRefine((cases, ctx) => {
-    const ids = new Set<string>();
-    for (const [index, entry] of cases.entries()) {
-      if (ids.has(entry.id)) {
-        ctx.addIssue({
-          code: "custom",
-          path: [index, "id"],
-          message: `Duplicate case ID: ${entry.id}`,
-        });
-      }
-      ids.add(entry.id);
+function validateUniqueCaseIds(cases: { id: string }[], ctx: z.core.$RefinementCtx) {
+  const ids = new Set<string>();
+  for (const [index, entry] of cases.entries()) {
+    if (ids.has(entry.id)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [index, "id"],
+        message: `Duplicate case ID: ${entry.id}`,
+      });
     }
-  }),
+    ids.add(entry.id);
+  }
+}
+
+const startupSuiteSchema = z.object({
+  cases: z.array(startupCaseSchema).superRefine(validateUniqueCaseIds),
 });
 const startupReportSchema = z.object({
   primary: startupSuiteSchema,
   secondary: startupSuiteSchema.nullable().optional(),
+});
+// Baselines supply comparison metrics, not current-run outcomes. Historical
+// samples may omit fields that are required to validate a current report.
+const baselineReportSchema = z.object({
+  primary: z.object({
+    cases: z
+      .array(startupCaseSchema.pick({ id: true, name: true, summary: true }))
+      .superRefine(validateUniqueCaseIds),
+  }),
 });
 
 function formatMs(value: number) {
@@ -216,8 +227,8 @@ function resolveCurrentReportPath() {
   return reportPath;
 }
 
-function parseReport(report: unknown, label: string) {
-  const parsed = startupReportSchema.safeParse(report);
+function parseReport<T>(report: unknown, label: string, schema: z.ZodType<T>) {
+  const parsed = schema.safeParse(report);
   if (!parsed.success) {
     console.error(
       `[test-cli-startup-bench-budget] ${label} report contains invalid cases: ${parsed.error.message}`,
@@ -229,8 +240,8 @@ function parseReport(report: unknown, label: string) {
 
 const baseline = readJsonFile(opts.baseline);
 const current = readJsonFile(resolveCurrentReportPath());
-const baselineReport = parseReport(baseline, "baseline");
-const currentReport = parseReport(current, "current");
+const baselineReport = parseReport(baseline, "baseline", baselineReportSchema);
+const currentReport = parseReport(current, "current", startupReportSchema);
 const baselineCases = new Map(baselineReport.primary.cases.map((entry) => [entry.id, entry]));
 const currentCases = new Map(currentReport.primary.cases.map((entry) => [entry.id, entry]));
 

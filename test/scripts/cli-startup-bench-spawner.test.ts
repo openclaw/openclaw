@@ -545,31 +545,40 @@ describe("CLI startup benchmark script spawners", () => {
     expect(result.stderr).toContain("current report version sample 1: timed out");
   });
 
-  it.each(["current", "baseline"])(
-    "rejects mixed %s reports with an incomplete sample",
-    (label) => {
+  it("rejects mixed current reports with an incomplete sample", () => {
+    const { writeReports, checkBudget } = budgetFixture();
+    const valid = measuredCase("version", "--version");
+    const incomplete = {
+      ...measuredCase("status", "status"),
+      samples: [{ exitCode: 0, signal: null }],
+    };
+    writeReports([valid], [valid, incomplete]);
+    const checked = checkBudget(["--preset", "real", "--skip-baseline", "--skip-response-budgets"]);
+    expect(checked.status).toBe(1);
+    expect(checked.stderr).toContain("current report contains invalid cases");
+    expect(checked.stderr).toMatch(
+      /"path":\s*\[\s*"primary",\s*"cases",\s*1,\s*"samples",\s*0,\s*"maxRssMb"/u,
+    );
+  });
+
+  it.each([false, true])(
+    "accepts baseline summaries with incomplete historical samples (skip budgets: %s)",
+    (skipBudgets) => {
       const { writeReports, checkBudget } = budgetFixture();
-      const valid = measuredCase("version", "--version");
-      const incomplete = {
-        ...measuredCase("status", "status"),
-        samples: [{ exitCode: 0, signal: null }],
-      };
-      writeReports(
-        label === "baseline" ? [valid, incomplete] : [valid],
-        label === "current" ? [valid, incomplete] : [valid],
+      const current = measuredCase("status", "status");
+      writeReports([{ ...current, samples: [{ exitCode: 0, signal: null }] }], [current]);
+      const checked = checkBudget(
+        [
+          "--preset",
+          "real",
+          ...(skipBudgets ? ["--skip-baseline", "--skip-response-budgets"] : []),
+        ],
+        { ...process.env, OPENCLAW_STARTUP_BENCH_ENFORCE_NONCANONICAL_ARCH: "1" },
       );
-      const checked = checkBudget([
-        "--preset",
-        "real",
-        "--skip-baseline",
-        "--skip-response-budgets",
-      ]);
-      expect(checked.status).toBe(1);
-      expect(checked.stderr).toContain(`${label} report contains invalid cases`);
-      expect(checked.stderr).toContain('"maxRssMb"');
-      expect(checked.stderr).toMatch(
-        /"path":\s*\[\s*"primary",\s*"cases",\s*1,\s*"samples",\s*0,\s*"maxRssMb"/u,
-      );
+      expect(checked.status, checked.stderr).toBe(0);
+      if (!skipBudgets) {
+        expect(checked.stdout).toContain("status duration=10.0ms baseline=10.0ms");
+      }
     },
   );
 
