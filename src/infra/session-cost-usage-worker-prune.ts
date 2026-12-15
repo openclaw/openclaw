@@ -47,21 +47,28 @@ export function createUsageCostRollupPruner(send: (rows: PruneRows) => Promise<v
 }
 
 export function createSupersededArchiveKeyResolver(
-  files: readonly Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "filePath">[],
+  sources: Iterable<readonly [string, Pick<UsageCostTranscriptFile, "kind" | "sourcePath">]>,
 ) {
-  const currentKeys = new Map(
-    files.flatMap((file) =>
-      file.kind === "jsonl" && file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-        ? [[resolveSessionArchiveReadPathPrefix(file.sourcePath), file.filePath] as const]
-        : [],
-    ),
-  );
+  const currentKeys = new Map<string, string>();
+  for (const [key, file] of sources) {
+    if (file.kind === "jsonl" && file.sourcePath !== key) {
+      currentKeys.set(
+        file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
+          ? resolveSessionArchiveReadPathPrefix(file.sourcePath, ".")
+          : file.sourcePath,
+        key,
+      );
+    }
+  }
+  if (!currentKeys.size) {
+    return undefined;
+  }
   return (key: string) => {
+    if (path.basename(path.dirname(key)) !== "session-archive-read-cache") {
+      return currentKeys.get(key);
+    }
     const name = path.basename(key);
-    const hashEnd = name.indexOf("-") + 1;
-    return hashEnd > 0
-      ? currentKeys.get(path.join(path.dirname(key), name.slice(0, hashEnd)))
-      : undefined;
+    return currentKeys.get(name.slice(0, name.indexOf("-") + 1));
   };
 }
 

@@ -495,10 +495,7 @@ it("filters refresh work before reading historical transcripts", async () => {
         sessionFiles: [recorded.sessionFile, recordedArchive, ...sessionPaths(sessions)],
       });
       const retained = storedRollup(recorded.sessionFile);
-      const archiveReadPath = resolveSessionArchiveReadPath(
-        recordedArchive,
-        await fs.stat(recordedArchive),
-      );
+      const archiveReadPath = path.join(path.dirname(recordedArchive), "recorded-archive.jsonl");
       const retainedArchive = storedRollup(archiveReadPath);
       const quarterKey = usageCostPartitionKey(gap.sessionFile, "2026-09-01");
       transact((owner) => {
@@ -597,10 +594,10 @@ it("refreshes archives from their source and keeps the last usage of one that ca
     const totalOf = async (sessionFile: string) =>
       (await read(sessionFile)).summaries[0]?.totalTokens;
     expect(await refreshUsage({ agentId: "main" })).toBe("refreshed");
-    const healthyKey = await keyOf(healthy);
-    const undecodableKey = await keyOf(undecodable);
+    const healthyKey = path.join(sessionsDir, "healthy.jsonl");
+    const undecodableKey = path.join(sessionsDir, "undecodable.jsonl");
     expect([await totalOf(healthy), await totalOf(undecodable)]).toEqual([5, 6]);
-    expect(existsSync(healthyKey) || existsSync(undecodableKey)).toBe(false);
+    expect(existsSync(await keyOf(healthy)) || existsSync(await keyOf(undecodable))).toBe(false);
 
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const legacy = JSON.parse(storedRollup(healthyKey).valueJson);

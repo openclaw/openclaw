@@ -1,10 +1,7 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
-import {
-  isSessionArchiveDecodeError,
-  resolveSessionArchiveReadPathPrefix,
-} from "../config/sessions/archive-compression.js";
+import { isSessionArchiveDecodeError } from "../config/sessions/archive-compression.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -27,6 +24,7 @@ import {
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
+  selectUsageCostSources,
 } from "./session-cost-usage-collection.js";
 import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
@@ -441,9 +439,21 @@ export async function executeUsageCostWorker(
       : undefined;
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
   const currentSqlite = new Set<string>();
-  if (sourcesByPath.size > 0) {
+  const supersededArchiveKey = createSupersededArchiveKeyResolver(
+    operation.sessionFiles
+      ? requestedFiles
+          .filter((file) => !sourceUpdates?.has(file.filePath))
+          .map((file) => [file.filePath, file] as const)
+      : sourcesByPath,
+  );
+  const legacy = new Map<string, { key: string; updatedAt: number }>();
+  if (sourcesByPath.size > 0 || supersededArchiveKey) {
     for await (const rows of metadataPages({
       include: ({ key, updatedAt }) => {
+        const canonical = supersededArchiveKey?.(key);
+        if (canonical && (legacy.get(canonical)?.updatedAt ?? -Infinity) < updatedAt) {
+          legacy.set(canonical, { key, updatedAt });
+        }
         const source = sourcesByPath.get(key);
         if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
           quarterGaps.add(key);
@@ -514,6 +524,7 @@ export async function executeUsageCostWorker(
     .filter(
       ([key, source]) =>
         forkRecount?.has(key) ||
+        legacy.has(key) ||
         quarterGaps.has(key) ||
         (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
     )
@@ -547,7 +558,7 @@ export async function executeUsageCostWorker(
         selectedSources.map(([, source]) => source),
         access,
       );
-  const filesByPath = new Map(files.map((file) => [file.filePath, file]));
+  const filesByPath = selectUsageCostSources(files, (file) => file.filePath);
   const livePaths = new Set(sourcesByPath.keys());
   for (const [filePath] of selectedSources) {
     livePaths.delete(filePath);
@@ -555,13 +566,8 @@ export async function executeUsageCostWorker(
   for (const file of files) {
     livePaths.add(file.filePath);
   }
-  const supersededArchiveKey = createSupersededArchiveKeyResolver([
-    ...files,
-    ...deferredSources.map(([filePath, source]) => ({ ...source, filePath })),
-  ]);
   const unreadable = new Map<string, unknown>();
   const retainedArchiveKeys = new Set<string>();
-  const missingArchiveRollups = new Map<string, string>();
   const remaining: typeof files = [];
   let changed = false;
   const pruner = createUsageCostRollupPruner((batch) =>
@@ -579,20 +585,8 @@ export async function executeUsageCostWorker(
       }
     }
   };
-  let hasSupersededArchives = false;
   if (!operation.sessionFiles) {
-    await prune({
-      include: ({ key }) => {
-        if (livePaths.has(key)) {
-          return false;
-        }
-        if (supersededArchiveKey(key)) {
-          hasSupersededArchives = true;
-          return false;
-        }
-        return true;
-      },
-    });
+    await prune({ include: ({ key }) => !livePaths.has(key) && !supersededArchiveKey?.(key) });
     await pruner.flush();
   }
   const ordered = [...filesByPath.values()].toSorted(
@@ -650,7 +644,7 @@ export async function executeUsageCostWorker(
   for (const file of ordered) {
     const { filePath, sourcePath } = file;
     const recount = forkRecount?.has(filePath) === true;
-    const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs;
+    const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs && !legacy.has(filePath);
     if (old && !quarterGaps.has(filePath) && !recount) {
       continue;
     }
@@ -667,13 +661,7 @@ export async function executeUsageCostWorker(
     ) {
       quarterGaps.add(filePath);
     }
-    const archivePrefix =
-      file.kind === "jsonl" && filePath !== sourcePath
-        ? resolveSessionArchiveReadPathPrefix(sourcePath)
-        : undefined;
-    if (operation.sessionFiles && archivePrefix && !row) {
-      missingArchiveRollups.set(filePath, archivePrefix);
-    }
+    const archive = file.kind === "jsonl" && filePath !== sourcePath;
     const envelope = row && decodeEnvelope(row);
     const invalid = rebuildByPath.get(filePath);
     let rebuild =
@@ -745,7 +733,7 @@ export async function executeUsageCostWorker(
     }
     await host("refresh-session", {
       sessionFile: filePath,
-      ...(archivePrefix ? { sourcePath } : {}),
+      ...(archive ? { sourcePath } : {}),
     });
     let previous: UsageCostRollupEntry | undefined;
     let priorPartitions: UsageCostPartition[] = [];
@@ -795,15 +783,8 @@ export async function executeUsageCostWorker(
         throw error;
       }
       unreadable.set(file.sourcePath, error);
-      const kept =
-        row ??
-        (archivePrefix &&
-          (
-            await readPage({
-              archive: { prefix: archivePrefix, currentKey: filePath },
-              first: true,
-            })
-          ).rows[0]);
+      const prior = legacy.get(filePath);
+      const kept = row ?? (prior && (await readMetadata(prior.key)));
       const keptEnvelope = kept && decodeEnvelope(kept);
       const carried = kept && keptEnvelope && (await loadRollupEntry(kept, keptEnvelope)).entry;
       const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
@@ -851,7 +832,7 @@ export async function executeUsageCostWorker(
     pendingBytes += value.byteLength + retainedBytes;
     pending.push({
       key: file.filePath,
-      ...(archivePrefix && !unreadable.has(sourcePath) ? { sourcePath } : {}),
+      ...(archive && !unreadable.has(sourcePath) ? { sourcePath } : {}),
       value,
       blob,
       updatedAt: entry.scannedAt,
@@ -902,13 +883,7 @@ export async function executeUsageCostWorker(
   const remainingPaths = new Set(remaining.map((file) => file.filePath));
   const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
   const canPruneArchive = (key: string) => !retainedArchiveKeys.has(key) && !unscanned.has(key);
-  if (operation.sessionFiles) {
-    for (const [currentKey, prefix] of missingArchiveRollups) {
-      if (canPruneArchive(currentKey)) {
-        await prune({ archive: { prefix, currentKey } });
-      }
-    }
-  } else if (hasSupersededArchives) {
+  if (legacy.size && supersededArchiveKey) {
     await prune({
       include: ({ key }) => {
         const current = supersededArchiveKey(key);
