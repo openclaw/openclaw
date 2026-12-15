@@ -168,6 +168,7 @@ function coverageTask(row, modelIndex, pluginId) {
     return facts[key] == null ? "provider" : "model";
   };
   const decision = task === "decision" && !legacy ? facts.inference?.decision : undefined;
+  const limits = legacy ? facts.capabilities : decision?.limits;
   return {
     ...row,
     pluginId,
@@ -182,7 +183,7 @@ function coverageTask(row, modelIndex, pluginId) {
       chat: facts.inference?.chat,
       decisionInput: decision?.input,
       decisionReasoning: pick(decision?.reasoning, "modes", "default"),
-      inputTokenScope: legacy ? facts.capabilities?.inputTokenScope : undefined,
+      ...pick(limits, "maxInputTokens", "inputTokenScope"),
       questionTypes: decision?.questions
         ? Object.keys(decision.questions)
         : facts.capabilities?.questionTypes,

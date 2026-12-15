@@ -84,7 +84,7 @@ it("keeps task routes separate from aliases, discovery, auth and media registrat
   ]);
 });
 
-it("keeps decision reasoning and legacy token scope separate from model reasoning", () => {
+it("keeps declared decision reasoning and token limits separate from chat", () => {
   const manifest = {
     id: "demo",
     modelCatalog: {
@@ -96,7 +96,12 @@ it("keeps decision reasoning and legacy token scope separate from model reasonin
               reasoning: true,
               inference: {
                 chat: true,
-                decision: { protocol: "typed", input: ["text"], reasoning: { modes: ["auto"] } },
+                decision: {
+                  protocol: "typed",
+                  input: ["text"],
+                  reasoning: { modes: ["auto"] },
+                  limits: { maxInputTokens: 16384, inputTokenScope: "encoded-question" },
+                },
               },
             },
             {
@@ -115,7 +120,11 @@ it("keeps decision reasoning and legacy token scope separate from model reasonin
       },
     },
     decisionModels: [
-      { provider: "local", id: "encoder", capabilities: { inputTokenScope: "encoded-question" } },
+      {
+        provider: "local",
+        id: "encoder",
+        capabilities: { maxInputTokens: 512, inputTokenScope: "encoded-question" },
+      },
       {
         provider: "local",
         id: "classifier",
@@ -127,14 +136,22 @@ it("keeps decision reasoning and legacy token scope separate from model reasonin
   const [chat, dual, typed, encoder, classifier] = modelTaskRows;
   expect(chat.facts.reasoning).toBe(true);
   expect(chat.facts.decisionReasoning).toBeUndefined();
+  expect(chat.facts.maxInputTokens).toBeUndefined();
+  expect(chat.facts.inputTokenScope).toBeUndefined();
   expect(dual.facts.reasoning).toBe(true);
   expect(dual.facts.decisionReasoning).toStrictEqual({ modes: ["auto"] });
+  expect(dual.facts.maxInputTokens).toBe(16384);
+  expect(dual.facts.inputTokenScope).toBe("encoded-question");
+  expect(typed.facts.maxInputTokens).toBeUndefined();
+  expect(typed.facts.inputTokenScope).toBeUndefined();
   expect(typed.facts.reasoning).toBeUndefined();
   expect(typed.facts.decisionReasoning).toStrictEqual({
     modes: ["auto", "off", "on"],
     default: "off",
   });
   expect(encoder.facts.inputTokenScope).toBe("encoded-question");
+  expect(encoder.facts.maxInputTokens).toBe(512);
+  expect(classifier.facts.maxInputTokens).toBeUndefined();
   expect(classifier.facts.inputTokenScope).toBe("state-plus-each-criterion");
   expect(classifier.facts.decisionReasoning).toBeUndefined();
 });

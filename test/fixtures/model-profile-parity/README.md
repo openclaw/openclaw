@@ -68,7 +68,9 @@ manifest path and then declaration order.
   `facts.decisionReasoning` from `inference.decision.reasoning`, with the
   declared `modes` and optional `default`. An omitted default stays absent
   even for a single mode.
-  Legacy rows retain `capabilities.inputTokenScope` as `facts.inputTokenScope`.
+  Decision rows retain `facts.maxInputTokens` and `facts.inputTokenScope` from
+  `inference.decision.limits` or legacy `capabilities`. Neither is inferred
+  from a chat context window.
 - `providerRows` groups each manifest's provider registrations, catalog
   defaults (including utility models and auth scope), discovery, configured
   endpoint discovery and upstream catalog references by provider ID.
