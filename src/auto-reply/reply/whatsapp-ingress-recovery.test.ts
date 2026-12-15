@@ -55,6 +55,7 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
         initialLimit: number;
         limit: number;
         onlyBob: boolean;
+        blockRecovered?: boolean;
         mapping?: "unchanged" | "removed" | "changed";
       },
       editScenario?: "remapped" | "retry-checkpoint",
@@ -384,6 +385,32 @@ describe("WhatsApp ingress recovery into model input", () => {
       }
     },
   );
+
+  it("keeps unread history once after before_agent_run blocks a recovered question", async () => {
+    const prompts: string[] = [];
+    await requeueWhatsAppQuestion(
+      stateDir,
+      async (ctx, opts, restart) => {
+        const run = await prepareRun(ctx, opts);
+        if (!restart) {
+          return capturePendingGroupHistory(run);
+        }
+        prompts.push(promptFor(run));
+        return {
+          beforeAgentRunBlocked: ctx.MessageSid === "ask",
+          queuedFinal: true,
+          counts: { tool: 0, block: 0, final: 1 },
+        };
+      },
+      { initialLimit: 20, limit: 20, onlyBob: false, blockRecovered: true },
+    );
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toContain("The delivery is Thursday.");
+    expect(prompts[1]).toContain("Remind me @123?");
+    expect(prompts[1]?.match(/The delivery is Thursday\./g) ?? []).toHaveLength(1);
+    expect(prompts[1]).not.toContain("Which day");
+    expect(prompts[2]).not.toContain("Thursday");
+  });
 
   it.each([
     ["tightened sender policy", 20, 20, true, undefined],

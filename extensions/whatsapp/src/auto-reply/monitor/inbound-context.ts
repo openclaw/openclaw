@@ -41,44 +41,27 @@ const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistory
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  visibility: ContextVisibilityOptions,
+  authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
-  saved?: GroupHistorySnapshot,
 ) {
-  const scope = JSON.stringify([key, visibility.authDir]);
+  const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
   if (!owner) {
     owner = { id: Symbol("whatsapp-group-history"), sources: new WeakMap(), windows: new Map() };
     historyOwners.set(histories, owner);
   }
   const { id, sources, windows } = owner;
-  const senders = new WeakMap<HistoryEntry, readonly string[]>();
-  function bind(entry: HistoryEntry, source: GroupHistoryEntry, senderIds: readonly string[]) {
-    sources.set(entry, source);
-    senders.set(entry, senderIds);
-    return entry;
-  }
-  entries.forEach((entry, i) => bind(entry, visible[i]!.entry, visible[i]!.senderIds));
-  const restored =
-    saved &&
-    resolveVisibleWhatsAppGroupHistory({
-      ...visibility,
-      history: saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
-        sender,
-        timestamp,
-        messageId: parts.at(-1)?.id,
-        media: mediaType ? [{ contentType: mediaType }] : undefined,
-        ...joinGroupText(parts),
-        batchedMessages: parts.map((part) => ({ ...part })),
-        senderJid: senderIds.find((value) => value.includes("@")),
-      })),
-    }).map(({ entry, senderIds }) => bind(entry, entry, senderIds));
+  const senders = new WeakMap(
+    entries.map((entry, i) => {
+      sources.set(entry, visible[i]!.entry);
+      return [entry, visible[i]!.senderIds] as const;
+    }),
+  );
   return {
     owner: id,
     key: scope,
     senders,
-    restored: restored && { entries: restored, truncated: saved?.truncated },
     parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
     retainQueuedRows(
       pending: PendingWindow,
@@ -109,6 +92,18 @@ export function groupHistoryScope(
       };
     },
   };
+}
+
+export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEntry[] {
+  return saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
+    sender,
+    timestamp,
+    id: parts.at(-1)?.id,
+    media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...joinGroupText(parts),
+    batchedMessages: parts.map((part) => ({ ...part })),
+    senderJid: senderIds.find((value) => value.includes("@")),
+  }));
 }
 
 function matchesGroupHistoryEdit(

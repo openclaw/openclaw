@@ -188,7 +188,7 @@ export type GetReplyOptions = {
     includesSender: (senderIds: readonly string[]) => boolean;
     capture?: (snapshot: GroupHistorySnapshot) => Promise<void>;
     parts?: (entry: HistoryEntry) => readonly GroupHistoryPart[] | undefined;
-    restored?: { entries: HistoryEntry[]; truncated?: true };
+    truncated?: boolean;
   };
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   groupThreadReplyFormatter?: (

@@ -40,6 +40,7 @@ export async function requeueWhatsAppQuestion(
     initialLimit: number;
     limit: number;
     onlyBob: boolean;
+    blockRecovered?: boolean;
     mapping?: "unchanged" | "removed" | "changed";
   },
   editScenario?: "remapped" | "retry-checkpoint",
@@ -81,8 +82,8 @@ export async function requeueWhatsAppQuestion(
         senderJid: `${sender}@s.whatsapp.net`,
         selfJid: "123@s.whatsapp.net",
       },
-      wasMentioned: id === "ask",
-      group: { mentions: { jids: id === "ask" ? ["123@s.whatsapp.net"] : [] } },
+      wasMentioned: id.startsWith("ask"),
+      group: { mentions: { jids: id.startsWith("ask") ? ["123@s.whatsapp.net"] : [] } },
       admission: {
         conversation: { kind: "group", id: group },
         sender: { id: `+${sender}` },
@@ -158,7 +159,10 @@ export async function requeueWhatsAppQuestion(
         } else {
           await handler(attachWhatsAppIngressLifecycle(msg, lifecycle));
         }
-        return { kind: raw.key.id === "edit" ? "completed" : "deferred" };
+        return {
+          kind:
+            raw.key.id === "edit" || (restart && policy?.blockRecovered) ? "completed" : "deferred",
+        };
       },
     });
     try {
@@ -245,6 +249,12 @@ export async function requeueWhatsAppQuestion(
         continue;
       }
       expect(onError).not.toHaveBeenCalled();
+      if (restart && policy?.blockRecovered) {
+        expect(await queue.listClaims()).toEqual([]);
+        await handler(inbound("ask-next", "Remind me @123?", "222"));
+        await handler(inbound("ask-again", "Anything else @123?", "222"));
+        continue;
+      }
       const claims = await queue.listClaims();
       expect(claims).toHaveLength(1);
       if (policy) {

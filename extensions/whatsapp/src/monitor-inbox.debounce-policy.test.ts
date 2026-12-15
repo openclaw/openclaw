@@ -211,7 +211,6 @@ it.each(["single", "broadcast"])(
               ctx.MessageSid,
               ctx.RawBody,
               ctx.InboundHistory ?? [],
-              history.restored,
             ]);
             await replyOptions!.turnAdoptionLifecycle?.onAdopted();
             if (broadcast && ctx.AgentId === "alice") {
@@ -253,7 +252,7 @@ it.each(["single", "broadcast"])(
     const agent = route === "broadcast" ? "alice" : "main";
     expect({ arrivals: arrivals.toSorted(), recovered, followups }).toEqual({
       arrivals: ["missing", "original"],
-      recovered: [[agent, "original", "Friday @123", [], { entries: [] }]],
+      recovered: [[agent, "original", "Friday @123", []]],
       followups: route === "broadcast" ? [["alice", [], undefined]] : [],
     });
   },

@@ -46,17 +46,17 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
       {
         ChatType: "group",
         ReplyToBody: "quote-" + senderId,
-        InboundHistory: recovered ? [] : entries,
+        InboundHistory: entries,
       },
       undefined,
       undefined,
       {
         owner,
         key,
-        rowCount: recovered ? 0 : entries.length,
+        rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
-        restored: recovered ? { entries, truncated: true } : undefined,
+        truncated: recovered,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         capture: async (history) => {
           captured = history;

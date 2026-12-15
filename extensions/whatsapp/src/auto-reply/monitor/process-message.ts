@@ -36,6 +36,7 @@ import {
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
+  restoreGroupHistory,
   snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
@@ -217,16 +218,16 @@ export async function processMessage(params: {
     groupAllowFrom: [...inboundPolicy.groupAllowFrom],
     authDir: account.authDir,
   };
-  const visibleRows =
-    conversationKind === "group"
-      ? historyLimit > 0
-        ? resolveVisibleWhatsAppGroupHistory({
-            history: historySnapshot?.entries ?? [],
-            ...historyVisibility,
-          }).slice(-historyLimit)
-        : []
-      : undefined;
-
+  const eligibleRows =
+    conversationKind === "group" && historyLimit > 0
+      ? resolveVisibleWhatsAppGroupHistory({
+          history: admittedGroupHistory
+            ? restoreGroupHistory(admittedGroupHistory)
+            : (historySnapshot?.entries ?? []),
+          ...historyVisibility,
+        })
+      : [];
+  const visibleRows = conversationKind === "group" ? eligibleRows.slice(-historyLimit) : undefined;
   const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
@@ -433,17 +434,30 @@ export async function processMessage(params: {
       preflight: () => ({ admission: turnAdmission }),
       onFinalize: async (result) => {
         await ingressHistory?.settled();
-        if (
-          historySnapshot &&
-          result.dispatched &&
-          turnAdmission.kind === "dispatch" &&
-          !result.dispatchResult.commandReply &&
-          !result.dispatchResult.queueCapRejected &&
-          !result.dispatchResult.collaborativeSteeringRefused &&
-          !result.dispatchResult.beforeAgentRunBlocked
-        ) {
-          historySnapshot.markConsumed();
+        if (!result.dispatched || turnAdmission.kind !== "dispatch") {
+          return;
         }
+        const dispatch = result.dispatchResult;
+        if (
+          dispatch.commandReply ||
+          dispatch.queueCapRejected ||
+          dispatch.collaborativeSteeringRefused ||
+          dispatch.beforeAgentRunBlocked
+        ) {
+          if (
+            admittedGroupHistory &&
+            visibleGroupHistory?.length &&
+            params.groupHistory === undefined
+          ) {
+            const current = params.groupHistories.get(params.groupHistoryKey) ?? [];
+            params.groupHistories.set(
+              params.groupHistoryKey,
+              [...visibleGroupHistory, ...current].slice(-historyLimit),
+            );
+          }
+          return;
+        }
+        historySnapshot?.markConsumed();
       },
       resolveTurn: () => {
         const { finalize, ...replyPlan } = createWhatsAppReplyPlan({
@@ -500,11 +514,14 @@ export async function processMessage(params: {
                     ...groupHistoryScope(
                       params.groupHistories,
                       params.groupHistoryKey,
-                      historyVisibility,
+                      account.authDir,
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
-                      admittedGroupHistory,
                     ),
+                    truncated:
+                      admittedGroupHistory &&
+                      historyLimit > 0 &&
+                      (admittedGroupHistory.truncated || eligibleRows.length > historyLimit),
                     limit: historyLimit,
                     capture: ingressHistory
                       ? (history) => {

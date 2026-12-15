@@ -615,26 +615,14 @@ export function buildInboundUserContext(
           includesSender: pending.includesSender,
           capture: pending.capture,
           own: [],
-          ownTruncated: window > 0 && truncated ? true : undefined,
+          ownTruncated: window > 0 && (truncated || pending.truncated) ? true : undefined,
           carried: [],
           spare: Math.max(0, window - boundedHistory.length),
         }
       : undefined;
-  let historyLines: string[] = [];
-  let history = boundedHistory;
-  let restoredTruncated = false;
-  const restored = !hasHistory ? pending?.restored : undefined;
-  if (restored && pendingGroupHistory && pending && window !== undefined) {
-    const visible = restored.entries.filter(
-      (entry) => pending.senders.has(entry) && pending.includesSender(pending.senders.get(entry)!),
-    );
-    history = window > 0 ? visible.slice(-window) : [];
-    restoredTruncated = window > 0 && (restored.truncated || visible.length > window);
-    pendingGroupHistory.ownTruncated = restoredTruncated || undefined;
-    pendingGroupHistory.spare = Math.max(0, window - history.length);
-  }
-  if (history.length > 0 && !chatWindowCoversHistory) {
-    historyLines = history.flatMap((entry, index) => {
+  const restoredTruncated = pendingGroupHistory?.ownTruncated && pending?.truncated;
+  if ((boundedHistory.length > 0 || restoredTruncated) && !chatWindowCoversHistory) {
+    const historyLines = boundedHistory.flatMap((entry, index) => {
       const mediaTypes = [
         ...new Set(
           entry.media?.flatMap((media) => {
@@ -666,7 +654,13 @@ export function buildInboundUserContext(
         return line + " " + formatContextJson(context);
       };
       const line = formatLine(entry.body);
-      if (line && pendingGroupHistory && pending && window && index >= history.length - window) {
+      if (
+        line &&
+        pendingGroupHistory &&
+        pending &&
+        window &&
+        index >= boundedHistory.length - window
+      ) {
         const senderIds = pending.senders.get(entry)!;
         pendingGroupHistory.own.push({
           line,
@@ -691,20 +685,20 @@ export function buildInboundUserContext(
       }
       return line ? [line] : [];
     });
-  }
-  if (historyLines.length > 0 || restoredTruncated) {
-    const historyText = [
-      markInboundContextLabel(historyLabel),
-      ...(restoredTruncated
-        ? ["[Earlier visible messages omitted at this turn's history limit.]"]
-        : []),
-      ...historyLines,
-    ].join("\n");
-    blocks.push(historyText);
-    if (pendingGroupHistory?.retainQueuedRows) {
-      pendingGroupHistory.ownBlock = historyText;
+    if (historyLines.length > 0 || restoredTruncated) {
+      const historyText = [
+        markInboundContextLabel(historyLabel),
+        ...(restoredTruncated
+          ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+          : []),
+        ...historyLines,
+      ].join("\n");
+      blocks.push(historyText);
+      if (pendingGroupHistory?.retainQueuedRows) {
+        pendingGroupHistory.ownBlock = historyText;
+      }
+      hasHistory = true;
     }
-    hasHistory = true;
   }
 
   const activeGoalContext = formatActiveGoalContext(sessionEntry);
