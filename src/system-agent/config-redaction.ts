@@ -450,8 +450,8 @@ function isConfigRecordDestination(
   return isConfigSchemaPureRecordPath(metadata.schema, parts);
 }
 
-function describeConfigStringReferences(value: string): string | undefined {
-  if (parseEnvTemplateSecretRef(value)) {
+function describeConfigStringReferences(value: string, allowShorthand = false): string | undefined {
+  if ((allowShorthand || value.startsWith("${")) && parseEnvTemplateSecretRef(value)) {
     return value;
   }
   const references = scanEnvTemplateTokens(value)
@@ -557,7 +557,13 @@ export function describeSystemAgentConfigApproval(
         return value;
       }
     }
-    if (!recordDestination && typeof value === "string" && parseEnvTemplateSecretRef(value)) {
+    if (
+      !recordDestination &&
+      typeof value === "string" &&
+      (value.startsWith("${") ||
+        (value.startsWith("$") && resolveConfigSecretTargetByPath(parts))) &&
+      parseEnvTemplateSecretRef(value)
+    ) {
       return value;
     }
     if (classifyConfigPath(parts, metadata) === "url" && typeof value !== "string") {
@@ -576,7 +582,10 @@ export function describeSystemAgentConfigApproval(
     }
     if (sensitive) {
       return typeof value === "string"
-        ? (describeConfigStringReferences(value) ?? "<redacted>")
+        ? (describeConfigStringReferences(
+            value,
+            value.startsWith("$") && resolveConfigSecretTargetByPath(parts) !== null,
+          ) ?? "<redacted>")
         : "<redacted>";
     }
     if (
@@ -703,14 +712,20 @@ function hasSensitiveSegmentPrefix(
   return false;
 }
 
+function isCoreConfigContainerKey(path: readonly string[], index: number, key: string): boolean {
+  return (
+    path[index - 1] === key &&
+    classifyConfigSchemaPathSegment(
+      getBaseConfigRedactionMetadata().schema,
+      path.slice(0, index - 1),
+      key,
+    ) === "property"
+  );
+}
+
 function isHeaderConfigContainerKey(path: readonly string[], index: number): boolean {
   return (
-    (path[index - 1] === "headers" &&
-      classifyConfigSchemaPathSegment(
-        getBaseConfigRedactionMetadata().schema,
-        path.slice(0, index - 1),
-        "headers",
-      ) === "property") ||
+    isCoreConfigContainerKey(path, index, "headers") ||
     (index === 3 && path[0] === "gateway" && path[1] === "remote" && path[2] === "edgeAuth")
   );
 }
@@ -723,9 +738,13 @@ function isSensitiveConfigContainerKey(path: readonly string[], index: number): 
 }
 
 function hasSensitiveContainerAssignment(path: readonly string[], index: number): boolean {
+  const environmentKey =
+    isCoreConfigContainerKey(path, index, "env") ||
+    (index === 2 && path[0] === "env" && path[1] === "vars");
+  const headerKey = isHeaderConfigContainerKey(path, index);
   return (
-    (isSensitiveConfigContainerKey(path, index) && /[=\s]|:\s/.test(path[index] ?? "")) ||
-    (isHeaderConfigContainerKey(path, index) && !isValidHttpHeaderName(path[index] ?? ""))
+    ((environmentKey || headerKey) && /[=\s]|:\s/.test(path[index] ?? "")) ||
+    (headerKey && !isValidHttpHeaderName(path[index] ?? ""))
   );
 }
 

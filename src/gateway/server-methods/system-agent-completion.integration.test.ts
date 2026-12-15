@@ -431,10 +431,14 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
           context.systemAgentApprovalManager = manager;
           context.hasExecApprovalClients = () => true;
           const requested = createDeferred();
+          const resolved = vi.fn();
           let applied = false;
           context.broadcast = (event, payload) => {
             if (event === "openclaw.approval.requested") {
               requested.resolve();
+            }
+            if (event === "openclaw.approval.resolved") {
+              resolved(payload);
             }
             if (
               event === "openclaw.approval.resolved" &&
@@ -595,6 +599,17 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
                     expect(await readValue()).toEqual(
                       change.outcome === "apply" ? change.expected : original,
                     );
+                    if (change.outcome === "writer-reject") {
+                      expect(result.details).toMatchObject({
+                        reply: expect.stringContaining("Config validation failed"),
+                      });
+                      expect(resolved).toHaveBeenCalledWith(
+                        expect.objectContaining({
+                          decision: "allow-once",
+                          applicationStatus: "not-applied",
+                        }),
+                      );
+                    }
                     if (change.outcome === "apply") {
                       expect(result.details).toMatchObject({
                         reply: expect.stringContaining(

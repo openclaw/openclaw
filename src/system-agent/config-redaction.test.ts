@@ -633,6 +633,22 @@ describe("configuration approval evidence", () => {
     });
   });
 
+  it("keeps literal dollar-prefixed credentials hidden outside SecretInput destinations", () => {
+    const literal = "$EXAMPLE_PASSWORD";
+    expect(configSet("mcp.servers.docs.args", ["--password", literal])).toEqual({
+      description: 'set config mcp.servers.docs.args to ["--password","<redacted>"]',
+    });
+    expect(configSet("mcp.servers.docs.headers.Authorization", literal)).toEqual({
+      description: 'set config mcp.servers.docs.headers.Authorization to "<redacted>"',
+    });
+    expect(configSet("gateway.auth.token", literal)).toEqual({
+      description: `set config gateway.auth.token to ${JSON.stringify(literal)}`,
+    });
+    expect(configSet("mcp.servers.docs.headers.Authorization", "${EXAMPLE_PASSWORD}")).toEqual({
+      description: 'set config mcp.servers.docs.headers.Authorization to "${EXAMPLE_PASSWORD}"',
+    });
+  });
+
   it.each([
     "mcp.servers.docs.args",
     "nodeHost.mcp.servers.docs.args",
@@ -779,6 +795,10 @@ describe("configuration approval evidence", () => {
                     type: "object",
                     additionalProperties: { type: "string" },
                   },
+                  env: {
+                    type: "object",
+                    additionalProperties: { type: "string" },
+                  },
                 },
               },
               uiHints: { payload: { sensitive: true }, "ordinary.id": { sensitive: true } },
@@ -849,6 +869,14 @@ describe("configuration approval evidence", () => {
           configSet("channels.proofchat.headers", { "section/title": "Visible title" }),
         ).toEqual({
           description: 'set config channels.proofchat.headers to {"section/title":"Visible title"}',
+        });
+        const roomPath = 'channels.proofchat.env["Room One"]';
+        expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(roomPath)).toBe(false);
+        expect(configSet(roomPath, "occupied")).toEqual({
+          description: `set config ${roomPath} to "occupied"`,
+        });
+        expect(configSet("channels.proofchat.env", { "Room One": "occupied" })).toEqual({
+          description: 'set config channels.proofchat.env to {"Room One":"occupied"}',
         });
       },
       { config, trustConfigIdentity: true },
