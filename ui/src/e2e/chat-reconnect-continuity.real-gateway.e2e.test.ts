@@ -97,7 +97,7 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
   const sent: Frame[] = [];
   const received: Frame[] = [];
   const gate = createDeferred();
-  let current: WebSocketRoute | undefined;
+  let current: { socket: WebSocketRoute; server: WebSocketRoute } | undefined;
   let offline = false;
   let connections = 0;
   let modelPatchId: string | undefined;
@@ -108,8 +108,8 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
     if (offline) {
       await gate.promise;
     }
-    current = socket;
     const server = socket.connectToServer();
+    current = { socket, server };
     socket.onMessage((message) => {
       const frame: Frame = JSON.parse(message.toString());
       if (interruptModelChange && frame.method === "sessions.patch" && frame.params?.model) {
@@ -139,12 +139,15 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
     get connections() {
       return connections;
     },
-    disconnect() {
+    async disconnect() {
       if (!current) {
         throw new Error("No browser socket");
       }
       offline = true;
-      return current.close({ code: 1012, reason: "fixture browser link loss" });
+      const { server, socket } = current;
+      const loss = { code: 3999, reason: "fixture browser link loss" };
+      await server.close(loss);
+      await socket.close(loss);
     },
     reconnect: () => gate.resolve(),
   };
@@ -328,6 +331,7 @@ suite.define(() => {
     const selected = "Review the revised agenda.";
     const sibling = "Then send me the action items.";
     const active = "Draft a meeting summary.";
+    const partial = "I am drafting the summary.";
     const replied = "The agenda is ready.";
     const last = "Here are your action items.";
     const dir = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1" ? suite.artifactDir : undefined;
@@ -380,8 +384,8 @@ suite.define(() => {
           await composer.fill(active);
           await send.click();
           await expect.poll(provider.requests, { timeout: 15_000 }).toBe(original.index);
-          await original.append("I am drafting the summary.");
-          await assistant("I am drafting the summary.").waitFor();
+          await original.append(partial);
+          await assistant(partial).waitFor();
           await composer.fill(sibling);
           await exactButton(page, "Queue message").click();
           const row = pane.locator(".chat-queue__item", { hasText: sibling });
@@ -439,9 +443,16 @@ suite.define(() => {
             aborts: requests("chat.abort").length,
             sends: prompts().length,
             providerCalls: provider.requests() - original.index + 1,
+            partialCopies: await assistant(partial).count(),
             remaining: (await readOutboxQueue(page)).length,
           };
-          expect(summary).toEqual({ aborts: 1, sends: 3, providerCalls: 3, remaining: 0 });
+          expect(summary).toEqual({
+            aborts: 1,
+            sends: 3,
+            providerCalls: 3,
+            partialCopies: 1,
+            remaining: 0,
+          });
           const transcript = await pane.locator(".chat-group.user").allTextContents();
           expect(transcript).toEqual(
             [active, selected, sibling].map((prompt) => expect.stringContaining(prompt)),
