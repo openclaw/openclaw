@@ -596,6 +596,13 @@ export function createAgentDatabaseNativeGeneration(
       assertCallerCurrent?.();
       signal?.throwIfAborted();
     };
+    // A generation opened against an absent path cannot lend that creation
+    // authority to a peer. On a later turn its published file is an existing
+    // target: the peer opens only that exact physical identity via the primary.
+    const publishedCreatedFile =
+      creatingIdentity?.key.startsWith("path:") &&
+      preparationPublished &&
+      nativeIdentity?.nativeLocation === creatingIdentity.canonicalPath;
     const finishPreparation = preparationPublished ? undefined : sharedPreparation.retain();
     const publication = finishPreparation
       ? sharedPreparation.follow(source, assertOperationCurrent)
@@ -653,7 +660,7 @@ export function createAgentDatabaseNativeGeneration(
       createIfMissing &&
       nativeIdentity &&
       !purpose &&
-      !creatingIdentity &&
+      (!creatingIdentity || publishedCreatedFile) &&
       !creationClaim &&
       (sessionPeer || canOpenPostgresSessionPeer(preparedStore))
     ) {

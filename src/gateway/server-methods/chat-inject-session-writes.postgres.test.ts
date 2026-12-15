@@ -851,3 +851,184 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {
     ).toEqual([{ event_id: r!.messageId }]);
   }, 60_000);
 });
+
+// The synchronous replaceSessionEntrySync fixture has an already-existing agent file.
+// Exercise the generation that sessions.create itself opens on a fresh store instead.
+describe.skipIf(!mixedAgentConnection)("Gateway-created PostgreSQL agent store", () => {
+  useMixedAgentPair("postgres", "postgres");
+  it(
+    "admits disjoint injects after creating the store while a same-session read waits",
+    { timeout: 60_000 },
+    async ({ annotate, signal }) => {
+      const { createGatewaySession } = await import("../session-create-service.js");
+      const { chatHandlers } = await import("./chat.js");
+      const { createDirectChatContext } =
+        await import("../server-chat.agent-events.test-helpers.js");
+      const { getDatabaseEngineInput } = await import("../../infra/database-engine/context.js");
+      const cfg = { agents: { entries: { main: {} } } };
+      const context = createDirectChatContext({
+        getRuntimeConfig: () => cfg,
+        broadcast: () => {},
+        nodeSendToSession: () => {},
+      });
+      const guard = () => signal.throwIfAborted();
+      const open = async (key: string) => {
+        const r = await createGatewaySession({
+          key,
+          agentId: "main",
+          cfg,
+          getCurrentConfig: context.getRuntimeConfig,
+          commandSource: "webchat",
+          creation: { via: "operator" },
+          requestingOperatorScopes: ["operator.admin"],
+          commitGuard: guard,
+        });
+        if (!r.ok) {
+          throw new Error(r.error.message);
+        }
+        return { key: r.key, id: r.entry.sessionId };
+      };
+      const inject = async (key: string, message: string) => {
+        const params = { sessionKey: key, message };
+        let id: string | undefined;
+        await chatHandlers["chat.inject"]!({
+          req: { type: "req", id: randomUUID(), method: "chat.inject", params },
+          params,
+          context,
+          client: null,
+          isWebchatConnect: () => false,
+          signal,
+          sessionMutationCommitGuard: guard,
+          respond(ok, payload, error) {
+            if (!ok || !isRecord(payload) || typeof payload.messageId !== "string") {
+              throw new Error(error?.message ?? "Missing inject receipt");
+            }
+            id = payload.messageId;
+          },
+        });
+        if (!id) {
+          throw new Error("Inject returned without a receipt");
+        }
+        return id;
+      };
+      const prefix = "agent:main:sw_" + randomUUID().replaceAll("-", "").slice(0, 12);
+      const a = await open(prefix + "-a"),
+        seedA = await inject(a.key, "seed A");
+      const b = await open(prefix + "-b"),
+        seedB = await inject(b.key, "seed B");
+      const { resolveOpenClawAgentSqlitePath } =
+        await import("../../state/openclaw-agent-db.paths.js");
+      const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      expect(a.id).not.toBe(b.id);
+      const namespaces = await withObserver(
+        async (db) =>
+          (
+            await db.query<{ table_schema: string }>(
+              "SELECT table_schema FROM information_schema.tables WHERE table_name='transcript_event_identities' AND starts_with(table_schema,$1)",
+              [getDatabaseEngineInput("agent")?.schemaPrefix],
+            )
+          ).rows,
+      );
+      expect(namespaces).toHaveLength(1);
+      const namespace = namespaces[0]!.table_schema;
+      expect(namespace).toMatch(/^[a-z0-9_]+$/);
+      const schema = '"' + namespace + '"';
+      const row = (session_id: string, event_id: string, seq: number) => ({
+        session_id,
+        event_id,
+        seq,
+      });
+      const rows = () =>
+        withObserver(
+          async (db) =>
+            (
+              await db.query<ReturnType<typeof row>>(
+                `SELECT i.session_id,i.event_id,e.seq::int FROM ${schema}.transcript_event_identities i JOIN ${schema}.transcript_events e USING(session_id,seq) WHERE i.session_id=ANY($1::text[]) AND e.message_role='assistant' ORDER BY array_position($1::text[],i.session_id), e.seq`,
+                [[a.id, b.id]],
+              )
+            ).rows,
+        );
+      expect(await rows()).toEqual([row(a.id, seedA, 1), row(b.id, seedB, 1)]);
+      const gate = new Client({ connectionString: mixedAgentConnection });
+      await gate.connect();
+      const pending: Promise<string>[] = [];
+      const start = (write: Promise<string>) => {
+        pending.push(write);
+        void write.catch(() => {});
+      };
+      let a2Settled = false;
+      try {
+        await gate.query("BEGIN");
+        const pid = (
+          await gate.query<{ pid: number }>(
+            `SELECT pg_backend_pid() AS pid FROM ${schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
+            [a.id],
+          )
+        ).rows[0]!.pid;
+        start(inject(a.key, "first A"));
+        await expect
+          .poll(
+            () =>
+              withObserver(
+                async (db) =>
+                  (
+                    await db.query(
+                      "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                      [pid],
+                    )
+                  ).rowCount,
+              ),
+            { timeout: 10_000 },
+          )
+          .toBe(1);
+        start(
+          inject(a.key, "next A").finally(() => {
+            a2Settled = true;
+          }),
+        );
+        await expect
+          .poll(
+            () =>
+              agentDatabaseWriteAdmissionState.queues
+                .get(storePath)
+                ?.pending.some(
+                  (t) =>
+                    t.keys?.has("pg-session-key:" + a.key) &&
+                    t.sharedKeys?.has("board") &&
+                    t.sharedKeys.has("transcript"),
+                ),
+            { timeout: 8_000 },
+          )
+          .toBe(true);
+        start(inject(b.key, "independent B"));
+        await expect
+          .poll(async () => (await rows()).filter((r) => r.session_id === b.id).length, {
+            timeout: 8_000,
+          })
+          .toBe(2);
+        const held = await rows();
+        const bid = await pending[2]!;
+        expect(held).toEqual([row(a.id, seedA, 1), row(b.id, seedB, 1), row(b.id, bid, 2)]);
+        expect(a2Settled).toBe(false);
+        await annotate(JSON.stringify({ phase: "before-release", bid, a2Settled, held }));
+      } finally {
+        try {
+          await gate.query("ROLLBACK");
+        } finally {
+          await gate.end();
+          await Promise.allSettled(pending);
+        }
+      }
+      const [a1, a2, b1] = await Promise.all(pending);
+      const final = await rows();
+      expect(final).toEqual([
+        row(a.id, seedA, 1),
+        row(a.id, a1!, 2),
+        row(a.id, a2!, 3),
+        row(b.id, seedB, 1),
+        row(b.id, b1!, 2),
+      ]);
+      await annotate(JSON.stringify({ phase: "after-release", a1, a2, b1, final }));
+    },
+  );
+});
