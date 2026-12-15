@@ -310,7 +310,7 @@ export async function settleSessionEventTurn(params: {
         jobId: automation.job.id,
         runStartedAt,
         conversation: automation.resultConversation,
-        payloads: labelCronDeliveryPayloads(payloads, automation.job),
+        payloads: labelCronDeliveryPayloads(payloads, automation.job, params.config),
         signal: params.signal,
         deliveryAttemptFence,
       });
