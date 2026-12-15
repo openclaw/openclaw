@@ -1849,13 +1849,12 @@ function Format-OpenClawGitWrapper {
 function Publish-TextFileAtomically {
     param(
         [string]$Path,
-        [string]$Contents
+        [byte[]]$Contents
     )
     $directory = Split-Path -Parent $Path
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $temporaryPath = Join-Path $directory (".openclaw-wrapper-" + [guid]::NewGuid().ToString("N") + ".cmd")
-    $encoding = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($temporaryPath, $Contents, $encoding)
+    [System.IO.File]::WriteAllBytes($temporaryPath, $Contents)
     try {
         if (Test-Path -LiteralPath $Path) {
             # PowerShell passes $null to a .NET string parameter as "", which File.Replace rejects as a backup path.
@@ -2289,7 +2288,7 @@ function Install-OpenClawFromGit {
     }
     $cmdPath = Join-Path $binDir "openclaw.cmd"
     $cmdContents = Format-OpenClawGitWrapper -EntryPath $entryPath
-    Publish-TextFileAtomically -Path $cmdPath -Contents $cmdContents
+    Publish-TextFileAtomically -Path $cmdPath -Contents ([Text.Encoding]::UTF8.GetBytes($cmdContents))
 
     if (Add-ToUserPath $binDir) {
         Write-Host "[!] Added $binDir to user PATH (restart terminal if command not found)" -ForegroundColor Yellow
@@ -2642,6 +2641,7 @@ function Switch-OpenClawToGit {
     $restoreNpm = $true
     $gitBin = [IO.Path]::Combine($env:USERPROFILE, ".local", "bin")
     $gitWrapper = Join-Path $gitBin "openclaw.cmd"
+    $previousGitBytes = $null
     $newWrapper = -not (Test-Path -LiteralPath $gitWrapper)
     try {
         try {
@@ -2698,6 +2698,8 @@ function Switch-OpenClawToGit {
             Write-Host "[!] Move the unrecognized command file $gitWrapper aside before retrying." -ForegroundColor Yellow
             Fail-Install
             return
+        } elseif (!$newWrapper) {
+            $previousGitBytes = [IO.File]::ReadAllBytes($gitWrapper)
         }
         $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
         if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
@@ -2723,6 +2725,7 @@ function Switch-OpenClawToGit {
             } finally {
                 $env:Path = $processPath
             }
+            $previousGitBytes = $null
             if ($npmLookupFailed) {
                 try { $prefix = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath) } catch { $prefix = $null }
                 $candidates = if ($prefix) { $prefix } else {
@@ -2749,6 +2752,9 @@ function Switch-OpenClawToGit {
                 $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
             }
         } catch {
+            if ($previousGitBytes -and (Test-PreviousGitWrapper -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir))) {
+                Publish-TextFileAtomically -Path $gitWrapper -Contents $previousGitBytes
+            }
             $recovery = if ($previousNpmRoot) { " Keeping the previous npm install." } else { "" }
             Write-Host "[!] $($_.Exception.Message)$recovery" -ForegroundColor Red
             Fail-Install

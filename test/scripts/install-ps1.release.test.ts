@@ -580,6 +580,12 @@ try {
             $script:SavedNodeFails = $true
             $null = Main
             if ($script:InstallExitCode -ne 1 -or (Test-Path $gitWrapper) -or -not (Test-Path $npmEntry)) { throw 'Saved Node failure lost npm' }
+            $previous = Format-OpenClawGitWrapper -EntryPath (Join-Path $root 'original/dist/entry.js')
+            [IO.File]::WriteAllText($gitWrapper, $previous)
+            $script:InstallExitCode = 0
+            $null = Main
+            if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($gitWrapper) -cne $previous) { throw 'Failed verification displaced the working Git wrapper' }
+            Remove-Item -LiteralPath $gitWrapper
             $script:SavedNodeFails = $false
             $script:InstallExitCode = 0
             $shadow = Join-Path $root 'openclaw.cmd'
