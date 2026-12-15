@@ -122,6 +122,34 @@ it.each(["article", "main"] as const)(
   },
 );
 
+it("keeps connection guidance when the deadline fires before the browser page attaches", async () => {
+  vi.useFakeTimers();
+  const attach = heldAction<Awaited<ReturnType<typeof session.getPageForTargetId>>>();
+  const innerText = vi.fn(async () => "late text");
+  const mainFrame = {};
+  const page = {
+    mainFrame: () => mainFrame,
+    on: vi.fn(),
+    off: vi.fn(),
+    locator: () => ({ first: () => ({ innerText }) }),
+  };
+  session.getPageForTargetId.mockImplementationOnce(async () => await attach.run());
+  const pending = readText(target);
+  const assertion = expect(pending).rejects.toMatchObject({
+    name: "Error",
+    message: "Page text extraction timed out after 20000ms",
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    await assertion;
+  } finally {
+    attach.resolve(page);
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
+  expect(innerText).not.toHaveBeenCalled();
+});
+
 it("maps a deadline-aborted selector read to a structured operation failure", async () => {
   vi.useFakeTimers();
   installTextPage(
