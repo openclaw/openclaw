@@ -183,7 +183,6 @@ it.each([
 
 it("does not claim an unavailable request was routed when the model is unknown", async () => {
   const { container } = publishedComposer({
-    messages: [],
     providerPolicyNotice: { runId: "r", seq: 1, state: "unavailable" },
   });
   await waitForSolid(() =>
