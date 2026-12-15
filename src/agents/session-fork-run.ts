@@ -980,13 +980,11 @@ export async function forkSessionLatestTurn<T>(
     config: cfg,
     source,
     tools: input.tools,
-    ...(input.optionalTools ? { optionalTools: input.optionalTools } : {}),
+    optionalTools: input.optionalTools,
     model,
     workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
     requester,
-    ...(input.runtimePluginToolGrant
-      ? { runtimePluginToolGrant: input.runtimePluginToolGrant }
-      : {}),
+    runtimePluginToolGrant: input.runtimePluginToolGrant,
   });
   assertCurrent();
   if (!prepared) {
@@ -1005,24 +1003,22 @@ export async function forkSessionLatestTurn<T>(
           resolveEffectiveSessionReadOnly({
             participationCeiling: input.operatorAuthority?.participationCeiling,
           }),
-        ...(input.images ? { images: input.images } : {}),
-        ...(input.onBlockReply ? { onBlockReply: input.onBlockReply } : {}),
-        ...(input.blockReplyChunking ? { blockReplyChunking: input.blockReplyChunking } : {}),
-        ...(input.blockReplyBreak ? { blockReplyBreak: input.blockReplyBreak } : {}),
+        images: input.images,
+        onBlockReply: input.onBlockReply,
+        blockReplyChunking: input.blockReplyChunking,
+        blockReplyBreak: input.blockReplyBreak,
         tools: prepared.tools,
-        ...(prepared.optionalTools ? { optionalTools: prepared.optionalTools } : {}),
+        optionalTools: prepared.optionalTools,
         runId: input.runId,
         owner: input.owner,
-        ...(input.concurrentOwner ? { concurrentOwner: true as const } : {}),
-        ...(input.toolRefusalNote ? { toolRefusalNote: input.toolRefusalNote } : {}),
+        concurrentOwner: input.concurrentOwner,
+        toolRefusalNote: input.toolRefusalNote,
         model,
         workspaceDir: prepared.workspaceDir,
         requester,
-        ...(input.runtimePluginToolGrant
-          ? { runtimePluginToolGrant: input.runtimePluginToolGrant }
-          : {}),
+        runtimePluginToolGrant: input.runtimePluginToolGrant,
         timeoutMs: input.timeoutMs,
-        ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
+        maxTokens: input.maxTokens,
         abortSignal: input.abortSignal,
         assertCallerCurrent: assertCurrent,
         onSourceAdmitted: (entry) => {

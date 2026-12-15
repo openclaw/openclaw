@@ -120,7 +120,7 @@ async function materializeSideForkRuntimeModel(
       workspaceDir,
       metadataSnapshot: params.preparedModelRuntime.metadataSnapshot,
       model: params.model,
-      ...(params.forceResolve !== undefined ? { forceResolve: params.forceResolve } : {}),
+      forceResolve: params.forceResolve,
       resolveModel: ({ config, authProfileId, authProfileMode }) =>
         resolveModelAsync(params.provider, params.modelId, agentDir, config, {
           abortSignal: params.abortSignal,

@@ -72,6 +72,8 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
 
 const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
 const { SessionForkNoContextError } = await import("./session-fork-run.js");
+const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
+  await import("./embedded-agent-runner/cli-backend-dispatch-eligibility.js");
 
 const sideQuestion = (cfg: OpenClawConfig = {}) =>
   runSessionSideFork({
@@ -154,6 +156,29 @@ describe("runSessionSideFork", () => {
       cliBackends.mockReturnValue([]);
       cliExecutionProvider.mockReturnValue(undefined);
       sessionAuthSelection.mockResolvedValue(undefined);
+    }
+  });
+
+  it("agrees with CLI dispatch when a directly registered provider has a CLI alias", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
+    cliBackends.mockReturnValue([
+      { id: "fixture-cli" },
+      { id: "fixture", subscriptionAuthDispatch: true },
+    ]);
+    cliExecutionProvider.mockReturnValue("fixture-cli");
+    try {
+      await expect(sideQuestion()).resolves.toEqual({ text: "ok" });
+      await expect(
+        resolveEmbeddedCliBackendDispatchEligibilityAsync({
+          provider: "fixture",
+          model: "model",
+          preparedAuthStore: { version: 1, profiles: {} },
+        }),
+      ).resolves.toEqual({ provider: "fixture" });
+    } finally {
+      cliBackends.mockReturnValue([]);
+      cliExecutionProvider.mockReturnValue(undefined);
     }
   });
 

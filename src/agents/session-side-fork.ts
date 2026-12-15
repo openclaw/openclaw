@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveSessionFilePathCore, resolveSessionFilePathOptions } from "../config/sessions.js";
-import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
@@ -13,6 +11,7 @@ import {
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
+import { resolveCliBackendForDispatch } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
@@ -30,7 +29,6 @@ import type {
   AgentHarnessImplementation,
   AgentHarnessSideQuestionParamsV2,
 } from "./harness/types.js";
-import { resolveCliRuntimeExecutionProvider } from "./model-runtime-aliases.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { preparedModelRuntimeConfigsMatch } from "./prepared-model-runtime.js";
 import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress.js";
@@ -85,21 +83,13 @@ async function findUndeclaredCliBackend(
     sessionKey: params.sessionKey,
     isNewSession: params.isNewSession,
   });
-  const ids = new Set(
-    [
-      params.provider,
-      resolveCliRuntimeExecutionProvider({
-        provider: params.provider,
-        cfg: params.cfg,
-        agentId: params.agentId,
-        modelId: params.model,
-        authProfileId: authSelection?.profileId,
-      }),
-    ].flatMap((id) => (id ? [normalizeProviderId(id)] : [])),
-  );
-  const backend = resolveRuntimeCliBackends("metadata").find((entry) =>
-    ids.has(normalizeProviderId(entry.id)),
-  );
+  const backend = resolveCliBackendForDispatch({
+    provider: params.provider,
+    model: params.model,
+    agentId: params.agentId,
+    authProfileId: authSelection?.profileId,
+    config: params.cfg,
+  });
   return backend && !backend.subscriptionAuthDispatch ? backend.id : undefined;
 }
 
@@ -183,22 +173,18 @@ export async function runSessionSideFork(
       owner: params.owner,
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt,
-      ...(sideQuestion ? { toolRefusalNote: SIDE_QUESTION_TOOL_REFUSAL_NOTE } : {}),
-      ...(params.images?.length ? { images: params.images } : {}),
+      toolRefusalNote: sideQuestion ? SIDE_QUESTION_TOOL_REFUSAL_NOTE : undefined,
+      images: params.images,
       ...blocks.runInput,
       tools: params.tools,
       ...(params.forkModel === "latest-turn"
         ? {}
         : {
-            currentModel: {
-              provider: params.provider,
-              model: params.model,
-              ...(auth ? { auth } : {}),
-            },
+            currentModel: { provider: params.provider, model: params.model, auth },
           }),
-      ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
-      ...(params.concurrentOwner ? { concurrentOwner: true as const } : {}),
-      ...(params.requester ? { requester: params.requester } : {}),
+      optionalTools: params.optionalTools,
+      concurrentOwner: params.concurrentOwner,
+      requester: params.requester,
       operatorAuthority: params.operatorAuthority,
       runId: params.authorityRunId,
       timeoutMs,
@@ -340,20 +326,6 @@ export async function runSessionSideFork(
       return harness;
     };
     const harness = await prepareHarness(params.provider, params.model);
-    let runtimeSelection: Awaited<ReturnType<typeof resolveRuntimeModel>> | undefined;
-    const resolveRuntimeSelection = async () => {
-      if (!runtimeSelection) {
-        runtimeSelection = await resolveRuntimeModel({
-          ...params,
-          abortSignal: params.opts?.abortSignal,
-          agentId: sessionAgentId,
-          harnessId: harness.id,
-          harnessAuthBootstrap: harness.authBootstrap,
-          preparedModelRuntime,
-        });
-      }
-      return runtimeSelection;
-    };
     const runHarnessSideFork = async (
       selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,
@@ -592,13 +564,7 @@ export async function runSessionSideFork(
         } satisfies AgentHarnessSideQuestionParamsV2;
         let result: Awaited<ReturnType<NonNullable<AgentHarness["runSideQuestion"]>>>;
         try {
-          placement.assertCurrent();
-          params.assertCurrent?.();
-          assertOperatorModelAllowed(params.operatorAuthority, {
-            provider: runtimeModel.provider,
-            model: runtimeModel.id,
-          });
-          getProviderAuthAuthority(runtimeModel)?.();
+          assertSideQuestionCurrent();
           result = await selectedHarness.runSideQuestion(sideParams);
         } finally {
           host.close();
@@ -630,10 +596,17 @@ export async function runSessionSideFork(
         preparedRunAdmission.close();
       }
     };
+    const selection = await resolveRuntimeModel({
+      ...params,
+      abortSignal: params.opts?.abortSignal,
+      agentId: sessionAgentId,
+      harnessId: harness.id,
+      harnessAuthBootstrap: harness.authBootstrap,
+      preparedModelRuntime,
+    });
     if (harness.runSideQuestion) {
-      return await runHarnessSideFork(harness, await resolveRuntimeSelection());
+      return await runHarnessSideFork(harness, selection);
     }
-    const selection = await resolveRuntimeSelection();
     const runtimeHarness = await prepareHarness(selection.model.provider, selection.model.id);
     if (runtimeHarness.runSideQuestion) {
       return await runHarnessSideFork(runtimeHarness, selection);
