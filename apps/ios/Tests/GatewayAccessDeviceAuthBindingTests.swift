@@ -339,7 +339,7 @@ struct GatewayAccessDeviceAuthBindingTests {
         ]) {
             model.setScenePhase(.active)
             model.applyGatewayConnectConfig(config)
-            func disconnect() async {
+            @MainActor func disconnect() async {
                 model.disconnectGateway()
                 await model.waitForGatewaySessionResetIfNeeded()
             }
