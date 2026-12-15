@@ -88,7 +88,9 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     ensureLoaded: () => context.runtimeConfig.ensureLoaded(),
     config: () => resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),
     update: (patch: Parameters<CloudWorkerConfigSave["update"]>[0]) => save.update(patch),
-    async save(options: Omit<Parameters<CloudWorkerConfigSave["save"]>[2], "canDispatch">) {
+    async save(
+      options: Omit<Parameters<CloudWorkerConfigSave["save"]>[2], "canDispatch" | "canPresent">,
+    ) {
       const scope = gateway.capture();
       const runtimeConfig = context.runtimeConfig;
       if (!scope || !editable()) {
@@ -98,6 +100,7 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
       const current = presentation();
       const pending = save.save(runtimeConfig, isCurrent, {
         ...options,
+        canPresent: () => current.retired === lifetime.promise,
         canDispatch: () =>
           isCurrent() && canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin"),
       });

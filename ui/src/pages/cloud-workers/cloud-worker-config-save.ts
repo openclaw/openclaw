@@ -1,6 +1,7 @@
 import { t } from "../../i18n/index.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { showToast } from "../../lib/toast.ts";
 
 type SaveState = { busy: boolean; error: string | null; notice: string | null };
 
@@ -23,11 +24,15 @@ export class CloudWorkerConfigSave {
       ) => { patch: Record<string, unknown>; replacePaths?: string[] } | { error: string };
       note: string;
       canDispatch: () => boolean;
+      canPresent: () => boolean;
       failed: () => string;
+      notStarted: () => string;
       success: () => string;
     },
   ): Promise<boolean> {
     this.update({ busy: true, error: null, notice: null });
+    let pending = true;
+    let reported = false;
     try {
       const patched = await runtimeConfig.patchFromSnapshot((base) => {
         const built = options.build(base);
@@ -39,6 +44,14 @@ export class CloudWorkerConfigSave {
                 ...(built.replacePaths ? { replacePaths: built.replacePaths } : {}),
                 note: options.note,
                 canDispatch: options.canDispatch,
+                reportStartRefusal: () => {
+                  if (!pending || !isCurrent() || !options.canPresent()) {
+                    return false;
+                  }
+                  showToast({ severity: "error", message: options.notStarted() });
+                  reported = true;
+                  return true;
+                },
               },
             };
       });
@@ -46,7 +59,9 @@ export class CloudWorkerConfigSave {
         return false;
       }
       if (!patched) {
-        this.update({ error: runtimeConfig.state.lastError ?? options.failed() });
+        if (!reported) {
+          this.update({ error: runtimeConfig.state.lastError ?? options.failed() });
+        }
         return false;
       }
       this.update({ notice: options.success() });
@@ -57,6 +72,7 @@ export class CloudWorkerConfigSave {
       }
       return false;
     } finally {
+      pending = false;
       if (isCurrent()) {
         this.update({ busy: false });
       }

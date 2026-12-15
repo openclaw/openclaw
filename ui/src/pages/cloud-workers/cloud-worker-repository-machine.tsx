@@ -43,6 +43,7 @@ function RepositoryMachine(props: RepositoryMachineProps) {
       build: (base) => buildCloudWorkerRepositoryProfilePatch(base, target, profileId),
       note: `cloud environments: change machine for ${target}`,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.repositoryNotStarted"),
       success: () => {
         setEditing(false);
         return t("cloudWorkersPage.settingsSaved");

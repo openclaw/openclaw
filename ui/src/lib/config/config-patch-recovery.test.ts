@@ -314,6 +314,52 @@ describe("config patch recovery", () => {
       }
     },
   );
+  it("keeps earlier recovery when a snapshot action handles its own start refusal", async () => {
+    const server = createPatchServer();
+    let id = 0;
+    const notes: string[] = [];
+    const transport = configServerTransport(
+      async (frame) => {
+        if (frame.method === "config.patch") {
+          const { note } = frame.params as { note: string };
+          notes.push(note);
+          if (notes.length <= 2) {
+            return {
+              ok: false,
+              error: {
+                code: "UNAVAILABLE",
+                retryable: true,
+                message: notes.length === 1 ? "Earlier outcome unknown" : "Could not start",
+                details: notes.length === 2 ? { reason: "request-start-timeout" } : undefined,
+              },
+            };
+          }
+        }
+        return { ok: true, payload: await server.request(frame.method, frame.params) };
+      },
+      () => String(++id),
+    );
+    transport.start();
+    const request: GatewayBrowserClient["request"] = (method, params) =>
+      transport.request(method, params);
+    const { state, runtimeConfig } = await createRecoveryCapability(request);
+    const reportStartRefusal = vi.fn(() => true);
+    await expect(
+      runtimeConfig.patchFromSnapshot(() => ({ options: disableFeature })),
+    ).resolves.toBe(false);
+    expectFeedback(state, "error", "Earlier outcome unknown");
+    await expect(
+      runtimeConfig.patchFromSnapshot(() => ({
+        options: { raw: { count: 2 }, note: "Cloud action", reportStartRefusal },
+      })),
+    ).resolves.toBe(false);
+    expect(reportStartRefusal).toHaveBeenCalledExactlyOnceWith();
+    expectFeedback(state, "error", "Earlier outcome unknown");
+    await expect(runtimeConfig.retry()).resolves.toBe(true);
+    expect(notes).toEqual(["Disable feature", "Cloud action", "Disable feature"]);
+    await expectStoredConfig(server, { count: 1, enabled: false });
+  });
+
   it("clears a scalar patch conflict after refresh and a successful Workshop retry", async () => {
     const server = createPatchServer();
     const { runtimeConfig, state } = await createRecoveryCapability(server.request);

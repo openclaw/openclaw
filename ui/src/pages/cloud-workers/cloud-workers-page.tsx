@@ -232,6 +232,7 @@ export function CloudWorkersPage() {
       build: (base) => buildCloudWorkerUpsertPatch(base, draft, editingId),
       note: `cloud workers: ${editingId ? "update" : "add"} ${profileId}`,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.profileSaveNotStarted"),
       success: () => {
         dismissEditor();
         return t("cloudWorkersPage.profileSaved");
@@ -271,6 +272,8 @@ export function CloudWorkersPage() {
       build: (base) => buildCloudWorkerDeletePatch(base, profile.id),
       note: `cloud workers: delete ${profile.id}`,
       failed: () => t("cloudWorkersPage.errors.deleteFailed"),
+      notStarted: () =>
+        t("cloudWorkersPage.errors.profileDeleteNotStarted", { profile: profile.id }),
       success: () => {
         if (view.editor?.kind === "edit" && view.editor.profileId === profile.id) {
           dismissEditor();
