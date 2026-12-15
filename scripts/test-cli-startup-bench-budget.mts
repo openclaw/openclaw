@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import { collectFailedSamples } from "./bench-cli-startup.ts";
 import { booleanFlag, intFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { budgetFloatFlag, readBudgetEnvNumber } from "./lib/budget-number-args.mts";
 import { reportLimitViolations } from "./lib/check-limits.mts";
@@ -208,6 +209,16 @@ function indexCases(report: unknown) {
   );
 }
 
+type SavedSuite = Parameters<typeof collectFailedSamples>[0];
+
+function savedSampleFailures(report: unknown): string[] {
+  const primary = isRecord(report) ? report.primary : undefined;
+  if (!isRecord(primary) || !Array.isArray(primary.cases)) {
+    return [];
+  }
+  return collectFailedSamples(primary as unknown as SavedSuite);
+}
+
 const baseline = readJsonFile(opts.baseline);
 const current = readJsonFile(resolveCurrentReportPath());
 const baselineCases = indexCases(baseline);
@@ -217,6 +228,11 @@ const matchedBaselineCaseIds = [...baselineCases.keys()].filter((id) => currentC
 
 let failed = false;
 const limitViolations: string[] = [];
+
+for (const failure of savedSampleFailures(current)) {
+  console.error(`[test-cli-startup-bench-budget] ${failure}`);
+  failed = true;
+}
 
 try {
   cliStartupExecutionMode(isRecord(current) ? current.primary : undefined);
@@ -261,22 +277,6 @@ if (
     `[test-cli-startup-bench-budget] no current cases matched the baseline for preset ${opts.preset}`,
   );
   failed = true;
-}
-
-for (const currentCase of currentCases.values()) {
-  const samples = currentCase.samples ?? [];
-  if (samples.length === 0) {
-    console.error(`[test-cli-startup-bench-budget] ${currentCase.name} has no measured samples.`);
-    failed = true;
-  }
-  if (samples.some((sample) => sample.timedOut === true)) {
-    console.error(`[test-cli-startup-bench-budget] ${currentCase.name} timed out.`);
-    failed = true;
-  }
-  if (samples.some((sample) => sample.maxRssMb == null)) {
-    console.error(`[test-cli-startup-bench-budget] ${currentCase.name} did not report max RSS.`);
-    failed = true;
-  }
 }
 
 if (!opts.skipBaseline) {
@@ -333,18 +333,6 @@ for (const currentCase of currentCases.values()) {
   const contract = currentCase.contract;
   if (!contract) {
     continue;
-  }
-
-  const badSample = (currentCase.samples ?? []).find(
-    (sample) => sample.timedOut === true || sample.exitCode !== 0 || sample.signal != null,
-  );
-  if (badSample) {
-    console.error(
-      `[test-cli-startup-bench-budget] ${currentCase.name} exited ${String(
-        badSample.timedOut === true ? "timeout" : (badSample.signal ?? badSample.exitCode),
-      )}; response contract requires a clean exit.`,
-    );
-    failed = true;
   }
 
   if (!opts.skipResponseBudgets) {
