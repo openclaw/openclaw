@@ -48,7 +48,24 @@ it.each([
       ...support.BUNDLE_ARTIFACT,
       ...build,
     });
-    await support.seedBootstrapping(environmentId);
+    const intent = await environments.createIntent({
+      environmentId,
+      providerId: "fake",
+      profileId: "development",
+      profileSnapshot: { settings: { region: "test" }, executionMode: "remote-exec" },
+      provisionOperationId: `provision:${environmentId}`,
+    });
+    await environments.transition({ environmentId, from: intent.state, to: "provisioning" });
+    await environments.transition({
+      environmentId,
+      from: "provisioning",
+      to: "bootstrapping",
+      patch: {
+        leaseId: `lease:${environmentId}`,
+        sshEndpoint: support.SSH_ENDPOINT,
+        sharedHost: false,
+      },
+    });
     await environments.transition({
       environmentId,
       from: "bootstrapping",

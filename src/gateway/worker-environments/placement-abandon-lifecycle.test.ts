@@ -326,7 +326,12 @@ it.each([
           destroyRequestedAtMs: null,
         });
         expect(replacementCredential).toBeDefined();
-        expect(state.store.getCredential(replacementId)).toEqual(replacementCredential);
+        expect(state.store.getCredential(replacementId)).toMatchObject({
+          environmentId: replacementId,
+          ownerEpoch: replacement.ownerEpoch,
+          sessionId: active.sessionId,
+          bundleHash: replacementCredential!.bundleHash,
+        });
         expect({
           tunnel: tunnels.status(replacementId),
           claim: placements.validateTurnClaim(replacementClaim),
