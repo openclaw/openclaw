@@ -1400,12 +1400,16 @@ var isNodeWorkerComputerInput = (() => {
             value.params !== null &&
             !Array.isArray(value.params) &&
             "action" in value.params &&
+            "refWidth" in value.params &&
             "displayFrameId" in value.params &&
             "x" in value.params &&
             "y" in value.params &&
             Object.getOwnPropertyNames(value.params).every(
               (unique_66, unique_67) => External[68].test(unique_66) || !1,
             ) &&
+            (Object.getOwnPropertyNames(value.params).length === 0 ||
+              ((!("fromX" in value.params) || "fromY" in value.params) &&
+                (!("fromY" in value.params) || "fromX" in value.params))) &&
             typeof value.params.action == "string" &&
             value.params.action === "highlight" &&
             (value.params.executionId === void 0 ||
@@ -1420,13 +1424,11 @@ var isNodeWorkerComputerInput = (() => {
                   typeof value.params.screenIndex == "bigint"
                 ) ||
                   value.params.screenIndex >= 0))) &&
-            (value.params.refWidth === void 0 ||
-              !("refWidth" in value.params) ||
-              (Number.isInteger(value.params.refWidth) &&
-                (!(
-                  Number.isFinite(value.params.refWidth) || typeof value.params.refWidth == "bigint"
-                ) ||
-                  value.params.refWidth >= 1))) &&
+            Number.isInteger(value.params.refWidth) &&
+            (!(
+              Number.isFinite(value.params.refWidth) || typeof value.params.refWidth == "bigint"
+            ) ||
+              value.params.refWidth >= 1) &&
             typeof value.params.displayFrameId == "string" &&
             (value.params.displayFrameId.length >= 2 ||
               (value.params.displayFrameId.length >= 1 &&

@@ -79,15 +79,7 @@ function buildComputerToolSchema(
       ? "get_accessibility_tree"
       : "Accessibility observations";
   return Type.Object({
-    action: stringEnum(
-      actions.includes("screenshot") ? [...actions, "take_control"] : actions,
-      actions.includes("highlight")
-        ? {
-            description:
-              "Use highlight with coordinate and frameId to briefly circle a control without clicking. Add text for a label or startCoordinate for an arrow.",
-          }
-        : {},
-    ),
+    action: stringEnum(actions.includes("screenshot") ? [...actions, "take_control"] : actions),
     ...(targetScope !== "session"
       ? {
           ...gatewayCallOptionSchemaProperties(),

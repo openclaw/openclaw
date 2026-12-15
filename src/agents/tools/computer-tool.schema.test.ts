@@ -135,6 +135,7 @@ describe("createComputerTool v2 execution", () => {
     });
     const tool = createComputerTool({ pairedNodeComputerUse: availability?.prepared });
     expect(readActionEnum(tool)).toContain("highlight");
+    expect(tool.description).toMatch(/\bhighlight\b/);
     const frameId = readFrameId(await tool.execute("shot", { action: "screenshot" }));
     const mark = {
       action: "highlight",
@@ -634,7 +635,7 @@ describe("createComputerTool schema", () => {
       ["screenshot", "left_click"],
       { targets: ["screen"], deliveryModes: ["foreground"], observations: ["image"] },
       /desktop coordinates/,
-      /get_window_state|accessibility|elementRef|background_unavailable/,
+      /get_window_state|accessibility|elementRef|background_unavailable|highlight/,
     ],
     [
       "background windows",

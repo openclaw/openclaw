@@ -109,8 +109,9 @@ Screenshots are kept **model-only**: they are never auto-delivered to the chat c
 
 ### Point out a control on the desktop
 
-With Peekaboo on macOS, ask the agent to show you where to click. The agent can
-circle a control, draw an arrow toward it and add a short explanation. You can
+With Peekaboo on macOS, ask the agent to show you where to click while you
+watch. It can circle a control, point to it with an arrow and add a short
+explanation. When you ask it to do the task, it acts directly. You can
 click through the drawing and keep using the app. A new highlight replaces the
 previous one. Each highlight disappears after eight seconds.
 

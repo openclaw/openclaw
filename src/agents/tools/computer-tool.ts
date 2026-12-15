@@ -289,10 +289,13 @@ export function createComputerTool(options?: {
           COMPUTER_TOOL_ACTIONS.includes(action) || preparedPairedActions.actions.includes(action),
       )
     : COMPUTER_TOOL_ACTIONS;
-  const parameterSchema = createComputerToolSchema(
-    availableActions(options?.transport?.computerUse?.actions ?? initialPairedActions),
-    targetScope,
+  const initialActions = availableActions(
+    options?.transport?.computerUse?.actions ?? initialPairedActions,
   );
+  const parameterSchema = createComputerToolSchema(initialActions, targetScope);
+  const desktopGuidance = initialActions.includes("highlight")
+    ? "Desktop clicks use `coordinate: [x, y]` and `frameId` from `screenshot`. Only when someone watching asks where to click, use `highlight` with those fields to circle it instead. Optional `text` adds a label and `startCoordinate` adds an arrow. "
+    : "";
   let capabilityNotice: string | undefined;
   let opQueue: Promise<unknown> = Promise.resolve();
   const serialize = (
@@ -423,7 +426,7 @@ export function createComputerTool(options?: {
     executionMode: "sequential",
     repeatable: { actions: ["screenshot", "wait"] },
     interruptible: (args) => isRecord(args) && args.action === "wait",
-    description: buildComputerToolDescription(initialCapabilities, targetScope),
+    description: desktopGuidance + buildComputerToolDescription(initialCapabilities, targetScope),
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,
     execute: (toolCallId, args, signal) => {

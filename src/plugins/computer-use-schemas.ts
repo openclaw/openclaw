@@ -69,9 +69,10 @@ export const COMPUTER_ESCALATION_REASONS = [
 const COMPUTER_RESOURCE_HANDLE_PATTERN =
   "^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
+const referenceWidth = Type.Integer({ minimum: 1 });
 const optionalScreenFields = {
   screenIndex: Type.Optional(Type.Integer({ minimum: 0 })),
-  refWidth: Type.Optional(Type.Integer({ minimum: 1 })),
+  refWidth: Type.Optional(referenceWidth),
 };
 
 const optionalReferenceFields = {
@@ -300,15 +301,19 @@ export const ComputerActParamsSchema = Type.Union([
     delayMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000 })),
     stopOnError: Type.Optional(Type.Boolean()),
   }),
-  actionObject(["highlight"], {
-    ...optionalScreenFields,
-    displayFrameId: Type.String({ minLength: 1 }),
-    x: Type.Number({ minimum: 0 }),
-    y: Type.Number({ minimum: 0 }),
-    fromX: Type.Optional(Type.Number({ minimum: 0 })),
-    fromY: Type.Optional(Type.Number({ minimum: 0 })),
-    text: Type.Optional(Type.String()),
-  }),
+  Type.With(
+    actionObject(["highlight"], {
+      screenIndex: optionalScreenFields.screenIndex,
+      refWidth: referenceWidth,
+      displayFrameId: Type.String({ minLength: 1 }),
+      x: Type.Number({ minimum: 0 }),
+      y: Type.Number({ minimum: 0 }),
+      fromX: Type.Optional(Type.Number({ minimum: 0 })),
+      fromY: Type.Optional(Type.Number({ minimum: 0 })),
+      text: Type.Optional(Type.String()),
+    }),
+    { dependentRequired: { fromX: ["fromY"], fromY: ["fromX"] } },
+  ),
 ]);
 
 const COMPUTER_ACT_RESULT_MAX_ELEMENTS = 2_000;

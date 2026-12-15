@@ -98,6 +98,17 @@ describe("Computer Use wire contract", () => {
     },
   );
 
+  it("requires a reference width and both or neither arrow coordinates for highlights", () => {
+    const target = { action: "highlight", displayFrameId: "frame-1", x: 250, y: 60 };
+    const circle = { ...target, refWidth: 1280 };
+    expect(parseComputerActParamsJSON(JSON.stringify(circle))).toEqual(circle);
+    for (const input of [target, { ...circle, fromX: 100 }, { ...circle, fromY: 200 }]) {
+      expect(() => parseComputerActParamsJSON(JSON.stringify(input))).toThrow(
+        "COMPUTER_INVALID_REQUEST",
+      );
+    }
+  });
+
   it("projects the canonical screen.snapshot result", () => {
     const result = {
       format: "jpeg",

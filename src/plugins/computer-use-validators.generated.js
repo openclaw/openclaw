@@ -1636,12 +1636,16 @@ var validateComputerActParams = (() => {
           value !== null &&
           !Array.isArray(value) &&
           "action" in value &&
+          "refWidth" in value &&
           "displayFrameId" in value &&
           "x" in value &&
           "y" in value &&
           Object.getOwnPropertyNames(value).every(
             (unique_64, unique_65) => External[65].test(unique_64) || !1,
           ) &&
+          (Object.getOwnPropertyNames(value).length === 0 ||
+            ((!("fromX" in value) || "fromY" in value) &&
+              (!("fromY" in value) || "fromX" in value))) &&
           typeof value.action == "string" &&
           value.action === "highlight" &&
           (value.executionId === void 0 ||
@@ -1652,11 +1656,9 @@ var validateComputerActParams = (() => {
             (Number.isInteger(value.screenIndex) &&
               (!(Number.isFinite(value.screenIndex) || typeof value.screenIndex == "bigint") ||
                 value.screenIndex >= 0))) &&
-          (value.refWidth === void 0 ||
-            !("refWidth" in value) ||
-            (Number.isInteger(value.refWidth) &&
-              (!(Number.isFinite(value.refWidth) || typeof value.refWidth == "bigint") ||
-                value.refWidth >= 1))) &&
+          Number.isInteger(value.refWidth) &&
+          (!(Number.isFinite(value.refWidth) || typeof value.refWidth == "bigint") ||
+            value.refWidth >= 1) &&
           typeof value.displayFrameId == "string" &&
           (value.displayFrameId.length >= 2 ||
             (value.displayFrameId.length >= 1 && CodePointCount(value.displayFrameId) >= 1)) &&
