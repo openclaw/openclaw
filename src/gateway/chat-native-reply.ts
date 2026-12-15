@@ -1,13 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { cliNativeReplyKey } from "../agents/cli-runner/assistant-identity.js";
+import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
-import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 
 export const nativeReplySource = Symbol("native reply source");
 
+export type NativeReplySnapshot = {
+  text: string;
+  [nativeReplySource]?: AgentAssistantSourceReceipt["nativeReplies"];
+};
+
 export function nativeReplyPrefix(
-  snapshot: InFlightRunSnapshot,
+  snapshot: NativeReplySnapshot,
   page: unknown[] | SerializedJsonArray,
 ) {
   const receipts = snapshot[nativeReplySource];
