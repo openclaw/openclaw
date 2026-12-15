@@ -24,8 +24,8 @@ import {
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { resolveUpdateNoticeDetails } from "./control-ui-shared.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
+import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
   recordUpdateRunNoticeSkipped,

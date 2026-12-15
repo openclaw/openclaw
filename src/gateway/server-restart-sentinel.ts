@@ -30,7 +30,6 @@ import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from 
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { resolveUpdateNoticeDetails } from "./control-ui-shared.js";
 import { deliverQueuedGeneratedMediaCompletion } from "./server-restart-sentinel-agent-delivery.js";
 import {
   deliverRestartSentinelNotice,
@@ -45,6 +44,7 @@ import { recordLatestUpdateRestartSentinel } from "./server-update-sentinel.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 import { runStartupTasks, type StartupTask } from "./startup-tasks.js";
+import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,

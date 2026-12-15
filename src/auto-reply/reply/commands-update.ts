@@ -4,7 +4,7 @@ import {
   getInProcessGatewayToolContext,
 } from "../../agents/tools/in-process-gateway.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
-import { resolveUpdateNoticeDetails } from "../../gateway/control-ui-shared.js";
+import { resolveUpdateNoticeDetails } from "../../gateway/update-run-notice-links.js";
 import {
   DEFAULT_UPDATE_TIMEOUT_MS,
   summarizeUpdateRunResponse,
