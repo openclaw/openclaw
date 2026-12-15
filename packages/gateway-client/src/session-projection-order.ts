@@ -5,7 +5,7 @@ import type { SessionProjectionRun } from "./session-projection.js";
 function isPendingSteerFor(
   entry: SessionProjectionEntry,
   runId: string,
-  run?: SessionProjectionRun,
+  run: SessionProjectionRun | undefined,
 ) {
   if (!entry.pending || entry.identity?.role !== "user" || entry.identity.isImported) {
     return false;
@@ -50,11 +50,11 @@ export function insertSessionProjectionEntry(
     }
   }
   if (runId && incoming.identity?.role === "user") {
-    const terminalMessage = runs?.[runId]?.message;
+    const run = runs?.[runId];
     const belongsToRun = (entry: SessionProjectionEntry) =>
       (entry.identity?.role === "assistant" &&
-        (entry.identity.runId === runId || entry.message === terminalMessage)) ||
-      isPendingSteerFor(entry, runId);
+        (entry.identity.runId === runId || entry.message === run?.message)) ||
+      isPendingSteerFor(entry, runId, run);
     if (sequence !== undefined && sequence !== null) {
       const before: SessionProjectionEntry[] = [];
       const dependents: SessionProjectionEntry[] = [];

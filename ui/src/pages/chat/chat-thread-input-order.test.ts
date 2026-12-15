@@ -340,13 +340,17 @@ describe("transcript input order", () => {
     ]);
   });
 
-  it.each([true, false])(
-    "keeps streamed text above a waiting correction (original visible: %s)",
-    (visible) => {
+  it.each([
+    { visible: true, target: "run" },
+    { visible: false, target: "run" },
+    { visible: true, target: undefined },
+  ])(
+    "keeps streamed text above a waiting correction (prompt visible: $visible, initial target: $target)",
+    ({ visible, target }) => {
       const original = nativeMessage("user", "Draft", 1, { idempotencyKey: "run:user", seq: 1 });
       const correction = nativeMessage("user", "Change", 3, {
         idempotencyKey: "change:user",
-        steerTargetRunId: "run",
+        steerTargetRunId: target,
         kind: "pending-send",
         state: "sending",
       });

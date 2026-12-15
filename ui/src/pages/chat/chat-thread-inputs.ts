@@ -62,6 +62,14 @@ export function placeChatInputs(
   const blocks: InputBlock[] = [];
   const previousTargets = orderState.targets;
   orderState.targets = undefined;
+  const rememberTarget = (key: string, sendId?: string | null) => {
+    const target = previousTargets?.get(key) ?? currentRunId;
+    if (!target || sendId === target) {
+      return undefined;
+    }
+    (orderState.targets ??= new Map()).set(key, target);
+    return target;
+  };
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
@@ -81,14 +89,10 @@ export function placeChatInputs(
       hideSearchMiss(input.message, item.key);
     }
     if (input.state === "queued") {
-      const targetRunId = input.steerNow ? (previousTargets?.get(first.key) ?? currentRunId) : null;
-      if (targetRunId) {
-        (orderState.targets ??= new Map()).set(first.key, targetRunId);
-      }
       blocks.push({
         items: inputItems,
         runId: input.runId,
-        targetRunId: targetRunId ?? undefined,
+        targetRunId: input.steerNow ? rememberTarget(first.key, input.runId) : undefined,
       });
       if (currentRunId ? input.runId === currentRunId : !hasHistory && !activeInputKey) {
         activeInputKey = first.key;
@@ -123,29 +127,25 @@ export function placeChatInputs(
         (item) =>
           item.kind !== "message" ||
           !isPendingSendMessage(item.message) ||
-          steerTargetRunId(item.message) !== runId,
+          readSessionMessageIdentity(item.message)?.sendId === currentRunId,
       ),
     );
     return lookupTurn(runId)?.beforeKey;
   };
-  let turnEnd: number | undefined;
   for (const [index, item] of items.entries()) {
     if (
-      currentRunId &&
+      (currentRunId || previousTargets) &&
       item.kind === "message" &&
       isPendingSendMessage(item.message) &&
-      !steerTargetRunId(item.message) &&
-      readSessionMessageIdentity(item.message)?.sendId !== currentRunId
+      !steerTargetRunId(item.message)
     ) {
-      if (turnEnd === undefined) {
-        const before = nextTurn(currentRunId);
-        turnEnd =
-          before && historyItems.has(before) ? items.findIndex((row) => row.key === before) : -1;
-      }
-      if (turnEnd >= 0 && turnEnd < index) {
+      const target = rememberTarget(item.key, readSessionMessageIdentity(item.message)?.sendId);
+      const before = target && nextTurn(target);
+      const anchor = before && historyItems.get(before);
+      if (anchor) {
+        const turnEnd = items.indexOf(anchor);
         items.splice(index, 1);
         items.splice(turnEnd, 0, item);
-        turnEnd++;
       }
     }
     historyItems.set(item.key, item);

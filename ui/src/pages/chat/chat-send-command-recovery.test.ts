@@ -78,9 +78,11 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
         idempotencyKey: "original:user",
         seq: 1,
       });
+      reduceChatSessionProjection(host, { type: "runDelta", runId: "original", seq: 1 });
+      reduceChatSessionProjection(host, { type: "messagePersisted", message: prompt });
+      expect(host.chatMessages).toEqual([prompt, ...cached]);
       reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt] });
       expect(host.chatMessages).toEqual([prompt, ...cached]);
-      reduceChatSessionProjection(host, { type: "runDelta", runId: "original", seq: 1 });
       const reply = nativeMessage("assistant", "Draft complete", 2, {
         id: "answer",
         runId: "original",
@@ -235,6 +237,12 @@ it.each([
       expect(messagesOf(groupsOf(items))).toMatchObject(expected);
     };
     checkOrder();
+    if (unknown) {
+      host.chatRunId = null;
+      checkOrder();
+      host.chatRunId = "next";
+      checkOrder();
+    }
     reconcileChatInputCustody(host, undefined, [
       { runId, state: "consumed", consumedByEventId: "saved" },
     ]);
