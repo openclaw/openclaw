@@ -1,5 +1,6 @@
 import type { Generated } from "kysely";
 import { sql } from "kysely";
+import { jsonArrayTextElement } from "../infra/database-engine/json-values.js";
 import {
   getNodeSqliteKysely,
   executeSqliteQuerySync,
@@ -53,14 +54,20 @@ export function decodeSessionNodeUsageFacts(
   return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
 }
 
-export function sessionNodeUsageFactsQuery(sessionIds: readonly string[], includeHistory = false) {
-  const field = (name: (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]) =>
-    `$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf(name)}]`;
+export function sessionNodeUsageFactsQuery(
+  db: EngineConnection,
+  sessionIds: readonly string[],
+  includeHistory = false,
+) {
   const sessionId = includeHistory
-    ? sql`json_extract(facts, ${field("sessionId")})`
+    ? jsonArrayTextElement(
+        db,
+        sql<string>`facts`,
+        SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId"),
+      )
     : sql`current_session_id`;
   const history = includeHistory
-    ? sql`json_type(facts, ${field("usageFamilySessionIds")}) = 'array'`
+    ? sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`
     : sql`0`;
   const ids = sqliteStringSet(sessionIds);
   const where = includeHistory

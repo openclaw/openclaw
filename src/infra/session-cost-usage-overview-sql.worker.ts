@@ -201,7 +201,7 @@ function readOverviewEntries(db: EngineConnection, ids: ReadonlySet<string>) {
   const history = new Set<string>();
   const sessionIds = new Map<string, string>();
   const related = new Set<string>();
-  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery([...ids], true))) {
+  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery(db, [...ids], true))) {
     if (!row.history) {
       stored.set(row.session_key, row.facts);
       sessionIds.set(row.session_key, row.session_id);
@@ -221,7 +221,7 @@ function readOverviewEntries(db: EngineConnection, ids: ReadonlySet<string>) {
     }
   }
   if (related.size) {
-    for (const row of iterateStatement(db, sessionNodeUsageFactsQuery([...related]))) {
+    for (const row of iterateStatement(db, sessionNodeUsageFactsQuery(db, [...related]))) {
       if (!stored.has(row.session_key)) {
         stored.set(row.session_key, row.facts);
         sessionIds.set(row.session_key, row.session_id);
