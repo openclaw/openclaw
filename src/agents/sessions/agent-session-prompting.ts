@@ -6,6 +6,7 @@ import {
   MessageInjectionClosedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -542,7 +543,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     media?: MediaFact[],
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
-    currentInboundContext?: CurrentInboundPromptContext,
+    currentInboundContext?: QueuedSteeringContext,
   ): PersistedUserTurnMessage {
     const runtimeMessage = this.createUserMessage(
       annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
@@ -552,6 +553,18 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const promptMessage = media?.length
       ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
       : runtimeMessage;
+    const refresh = currentInboundContext?.refreshQueuedMessage;
+    if (refresh && transcriptContext) {
+      setInternalSteeringPreparation(promptMessage, async () => {
+        const edit = await refresh(text);
+        if (edit) {
+          transcriptContext.message = edit.message;
+          promptMessage.content = [{ type: "text", text: edit.prompt }, ...(images ?? [])];
+          attachSteeringRuntimeContext(promptMessage, currentInboundContext);
+        }
+        return undefined;
+      });
+    }
     attachSteeringRuntimeContext(promptMessage, currentInboundContext);
     setSteeringMessageIdentity(promptMessage, queueIdentity);
     return transcriptContext
