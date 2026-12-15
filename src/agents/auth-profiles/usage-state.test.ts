@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
+import { coerceProfileUsageStats } from "./profile-usage-stats.js";
 import type { ProfileUsageStats as Stats } from "./types.js";
 import { computeNextProfileUsageStats } from "./usage-failure-state.js";
 import {
@@ -338,12 +339,26 @@ it("allows retries without treating a permanent rejection as a successful sign-i
     "openai:api-key": { disabledUntil: now, disabledReason: "auth_permanent" },
     "openai:default": { cooldownUntil: now, cooldownReason: "auth_permanent" },
   });
+  const retryBeforeCleanup = computeNextProfileUsageStats({
+    existing: store.usageStats!["openai:default"]!,
+    reason: "overloaded",
+    now: now + 1,
+  });
+  expect(hasPermanentSignInFailure(retryBeforeCleanup)).toBe(true);
   clearExpiredCooldowns(store, now);
   for (const profileId of ["openai:api-key", "openai:default"]) {
     const stats = store.usageStats![profileId]!;
     expect(isProfileInCooldown(store, profileId, now)).toBe(false);
     expect(hasPermanentSignInFailure(stats)).toBe(true);
-    expect(hasPermanentSignInFailure(resetAuthProfileFailureState(stats))).toBe(false);
+    const retry = computeNextProfileUsageStats({
+      existing: stats,
+      reason: "overloaded",
+      now: now + 1,
+    });
+    const reloaded = coerceProfileUsageStats(retry)!;
+    expect(reloaded.cooldownReason).toBe("overloaded");
+    expect(hasPermanentSignInFailure(reloaded)).toBe(true);
+    expect(hasPermanentSignInFailure(resetAuthProfileFailureState(reloaded))).toBe(false);
   }
 });
 

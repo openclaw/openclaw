@@ -72,6 +72,7 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       stats[key] = value;
     }
   }
+  setStat("signInRejected", raw.signInRejected === true ? true : undefined);
   setStat("lastUsed", asFiniteNumber(raw.lastUsed));
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("blockedReason", normalizeEnumValue(raw.blockedReason, AUTH_BLOCKED_REASONS));

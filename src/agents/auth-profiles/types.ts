@@ -99,6 +99,7 @@ export type ModelCooldown = {
 };
 
 export type ProfileUsageStats = {
+  signInRejected?: true;
   lastUsed?: number;
   blockedUntil?: number;
   blockedReason?: AuthProfileBlockedReason;
