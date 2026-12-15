@@ -1032,7 +1032,9 @@ The collector reads the first page of job metadata for up to four runs at a time
 bounded by the number of contributing samples still needed. Run selection,
 validation, and reporting remain in source order. A ready run can fetch its logs
 while later metadata requests are pending; later failures wait for their position
-in that order. All started reads finish before collection returns.
+in that order. Within each run it overlaps up to three required subsequent pages,
+validating them in page order. All attempts share the 25-page request budget,
+including pending reads. All started reads finish before collection returns.
 
 When a sampled job's log returns HTTP 404, the collector waits for sibling log
 reads, discards every attempt from that run, and samples an older run. The omitted

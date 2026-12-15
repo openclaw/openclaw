@@ -634,6 +634,7 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   questionRecipient?: (client: GatewayClient) => boolean;
   questionPending?: () => boolean;
+  ordinaryQuestionNotice?: true;
   questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
