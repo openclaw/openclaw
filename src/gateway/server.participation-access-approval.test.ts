@@ -105,9 +105,10 @@ it("holds a participant's call outside their access for the session creator", as
   };
   await withInvitedGuestGateway(
     signal,
-    async ({ sender, invited, gateway, carol, providerReplies, state, events, connectCreator }) => {
+    async (fixture) => {
+      const { sender, invited, gateway, carol, providerReplies, state, events } = fixture;
       const updatedEvents: GatewayEvent[] = [];
-      const updated = await connectCreator(
+      const updated = await fixture.connectCreator(
         "creator-updated-device",
         [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE],
         (event) => updatedEvents.push(event),
