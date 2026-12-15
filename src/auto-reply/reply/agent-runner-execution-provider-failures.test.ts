@@ -1165,7 +1165,7 @@ describe("executeAgentTurn: provider failures", () => {
           '502 {"error":{"message":"Upstream openai failed for org-abc12345 user ops@example.com at https://gw.example.com/v1 host api.example.net ip 10.1.2.3 file /srv/app/key.txt id 123456789012 echo `cat notes`"}}',
       });
     expect(await directTurn(error())).toContain(
-      "Error details: Upstream openai failed for org-abc12345 user ops@example.com",
+      "Error details: Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo `cat notes`",
     );
     expect((await groupTurn(error(), true))?.split("\n\nError details: ")[1]).toBe(
       "Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo [output]",
