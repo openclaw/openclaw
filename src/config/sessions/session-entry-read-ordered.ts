@@ -231,11 +231,13 @@ export async function withOrderedSessionEntriesInWorker<T>(
     onReadAdmitted,
     prepareConsume,
     signal,
+    cancelQueuedOnly,
   }: {
     readStore: ReadSessionStore;
     onReadAdmitted?: () => void;
     prepareConsume?: () => Promise<void>;
     signal?: AbortSignal;
+    cancelQueuedOnly?: true;
   },
 ): Promise<T> {
   const selected: Array<{
@@ -338,6 +340,7 @@ export async function withOrderedSessionEntriesInWorker<T>(
                   continuation,
                 },
                 signal,
+                cancelQueuedOnly,
               ));
             assertCurrent();
             if (!cached) {

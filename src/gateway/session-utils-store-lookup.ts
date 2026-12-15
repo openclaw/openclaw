@@ -73,6 +73,7 @@ export type GatewaySessionStoreLookupParams = {
   targetDiscoveryCache?: GatewaySessionStoreDiscoveryCache;
   resolveExistingTargets?: ExistingAgentSessionStoreTargetResolver;
   readStore?: typeof readGatewaySessionStore;
+  cancelQueuedReads?: true;
 };
 
 function prepareGatewaySessionStoreLookup(

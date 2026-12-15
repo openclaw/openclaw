@@ -548,21 +548,47 @@ function waitForCapacityOrDeadline(
   return promise;
 }
 
+export function queueOnlyCancellation(signal: AbortSignal | undefined): {
+  signal: AbortSignal | undefined;
+  release: () => void;
+} {
+  if (!signal) {
+    return { signal: undefined, release: () => {} };
+  }
+  const controller = new AbortController();
+  const forward = () => {
+    controller.abort(signal.reason);
+  };
+  signal.addEventListener("abort", forward, { once: true });
+  if (signal.aborted) {
+    forward();
+  }
+  return {
+    signal: controller.signal,
+    release: () => signal.removeEventListener("abort", forward),
+  };
+}
+
 export async function prepareSessionStoreCandidatesInWorker(
   request: SessionStoreTargetPreparationRequest,
   pointRead?: true,
   signal?: AbortSignal,
+  cancelQueuedOnly?: true,
 ) {
   signal?.throwIfAborted();
   const { request: prepared, inputBytes } = prepareSessionStoreTargetDiscovery(request);
   const lane = sessionStoreLane;
   clearDatabaseWorkerIdleRetirement(lane);
   lane.pending++;
+  const submission = cancelQueuedOnly
+    ? queueOnlyCancellation(signal)
+    : { signal, release: () => {} };
   try {
     const reply = await runSessionReadWithCapacityWait(
       () =>
         lane.pool.run(
           () => {
+            submission.release();
             lane.native = true;
             return { kind: "session-target-prepare", request: prepared };
           },
@@ -571,11 +597,11 @@ export async function prepareSessionStoreCandidatesInWorker(
             pointRead,
             inputBytes,
             timeoutMs: 60_000,
-            signal,
+            signal: submission.signal,
           },
         ),
       SESSION_READ_CAPACITY_WAIT_MS,
-      signal,
+      submission.signal,
     );
     const result = unwrapSessionTranscriptWorkerReply(reply);
     if (
@@ -588,6 +614,7 @@ export async function prepareSessionStoreCandidatesInWorker(
     }
     return result;
   } finally {
+    submission.release();
     lane.pending--;
     armDatabaseWorkerIdleRetirement(lane);
   }
@@ -608,6 +635,7 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
   lane: SessionHistoryWorkerLane = historyLane,
   signal?: AbortSignal,
   pointRead?: true,
+  cancelQueuedOnly?: true,
 ): Promise<T> {
   const capturedCandidates = candidates.map(
     ({ path: requestedPath, physicalPath, scope, identity }) => ({
@@ -754,27 +782,36 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
         }
         const reply = await runWithAgentDatabaseReadAdmissionTurn(
           admissionPaths,
-          () =>
-            runSessionReadWithCapacityWait(
-              () =>
-                lane.pool.run(
-                  () => {
-                    assertCurrent();
-                    dispatched = true;
-                    lane.native = true;
-                    return input;
-                  },
-                  {
-                    timeoutMs: 60_000,
-                    signal,
-                    pointRead,
-                    inputBytes,
-                    diagnosticOperation: input.kind,
-                  },
-                ),
-              SESSION_READ_CAPACITY_WAIT_MS,
-              signal,
-            ),
+          async () => {
+            const submission = cancelQueuedOnly
+              ? queueOnlyCancellation(signal)
+              : { signal, release: () => {} };
+            try {
+              return await runSessionReadWithCapacityWait(
+                () =>
+                  lane.pool.run(
+                    () => {
+                      assertCurrent();
+                      dispatched = true;
+                      submission.release();
+                      lane.native = true;
+                      return input;
+                    },
+                    {
+                      timeoutMs: 60_000,
+                      signal: submission.signal,
+                      pointRead,
+                      inputBytes,
+                      diagnosticOperation: input.kind,
+                    },
+                  ),
+                SESSION_READ_CAPACITY_WAIT_MS,
+                signal,
+              );
+            } finally {
+              submission.release();
+            }
+          },
           admissionFamilies,
           signal,
           {

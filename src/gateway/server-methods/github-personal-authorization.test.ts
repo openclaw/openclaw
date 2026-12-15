@@ -25,6 +25,12 @@ const mocks = vi.hoisted(() => ({
   sessionCap: undefined as "invited" | undefined,
   prepareSharing:
     vi.fn<typeof import("../session-sharing-target-read.js").prepareSessionSharingRead>(),
+  flightSignals: [] as Array<AbortSignal | undefined>,
+  releases: 0,
+  settlement: Promise.resolve(),
+  selected: Promise.withResolvers<void>(),
+  released: Promise.withResolvers<void>(),
+  onPrepared: undefined as (() => void) | undefined,
 }));
 
 // mock-isolation: Reject legacy synchronous reads to enforce the async storage boundary.
@@ -33,9 +39,36 @@ vi.mock("../session-utils.js", () => ({
     throw new Error("Synchronous publication read");
   },
 }));
+// mock-isolation: Count prepared-session releases without changing the shipped preparation.
+vi.mock("../github-publication-availability.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../github-publication-availability.js")>();
+  return {
+    ...actual,
+    prepareGitHubPublicationSession: (
+      ...args: Parameters<typeof actual.prepareGitHubPublicationSession>
+    ) =>
+      actual.prepareGitHubPublicationSession(...args).then((prepared) => {
+        mocks.onPrepared?.();
+        return {
+          ...prepared,
+          release: () => {
+            mocks.releases++;
+            mocks.released.resolve();
+            prepared.release();
+          },
+        };
+      }),
+  };
+});
 // mock-isolation: Supply selected rows and source identity without opening session stores.
 vi.mock("../session-utils-store-worker.js", () => ({
-  loadGatewaySessionEntryReadOnlyInWorker: async ({ key, agentId, onSelected }: WorkerRead) => {
+  loadGatewaySessionEntryReadOnlyInWorker: async ({
+    key,
+    agentId,
+    signal,
+    onSelected,
+  }: WorkerRead) => {
+    mocks.flightSignals.push(signal);
     const loaded = await mocks.loadSession(key, { agentId });
     onSelected?.({
       ...loaded,
@@ -47,6 +80,8 @@ vi.mock("../session-utils-store-worker.js", () => ({
         databaseBirthtime: "1",
       },
     });
+    mocks.selected.resolve();
+    await mocks.settlement;
     return loaded;
   },
 }));
@@ -175,6 +210,12 @@ beforeEach(() => {
   mocks.prepareSharing.mockReset();
   mocks.loadSession.mockReset();
   mocks.loadSession.mockReturnValue(sessionRead());
+  mocks.flightSignals.length = 0;
+  mocks.releases = 0;
+  mocks.settlement = Promise.resolve();
+  mocks.selected = Promise.withResolvers<void>();
+  mocks.released = Promise.withResolvers<void>();
+  mocks.onPrepared = undefined;
 });
 
 it("shares overlapping options preparation without sharing caller authority or release", async () => {
@@ -202,6 +243,70 @@ it("shares overlapping options preparation without sharing caller authority or r
   expect(fresh.currentSession().archivedAt).toBe(123);
   expect(mocks.loadSession).toHaveBeenCalledTimes(2);
 });
+
+it("retires an expired flight, releases its late settlement once, and retries fresh", async () => {
+  const settlement = Promise.withResolvers<void>();
+  mocks.settlement = settlement.promise;
+  const { snapshot, pending, entered } = holdSessionRead();
+  const expired = new Error("options deadline expired");
+  const first = new AbortController();
+  const second = new AbortController();
+  const leaving = prepare(createRequest(), undefined, first.signal);
+  const alsoLeaving = prepare(createRequest(), undefined, second.signal);
+  await entered.promise;
+  expect(mocks.loadSession).toHaveBeenCalledTimes(1);
+  pending.resolve(snapshot);
+  await mocks.selected.promise;
+  first.abort(expired);
+  second.abort(expired);
+  const leavingRejects = expect(leaving).rejects.toBe(expired);
+  const alsoLeavingRejects = expect(alsoLeaving).rejects.toBe(expired);
+  const [flightSignal] = mocks.flightSignals;
+  expect(flightSignal?.aborted).toBe(true);
+  expect(flightSignal?.reason).toBe(expired);
+  expect(mocks.releases).toBe(0);
+  // A same-session retry that arrives while the abandoned read is still settling must start its own preparation.
+  const retry = prepare();
+  await vi.waitFor(() => expect(mocks.loadSession).toHaveBeenCalledTimes(2));
+  settlement.resolve();
+  await leavingRejects;
+  await alsoLeavingRejects;
+  await mocks.released.promise;
+  expect(mocks.releases).toBe(1);
+  using survivor = await retry;
+  expect(survivor.currentSession().sessionId).toBe(snapshot.entry.sessionId);
+  expect(mocks.loadSession).toHaveBeenCalledTimes(2);
+  expect(mocks.flightSignals[1]).not.toBe(flightSignal);
+  survivor.release();
+  expect(mocks.releases).toBe(2);
+});
+
+it.each([1, 2])(
+  "counts one departure per reader when the shared read fulfills before a %i-reader abort",
+  async (readers) => {
+    const { snapshot, pending, entered } = holdSessionRead();
+    const leaving = new AbortController();
+    const aborted = prepare(createRequest(), undefined, leaving.signal);
+    const survivor = readers === 2 ? prepare() : undefined;
+    await entered.promise;
+    const expired = new Error("options deadline expired");
+    mocks.onPrepared = () => {
+      queueMicrotask(() => queueMicrotask(() => leaving.abort(expired)));
+    };
+    pending.resolve(snapshot);
+    await expect(aborted).rejects.toBe(expired);
+    if (!survivor) {
+      expect(mocks.releases).toBe(1);
+      return;
+    }
+    expect(mocks.releases).toBe(0);
+    using retained = await survivor;
+    expect(retained.currentSession().sessionId).toBe(snapshot.entry.sessionId);
+    expect(mocks.loadSession).toHaveBeenCalledTimes(1);
+    retained.release();
+    expect(mocks.releases).toBe(1);
+  },
+);
 
 it("prepares the new session store after an in-place config publication", async () => {
   const config = getRuntimeConfigSnapshot()!;

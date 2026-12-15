@@ -545,3 +545,81 @@ it.each([
       }
     }),
 );
+
+async function holdPrepareDispatch(env: NodeJS.ProcessEnv) {
+  const database = openOpenClawAgentDatabase({ agentId: "main", env });
+  const request = { storePath: database.path };
+  await closeOpenClawAgentDatabasesAsync();
+  const lane = preparation.sessionStoreLane;
+  const run = lane.pool.run.bind(lane.pool);
+  let poolSignal: AbortSignal | undefined;
+  const dispatched = Promise.withResolvers<void>();
+  let resolveGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resolveGate = resolve;
+  });
+  // The input thunk is where the pool starts a task: consume it here to record the signal
+  // the pool actually received, then hold the real run until the caller has aborted.
+  const dispatch = vi.spyOn(lane.pool, "run").mockImplementation(async (input, options) => {
+    const preparedInput = typeof input === "function" ? await input() : input;
+    poolSignal = options.signal;
+    dispatched.resolve();
+    await gate;
+    return run(() => preparedInput, options);
+  });
+  return {
+    request,
+    dispatched: dispatched.promise,
+    poolSignal: () => poolSignal,
+    release: () => resolveGate(),
+    restore: async () => {
+      resolveGate();
+      dispatch.mockRestore();
+      await preparation.rotateDatabaseWorkers(lane);
+    },
+  };
+}
+
+it("detaches a queued preparation from its caller only under queue-only cancellation", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const optedIn = await holdPrepareDispatch(env);
+    const publication = new AbortController();
+    try {
+      const reading = preparation.prepareSessionStoreCandidatesInWorker(
+        optedIn.request,
+        undefined,
+        publication.signal,
+        true,
+      );
+      await optedIn.dispatched;
+      expect(optedIn.poolSignal()).toBeDefined();
+
+      publication.abort(new Error("options deadline expired"));
+      // Aborting after dispatch must not reach the pool: an aborted assigned task would
+      // take the pool's retire path instead of letting the running read settle.
+      expect(optedIn.poolSignal()?.aborted).toBe(false);
+
+      optedIn.release();
+      expect((await reading).candidates).not.toHaveLength(0);
+    } finally {
+      await optedIn.restore();
+    }
+
+    const direct = await holdPrepareDispatch(env);
+    const maintenance = new AbortController();
+    try {
+      const reading = preparation.prepareSessionStoreCandidatesInWorker(
+        direct.request,
+        undefined,
+        maintenance.signal,
+      );
+      await direct.dispatched;
+      // Without the queue-only opt-in the shared worker keeps its direct contract, so a
+      // cold-maintenance shutdown signal still reaches the queued prepare unchanged.
+      expect(direct.poolSignal()).toBe(maintenance.signal);
+      direct.release();
+      expect((await reading).candidates).not.toHaveLength(0);
+    } finally {
+      await direct.restore();
+    }
+  }));

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -89,5 +90,43 @@ it("rechecks caller authority before returning prepared Gateway metadata", async
       throw revoked;
     });
     await expect(read).rejects.toBe(revoked);
+  });
+});
+
+it("passes the direct caller signal to initial discovery for every caller", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
+    const sessionKey = "agent:main:primary";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey, env },
+      { sessionId: "placement-signal", updatedAt: 1 },
+    );
+    const pool = sessionStoreLane.pool;
+    const held = Promise.withResolvers<never>();
+    const blockers = Array.from({ length: pool.getSnapshot().maxWorkers }, () =>
+      pool.run(() => held.promise, { diagnosticOperation: "synthetic-usage-cost-blocker" }),
+    );
+    const run = vi.spyOn(pool, "run");
+    let direct: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(pool.getSnapshot().activeTasks).toBe(blockers.length));
+      const controller = new AbortController();
+      const callIndex = run.mock.calls.length;
+      direct = loadGatewaySessionEntryReadOnlyInWorker({
+        cfg,
+        key: sessionKey,
+        agentId: "main",
+        env,
+        signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(run.mock.calls.length).toBeGreaterThan(callIndex));
+      expect(run.mock.calls[callIndex]?.[1]?.signal).toBe(controller.signal);
+      controller.abort(new Error("embedded terminal closed"));
+      await expect(direct).rejects.toBeInstanceOf(Error);
+    } finally {
+      held.reject(new Error("synthetic blockers released"));
+      await Promise.allSettled([...blockers, ...(direct ? [direct] : [])]);
+      run.mockRestore();
+    }
   });
 });

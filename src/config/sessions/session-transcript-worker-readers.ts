@@ -420,7 +420,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-reactions", ...input }),
     (value) => value.reactions,
   ),
-  async readExactEntries({ pointRead, ...input }, signal) {
+  async readExactEntries({ pointRead, ...input }, signal, cancelQueuedOnly) {
     const captured = { ...input, env: captureSessionTranscriptStorageEnvironment(input.env) };
     return this.runRequest(
       () => ({ kind: "session-exact-entries", ...captured }),
@@ -428,7 +428,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       shareSummaryRowStrings,
       signal,
       undefined,
-      { pointRead },
+      { pointRead, cancelQueuedOnly },
     );
   },
   async readRowFacts(input) {

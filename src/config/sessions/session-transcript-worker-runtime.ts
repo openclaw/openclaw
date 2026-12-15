@@ -36,6 +36,7 @@ import {
   historyLane,
   sessionStoreLane,
   pruneHistoryDatabases,
+  queueOnlyCancellation,
   refreshDatabaseWorkerPressureSubscription,
   rotateDatabaseWorkers,
   runSessionReadWithCapacityWait,
@@ -185,6 +186,7 @@ export function retainSessionHistoryWorkerDatabase(
         timeoutMs = 60_000,
         pointRead,
         diagnosticOperation,
+        cancelQueuedOnly,
       }: SessionHistoryWorkerRequestOptions = {},
     ) => {
       let retirement: Promise<void> | undefined;
@@ -272,6 +274,9 @@ export function retainSessionHistoryWorkerDatabase(
         };
         try {
           const reply = await admit((requestSignal, remaining) => {
+            const submission = cancelQueuedOnly
+              ? queueOnlyCancellation(requestSignal)
+              : { signal: requestSignal, release: () => {} };
             return runWithAgentDatabaseReadAdmissionTurn(
               [database.path],
               async () => {
@@ -287,6 +292,7 @@ export function retainSessionHistoryWorkerDatabase(
                     const attemptRemaining = remainingTime();
                     return requestLane.pool.run(
                       () => {
+                        submission.release();
                         assertCurrent();
                         assertAgentCreationClaimAliases(readOptions);
                         creationClaim?.assertCurrent();
@@ -356,7 +362,7 @@ export function retainSessionHistoryWorkerDatabase(
                           (validation?.inputBytes ?? 0) +
                           (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
                         timeoutMs: attemptRemaining,
-                        signal: requestSignal,
+                        signal: submission.signal,
                         pointRead,
                         diagnosticOperation,
                         onRequest: onRequest
@@ -386,13 +392,13 @@ export function retainSessionHistoryWorkerDatabase(
                     );
                   },
                   Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
-                  requestSignal,
+                  submission.signal,
                 );
               },
               [],
               requestSignal,
               readAdmissionOptions,
-            );
+            ).finally(() => submission.release());
           });
           await retirement;
           creationClaim?.assertCurrent();

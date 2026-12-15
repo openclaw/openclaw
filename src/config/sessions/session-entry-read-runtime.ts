@@ -393,6 +393,7 @@ export async function withSessionEntriesFromStoresInWorker<T>(
       onReadAdmitted: options.onReadAdmitted,
       prepareConsume,
       signal: options.signal,
+      cancelQueuedOnly: options.cancelQueuedOnly,
     });
   }
   const reads: PreparedSessionEntryWorkerRead[] = [];

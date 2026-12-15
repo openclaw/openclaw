@@ -8,6 +8,7 @@ import { readChatHistoryDelta } from "../../gateway/server-methods/chat-history-
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
 import * as sqliteAdmission from "../../infra/sqlite-database-admission.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import type { WorkerTaskInput } from "../../infra/worker-task-pool.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
@@ -24,6 +25,7 @@ import {
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import type { SessionHistoryWorkerInput } from "./session-transcript-worker.types.js";
 
 const closeCapabilities = vi.hoisted(() => ({ explicitSqliteCloseReleasesNativeResources: true }));
 vi.mock("../../infra/bun-sqlite-library.js", async (importOriginal) => ({
@@ -63,6 +65,8 @@ function input() {
 }
 
 const workerReply = <T>(value: T) => ({ ok: true, value });
+const resolveWorkerInput = async <Input>(request: WorkerTaskInput<Input>) =>
+  typeof request === "function" ? await (request as () => Input | Promise<Input>)() : request;
 const emptyInventory = () => ({ kind: "session-target-inventory", agents: [] });
 const throwError = (error: Error) => () => {
   throw error;
@@ -365,6 +369,123 @@ it("settles candidate handles before registry continuation without retiring the 
   expect(continued).toBe(true);
   expectCustody(2, 0, 1);
   expect(observed.closeResources).toHaveBeenCalledWith(JSON.stringify([{ path: database.path }]));
+});
+
+it("keeps a dispatched session read cancellable unless the caller opts into queue-only", async () => {
+  const { candidates, inventory } = input();
+  const dispatched = createDeferredCore<AbortSignal | undefined>();
+  const released = createDeferredCore<unknown>();
+  const abort = new Error("compaction cancelled");
+  const run = vi.spyOn(historyLane.pool, "run").mockImplementation(async (request, options) => {
+    await resolveWorkerInput(request);
+    dispatched.resolve(options.signal);
+    return (await released.promise) as never;
+  });
+  const caller = new AbortController();
+  const discovery = withSessionHistoryWorkerReadCandidates(
+    candidates,
+    (scope) => scope.readTargetInventory(inventory),
+    historyLane,
+    caller.signal,
+  );
+  try {
+    const poolSignal = await dispatched.promise;
+    expect(poolSignal?.aborted).toBe(false);
+    caller.abort(abort);
+    // Without the opt-in the caller's abort reaches the pool exactly as before this change.
+    expect(poolSignal?.aborted).toBe(true);
+    released.reject(abort);
+    await expect(discovery).rejects.toThrow("compaction cancelled");
+  } finally {
+    released.reject(abort);
+    await discovery.catch(() => {});
+    run.mockRestore();
+  }
+
+  // An exact-row read that already reached the worker must keep its slot when the
+  // publication caller opts into queue-only cancellation.
+  const exact = input();
+  const exactDispatched = createDeferredCore<AbortSignal | undefined>();
+  const exactReleased = createDeferredCore<unknown>();
+  const exactRun = vi
+    .spyOn(sessionStoreLane.pool, "run")
+    .mockImplementation(async (request, options) => {
+      await resolveWorkerInput(request);
+      exactDispatched.resolve(options.signal);
+      return (await exactReleased.promise) as never;
+    });
+  const exactCaller = new AbortController();
+  const exactRead = withSessionHistoryWorkerDatabase(exact.database, (owner) =>
+    owner.readExactEntries(
+      { sessionKeys: [exact.scope.sessionKey], env: {} },
+      exactCaller.signal,
+      true,
+    ),
+  );
+  try {
+    const exactSignal = await exactDispatched.promise;
+    expect(exactSignal).not.toBe(exactCaller.signal);
+    exactCaller.abort(new Error("options deadline expired"));
+    expect(exactSignal?.aborted).toBe(false);
+  } finally {
+    exactReleased.reject(new Error("released"));
+    await exactRead.catch(() => {});
+    exactRun.mockRestore();
+  }
+});
+
+it("keeps a queued second inventory read cancellable after the first one dispatches", async () => {
+  const { candidates, inventory } = input();
+  const submissions: Array<{
+    request: WorkerTaskInput<SessionHistoryWorkerInput>;
+    signal: AbortSignal | undefined;
+  }> = [];
+  const queued = createDeferredCore();
+  const released = createDeferredCore<unknown>();
+  const abort = new Error("options deadline expired");
+  const run = vi.spyOn(historyLane.pool, "run").mockImplementation(async (request, options) => {
+    submissions.push({ request, signal: options.signal });
+    if (submissions.length === 1) {
+      await resolveWorkerInput(request);
+      return { ok: true as const, value: { kind: "session-target-registry-required" as const } };
+    }
+    queued.resolve();
+    return (await released.promise) as never;
+  });
+  const caller = new AbortController();
+  const discovery = withSessionHistoryWorkerReadCandidates(
+    candidates,
+    async (scope) => {
+      await scope.readTargetInventory({
+        ...inventory,
+        registeredDatabases: { status: "deferred" },
+      });
+      return scope.readTargetInventory(inventory);
+    },
+    historyLane,
+    caller.signal,
+    undefined,
+    true,
+  );
+  try {
+    await queued.promise;
+    const [first, second] = submissions;
+    assert(first && second);
+    expect(second.signal?.aborted).toBe(false);
+
+    caller.abort(abort);
+    // The first dispatch released its forwarder, but the second, still-queued submission
+    // must still be dropped when the caller leaves.
+    expect(second.signal?.aborted).toBe(true);
+    expect(first.signal?.aborted).toBe(false);
+
+    released.reject(abort);
+    await expect(discovery).rejects.toThrow(/options deadline expired|worker task aborted/);
+  } finally {
+    released.reject(abort);
+    await discovery.catch(() => {});
+    run.mockRestore();
+  }
 });
 
 it.each([

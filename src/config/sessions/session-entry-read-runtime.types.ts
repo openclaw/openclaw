@@ -75,6 +75,7 @@ export type SessionEntryReadSourcePreparation = (
 export type SessionEntryCohortReadOptions = {
   ordered?: boolean;
   signal?: AbortSignal;
+  cancelQueuedOnly?: true;
   onReadAdmitted?: () => void;
   prepareConsume?: () => Promise<void>;
   prepareSource?: (

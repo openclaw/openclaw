@@ -432,6 +432,7 @@ export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
   diagnosticOperation?: string;
+  cancelQueuedOnly?: true;
 };
 
 export type SessionHistoryWorkerPreparedInput =
@@ -701,6 +702,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readExactEntries: (
       input: SessionExactEntriesWorkerRequest,
       signal?: AbortSignal,
+      cancelQueuedOnly?: true,
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
     readStoreProjection: SessionHistoryReader<"session-store-projection">;

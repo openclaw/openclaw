@@ -52,6 +52,7 @@ export function prepareSessionStoreTargetInventoryRead(
       operation: (inventory: PreparedInventory, assertCurrent: () => void) => Promise<T>,
       assertCallerCurrent?: () => void,
       signal?: AbortSignal,
+      cancelQueuedOnly?: true,
     ) {
       return withSessionHistoryWorkerReadCandidates(
         candidates,
@@ -83,6 +84,7 @@ export function prepareSessionStoreTargetInventoryRead(
         sessionStoreLane,
         signal,
         pointRead,
+        cancelQueuedOnly,
       );
     },
   };

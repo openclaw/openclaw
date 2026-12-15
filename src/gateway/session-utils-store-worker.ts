@@ -66,6 +66,7 @@ export async function resolveGatewaySessionStoreTargetInWorker(
   params: GatewaySessionStoreLookupParams & {
     assertActive?: () => void;
     signal?: AbortSignal;
+    cancelQueuedReads?: true;
     onSelected?: (target: GatewaySessionStoreTargetWithStore) => void;
   },
 ): Promise<GatewaySessionStoreTargetWithStore> {
@@ -196,6 +197,7 @@ async function prepareGatewaySessionStoreReadInWorker(
         },
         undefined,
         params.signal,
+        params.cancelQueuedReads,
       )
     ).inventory!,
     ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
@@ -313,7 +315,11 @@ async function prepareGatewaySessionStoreReadInWorker(
             }
             return select();
           },
-          { ordered: onSelected !== undefined, signal: params.signal },
+          {
+            ordered: onSelected !== undefined,
+            signal: params.signal,
+            cancelQueuedOnly: params.cancelQueuedReads,
+          },
         );
       };
       const selected =
@@ -328,6 +334,7 @@ async function prepareGatewaySessionStoreReadInWorker(
     },
     params.assertActive,
     params.signal,
+    params.cancelQueuedReads,
   );
   params.assertActive?.();
   if (!retainPlan || !prepared.plan) {
