@@ -18,14 +18,12 @@ import { resolveChatHistoryPagination } from "./chat-history-snapshot.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { requiresChatHistoryReload } from "./chat-history.ts";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content-types.ts";
+import { resolveChatAgentId } from "./chat-state-route.ts";
 import {
   CHAT_INPUT_HISTORY_LIMIT,
   userInput,
   selectChatInput,
-  type ChatInputHistoryState,
   type ChatInputHistoryRound,
 } from "./input-history.ts";
 
@@ -48,7 +46,8 @@ function appendOlderInputs(
 }
 
 export async function recallOlderInput(
-  input: ChatInputHistoryState & ChatState,
+  input: ChatPageHost,
+  gateway: ApplicationGateway,
   round: ChatInputHistoryRound,
   claim: ReturnType<typeof captureOlderHistoryClaim> | null,
   cursor: { selector: ReturnType<typeof chatHistoryOlderSelector>; boundaryId?: string },
@@ -73,7 +72,7 @@ export async function recallOlderInput(
     round.firstMessage = messages[0];
     const next = items[index + 1];
     if (next !== undefined) {
-      return selectChatInput(input, round, index + 1, current);
+      return selectFullInput(input, gateway, round, index + 1, current);
     }
   }
   if (!claim) {
@@ -114,7 +113,7 @@ export async function recallOlderInput(
       }
       const older = items[index + 1];
       if (older !== undefined) {
-        return selectChatInput(input, round, index + 1, current);
+        return selectFullInput(input, gateway, round, index + 1, current);
       }
     }
   } catch (error) {
@@ -125,20 +124,45 @@ export async function recallOlderInput(
   return null;
 }
 
-export async function loadFullPrompt(
+export async function selectFullInput(
   state: ChatPageHost,
   gateway: ApplicationGateway,
-  request: Parameters<SidebarFullMessageLoader>[0],
-): Promise<string | null> {
-  setChatError(state, null);
-  const result = await createSidebarFullMessageLoader(
-    state,
-    gateway,
-  )?.({ ...request, maxChars: CHAT_MESSAGE_MAX_CHARS });
-  const message = asOptionalRecord(result?.message);
-  return result?.ok &&
-    message?.role === "user" &&
-    asOptionalRecord(message["__openclaw"])?.truncated !== true
-    ? (extractText(message) ?? null)
-    : null;
+  round: ChatInputHistoryRound,
+  index: number,
+  current: () => boolean,
+): Promise<"up" | null> {
+  const item = round.items[index];
+  if (typeof item === "string") return selectChatInput(state, round, index, item);
+  if (!state.connected) return null;
+  let full: string | null = null;
+  if (item?.messageId) {
+    setChatError(state, null);
+    try {
+      const result = await createSidebarFullMessageLoader(
+        state,
+        gateway,
+      )?.({
+        sessionKey: round.sessionKey,
+        agentId: resolveChatAgentId(state),
+        sessionId: state.currentSessionId ?? undefined,
+        messageId: item.messageId,
+        maxChars: CHAT_MESSAGE_MAX_CHARS,
+      });
+      const message = asOptionalRecord(result?.message);
+      if (
+        result?.ok &&
+        message?.role === "user" &&
+        asOptionalRecord(message["__openclaw"])?.truncated !== true
+      )
+        full = extractText(message) ?? null;
+    } catch {
+      // An unavailable full prompt must never replace the draft with its excerpt.
+    }
+  }
+  if (!current()) return null;
+  if (full === null) {
+    setChatError(state, t("chat.messages.fullContentLoadExhausted"));
+    return null;
+  }
+  return selectChatInput(state, round, index, full.replace(/\r\n?/g, "\n"));
 }

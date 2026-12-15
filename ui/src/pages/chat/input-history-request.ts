@@ -1,118 +1,80 @@
 import { lazyModule } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { resolveChatAgentId } from "./chat-agent-id.ts";
 import {
   captureOlderHistoryClaim,
   chatHistoryBoundarySelector,
   chatHistoryOlderSelector,
 } from "./chat-history-request.ts";
 import { acceptsHistoryResult, setChatError } from "./chat-history-state.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { resolveChatAgentId } from "./chat-state-route.ts";
-import {
-  handleChatInputHistoryKey,
-  type ChatInputHistoryRound,
-  type ChatInputHistoryState,
-} from "./input-history.ts";
+import { handleChatInputHistoryKey, type ChatInputHistoryRound } from "./input-history.ts";
 
 const olderPrompts = lazyModule(() => import("./input-history-older.ts"));
-
-export function extendInputHistory(
-  state: ChatState & ChatInputHistoryState,
-  round: ChatInputHistoryRound,
-) {
-  if (round.older?.current()) {
-    return round.older.next();
-  }
-  round.older?.cancel();
-  const client = state.client;
-  const selector = client && state.connected ? chatHistoryOlderSelector(state) : null;
-  const hasPrefix = () =>
-    round.firstMessage !== state.chatMessages[0] && state.chatMessages.includes(round.firstMessage);
-  if (!selector && !hasPrefix()) {
-    return null;
-  }
-  const claim = client && captureOlderHistoryClaim(state, client);
-  const pagination = state.chatHistoryPagination;
-  const sessionId = state.currentSessionId;
-  const cursor = {
-    selector,
-    boundaryId: selector && "messageId" in selector ? selector.messageId : undefined,
-  };
-  const current = () =>
-    state.currentSessionId === sessionId &&
-    state.chatHistoryPagination === pagination &&
-    (!claim || acceptsHistoryResult(state, claim)) &&
-    (!cursor.boundaryId || chatHistoryBoundarySelector(state)?.messageId === cursor.boundaryId);
-  let pending: { controller: AbortController; result: Promise<"up" | null> } | undefined;
-  const older = {
-    current,
-    hasMore: () => Boolean(pending || cursor.selector),
-    cancel() {
-      pending?.controller.abort();
-      pending = undefined;
-    },
-    next() {
-      if (pending) {
-        return pending.result;
-      }
-      if (!cursor.selector && !hasPrefix()) {
-        return null;
-      }
-      const controller = new AbortController();
-      const draft = state.chatMessage;
-      const accepts = () =>
-        !controller.signal.aborted &&
-        state.chatInputHistory === round &&
-        !state.chatLoading &&
-        state.chatMessage === draft &&
-        state.sessionKey === round.sessionKey &&
-        current();
-      const result = olderPrompts()
-        .then(
-          ({ recallOlderInput }) =>
-            recallOlderInput(state, round, claim, cursor, sessionId, controller.signal, accepts),
-          () => {
-            if (accepts()) {
-              setChatError(state, (state.recallError = t("lazyView.staleSubtitle")));
-            }
-            return null;
-          },
-        )
-        .finally(() => {
-          if (pending?.controller === controller) {
-            pending = undefined;
-          }
-        });
-      pending = { controller, result };
-      return result;
-    },
-  };
-  round.older = older;
-  return older.next();
-}
 
 export function createInputHistoryNavigation(
   state: ChatPageHost,
   gateway: ApplicationGateway,
 ): ChatPageHost["handleChatInputHistoryKey"] {
-  const recovery: NonNullable<Parameters<typeof handleChatInputHistoryKey>[3]> = {
-    load: async (messageId, sessionId, current) => {
-      const sessionKey = state.sessionKey;
-      const agentId = resolveChatAgentId(state);
-      const { loadFullPrompt } = await olderPrompts();
-      return current()
-        ? loadFullPrompt(state, gateway, {
-            sessionKey,
-            agentId,
-            sessionId: sessionId ?? undefined,
-            messageId,
-          })
-        : null;
-    },
-    unavailable: () => setChatError(state, t("chat.messages.fullContentLoadExhausted")),
+  const read = (round: ChatInputHistoryRound, index: number) => {
+    const { client, connected, currentSessionId, connectionEpoch, chatMessage } = state;
+    const agentId = resolveChatAgentId(state);
+    const paged = index >= round.items.length;
+    if (paged && !round.older?.current()) {
+      const selector = client && state.connected ? chatHistoryOlderSelector(state) : null;
+      const cursor = {
+        selector,
+        boundaryId: selector && "messageId" in selector ? selector.messageId : undefined,
+      };
+      const pagination = state.chatHistoryPagination;
+      const claim = client && captureOlderHistoryClaim(state, client);
+      round.older = {
+        current: () =>
+          state.currentSessionId === currentSessionId &&
+          state.chatHistoryPagination === pagination &&
+          (!claim || acceptsHistoryResult(state, claim)) &&
+          (!cursor.boundaryId ||
+            chatHistoryBoundarySelector(state)?.messageId === cursor.boundaryId),
+        hasMore: () =>
+          Boolean(cursor.selector) ||
+          (round.firstMessage !== state.chatMessages[0] &&
+            state.chatMessages.includes(round.firstMessage)),
+        read: (consume, signal, current) =>
+          consume(state, gateway, round, claim, cursor, currentSessionId, signal, current),
+      };
+    }
+    const older = paged ? round.older : undefined;
+    if (paged && !older?.hasMore()) return null;
+    const controller = new AbortController();
+    const current = () =>
+      !controller.signal.aborted &&
+      state.chatInputHistory === round &&
+      !state.chatLoading &&
+      state.chatMessage === chatMessage &&
+      state.sessionKey === round.sessionKey &&
+      state.client === client &&
+      state.connected === connected &&
+      resolveChatAgentId(state) === agentId &&
+      state.connectionEpoch === connectionEpoch &&
+      state.currentSessionId === currentSessionId &&
+      (!older || older.current());
+    const result = olderPrompts()
+      .then(({ recallOlderInput, selectFullInput }) => {
+        if (!current()) return null;
+        return older
+          ? older.read(recallOlderInput, controller.signal, current)
+          : selectFullInput(state, gateway, round, index, current);
+      })
+      .catch(() => {
+        if (current()) setChatError(state, (state.recallError = t("lazyView.staleSubtitle")));
+        return null;
+      })
+      .finally(() => {
+        if (round.pending?.controller === controller) round.pending = undefined;
+      });
+    round.pending = { controller, result, current };
+    return result;
   };
-  return (input) =>
-    handleChatInputHistoryKey(state, input, (round) => extendInputHistory(state, round), recovery);
+  return (input) => handleChatInputHistoryKey(state, input, read);
 }
