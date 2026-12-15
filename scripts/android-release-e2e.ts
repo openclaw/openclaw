@@ -467,6 +467,7 @@ export async function main(argv = process.argv.slice(2)) {
           ":wear:assembleDebugAndroidTest",
           "--no-daemon",
           "--max-workers=2",
+          ...(compatibility ? ["--stacktrace"] : []),
         ],
         1_200_000,
         gradleOptions,
