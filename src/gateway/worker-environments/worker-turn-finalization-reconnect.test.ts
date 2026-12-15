@@ -29,10 +29,13 @@ import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordina
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { writePlacementEnvironmentFixture } from "./placement-test-fixtures.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
+import type { WorkerPlacementRedispatch } from "./service-contract.js";
 import { createWorkerEnvironmentService } from "./service.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
+import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
 import * as worker from "./worker-turn-launcher.test-support.js";
+import { WorkerWorkspaceFinalFenceError } from "./workspace-finalize.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
 const handshake = vi.hoisted(() => ({
@@ -291,11 +294,16 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
     dispatch: recovery,
     isStopping: () => false,
   });
+  const redispatchRefused = new Error("fixture refuses provisioning a replacement worker");
+  const redispatchPlacement = vi.fn<WorkerPlacementRedispatch>(async () => {
+    throw redispatchRefused;
+  });
   const provider = worker.createWorkerSessionTurnPlacementProvider({
     placements: worker.placements,
     environments: service,
     workspaceOperations,
     reconcileActivePlacement: (id) => recovery.reconcileActive(id),
+    redispatchPlacement,
   });
   const uninstall = installSessionPlacementAdmissionProvider(provider);
   const firstInput = worker.turn("slow-finalization");
@@ -348,27 +356,33 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
       ),
       signal,
     );
-    expect(outcome).toMatchObject({ payloads: [{ text: "Reply 1" }] });
+    expect(outcome).toBeInstanceOf(WorkerWorkspaceReconciliationError);
+    expect((outcome as WorkerWorkspaceReconciliationError).cause).toBeInstanceOf(
+      WorkerWorkspaceFinalFenceError,
+    );
+    expect((outcome as WorkerWorkspaceReconciliationError).cause).toMatchObject({
+      reclaimDisposition: "preserve-result",
+    });
     await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);
     await recovery.reconcileActive(worker.ENVIRONMENT_ID);
     expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expect(await worker.placements.getAsync(worker.SESSION_ID)).toMatchObject({
-      state: "active",
+    const recovered = await worker.placements.getAsync(worker.SESSION_ID);
+    expect(recovered).toMatchObject({
+      state: "reclaimed",
       turnClaim: null,
       workspaceBaseManifestRef: worker.MANIFEST_REF,
     });
     expect(worker.readWorkerTurnTranscriptStorageRows().slice(0, transcript.length)).toEqual(
       transcript,
     );
-    await expect(execute(nextInput)).resolves.toMatchObject({ payloads: [{ text: "Reply 2" }] });
+    await expect(execute(nextInput)).rejects.toBe(redispatchRefused);
+    expect(redispatchPlacement).toHaveBeenCalledOnce();
+    expect(redispatchPlacement).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: worker.SESSION_ID, state: "reclaimed" }),
+      expect.objectContaining({ assertCurrent: expect.any(Function) }),
+    );
+    expect(runLocal).toHaveBeenCalledOnce();
     await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);
-    await expect(
-      recovery.reclaim({
-        sessionId: worker.SESSION_ID,
-        sessionKey: worker.SESSION_KEY,
-        agentId: "main",
-      }),
-    ).resolves.toMatchObject({ state: "reclaimed", turnClaim: null });
     expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
   } finally {
     vi.useRealTimers();

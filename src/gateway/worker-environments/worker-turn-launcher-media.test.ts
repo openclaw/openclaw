@@ -21,7 +21,7 @@ import type {
 } from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { projectWorkerSessionTurnClaim } from "./placement-record.js";
+import { projectPlacementTurnClaim } from "./placement-record.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   environmentForTunnel,
@@ -285,7 +285,8 @@ describe("remote-exec turn media boundary", () => {
           rotateAgentRunRegistryLifecycleGeneration();
         } else {
           const placement = await placements.getAsync(SESSION_ID);
-          const claim = placement && projectWorkerSessionTurnClaim(placement);
+          const claim =
+            placement?.state === "active" ? projectPlacementTurnClaim(placement) : undefined;
           if (!claim) {
             throw new Error("missing active claim");
           }
