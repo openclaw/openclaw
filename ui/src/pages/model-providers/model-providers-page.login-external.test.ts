@@ -29,7 +29,7 @@ afterEach(() => {
 
 describe("Models provider login", () => {
   it("keeps account sign-in separate from replacing another account’s key", async () => {
-    const { context } = loginHarness({
+    const { context, request } = loginHarness({
       providers: createAuthStatus([
         {
           provider: "example",
@@ -70,6 +70,16 @@ describe("Models provider login", () => {
     await page.updateComplete;
     expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
       "Replace the API key for Studio",
+    );
+    page.view.props.onAddProviderKeyChange("synthetic-replacement");
+    await page.updateComplete;
+    click(page, "[data-models-key-dialog] button.primary");
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
+        provider: "example",
+        agentId: "writer",
+        apiKey: "synthetic-replacement",
+      }),
     );
   });
 

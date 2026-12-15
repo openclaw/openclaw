@@ -200,6 +200,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
       value: profile.profileId,
       label: profileIdentity(profile, profiles),
       profileId: profile.profileId,
+      configured: profile.source === "config",
       named: Boolean(profile.displayName || profile.email || profiles.length > 1),
     }));
     if (owner?.apiKey?.source !== "config") {
@@ -215,6 +216,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
           ? t("modelProviders.apiKey.configAndAccount", { account: shared.label })
           : t("modelProviders.credentials.configKey"),
         profileId: undefined,
+        configured: true,
         named: false,
       },
     ];
@@ -225,7 +227,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
   const selected = createMemo(() => keys().find((key) => key.value === choice()));
   const needsChoice = () => !selected() && (keys().length > 1 || choice() !== undefined);
   return {
-    profileId: () => selected()?.profileId,
+    profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
     label: () => {
       const key = selected();
