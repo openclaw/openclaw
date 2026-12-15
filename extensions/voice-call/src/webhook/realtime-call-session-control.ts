@@ -224,6 +224,7 @@ export type RealtimeCallCheckInDelivery = {
 export type RealtimeCallIdleState = {
   callerPresent: boolean;
   checkIn?: RealtimeCallCheckInDelivery | "awaiting-answer";
+  replyDeadline?: number;
 };
 
 export function createRealtimeCallActivityController(params: {
@@ -290,7 +291,7 @@ export function createRealtimeCallActivityController(params: {
     }
     params.onIdle();
   };
-  const resetIdle = () => {
+  const resetIdle = (replyDeadline?: number) => {
     clearIdle();
     if (
       closed ||
@@ -301,7 +302,14 @@ export function createRealtimeCallActivityController(params: {
     ) {
       return;
     }
-    const delivery = params.checkIn?.state.checkIn;
+    const state = params.checkIn?.state;
+    const delivery = state?.checkIn;
+    if (state && delivery === "awaiting-answer") {
+      const now = Date.now();
+      state.replyDeadline = replyDeadline ?? now + params.idleHangupMs;
+      idleTimer = setTimeout(params.onIdle, Math.max(0, state.replyDeadline - now)).unref();
+      return;
+    }
     idleTimer =
       typeof delivery !== "object"
         ? setTimeout(handleIdle, params.idleHangupMs).unref()
@@ -354,6 +362,7 @@ export function createRealtimeCallActivityController(params: {
       if (params.checkIn) {
         params.checkIn.state.callerPresent = true;
         params.checkIn.state.checkIn = undefined;
+        params.checkIn.state.replyDeadline = undefined;
       }
       params.onCallerSpeech?.();
       resetIdle();
@@ -361,7 +370,7 @@ export function createRealtimeCallActivityController(params: {
     noteSpeech: resetIdle,
     start() {
       started = true;
-      resetIdle();
+      resetIdle(params.checkIn?.state.replyDeadline);
     },
   };
 }

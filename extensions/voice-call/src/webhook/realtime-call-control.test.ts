@@ -92,9 +92,9 @@ async function connectCall(
   const fixture = makeHandler({ ...options, call, createBridge });
   async function connectStream(now = Date.now()) {
     const connection = await openCall(call, fixture.handler);
+    vi.useFakeTimers({ now });
     const request = await created.promise;
     await flushCarrier(connection.ws);
-    vi.useFakeTimers({ now });
     return { ...connection, request };
   }
   const replaceStream = () => {
@@ -193,8 +193,8 @@ async function startCheckIn(bridge: Partial<RealtimeVoiceBridge> = {}) {
   }
   return call;
 }
-async function expectReplyWindow(endCall: ReturnType<typeof makeHandler>["endCall"]) {
-  await vi.advanceTimersByTimeAsync(999);
+async function expectReplyWindow(endCall: ReturnType<typeof makeHandler>["endCall"], ms = 1_000) {
+  await vi.advanceTimersByTimeAsync(ms - 1);
   expect(endCall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
@@ -361,10 +361,10 @@ it("accepts the check-in answer when the opening never signalled completion", as
   expect(triggerGreeting).toHaveBeenCalledTimes(3);
   expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
 });
-it("sends a deferred check-in once and keeps its receipt when the session resumes", async () => {
+it("keeps the check-in deadline through resume and stream replacement", async () => {
   let connected = false;
   const triggerGreeting = vi.fn();
-  const { request, acknowledgePlayback, endCall } = await startCheckIn({
+  const { request, acknowledgePlayback, endCall, replaceStream } = await startCheckIn({
     announcesResponseStart: false,
     isConnected: () => connected,
     triggerGreeting,
@@ -378,7 +378,11 @@ it("sends a deferred check-in once and keeps its receipt when the session resume
   request.onReady?.();
   expect(triggerGreeting).toHaveBeenCalledExactlyOnceWith(CHECK_IN);
   await acknowledgePlayback();
-  await expectReplyWindow(endCall);
+  await vi.advanceTimersByTimeAsync(875);
+  const replacement = await replaceStream();
+  replacement.request.onReady?.();
+  expect(triggerGreeting).toHaveBeenCalledOnce();
+  await expectReplyWindow(endCall, 125);
 });
 it("retries a silent check-in once after resumption under its original deadline", async () => {
   const { request, triggerGreeting, ws, endCall } = await startCheckIn({
