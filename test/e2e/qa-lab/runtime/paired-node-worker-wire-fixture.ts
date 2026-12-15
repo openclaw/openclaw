@@ -458,7 +458,7 @@ export type PairedNodeWorkerHost = {
   readonly bundleInstaller: NodeWorkerBundleInstaller;
   readonly workspace: NodeWorkerWorkspaceRuntime;
   readonly client: GatewayClient | undefined;
-  connect(options?: { environmentSession?: boolean }): Promise<void>;
+  connect(options?: { environmentSession?: boolean; operator?: GatewayClient }): Promise<void>;
   disconnect(): Promise<void>;
   publishInventory(): Promise<void>;
   waitForInvokes(): Promise<void>;
@@ -693,7 +693,11 @@ export async function createPairedNodeWorkerHost(
     invokeTasks.add(task);
   };
 
-  const connect = async (connectOptions?: { environmentSession?: boolean }) => {
+  const connect = async (connectOptions?: {
+    environmentSession?: boolean;
+    operator?: GatewayClient;
+  }) => {
+    const operator = connectOptions?.operator ?? options.operator;
     await host.disconnect();
     if (closing) {
       throw new Error("paired worker node is closing");
@@ -743,11 +747,11 @@ export async function createPairedNodeWorkerHost(
       if (!isPairingRequired(error)) {
         throw error;
       }
-      await approvePairing(options.operator, identity.deviceId);
+      await approvePairing(operator, identity.deviceId);
       next = await open();
     }
     client = next;
-    if (await ensureNodeApproved(options.operator, identity.deviceId)) {
+    if (await ensureNodeApproved(operator, identity.deviceId)) {
       await client.stopAndWait({ timeoutMs: 2_000 });
       client = await open();
     }

@@ -236,7 +236,7 @@ it.skipIf(process.platform === "win32")(
         await operator.stopAndWait({ timeoutMs: 2_000 });
         operator = await connect();
         await node.disconnect();
-        await node.connect();
+        await node.connect({ operator });
         expect.soft(await visible("paired"), "paired after reload").toEqual(before.paired);
         expect.soft(await visible("local"), "local after reload").toEqual(before.local);
         expect(provider.requests).toHaveLength(requestCount);
@@ -352,7 +352,7 @@ it.skipIf(process.platform === "win32")(
           await operator!.stopAndWait({ timeoutMs: 2_000 });
           operator = await connect();
           await node!.disconnect();
-          await node!.connect();
+          await node!.connect({ operator: operator! });
         };
 
         await operator.request("sessions.create", { key: local, agentId: "qa" });
