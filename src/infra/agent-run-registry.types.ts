@@ -30,6 +30,8 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;
   sessionEventScheduledOrigin?: true;
+  sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
+  sessionEventRequesterSteerEligible?: true;
   sessionKey?: string;
   agentId?: string;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
@@ -48,6 +50,7 @@ export type AgentRunContext = {
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
   projectSessionMessages?: boolean;
+  projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;

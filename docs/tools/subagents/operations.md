@@ -259,9 +259,13 @@ still need normal device approval for scope upgrades.
 
 ## Stopping
 
-An explicit Stop targeting a parent run cancels the children associated with that
-run and their descendants, including ordinary sub-agents and [Swarm](/tools/swarm)
-collectors. Successful cancellation keeps selected queued collectors from
+Stopping a parent cancels its hidden sub-agents and [Swarm](/tools/swarm) collectors
+within the selected scope. The cascade stops at an interactive child chat
+(`visible: true`). That chat keeps working, including its own hidden helpers,
+and you can still message it. Its result does not restart the stopped parent
+turn. To stop the child chat, use Stop in that chat.
+
+Successful cancellation keeps selected queued collectors from
 starting while running children stop. Exact-run cancellation does not cancel
 unrelated turns or clear unrelated session-wide queues. A stopped child keeps the
 text it had streamed in its own session history, like any stopped reply (see
@@ -341,6 +345,9 @@ A parent Stop also drains ordinary commands retained by its selected native
 children, even after their model execution has completed. Completed child results
 remain completed; command cleanup does not add canceled model runs to the result.
 Commands deliberately started with `background: true` remain independent.
+If a child used `sessions_yield` to wait for a command, Stop cancels that wait.
+Even if the service keeps running, its exit cannot restart the stopped task.
+You can still send a new instruction to the child.
 A live command continuation retains the original request's child ownership when
 it runs in another session. Stop selects only that request's bound native children,
 leaving newer human work and replacement child generations alone.
@@ -356,10 +363,10 @@ active parent accepts Stop; a declined or no-active-run result, including an
 already-finalizing parent, leaves those children alone.
 
 Sending `/stop` in the requester chat has broader scope: it aborts requester
-session work, clears its queues, and cancels its active child tree. Session-wide
-`sessions.abort` also requests descendant cancellation. A `chat.abort` without a
+session work, clears its queues, and cancels its hidden sub-agents. Session-wide
+`sessions.abort` has the same sub-agent scope. A `chat.abort` without a
 `runId` cancels the children of the runs it stops, including an invited
-participant's own runs. Children that an earlier, finished turn started keep
+participant's own runs. Hidden helpers that an earlier, finished turn started keep
 running; `sessions.abort` and `/stop` stop those too. Key-only `sessions.abort`
 keeps queued follow-ups, which run next, unless the caller passes
 `clearQueued: true`. These operations retain their normal authorization checks.

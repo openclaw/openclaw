@@ -388,6 +388,35 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it.each(["spawn", "assistant_output_started", "beforePrompt", "before_agent_reply"] as const)(
+    "keeps a scheduled notice pending on refusal before CLI launch (%s)",
+    async (phase) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      event.onStarted = vi.fn(() => {
+        throw new Error("notice ownership changed");
+      });
+      followupRun.run.internalEventExecution = event;
+      followupRun.run.scheduledAutomation = createScheduledAutomation();
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (phase === "beforePrompt") {
+          await params.beforePrompt?.();
+        } else if (phase !== "spawn") {
+          params.onExecutionPhase?.({ phase });
+        }
+        throw new Error("CLI refused");
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      const reader = phase === "beforePrompt" || phase === "before_agent_reply";
+      expect(event.onStarted).toHaveBeenCalledTimes(reader ? 1 : 0);
+    },
+  );
+
   it.for([
     { runtime: "embedded", outcome: "start" },
     { runtime: "embedded", outcome: "retired" },
