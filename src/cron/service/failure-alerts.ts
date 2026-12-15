@@ -14,7 +14,10 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
-import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
+import {
+  operatorRefusalGuidance,
+  readOperatorRefusalCause,
+} from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -326,6 +329,7 @@ function buildFailureAlertPayload(params: {
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
+          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
@@ -336,8 +340,8 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal && params.error
-          ? [`Cause: ${refusal}`, truncateUtf16Safe(params.error.trim(), 400)]
+        : refusal
+          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
           : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
@@ -408,7 +412,8 @@ function requestFailureNotification(
   const lastAlert = job.state.lastFailureAlertAtMs;
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
-  const sameFailure = job.state.failureAlertIncident?.signature === incident.signature;
+  const sameFailure =
+    job.state.failureAlertIncident?.signature?.split("@")[0] === incident.signature.split("@")[0];
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);

@@ -169,17 +169,22 @@ const refusalCauses = {
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
 
-export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
+export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   const { why, nextStep } = refusalCauses[cause];
-  return `I did not ${action}. ${why} ${nextStep}`;
+  return `${why} ${nextStep}`;
+}
+
+export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
+  return `I did not ${action}. ${operatorRefusalGuidance(cause)}`;
 }
 
 export function readOperatorRefusalCause(
   error: string | undefined,
 ): OperatorRefusalCause | undefined {
-  return error?.includes("I did not ")
+  const text = error?.trim();
+  return text?.startsWith("I did not ") && !text.includes("\n")
     ? (Object.keys(refusalCauses) as OperatorRefusalCause[]).find((cause) =>
-        error.includes(`. ${refusalCauses[cause].why} ${refusalCauses[cause].nextStep}`),
+        text.endsWith(`. ${operatorRefusalGuidance(cause)}`),
       )
     : undefined;
 }

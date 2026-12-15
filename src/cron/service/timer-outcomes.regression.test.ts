@@ -7,7 +7,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorRefusalGuidance, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
@@ -655,8 +655,8 @@ it.each([
     for (const text of texts) {
       expect(text).not.toContain("in a row");
     }
-    const refusalText = texts.find((text) => text?.includes(refusal));
-    expect(refusalText).toContain("Cause: automation-account-missing");
+    const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
+    expect(refusalText).toContain(operatorRefusalGuidance("automation-account-missing"));
     expect(refusalText).not.toContain("Cause: unknown");
 
     job.state.lastFailureAlertAtMs = startedAt - 25 * 60 * 60_000;
