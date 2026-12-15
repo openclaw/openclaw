@@ -16,7 +16,13 @@ import type { Invite, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
-export type CreatedInvite = { email: string; url: string; expiresAt: number; profileId?: string };
+export type CreatedInvite = {
+  inviteId: string;
+  email: string;
+  url: string;
+  expiresAt: number;
+  profileId?: string;
+};
 
 export async function createInvite(
   request: Request,
@@ -57,6 +63,7 @@ export async function createInvite(
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
   const url = buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp });
   return {
+    inviteId: invite_id,
     email,
     url: `${url}&invite_token=${encodeURIComponent(token)}`,
     expiresAt,

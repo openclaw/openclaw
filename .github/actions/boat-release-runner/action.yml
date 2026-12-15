@@ -29,6 +29,9 @@ inputs:
   runner:
     description: Actions receipt from this workflow's provisioning job
     required: false
+  runner-attempt:
+    description: Workflow attempt that provisioned the runner being removed
+    required: false
 
 outputs:
   vm:
@@ -87,5 +90,6 @@ runs:
         BOAT_RUNNER_ROLE: ${{ inputs.role }}
         BOAT_VM_RECEIPT: ${{ inputs.vm }}
         BOAT_RUNNER_RECEIPT: ${{ inputs.runner }}
+        BOAT_RUNNER_ATTEMPT: ${{ inputs.runner-attempt }}
         GH_TOKEN: ${{ steps.token.outputs.token }}
       run: node scripts/boat-release-runner.mjs cleanup "$BOAT_RUNNER_ROLE"

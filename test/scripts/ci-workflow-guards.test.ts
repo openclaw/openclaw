@@ -981,9 +981,10 @@ AFTER_CD
     const openClawKitTests = requiredWorkflowStep(macosSwift.steps, "OpenClawKit tests");
     expectIncludes(openClawKitTests?.run, [
       'if [[ "$OPENCLAWKIT_TEST_EXECUTION" == "parallel" ]]',
-      "--parallel",
+      "--experimental-maximum-parallelization-width",
       "--no-parallel",
     ]);
+    expect(openClawKitTests?.run).not.toContain("openclawkit_test_args+=(--parallel)");
   });
 
   it("keeps every path-filtered hosted gate runnable on landing-relevant events", () => {
