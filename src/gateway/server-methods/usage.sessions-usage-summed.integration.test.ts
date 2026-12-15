@@ -119,6 +119,8 @@ const rowTokens = (result: SessionsUsageResult) =>
   result.sessions.reduce((sum, row) => sum + (row.usage?.totalTokens ?? 0), 0);
 
 it.for([
+  { projection: "activity", change: "remove" },
+  { projection: "activity", change: "grant" },
   { projection: "overview", change: "none" },
   { projection: "overview", change: "remove" },
   { projection: "overview", change: "grant" },
@@ -155,7 +157,7 @@ it.for([
           }
         };
         using observers = new DisposableStack();
-        if (projection === "overview") {
+        if (projection !== "detail") {
           const load = usageOverviewSql.loadUsageOverviewSqlAgents;
           observers.use(
             vi
@@ -180,16 +182,37 @@ it.for([
           );
         }
         try {
-          const [ok, payload, error] = usageReply(
-            await invokeUsage(
-              "sessions.usage",
-              { agentId, range: "all", ...(projection === "overview" ? { projection } : {}) },
-              config,
-              { context, client: usageClient(viewer.id) },
-            ),
-          );
+          const params = {
+            agentId,
+            range: "all",
+            ...(projection !== "detail" ? { projection } : {}),
+            ...(projection === "activity"
+              ? { creatorKey: JSON.stringify(["profile", owner.id]) }
+              : {}),
+          };
+          const read = async () =>
+            usageReply(
+              await invokeUsage("sessions.usage", params, config, {
+                context,
+                client: usageClient(viewer.id),
+              }),
+            );
+          const [ok, payload, error] = await read();
           expect(ok, JSON.stringify(error)).toBe(true);
           expect(reads).toBe(1);
+          if (projection === "activity") {
+            const visible = [{ totals: { totalTokens: 17 } }];
+            expect(payload).toMatchObject({
+              aggregates: { byCreator: change === "grant" ? [] : visible },
+            });
+            observers.dispose();
+            const [nextOk, nextReport] = await read();
+            expect(nextOk).toBe(true);
+            expect(nextReport).toMatchObject({
+              aggregates: { byCreator: change === "grant" ? visible : [] },
+            });
+            return;
+          }
           const result = payload as SessionsUsageResult;
           const admitted =
             change === "grant" || (change === "remove" && projection === "detail")
@@ -1027,6 +1050,75 @@ it.each([
     });
   },
 );
+
+it("keeps Activity fresh while another creator needs a usage rebuild", async () => {
+  await withOpenClawTestState(
+    { label: "usage-activity-creator", prepareProfileCatalog: true },
+    async (state) => {
+      const ada = ensureProfileForEmail("ada@activity.test");
+      const bob = ensureProfileForEmail("bob@activity.test");
+      await state.writeConfig({ plugins: { enabled: false } });
+      const config = await captureRuntimeConfigAsyncReader()();
+      const agentId = "main";
+      const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+      const now = Date.now() - 60_000;
+      const scope = (sessionId: string) => ({
+        agentId,
+        storePath,
+        sessionId,
+        sessionKey: `agent:main:dashboard:${sessionId}`,
+      });
+      for (const [sessionId, creator, tokens] of [
+        ["ada", ada.id, 17],
+        ["bob", bob.id, 23],
+      ] as const) {
+        const target = scope(sessionId);
+        await upsertSessionEntryCore(target, {
+          sessionId,
+          updatedAt: now,
+          visibility: "shared",
+          createdActor: { type: "human", source: "profile", id: creator },
+        });
+        await writeUsage(target, state.workspaceDir, tokens, now);
+      }
+      await refreshUsage({ config, agentId, waitForRefresh: true });
+      openOpenClawAgentDatabase({ agentId }).db.exec(`
+        UPDATE session_usage_sources SET rollup_facts = replace(rollup_facts,
+          '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":12,') WHERE session_id = 'bob';
+        UPDATE cache_entries SET value_json = replace(value_json,
+          '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":12,')
+          WHERE scope = 'session-cost-usage-rollup-v3' AND key IN
+            (SELECT rollup_key FROM session_usage_sources WHERE session_id = 'bob')`);
+      const profile = (id: string) =>
+        readUsage({
+          projection: "activity",
+          groupBy: "instance",
+          range: "7d",
+          mode: "specific",
+          creatorKey: JSON.stringify(["profile", id]),
+        });
+      const [first, pending] = await Promise.all([profile(ada.id), profile(bob.id)]);
+      expect(first.partial).toBeUndefined();
+      expect(first.cacheStatus).toMatchObject({ status: "fresh", cachedFiles: 1, pendingFiles: 0 });
+      expect(first.aggregates.byCreator).toMatchObject([{ totals: { totalTokens: 17 } }]);
+      expect(pending.partial?.reason).toBe("summarizing");
+      expect((await profile(ada.id)).cacheStatus?.status).toBe("fresh");
+      await refreshUsage({ config, agentId, waitForRefresh: true });
+      using reads = vi.spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents");
+      expect((await profile(bob.id)).aggregates.byCreator).toMatchObject([
+        { totals: { totalTokens: 23 } },
+      ]);
+      expect((await profile(ada.id)).aggregates.byCreator).toMatchObject([
+        { totals: { totalTokens: 17 } },
+      ]);
+      expect(reads).toHaveBeenCalledTimes(1);
+      await writeUsage(scope("ada"), state.workspaceDir, 13, now + 1000);
+      expect((await profile(ada.id)).aggregates.byCreator).toMatchObject([
+        { totals: { totalTokens: 30 } },
+      ]);
+    },
+  );
+});
 
 it("reports archives the refresh has not summarized yet as pending", async () => {
   await withOpenClawTestState({ label: "usage-summed-archives" }, async (state) => {
