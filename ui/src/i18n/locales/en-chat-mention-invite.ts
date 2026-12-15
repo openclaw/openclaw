@@ -19,6 +19,7 @@ const catalog = {
       inviteCreated: "Invitation for {email}",
       inviteCopy: "Copy link",
       inviteShare: "Send this link privately so they can ask to join. It expires {expiry}.",
+      inviteOffline: "Reconnect to check this invitation.",
       inviteWaiting: "Their request is waiting for approval.",
       inviteApproved: "Their request was approved.",
       inviteDenied: "This invitation was denied.",

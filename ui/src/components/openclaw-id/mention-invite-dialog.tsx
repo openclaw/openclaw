@@ -27,6 +27,8 @@ registerEnglishCatalog(registerChatMentionInviteEnglish);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type DirectoryState = "offline" | "connected" | "changed";
+type InviteStatus = Invite["status"] | "unavailable" | "offline" | undefined;
 type RegisteredInvite = CreatedInvite & { profileId: string };
 type MentionPerson = UsersMentionableResult["users"][number];
 
@@ -51,6 +53,7 @@ export function showMentionInviteDialog(params: {
   email: string;
   resolvePerson: (email: string, profileId: string) => Promise<MentionPerson | undefined>;
   subscribeEvents: GatewayBrowserClient["addEventListener"];
+  subscribeDirectory: (listener: (state: DirectoryState) => void) => () => void;
 }): Promise<MentionPerson | undefined> {
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
   return withPromiseModalHost<MentionPerson | undefined>(lifetime, (modal) => {
@@ -65,7 +68,22 @@ export function showMentionInviteDialog(params: {
       const [error, setError] = createSignal<string | null>(null);
       const [created, setCreated] = createSignal<RegisteredInvite>();
       const [person, setPerson] = createSignal<MentionPerson>();
-      const [inviteStatus, setInviteStatus] = createSignal<Invite["status"] | "unavailable">();
+      const [inviteStatus, updateStatus] = createSignal<InviteStatus>();
+      let heading: HTMLHeadingElement | undefined;
+      let copyButton: HTMLButtonElement | undefined;
+      let closeButton: HTMLButtonElement | undefined;
+      let primaryButton: HTMLButtonElement | undefined;
+      const preserveFocus = (button: HTMLButtonElement | undefined) => {
+        if (button?.matches(":focus")) {
+          heading?.focus({ preventScroll: true });
+        }
+      };
+      const setInviteStatus = (status: InviteStatus) => {
+        if (status !== "open") {
+          preserveFocus(copyButton);
+        }
+        updateStatus(status);
+      };
       const inviteMessage = () => {
         const state = inviteStatus();
         if (!state) {
@@ -76,6 +94,7 @@ export function showMentionInviteDialog(params: {
         }
         return t(
           {
+            offline: "chat.mentions.inviteOffline",
             pending: "chat.mentions.inviteWaiting",
             approved: "chat.mentions.inviteApproved",
             denied: "chat.mentions.inviteDenied",
@@ -84,6 +103,7 @@ export function showMentionInviteDialog(params: {
           }[state],
         );
       };
+      let connected = true;
       let recipientRead = 0;
       let mentionRequested = false;
       let emailInput: HTMLInputElement | undefined;
@@ -94,15 +114,19 @@ export function showMentionInviteDialog(params: {
         roles()[0];
       const request = <T,>(method: string, body: Record<string, unknown> = {}) =>
         params.client.request<T>(method, body);
+      const beginRefresh = () => {
+        preserveFocus(primaryButton);
+        setBusy(true);
+        return ++recipientRead;
+      };
       const refreshRecipient = async (mention = false, initial?: RegisteredInvite) => {
         const registered = initial ?? created();
         if (!registered) {
           return;
         }
-        const read = ++recipientRead;
+        const read = beginRefresh();
         const current = () => !modal.settled && read === recipientRead;
         mentionRequested ||= mention;
-        setBusy(true);
         const recipient = params
           .resolvePerson(registered.email, registered.profileId)
           .catch(() => null);
@@ -123,6 +147,9 @@ export function showMentionInviteDialog(params: {
             return;
           }
           const next = resolved && invites ? selectablePerson(resolved, invites) : resolved;
+          if (next) {
+            preserveFocus(closeButton);
+          }
           setPerson(next ?? undefined);
           setError(next === null ? t("chat.mentions.inviteLookupFailed") : null);
           if (mentionRequested && next) {
@@ -147,16 +174,37 @@ export function showMentionInviteDialog(params: {
         }
       });
       const changes = createPeopleRefreshTimer(() => void refreshRecipient());
+      const onDirectoryChange = (state: DirectoryState) => {
+        if (state === "changed") {
+          modal.finish(undefined);
+          return;
+        }
+        connected = state === "connected";
+        if (!created()) {
+          return;
+        }
+        changes.cancel();
+        if (connected) {
+          setInviteStatus(undefined);
+          void refreshRecipient();
+          return;
+        }
+        beginRefresh();
+        mentionRequested = false;
+        setPerson(undefined);
+        setError(null);
+        setInviteStatus("offline");
+      };
       const onGatewayEvent: GatewayEventListener = ({ event, payload }) => {
         if (
           event !== "openclawId.people.changed" ||
           asNullableRecord(payload)?.activityOnly === true ||
+          !connected ||
           !created()
         ) {
           return;
         }
-        recipientRead++;
-        setBusy(true);
+        beginRefresh();
         if (inviteStatus() === "open") {
           setInviteStatus(undefined);
         }
@@ -172,7 +220,9 @@ export function showMentionInviteDialog(params: {
           (failure: unknown) => setError(peopleError(failure, "load", (text) => text).message),
         );
         const stop = params.subscribeEvents(onGatewayEvent);
+        const stopDirectory = params.subscribeDirectory(onDirectoryChange);
         return () => {
+          stopDirectory();
           stop();
           changes.cancel();
         };
@@ -207,9 +257,11 @@ export function showMentionInviteDialog(params: {
           }
           const registered = { ...made, profileId: made.profileId };
           setCreated(registered);
-          setInviteStatus("open");
           expiry.schedule(registered.expiresAt * 1000 - Date.now());
-          void refreshRecipient(false, registered);
+          setInviteStatus(connected ? "open" : "offline");
+          if (connected) {
+            void refreshRecipient(false, registered);
+          }
         } catch (failure) {
           if (failure instanceof RoleClassificationChangedError) {
             setConfirmAdmin(true);
@@ -226,7 +278,9 @@ export function showMentionInviteDialog(params: {
           onModal-cancel={() => modal.finish(undefined)}
         >
           <div class="exec-approval-card chat-mention-invite__card">
-            <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
+            <h2 ref={(element) => (heading = element)} tabindex="-1" class="exec-approval-title">
+              {t("chat.mentions.inviteTitle")}
+            </h2>
             <Show
               when={created()}
               fallback={
@@ -319,7 +373,11 @@ export function showMentionInviteDialog(params: {
                       <code class="ocid-access__url" title={made().url}>
                         {made().url}
                       </code>
-                      <CopyButton text={made().url} idleLabel={t("chat.mentions.inviteCopy")} />
+                      <CopyButton
+                        ref={(element) => (copyButton = element)}
+                        text={made().url}
+                        idleLabel={t("chat.mentions.inviteCopy")}
+                      />
                     </div>
                   </Show>
                   <Show when={inviteStatus()}>
@@ -350,12 +408,18 @@ export function showMentionInviteDialog(params: {
                   </Show>
                   <openclaw-modal-actions>
                     <Show when={!person() || error()}>
-                      <button type="button" class="btn" onClick={() => modal.finish(undefined)}>
+                      <button
+                        ref={(element) => (closeButton = element)}
+                        type="button"
+                        class="btn"
+                        onClick={() => modal.finish(undefined)}
+                      >
                         {t("common.close")}
                       </button>
                     </Show>
                     <Show when={person() || error()}>
                       <button
+                        ref={(element) => (primaryButton = element)}
                         type="button"
                         class="btn primary"
                         disabled={busy()}

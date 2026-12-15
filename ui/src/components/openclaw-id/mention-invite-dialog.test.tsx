@@ -23,6 +23,16 @@ vi.mock("../../pages/access/invites.ts", async (importOriginal) => ({
   createInvite,
 }));
 
+type DirectoryListener = Parameters<
+  Parameters<typeof showMentionInviteDialog>[0]["subscribeDirectory"]
+>[0];
+let directoryChanged: DirectoryListener | undefined;
+const subscribeDirectory = (listener: DirectoryListener) => {
+  directoryChanged = listener;
+  return () => {
+    directoryChanged = undefined;
+  };
+};
 const peopleListeners = new Set<GatewayEventListener>();
 const subscribeEvents = (listener: GatewayEventListener) => {
   peopleListeners.add(listener);
@@ -93,6 +103,7 @@ async function inviteDana() {
     email: "dana@example.test",
     resolvePerson,
     subscribeEvents,
+    subscribeDirectory,
   });
   await ready("Create invite link");
   button("Create invite link")!.click();
@@ -133,12 +144,38 @@ it("shares the registered link while lookup is pending or failed and retries wit
   button("Retry")!.click();
   await waitForSolid(() => expect(button("Retry")?.disabled).toBe(true));
   expect(copy()?.disabled).toBe(false);
+  button("Close")!.focus();
   retry.resolve(dana);
   await ready("Mention them");
+  expect(document.activeElement?.tagName).toBe("H2");
   expect(createInvite).toHaveBeenCalledOnce();
   button("Mention them")!.click();
   await expect(done).resolves.toEqual(dana);
   expect(peopleListeners.size).toBe(0);
+});
+
+it("catches up on a denial missed while disconnected without creating another link", async () => {
+  const { create, done, invite, resolvePerson } = await inviteDana();
+  create();
+  await ready("Mention them");
+  copy()!.focus();
+  directoryChanged?.("offline");
+  await ready("Close");
+  expect(copy()).toBeNull();
+  expect(document.activeElement?.tagName).toBe("H2");
+  button("Close")!.focus();
+  invite.status = "denied";
+  directoryChanged?.("connected");
+  await waitForSolid(() =>
+    expect(document.body.textContent).toContain("This invitation was denied."),
+  );
+  expect(document.activeElement).toBe(button("Close"));
+  expect(button("Mention them")).toBeUndefined();
+  expect(resolvePerson).toHaveBeenCalledTimes(2);
+  expect(createInvite).toHaveBeenCalledOnce();
+  button("Close")!.click();
+  await expect(done).resolves.toBeUndefined();
+  expect(directoryChanged).toBeUndefined();
 });
 
 it("hides a link whose status could not be checked until Retry confirms it", async () => {
@@ -184,6 +221,7 @@ it.each(["denied", "expired"] as const)(
     await ready("Mention them");
     const pending = Promise.withResolvers<typeof dana>();
     resolvePerson.mockReturnValueOnce(pending.promise);
+    button("Mention them")!.focus();
     if (status === "expired") {
       await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
     } else {
@@ -191,6 +229,7 @@ it.each(["denied", "expired"] as const)(
       peopleChanged();
     }
     await ready("Close");
+    expect(document.activeElement?.tagName).toBe("H2");
     expect(button("Close")?.classList.contains("primary")).toBe(false);
     expect(button("Mention them")).toBeUndefined();
     expect(copy()).toBeNull();
@@ -280,6 +319,7 @@ it("defaults to a role that sees only the sessions it is invited into", async ()
     email: "e@example.test",
     resolvePerson: vi.fn(async () => undefined),
     subscribeEvents,
+    subscribeDirectory,
   });
   await ready("Create invite link");
   button("Create invite link")!.click();
@@ -318,6 +358,7 @@ it("asks before inviting an email that already belongs to a member", async () =>
     email: "dana@example.test",
     resolvePerson: vi.fn(async () => undefined),
     subscribeEvents,
+    subscribeDirectory,
   });
   await ready("Create invite link");
   button("Create invite link")!.click();
@@ -344,6 +385,7 @@ it("offers only roles that can reach the mentioned session", async () => {
     email: "e@example.test",
     resolvePerson: vi.fn(async () => undefined),
     subscribeEvents,
+    subscribeDirectory,
   });
   await vi.waitFor(() =>
     expect(renderedPickers.at(-1)?.options.map((option) => option.value)).toEqual(["guest"]),
