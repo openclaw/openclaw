@@ -375,13 +375,21 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
-export async function resolveInstalledPackageFrontend(root: string) {
+export async function resolveInstalledPackageFrontend(
+  root: string,
+  opts: { serviceRoot?: string; tag?: string; channel?: string; sha?: string } = {},
+  action?: "start" | "restart",
+) {
   const prefix = resolvePrefix();
   const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(ignoreMissingPath);
-  if (!selected) {
+  if (!selected || !(await fs.stat(root)).isDirectory()) {
     return undefined;
   }
-  if (!(await fs.stat(root)).isDirectory()) {
+  if (
+    opts.serviceRoot &&
+    (selected !== (await realpathOrResolve(opts.serviceRoot)) ||
+      !resolvePackageReleaseSlotForRootSync(selected))
+  ) {
     return undefined;
   }
   const [frontend, resident] = await Promise.all([
@@ -407,41 +415,13 @@ export async function resolveInstalledPackageFrontend(root: string) {
     readBuiltGatewayBuildId(root),
     readBuiltGatewayBuildId(selected),
   ]);
-  return target && selectedVersion
-    ? { root, selected, ...target, selectedVersion, buildId, selectedBuildId }
-    : undefined;
-}
-
-export async function resolveInstalledPackageUpdate(
-  opts: {
-    runningRoot: string;
-    serviceRoot?: string;
-    tag?: string;
-    channel?: string;
-    sha?: string;
-  },
-  action?: "start" | "restart",
-) {
-  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
-  if (!frontend) {
+  if (!target || !selectedVersion) {
     return undefined;
   }
-  if (
-    opts.serviceRoot &&
-    (frontend.selected !== (await realpathOrResolve(opts.serviceRoot)) ||
-      !resolvePackageReleaseSlotForRootSync(frontend.selected))
-  ) {
-    return undefined;
-  }
-  const order = compareSemverStrings(frontend.version, frontend.selectedVersion);
-  const sameBuild =
-    order === 0 && Boolean(frontend.buildId) && frontend.buildId === frontend.selectedBuildId;
-  const installedTarget =
-    !opts.tag &&
-    !opts.channel &&
-    !opts.sha &&
-    (order === 1 || (order === 0 && !sameBuild && !action))
-      ? `file:${path.resolve(frontend.root)}`
-      : undefined;
-  return { ...frontend, order, sameBuild, installedTarget };
+  const order = compareSemverStrings(target.version, selectedVersion);
+  const sameBuild = order === 0 && Boolean(buildId) && buildId === selectedBuildId;
+  const explicit = opts.tag || opts.channel || opts.sha;
+  const useInstalled = order === 1 || (order === 0 && !sameBuild && !action);
+  const installedTarget = !explicit && useInstalled ? `file:${path.resolve(root)}` : undefined;
+  return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

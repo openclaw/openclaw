@@ -43,7 +43,7 @@ import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
-  resolveInstalledPackageUpdate,
+  resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
@@ -192,7 +192,7 @@ async function delegateInstalledPackageUpdate(
   action?: "start" | "restart",
   rolledBackBuildId?: string,
 ): Promise<boolean> {
-  const frontend = await resolveInstalledPackageUpdate(opts, action);
+  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot, opts, action);
   if (!frontend) {
     return false;
   }

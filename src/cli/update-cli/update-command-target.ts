@@ -42,7 +42,7 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
-import { resolveInstalledPackageUpdate } from "../../update/installation-identity.js";
+import { resolveInstalledPackageFrontend } from "../../update/installation-identity.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -320,7 +320,7 @@ export async function resolveUpdateCommandTarget(
       let packageInstallSpec: string | null = null;
       const previewPackage = opts.dryRun && !malformedConfig && installKind === "package";
       let previewFrontend: string | undefined;
-      let installedUpdate: Awaited<ReturnType<typeof resolveInstalledPackageUpdate>>;
+      let installedUpdate: Awaited<ReturnType<typeof resolveInstalledPackageFrontend>>;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -340,8 +340,7 @@ export async function resolveUpdateCommandTarget(
         });
         const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
         if (serviceRoot && previewPackage) {
-          installedUpdate = await resolveInstalledPackageUpdate({
-            runningRoot: discoveredRoot,
+          installedUpdate = await resolveInstalledPackageFrontend(discoveredRoot, {
             serviceRoot,
             tag: resolveReleasePackageTag(explicitTag),
             channel: requestedChannel ?? undefined,
