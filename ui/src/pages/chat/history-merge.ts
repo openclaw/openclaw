@@ -217,7 +217,7 @@ export function chatInputSuccessors<T extends object>(
     const next = order
       .slice(position + 1)
       .find((candidate) => (inputPositions.get(candidate) ?? -1) > target);
-    if (next && target < 0) {
+    if (next && (target < 0 || isPending(next))) {
       return next;
     }
     const handoff = !current.has(key);

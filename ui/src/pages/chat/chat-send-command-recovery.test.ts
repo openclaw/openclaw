@@ -242,18 +242,28 @@ it.each([
   },
 );
 
-it.each(["/steer Second", "Second"])(
-  "keeps submission order when %s is acknowledged first",
-  async (second) => {
+it.each([
+  { second: "/steer Second", chatRunId: "original" },
+  { second: "Second", chatRunId: "original" },
+  { second: "Second", chatRunId: null },
+])(
+  "keeps submission order when $second is acknowledged first (run ID: $chatRunId)",
+  async ({ second, chatRunId }) => {
     const first = createDeferred<{ runId: string; status: "started" }>();
     const host = makeChatHost({
-      chatRunId: "original",
+      chatRunId,
       chatMessage: "/steer First",
       requestHandlers: {
         "chat.send": ({ message, idempotencyKey }: { message: string; idempotencyKey: string }) =>
           message === "First" ? first.promise : { runId: idempotencyKey, status: "started" },
       },
     });
+    if (!chatRunId) {
+      host.sessionsResult = {
+        ...sessionsResult([row(host.sessionKey, { hasActiveRun: true, status: "running" })], 0),
+        path: "",
+      };
+    }
     const send = handleSendChat(host);
     await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
     const runId = String(findChatSendPayload(host).idempotencyKey);

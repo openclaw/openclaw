@@ -263,8 +263,10 @@ export async function sendPreparedChatQueueItem(
           : expectedLeafEntryId === undefined && sendingItem.sessionId
             ? null
             : expectedLeafEntryId;
-        if (prepared.queueMode === "steer" && isVisible() && host.chatRunId) {
-          const steerTargetRunId = host.chatRunId;
+        const steering = prepared.queueMode === "steer" && hasDirectSessionRun(host);
+        const steersSessionRun = steering && !host.chatRunId;
+        if (steering && isVisible()) {
+          const steerTargetRunId = host.chatRunId ?? undefined;
           const projectedMessage = buildSubmittedUserMessage(steerTargetRunId);
           if (projectedMessage) {
             steerSubmission = host.chatSubmissions.retain({
@@ -290,8 +292,6 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
-        const steersSessionRun =
-          prepared.queueMode === "steer" && !host.chatRunId && hasDirectSessionRun(host);
         const ack = await requestChatSend(host, {
           message,
           workContext: prepared.workContext,
