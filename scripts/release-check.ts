@@ -1213,7 +1213,9 @@ function runCriticalPluginSdkEntrypointImportSmoke(packageRoot: string) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { tarball: { type: "string" } } });
+  const { values } = parseArgs({
+    options: { tarball: { type: "string" }, "qualification-source-sha": { type: "string" } },
+  });
   checkValidationErrors(
     "appcast sparkle version",
     collectAppcastSparkleVersionErrors(readFileSync(appcastPath, "utf8")),
@@ -1248,7 +1250,12 @@ async function main() {
     if (packedPackage.name !== "openclaw" || packedPackage.version !== rootPackage.version) {
       throw new Error("release-check: prepared tarball does not match the target package version.");
     }
-    await verifyPackedContents(results, packedRoot, tarballPath);
+    await verifyPackedContents(
+      results,
+      packedRoot,
+      tarballPath,
+      values["qualification-source-sha"],
+    );
     runPackedBundledChannelEntrySmoke(tarballPath, packedRoot);
     console.log("release-check: final npm tarball contents and installed runtime look OK.");
   } finally {
@@ -1397,6 +1404,7 @@ async function verifyPackedContents(
   results: NpmPackResult[],
   packedRoot: string,
   tarballPath: string,
+  qualificationSha?: string,
 ): Promise<void> {
   await checkPackedTargetBootstrap(process.cwd(), packedRoot);
   checkPluginSdkExports(packedRoot);
@@ -1414,7 +1422,13 @@ async function verifyPackedContents(
   runReleaseCheckCommand(
     {
       command: process.execPath,
-      args: [PACKAGE_TARBALL_VERIFIER_PATH, tarballPath],
+      args: [
+        PACKAGE_TARBALL_VERIFIER_PATH,
+        ...(qualificationSha === undefined
+          ? []
+          : [`--qualification-source-sha=${qualificationSha}`]),
+        tarballPath,
+      ],
     },
     { stdio: "inherit" },
   );

@@ -18,6 +18,7 @@ const PATCHED_CIAO_ENTRY = `${PATCHED_CIAO_NAME}/native.js`;
 const DIST_SCRIPT_RE = /^dist\/.*\.(?:cjs|js|mjs)$/u;
 
 type BundledPackage = {
+  originalMcp112?: boolean;
   entries: ReadonlySet<string>;
   files: string[];
   name: string;
@@ -118,13 +119,14 @@ function collectBundledAiRuntimeErrors(
 }
 
 function collectPatchedMcpErrors(
-  { entries, packageRoot, readText }: BundledPackage,
+  { entries, packageRoot, readText, originalMcp112 }: BundledPackage,
   manifest: Record<string, unknown>,
   declaredVersion: unknown,
 ): string[] {
   const prefix = `node_modules/${PATCHED_MCP_NAME}/`;
   const errors = collectPatchedMcpArtifactErrors({
     declaredVersion,
+    originalMcp112,
     manifest,
     files: new Set(
       [...entries]

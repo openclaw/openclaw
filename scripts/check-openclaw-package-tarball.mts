@@ -14,6 +14,7 @@ import { coerceErrorMessage } from "./lib/error-format.mts";
 import { collectNpmPackInventory, compareNpmPackInventory } from "./lib/npm-pack-inventory.mts";
 import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
 import { collectBundledDependencyErrors } from "./lib/package-bundled-dependencies.mts";
+import { readQualificationMcpSource } from "./lib/package-bundled-mcp-source.mts";
 import { collectPackageDistImportErrors } from "./lib/package-dist-imports.mjs";
 import {
   comparePackageDistInventory,
@@ -86,6 +87,7 @@ function parseArgs(argv: string[]) {
     };
   }
   let requireBundledWorkspaceDeps = false;
+  let qualificationSha: string | undefined;
   let tarball = "";
   for (const rawArg of args) {
     const arg = rawArg?.trim() ?? "";
@@ -94,6 +96,13 @@ function parseArgs(argv: string[]) {
     }
     if (arg === "--require-bundled-workspace-deps") {
       requireBundledWorkspaceDeps = true;
+      continue;
+    }
+    if (arg.startsWith("--qualification-source-sha=")) {
+      if (qualificationSha !== undefined) {
+        throw new Error("Duplicate qualification source SHA");
+      }
+      qualificationSha = arg.slice("--qualification-source-sha=".length);
       continue;
     }
     if (arg.startsWith("-")) {
@@ -107,7 +116,13 @@ function parseArgs(argv: string[]) {
   if (!tarball) {
     throw new Error(usage());
   }
-  return { help: false, requireBundledWorkspaceDeps, tarball, extraction: undefined };
+  return {
+    help: false,
+    requireBundledWorkspaceDeps,
+    tarball,
+    extraction: undefined,
+    qualificationSha,
+  };
 }
 
 let cliArgs: ReturnType<typeof parseArgs>;
@@ -125,6 +140,11 @@ const { tarball } = cliArgs;
 if (!fs.existsSync(tarball)) {
   fail(`OpenClaw package tarball does not exist: ${tarball}`);
 }
+
+const qualification =
+  cliArgs.qualificationSha === undefined
+    ? undefined
+    : readQualificationMcpSource(cliArgs.qualificationSha);
 
 const PACKAGE_DEPENDENCY_SECTIONS = [
   "dependencies",
@@ -579,15 +599,31 @@ for (const requiredPrefix of REQUIRED_TARBALL_ENTRY_PREFIXES) {
     errors.push(`missing required tar entries under ${requiredPrefix}`);
   }
 }
+if (qualification) {
+  const info: unknown = JSON.parse(readTarEntry("dist/build-info.json"));
+  if (!isRecord(info) || info.commit !== qualification.sha) {
+    fail("Package build commit differs from qualification source");
+  }
+}
 let packageVersion: string;
 let packageJson: PackageManifest | null = null;
 try {
   packageJson = JSON.parse(readTarEntry("package.json")) as PackageManifest;
   packageVersion = typeof packageJson.version === "string" ? packageJson.version : "";
+  if (
+    qualification &&
+    (packageJson.name !== "openclaw" ||
+      packageVersion !== qualification.version ||
+      !isRecord(packageJson.dependencies) ||
+      packageJson.dependencies["chrome-devtools-mcp"] !== qualification.mcpVersion)
+  ) {
+    fail("Package version or browser MCP pin differs from qualification source");
+  }
   errors.push(...collectWorkspaceProtocolDependencyErrors(packageJson, "package.json"));
   errors.push(
     ...collectBundledDependencyErrors({
       packageJson,
+      originalMcp112: qualification?.originalMcp112,
       entries: entrySet,
       files: normalized,
       packageRoot: extractedPackageRoot,
@@ -595,7 +631,10 @@ try {
       requireBundledWorkspaceDeps: cliArgs.requireBundledWorkspaceDeps,
     }),
   );
-} catch {
+} catch (error) {
+  if (qualification) {
+    fail(coerceErrorMessage(error));
+  }
   packageVersion = "";
 }
 if (packageJson) {

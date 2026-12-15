@@ -692,7 +692,9 @@ describe("release validation no-push transport", () => {
       expect(result.stderr).toContain(fixture.error);
     }
     expect(readFileSync(calls, "utf8")).toBe(
-      fixture.calls ? `${JSON.stringify([join(artifacts, "openclaw-current.tgz")])}\n` : "",
+      fixture.calls
+        ? `${JSON.stringify([`--qualification-source-sha=${source}`, join(artifacts, "openclaw-current.tgz")])}\n`
+        : "",
     );
     expect(readFileSync(output, "utf8")).toBe(
       fixture.status === 0

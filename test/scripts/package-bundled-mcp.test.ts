@@ -1,5 +1,10 @@
-import { expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, expect, it } from "vitest";
+import { readQualificationMcpSource } from "../../scripts/lib/package-bundled-mcp-source.mts";
 import { collectPatchedMcpArtifactErrors as errors } from "../../scripts/lib/package-bundled-mcp.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const HASH_ROWS =
   `build/src/bin/chrome-devtools-mcp.js 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 9f380d06e1ac05b257e27e708c0cc4b4ba190e285ed6eb6c8aa50978d98a12c5 e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979 e8b0290a8fe9a1edc31d595ccc870df926bfaaafe19fb14cd4d8d47bf6194979
@@ -111,4 +116,69 @@ it.each([null, "toString"])("rejects unpinned or unknown declarations: %s", (dec
   expect(errors({ ...fixture(), declaredVersion })).toEqual([
     "package.json dependencies.chrome-devtools-mcp must be pinned to a supported patched version",
   ]);
+});
+
+const originalHashes: Record<string, string> = {
+  ...currentHashes,
+  "build/src/third_party/index.js":
+    "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
+  "build/src/OPENCLAW_PATCH_NOTICE.md":
+    "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+  "build/src/tools/input.js": "7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567",
+};
+
+it("requires one complete 1.12.0 contract and never infers the original patch from package bytes", () => {
+  const original = { ...fixture(), sha256: (file: string) => originalHashes[file] };
+  expect(errors(original)).toHaveLength(3);
+  expect(errors({ ...original, originalMcp112: true })).toEqual([]);
+  expect(errors({ ...fixture(), originalMcp112: true })).toHaveLength(3);
+  for (const file of Object.keys(originalHashes)) {
+    const mixed = {
+      ...originalHashes,
+      [file]: currentHashes[file] === originalHashes[file] ? "0".repeat(64) : currentHashes[file],
+    };
+    expect(errors({ ...original, originalMcp112: true, sha256: (key) => mixed[key] })).toEqual([
+      `bundled chrome-devtools-mcp has unpatched or changed runtime entry ${file}`,
+    ]);
+  }
+});
+
+const temps = useAutoCleanupTempDirTracker(afterAll);
+it("binds the patch and lock to the selected commit, not working files", () => {
+  const cwd = temps.make("browser-mcp-source-");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q");
+  const commit = () => {
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  const patch = "patches/chrome-devtools-mcp@1.12.0.patch";
+  mkdirSync(join(cwd, "patches"));
+  for (const file of [patch, "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml"]) {
+    copyFileSync(file, join(cwd, file));
+  }
+  const selected = commit();
+  writeFileSync(join(cwd, patch), "unknown");
+  expect(readQualificationMcpSource(selected, cwd)).toMatchObject({
+    mcpVersion: "1.12.0",
+    originalMcp112: false,
+  });
+  const unknown = commit();
+  expect(() => readQualificationMcpSource(selected, cwd)).toThrow("selected checkout");
+  expect(() => readQualificationMcpSource(unknown, cwd)).toThrow("Unknown qualification source");
+  copyFileSync(patch, join(cwd, patch));
+  writeFileSync(join(cwd, "pnpm-lock.yaml"), "patchedDependencies: {}\n");
+  const missing = commit();
+  expect(() => readQualificationMcpSource(missing, cwd)).toThrow("patch and lock disagree");
 });

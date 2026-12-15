@@ -3096,9 +3096,10 @@ jobs:
           # Local pack validates final bytes; both artifact imports need the same archive checks.
           if [[ -n "${EXPECTED_PACKAGE_FILE_NAME// }" || -n "${PREPARED_NPM_BUNDLE_JSON:-}" ]]; then
             echo "Validating Docker E2E package tarball: $target"
-            validator=(bash -c 'cd .release-harness && pnpm exec node scripts/check-openclaw-package-tarball.mjs "$1"' --)
+            validator=(node .release-harness/scripts/check-openclaw-package-tarball.mjs --qualification-source-sha="$SELECTED_SHA")
             started_at="$(date +%s)"
-            timeout --foreground 5m "${validator[@]}" "$GITHUB_WORKSPACE/$target"
+            TSX_TSCONFIG_PATH="$GITHUB_WORKSPACE/.release-harness/tsconfig.json" \
+              timeout --foreground 5m "${validator[@]}" "$GITHUB_WORKSPACE/$target"
             finished_at="$(date +%s)"
             echo "Docker E2E package tarball validation finished in $((finished_at - started_at))s."
           fi

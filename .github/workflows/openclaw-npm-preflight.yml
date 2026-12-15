@@ -827,6 +827,7 @@ jobs:
             --source-sha "$source_sha" --tooling-sha "$WORKFLOW_SHA" \
             --output-dir "$RUNNER_TEMP/openclaw-prepared-npm" --npm-dist-tag "$RELEASE_NPM_DIST_TAG" \
             --release-tag "$release_tag"
+          printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted Plugin SDK API tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -848,6 +849,7 @@ jobs:
         env:
           OPENCLAW_RELEASE_CHECK_LOCAL_PACKAGE_TARBALL_DIR: ${{ steps.prepared_bundle.outputs.core_tarball_dir }}
           PREPARED_TARBALL_PATH: ${{ steps.prepared_bundle.outputs.tarball_path }}
+          QUALIFICATION_SOURCE_SHA: ${{ steps.prepared_bundle.outputs.source_sha }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
@@ -857,7 +859,8 @@ jobs:
             exit 1
           fi
           TSX_TSCONFIG_PATH="$tooling_dir/tsconfig.json" \
-            node --import "$tooling_dir/scripts/tsx.mjs" "$tooling_dir/scripts/release-check.ts" --tarball "$PREPARED_TARBALL_PATH"
+            node --import "$tooling_dir/scripts/tsx.mjs" "$tooling_dir/scripts/release-check.ts" --tarball "$PREPARED_TARBALL_PATH" \
+              --qualification-source-sha="$QUALIFICATION_SOURCE_SHA"
           # Older packages without the separate AI dependency use the global-install contract.
           if ! node -e 'process.exit(require("./package.json").dependencies?.["@openclaw/ai"] ? 0 : 1)'; then
             TSX_TSCONFIG_PATH="$tooling_dir/tsconfig.json" \
