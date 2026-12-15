@@ -515,12 +515,7 @@ export async function executeCliProcess(params: {
             prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
             onInputSubmitted: () => {
               onLaunch?.();
-              runParams.onExecutionPhase?.({
-                phase: "model_call_started",
-                provider: runParams.provider,
-                model: context.modelId,
-                backend: context.backendResolved.id,
-              });
+              params.events.signalModelCallStarted();
             },
             assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,

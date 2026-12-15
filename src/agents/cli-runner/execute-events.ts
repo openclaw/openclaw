@@ -621,6 +621,7 @@ export function createCliEventHandlers(params: {
 
   return {
     emitLiveEvents,
+    signalModelCallStarted: () => signalExecutionPhase("model_call_started"),
     emitCliToolInputDelta,
     emitCliDisplayToolUseStart: (event: CliToolUseStartDelta) => emitToolUseStart(event, false),
     emitCliDisplayToolResult: (event: CliToolResultDelta) => emitToolResult(event, false),

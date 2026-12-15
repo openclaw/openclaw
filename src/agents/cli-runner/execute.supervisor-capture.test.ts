@@ -158,8 +158,12 @@ function mockOutput(
   chunks: readonly string[],
   exit: Partial<ReturnType<typeof createSuccessfulProcessExit>> = {},
   captured = false,
+  submitted = false,
 ) {
   supervisorSpawnMock.mockImplementationOnce(async (input) => {
+    if (submitted && input.mode === "child") {
+      input.onInputSubmitted?.();
+    }
     for (const chunk of chunks) {
       input.onStdout?.(chunk);
     }
@@ -920,53 +924,56 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
   expect(trustedEvents).toEqual([]);
 });
 
-it("streams native thinking snapshots and text with supervisor capture disabled", async () => {
-  const agentEvents = captureAgentEvents(["assistant", "thinking"]);
-  const chunks = [
-    jsonl({ type: "init", session_id: "session-jsonl" }),
-    ...[
-      { index: 0, thinking: "Checking " },
-      { index: 1, thinking: "facts." },
-      { index: 0, thinking: "the " },
-      { index: 1, thinking: " Done." },
-    ].map(({ index, thinking }) => streamDelta({ type: "thinking_delta", thinking }, index)),
-    streamDelta({ type: "text_delta", text: "Hello" }),
-    `not-json ${"x".repeat(80 * 1024)}\n`,
-    streamDelta({ type: "text_delta", text: " world" }),
-    terminal("Hello world"),
-  ];
-  mockOutput(chunks, {}, true);
-  const context = claudeJsonlContext();
-  context.params.onExecutionPhase = vi.fn();
-  const result = await executePreparedCliRun(context);
-  const spawnInput = requireSupervisorSpawnInput();
-  expect(spawnInput.captureOutput).toBe(false);
-  expect(result.text).toBe("Hello world");
-  expect(result.toolSummary).toEqual({ calls: 0, tools: [], failures: 0 });
-  expect(agentEvents).toEqual([
-    ...[
-      ["Checking ", "Checking "],
-      ["Checking facts.", "facts."],
-      ["Checking the facts.", "the "],
-      ["Checking the facts. Done.", " Done."],
-    ].map(([text, delta]) => ({ stream: "thinking", text, delta, isReasoningSnapshot: true })),
-    { stream: "assistant", text: "Hello", delta: "Hello" },
-    { stream: "assistant", text: "Hello world", delta: " world" },
-  ]);
-  expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(3);
-  expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(2, {
-    phase: "model_call_started",
-    provider: "claude-cli",
-    model: "model",
-    backend: "claude-cli",
-  });
-  expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(3, {
-    phase: "assistant_output_started",
-    provider: "claude-cli",
-    model: "model",
-    backend: "claude-cli",
-  });
-});
+it.for([false, true])(
+  "streams native thinking snapshots and text with supervisor capture disabled (submitted=%s)",
+  async (submitted) => {
+    const agentEvents = captureAgentEvents(["assistant", "thinking"]);
+    const chunks = [
+      jsonl({ type: "init", session_id: "session-jsonl" }),
+      ...[
+        { index: 0, thinking: "Checking " },
+        { index: 1, thinking: "facts." },
+        { index: 0, thinking: "the " },
+        { index: 1, thinking: " Done." },
+      ].map(({ index, thinking }) => streamDelta({ type: "thinking_delta", thinking }, index)),
+      streamDelta({ type: "text_delta", text: "Hello" }),
+      `not-json ${"x".repeat(80 * 1024)}\n`,
+      streamDelta({ type: "text_delta", text: " world" }),
+      terminal("Hello world"),
+    ];
+    mockOutput(chunks, {}, true, submitted);
+    const context = claudeJsonlContext();
+    context.params.onExecutionPhase = vi.fn();
+    const result = await executePreparedCliRun(context);
+    const spawnInput = requireSupervisorSpawnInput();
+    expect(spawnInput.captureOutput).toBe(false);
+    expect(result.text).toBe("Hello world");
+    expect(result.toolSummary).toEqual({ calls: 0, tools: [], failures: 0 });
+    expect(agentEvents).toEqual([
+      ...[
+        ["Checking ", "Checking "],
+        ["Checking facts.", "facts."],
+        ["Checking the facts.", "the "],
+        ["Checking the facts. Done.", " Done."],
+      ].map(([text, delta]) => ({ stream: "thinking", text, delta, isReasoningSnapshot: true })),
+      { stream: "assistant", text: "Hello", delta: "Hello" },
+      { stream: "assistant", text: "Hello world", delta: " world" },
+    ]);
+    expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(3);
+    expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(2, {
+      phase: "model_call_started",
+      provider: "claude-cli",
+      model: "model",
+      backend: "claude-cli",
+    });
+    expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(3, {
+      phase: "assistant_output_started",
+      provider: "claude-cli",
+      model: "model",
+      backend: "claude-cli",
+    });
+  },
+);
 
 it("emits metadata-only lifecycle records for parsed CLI tools", async () => {
   const secret = "secret tool input and result";
