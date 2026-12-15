@@ -385,16 +385,16 @@ describe("Ultra provider boundary", () => {
 });
 
 describe("Hyper harness mode", () => {
-  // A custom OpenAI-compatible row like ds41: no provider hook, native efforts up to max.
-  function ds41(compat: NonNullable<ThinkingCatalogEntry["compat"]> = {}) {
+  // A custom OpenAI-compatible row with no provider hook: native efforts up to max.
+  function customRow(compat: NonNullable<ThinkingCatalogEntry["compat"]> = {}) {
     return {
-      provider: "katalyst",
-      model: "ds41",
+      provider: "custom",
+      model: "custom-model",
       agentRuntime: "openclaw",
       catalog: [
         {
-          provider: "katalyst",
-          id: "ds41",
+          provider: "custom",
+          id: "custom-model",
           api: "openai-completions",
           reasoning: true,
           compat: { supportedReasoningEfforts: ["low", "medium", "high", "max"], ...compat },
@@ -402,7 +402,7 @@ describe("Hyper harness mode", () => {
       ],
     };
   }
-  const levelsOf = (params: ReturnType<typeof ds41>, agentRuntime = params.agentRuntime) =>
+  const levelsOf = (params: ReturnType<typeof customRow>, agentRuntime = params.agentRuntime) =>
     listThinkingLevels(params.provider, params.model, params.catalog, agentRuntime);
 
   it("normalizes hyper and ranks it above ultra", () => {
@@ -414,8 +414,8 @@ describe("Hyper harness mode", () => {
   });
 
   it("offers hyper only to declaring models on Ultra hosts", () => {
-    expect(levelsOf(ds41())).not.toContain("hyper");
-    const declared = ds41({ hyperThinking: true, thinkingLevelLabels: { hyper: "Hyper x3" } });
+    expect(levelsOf(customRow())).not.toContain("hyper");
+    const declared = customRow({ hyperThinking: true, thinkingLevelLabels: { hyper: "Hyper x3" } });
     expect(
       listThinkingLevelOptions(declared.provider, declared.model, declared.catalog, "openclaw").at(
         -1,
@@ -430,7 +430,7 @@ describe("Hyper harness mode", () => {
       "high",
       "ultra",
     ]);
-    expect(levelsOf(ds41({ thinkingLevels: ["low", "high", "hyper"] }))).toEqual([
+    expect(levelsOf(customRow({ thinkingLevels: ["low", "high", "hyper"] }))).toEqual([
       "low",
       "high",
       "ultra",
@@ -438,7 +438,7 @@ describe("Hyper harness mode", () => {
   });
 
   it("lowers hyper to the strongest native effort and never selects it implicitly", () => {
-    const declared = ds41({ hyperThinking: true });
+    const declared = customRow({ hyperThinking: true });
     expect(resolveThinkingSelectionForModel({ ...declared, level: "hyper" })).toEqual({
       requestedLevel: "hyper",
       level: "hyper",
@@ -446,7 +446,7 @@ describe("Hyper harness mode", () => {
     });
     expect(resolveProviderThinkingLevel({ ...declared, level: "hyper" })).toBe("max");
     expect(resolveThinkingDefaultForModel(declared)).toBe("medium");
-    expect(resolveSupportedThinkingLevel({ ...ds41(), level: "hyper" })).toBe("max");
+    expect(resolveSupportedThinkingLevel({ ...customRow(), level: "hyper" })).toBe("max");
     expect(
       resolveSupportedThinkingLevel({ ...declared, agentRuntime: "codex", level: "hyper" }),
     ).toBe("max");
@@ -478,7 +478,7 @@ describe("Hyper harness mode", () => {
     });
     const ladder = ["off", "minimal", "low", "medium", "high", "max"];
     const profile = (agentRuntime: string) =>
-      resolveThinkingProfile({ ...ds41(), agentRuntime }).levels;
+      resolveThinkingProfile({ ...customRow(), agentRuntime }).levels;
     const expected = (ids: string[]) =>
       ids.map((id) => ({ id, label: id, rank: THINKING_LEVEL_RANKS[id as ThinkLevel] }));
     expect(profile("codex")).toEqual(expected([...ladder, "ultra"]));
@@ -496,7 +496,7 @@ describe("Hyper harness mode", () => {
     };
     const provider = { ...execution, xhigh: "xhigh", adaptive: "adaptive", ultra: "max" };
     // The declared model offers exactly the same levels, plus Hyper.
-    for (const params of [ds41(), ds41({ hyperThinking: true })]) {
+    for (const params of [customRow(), customRow({ hyperThinking: true })]) {
       expect(resolveThinkingProfile(params).levels.filter(({ id }) => id !== "hyper")).toEqual(
         expected([...ladder, "ultra"]),
       );
