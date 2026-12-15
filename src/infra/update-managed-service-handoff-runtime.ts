@@ -8,7 +8,6 @@ import {
   managedHandoffPostgresBridgeEntrypoint,
 } from "./update-managed-service-handoff-runtime-assets.js";
 
-/** Prepare the complete lease owner before launch; the caller owns partial-stage cleanup. */
 export function stageManagedHandoffRuntime(directory: string): string[] {
   const source = resolveRuntimeWorkerUrl(managedHandoffRuntimeEntrypoint);
   if (!source.pathname.endsWith(".mjs")) {
@@ -31,8 +30,6 @@ export function stageManagedHandoffRuntime(directory: string): string[] {
   );
   const staged = [destination, bridge];
   if (process.platform === "win32") {
-    // fs-safe resolves its executable beside the sealed bundle after the
-    // original installation is replaced; partial stages remain caller-owned.
     const helper = path.join(path.dirname(destination), "windows-security-helper.exe");
     fs.writeFileSync(helper, fs.readFileSync(new URL("./windows-security-helper.exe", source)), {
       mode: 0o700,
@@ -40,6 +37,5 @@ export function stageManagedHandoffRuntime(directory: string): string[] {
     });
     staged.push(helper);
   }
-  // Survives update-to-triage exec, then shares the helper's sensitive-file cleanup.
   return [...staged, ...stageManagedHandoffNativeRuntime(directory)];
 }

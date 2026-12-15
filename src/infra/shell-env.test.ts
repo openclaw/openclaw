@@ -233,7 +233,6 @@ describe("async login-shell PATH preparation", () => {
     expect(options?.env?.ZDOTDIR).toBeUndefined();
     expect(options?.env?.BASH_ENV).toBeUndefined();
     const finishFirst = probe.finish;
-    // Settle the first child before checking a different key; its promise remains in flight.
     finishFirst(null);
     const second = api.prepareShellPathFromLoginShell({
       env,

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Usage: node --import ./scripts/tsx.mjs scripts/perf/plugin-preparation-boot.mjs \
-//   --entry /absolute/build/dist/entry.js --plugins /absolute/fixture.json --output /new/output
-// Fixture: {"plugins":{"allow":["fixture-id"],"load":{"paths":["/owned/plugin"]}}}.
-// Run serial AB/BA pairs with fresh output directories. No model/backend requests or forced GC.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -181,8 +177,6 @@ const env = createGatewayBenchEnv(home, configPath, {
     OPENCLAW_SKIP_CHANNELS: "1",
     OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
     OPENCLAW_PLUGIN_BOOT_OUTPUT: output,
-    // Foreground Gateway disables the main compile cache through execve; start
-    // disabled so the benchmark's IPC descriptor survives the cold launch.
     NODE_DISABLE_COMPILE_CACHE: "1",
   },
 });
@@ -232,7 +226,6 @@ try {
       new Error("Gateway did not become ready within 180 seconds; inspect gateway.log")
     );
   }
-  // Timing and cheap work counts precede the diagnostic worker census.
   const readiness = await sampleBoot(child);
   const workersAtReadiness = workerCounts(readiness.atNs);
   let loaded;

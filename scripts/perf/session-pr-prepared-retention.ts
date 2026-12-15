@@ -1,9 +1,3 @@
-/**
- * Distinct retired-session churn through the production PR subscription owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-pr-prepared-retention.ts
- * Add --owner-file <baseline.ts> for paired runs, --allocation for separate sampling.
- * No GitHub or SQLite I/O: source-less targets exercise prepared-cell retirement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

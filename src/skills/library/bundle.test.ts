@@ -52,9 +52,7 @@ it("avoids expanding retained text without enlarging escaped or binary resources
   expect(delivery.find((entry) => entry.path === "plain.txt")?.content.length).toBe(
     inputs.get("plain.txt")!.length,
   );
-  // Mixed Unicode must not turn a mostly ASCII payload into a two-byte JS string.
   expect(delivery.find((entry) => entry.path === "unicode.txt")?.encoding).toBe("base64");
-  // Keep NUL payloads classified as binary even when UTF-8 would be smaller.
   expect(delivery.find((entry) => entry.path === "sparse-nul.dat")?.encoding).toBe("base64");
 });
 

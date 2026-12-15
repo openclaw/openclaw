@@ -175,7 +175,6 @@ describe("new capture through native private transport", () => {
   let wire: Awaited<ReturnType<typeof openDiskCleanupTransport>>;
   let beforePairing = async () => {};
   beforeAll(async () => {
-    // Configured synthetic pairing, not a login/enrollment or cloud allocation claim.
     wire = await openDiskCleanupTransport({
       resolveCurrentPairingState: async () => {
         await beforePairing();
@@ -463,7 +462,6 @@ describe("new capture through native private transport", () => {
           requestCurrent = false;
         }
         if (change === "disk" || change === "session") {
-          // A nearest-neighbor durable fault preserves epoch and every other field.
           writePlacementEnvironmentFixture(database, {
             ...f.original,
             ...(change === "disk"

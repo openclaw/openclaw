@@ -27,14 +27,10 @@ export type SessionMethodAccessRequest = {
   method: string;
   params?: unknown;
   requiredScope?: OperatorScope;
-  /** Optional UI copy for a missing grant; other denials keep their own explanation. */
   missingScopeReasonKey?: string;
-  /** Only callers exposing a scoped action opt into the Gateway's narrow alternative. */
   sessionScope?: boolean;
-  /** Opt into the explicit desired-state mutation allowlist. */
   allowDeferred?: boolean;
   session?: SessionAccessRow;
-  /** A read proved no session row exists yet; the Gateway binds the first turn to the caller. */
   sessionAbsent?: boolean;
 };
 
@@ -62,7 +58,6 @@ function deniedAccess(
   };
 }
 
-/** Local draft presentation uses the same grant and ownership decision while offline. */
 export function readSessionMethodScopeAccess(
   auth: { role?: string; scopes?: readonly string[] } | null | undefined,
   request: SessionMethodAccessRequest,
@@ -90,8 +85,6 @@ export function readSessionMethodScopeAccess(
       ) &&
       (params.permissionMode === "read-only" ||
         (params.permissionMode === "guarded" && request.session?.permissionMode !== "read-only"));
-    // The Gateway checks the initiating participant against this exact run;
-    // invitation evidence never grants session-wide cancellation authority.
     const exactChatAbort =
       request.method === "chat.abort" &&
       isRecord(params) &&
@@ -120,15 +113,10 @@ export function readSessionMethodScopeAccess(
       : request.method === "sessions.patch"
         ? request.params
         : undefined;
-  // The Gateway's sharing role records creator authority, including solo ownership.
-  // A broad write grant permits collaboration, but cannot archive or change
-  // communication policy for another creator's session.
   const patchNeedsOwner =
     isRecord(patch) &&
     (typeof patch.archived === "boolean" || Object.hasOwn(patch, "communication")) &&
     !roleScopesAllow({ role, requestedScopes: ["operator.admin"], allowedScopes: scopes });
-  // Parentless creation, and the first turn of a session proven absent, have no existing
-  // row whose ownership must be checked: the Gateway records the caller as its creator.
   const createsWithoutParent =
     (request.method === "sessions.create" &&
       !(
@@ -150,7 +138,6 @@ export function readSessionMethodScopeAccess(
   return { allowed: true, requiredScope };
 }
 
-/** Combines action access with live dispatch or explicit same-identity deferred admission. */
 export function readSessionMethodAccess(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase"> | null | undefined,
   request: SessionMethodAccessRequest,

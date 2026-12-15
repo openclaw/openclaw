@@ -206,9 +206,7 @@ describe("cron runtime row publication", () => {
       }
       payloadBytes += Buffer.byteLength(row.job_json) + Buffer.byteLength(row.state_json);
     }
-    // Allow short row metadata without fetching another copy of each description.
     const textBudget = payloadBytes + 256 * materializedRows.length;
-    // A large missing-ID set must not hit SQLite's bound-parameter limit or widen the read.
     const targets = [
       "row-9",
       "row-4",
@@ -244,7 +242,6 @@ describe("cron runtime row publication", () => {
         noteCronJobsStoreCommit(storeKey);
       }
       expect(committed).toEqual(["row-2", "row-8", "row-9"]);
-      // Include the malformed target and UTF-8 binding collision, but no unrelated job rows.
       expect(reads.rowCounts.jobs).toBeLessThanOrEqual(5);
       expect(reads.rowCounts.authorities).toBeLessThanOrEqual(4);
       expect(reads.textBytes.jobs).toBeLessThanOrEqual(textBudget);

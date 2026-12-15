@@ -24,7 +24,6 @@ export type CronTestPage = HTMLElement & {
   context: ApplicationContext;
   routeSearch: string;
   cron: ReturnType<CronPageState["cron"]>;
-  /** Qualified refs of the manually selectable models the editor's catalog offers. */
   cronCatalogModels: string[];
   deliveryDirectory: CronPageState["deliveryDirectory"];
   patchForm: CronPageState["actions"]["onFormChange"];
@@ -227,7 +226,6 @@ export function createPage(
       state.setRouteSearch(value);
     },
   });
-  // The mounted page receives each committed search from the router outlet in the app.
   const route: ApplicationContext["navigate"] = (_id, location) => {
     page.routeSearch = location?.search ?? "";
   };
@@ -264,19 +262,16 @@ export function createPage(
   return page;
 }
 
-/** The page's copy of an automation once its list read has landed. */
 export async function heldJob(page: CronTestPage, id: string): Promise<CronJob> {
   await waitForSolid(() => expect(page.cron.cronJobs.some((job) => job.id === id)).toBe(true));
   return page.cron.cronJobs.find((job) => job.id === id)!;
 }
 
-/** Opens a held automation, as choosing it in the Automations sidebar does. */
 export async function openJob(page: CronTestPage, id: string): Promise<void> {
   page.selectJob(await heldJob(page, id));
   await page.settle();
 }
 
-/** Opens a held automation and its settings, as Edit on the automation's prompt does. */
 export async function editJob(page: CronTestPage, id: string): Promise<void> {
   await openJob(page, id);
   await waitForSolid(() =>

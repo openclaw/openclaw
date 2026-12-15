@@ -17,7 +17,6 @@ const bashToolsModuleLoader = createLazyImportLoader<BashToolsModule>(
   () => import("./bash-tools.js"),
 );
 
-/** Build process lazily so tool discovery does not load the shell runtime. */
 export function createLazyProcessTool(defaults?: ProcessToolDefaults): AnyAgentTool {
   let loadedTool: LoadedProcessTool | undefined;
   const loadTool = async () => {

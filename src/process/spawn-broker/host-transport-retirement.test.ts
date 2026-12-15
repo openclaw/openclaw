@@ -49,7 +49,6 @@ afterEach(async () => {
       lease.receive({ type: "resource-closed", id: lease.attachment.id, requestId: 0 });
       lease.release();
     }
-    // Unwind even on a failed assertion; no real broker or native operation was started.
     fixture.exit();
     fixture.close();
     await fixture.host.close();
@@ -233,6 +232,43 @@ it("retires a connected native broker after its startup deadline without killing
   await closing;
 });
 
+it("starts native child cleanup before closing the proxy after a failed signal delivery", async () => {
+  const fixture = brokerFixture();
+  await fixture.ready();
+  const child = fixture.host.spawn("synthetic-command", [], { stdio: "ignore" });
+  await fixture.sent("spawn");
+  const pid = 41002;
+  fixture.worker.emit("message", { type: "owned", id: child.requestId, pid });
+  fixture.worker.emit("message", {
+    type: "spawned",
+    id: child.requestId,
+    pid,
+    spawnfile: "synthetic-command",
+    spawnargs: ["synthetic-command"],
+    connected: false,
+    stdioLength: 3,
+  });
+  await child.ready();
+  const terminated = createDeferredCore();
+  native.childCleanup.mockReturnValueOnce({ force: vi.fn(), settled: terminated.promise });
+  const joined = vi.fn();
+  try {
+    fixture.failSend({ type: "kill", mode: "callback" });
+    child.kill("SIGKILL");
+    await child.waitForClose();
+    expect(fixture.disconnect).toHaveBeenCalledOnce();
+    expect(native.childCleanup).toHaveBeenCalledWith(pid, false);
+    void fixture.host.waitForCleanup().then(joined);
+    fixture.exit();
+    await Promise.resolve();
+    expect(joined).not.toHaveBeenCalled();
+  } finally {
+    terminated.resolve();
+  }
+  await fixture.host.waitForCleanup();
+  expect(joined).toHaveBeenCalledOnce();
+});
+
 it.each([
   "frame",
   "readiness",
@@ -319,7 +355,6 @@ it.each([
       expect(callbacks.failed).not.toHaveBeenCalled();
       expect(() => fixture.capture()).toThrow();
     }
-    // Proxy rejection and failed write delivery are not native settlement receipts.
     await failed.promise;
     await child.waitForClose();
     expect(fixture.disconnect).toHaveBeenCalledOnce();
@@ -334,7 +369,6 @@ it.each([
       "Native resource claims must close before broker shutdown",
     );
 
-    // Only an independently observed native close, not proxy failure, releases the claim.
     lease.receive({ type: "resource-closed", id, requestId: 0 });
     lease.release();
     const hostClosed = vi.fn();

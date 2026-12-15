@@ -1,4 +1,3 @@
-// Tests get-reply import boundaries for lazy runtime and side-effect control.
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";

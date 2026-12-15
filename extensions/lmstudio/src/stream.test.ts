@@ -148,7 +148,6 @@ async function runHeldPreloadScenario(
   const first = Promise.resolve().then(() =>
     inferHeld({ contextWindow: 32_768 }, firstSignal ? { signal: firstSignal } : undefined),
   );
-  // A signal-free peer drains shared preload even if the first caller is cancelled.
   const second = Promise.resolve().then(() => inferHeld({ contextWindow: 32_768 }));
   const settled = Promise.allSettled([first, second]);
   const cleanup = async () => {

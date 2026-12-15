@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { redactSensitiveText } from "./redact.js";
 
-// GHSA-pm9j-g39c-3x2v: synthetic credentials straddle former slice boundaries.
 function expectMaskedAt(secret: string, sentence: string, offset: number, total: number): void {
   const [leading = "", trailing = ""] = sentence.split("@@SECRET@@");
   const secretStart = Math.max(leading.length + 2, offset - Math.floor(secret.length / 2));
@@ -26,7 +25,6 @@ function elapsed(text: string) {
   return performance.now() - started;
 }
 
-// Reuse the recorded family corpus owned by redact-byte-identity.test.ts.
 const corpus: { cases: [string, string, string][] } = JSON.parse(
   readFileSync(new URL("./redact-prefilter-fixture.json", import.meta.url), "utf8"),
 );
@@ -41,7 +39,6 @@ const ruleFamilies = corpus.cases
 
 it("masks every rule family across former slice boundaries and at the control offset", () => {
   for (const [secret, sentence] of ruleFamilies) {
-    // An isolated token must reach the prefilter without another credential marker.
     const standalone = secret.trimStart();
     expect(redact(standalone)).not.toContain(standalone);
     const template = sentence ?? "@@SECRET@@ and trailing context";

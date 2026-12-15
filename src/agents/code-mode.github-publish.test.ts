@@ -55,7 +55,6 @@ it.each(["node", "quickjs"] as const)(
     const harness = createSubscribedCodeModeHarness({ name: "github-deadline", executor });
     const started = createDeferred();
     const release = createDeferred();
-    // Stall the entire Gateway request, including preparation before handler dispatch.
     const request = vi.spyOn(gateway, "callInProcessGatewayTool").mockImplementation(async () => {
       started.resolve();
       await release.promise;
@@ -89,7 +88,6 @@ it.each(["node", "quickjs"] as const)(
     });
     try {
       await started.promise;
-      // Do not advance the worker's dispatch timer before its parked frontier is published.
       await vi.waitFor(() =>
         expect(
           readSessionWatchdogFailure(

@@ -50,8 +50,6 @@ async function recordUpdateTraffic(page: Page): Promise<MockGatewayRequest[]> {
     traffic.push(request);
   });
   await page.addInitScript(() => {
-    // Mock request logs belong to one document; keep the proof across both
-    // stale-chunk recovery and the explicit reload that tests non-replay.
     window.addEventListener("DOMContentLoaded", () => {
       const gatewayWindow = window as unknown as {
         openclawControlUiE2eGateway: { requests: MockGatewayRequest[] };
@@ -96,7 +94,6 @@ suite.define(() => {
           page.on("pageerror", (error) => errors.push(String(error)));
           const traffic = await recordUpdateTraffic(page);
           if (source === "missing triage module") {
-            // A replaced installation can retire the current document's lazy chunks.
             await failControlUiModuleForDocuments(
               page,
               controlUiE2eBuiltModuleRequest("ui/src/app/update-triage.runtime.ts"),
@@ -225,8 +222,6 @@ suite.define(() => {
             source === "missing triage module" ? page.waitForEvent("domcontentloaded") : null;
           await diagnose.click();
           if (source === "missing triage module") {
-            // The existing reachable-document recovery reloads once. The final
-            // page must retain the cause and host-side guidance if the chunk is still absent.
             await replacementDocument;
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
@@ -258,7 +253,6 @@ suite.define(() => {
           }
           await expect.poll(updateRuns).toHaveLength(source === "automatic" ? 0 : 1);
           if (source !== "missing triage module") {
-            // Loading the same retained failure never repeats the user's action.
             await page.reload();
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
@@ -326,7 +320,6 @@ suite.define(() => {
               };
             }
           }, storageFailure);
-          // The server retains the failure independently of denied browser storage.
           const gateway = await installMockGateway(page, {
             featureMethods: [...defaultControlUiFeatureMethods, "openclaw.chat"],
             methodResponses: {

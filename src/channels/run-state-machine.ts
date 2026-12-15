@@ -59,7 +59,6 @@ export function createRunStateMachine(params: RunStateMachineParams) {
   }
 
   if (lifecycleActive) {
-    // Reset inherited status from previous process lifecycle.
     params.setStatus?.({
       activeRuns: 0,
       busy: false,

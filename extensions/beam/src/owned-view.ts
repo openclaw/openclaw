@@ -105,7 +105,6 @@ function parseRequest(
   };
 }
 
-// Separate from the shared operator catalog: no operator.read grant or generic catalog admission.
 export function createBeamOwnedViewHandler(
   store: BeamStore,
   operation: "list" | "read" | "resolve" | "continue",
@@ -169,7 +168,6 @@ export function createBeamOwnedViewHandler(
           if (!row || row.publisherProfileId !== profileId) {
             throw new BeamOwnedViewForbiddenError("Beam is not available to this publisher");
           }
-          // Attribution may name staff; neither owned viewing nor adoption grants profile visibility.
           const { uploaderProfileId: _uploaderProfileId, ...ownedRow } = row;
           return ownedRow;
         },
@@ -189,7 +187,6 @@ export function createBeamOwnedViewHandler(
       let result: SessionsCatalogListResult | SessionsCatalogReadResult;
       if (parsed.kind === "list") {
         const hosts = await catalog.list(parsed.request);
-        // Catalog rows are fresh request-owned projections, not the retained inventory.
         for (const host of hosts) {
           for (const row of host.sessions) {
             row.canArchive = false;
@@ -233,9 +230,7 @@ export function createBeamOwnedViewHandler(
                     message: "Could not load this Beam. Refresh and try again.",
                   };
         }
-      } catch {
-        // Error replies must not disclose a known cursor state after authority ends.
-      }
+      } catch {}
       respond(false, undefined, failure);
     }
   };

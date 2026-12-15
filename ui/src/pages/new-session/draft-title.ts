@@ -25,7 +25,6 @@ function sameDraft(left: DraftTitleInput | null, right: DraftTitleInput | null):
   );
 }
 
-/** Owns disposable title work for New Session, never the chat route. */
 export function createNewSessionTitle(
   read: () => {
     context: ApplicationContext | undefined;
@@ -83,10 +82,10 @@ export function createNewSessionTitle(
     if (!pending || active) {
       return;
     }
-    timer = setTimeout(() => void prepare(), Math.max(0, readyAt - Date.now()));
+    timer = setTimeout(() => void prepareSpeculativeTitle(), Math.max(0, readyAt - Date.now()));
   }
 
-  async function prepare() {
+  async function prepareSpeculativeTitle() {
     const preparing = current;
     if (!preparing || !pending) {
       return;
@@ -103,14 +102,10 @@ export function createNewSessionTitle(
         },
         { timeoutMs: 20_000 },
       );
-      // Object identity fences edits, route changes, privacy changes, and teardown,
-      // including a draft that changes away and then back during the request.
       if (current === preparing) {
         title = result.title;
       }
     } catch {
-      // Speculation must never block Send or leak a provider error into the draft.
-      // An unchanged failed draft is not retried until the operator edits it.
     } finally {
       active = false;
       schedule();
@@ -120,7 +115,6 @@ export function createNewSessionTitle(
   function readInput(): DraftTitleInput | null {
     const { context, data, place, submission, dictating } = read();
     const snapshot = context?.gateway.snapshot;
-    // Native prompts belong to the selected CLI, never OpenClaw title inference.
     if (
       disposed ||
       isTarget(data) ||
@@ -143,8 +137,6 @@ export function createNewSessionTitle(
       message: submission.message.trim(),
       model: place.modelControl.modelForSubmission(),
     };
-    // A failed navigation/retry may leave this page mounted after creation. The
-    // submitted draft cannot start more inference; only a new draft can do so.
     return sameDraft(input, submitted) ? null : input;
   }
 }

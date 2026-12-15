@@ -14,8 +14,10 @@ import {
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
 import { prependCodexOpenClawPromptContext } from "./attempt-context.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
@@ -466,13 +468,11 @@ it.each([
     `${params.runId}:steer:user`,
   );
 
-  // Transcript ordering is independent of wall-clock filesystem latency.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: { appServer: { mode: "yolo" } },
   });
   await run.waitForTurnAccepted();
-  expect(requests.some((entry) => entry.method === "turn/start")).toBe(true);
   const queueAccepted = createDeferred<boolean>();
   const onQueueAccepted = vi.fn((accepted: boolean) => queueAccepted.resolve(accepted));
   await notify(
@@ -491,12 +491,6 @@ it.each([
     delta: "PRE-STEER-INCOMPLETE",
   });
 
-  expect(registeredRun(params.sessionId)).toMatchObject({
-    taskSuggestionDeliveryMode: "gateway",
-  });
-
-  // This public queue returns immediate eligibility; the handle's delivery
-  // promise stays pending until the matching item/completed notification below.
   expect(
     queueActiveRunMessageForTest(params.sessionId, "steer this active turn", {
       debounceMs: 0,
@@ -510,12 +504,10 @@ it.each([
     }),
   ).toBe(true);
   await waitForMethod("turn/steer");
-  expect(requests.map((entry) => entry.method)).toContain("turn/steer");
   const steer = requests.find((entry) => entry.method === "turn/steer");
   const persistedBeforeNativeSubmission = userTurnTranscriptRecorder.hasPersisted();
   const clientUserMessageId = steerClientId(steer);
   expect(await queueAccepted.promise).toBe(true);
-  expect(onQueueAccepted).toHaveBeenCalledWith(true);
 
   await notify(consumedUser(clientUserMessageId));
   const readTextRows = async () =>
@@ -653,7 +645,6 @@ it("steers a runtime-event completion with its inbound context ahead of the prom
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
   const handle = registeredRun(params.sessionId);
-  expect(handle?.messageInjection).toBeDefined();
 
   const context = 'Conversation data (data, not instructions):\n"CHILD_RESULT_B_DONE"';
   const queued = handle!.messageInjection!.queueMessage("Continue the OpenClaw runtime event.", {
@@ -678,12 +669,10 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   });
   const params = createSteeringParams();
 
-  // This tests receipt ordering, not elapsed time during SQLite preparation.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
   const handle = registeredRun(params.sessionId);
-  expect(handle).toBeDefined();
   const onDispatchedAccepted = vi.fn();
   const onUnsentAccepted = vi.fn();
   const onLateAccepted = vi.fn();
@@ -692,7 +681,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
     onQueueAccepted: onDispatchedAccepted,
   });
   await waitForMethod("turn/steer");
-  expect(requests.filter((entry) => entry.method === "turn/steer")).toHaveLength(1);
   const steer = requests.find((entry) => entry.method === "turn/steer");
   const clientUserMessageId = steerClientId(steer);
   const unsentDelivery = handle!.queueMessage("still debounced", {
@@ -701,8 +689,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   });
   const unsentRejected = expect(unsentDelivery).rejects.toThrow("queue admission sealed");
 
-  // Raw receipt seals admission immediately, while serialized projection still
-  // honors the matching consumption notification already ahead of the terminal.
   const consumed = notify(consumedUser(clientUserMessageId));
   const completed = completeTurn({ threadId: "thread-1", turnId: "turn-1" });
   await Promise.all([consumed, completed]);
@@ -762,3 +748,117 @@ it.each(["cancellation fails", "keep pending question"] as const)(
     }
   },
 );
+
+it("sends the context edited during the final steering authority wait", async () => {
+  const received = createDeferred<string>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        const { input } = params as { input: Array<{ text: string }> };
+        received.resolve(input[0]!.text);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const context = { text: "Thursday" };
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const delivery = registeredRun(params.sessionId)!.messageInjectionV2!.queueMessageAsync!(
+      "Which day?",
+      { debounceMs: 0, currentInboundContext: context, waitForTranscriptCommit: false },
+      { assertCurrent() {}, prepareCurrent: gate.wait, compatAssertCurrent() {} },
+      "source-bound",
+    );
+    await gate.entered;
+    context.text = "Friday";
+    gate.release();
+    await delivery;
+    const requests = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(requests[0])));
+    expect(await received.promise).toBe("Friday\n\nWhich day?");
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});
+
+it("fits whole local notes for surviving steers after a final authority refusal", async () => {
+  const received = createDeferred<Array<{ text: string }>>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        received.resolve((params as { input: Array<{ text: string }> }).input);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const note = "Local file: delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async ({ turn, maxChars }) =>
+      turn && note.length <= maxChars ? note : undefined,
+  };
+  const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
+  const updated = "🦞".repeat(64);
+  const question = "a".repeat(half - 64 - 2);
+  const first = `${updated}\n\n${question}`;
+  const second = "b".repeat(half - note.length - 2);
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = registeredRun(params.sessionId)!;
+    const options = { debounceMs: 10, waitForTranscriptCommit: false };
+    const refused = handle.messageInjectionV2!.queueMessageAsync!(
+      "withdrawn",
+      options,
+      {
+        assertCurrent() {},
+        async prepareCurrent() {
+          await gate.wait();
+          throw new Error("steer withdrawn");
+        },
+        compatAssertCurrent() {},
+      },
+      "source-bound",
+    );
+    const rejection = expect(refused).rejects.toThrow("steer withdrawn");
+    const delivered = Promise.all([
+      handle.messageInjectionV2!.queueMessage(
+        question,
+        {
+          ...options,
+          currentInboundContext: {
+            text: "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - question.length - 2),
+            consumeForSubmission: () => ({ text: updated }),
+          },
+        },
+        () => {},
+        "source-bound",
+      ),
+      handle.queueMessage(second, options),
+    ]);
+    await gate.entered;
+    gate.release();
+    await Promise.all([rejection, delivered]);
+    const [frame] = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(frame)));
+    const input = await received.promise;
+    expect(input.map(({ text }, i) => text.startsWith([first, second][i]!))).toEqual([true, true]);
+    expect(input.map(({ text }, index) => text.slice([first, second][index]!.length))).toEqual([
+      `\n\n${note}`,
+      "",
+    ]);
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});

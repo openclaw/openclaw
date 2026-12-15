@@ -32,8 +32,6 @@ function resolveCurrentProfile(fixture: Fixture) {
   });
 }
 
-// A peer run sharing this account claims the refresh and holds its durable pending fence until
-// `release`; `settle` is the refresh result the peer then publishes.
 async function holdPeerRefresh(
   fixture: Fixture,
   settle = fixture.refresh.getMockImplementation()!,
@@ -53,7 +51,6 @@ async function holdPeerRefresh(
   return { peer, release: () => release.resolve() };
 }
 
-// Callers initialize the controller first; a second initialization would queue on the peer's lock.
 function requestAuth(fixture: Fixture): Promise<Outcome> {
   const capability = getProviderRequestAuth(fixture.authState.models.effective);
   if (!capability) {
@@ -187,7 +184,6 @@ it("does not mask a peer refresh that fails while this request waits on it", asy
     await delay(50);
     release();
     await peer;
-    // The failed claim stays a terminal fence; the waiting request ends instead of polling on.
     await expect(outcome).resolves.toMatchObject({ error: { code: "MCP_AUTHORIZATION_RETIRED" } });
   });
 });
@@ -222,7 +218,6 @@ it("resolves again instead of returning the token read before a peer publication
     const result = await requestAuth(fixture);
     await held?.peer;
     expect(result).toMatchObject({ auth: { apiKey: "synthetic-access-after" } });
-    // Two request lookups around the peer's publication, plus the peer's own lookup.
     expect(spy).toHaveBeenCalledTimes(3);
   });
 });
@@ -230,7 +225,6 @@ it("resolves again instead of returning the token read before a peer publication
 it.each([false, true])(
   "bounds peer refresh at the run deadline (preparing=%s)",
   async (preparing) => {
-    // Date is frozen by the fixture, so every auth step gets the same one-second real budget.
     const getDeadline = () => ({ kind: "bounded" as const, deadlineAtMs: Date.now() + 1_000 });
     await withRequestFixture(
       async (fixture) => {
@@ -258,7 +252,6 @@ it.each([false, true])(
           });
         } finally {
           peerAdmission.resolve();
-          // The auth deadline can settle before holdPeerRefresh returns its cleanup handle.
           release.resolve();
           await held?.peer;
         }

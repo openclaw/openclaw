@@ -251,7 +251,6 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
             startup = resumeMarkedSessions(params).then(() => {
               startupFinished = true;
             });
-            // Managed discovery may return after excluding the store; crash discovery joins it.
             await withinTest(Promise.race([waiting.promise, startup]), test.signal);
             expect(resume).not.toHaveBeenCalled();
             if (mode === "slow-crash") {
@@ -1042,11 +1041,6 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
     }
   }));
 
-// A supervisor that ends work on purpose (for example an explicit operator stop
-// followed by a new deployment) starts the next Gateway with a new scope token. Work
-// interrupted under the old token must not run again, and the message queued
-// behind it ends instead of being replayed; a restart within the same scope still
-// resumes.
 it.for([
   { live: "run", written: "token-a", startup: "token-a", resumes: true },
   { live: "turn", written: "token-a", startup: "token-a", resumes: true },
@@ -1054,7 +1048,6 @@ it.for([
   { live: "turn", written: "token-a", startup: "token-b", resumes: false },
   { live: "run", written: undefined, startup: "token-b", resumes: false },
   { live: "run", written: "token-a", startup: undefined, resumes: false },
-  // Without a supervisor scope the behavior is unchanged.
   { live: "run", written: undefined, startup: undefined, resumes: true },
   { live: "turn", written: undefined, startup: undefined, resumes: true },
 ] as const)(
@@ -1068,7 +1061,6 @@ it.for([
       replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
       const setScope = (scope: string | undefined) =>
         vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
-      // The live work at shutdown: a claimed agent run, or a session turn.
       const runId = `${name}-run`;
       const claim =
         live === "run"
@@ -1092,8 +1084,6 @@ it.for([
         assertCurrent() {},
       });
       assert(queued, "Queued fixture input was not admitted");
-      // Resume admission receives the saved requester source. Stop there:
-      // reaching it is the resume decision under test.
       const admission = vi
         .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
         .mockRejectedValue(new Error("Stop after observing restart admission"));
@@ -1110,7 +1100,6 @@ it.for([
             ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
             : {}),
         });
-        // The process ends: its run, turn and queued sender are gone.
         if (claim !== undefined) {
           releaseAgentRunContext(runId, claim);
         }
@@ -1135,8 +1124,6 @@ it.for([
         expect(resume).not.toHaveBeenCalled();
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
         expect(dispatch).not.toHaveBeenCalled();
-        // In scope, startup replays the queued input (which fails here without a sender);
-        // out of scope, it ends without a replay attempt.
         expect(
           vi
             .mocked(context.logGateway.warn)

@@ -18,7 +18,6 @@ it.each([
   ["non-object rows", JSON.stringify({ models: [null, 42] })],
   ["unusable model keys", JSON.stringify({ models: [{}, { type: "llm", key: 5 }] })],
 ])("setup identifies a server returning %s instead of an LM Studio list", async (_name, body) => {
-  // Discovery and setup are real; only the server's HTTP response is fixed.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(body)),

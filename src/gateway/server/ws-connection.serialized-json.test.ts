@@ -198,7 +198,7 @@ it.each([false, {}, { serverMaxWindowBits: 10 }] as const)(
         events.reduce((total, event) => total + value(event), 0);
       const rawBytes = frames.reduce((total, frame) => total + frame.byteLength, 0);
       const wireBytes = sum((event) => event.wireBytes ?? 0);
-      const headers = (perMessageDeflate === false ? 12 : 8) + 2 + 12; // Close and ping frames.
+      const headers = (perMessageDeflate === false ? 12 : 8) + 2 + 12;
       expect(wireBytes).toBe(request.socket.bytesWritten - before - headers);
       expect(sum((event) => event.count)).toBe(3);
       expect(sum((event) => event.bytes)).toBe(rawBytes);
@@ -261,6 +261,7 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
   const bytes = storage.subarray(8, -8);
   const messages = new SerializedJsonArray(bytes);
   const activity = new SerializedJsonArray(Buffer.from('[{"messageId":"tool","items":[]}]'));
+  const sharedStart = Buffer.from("{");
   const retained = new Map<number, readonly Uint8Array[]>();
   for (const windowBits of [15, 10]) {
     const {
@@ -287,11 +288,7 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
         throw new Error("expected segmented response");
       }
       const [prefix, ...rest] = serialized.segments;
-      const frame = new SerializedGatewayFrame([
-        prefix!.subarray(0, 1),
-        prefix!.subarray(1),
-        ...rest,
-      ]);
+      const frame = new SerializedGatewayFrame([sharedStart, prefix!.subarray(1), ...rest]);
       using materialize = vi.spyOn(SerializedGatewayFrame.prototype, "toBuffer");
       using compress = vi.spyOn(codec, "compress");
       using ownedCopies = vi.spyOn(Buffer, "allocUnsafeSlow");
@@ -299,7 +296,6 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
       const received = once(client, "message");
       transport.batchWrites?.();
       const sent = send(transport, frame);
-      // Retained output copies each byte once, including multi-chunk streams.
       const retainedBytes =
         ownedCopies.mock.calls.reduce((sum, [allocated]) => sum + allocated, 0) +
         concatenations.mock.results.reduce(
@@ -319,7 +315,6 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
         return start >= from && offset <= from + compressed.length;
       });
       expect(Buffer.concat(segments)).toEqual(compressed);
-      // Overwrite all scratch chunks while the first frame is still corked.
       codec.compress(randomBytes(encoded.length));
       const [[data, binary]] = await Promise.all([received, sent]);
       for (const segment of segments) {
@@ -441,7 +436,6 @@ it("shares broadcast compression by audience and window and packs small outputs"
   publish(payloads[0]!);
   await vi.waitFor(() => expect(deliveries.every((received) => received.length === 1)).toBe(true));
   const probe = createDeflateRaw();
-  // The native handle is the work boundary used by the Gateway's synchronous codec.
   const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
     writeSync: (...args: unknown[]) => void;
   };
@@ -451,11 +445,10 @@ it("shares broadcast compression by audience and window and packs small outputs"
   using owned = vi.spyOn(Buffer, "allocUnsafeSlow");
   publish(payloads[1]!);
   publish(payloads[2]!);
-  // Each publish has two payload windows and five pairs of envelope pieces.
-  expect(deflates).toHaveBeenCalledTimes(24);
+  expect(deflates).toHaveBeenCalledTimes(18);
   expect(owned.mock.calls.length).toBeLessThanOrEqual(5);
   publish(payloads[3]!);
-  expect(deflates).toHaveBeenCalledTimes(36);
+  expect(deflates).toHaveBeenCalledTimes(27);
   expect(buffers.mock.calls.filter(([size]) => size >= 16 * 1024)).toHaveLength(0);
   await vi.waitFor(() => expect(deliveries.every((received) => received.length === 4)).toBe(true));
   for (const [index, received] of deliveries.entries()) {

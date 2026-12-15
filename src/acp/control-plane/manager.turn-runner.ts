@@ -13,6 +13,8 @@ import { logVerbose } from "../../globals.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { SessionControllerProducer } from "../../sessions/session-controller.producer-custody.js";
+import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
 import {
@@ -24,6 +26,7 @@ import {
 import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
+import type { AcpTurnToolLoopbackBinder } from "../turn-tool-loopback.js";
 import { markAcpTurnActive } from "./active-turns.js";
 import {
   isFailoverWorthyBackendError,
@@ -113,7 +116,6 @@ export async function runManagerTurn(params: {
   }
   const turnStartedAt = Date.now();
   const actorKey = acpSessionActorKey(params);
-  // Model revocation and handle discard abort this turn beside its caller's signal.
   const abortController = new AbortController();
   let signal = input.signal
     ? AbortSignal.any([input.signal, abortController.signal])
@@ -128,8 +130,6 @@ export async function runManagerTurn(params: {
     assertSignalAdmission?.();
   };
   assertSignalCurrent();
-  // Metadata reads and signal preparation also hold restart-drain custody.
-  // Each release is fenced so a retired actor cannot erase its successor.
   let releaseActiveTurn = markAcpTurnActive(params);
   let spawnedByWatcher: string | undefined;
   let control: Awaited<ReturnType<AcpSessionManagerDeps["prepareSessionControlRead"]>> | undefined;
@@ -202,8 +202,6 @@ export async function runManagerTurn(params: {
       );
       assertSignalCurrent();
       initialMeta = requireReadySessionMeta(initialResolution);
-      // ACP children bypass the subagent registry; retain their requester for
-      // terminal signals and admission once the native metadata read completes.
       spawnedByWatcher =
         initialResolution.kind === "ready"
           ? (initialResolution.entry?.spawnedBy ?? initialResolution.entry?.parentSessionKey)
@@ -350,8 +348,10 @@ export async function runManagerTurn(params: {
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
+            const attemptHost = new AbortController();
+            let watchdogAttempt: SessionControllerWatchdogAttempt | undefined;
+            let toolLoopback: ReturnType<AcpTurnToolLoopbackBinder["bind"]> | undefined;
             try {
-              // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
                 backend: resolvedMeta.backend,
                 runtimeSessionName: resolvedMeta.runtimeSessionName,
@@ -385,8 +385,6 @@ export async function runManagerTurn(params: {
                 : meta.runtimeOptions?.model;
               assertModelAllowed(appliedModel);
               activeTurn = { runtime, handle, abortController };
-              // Publish custody before controls or state persistence can yield, so a
-              // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
               const expectedCursor = observedRequestCursor(cached?.eviction);
               if (
@@ -457,8 +455,6 @@ export async function runManagerTurn(params: {
                     params.producer.assertCancellationAllowed();
                   },
                 }).catch(cancellationCleanupFailed);
-              // A caller Stop after submission reaches the backend here; before it, the stream cancels.
-              // Internal aborts (timeout, model revocation, discard) own their backend cleanup.
               onTurnAborted = () => {
                 if (turnTerminal) {
                   return;
@@ -471,8 +467,52 @@ export async function runManagerTurn(params: {
               };
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
-              const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              watchdogAttempt =
+                operation && !signal.aborted
+                  ? operation.watchdog.attachAttempt({
+                      assertCurrent: () => {
+                        assertActorCurrent();
+                        signal.throwIfAborted();
+                        modelExecution?.assertCurrent();
+                        assertSessionControllerOperation(operation);
+                      },
+                    })
+                  : undefined;
+              const reportProgress = createAcpTurnProgressReporter(watchdogAttempt, signal);
               const cursorBeforeTurn = handle.lastRequestId;
+              const { ownerPluginId, agent: acpAgent } = ensured;
+              const approvals =
+                input.approvals && ownerPluginId && acpAgent
+                  ? input.approvals.bind({
+                      ownerPluginId,
+                      acpAgent,
+                      chatId:
+                        (resolution.kind === "ready" ? resolution.entry?.sessionId : undefined) ??
+                        sessionKey,
+                      signal: AbortSignal.any([signal, attemptHost.signal]),
+                      assertCurrent: () => {
+                        assertActorCurrent();
+                        modelExecution?.assertCurrent();
+                      },
+                      beginWait: (deadlineAtMs) =>
+                        operation?.watchdog.beginWait({
+                          kind: "approval",
+                          deadlineAtMs,
+                          isCurrent: () => !attemptHost.signal.aborted && !signal.aborted,
+                        }),
+                    })
+                  : undefined;
+              toolLoopback = (ownerPluginId === "acpx" ? input.toolLoopback : undefined)?.bind({
+                signal: AbortSignal.any([signal, attemptHost.signal]),
+                assertCurrent: () => {
+                  assertActorCurrent();
+                  modelExecution?.assertCurrent();
+                },
+              });
+              const host = {
+                ...(approvals ? { approvals } : {}),
+                ...(toolLoopback ? { openToolLoopback: toolLoopback.open } : {}),
+              };
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -489,6 +529,7 @@ export async function runManagerTurn(params: {
                   requestId: input.requestId,
                   signal,
                   onElicitation: input.onElicitation,
+                  ...(approvals || toolLoopback ? { host } : {}),
                 },
                 eventGate,
                 onBeforePrompt: async () => {
@@ -681,10 +722,12 @@ export async function runManagerTurn(params: {
               if (cached && (promptAuthoritative || sawTurnOutput)) {
                 cached.eviction = undefined;
               }
+              attemptHost.abort();
+              watchdogAttempt?.close();
+              await toolLoopback?.close();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }
-              // A producer terminal does not release actor custody while cancellation is still active.
               try {
                 await activeTurn?.cancelPromise;
               } finally {

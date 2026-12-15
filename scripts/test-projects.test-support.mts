@@ -1,6 +1,3 @@
-// Test-project planning helpers used by scripts/run-vitest.mts,
-// scripts/test-projects.mts, and focused tests. Exports are intentionally
-// granular so project selection stays testable without spawning Vitest.
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -123,7 +120,6 @@ import {
   runtimeWorkerSpecifier,
 } from "./lib/test-selector-source-facts.mts";
 import { splitTestTargetChunks as splitTargetChunks } from "./lib/test-target-chunks.mts";
-// CI imports planning before dependency installation; execution owners stay outside this closure.
 import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import {
@@ -185,7 +181,6 @@ type ChangedTestTargetOptions = {
     maxDirectImporters: number;
     maxDirectoryTests: number;
     preferNamedTestFamilies?: boolean;
-    /** Owners whose behavior tests sit many imports away also select importers in their directory. */
     transitiveOwners?: RegExp;
   };
   adaptiveMarkdown?: { isIndependentCompanion: (file: string) => boolean };
@@ -445,8 +440,6 @@ function resolveSpecSortWeight(
   if (observed !== undefined) {
     return observed;
   }
-  // Exact selections use their file costs; a whole-config sample would price a
-  // single worker proof like all tooling. Globs keep the whole-config fallback.
   const includes = spec.timingTargets ?? spec.includePatterns;
   const estimateFileSeconds =
     spec.config === TOOLING_VITEST_CONFIG
@@ -488,9 +481,6 @@ function isPathAtOrUnder(relative: string, root: string) {
   return relative === root || relative.startsWith(`${root}/`);
 }
 
-/**
- * Orders full-suite specs so expensive shards start first in parallel runs.
- */
 export function orderFullSuiteSpecsForParallelRun<T extends VitestShardTimingSpec>(
   specs: T[],
   shardTimings = new Map<string, number>(),
@@ -778,13 +768,10 @@ const TEST_HELPER_NORMALIZE_TEXT_TARGETS = [
 const HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS = ["test/scripts/prompt-snapshots.test.ts"];
 const APPCAST_TEST_TARGETS = ["test/appcast.test.ts", "test/scripts/make-appcast.test.ts"];
 const CODEX_VERSION_CONTRACT_TEST_TARGETS = ["extensions/codex/src/manifest.test.ts"];
-// The iframe script and native document load as assets outside the import graph.
 const MERMAID_RENDERER_TEST_TARGETS = [
   "ui/src/components/markdown-mermaid.runtime.browser.test.ts",
   "ui/src/components/markdown-mermaid-native.browser.test.ts",
 ];
-// Channels reach the render-aware chunker through the Plugin SDK text-chunking
-// facade, deeper than bounded import walks follow; these suites pin chunk output.
 const MARKDOWN_RENDER_CHUNKING_TEST_TARGETS = [
   "packages/markdown-core/src/ir.test.ts",
   "packages/markdown-core/src/render-aware-chunking.test.ts",
@@ -1039,9 +1026,7 @@ const TOOLING_IMPORT_GRAPH_GREP_PATHS = importGraphPathspecs(
 const BROAD_CHANGED_ENV_KEY = "OPENCLAW_TEST_CHANGED_BROAD";
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
 const VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS";
-/** Default no-output timeout applied to test-projects Vitest children. */
 const DEFAULT_TEST_PROJECTS_VITEST_NO_OUTPUT_TIMEOUT_MS = String(900_000);
-/** Default heartbeat interval applied to test-projects Vitest children. */
 const DEFAULT_TEST_PROJECTS_VITEST_NO_OUTPUT_HEARTBEAT_MS = String(
   DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS,
 );
@@ -1109,8 +1094,6 @@ let cachedBroadScriptTestTargetsCwd: string | null = null;
 function listBroadScriptTestTargets(pattern: string, cwd: string) {
   const root = path.join(cwd, "test/scripts");
   if (cachedBroadScriptTestTargetsCwd !== cwd) {
-    // Broad-target expansion can ask for the same process-stable checkout twice.
-    // Keep one inventory so planning does not repeat the directory walk.
     cachedBroadScriptTestTargets = fs.existsSync(root)
       ? listRepoFilesRecursive(root, cwd)
           .filter((file) => file.endsWith(".test.ts"))
@@ -1134,8 +1117,6 @@ function listToolingFullSuiteTestTargets(cwd: string) {
   if (cachedToolingFullSuiteTestTargets && cachedToolingFullSuiteTestTargetsCwd === cwd) {
     return cachedToolingFullSuiteTestTargets;
   }
-  // The CLI plans against one process-stable checkout. Reuse its inventory when
-  // callers compare full-suite modes instead of walking the tree for every mode.
   const targets = uniqueOrdered(
     [path.join(cwd, "test"), path.join(cwd, "src", "scripts")].flatMap((root) =>
       fs.existsSync(root) ? listRepoFilesRecursive(root, cwd) : [],
@@ -1143,7 +1124,6 @@ function listToolingFullSuiteTestTargets(cwd: string) {
   );
   prepareUnitFastTestFileInventory(targets);
   cachedToolingFullSuiteTestTargets = targets
-    // Match Vitest's fixture/live exclusions before forming explicit leaf chunks.
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1311,8 +1291,6 @@ function createBoundedExtensionPlans(
   if (watchMode || !roots) {
     return [plan];
   }
-  // Broad CI selections keep their inherited scope and process limits.
-  // Explicit owned selections do not depend on borrowed include metadata.
   const includeFilePath = ownsIncludeSelection(plan.includePatterns, ownedTargets)
     ? undefined
     : env?.[INCLUDE_FILE_ENV_KEY]?.trim();
@@ -1360,7 +1338,6 @@ function createBoundedExtensionPlans(
     cwd,
   );
   if (chunks.length === 0) {
-    // Preserve exact requests for Vitest's existing empty-test diagnostic, never a broad fallback.
     return ownsIncludeSelection(plan.includePatterns, ownedTargets) ? [plan] : [];
   }
   if (chunks.length <= 1) {
@@ -1516,7 +1493,6 @@ function resolveExplicitTestPrefixTargets(targetArg: string, cwd: string) {
   }
   const directory = path.posix.dirname(relative);
   const prefix = `${relative}.`;
-  // Bound filesystem probes to matching tests, even with a cached repo-wide inventory.
   const targets = listExplicitTestTargetFilesForCwd(cwd).filter(
     (file) =>
       path.posix.dirname(file) === directory &&
@@ -1536,7 +1512,6 @@ function includePatternMatchesAnyFile(pattern: string, files: string[]) {
   return files.some(
     (file) =>
       file === pattern ||
-      // Keep Node's separator, dot-segment, and platform handling for other paths.
       ((!literalPattern || !isNormalizedLiteralPath(file)) && path.matchesGlob(file, pattern)),
   );
 }
@@ -1555,7 +1530,6 @@ function createIncludePatternMatcher(patterns: string[]) {
     if (literals.has(file)) {
       return true;
     }
-    // Noncanonical paths retain Node's separator and dot-segment semantics.
     const candidates = isNormalizedLiteralPath(file) ? globs : patterns;
     return candidates.some((pattern) => file === pattern || path.matchesGlob(file, pattern));
   };
@@ -1632,7 +1606,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
   return targetArgs.flatMap((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     if (classifyTarget(targetArg, cwd) === "extensionFull") {
-      // The full aggregate already includes the dedicated database-worker project.
       return [targetArg];
     }
     const glob = isGlobTarget(relative);
@@ -1650,8 +1623,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       return targets.length > 0 ? targets : [targetArg];
     }
     if (!watchMode && isOrdinaryAgentGlobTarget(relative)) {
-      // Assign every leaf before choosing configs: agent shards exclude light,
-      // isolated, and database-worker tests owned by other projects.
       const targets = expandVitestIncludePatterns([relative], cwd).filter(
         (file) =>
           file.endsWith(".test.ts") &&
@@ -1660,7 +1631,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       );
       return targets.length > 0 ? targets : [targetArg];
     }
-    // Target shape is invariant across the worker inventory; literal files need no expansion.
     const databaseWorkerTargets =
       glob || directory
         ? databaseWorkerExtensionTestFiles.filter((file) =>
@@ -1671,7 +1641,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       return [...databaseWorkerTargets, targetArg];
     }
     if ((isPathAtOrUnder(relative, "ui") || isPluginControlUiPath(relative)) && glob) {
-      // Expand mixed browser globs before assigning files to their disjoint runners.
       const targets = listExplicitTestTargetFilesForCwd(cwd).filter(
         (file) => isTestFileTarget(file) && path.matchesGlob(file, relative),
       );
@@ -1684,9 +1653,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
     if (relative === "src/commands" && directory) {
       return [COMMANDS_LIGHT_VITEST_CONFIG, COMMANDS_VITEST_CONFIG];
     }
-    // Contract directory targets must fan out to the owning contract lanes; the
-    // generic channels/plugins projects exclude contracts/**, so routing a
-    // contracts directory there silently runs zero tests (passWithNoTests).
     if (directory) {
       if (isPathAtOrUnder(relative, "src/channels/plugins/contracts")) {
         return [
@@ -1755,7 +1721,6 @@ function resolveExactSourceDirectoryTestTargets(targetArg: string, cwd: string) 
     isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd) ||
     isPathAtOrUnder(relative, "src/gateway")
   ) {
-    // Gateway's aggregate includes its isolated light project as well.
     return [targetArg];
   }
   const prefix = `${relative}/`;
@@ -1781,9 +1746,6 @@ function isCanonicalAgentOwnerDirectoryTarget(targetArg: string, cwd: string) {
   );
 }
 
-/**
- * Finds explicit test path targets that do not match any known project plan.
- */
 export function findUnmatchedExplicitTestTargets(args: string[], cwd = process.cwd()) {
   const { targetArgs, watchMode } = parseTestProjectsArgs(args, cwd);
   if (targetArgs.length === 0) {
@@ -1799,7 +1761,6 @@ export function findUnmatchedExplicitTestTargets(args: string[], cwd = process.c
   for (const targetArg of targetArgs) {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     const absolute = path.resolve(cwd, targetArg);
-    // Existing exact tests need no inventory scan; lane assignment belongs to the run planner.
     if (!isGlobTarget(relative) && isTestFileTarget(relative) && fs.existsSync(absolute)) {
       continue;
     }
@@ -1954,8 +1915,6 @@ export function resolveImportSpecifiers(
     );
   }
 
-  // A .js runtime sibling must not hide the TypeScript source selected by
-  // extension substitution. Combined graphs retain both kinds of consumers.
   if (runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
     const first = candidates.find((candidate) => fileSet.has(candidate));
     return first === undefined ? [] : [first];
@@ -1963,7 +1922,6 @@ export function resolveImportSpecifiers(
   return [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
 }
 
-// Full-inventory facts reached 16 MiB on main in October 2026; this is not a Git inventory.
 const SOURCE_FACTS_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const cachedImportGraphs = new Map<string, { graph: ImportGraph; additionalPaths: string }>();
 const cachedImportGraphFiles = new Map<string, string[]>();
@@ -1988,7 +1946,6 @@ function readImportGraphManifest(
   return Object.fromEntries(Object.entries(value));
 }
 
-/** Read the maintained source mappings without loading a Vitest config or installed package. */
 export function getImportGraphAliases(
   cwd: string,
   sources?: ReadonlyMap<string, string>,
@@ -2062,7 +2019,6 @@ export function getImportGraphAliases(
       }
     }
   }
-  // Keep deterministic source mappings; conditional source exports retain every branch.
   aliases.sort((left, right) => {
     const leftStar = left.pattern.indexOf("*");
     const rightStar = right.pattern.indexOf("*");
@@ -2094,7 +2050,6 @@ function listImportGraphFilesForCwd(cwd: string, options: ImportGraphOptions = {
     tooling ? TOOLING_IMPORT_GRAPH_GREP_PATHS : IMPORT_GRAPH_GREP_PATHS,
   ) ?? [
     ...roots.flatMap((root) => listImportGraphFiles(cwd, root, [], extensions)),
-    // Root configs are inputs; UI caches and generated sibling trees are not.
     ...listImportGraphFiles(cwd, "ui", [], extensions, false),
   ];
   cachedImportGraphFiles.set(cacheKey, files);
@@ -2201,7 +2156,6 @@ function readImportGraphEdges(
         resolveImportSpecifiers(file, specifier, fileSet, extensions),
       ),
     );
-  // Source facts survive a scope change; relative edges still use this inventory.
   for (const file of files) {
     if (cachedImportGraphEdges.has(cacheKey(file))) {
       continue;
@@ -2245,7 +2199,6 @@ function listImportGraphGrepMatches(
 ) {
   const tooling = options.tooling === true;
   const testFilesOnly = options.testFilesOnly === true;
-  // Narrow reference matches must not satisfy a later full import-frontier query.
   const cacheKey = (term: string) => `${cwd}\0${tooling}\0${testFilesOnly}\0${term}`;
   const matches = new Map(
     terms.map((term) => [term, cachedImportGraphGrepMatches.get(cacheKey(term)) ?? null]),
@@ -2258,7 +2211,6 @@ function listImportGraphGrepMatches(
   }
   const roots = tooling ? TOOLING_IMPORT_GRAPH_ROOTS : SOURCE_ROOTS_FOR_IMPORT_GRAPH;
   const extensions = tooling ? TOOLING_IMPORTABLE_FILE_EXTENSIONS : IMPORTABLE_FILE_EXTENSIONS;
-  // Literal-reference routing only consumes tests; keep import frontiers on the full scope.
   const suffixes = testFilesOnly
     ? extensions.flatMap((ext) => [`.test${ext}`, `.spec${ext}`])
     : extensions;
@@ -2266,13 +2218,10 @@ function listImportGraphGrepMatches(
   const spawnOptions: SpawnSyncOptionsWithStringEncoding = {
     cwd,
     encoding: "utf8",
-    // A frontier can exceed the platform argv limit; Git accepts stdin patterns.
     input: missing.join("\n"),
     maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
     stdio: ["pipe", "pipe", "pipe"],
   };
-  // Git's fixed-string prefilter rescans for each term. Large frontiers use the
-  // source reader's single-pass multi-term matcher over the same inventory.
   const result =
     missing.length <= 64 && isGitWorktreeRoot(cwd)
       ? spawnSync(
@@ -2286,15 +2235,11 @@ function listImportGraphGrepMatches(
   }
   if (result?.status !== 1) {
     const trackedFiles = new Set(listImportGraphFilesForCwd(cwd, { tooling }));
-    // Source archives use the same filesystem inventory and native reader as the full graph.
     const candidates = (
       result?.status === 0
         ? result.stdout.split("\0").filter((file) => trackedFiles.has(file))
         : [...trackedFiles].filter((file) => !testFilesOnly || isTestFileTarget(file))
     ).toSorted((left, right) => left.localeCompare(right));
-    // Per-term membership preserves the helper first-success rule. One native pass
-    // matches every candidate, parses only uncached matches, and leaves nonmatches
-    // uncached so later full-graph queries still read them.
     for (const { edges, matches: fileTerms } of readImportGraphEdges(
       cwd,
       candidates,
@@ -2325,7 +2270,6 @@ function resolveRuntimeWorkerFixtures(
   aliasResolutions: Map<string, string[]>,
   runtimeOnly = false,
 ) {
-  // Build manifests compile fixtures but do not execute them.
   if (dependency.workerExports.length === 0 || !isTestOnlyPath(consumer)) {
     return [];
   }
@@ -2419,7 +2363,6 @@ function findDirectImporters(
           ).includes(importedFile),
         )
       ) {
-        // Consumers name the descriptor, not its fixture; grep cannot close this frontier.
         return null;
       }
       const importsChanged = resolution
@@ -2448,7 +2391,6 @@ function findDirectImporters(
   return importers;
 }
 
-/** Prove an entry is unshared using the canonical targeted reverse-import scan. */
 export function hasImportGraphConsumers(
   changedPaths: readonly string[],
   cwd = process.cwd(),
@@ -2458,7 +2400,6 @@ export function hasImportGraphConsumers(
     cwd,
     options.tooling ? TOOLING_IMPORT_GRAPH_GREP_PATHS : IMPORT_GRAPH_GREP_PATHS,
   );
-  // An incomplete archive/filesystem inventory cannot prove that an entry is unshared.
   if (tracked === null) {
     return true;
   }
@@ -2488,7 +2429,6 @@ export function hasImportGraphConsumers(
       cached.graph.reverseImports.get(file)?.some((importer) => importer !== file),
     );
   }
-  // Helper searches omit basenames, so only a complete cached graph can rule out sharing.
   if (changedPaths.some((file) => file.startsWith("test/helpers/"))) {
     return true;
   }
@@ -2615,7 +2555,6 @@ function getImportGraph(
         reverseMocks.set(mocked, consumers);
       }
     }
-    // Re-resolve cached source facts against deleted paths and this query's alias policy.
     const fixtures = new Set<string>();
     for (const specifier of edges.specifiers) {
       if (options.runtimeOnly && edges.typeOnlySpecifiers.has(specifier)) {
@@ -2662,7 +2601,6 @@ function getImportGraph(
   return graph;
 }
 
-/** Query imports/re-exports from targets without scanning unrelated source bodies. */
 export function hasImportGraphImpactOnTargets(
   changedPaths: string[],
   targetPaths: string[] | ((file: string) => boolean),
@@ -2690,14 +2628,11 @@ export function hasImportGraphImpactOnTargets(
         .toSorted()
         .join("\0")
   ) {
-    // A full graph already owns these direct edges; reuse it without resolving
-    // the same inventory and dependencies for every route-owner query.
     const targetSet = new Set(targets);
     return changedPaths.some((file) =>
       cached.graph.reverseImports.get(file)?.some((importer) => targetSet.has(importer)),
     );
   }
-  // Staged deletions have left the index, but surviving importers still own their edges.
   const fileSet = new Set([...files, ...changed]);
   const extensions = options.tooling
     ? TOOLING_IMPORTABLE_FILE_EXTENSIONS
@@ -2730,7 +2665,6 @@ export function hasImportGraphImpactOnTargets(
       }
       dependencies.set(file, resolved);
     }
-    // Read the entire dependency frontier before attributing any consumer's fixtures.
     const dependencyFiles = new Set<string>();
     for (const resolved of dependencies.values()) {
       for (const dependency of resolved) {
@@ -2849,7 +2783,6 @@ export function resolveAffectedTestsFromImportGraph(
   ]).toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Complete transitive consumers, including erased type imports unless runtimeOnly is requested. */
 export function resolveImportGraphDependents(
   changedPaths: readonly string[],
   cwd = process.cwd(),
@@ -2858,7 +2791,6 @@ export function resolveImportGraphDependents(
   const roots = new Set(changedPaths);
   const { reverseImports } = getImportGraph(cwd, options, [...roots]);
   const seen = new Set(roots);
-  // Set iteration visits newly admitted consumers once, including across cycles.
   for (const current of seen) {
     for (const importer of reverseImports.get(current) ?? []) {
       seen.add(importer);
@@ -2869,7 +2801,6 @@ export function resolveImportGraphDependents(
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Fingerprint current workspace inputs from the same graph that selects their consumers. */
 export function createTestInputFingerprint(cwd = process.cwd(), additionalPaths: string[] = []) {
   let dependencies: Map<string, string[]> | undefined;
   const hashes = new Map<string, string | null>();
@@ -2919,7 +2850,6 @@ export function createTestInputFingerprint(cwd = process.cwd(), additionalPaths:
   };
 }
 
-/** Changed resolved dependencies enter the same graph at their literal import consumers. */
 export function resolveDependencyTestConsumers(
   importers: Array<{ root: string; dependencies: string[] }>,
   cwd = process.cwd(),
@@ -2952,8 +2882,6 @@ export function resolveDependencyTestConsumers(
     }
   }
   const dependencyRoots = new Map<string, string[]>();
-  // Changed roots retain removed bindings; the lock owner supplies unchanged
-  // workspace bindings so a root update cannot claim their dependency consumers.
   for (const { root, dependencies } of [...(importerBindings ?? []), ...importers]) {
     for (const dependency of dependencies) {
       const roots = dependencyRoots.get(dependency) ?? [];
@@ -2987,8 +2915,6 @@ export function resolveDependencyTestConsumers(
           (specifier) => specifier === dependency || specifier.startsWith(`${dependency}/`),
         );
         if (specifiers.length > 0) {
-          // Erased imports prove type ownership; absent usage may be a CLI or
-          // generated child script and must remain unresolved for the planner.
           unresolved.delete(`${root}\0${dependency}`);
           runtimeConsumer ||= specifiers.some((specifier) => {
             if (runtimeOnly && edges.typeOnlySpecifiers.has(specifier)) {
@@ -3006,8 +2932,6 @@ export function resolveDependencyTestConsumers(
               aliasResolutions,
               runtimeOnly,
             );
-            // Unknown package bindings retain coverage; resolved subpaths only
-            // retain consumers of the changed source, including barrel exports.
             return modules.length === 0 || modules.some((module) => affected.has(module));
           });
         }
@@ -3025,7 +2949,6 @@ export function resolveDependencyTestConsumers(
   };
 }
 
-/** Whole-area UI fallback also owns host tests importing UI and changed-source readers. */
 export function resolveControlUiTestConsumers(changedPaths: string[], cwd = process.cwd()) {
   const uiFiles = listImportGraphFilesForCwd(cwd, { tooling: true }).filter(isControlUiSourcePath);
   return uniqueOrdered([
@@ -3048,7 +2971,6 @@ function isVitestConfigFileTarget(relative: string) {
   return RUNNABLE_VITEST_CONFIG_TARGETS.has(relative);
 }
 
-/** Config identities do not require test discovery or CI shard construction. */
 export function listRunnableVitestConfigTargets(): string[] {
   return [...RUNNABLE_VITEST_CONFIG_TARGETS];
 }
@@ -3294,10 +3216,7 @@ const pluginSdkEntryOwners = [
   "test/vitest/vitest.tooling.config.ts",
 ];
 
-// Keep only genuinely ambiguous paths explicit; conventional discovery owns
-// unambiguous scripts and direct imports without a second inventory.
 const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
-  // The native gate/check handoff crosses processes outside the import graph.
   ["scripts/check.mts", ["check", "pr-gate-base"]],
   [
     "scripts/pr-lib/gates.sh",
@@ -4335,7 +4254,6 @@ function hasToolingSourceOwner(changedPath: string, implementationPath: string):
   );
 }
 
-/** Inputs that retain the full maintainer-tooling family in automatic CI. */
 export function isToolingTestOwnerPath(changedPath: string): boolean {
   const implementationPath = changedPath.endsWith(".d.mts")
     ? changedPath.replace(/\.d\.mts$/u, ".mjs")
@@ -4389,8 +4307,6 @@ function resolveToolingTestTargets(
   ) {
     return null;
   }
-  // Test-runner declarations still share their implementation owner. Script
-  // declaration sidecars are gone, so this no longer aliases scripts/*.d.mts.
   const implementationPath =
     !changedPath.startsWith("scripts/") && changedPath.endsWith(".d.mts")
       ? changedPath.replace(/\.d\.mts$/u, ".mjs")
@@ -4450,7 +4366,6 @@ function resolveToolingTestTargets(
     semanticTargets.length ||
     conventionalTargets?.length,
   );
-  // A conventional filename is an owner hint, not an exhaustive consumer list.
   const importGraphResult =
     !options.boundedOwners &&
     (!hasDirectOwner || conventionalTargets?.length) &&
@@ -4469,7 +4384,6 @@ function resolveToolingTestTargets(
           })
       : [];
   if (toolingTestSource && importGraphResult === null) {
-    // Keep caller fallbacks; a partial literal reference cannot prove an opaque frontier.
     return null;
   }
   const importGraphTargets = importGraphResult ?? [];
@@ -4488,7 +4402,6 @@ function resolveToolingTestTargets(
     ...importGraphTargets,
     ...referenceTargets,
     ...(githubYamlGuardTargets ?? []),
-    // Root aliases also control native bundling; keep the existing tooling owners.
     ...(changedPath === "tsconfig.json" ? MERMAID_RENDERER_TEST_TARGETS : []),
   ];
   if (targets.length > 0 || isWorkflowLintConfigPath(implementationPath)) {
@@ -4566,7 +4479,6 @@ function resolveAppcastTargets(changedPath: string) {
 }
 
 function resolveKovaSchemaTestTargets(changedPath: string) {
-  // The workflow fixture reads schema bytes, so imports cannot express this dependency.
   return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
     changedPath === "src/config/zod-schema.agent-defaults-base.ts"
     ? ["test/scripts/openclaw-performance-workflow.test.ts"]
@@ -4658,8 +4570,6 @@ function resolveConventionalChangedOwnerTargets(
     if (adjacent.length > maxDirectoryTests) {
       return adjacent.filter((file) => file.startsWith(stem));
     }
-    // Production modules with a named test family do not need neighboring
-    // families as a fallback. Import consumers are collected independently.
     if (
       preferNamedTestFamilies &&
       TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => changedPath.endsWith(ext)) &&
@@ -4685,8 +4595,6 @@ function resolveConventionalChangedOwnerTargets(
     return [];
   }
   const directory = path.posix.dirname(changedPath);
-  // Root leaves have no narrower conventional owner; their importers and smoke
-  // coverage must not turn into a whole-repository directory selection.
   return [".", "src", "test", "extensions", "packages", "ui"].includes(directory)
     ? []
     : [directory];
@@ -4727,8 +4635,6 @@ function resolveChangedTestOwnerAreas(targets: string[], cwd: string): string[] 
 }
 
 function changedModuleExports(changedPath: string, cwd: string, baseRef: string | undefined) {
-  // Preflight already fetched and selected this base. Do not rediscover a merge
-  // base: a depth-one PR merge still has the exact comparison tree available.
   if (!baseRef || /\.c[jt]s$/u.test(changedPath) || !fs.existsSync(path.join(cwd, changedPath))) {
     return true;
   }
@@ -4908,7 +4814,6 @@ function resolveBoundedChangedTestTargetPlan(
     let directImporters = new Set<string>();
     let affectedTests: string[] = [];
     if (!onlyTestPaths || testsHaveConsumers) {
-      // Deleted and non-source inputs share one resolution universe for the whole plan.
       graph ??= getImportGraph(cwd, graphOptions, changedPaths);
       directImporters = new Set(walkAffectedTestsFromImportGraph([changedPath], graph, 1));
       const directCount = new Set(graph.reverseImports.get(changedPath)).size;
@@ -4919,8 +4824,6 @@ function resolveBoundedChangedTestTargetPlan(
           : 1;
       affectedTests = walkAffectedTestsFromImportGraph([changedPath], graph, depth);
       if (options.aggressive?.transitiveOwners?.test(changedPath)) {
-        // Every transitive importer in the owner's own directory, unless that
-        // directory is the entire package.
         const directory = path.posix.dirname(changedPath);
         const packageRoot = /^(?:src|packages|extensions)\/[^/]+(?:\/src)?$/u.test(directory);
         if (!packageRoot) {
@@ -4941,8 +4844,6 @@ function resolveBoundedChangedTestTargetPlan(
         ...(changedExports ? [changedPath] : []),
         ...newlyConsumedMockModules(changedPath, cwd, options.baseRef, graph),
       ]);
-      // Newly using an existing export only affects fixtures that also execute
-      // this caller. Export-set changes retain every mock owner independently.
       const callerTests = new Set(
         mockedModules.some((mocked) => !changedExports || mocked !== changedPath)
           ? walkAffectedTestsFromImportGraph([changedPath], graph)
@@ -4950,8 +4851,6 @@ function resolveBoundedChangedTestTargetPlan(
       );
       for (const mocked of mockedModules) {
         const mockConsumers = graph.reverseMocks.get(mocked) ?? [];
-        // Shared installers can sit arbitrarily far from tests. Ordinary
-        // importer hub/depth caps must not hide an incomplete module mock.
         const mockTests = uniqueOrdered([
           ...mockConsumers.filter(isTestFileTarget),
           ...walkAffectedTestsFromImportGraph(mockConsumers, graph),
@@ -4960,7 +4859,6 @@ function resolveBoundedChangedTestTargetPlan(
         options.onSelection?.({ rule: "mock-export-consumer", input: mocked, targets: mockTests });
       }
     }
-    // Direct readers keep their coverage without broadening the owner's transitive area.
     const importers = affectedTests.filter(
       (file) =>
         options.aggressive ||
@@ -5010,8 +4908,6 @@ function resolveBoundedChangedTestTargetPlan(
       const windowsTargets =
         manifest === "package.json" ? changedWindowsTestInventory(cwd, options.baseRef) : null;
       if (windowsTargets !== null) {
-        // Windows inventory edits do not change the package's runtime API.
-        // Keep manifest readers above and admit new Windows targets explicitly.
         targets.push(...windowsTargets);
         options.onSelection?.({
           rule: "windows-test-inventory",
@@ -5043,8 +4939,6 @@ function resolveBoundedChangedTestTargetPlan(
           )
             ? packagePaths
             : undefined,
-        // Resolved aliases share the module graph's hub cutoff. Traversing again
-        // from package readers would bypass it for mixed import styles.
         direct: true,
       }).tests;
       targets.push(...consumers);
@@ -5062,9 +4956,6 @@ function resolveBoundedChangedTestTargetPlan(
   };
 }
 
-/**
- * Maps changed repo paths to the smallest useful Vitest target plan.
- */
 export function resolveChangedTestTargetPlan(
   changedPaths: string[],
   options: ChangedTestTargetOptions = {},
@@ -5244,13 +5135,9 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (relative.startsWith("src/plugins/contracts/")) {
     return "contractsPlugin";
   }
-  // These tests share stateful runner mocks and must keep the dedicated serial
-  // owner even when their contents also qualify for a unit-fast lane.
   if (agentVitestProjectOwners.embeddedIncompleteTurn.include.includes(relative)) {
     return agentVitestProjectOwners.embeddedIncompleteTurn.kind;
   }
-  // Explicit isolation ownership wins over inferred unit-fast eligibility.
-  // Otherwise a thin wrapper can move a stateful tooling test into a shared worker.
   if (isToolingIsolatedTestFile(relative)) {
     return "toolingIsolated";
   }
@@ -5369,7 +5256,6 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
     return "autoReply";
   }
   if (isPathAtOrUnder(relative, agentVitestProjectOwners.all.root)) {
-    // Focused runs must preserve the full suite's isolated harness and hook-timeout contracts.
     if (
       relative === agentVitestProjectOwners.all.root ||
       relative === AGENTS_EMBEDDED_AGENT_TEST_ROOT
@@ -5457,7 +5343,6 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
     return false;
   }
   const relative = toRepoRelativeTarget(targetArg, cwd);
-  // Source files need whole-project coverage; existing directories already define a test scope.
   if (isTestFileTarget(relative) || isExistingDirectoryTarget(targetArg, cwd)) {
     return false;
   }
@@ -5502,7 +5387,6 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === "--") {
-      // The project wrapper consumes separators; direct native and batch calls retain theirs.
       passthrough = targetArgs.length > 0;
       continue;
     }
@@ -5510,7 +5394,6 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     if (watch) {
       watchMode = watch.value;
     }
-    // Preserve bare wrapper --watch's existing omission of the named run command.
     const next = args[index + 1];
     if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
       continue;
@@ -5518,7 +5401,6 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     forwardedArgs.push(arg);
     if (vitestOptionConsumesNextArg(arg, next)) {
       forwardedArgs.push(next!);
-      // Preserve operand occurrences even when their value also names a target.
       nonTargetArgs.push(arg, next!);
       index++;
     } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
@@ -5617,7 +5499,6 @@ export function buildVitestRunPlans(
           (isPathAtOrUnder(relative, "packages") ||
             isPathAtOrUnder(relative, agentVitestProjectOwners.all.root))))
     ) {
-      // Expanded selections already contribute their existing leaves through activeTargetArgs.
       return [];
     }
     return isTestFileTarget(relative) ||
@@ -5633,8 +5514,6 @@ export function buildVitestRunPlans(
     ({ kind, relative }) =>
       kind === "packageContract" && relative !== PACKAGE_CONTRACT_VITEST_CONFIG,
   );
-  // The wrapper removes its separator; remaining positional filters can widen
-  // a package file run beyond the package inventory. Option operands cannot.
   const hasE2eTarget =
     classifiedTargets.some(({ kind }) => kind === "e2e") ||
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
@@ -5671,7 +5550,6 @@ export function buildVitestRunPlans(
   const groupedTargets = new Map<string, string[]>();
   for (const { targetArg, relative, kind: targetKind } of classifiedTargets) {
     if (!watchMode && relative === AGENTS_EMBEDDED_AGENT_TEST_ROOT) {
-      // The recursive parent spans four harness owners; keep every isolated project intact.
       for (const { kind, include: targets } of embeddedAgentVitestProjectOwners) {
         const current = groupedTargets.get(kind) ?? [];
         for (const target of targets) {
@@ -5684,8 +5562,6 @@ export function buildVitestRunPlans(
       continue;
     }
 
-    // A requested Gateway aggregate already owns its child tests. Watch also
-    // keeps that aggregate; mixed E2E selections retain their serial build owner.
     const kind =
       ((targetKind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")) ||
         targetKind === "gatewayDatabaseWorkers" ||
@@ -5783,8 +5659,6 @@ export function buildVitestRunPlans(
     }
     groupedTargets.set("uiIsolated", current);
   }
-  // Source-child ownership can cross shared suites (for example state tests).
-  // Match every active target so broad selections cannot silently omit excluded children.
   const impliedCliProcessTargets = cliProcessTestFiles.filter(matchesActiveIncludePattern);
   if (impliedCliProcessTargets.length > 0) {
     const current = groupedTargets.get("cliProcess") ?? [];
@@ -5887,8 +5761,6 @@ export function buildVitestRunPlans(
       grouped.every((targetArg) => !path.isAbsolute(targetArg))
         ? uniqueOrdered(grouped.map((targetArg) => toRepoRelativeTarget(targetArg, cwd)))
         : null;
-    // CI needs explicit selection metadata. Keep the CLI filters too: the unit
-    // config and runner use them for exclude and empty-selection policy.
     const scopedUnitIncludes =
       unitCliIncludes?.length &&
       unitCliIncludes.every(
@@ -5987,8 +5859,6 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
     ) {
       return [];
     }
-    // The remote Testbox full gate runs every agentic and extension project in one process tree.
-    // Bound project and worker lifetimes before either aggregate reaches V8's heap limit.
     const expandShard =
       expandToProjectConfigs ||
       (process.env.OPENCLAW_TESTBOX_REMOTE_RUN === "1" &&
@@ -5999,8 +5869,6 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
       if (expandShard && targetArgs.length === 0) {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
-          // A single non-isolated agents-core process grows until its worker can
-          // exit under the full-suite memory load. Bound each process lifetime.
           chunks = splitTargetChunks(
             listAgentsCoreFullSuiteTestTargets(cwd),
             FULL_SUITE_AGENTS_CORE_TEST_TARGET_CHUNK_COUNT,
@@ -6012,37 +5880,26 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           );
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === UNIT_SRC_VITEST_CONFIG) {
-          // The 600+ file process can run for 20 minutes and has produced late,
-          // non-reproducible mock-transform failures under Bun. Bound the worker
-          // lifetime while preserving the complete file inventory.
           const targets = listUnitSrcFullSuiteTestTargets(cwd);
           const chunkCount = Math.ceil(targets.length / FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE);
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === INFRA_VITEST_CONFIG) {
-          // Isolated infra files can share the scheduler without sharing fork state.
           const targets = listInfraFullSuiteTestTargets(cwd);
           chunks = splitTargetChunks(
             targets,
             Math.ceil(targets.length / FULL_SUITE_INFRA_TEST_TARGET_CHUNK_SIZE),
           );
         } else if (config === TOOLING_VITEST_CONFIG) {
-          // Bound package-manager/native-helper lifetimes without paying for a new
-          // Vitest config and worker startup after every two ordinary tooling files.
           const targets = listToolingFullSuiteTestTargets(cwd);
           const chunkCount = Math.ceil(targets.length / FULL_SUITE_TOOLING_TEST_TARGET_CHUNK_SIZE);
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === UI_VITEST_CONFIG) {
-          // A retained jsdom worker made a 16-case file grow from 8.56s alone
-          // to 542s of case time in the full run. Keep its existing harness,
-          // but retire the shared document/module generation between small batches.
           const targets = listUiFullSuiteTestTargets(cwd);
           chunks = splitTargetChunks(
             targets,
             Math.ceil(targets.length / FULL_SUITE_UI_TEST_TARGET_CHUNK_SIZE),
           );
         } else if (config === GATEWAY_DATABASE_WORKERS_VITEST_CONFIG) {
-          // The 485-file shared fork exhausted its 4 GiB V8 heap in a full run.
-          // Keep native worker custody and exclusive scheduling; bound its graph lifetime.
           chunks = splitTargetChunks(
             gatewayDatabaseWorkerTestFiles,
             Math.ceil(
@@ -6064,7 +5921,6 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
             !isCiLikeEnv(process.env) &&
             shouldSplitExtensionTestProcesses(config, forwardedArgs)
           ) {
-            // Bound the large native-worker cohorts without merging singleton process owners.
             chunks = chunks.flatMap((targets) => splitExtensionTestJobTargets(config, targets));
           }
           return chunks.map((targets) => ({
@@ -6171,8 +6027,6 @@ export function applyParallelVitestCachePaths<T extends VitestSpecShape>(
   const baseEnv = params.env ?? process.env;
   const cwd = params.cwd ?? process.cwd();
   const sharedRoot = baseEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT?.trim();
-  // Project callers historically supplied a root through PATH. ROOT makes CI's
-  // ownership explicit while a simultaneous PATH remains a caller-owned leaf.
   const legacyRoot = sharedRoot ? undefined : baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim();
   const cacheRoot = legacyRoot || resolveVitestCacheRoot(baseEnv, cwd);
   const configSlots = new Map<string, number>();
@@ -6212,7 +6066,6 @@ export function applyDefaultVitestCachePaths<T extends WatchableVitestSpecShape>
   }
   const baseEnv = params.env ?? process.env;
   const oneConfig = specs.length <= 1 || specs.every((spec) => spec.config === specs[0]?.config);
-  // Before ROOT existed these serial callers owned PATH as an exact leaf.
   if (
     !baseEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT?.trim() &&
     baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim() &&
@@ -6419,8 +6272,6 @@ export function writeVitestIncludeFile(
   includePatterns: string[],
   options: { cwd?: string; expandGlobs?: boolean } = {},
 ) {
-  // Shared Vitest projects intersect this file with their ownership globs.
-  // One-shot runs emit concrete paths; watch runs retain globs for new files.
   const expandedPatterns =
     options.expandGlobs === false
       ? includePatterns

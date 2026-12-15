@@ -1,8 +1,3 @@
-// One readiness sample against an already-built Gateway and an offline synthetic fixture.
-// node scripts/perf/prepared-gateway-startup-measure.mjs --state-dir <team-shape-fixture>
-//   --port 41551 --output <json> [--entry dist/entry.js] [--timeout-ms 600000]
-// Restore the same prepared fixture between samples; alternate base/candidate builds
-// at the same entry path. Collect at least five per side and report host load and spread.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";

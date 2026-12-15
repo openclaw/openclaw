@@ -12,6 +12,7 @@ export type {
   ReplyTurnKind,
 } from "./session-controller.contracts.js";
 export {
+  bindReplyOperationBackendToolAuthority,
   captureReplyMessageInjectionTarget,
   beginReplyMessageInjectionTarget,
   finalizeReplyMessageInjectionAttempt,

@@ -1,9 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Synthetic Git-only benchmark; run: node --import ./scripts/tsx.mjs scripts/perf/agent-git-probes.mts --scratch-parent <directory>
-// Historical blobs: add --history-blobs --commits 600 --baseline-shim <saved-shim>;
-// --pickaxe selects range-wide content search; --history-repository uses an existing complete Git fixture.
-// --bounded-history exercises the unscoped pickaxe budget with fixed-size historical blobs.
-// --aa-only/--ab-only split controls from comparisons; --warm hydrates before measurement.
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -170,7 +165,6 @@ try {
     template,
   ]);
   const base = git(template, ["rev-parse", "HEAD"]);
-  // One materialized production-sized workspace; each sample gets isolated private Git metadata.
   if (historyRepository) {
     mkdirSync(workspace);
   } else {

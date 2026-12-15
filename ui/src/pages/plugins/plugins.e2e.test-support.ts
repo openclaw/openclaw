@@ -1,4 +1,3 @@
-// Control UI tests cover plugin catalog browsing and lifecycle mutations.
 import path from "node:path";
 import {
   chromium,

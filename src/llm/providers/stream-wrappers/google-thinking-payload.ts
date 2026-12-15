@@ -8,8 +8,6 @@ export type GoogleThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
 export type GoogleThinkingInputLevel = ModelThinkingLevel | "adaptive";
 
-// Gemini 2.5 Pro only works in thinking mode and rejects thinkingBudget=0 with
-// "Budget 0 is invalid. This model only works in thinking mode."
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
 export function isGoogleThinkingRequiredModel(modelId: string): boolean {
   return normalizeLowercaseStringOrEmpty(modelId).includes("gemini-2.5-pro");
@@ -154,8 +152,6 @@ export function sanitizeGoogleThinkingPayload(params: {
       typeof modelId === "string" &&
       normalizeLowercaseStringOrEmpty(modelId).startsWith("gemma-4")
     ) {
-      // Gemma 4 accepts thinkingLevel but not thinkingBudget; map legacy budget
-      // inputs before deleting the unsupported numeric field.
       const normalizedThinkingLevel = normalizeGemma4ThinkingLevel(thinkingConfigObj.thinkingLevel);
       const explicitMappedLevel = mapThinkLevelToGemma4ThinkingLevel(thinkingLevel);
       const disabledViaBudget =
@@ -201,7 +197,6 @@ export function sanitizeGoogleThinkingPayload(params: {
     if (typeof modelId === "string" && isGoogleGemini3ThinkingLevelModel(modelId)) {
       delete thinkingConfigObj.thinkingBudget;
       if (thinkingLevel === "adaptive") {
-        // Gemini 3 and 4 adaptive mode omits both controls so the provider chooses.
         delete thinkingConfigObj.thinkingLevel;
       } else {
         const mappedLevel = resolveGoogleGemini3ThinkingLevel({
@@ -222,7 +217,6 @@ export function sanitizeGoogleThinkingPayload(params: {
       if (typeof thinkingBudget !== "number" || thinkingBudget >= 0) {
         continue;
       }
-      // Negative budgets from the shared runtime are invalid on Google-compatible backends.
       delete thinkingConfigObj.thinkingBudget;
     }
     if (Object.keys(thinkingConfigObj).length === 0) {

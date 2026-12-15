@@ -72,7 +72,6 @@ it("wakes the requester with an interruption when the child has no saved final a
     setRuntimeConfigSnapshot({});
     using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
     const entry = restoredRunningRow();
-    // Startup has admitted fresh completion custody; the child's outcome is unknown.
 
     const { complete, settled } = settle(entry);
 
@@ -292,7 +291,6 @@ it("waits for fresh requester custody and restart-resume markers before settling
       async () => {},
     );
 
-    // 1. Before prepareRestartCompletionCustody restores custody, do not settle a required notice.
     subagentRuns.retireCompletionAuthority(entry);
     expect(
       await settleUnreachableYieldedSubagentRun({
@@ -304,7 +302,6 @@ it("waits for fresh requester custody and restart-resume markers before settling
     ).toBe(false);
     expect(complete).not.toHaveBeenCalled();
 
-    // 2. After fresh custody is restored, a child with a restart-resume marker stays open.
     subagentRuns.delete(entry.runId);
     subagentRuns.set(entry.runId, { ...entry });
     const restored = subagentRuns.get(entry.runId)!;
@@ -337,7 +334,6 @@ it("waits for fresh requester custody and restart-resume markers before settling
     ).toBe(false);
     expect(complete).not.toHaveBeenCalled();
 
-    // 3. Without a restart-resume marker (e.g. crash), fresh custody settles the unreachable yield once.
     replaceSessionEntrySync(childScope, {
       sessionId: "yielded-session",
       lifecycleRevision: "rev-1",

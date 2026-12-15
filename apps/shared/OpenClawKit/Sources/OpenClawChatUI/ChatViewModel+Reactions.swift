@@ -60,10 +60,14 @@ extension OpenClawChatViewModel {
     }
 
     public func messageReactions(for message: OpenClawChatMessage) -> [OpenClawChatReactionSummary] {
-        guard let target = self.reactionState.target, self.isCurrentReactionTarget(target),
-              let messageID = self.savedReactionMessageID(message)
+        guard let target = self.reactionState.target,
+              let messageID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID)
         else { return [] }
-        return self.reactionState.message(messageID).summaries
+        let summaries = self.reactionState.message(messageID).summaries
+        guard !summaries.isEmpty, self.isCurrentReactionTarget(target),
+              self.savedReactionMessageID(message) != nil
+        else { return [] }
+        return summaries
     }
 
     public func isReactionPending(for message: OpenClawChatMessage, emoji: String) -> Bool {
@@ -73,15 +77,27 @@ extension OpenClawChatViewModel {
     }
 
     public func reactionError(for message: OpenClawChatMessage) -> String? {
-        message.transcriptMessageID.flatMap { self.reactionState.message($0).error }
+        guard self.reactionState.target != nil else { return nil }
+        return message.transcriptMessageID.flatMap { self.reactionState.message($0).error }
     }
 
     public func canReact(to message: OpenClawChatMessage) -> Bool {
         guard self.savedReactionMessageID(message) != nil,
               self.hasCurrentSessionMetadata,
               let target = self.reactionState.target,
-              self.isCurrentReactionTarget(target),
-              let access = self.reactionState.lease?.access,
+              self.isCurrentReactionTarget(target)
+        else { return false }
+        return self.sessionAllowsReactions
+    }
+
+    func reactionPill(for message: OpenClawChatMessage) -> (reactions: [OpenClawChatReactionSummary], canReact: Bool)? {
+        let reactions = self.messageReactions(for: message)
+        guard !reactions.isEmpty else { return nil }
+        return (reactions, self.hasCurrentSessionMetadata && self.sessionAllowsReactions)
+    }
+
+    private var sessionAllowsReactions: Bool {
+        guard let access = self.reactionState.lease?.access,
               let session = self.currentSessionEntry()
         else { return false }
         return access.canReact(

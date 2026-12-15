@@ -1,9 +1,3 @@
-// Owner microbench: 40 unchanged extensions, two missing-handler lookups per delta.
-// Verify live registration/removal before warmup. No whole-Gateway latency claim.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/extension-handler-lookup-measure.ts
-// --events 100000 [--allocations] [--module /absolute/frozen/runner.ts]
-// Run at least five alternating base/candidate pairs. Sample allocations separately
-// from CPU; the frozen owner must resolve its imports against the same dependencies.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
@@ -37,7 +31,6 @@ const extensions = Array.from({ length: 40 }, (_, index) => ({
   path: `/synthetic/extension-${index}.ts`,
   handlers: new Map<string, Array<(...args: unknown[]) => Promise<unknown>>>(),
 })) as Extension[];
-// The lookup owner never accesses session persistence or model discovery.
 const runner = new ExtensionRunner(
   extensions,
   createExtensionRuntime(),

@@ -1,13 +1,16 @@
 import { ok } from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithSpawnBroker, startGatewaySpawnBroker } from "../process/spawn-broker/context.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import type { runExecProcess } from "./bash-tools.exec-runtime.js";
@@ -54,6 +57,31 @@ afterEach(() => {
 });
 
 describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transport", () => {
+  it.runIf(process.platform === "linux")(
+    "keeps sandbox transport OOM priority through the broker and service anchor",
+    async () => {
+      await using resources = new AsyncDisposableStack();
+      const broker = await startBroker(resources);
+      const original = await fs.readFile(`/proc/${broker.pid}/oom_score_adj`, "utf8");
+      for (const marker of ["", "openclaw"]) {
+        vi.stubEnv("OPENCLAW_SERVICE_MARKER", marker);
+        const run = await exec("read score", {
+          sandbox: {
+            containerName: "backend-launcher",
+            workspaceDir: home,
+            containerWorkdir: home,
+            buildExecSpec: async () => ({
+              argv: ["/bin/cat", "/proc/self/oom_score_adj"],
+              env: {},
+              stdinMode: "pipe-closed",
+            }),
+          },
+        });
+        expect((await run.promise).aggregated.trim()).toBe(original.trim());
+      }
+    },
+  );
+
   it("keeps detached exec callbacks on the running Gateway broker", async () => {
     await using resources = new AsyncDisposableStack();
     vi.stubEnv("OPENCLAW_SERVICE_MARKER", "");
@@ -74,7 +102,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
       exitCode: 0,
       aggregated: "scheduled-exec-ok",
     });
-    // Linux memory protection places a native process owner between the broker and shell.
     expect(brokerSpawn).toHaveReturnedTimes(1);
     const child = brokerSpawn.mock.results[0]!.value;
     expect(child.pid).toBeGreaterThan(0);
@@ -82,6 +109,19 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
     expect(child.exitCode).toBe(0);
     expect(spawn).not.toHaveBeenCalled();
   });
+
+  it("releases the calling context while a yielded exec remains active", async () => {
+    await promisify(execFile)(
+      resolveTestNodeExecPath(),
+      [
+        "--expose-gc",
+        "--import",
+        "./scripts/tsx.mjs",
+        fileURLToPath(new URL("./bash-tools.exec-retention.test-support.ts", import.meta.url)),
+      ],
+      { timeout: 20_000 },
+    );
+  }, 25_000);
 
   it("captures and validates shell startup state without forking the Gateway", async () => {
     await using resources = new AsyncDisposableStack();
@@ -111,7 +151,6 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
       aggregated: `snapshot-ok:${home}:exec`,
     });
     expect(Number(await fs.readFile(path.join(home, "capture-parent"), "utf8"))).toBe(broker.pid);
-    // Capture and validation both precede the supervised command's relay.
     expect(brokerSpawn.mock.calls.filter(([command]) => command === "/bin/bash")).toHaveLength(2);
     expect(spawn).not.toHaveBeenCalled();
   });

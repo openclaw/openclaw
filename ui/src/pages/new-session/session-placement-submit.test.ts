@@ -228,8 +228,6 @@ describe("session placement draft advancement", () => {
           }
           return { runId: "run-stale", status: "started" };
         });
-      // Both fences stay current through the helper's five safety checks. One
-      // independent fact changes before the caller classifies accepted delivery.
       let lifecycleChecks = 0;
       let ownershipChecks = 0;
       const clearRecovery = vi.fn(() =>

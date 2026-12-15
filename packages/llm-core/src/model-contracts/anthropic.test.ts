@@ -15,8 +15,6 @@ it("does not bind the thinking prefix for an unspecified model", () => {
   expect(claude.bindsClaudeThinkingPrefix({})).toBe(false);
 });
 
-// A Claude model OpenClaw has never seen must get every restriction and no
-// optional capability, with no code change, until its /v1/models row says otherwise.
 it.each([
   "claude-zzz-9-9",
   "anthropic/claude-zzz-9-9",
@@ -31,7 +29,6 @@ it.each([
     expect(claude.usesClaude5RequestContract(ref)).toBe(true);
     expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
     expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
-    // Offered by default; a rejection falls back to standard speed and is remembered.
     expect(claude.supportsClaudeFastMode(ref)).toBe(true);
   }
 });
@@ -45,7 +42,6 @@ it("applies no Claude contract to non-Claude models", () => {
   }
 });
 
-// The closed lists relax the strict contract only for these released generations.
 it.each([
   [
     "claude-3-5-sonnet-20241022",
@@ -107,7 +103,6 @@ it("lets listed Claude capabilities override id rules per flag without changing 
   };
   expect(claude.supportsClaudeAdaptiveThinking(listedOff)).toBe(false);
   expect(claude.supportsClaudeNativeMaxEffort(listedOff)).toBe(false);
-  // No listed xhigh flag: the id rule still answers.
   expect(claude.supportsClaudeNativeXhighEffort(listedOff)).toBe(true);
   expect(claude.supportsClaude1MContext(listedOff)).toBe(true);
 
@@ -123,12 +118,10 @@ it("lets listed Claude capabilities override id rules per flag without changing 
   expect(claude.supportsClaudeNativeXhighEffort(listedOn)).toBe(true);
   expect(claude.supportsClaudeNativeMaxEffort(listedOn)).toBe(true);
   expect(claude.supportsClaude1MContext(listedOn)).toBe(false);
-  // Sonnet 5.5 lists disabled thinking as unsupported but keeps its between-tools off mode.
   const betweenTools = { ...listedOn, id: "claude-sonnet-5-5" };
   expect(claude.requiresClaudeMandatoryAdaptiveThinking(betweenTools)).toBe(false);
 });
 
-// Verified live on 2026-11-10 against every listed model on one account.
 it.each([
   ["claude-opus-5-5", true],
   ["claude-opus-5", true],

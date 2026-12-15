@@ -14,7 +14,6 @@ import {
   measureGatewayBootstrapStep,
 } from "./startup-trace.js";
 
-// The formatter runs in the Gateway main isolate; Vitest runs tests in a worker.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -283,7 +282,6 @@ it.each(["timeline", ""])(
       vi.setSystemTime(origin + now);
       return "loaded";
     });
-    // Activation awaits must not move the earlier mark or backdate the operation's start.
     now = 300;
     vi.setSystemTime(origin + now);
     await expect(loading).resolves.toBe("loaded");
@@ -302,7 +300,6 @@ it.each(["timeline", ""])(
     now = 1_100;
     trace.mark("configured");
     now = 2_000;
-    // A wall-clock adjustment during the queued write must not change its observed time.
     vi.setSystemTime(origin - 60_000);
     await trace.configureDiagnosticsTimeline({ diagnostics: { flags: ["timeline"] } });
     flushDiagnosticsTimeline();

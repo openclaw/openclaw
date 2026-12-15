@@ -290,7 +290,6 @@ async function inspectMemorySearchHealth(
         .trim();
       emit({
         text,
-        // Labeled disabled-agent notes have historically remained lint warnings.
         finding:
           informational || (disabled && !labelAgents)
             ? null
@@ -361,8 +360,6 @@ async function inspectMemorySearchHealthForAgent(
     );
     return;
   }
-  // Resolve the owner only where Memory Core's checks need it, so these early
-  // returns never load the slot plugin.
   const backendConfig = resolveActiveMemoryBackendConfig({ cfg, agentId });
   if (backendConfig?.backend === "provider-runtime") {
     let memoryProvider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
@@ -574,7 +571,6 @@ async function inspectMemorySearchHealthForAgent(
     if (opts?.gatewayMemoryProbe?.checked && opts.gatewayMemoryProbe.ready) {
       return;
     }
-    // Shallow probes are intentionally skipped; transport timeouts still warrant a warning.
     if (opts?.gatewayMemoryProbe?.skipped) {
       return;
     }
@@ -636,9 +632,6 @@ function hasLocalEmbeddings(local: { modelPath?: string }): boolean {
   if (!modelPath) {
     return false;
   }
-  // Remote/downloadable models (hf: or http:) aren't pre-resolved on disk,
-  // so we can't confirm availability without a network call. Treat as
-  // potentially available — the user configured it intentionally.
   if (/^(hf:|https?:)/i.test(modelPath)) {
     return true;
   }

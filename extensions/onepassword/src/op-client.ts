@@ -168,8 +168,6 @@ export class OpClient {
     }
     let trustedOpBin: string;
     try {
-      // Config rejects relative opBin overrides, and resolveOpBinary expands PATH discovery to
-      // an absolute candidate, so every value reaching this boundary is an explicit path.
       const resolved = await resolveTrustedOnePasswordCli({ configuredPath: this.opBin });
       if (!resolved) {
         throw new OnePasswordError("OP_NOT_FOUND", "1Password CLI executable was not found");
@@ -202,10 +200,6 @@ export class OpClient {
         env: {
           OP_SERVICE_ACCOUNT_TOKEN: token,
           HOME: this.home,
-          // Force the pure service-account path. Without both overrides, op
-          // 2.35 on macOS still reads the 1Password desktop app's settings and
-          // can block on a per-PID App Data Protection dialog until a human
-          // answers, hanging the broker for timeoutMs on Mac gateway hosts.
           OP_LOAD_DESKTOP_APP_SETTINGS: "false",
           OP_BIOMETRIC_UNLOCK_ENABLED: "false",
         },

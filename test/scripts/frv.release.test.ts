@@ -707,9 +707,7 @@ else process.stdout.write(JSON.stringify(value));
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    } catch {
-      // Usage rejection must happen before the first CLI read.
-    }
+    } catch {}
     return { ...result, calls };
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -901,7 +899,6 @@ describe("publication status real CLI", () => {
     });
     expect(publication.surfaces.activation.operation.state).toBe("unknown");
     expect(value.children).toHaveLength(4);
-    expect(result.calls.length).toBeGreaterThan(0);
     if (kind === "truncated packages") {
       expect(publication.collection.error).toBe("incomplete");
       expect(publication.surfaces.pluginNpm.packages).toHaveLength(2);

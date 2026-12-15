@@ -29,7 +29,6 @@ it.each(["Gateway", "standalone"])("%s isolates and releases custom directories"
   vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-directory-empty-codex-"));
   const fixture = await createCatalogFixture(makeTempDir, 0);
   vi.stubEnv("TSLOG_SOURCE_MAPS", undefined);
-  // Match Gateway startup before catalog workers capture the environment.
   applyLoggingConfig(undefined);
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
   vi.stubEnv("OPENCLAW_STATE_DIR", fixture.env.OPENCLAW_STATE_DIR);
@@ -157,7 +156,6 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
     inheritedAuthDir: entries.foreign.agentDir,
   };
   const beforeRejection = readObservations();
-  // A first logger build after catalog work must not change wrapper identity.
   resetLogger();
   getLogger();
   for (const [input, actual, requested] of [
@@ -198,7 +196,6 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
   );
   expect(new Set(events.map((event) => event[2])).size).toBe(owner === "Gateway" ? 1 : 2);
   expect(events.every((event) => event[2] !== threadId)).toBe(true);
-  // Credential-only identities must not rebuild or enlarge the retained static scope.
   expect(events.map((event) => event[3])).toEqual([1, 1, 1, 1, 1]);
   if (owner === "Gateway") {
     const pool = getPreparedModelCatalogWorkerPoolSnapshot();

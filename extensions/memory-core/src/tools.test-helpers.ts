@@ -1,5 +1,4 @@
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
-// Memory Core helper module supports tools helpers behavior.
 import { expect } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";

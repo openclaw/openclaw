@@ -19,7 +19,6 @@ it("preserves deep tool details and append parents across reopening", () =>
       content: [{ type: "toolCall", id: "call-1", name: "probe", arguments: {} }],
       stopReason: "toolUse",
     });
-    // Valid canonical JSON can exceed SQLite JSON1's 1,000-level nesting limit.
     const details: unknown = JSON.parse(`${"[".repeat(1100)}1${"]".repeat(1100)}`);
     const toolId = await manager.appendMessageAsync({
       ...makeTextToolResult("call-1", "probe", "done", false, 3),

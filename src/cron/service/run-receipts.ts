@@ -24,7 +24,6 @@ export function createCronReceiptExecutionIdentity(
       if (!token) {
         return;
       }
-      // Trigger and payload admissions share one diagnostic link, never receipt authority.
       executionBinding ??= Promise.resolve()
         .then(async () => {
           const binding = parseExecutionIdentityAdmissionToken(token);
@@ -55,7 +54,6 @@ export function createCronReceiptExecutionIdentity(
   };
 }
 
-/** Both admission paths bind activity to the same canonical occurrence. */
 export function markServiceCronJobActive(
   job: CronJob,
   runReceipt: CronRunReceiptHandle,

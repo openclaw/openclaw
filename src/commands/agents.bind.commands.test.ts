@@ -110,12 +110,10 @@ describe("agents bind/unbind commands", () => {
     };
     setConfig(config);
 
-    // bind for another agent on the same channel: cased route must conflict
     await update("bind", { agent: "main", bind: ["telegram:default"], json: true });
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(writeConfigFileMock).not.toHaveBeenCalled();
 
-    // unbind for the owning agent: cased route must be found and removed
     setConfig({
       agents: explicitAgents,
       bindings: [{ ...route("telegram", "default", "ops"), match: { channel: "Telegram" } }],
@@ -144,11 +142,19 @@ describe("agents bind/unbind commands", () => {
 
   it("binds a mixed batch using one manifest inventory per invocation", async () => {
     await update("bind", {
-      bind: ["telegram", "whatsapp", "signal", "external-chat:work", "external-chat:home"],
+      bind: [
+        "telegram",
+        "telegram:*",
+        "whatsapp",
+        "signal",
+        "external-chat:work",
+        "external-chat:home",
+      ],
     });
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({
       bindings: [
         route("telegram"),
+        route("telegram", "*"),
         route("whatsapp", "*"),
         route("signal", "main"),
         route("external-chat", "work"),
@@ -187,6 +193,18 @@ describe("agents bind/unbind commands", () => {
       machineOutput: message,
     });
     expectNoCalls(runtime.error, runtime.exit, writeConfigFileMock);
+  });
+
+  it("rejects an unusable account ID without unbinding the default or other requested routes", async () => {
+    setConfig({ bindings: [route("telegram", "default"), route("telegram", "help")] });
+
+    await expect(
+      update("unbind", { bind: ["telegram:help", "telegram:客服"], json: true }),
+    ).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: expect.stringContaining('Invalid binding "telegram:客服"'),
+    });
+    expectNoCalls(writeConfigFileMock);
   });
 
   it("unbinds all routes for one agent while preserving the others", async () => {

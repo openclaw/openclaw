@@ -47,7 +47,6 @@ function groupMatchesProvider(group: AuthChoiceGroup, provider: string | undefin
   return candidates.some((candidate) => normalizeProviderId(candidate) === provider);
 }
 
-/** Prompt for a provider group and auth method, with fallback flat selection when needed. */
 export function promptAuthChoiceGrouped(
   params: PromptAuthChoiceGroupedParams & { allowKeepCurrentProvider: true },
 ): Promise<PromptAuthChoiceResult>;
@@ -74,8 +73,6 @@ export async function promptAuthChoiceGrouped(
   const detectedBuiltInGroups = availableBuiltInGroups
     .filter(isDetectedGroup)
     .toSorted(compareAuthChoiceGroups);
-  // Caller-supplied groups carry pre-vetted context such as detected onboarding routes.
-  // Keep them and reachable local providers ahead of the generic catalog.
   const featuredGroups = [
     ...additionalGroups,
     ...detectedBuiltInGroups,
@@ -83,9 +80,8 @@ export async function promptAuthChoiceGrouped(
       .filter((group) => !isDetectedGroup(group) && isFeaturedAuthChoiceGroup(group))
       .toSorted(compareAuthChoiceGroups),
   ];
-  const moreGroups = availableBuiltInGroups
-    .filter((group) => !isDetectedGroup(group) && !isFeaturedAuthChoiceGroup(group))
-    .toSorted(compareAuthChoiceGroups);
+  const searchGroups = availableGroups.toSorted(compareAuthChoiceGroups);
+  const hasMoreGroups = availableGroups.length > featuredGroups.length;
   const configuredModelRef = resolveAgentModelPrimaryValue(params.config?.agents?.defaults?.model);
   const configuredProvider = params.allowKeepCurrentProvider
     ? resolveConfiguredProvider(configuredModelRef)
@@ -112,12 +108,11 @@ export async function promptAuthChoiceGrouped(
     });
   };
 
-  // Without featured providers, the searchable catalog is the root page.
   const hasFeaturedGroups = featuredGroups.length > 0;
   let showingMore = false;
   while (true) {
     const searchable = showingMore || !hasFeaturedGroups;
-    const pageGroups = searchable ? moreGroups : featuredGroups;
+    const pageGroups = searchable ? searchGroups : featuredGroups;
     const options: WizardSelectOption[] = pageGroups.map((group) => {
       const configured = groupMatchesProvider(group, configuredProvider);
       const detected = [...(params.detectedProviderIds ?? [])].some((provider) =>
@@ -136,7 +131,7 @@ export async function promptAuthChoiceGrouped(
     if (showingMore) {
       options.push({ value: BACK_VALUE, label: "Back" });
     } else {
-      if (hasFeaturedGroups && moreGroups.length > 0) {
+      if (hasFeaturedGroups && hasMoreGroups) {
         options.push({ value: MORE_VALUE, label: "More…" });
       }
       if (skipOption) {

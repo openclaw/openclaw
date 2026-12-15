@@ -14,8 +14,6 @@ export const WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE =
   "worker-tool-admission-interactive-v1";
 export const WORKER_TOOL_ADMISSION_METHOD = "worker.tool.admit";
 export const WORKER_TOOL_ADMISSION_CANCEL_METHOD = "worker.tool.admit.cancel";
-// Allows large write/edit/apply_patch parameters while bounding worst-case
-// concurrent frames (4 * 4 MiB = 16 MiB) strictly below MAX_QUEUED_WORKER_BYTES (32 MiB).
 export const WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 const WorkerToolAdmissionObjectSchema = Type.Record(

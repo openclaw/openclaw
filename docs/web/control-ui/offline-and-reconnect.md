@@ -34,6 +34,12 @@ sockets keep their normal handshake. Announced startup, restart, suspension, and
 busy-Gateway waits keep their existing retry pacing; hidden tabs do not poll.
 Expected reachability failures do not trigger sign-in recovery notifications.
 
+On reconnect, a Gateway that supports early history requests can receive one
+subscription with a saved chat cursor alongside the connection request. It still
+checks access before reading history. The response timeout starts when the Gateway
+accepts the connection. Older Gateways and subscriptions without a cursor wait for
+the connection to finish as before.
+
 After connecting, requests refused because the Gateway is still starting stay
 pending. The shared client honors the server's retry delay and doubles the wait
 after repeated startup refusals, up to eight seconds (or a longer server hint).
@@ -266,6 +272,9 @@ convert that retained input back into an unowned queue.
 
 Production builds prepare a generic offline shell and the critical Chat and New
 Session interface files, plus the signed-out fallback, through the service worker.
+The prepared Chat files include the code that validates saved conversations. Once
+the document opens, a matching conversation can appear without downloading that
+code or waiting for live history, even with Save-Data enabled.
 Static asset preparation can use the browser’s existing same-origin proxy sign-in;
 only integrity-matched build bytes with cacheable responses are admitted. After preparation
 completes, a failed navigation to a built-in app route can use the cached shell,
@@ -706,6 +715,10 @@ chat stops receiving updates during a run, it checks the run status on the
 same connection. While the Gateway confirms that run is still active, the chat
 does not download the transcript again. Otherwise, it checks for a saved reply
 without resending your message or requiring a page reload.
+
+After a rewind, the chat removes a reply only when a complete history read confirms
+it no longer belongs to the conversation. If the Gateway returns only part of the
+history, the chat keeps the reply and any earlier pages you loaded.
 
 Transient history and live-subscription reads retry with backoff while their
 conversation and connection remain current. The bottom-left connection indicator

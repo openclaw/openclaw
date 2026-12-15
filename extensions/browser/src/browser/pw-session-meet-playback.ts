@@ -7,12 +7,6 @@ type PlaybackObserver = {
   has(node: AudioNode, output: number): boolean;
 };
 
-/**
- * Meet renders remote audio through an AudioWorklet without media elements.
- * Observe its destination connections before Meet initializes the graph; this
- * script neither collects audio nor changes routing until meeting capture starts.
- * Playwright serializes the function, so it must stay self-contained.
- */
 function observeMeetPlayback(): void {
   const scope: Window & { __openclawMeetPlayback?: PlaybackObserver } = window;
   if (location.hostname !== "meet.google.com" || scope["__openclawMeetPlayback"]) {
@@ -44,8 +38,6 @@ function observeMeetPlayback(): void {
           this instanceof sourceTypes.MediaStreamTrackAudioSourceNode) ||
         this instanceof MediaElementAudioSourceNode
       ) {
-        // A context containing input or DOM media is not isolated remote playback.
-        // Revoke it even if a microphone source connects after capture starts.
         inputContexts.add(this.context);
       }
       if (args[0] === this.context.destination) {
@@ -129,7 +121,5 @@ export async function prepareMeetPlaybackObservation(page: Page): Promise<void> 
       });
     observers.set(context, ready);
   }
-  // Existing documents cannot be retroactively observed. Meet's join script
-  // reloads a pre-join page once, never a call already in progress.
   await ready;
 }

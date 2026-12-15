@@ -1,4 +1,3 @@
-/** Same-process custody for a followup's result across committed yield cohorts. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { raceWithTimeout } from "@openclaw/retry";
 import {
@@ -27,7 +26,6 @@ import type {
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompletion"), () => ({
   requests: new AsyncLocalStorage<FollowupRequest>(),
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
-  // Logical obligations are indexed by their current physical execution only.
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
@@ -46,7 +44,6 @@ export function readFollowupSuccessor(runId: string, targetSessionKey: string) {
     : undefined;
 }
 
-/** A weak cohort tombstone must survive revocation: missing authority is not System authority. */
 export function getFollowupForCohort(entries: readonly SubagentRunRecord[]) {
   const owner = entries.length ? getFollowupCohortOwner(entries[0]!) : undefined;
   return owner && entries.every((entry) => getFollowupCohortOwner(entry) === owner)
@@ -196,7 +193,6 @@ export class SessionFollowupCompletion<
   ): FollowupSuccessor {
     const cohort =
       this.cohort ?? (this.execution.runId === runId ? this.execution.admittedCohort : undefined);
-    // The settle wake offers the cohort's last partition; earlier partitions already settled.
     if (
       !cohort ||
       entries.length === 0 ||
@@ -281,7 +277,6 @@ export class SessionFollowupCompletion<
       : result;
     return { kind: "terminal", reply: this.terminal };
   }
-  /** A timeout transfers observation, not result consumption. No second observer is launched. */
   async take(timeoutMs?: number): Promise<FollowupReply | undefined> {
     this.assertCurrent();
     if (this.consumed || this.taking) {

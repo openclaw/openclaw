@@ -85,7 +85,6 @@ describe("paired node worker Gateway upgrade wire", () => {
     async () => {
       const root = tempDirs.make("openclaw-paired-node-upgrade-");
       const runtimeRoot = path.join(root, "runtime");
-      // Each test owns its deployment bytes; a simulated rebuild must never rewrite shared dist.
       await fs.mkdir(runtimeRoot);
       await fs.cp(path.join(process.cwd(), "dist"), path.join(runtimeRoot, "dist"), {
         recursive: true,
@@ -96,8 +95,6 @@ describe("paired node worker Gateway upgrade wire", () => {
         path.join(runtimeRoot, "docs", "reference", "templates"),
         { recursive: true },
       );
-      // Dependency links stay on the installed tree, but plugin self-imports must use this
-      // Gateway's copied modules rather than creating another set of runtime singletons.
       const pluginRoot = path.join(runtimeRoot, "dist", "extensions");
       for (const plugin of await fs.readdir(pluginRoot, { withFileTypes: true })) {
         if (!plugin.isDirectory()) {
@@ -247,8 +244,6 @@ describe("paired node worker Gateway upgrade wire", () => {
         const operatorHelloBeforeRestart = operatorHelloCount;
         phase = "restarting the Gateway with the replacement build";
         await gateway.restartAfterStateMutation(async () => {
-          // An inert change in the owned fixture makes a genuinely different content-addressed
-          // worker artifact at the same package version and protocol, as a minor rebuild does.
           await fs.appendFile(
             path.join(runtimeRoot, "dist", "worker", "worker.mjs"),
             "\n// QA same-version rebuild\n",
@@ -288,7 +283,6 @@ describe("paired node worker Gateway upgrade wire", () => {
         });
         const completionDeadline = Date.now() + PROOF_TIMEOUT_MS;
         const continuationOperator = operator;
-        // Runtime refresh queues fresh input; agent.wait reports that custody immediately.
         const completed = await vi.waitUntil(
           async () => {
             const timeoutMs = Math.max(0, completionDeadline - Date.now());

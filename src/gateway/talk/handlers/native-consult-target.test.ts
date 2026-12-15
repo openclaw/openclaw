@@ -673,7 +673,6 @@ it.each(["source", "claim"] as const)(
         await dispatch("talk.client.steer", { sessionKey: "main", text: "status", mode: "status" }),
         expect.objectContaining({ active: true, sessionId: resolvedSessionId }),
       );
-      // Colliding session IDs must not cross the distinct physical controller target.
       const unrelated = unrelatedRun(target.storePath, resolvedSessionId, "queued-talk");
       try {
         expect(await control(targetRun)).toMatchObject({ active: false, aborted: false });
@@ -724,7 +723,6 @@ it.each(["main", "agent:voice:dashboard:history-test"])(
     relayRequest!.onTranscript?.("user", "The unrelated keyword is redbird.", true);
     expectOk(await dispatch("talk.session.close", { sessionId: other.sessionId }), { ok: true });
 
-    // Reopening is a fresh call, without a voice-change replacement token.
     await createRelayCall({ sessionKey });
     expect(providerInstructions).toContain("The keyword is bluebird.");
     expect(providerInstructions).not.toContain("The unrelated keyword is redbird.");

@@ -5,7 +5,6 @@ import { createWriteStream } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
 
-/** Run the command; the help branch returns so stdout drains before Node exits. */
 async function run(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(
@@ -32,8 +31,6 @@ async function run(argv) {
     if (!/(?:Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value))) {
       throw new Error("--" + name + " must be RFC3339 with an explicit offset");
     }
-    // Discrawl stores UTC timestamps with nine fractional digits. Comparing a
-    // caller's offset string directly in SQLite shifts the requested interval.
     const fraction = value.match(/\.(\d+)(?:Z|[+-]\d\d:\d\d)$/)?.[1] ?? "";
     if (fraction.length > 9) {
       throw new Error("--" + name + " supports at most nanosecond precision");
@@ -44,7 +41,6 @@ async function run(argv) {
   const requestedChannel = need("channel");
   const since = timestamp(need("since"), "since");
   const before = timestamp(need("before"), "before");
-  // Both bounds are fixed-width UTC timestamps; Date.parse would discard nanoseconds.
   if (since >= before) {
     throw new Error("--since must precede --before");
   }
@@ -62,8 +58,6 @@ async function run(argv) {
   }
   const database = new DatabaseSync(databasePath, { readOnly: true });
   const output = options.get("output") ?? "-";
-  // Set only after every input has been validated; opening the destination
-  // truncates an existing file, so creation stays out of the rejection paths.
   let destination;
   try {
     let channel;
@@ -102,7 +96,6 @@ async function run(argv) {
     if (threads !== undefined && threads !== "include") {
       throw new Error('--threads accepts only "include"');
     }
-    // Threads and forum posts are their own channels whose thread_parent_id is the parent channel.
     const scope = threads
       ? "SELECT id FROM channels WHERE id=?1 OR thread_parent_id=?1"
       : "SELECT ?1";
@@ -172,7 +165,6 @@ async function run(argv) {
     );
   } finally {
     database.close();
-    // A rejected export must not leave the open destination holding the event loop.
     if (destination && destination !== process.stdout) {
       destination.destroy();
     }

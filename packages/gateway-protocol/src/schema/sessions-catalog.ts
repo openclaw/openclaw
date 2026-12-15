@@ -50,7 +50,6 @@ export const SessionCatalogShareRouteSchema = closedObject({
 
 const RouteSegment = SessionCatalogShareRouteSchema.properties.routeSegment;
 
-// Pretty links know the segment before they know the catalog. Canonical catalog links already have its ID.
 export const SessionsCatalogRouteParamsSchema = Type.Union([
   closedObject({ routeSegment: RouteSegment }),
   closedObject({ catalogId: NonEmptyString }),
@@ -74,7 +73,6 @@ export const SessionCatalogDescriptorSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
   capabilities: SessionCatalogCapabilitiesSchema,
-  /** Never retain previous rows while source authorization is pending or unavailable. */
   requiresFreshList: Type.Optional(Type.Literal(true)),
 });
 
@@ -92,17 +90,14 @@ export const SessionCatalogSessionSchema = closedObject({
   originalUrl: Type.Optional(Type.String({ maxLength: 4096 })),
   threadId: NonEmptyString,
   sourceHomeId: Type.Optional(NonEmptyString),
-  /** Producer-owned source provenance. An unclassified row permits explicit selection only. */
   exportPolicy: Type.Optional(
     closedObject({
       origin: stringLiteralUnion(["native-local", "imported", "federated"]),
       automatic: Type.Boolean(),
-      /** Host and thread retain one publication ID across restarts, and the provider binds the read to the selected backing source. */
       stableHostThreadIdentity: Type.Optional(Type.Literal(true)),
     }),
   ),
   name: Type.Optional(Type.String()),
-  /** Named tint imported from the source CLI session (SESSION_COLOR_IDS). */
   color: Type.Optional(Type.String()),
   cwd: Type.Optional(Type.String()),
   status: NonEmptyString,
@@ -119,22 +114,18 @@ export const SessionCatalogSessionSchema = closedObject({
   sessionKey: Type.Optional(NonEmptyString),
   createdActor: Type.Optional(SessionCreatedActorSchema),
   canContinue: Type.Boolean(),
-  /** Provider-owned next step when this source is temporarily view-only. */
   continuationUnavailableReason: Type.Optional(Type.String({ minLength: 1, maxLength: 384 })),
-  /** Known gates use client-owned copy so provider explanations can be localized. */
   continuationUnavailableReasonCode: Type.Optional(stringLiteralUnion(["source-handoff-required"])),
   canArchive: Type.Boolean(),
   canOpenTerminal: Type.Optional(Type.Boolean()),
 });
 
 export const SessionCatalogHostSchema = closedObject({
-  /** Relationship actually applied by this host; absent on legacy fallback. */
   profileRelation: Type.Optional(SessionCatalogProfileRelationSchema),
   hostId: NonEmptyString,
   label: NonEmptyString,
   kind: stringLiteralUnion(["gateway", "node"]),
   connected: Type.Boolean(),
-  /** First snapshot is loading; retain prior rows only when the catalog permits stale lists. */
   pending: Type.Optional(Type.Boolean()),
   nodeId: Type.Optional(NonEmptyString),
   canStartTerminal: Type.Optional(Type.Boolean()),
@@ -155,7 +146,6 @@ const SessionsCatalogListCommonProperties = {
   profileRelation: Type.Optional(SessionCatalogProfileRelationSchema),
   agentId: Type.Optional(NonEmptyString),
   progressId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  /** Opt into pending hosts completed by incremental publications for this progressId. */
   allowPartialResults: Type.Optional(Type.Boolean()),
   search: Type.Optional(Type.String()),
   limitPerHost: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -164,7 +154,6 @@ const SessionsCatalogListCommonProperties = {
 
 export const SessionsCatalogListParamsSchema = closedObject({
   catalogId: Type.Optional(NonEmptyString),
-  /** Return catalog labels and capabilities with empty hosts, without listing sessions. */
   metadataOnly: Type.Optional(Type.Boolean()),
   cursors: Type.Optional(Type.Record(NonEmptyString, Type.String())),
   ...SessionsCatalogListCommonProperties,
@@ -198,7 +187,6 @@ export const SessionCatalogTranscriptItemSchema = closedObject({
   text: Type.Optional(Type.String()),
   timestamp: Type.Optional(Type.String()),
   model: Type.Optional(Type.String()),
-  /** Source-supplied attribution, independent of the viewer and session adopter. */
   sender: Type.Optional(SessionParticipantSchema),
   phase: Type.Optional(stringLiteralUnion(["commentary", "final_answer", "partial_answer"])),
   activity: Type.Optional(AgentActivityItemSchema),
@@ -222,7 +210,6 @@ export const SessionsCatalogReadParamsSchema = closedObject({
 });
 
 export const SessionsCatalogReadResultSchema = closedObject({
-  /** Optional display-only media, requested by a viewer separately from transcript items. */
   previewImage: Type.Optional(
     closedObject({
       name: Type.String({ minLength: 1, maxLength: 255 }),
@@ -284,7 +271,6 @@ export const SessionsCatalogStartTerminalParamsSchema = closedObject({
   initialMessage: Type.Optional(Type.String({ maxLength: 16384 })),
 });
 
-// Mirrors terminal.open so callers can hand the new session to the same terminal UI.
 export const SessionsCatalogStartTerminalResultSchema = closedObject({
   sessionId: NonEmptyString,
   agentId: NonEmptyString,

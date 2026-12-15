@@ -1,8 +1,3 @@
-// Owner workload: node --import ./scripts/tsx.mjs scripts/perf/startup-model-scope-measure.ts
-// Copy this script to the base checkout and add --baseline for its previous owner signature.
-// --owner-module <path> can select a saved owner module with its imports resolved to that revision.
-// Run timing and --allocations separately; --iterations 4000 --warmup 200 --output <file>.
-// Includes the real caller prepass and auth preparation; all inputs are synthetic and env-only.
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

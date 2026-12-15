@@ -118,7 +118,6 @@ export function createTwitchIngress(options: {
       ),
     deferredClaims: "manual",
     pollIntervalMs: TWITCH_INGRESS_DRAIN_INTERVAL_MS,
-    // Twitch IRC does not replay PRIVMSG lines; these 1k tombstones only guard local crashes.
     retention: {
       completedMaxEntries: 1_000,
       failedMaxEntries: 1_000,
@@ -160,8 +159,6 @@ export function createTwitchIngress(options: {
         shutdown.abort(stoppedError());
         await monitor.pause();
         await monitor.waitForIdle();
-        // Twitch waits for reply-lane ownership to settle before aborting the
-        // drain; queued channel turns would otherwise be replayed on restart.
         await monitor.waitForDeferredClaims();
         await monitor.stop();
       })();

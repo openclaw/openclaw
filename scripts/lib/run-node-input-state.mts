@@ -1,5 +1,4 @@
 import type { SpawnSyncOptionsWithStringEncoding } from "node:child_process";
-// Canonical watched-input state shared by artifact producers and freshness readers.
 import { createHash } from "node:crypto";
 import type fs from "node:fs";
 import { createRequire } from "node:module";
@@ -79,7 +78,6 @@ const readGitStatus = (
   try {
     const result = deps.spawnSync(
       "git",
-      // NUL framing preserves filenames; separate delete/add records keep both rename sides.
       [
         "status",
         "--porcelain=v1",
@@ -283,7 +281,6 @@ function listRunNodeInputFiles(deps: RunNodeInputDeps, scope: "build" | "runtime
     .toSorted();
 }
 
-// A Control UI manifest contains both authored metadata and generated entry paths.
 function generatedControlUiManifest(deps: RunNodeInputDeps, file: string) {
   if (!/^extensions\/[^/]+\/openclaw\.plugin\.json$/u.test(file)) {
     return false;
@@ -313,18 +310,13 @@ function installedModulesInputs(contents: Buffer<ArrayBuffer>): Buffer<ArrayBuff
       metadata.layoutVersion === 5 &&
       typeof metadata.prunedAt === "string"
     ) {
-      // pnpm 12 writes JSON here. Cache-pruning time is not a compiler input;
-      // retain the complete dependency/layout metadata, including unknown fields.
       const { prunedAt: _prunedAt, ...inputs } = metadata;
       return Buffer.from(JSON.stringify(inputs));
     }
-  } catch {
-    // Unrecognized metadata keeps its existing byte-for-byte identity.
-  }
+  } catch {}
   return contents;
 }
 
-/** Identifies effective production inputs, independently of transport-carrier commits. */
 export function resolveRunNodeInputSignature(
   deps: RunNodeInputDeps,
   scope: "build" | "runtime",
@@ -381,7 +373,6 @@ export function resolveRunNodeInputSignature(
     for (const file of files) {
       capture(file, true);
     }
-    // Keep the declared compiler installation in the identity without loading it.
     capture("node_modules/.modules.yaml", true);
     const require = createRequire(import.meta.url);
     for (const name of ["tsdown", "typescript"]) {

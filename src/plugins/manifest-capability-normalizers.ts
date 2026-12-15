@@ -55,7 +55,6 @@ export function isPluginManifestOnboardingScope(
   return value === "text-inference" || value === "image-generation" || value === "music-generation";
 }
 
-// Accept only bounded declarative facts; unknown or malformed fields never enter tool guidance.
 function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabilities | undefined {
   if (
     !isRecord(value) ||
@@ -71,7 +70,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   const capabilities: DecisionProviderCapabilities = {
     questionTypes: [...new Set<"boolean" | "choice" | "score">(value.questionTypes)],
   };
-  // Limits are provider facts, not host admission overrides.
   for (const key of [
     "maxQuestions",
     "maxChoiceAlternatives",
@@ -98,7 +96,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   return capabilities;
 }
 
-/** Normalize provider-owned model descriptors without importing provider code. */
 export function normalizeManifestDecisionModels(
   value: unknown,
   providers: readonly string[] | undefined,
@@ -152,7 +149,6 @@ export function normalizeManifestProviderEndpoints(
   });
 }
 
-/** Endpoint restrictions constrain a provider alias without changing stored credential identity. */
 export function normalizeManifestProviderAuthAliases(
   value: unknown,
 ): PluginManifest["providerAuthAliases"] {
@@ -530,7 +526,6 @@ export function normalizeManifestConfigContracts(
   return Object.keys(configContracts).length > 0 ? configContracts : undefined;
 }
 
-/** Only fresh field projections belong here; never mutate the authored manifest. */
 export function optionalManifestFields<T extends object>(fields: T): T | undefined {
   omitUndefinedFields(fields);
   return Object.keys(fields).length > 0 ? fields : undefined;

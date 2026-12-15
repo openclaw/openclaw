@@ -156,7 +156,6 @@ function identityConnections(port: number, server: GatewayServer) {
 async function withIdentityServer(
   run: (connections: ReturnType<typeof identityConnections>) => Promise<void>,
 ) {
-  // withGatewayServer closes every admitted socket; explicit closes below exercise reconnects.
   await withGatewayServer(({ port, server }) => run(identityConnections(port, server)));
 }
 
@@ -297,8 +296,6 @@ test.each(["config", "profile"] as const)(
         .spyOn(startup, "loadGatewayStartupPluginRuntime")
         .mockImplementation(async (params) => {
           const loaded = await loadStartupPlugins(params);
-          // Full mode keeps its real startup owners; only register the owned proof method
-          // before the existing attachment callback publishes this actual registry.
           loaded.pluginRegistry.gatewayHandlers["timeline-proof.accepted"] = handler;
           loaded.pluginRegistry.gatewayMethodDescriptors.push(descriptor);
           return {
@@ -313,7 +310,6 @@ test.each(["config", "profile"] as const)(
       registry.gatewayMethodDescriptors.push(descriptor);
       setTestPluginRegistry(registry);
     }
-    // Profile publications use minimal fixtures; committed config reloads keep full mode.
     try {
       await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: configPublication ? "0" : "1" }, () =>
         withIdentityServer(async ({ connect }) => {
@@ -397,9 +393,7 @@ test.each(["config", "profile"] as const)(
   },
 );
 
-/** Stubs only api.github.com user lookups; `quotaExhausted` switches to GitHub's real 403. */
 function stubGitHubUserLookups(users: Record<string, { id: number; login: string }>) {
-  // Load the source plugin before opening sockets and starting handshake deadlines.
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
   const githubApiOrigin = gitHubPublicApi.GITHUB_API_ORIGIN;
@@ -427,7 +421,6 @@ function stubGitHubUserLookups(users: Record<string, { id: number; login: string
   return github;
 }
 
-/** Connects as `<login>@github` through the managed Tailscale Serve listener. */
 function gitHubTailscalePeople(
   { tailscale }: ReturnType<typeof identityConnections>,
   scopes = ["operator.read"],
@@ -514,7 +507,6 @@ test("denies missing person access, retires grant or alias authority, and preser
       expect(guest.connected.ok).toBe(true);
       expect((await rpcReq(guest.ws, "status")).ok).toBe(true);
       policyUnavailable = true;
-      // An evaluation outage refuses this handshake without revoking the admitted grant.
       expect((await connect("visitor@example.com")).connected).toMatchObject({
         ok: false,
         error: {
@@ -1026,7 +1018,6 @@ test("keeps a native device-token reconnect within its device and identity grant
     { default: "member", definitions: { member: role(["operator.admin"]) } },
   );
   await withIdentityServer(async ({ server }) => {
-    // Native Apple clients present their stored device token as `auth.token`.
     const { ws, connected } = await connectNative(server, { token: deviceToken });
     expect(await verifiedProfile(ws, connected)).toBe(profileId);
     expect(responseAuth(connected)?.scopes).toContain("operator.admin");
@@ -1100,12 +1091,10 @@ test("refuses a reassigned GitHub login's former profile and role while GitHub i
         expect(responseAuth(connected)?.scopes).toEqual(READ_WRITE);
         await expectProfile(ws, ada);
       });
-      // The renamed-away login is refused at admission, before hello, sessions, or role methods.
       await withPerson("ada@github", async (ws, connected) => {
         expect(connected).toMatchObject({ ok: false, error: GITHUB_RATE_LIMITED_ERROR });
         expect(await waitForWsClose(ws, 1_000)).toBe(true);
       });
-      // The reassigned login reaches only its new account's guest profile, never the former one.
       await withPerson("grace@github", async (ws, connected) => {
         expect(responseAuth(connected)?.scopes).toEqual(["operator.read"]);
         await expectProfile(ws, graceSuccessor);

@@ -26,15 +26,10 @@ export function supportsOpenRouterDecisionBatch(batch: DecisionBatchV2, modelId:
   if (!validateDecisionBatchV2(batch)) {
     return false;
   }
-  // Parallel is text/JSON-only, with at most 100 questions and no box output.
-  // https://openrouter.ai/docs/guides/community/multimodal-decisions
-  // https://docs.parallel.ai/decisions/question-types
   const parallel = isParallelDecisionModel(modelId);
   if (parallel && (batch.state.type === "image" || Object.keys(batch.questions).length > 100)) {
     return false;
   }
-  // Jev accepts PNG/JPEG only. The shared validator bounds and checks inline data;
-  // neither this adapter nor the host fetches image URLs or resizes caller evidence.
   if (
     batch.state.type !== "image" &&
     batch.state.type !== "text" &&
@@ -98,7 +93,6 @@ export function decodeOpenRouterDecisionResult(
   value: unknown,
   capabilities: Parameters<typeof validateDecisionResultV2>[2],
 ): ProviderDecisionOutcomeV2 {
-  // OpenRouter's normalized Decisions schema allows omitted confidence.
   const result = asOptionalRecord(
     decodeSystemOneResponse(batch, value, { confidence: "optional" }),
   );
@@ -111,8 +105,6 @@ export function decodeOpenRouterDecisionResult(
     if (!Array.isArray(record.annotations)) {
       return { status: "unavailable", reason: "invalid-response" };
     }
-    // Sources apply to the whole request, not to an individual answer.
-    // https://openrouter.ai/openapi.json#/components/schemas/DecisionsUrlCitationAnnotation
     for (const annotationValue of record.annotations) {
       const annotation = asOptionalRecord(annotationValue);
       const citation = asOptionalRecord(annotation?.url_citation);

@@ -1,12 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-retirement-replies.mjs
- *   [--rows 10000] [--iterations 10] [--pairs 5]
- * Synthetic, offline owner benchmark: real placement SQL + wire serialization and
- * host deserialization. Base reads full records; candidate reads session identities.
- * Five AB/BA pairs, untraced timing then separate allocation sampling. Accept lower
- * reply bytes/allocation without a consistent CPU regression. No Gateway throughput
- * claim. All fixture writes precede measurement; no production state is accessed.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { Session } from "node:inspector/promises";

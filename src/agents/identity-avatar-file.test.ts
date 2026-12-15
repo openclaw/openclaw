@@ -240,7 +240,6 @@ it.each(["changed", "unchanged"])(
       release.resolve();
       await pending;
     }
-    // Reinstalling the pending image must evict the oldest of the eight retained 2 MiB images.
     expect(Object.is(await prepare(sources[1]!), oldest)).toBe(false);
   },
 );
@@ -253,7 +252,6 @@ it("coalesces cold work, reuses warm bodies, and revalidates edits, replacements
   const originalIdentity = fs.statSync(avatarPath, { bigint: true });
   const originalFstatSync = fs.fstatSync;
   const originalStat = fs.promises.stat;
-  // fs-safe derives numeric metadata from the pinned descriptor's bigint observation.
   let ctimeMs = unchangedMtime.getTime();
   vi.spyOn(fs.promises, "stat").mockImplementation(async (lookupPath, options) => {
     if (options?.bigint) {
@@ -354,8 +352,6 @@ it("preserves admitted bytes when async and ordinary realpath resolve an alias d
   fs.symlinkSync(path.join(outside, "child"), file("link"), "dir");
   fs.unlinkSync(file("alias.png"));
   fs.symlinkSync(["link", "..", "avatar.png"].join(path.sep), file("alias.png"));
-  // Ordinary admission normalizes the symlink's parent segment before following it.
-  // An async freshness miss must defer to that owner, never read the outside file.
   expectBody(await prepare("alias.png"), "original");
 });
 

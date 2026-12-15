@@ -50,14 +50,12 @@ def main():
     for destination in (output, trace):
         if destination and destination.resolve().is_relative_to(root.resolve()):
             parser.error("output and trace must be outside the synthetic checkout")
-    # Exclusive creation is intentional: neither fixtures nor evidence may replace user files.
     root.mkdir(parents=True, exist_ok=False)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x") as report_file:
         if trace:
             trace.parent.mkdir(parents=True, exist_ok=True)
             trace.open("x").close()
-        # Inherited Git routing/config/trace variables must not redirect this synthetic workload.
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
         env.update({
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -78,7 +76,6 @@ def main():
 
         seed_started = time.perf_counter()
         git("init", "--initial-branch=main", "--template=")
-        # Seed auto-GC would otherwise compete with the first measured samples.
         git("config", "gc.auto", "0")
         paths = []
         for index in range(args.files):
@@ -152,7 +149,6 @@ def main():
                     }
                     report["initialSamples" if round_index == 0 else "samples"].append(row)
                     print(json.dumps(row), flush=True)
-                # Preserve completed arms if an expensive subsequent operation fails.
                 report["hostLoadAfter"] = os.getloadavg()
                 report_file.seek(0)
                 json.dump(report, report_file, indent=2)

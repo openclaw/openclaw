@@ -1,19 +1,3 @@
-/**
- * Real SQLite cron delivery owner benchmark: 10,000 sessions over four agents,
- * 64 distinct missing cron sources falling back to four current main routes.
- * No Gateway, model, plugin execution, network, or operator state is involved.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-delivery-context-measure.mjs \
- *   --owner .local/buf558/base-owner.ts --mode timing --operations 1000 \
- *   --output .local/buf558/base-timing.json
- * Repeat candidate/base in counterbalanced order; allocation uses a separate
- * --mode allocation arm sampling main-thread allocation including collected objects.
- * Process CPU includes worker CPU; mainCpuMsPerCall isolates the main thread.
- * Each arm creates fresh
- * isolated state alongside its output. Accept identical response hashes and
- * fewer worker reads with lower CPU/allocation; report p99 only at >=1000 calls.
- * --owner freezes only the delivery owner; dependencies come from this checkout.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

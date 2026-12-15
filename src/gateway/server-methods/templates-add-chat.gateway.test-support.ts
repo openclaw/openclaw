@@ -15,7 +15,6 @@ import { createDeletionCron } from "./agents-delete.fixture.test-support.js";
 import { templatesAddHandlers } from "./templates-add.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
-/** One isolated Gateway request owner: real config, state, sessions and installers. */
 export async function withGateway(
   run: (gateway: {
     state: OpenClawTestState;
@@ -51,7 +50,6 @@ export async function withGateway(
           ...(Object.keys(entries).length > 0 ? { ownership: "explicit" as const } : {}),
           defaults: { model: "ollama/test-model" },
         },
-        // Installed but disabled: the condition that used to stop Add after admission.
         plugins: { entries: { "expedia-openclaw": { enabled: false } } },
       };
       await state.writeConfig(config);

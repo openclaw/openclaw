@@ -159,7 +159,6 @@ export function collectCodexRuntimeModelPolicyRefs(params: {
   }
 }
 
-/** Mutates model selectors; the return value reports only primary changes for runtime-policy callers. */
 export function rewriteModelReferenceSlot(params: {
   container: MutableRecord | undefined;
   key: string;

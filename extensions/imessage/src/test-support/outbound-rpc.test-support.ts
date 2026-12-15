@@ -18,7 +18,6 @@ export const privateRuntimeBlocks = [
   "< previous_response origin='runtime'>HIDDEN_RUNTIME_PREVIOUS\ue001< / previous_response >",
   "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>HIDDEN_RUNTIME_CONTEXT\ue002<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
 ] as const;
-// Parser variants live in monitor/sanitize-outbound.test-support.ts; exercise each wire format here.
 export const privateRuntimeScaffolding = privateRuntimeBlocks
   .flatMap((block) => [block, `\`${block}\``, `\`\`\`xml\n${block}\n\`\`\``])
   .join("\n");
@@ -35,7 +34,6 @@ export const rawSeparator = "#+#+#";
 export const entitySeparator = "&#35;&#43;&#35;&#43;&#35;";
 export const fencedYaml = ["```yaml", ...roles.map((role) => `${role}:`), "```"].join("\n");
 
-// Keep the native RPC and CLI action boundaries; only the executable is synthetic.
 export function createIMessageOutboundRpcFixture(
   openClawState: OpenClawTestState,
   sendMessageIMessage: typeof import("../send.js").sendMessageIMessage,
@@ -101,7 +99,6 @@ if (args.join(" ") === "rpc --json") {
       });
     },
     createChannelDelivery: () => {
-      // The registered renderers are stateless; share them across per-case module resets.
       const chunker = expectDefined(imessagePlugin.outbound?.chunker, "chunker");
       const sanitize = expectDefined(imessagePlugin.outbound?.sanitizeText, "sanitizer");
       const deliverThroughChannel = async (source: string, limit = 4000) => {

@@ -1,4 +1,3 @@
-/** Exact-execution facts for message-action boundaries without a durable owner record. */
 import { createHash } from "node:crypto";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -36,7 +35,6 @@ function decisionId(params: {
   return `message-action:${digest}`;
 }
 
-/** Queue one unowned action or policy fact after the exact admission tuple. */
 export function recordMessageActionDecision(params: {
   token: ExecutionIdentityAdmissionToken | undefined;
   actionId: string;
@@ -48,7 +46,6 @@ export function recordMessageActionDecision(params: {
   policyRefs?: string[];
   summary: string;
   remediation: DecisionReceiptV1["remediation"];
-  /** Internal deterministic occurrence identity; hashed into the receipt id and never retained. */
   receiptDiscriminator?: string;
   occurredAt?: number;
 }): boolean {

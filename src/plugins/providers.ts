@@ -388,8 +388,6 @@ function resolvePreferredManifestPluginIds(
 function resolveProviderOwnershipIndex(
   params: ProviderOwnershipLookupParams,
 ): ReturnType<typeof getProviderOwnerIndex> {
-  // Provider and CLI-backend ownership are one fallback decision. Prepare their
-  // process-stable metadata once so a miss cannot rebuild discovery for each branch.
   const metadataSnapshot =
     params.metadataSnapshot ??
     (params.manifestRegistry

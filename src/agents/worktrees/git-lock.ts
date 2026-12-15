@@ -14,7 +14,6 @@ type LockState =
 
 export async function lockState(record: ManagedWorktreeRecord): Promise<LockState> {
   const checkout = path.resolve(record.path);
-  // Git writes canonical registrations, with forward slashes on Windows.
   const gitCheckout = path.sep === "\\" ? checkout.replaceAll("\\", "/") : checkout;
   const entry = (await listGitWorktrees(record.repoRoot)).find(
     (candidate) => candidate.path === gitCheckout || candidate.path === checkout,
@@ -31,12 +30,9 @@ function classifyLockReason(reason: string | undefined): LockState {
     return { kind: "foreign", reason };
   }
   const pid = Number(match[1]);
-  // A cross-user (EPERM) OpenClaw lock is treated as live so a run's checkout is
-  // never removed under it; only an ESRCH/zombie owner counts as dead.
   return isPidDefinitelyDead(pid) ? { kind: "dead", pid } : { kind: "live", pid };
 }
 
-/** An absent root protects every checkout in this pass. Other Git failures still reach the caller. */
 async function readGcRepositoryEntries(root: string) {
   try {
     const entries = await listGitWorktrees(root);
@@ -49,7 +45,6 @@ async function readGcRepositoryEntries(root: string) {
   }
 }
 
-/** One GC pass may skip these paths; removal still rechecks locks and HEAD under its lease. */
 export function createWorktreeGcPrefilter() {
   const repositories = new Map<string, ReturnType<typeof readGcRepositoryEntries>>();
   return async (record: ManagedWorktreeRecord) => {
@@ -78,7 +73,6 @@ function heldByThisProcess(state: LockState): boolean {
 
 type LockOptions = Pick<NonNullable<Parameters<typeof runGit>[2]>, "signal" | "beforeRun">;
 
-/** A pending ref owns recovery even after its remover exits or registry activity changes. */
 export async function assertManagedWorktreeRemovalComplete(
   record: Pick<ManagedWorktreeRecord, "id" | "repoRoot">,
   options?: LockOptions,
@@ -121,9 +115,6 @@ export async function lockWorktreeForProcess(
   if (heldByThisProcess(state)) {
     return false;
   }
-  // Reclaim dead-pid residue, as remove()/release() do. Concurrent reclaimers can
-  // both win this observe-then-unlock race; fixing it requires a guard shared by
-  // all three paths.
   if (state.kind !== "dead") {
     throw commandError("git worktree lock", result);
   }

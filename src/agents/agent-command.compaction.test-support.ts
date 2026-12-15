@@ -1,4 +1,3 @@
-/** Shared mocks and per-file lifecycle for agent-command compaction tests. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -259,8 +258,6 @@ vi.mock("./command/delivery.runtime.js", () => ({
 let agentCommand: typeof import("./agent-command.js").agentCommand;
 let agentCommandFromGatewayIngress: typeof import("./agent-command.js").agentCommandFromGatewayIngress;
 
-// Each leaf calls this during collection; hooks must belong to that file even
-// when the shared worker has already evaluated a support module.
 export function registerAgentCommandCompactionTestHooks(): void {
   beforeAll(async () => {
     ({ agentCommand, agentCommandFromGatewayIngress } = await import("./agent-command.js"));
@@ -268,8 +265,6 @@ export function registerAgentCommandCompactionTestHooks(): void {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    // Failed tests can leave once queues unconsumed. Reset only fixture-owned
-    // mocks; Vitest restores their constructor implementations along with clearing queues.
     for (const mock of [
       compactionTestState.runAgentAttemptMock,
       compactionTestState.loadManifestModelCatalogMock,
@@ -390,8 +385,6 @@ const COMPACTION_ERROR =
   "CLI transcript compaction failed for openai/gpt-5.5: Summarization failed: Connection error.";
 const GATEWAY_INGRESS_ARGS = [defaultRuntime, undefined] as const;
 
-// Vitest rewrites imported references, but not re-export specifiers. Materialize
-// these runtime bindings after its hoisted mocks register, or exports become undefined.
 const compactionTestRuntime = {
   acceptCompactionSuccessor,
   claimAgentSessionWriter,

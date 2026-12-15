@@ -3,7 +3,9 @@ import {
   buildAgentHookContextIdentityFields,
 } from "../../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
+import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../../harness/hook-context.js";
+import { resolveEffectiveSessionReadOnly } from "../../session-permission-exec-mode.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type EmbeddedAgentHookRun = Pick<
@@ -16,8 +18,10 @@ type EmbeddedAgentHookRun = Pick<
   | "trigger"
   | "memoryAudience"
   | "sandbox"
+  | "permissionMode"
   | "isTurnTainted"
 > &
+  Partial<Pick<EmbeddedRunAttemptParams, "admittedRunContext">> &
   Parameters<typeof buildAgentHookContextChannelFields>[0] &
   Parameters<typeof buildAgentHookContextIdentityFields>[0];
 
@@ -35,6 +39,11 @@ export function buildEmbeddedAgentHookContext(
     sessionId: run.sessionId,
     ...buildAgentHookMemoryAudienceFields(run.memoryAudience, run.sessionKey),
     sandboxed: run.sandbox?.enabled === true,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: run.permissionMode ? { mode: run.permissionMode } : undefined,
+      participationCeiling: readAdmittedRunOperatorAuthority(run.admittedRunContext)
+        ?.participationCeiling,
+    }),
     workspaceDir: run.workspaceDir,
     trigger: run.trigger,
     ...(run.isTurnTainted ? { turnTainted: run.isTurnTainted() } : {}),

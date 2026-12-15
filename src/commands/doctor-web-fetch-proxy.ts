@@ -19,7 +19,6 @@ type ProxyEnvSource = {
   label: "doctor process" | "installed Gateway service";
 };
 
-/** Emits a managed-loopback failure or the web_fetch proxy diagnostic when relevant. */
 export async function noteWebFetchProxyDiagnostic(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

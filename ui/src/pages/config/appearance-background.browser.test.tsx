@@ -274,7 +274,6 @@ it.each([
 
 it("passes live preferences to the shared renderer without enabling disabled placement", async () => {
   const { range, preview } = await mount({ ...disabledPlacement, visibility: 0 });
-  // Hold the preview open while the shared renderer loads at nonzero visibility.
   activate(range, "drag");
   await preview.updateComplete;
   expect(preview.preferenceOverride?.visibility).toBe(0);
@@ -342,6 +341,7 @@ it("leaves the background page while an upload is still pending", async () => {
 });
 
 it("toasts an upload rejection once and preserves the ordinary replacement controls", async () => {
+  await import("../../lib/toast-view.tsx");
   const first = createDeferred<UsersBackgroundResult>();
   const second = createDeferred<UsersBackgroundResult>();
   let uploads = 0;

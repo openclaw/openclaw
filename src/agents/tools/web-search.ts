@@ -100,8 +100,6 @@ export function createWebSearchTool(options?: {
     parameters: WebSearchSchema,
     outputSchema: WebSearchOutputSchema,
     execute: async (_toolCallId, args, signal) => {
-      // Late binding lets long-lived agents pick up runtime web-search credentials/config without
-      // rebuilding the tool object.
       const {
         config,
         providerSelectionId,

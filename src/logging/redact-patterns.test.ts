@@ -14,8 +14,6 @@ describe("default pattern table", () => {
       expect(redactSensitiveFieldValue("content", input, { mode: "tools" })).toBe(expected);
     },
   );
-  // A default pattern the safe-regex guard rejects is dropped silently at runtime, which disables
-  // that whole redaction family; fail here with the offending source instead.
   it("compiles every default string pattern under the safe-regex guard", () => {
     for (const raw of DEFAULT_REDACT_PATTERNS) {
       if (typeof raw !== "string") {
@@ -29,7 +27,6 @@ describe("default pattern table", () => {
   it("distinguishes bare pass assignments from prose across record and chunk boundaries", () => {
     const value = "opaque-pass-secret-1234567890";
     const token = "a".repeat(200_000);
-    // A chunk start must not turn mid-sentence prose into a record start.
     const prefix = "prose ".repeat(4096).slice(0, 16_384 - "the tests now ".length);
     const chunked = `${prefix}the tests now pass: older clients receive compatible speed values. ${"more prose ".repeat(2000)}`;
     expect(chunked.length).toBeGreaterThan(32_768);
@@ -68,7 +65,6 @@ describe("default pattern table", () => {
       ["host:db.example.test pass: ", ""],
       ["login (pass: ", ")"],
       ["smtp:\n  pass:\n    ", "\n  user: bot"],
-      // JSC abandoned the old nested prefilter lookbehind on key runs above roughly 70k.
       [`${token}=v pass: `, ""],
     ];
     const cases: [string, string][] = assignments.map(([start, end]) => [
@@ -107,7 +103,6 @@ describe("default pattern table", () => {
 
 describe("AWS candidate prefilter", () => {
   it("agrees with the original value rule on seeded credential and noncredential text", () => {
-    // Freeze the pre-optimization predicate as the differential oracle.
     const original =
       /(?=[A-Za-z0-9/+=]{0,39}[A-Z])(?=[A-Za-z0-9/+=]{0,39}[a-z])(?=[A-Za-z0-9/+=]{0,39}[0-9/+=])(?=[A-Za-z0-9/+=]{0,39}[G-Zg-z/+=])[A-Za-z0-9/+=]{40}/u;
     let seed = 0x5eed;
@@ -141,7 +136,6 @@ describe("AWS candidate prefilter", () => {
 
 describe("base64-safe vendor token patterns", () => {
   it("keeps a large plus-joined run linear through the data-URL guard", () => {
-    // Every `+` is a token boundary; the spliced key only trips the obfuscated-key prefilter.
     const input = `${"a+".repeat(50_000)}pass\u200Bword=opaque-value-1234567890`;
     const started = performance.now();
     expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);
@@ -151,45 +145,32 @@ describe("base64-safe vendor token patterns", () => {
 
 describe("owner-boundary counterexamples", () => {
   it("keeps configured vendor regexes on their own path so data-URL content stays masked", () => {
-    // A configured expression that is not one of the exact guarded built-in sources must keep
-    // its original regex path: the data-URL exemption belongs to the guarded scanner, not to
-    // every expression that happens to match the same shape.
     const configured = /(^|[^A-Za-z0-9])(AKIA[A-Z0-9]{16})/g;
     const dataUrl = `data:text/plain;base64,AKIA${"A".repeat(16)}`;
     const output = redactSensitiveText(dataUrl, { mode: "tools", patterns: [configured] });
     expect(output).not.toBe(dataUrl);
-    // The guarded built-in scanner keeps its data-URL exemption on the exact guarded source.
     const guarded = redactSensitiveText(dataUrl, { mode: "tools" });
     expect(guarded).toBe(dataUrl);
   });
 
   it("masks a built-in token crossing the former chunk boundary under combined policies", () => {
-    // A custom logging.redactPatterns entry composes with the default arrays; the default
-    // glpat- rule keeps whole-text scanning, so a value straddling offset 16,384 still masks.
     const prefix = "x".repeat(16_380);
     const text = `${prefix} glpat-${"a".repeat(24)}`;
     const output = redactSensitiveText(text, {
       mode: "tools",
       patterns: [...DEFAULT_REDACT_PATTERNS, /unrelated-config-key-[a-z]+/g],
     });
-    // The mask keeps the glpat- prefix as a hint; the secret value itself must not survive.
     expect(output).not.toContain("a".repeat(24));
   });
 });
 
 describe("repeat rewrite atom boundaries", () => {
   it("leaves non-unicode astral quantifiers unchanged so their language is preserved", () => {
-    // Without the u flag JavaScript quantifies only the trailing code unit of a literal
-    // astral character; rewriting it as a whole-code-point atom changes the language.
-    // Routed through the production boundary so the assertion covers the real rewriter.
     const configured = "^(😀{1,})$";
     const options = resolveRedactOptions({
       mode: "tools",
       patterns: [configured],
     });
-    // Without the u flag JavaScript quantifies only the trailing code unit of a literal
-    // astral character. The configured string is resolved through parsePattern (the real
-    // rewriter), and the resolved pattern must still match the legacy-language input.
     const resolved = options.patterns[0];
     expect(resolved).toBeDefined();
     expect(resolved instanceof RegExp).toBe(true);
@@ -205,8 +186,6 @@ describe("configured source language preservation", () => {
     ["octal numeric escape", "^\\1234{1,}$"],
     ["incomplete unicode escape", "^\\u12{1,}$"],
   ])("preserves the legacy language of %s", (_name, configured) => {
-    // Operator-configured sources compile unmodified: the rewriter optimizes only canonical
-    // built-in sources, so the resolved pattern keeps the exact configured source string.
     const resolved = resolveRedactOptions({ mode: "tools", patterns: [configured] });
     const pattern = resolved.patterns[0];
     expect(pattern instanceof RegExp).toBe(true);
@@ -214,7 +193,6 @@ describe("configured source language preservation", () => {
   });
 
   it("preserves verified legacy matching semantics for escape-shaped sources", () => {
-    // Split from the source-equality cases above so each assertion is unconditional.
     const matching: Array<[string, string]> = [
       ["^\\p{L}{1,}$", "p{L}}"],
       ["^\\k<word>{1,}$", "k<word>"],

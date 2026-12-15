@@ -274,7 +274,6 @@ describe("session descriptor reads", () => {
         coverage === "unrelated" || (coverage === "parent" && phase === "completed") ? 1 : 2;
       const expected = { session: coverage === "unrelated" ? parent : next };
       expect(h.read).toHaveBeenCalledTimes(calls);
-      // Unrelated pending reads still wait for their original response.
       if (coverage) {
         pending.resolve({ session: parent });
       }

@@ -27,7 +27,6 @@ async function withSessionStoreHome<T>(fn: (home: string) => Promise<T>): Promis
     try {
       return await fn(home);
     } finally {
-      // Fixed-store fixtures also open databases outside the default .openclaw directory.
       await closeOpenClawAgentDatabasesAsync(home);
     }
   });

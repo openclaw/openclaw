@@ -6,15 +6,12 @@ type PluginSharedStateResourceHost = {
 };
 type ResolveHost = () => PluginSharedStateResourceHost | undefined;
 
-// State workers consume the host's admission without importing its plugin/runtime graph.
 const admission = resolveGlobalSingleton<{ resolveHost?: ResolveHost }>(
   Symbol.for("openclaw.pluginSharedStateAdmission"),
   () => ({}),
 );
 
 export function bindPluginSharedStateAdmission(resolveHost: ResolveHost): void {
-  // The first host graph owns admission; a duplicate module instance evaluated later (a
-  // separately loaded plugin graph) must not replace it with its own, unbound host lookup.
   admission.resolveHost ??= resolveHost;
 }
 

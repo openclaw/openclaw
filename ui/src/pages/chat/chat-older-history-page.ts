@@ -27,7 +27,6 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
-/** Reconcile an admitted older response only; ordinary transcript construction never prepends. */
 export async function applyOlderHistoryPage({
   state,
   paneId,
@@ -58,8 +57,6 @@ export async function applyOlderHistoryPage({
   }
   const nextPagination = resolveChatHistoryPagination(result, totalMessages);
   if (boundary) {
-    // Probe rows never enter presentation. This attempt spends one of the
-    // same three reader slots; the next attempt consumes the reopened edge.
     reopenChatHistoryBoundary(state, boundary, nextPagination);
     return { prepended: true, visible: !nextPagination.hasMore };
   }
@@ -73,6 +70,17 @@ export async function applyOlderHistoryPage({
       : undefined;
   if (!isCurrent()) {
     return undefined;
+  }
+  const latestTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    latestTotal !== undefined &&
+    nextPagination.totalMessages !== undefined &&
+    latestTotal > nextPagination.totalMessages
+  ) {
+    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
+      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
+    }
+    nextPagination.totalMessages = latestTotal;
   }
   const projection = getChatSessionProjection(state);
   const pendingRunIds = projection.entries.flatMap((entry) =>
@@ -89,8 +97,6 @@ export async function applyOlderHistoryPage({
         (identity.id !== null || identity.sequence !== null)
       );
     });
-    // Use canonical adoption without reseeding the existing tail's live
-    // provenance or changing the raw order of older-page projections.
     const adopted = reduceSessionProjection(projection, {
       type: "snapshotLoaded",
       messages: canonicalUsers,

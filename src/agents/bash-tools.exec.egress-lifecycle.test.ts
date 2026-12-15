@@ -229,7 +229,6 @@ beforeEach(async () => {
     completions.push(receipt);
     return receipt;
   });
-  // A real child retains its inherited proxy environment across caller turns.
   await state.writeText(
     "watcher.cjs",
     `
@@ -317,7 +316,6 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
         }),
       { timeout: 10_000 },
     );
-    // Observe settlement before polling can acknowledge an unwanted notification.
     expect(hasExitEvent(killed.contextKey)).toBe(false);
     const running = await later.process({ action: "poll", sessionId: survivor.sessionId });
     expect(running.details).toMatchObject({ status: "running" });
