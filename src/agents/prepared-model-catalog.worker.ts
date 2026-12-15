@@ -19,12 +19,15 @@ import {
   decodeRemoteModelCatalogWorkerBytes,
   readRemoteModelCatalogStartupPublication,
 } from "../model-catalog/remote-startup-snapshot.js";
-import { restorePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { getPluginCache } from "../plugins/plugin-cache.js";
+import { settlePluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
 import {
   nativeReferenceProgress,
   type NativeReferenceProgress,
 } from "../plugins/plugin-native-reference.js";
 import { withPluginSourceCaptureDirectory } from "../plugins/plugin-package-metadata-capture.js";
+import { withPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-context.js";
+import type { PluginSourceAdmissionPublication } from "../plugins/plugin-source-admission.types.js";
 import { planRuntimePluginDiscovery } from "../plugins/provider-discovery.js";
 import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { getLiveCatalogRetainedData } from "../plugins/provider-live-catalog-cache.js";
@@ -32,10 +35,8 @@ import {
   captureProfileDefaultBindings,
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
-import type { ProfileDefaultSource } from "../plugins/provider-manifest-defaults.types.js";
 import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import { getPluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
-import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import {
   listManifestSyntheticAuthProviderRefs,
@@ -74,36 +75,19 @@ import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.
 import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
 import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
+import {
+  prepareWorkerGeneration,
+  type WorkerGeneration,
+} from "./prepared-model-catalog-worker-generation.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {
+  PreparedModelCatalogHostRequest,
   PreparedModelCatalogWorkerInput,
   PreparedModelCatalogWorkerTask,
   PreparedModelWorkerOutcome,
   PreparedModelWorkerRequest,
 } from "./prepared-model-catalog-worker.types.js";
-import {
-  ownPreparedPluginGeneration,
-  retainPreparedPluginRegistry,
-} from "./prepared-model-runtime.plugin-lifetime.js";
-import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import { scopeSyntheticAuthProviderRefs } from "./prepared-model-runtime.synthetic-auth.js";
-import type { PreparedModelRuntimePluginGeneration } from "./prepared-model-runtime.types.js";
-
-type WorkerGeneration = {
-  config: Readonly<{
-    runtime: PreparedModelCatalogWorkerInput["input"]["config"];
-    source: PreparedModelCatalogWorkerInput["sourceConfigForSecrets"];
-  }>;
-  pluginGeneration: Omit<
-    PreparedModelRuntimePluginGeneration,
-    "inlineProviderModels" | "configuredCatalogEntries"
-  > & { pluginRegistry: PluginRegistry };
-  profileDefaultSources: readonly ProfileDefaultSource[];
-  pluginIds: ReadonlySet<string>;
-  plannedPluginIds: ReadonlySet<string>;
-  staticProviderIds: ReadonlySet<string>;
-  release: () => void | Promise<void>;
-};
 
 function restoreWorkerConfig(
   value: PreparedModelCatalogWorkerInput,
@@ -117,68 +101,6 @@ function restoreWorkerConfig(
   }
   setRuntimeConfigSnapshot(config.runtime, config.source);
   return getRuntimeConfigSnapshot()!;
-}
-
-async function prepareWorkerGeneration(
-  value: PreparedModelCatalogWorkerInput,
-  config: WorkerGeneration["config"],
-  previous?: WorkerGeneration,
-  pluginIds?: readonly string[],
-): Promise<WorkerGeneration> {
-  const profileDefaultSources =
-    previous?.profileDefaultSources ??
-    Object.freeze((value.profileDefaultSources ?? []).map((source) => Object.freeze(source)));
-  if (!previous) {
-    restoreProfileDefaultBindings(
-      profileDefaultSources,
-      value.metadataProfileDefaultBindings ?? [],
-    );
-  }
-  const metadata =
-    previous?.pluginGeneration.pluginMetadataSnapshot ??
-    restorePluginMetadataSnapshot(value.pluginMetadataSnapshot);
-  const basePluginIds =
-    pluginIds ??
-    (previous && [...previous.pluginIds]) ??
-    listCatalogAugmentPluginIds({
-      metadata,
-      config: config.runtime,
-      env: value.input.env,
-      providerIds: value.providerIds,
-    }).withInput;
-  await using resources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
-  const pluginRegistry =
-    previous && !pluginIds
-      ? previous.pluginGeneration.pluginRegistry
-      : await resources.load(
-          {
-            ...value.input,
-            config: config.runtime,
-            metadataSnapshot: metadata,
-            preferBuiltPluginArtifacts: value.preferBuiltPluginArtifacts,
-            basePluginIds,
-            reusableRegistry: previous?.pluginGeneration.pluginRegistry,
-            purpose: "model-catalog",
-          },
-          () => {},
-        );
-  const pluginGeneration = Object.freeze({
-    ...previous?.pluginGeneration,
-    remoteCatalog: value.remoteCatalog,
-    pluginMetadataSnapshot: metadata,
-    pluginRegistry,
-    preparedStaticProviderCatalog: undefined,
-    preferBuiltPluginArtifacts: value.preferBuiltPluginArtifacts,
-  });
-  return {
-    config,
-    pluginGeneration,
-    profileDefaultSources,
-    pluginIds: new Set([...basePluginIds, ...pluginRegistry.plugins.map((plugin) => plugin.id)]),
-    plannedPluginIds: previous && pluginIds ? previous.plannedPluginIds : new Set(),
-    staticProviderIds: previous?.staticProviderIds ?? new Set(),
-    release: ownPreparedPluginGeneration(pluginGeneration).retain(),
-  };
 }
 
 async function runCatalogRequest(
@@ -347,14 +269,18 @@ async function runCatalogRequest(
     );
     const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
     const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
+    const requestedRefs = exactAgentFacts.providerIds.map(normalizeProviderId);
     const coveredRefs = prepared.staticProviderIds;
-    const uncoveredOAuthScope =
-      mayNeedOAuthOwner &&
-      exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .some((ref) => ownedProviderIds.has(ref) && !coveredRefs.has(ref));
-    const needsPlan =
-      uncoveredOAuthScope || discoveryPluginIds.some((id) => !plannedPluginIds.has(id));
+    const uncoveredOAuthRefs = mayNeedOAuthOwner
+      ? new Set(requestedRefs.filter((ref) => !coveredRefs.has(ref)))
+      : undefined;
+    const needsPlan = discoveryPluginIds.some(
+      (id) =>
+        !plannedPluginIds.has(id) ||
+        (uncoveredOAuthRefs &&
+          !registeredPluginIds.has(id) &&
+          discoveryScope?.get(id)?.some((ref) => uncoveredOAuthRefs.has(ref))),
+    );
     const discoveryPlan = !needsPlan
       ? undefined
       : await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
@@ -433,9 +359,7 @@ async function runCatalogRequest(
     await beginDiscovery();
     const staticProviderIds = new Set([
       ...staticOwner.staticProviderIds,
-      ...exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .filter((id) => ownedProviderIds.has(id)),
+      ...requestedRefs.filter((id) => ownedProviderIds.has(id)),
     ]);
     if (
       !catalogGeneration.preparedStaticProviderCatalog ||
@@ -633,6 +557,11 @@ if (parentPort) {
     { fingerprint: string; registrationFingerprint: string; prepared: WorkerGeneration }
   >();
   let activeRequest: PreparedModelCatalogWorkerInput | undefined;
+  let activeHostRequest:
+    | ((request: PreparedModelCatalogHostRequest) => Promise<boolean>)
+    | undefined;
+  const publishSourceAdmission = (publication: PluginSourceAdmissionPublication) =>
+    activeHostRequest?.({ kind: "source-admission", publication }) ?? Promise.resolve(false);
   serveWorkerTasks(
     async (input, channel) => {
       if (input === "retire") {
@@ -672,6 +601,18 @@ if (parentPort) {
         };
       }
       activeRequest = value;
+      const cache = getPluginCache();
+      let hostRequests = Promise.resolve(false);
+      const requestHost = (hostRequest: PreparedModelCatalogHostRequest) => {
+        const pending = hostRequests.then(async () => {
+          const response = await channel?.request(hostRequest);
+          response?.consumed();
+          return response ? response.input === true : hostRequest === null;
+        });
+        hostRequests = pending.catch(() => false);
+        return pending;
+      };
+      activeHostRequest = requestHost;
       let reportAfter = 0;
       let reportedPlugin: string | undefined;
       const reportProgress = (notification: unknown) => {
@@ -686,92 +627,101 @@ if (parentPort) {
       };
       nativeReferenceProgress.subscribe(reportProgress);
       const stopProgress = () => nativeReferenceProgress.unsubscribe(reportProgress);
-      return withRemoteModelCatalogSnapshot(freezeTrustedJsonSnapshot(value.remoteCatalog), () =>
-        withPluginSourceCaptureDirectory(
-          data.sourceCaptureDirectory,
-          async () => {
-            const { result: outcome, receipts: authCredentials } =
-              await captureAuthProfileCredentialCommits(async () => {
-                const { workspaceDir, fingerprint, registrationFingerprint } = context;
-                let previous = contexts.get(workspaceDir);
-                const config =
-                  previous?.registrationFingerprint === registrationFingerprint
-                    ? previous.prepared.config
-                    : freezeTrustedJsonSnapshot({
-                        runtime: value.input.config,
-                        source: value.sourceConfigForSecrets,
-                      });
-                let attempted: WorkerGeneration | undefined;
-                let replacing = false;
-                try {
-                  const work = new AsyncWorkScope();
-                  const result = await withWorkerAuthProfileWrites(value.input.env, work, () =>
-                    withTemplateInstallSchemaVersionFacts(
-                      request.templateInstallSchemaVersions,
-                      () =>
-                        work.run(() =>
-                          runCatalogRequest(
-                            value,
-                            config,
-                            request,
-                            work,
-                            async () => {
-                              if (previous?.fingerprint === fingerprint) {
-                                return previous.prepared;
-                              }
-                              replacing =
-                                previous?.registrationFingerprint !== registrationFingerprint;
-                              return (attempted = await prepareWorkerGeneration(
-                                value,
-                                config,
-                                replacing ? undefined : previous?.prepared,
-                              ));
-                            },
-                            async () => {
-                              stopProgress();
-                              const response = await channel?.request(null);
-                              response?.consumed();
-                              if (response && response.input !== true) {
-                                throw new Error(
-                                  "prepared model catalog request retired before discovery",
-                                );
-                              }
-                            },
-                          ),
-                        ),
-                    ),
-                  );
-                  if (attempted && result.status === "ok") {
-                    contexts.set(workspaceDir, {
-                      fingerprint,
-                      registrationFingerprint,
-                      prepared: attempted,
-                    });
-                    attempted = undefined;
-                    replacing = false;
-                    await previous?.prepared.release();
-                    previous = undefined;
-                  }
-                  return result;
-                } finally {
+      const pendingCatalog = withPluginSourceAdmissionPublisher(publishSourceAdmission, () =>
+        withRemoteModelCatalogSnapshot(freezeTrustedJsonSnapshot(value.remoteCatalog), () =>
+          withPluginSourceCaptureDirectory(
+            data.sourceCaptureDirectory,
+            async () => {
+              const { result: outcome, receipts: authCredentials } =
+                await captureAuthProfileCredentialCommits(async () => {
+                  const { workspaceDir, fingerprint, registrationFingerprint } = context;
+                  let previous = contexts.get(workspaceDir);
+                  const config =
+                    previous?.registrationFingerprint === registrationFingerprint
+                      ? previous.prepared.config
+                      : freezeTrustedJsonSnapshot({
+                          runtime: value.input.config,
+                          source: value.sourceConfigForSecrets,
+                        });
+                  let attempted: WorkerGeneration | undefined;
+                  let replacing = false;
                   try {
-                    if (replacing) {
-                      contexts.delete(workspaceDir);
+                    const work = new AsyncWorkScope();
+                    const result = await withWorkerAuthProfileWrites(value.input.env, work, () =>
+                      withTemplateInstallSchemaVersionFacts(
+                        request.templateInstallSchemaVersions,
+                        () =>
+                          work.run(() =>
+                            runCatalogRequest(
+                              value,
+                              config,
+                              request,
+                              work,
+                              async () => {
+                                if (previous?.fingerprint === fingerprint) {
+                                  return previous.prepared;
+                                }
+                                replacing =
+                                  previous?.registrationFingerprint !== registrationFingerprint;
+                                return (attempted = await prepareWorkerGeneration(
+                                  value,
+                                  config,
+                                  replacing ? undefined : previous?.prepared,
+                                ));
+                              },
+                              async () => {
+                                stopProgress();
+                                if (!(await requestHost(null))) {
+                                  throw new Error(
+                                    "prepared model catalog request retired before discovery",
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                      ),
+                    );
+                    if (attempted && result.status === "ok") {
+                      contexts.set(workspaceDir, {
+                        fingerprint,
+                        registrationFingerprint,
+                        prepared: attempted,
+                      });
+                      attempted = undefined;
+                      replacing = false;
                       await previous?.prepared.release();
+                      previous = undefined;
                     }
+                    return result;
                   } finally {
-                    await attempted?.release();
+                    try {
+                      if (replacing) {
+                        contexts.delete(workspaceDir);
+                        await previous?.prepared.release();
+                      }
+                    } finally {
+                      await attempted?.release();
+                    }
                   }
-                }
-              });
-            return { ...outcome, authCredentials };
-          },
-          data.sourceCaptureManagedRoot,
+                });
+              return { ...outcome, authCredentials };
+            },
+            data.sourceCaptureManagedRoot,
+          ),
         ),
-      ).finally(() => {
-        activeRequest = undefined;
-        stopProgress();
-      });
+      );
+      try {
+        return await pendingCatalog;
+      } finally {
+        try {
+          await settlePluginNativeAdmissions(cache);
+          await hostRequests;
+        } finally {
+          activeHostRequest = undefined;
+          activeRequest = undefined;
+          stopProgress();
+        }
+      }
     },
     {
       retainedData: () => [

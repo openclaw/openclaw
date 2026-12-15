@@ -604,14 +604,20 @@ describe("Git checkout discovery", () => {
         ).resolves.toBe("");
       });
       const run = processExec.runCommandWithTimeout;
-      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-        const result = await run(argv, options);
-        return { ...result, stdout: result.stdout.replace(/\r?\n$/u, "\r\n") };
-      });
+      const command = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const result = await run(argv, options);
+          return { ...result, stdout: result.stdout.replace(/\r?\n$/u, "\r\n") };
+        });
       await expect(resolveGitRepositoryPaths(linked)).resolves.toEqual({
         canonicalRoot,
         commonDir: await fs.realpath(commonDir),
       });
+      expect(command.mock.calls.map(([argv]) => argv.slice(-2))).toEqual([
+        ["rev-parse", "--git-common-dir"],
+      ]);
+      command.mockRestore();
       const detachedPath = await fs.realpath(detached);
       await fs.rm(detached, { recursive: true });
       const paths = await readGitWorktreePathInventory(repo);

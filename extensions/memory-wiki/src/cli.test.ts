@@ -143,13 +143,6 @@ describe("memory-wiki cli", () => {
     );
   }
 
-  async function runRollback(
-    config: ResolvedMemoryWikiConfig,
-    runId: string,
-  ): Promise<ChatGptRollbackResult> {
-    return JSON.parse(await runWiki(config, ["chatgpt", "rollback", runId, "--json"]));
-  }
-
   const createBridgeCliVault = () =>
     createCliVault({
       config: { vaultMode: "bridge", bridge: { enabled: true, readMemoryArtifacts: true } },
@@ -196,7 +189,7 @@ describe("memory-wiki cli", () => {
       ...vault,
       exportDir,
       import: (...flags: string[]) => runChatGptImport(vault.config, exportDir, ...flags),
-      rollback: (id: string) => runRollback(vault.config, id),
+      rollback: (id: string) => vault.json<ChatGptRollbackResult>("chatgpt", "rollback", id),
       sourcePath: async () =>
         path.join(vault.rootDir, "sources", await findImportedSourceFile(vault.rootDir)),
     };
@@ -536,9 +529,7 @@ describe("memory-wiki cli", () => {
       indexRefreshReason: "import-changed",
     });
 
-    const activeResult = JSON.parse(
-      await runWiki(active.config, ["bridge", "import", "--json"]),
-    ) as { importedCount: number };
+    const activeResult = await active.json<{ importedCount: number }>("bridge", "import");
 
     expect(activeResult.importedCount).toBe(1);
     expect(gatewayCall.mock.calls[0]?.[2]).toBeUndefined();
@@ -548,9 +539,7 @@ describe("memory-wiki cli", () => {
       config: { vaultMode: "bridge", bridge: { enabled: false } },
     });
 
-    const disabledResult = JSON.parse(
-      await runWiki(disabled.config, ["bridge", "import", "--json"]),
-    ) as { artifactCount: number };
+    const disabledResult = await disabled.json<{ artifactCount: number }>("bridge", "import");
 
     expect(disabledResult.artifactCount).toBe(0);
     expect(gatewayCall).not.toHaveBeenCalled();

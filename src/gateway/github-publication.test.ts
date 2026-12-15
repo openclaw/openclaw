@@ -430,6 +430,9 @@ describe("Gateway GitHub publication", () => {
         if (argv.includes("log") && argv.includes("--format=%B")) {
           return commandResult(message);
         }
+        if (argv.includes("cat-file") && argv.includes("commit")) {
+          return commandResult(`tree ${WORKSPACE_TREE}\nparent ${OLD_HEAD}\n\n${message}`);
+        }
         if (argv.includes(`${NEW_HEAD}^{tree}`)) {
           return commandResult(`${WORKSPACE_TREE}\n`);
         }

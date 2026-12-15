@@ -9,7 +9,10 @@ import type {
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
-import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "./model-thinking-compat.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -137,12 +140,14 @@ export function mergeProviderModels(
           ? explicitModel.input
           : implicitModel.input;
 
-    const contextWindow =
-      asPositiveFiniteNumber(explicitModel.contextWindow) ??
-      asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow = configuredWindow ?? asPositiveFiniteNumber(implicitModel.contextWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
     const contextTokens =
       asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      asPositiveFiniteNumber(implicitModel.contextTokens);
+      (inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
+        : inheritedTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
     const maxTokens = explicitMaxTokens ?? asPositiveFiniteNumber(implicitModel.maxTokens);
     const maxTokensSource =
@@ -182,11 +187,16 @@ export function mergeProviderModels(
       parameterCount: _parameterCount,
       family: _family,
       inference: _inference,
+      catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
+    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},
       implicitMetadata,
+      ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
+        ? [{ catalogReasoningEfforts: true }]
+        : []),
       explicitModel,
       {
         input,

@@ -1,4 +1,3 @@
-
 .chat-inline-disclosure,
 .chat-tool-disclosure__content,
 .chat-tool-card__actions,
@@ -559,15 +558,6 @@
   align-items: start;
   gap: 8px;
   margin-top: 8px;
-}
-
-.row.chat-img {
-  flex-wrap: wrap;
-  margin: 0;
-}
-
-.chat-img > div {
-  width: auto;
 }
 
 .chat-activity-group__body .chat-tool-msg-collapse.is-open {

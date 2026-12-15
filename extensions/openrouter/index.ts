@@ -232,16 +232,32 @@ function getLoadedCatalogCapabilities(modelId: string) {
 function withOpenRouterCatalogThinking(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderDefaultThinkingPolicyContext {
-  if (
-    ctx.thinkingLevelMap ||
-    ctx.compat?.supportsReasoningEffort !== undefined ||
-    ctx.compat?.supportedReasoningEfforts !== undefined ||
-    !isOpenRouterCatalogRoute(ctx)
-  ) {
+  if (!isOpenRouterCatalogRoute(ctx)) {
     return ctx;
   }
   const capabilities = getLoadedCatalogCapabilities(ctx.modelId);
   if (!capabilities?.compat && !capabilities?.thinkingLevelMap) {
+    return ctx;
+  }
+  if (ctx.catalogReasoningEfforts) {
+    const {
+      supportedReasoningEfforts: _rowEfforts,
+      supportsReasoningEffort: _rowSupportsEffort,
+      ...declaredCompat
+    } = ctx.compat ?? {};
+    return {
+      ...ctx,
+      compat: { ...capabilities.compat, ...declaredCompat },
+      ...(capabilities.thinkingLevelMap
+        ? { thinkingLevelMap: capabilities.thinkingLevelMap }
+        : { thinkingLevelMap: undefined }),
+    };
+  }
+  if (
+    ctx.thinkingLevelMap ||
+    ctx.compat?.supportsReasoningEffort !== undefined ||
+    ctx.compat?.supportedReasoningEfforts !== undefined
+  ) {
     return ctx;
   }
   return {
@@ -418,10 +434,22 @@ export default defineSingleProviderPluginEntry({
           return { provider: buildOpenrouterProvider() };
         },
       },
-      resolveDynamicModel: (ctx) =>
-        isOpenRouterDecisionModel(normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId)
-          ? undefined
-          : buildDynamicOpenRouterModel(ctx),
+      resolveDynamicModel: (ctx) => {
+        const apiModelId = normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId;
+        if (isOpenRouterDecisionModel(apiModelId)) {
+          return undefined;
+        }
+        if (
+          !getLoadedCatalogCapabilities(apiModelId) &&
+          (ctx.modelRegistry.find(ctx.provider, ctx.modelId) ??
+            (apiModelId !== ctx.modelId
+              ? ctx.modelRegistry.find(ctx.provider, apiModelId)
+              : undefined))
+        ) {
+          return undefined;
+        }
+        return buildDynamicOpenRouterModel(ctx);
+      },
       preferRuntimeResolvedModel: (ctx) => {
         const configuredProvider = findNormalizedProviderValue(
           ctx.config?.models?.providers,

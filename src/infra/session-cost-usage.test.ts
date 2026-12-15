@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
+import { promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
@@ -213,6 +214,99 @@ it("tracks input whose cache use the provider did not report", async () => {
   expect(await readSummary({ sessionFile })).toMatchObject(expected);
   const range = { startMs: Date.UTC(2026, 1, 5), endMs: Date.UTC(2026, 1, 6) - 1 };
   expect((await readCachedAggregate(range)).totals).toMatchObject(expected);
+});
+
+it("leaves every prompt bucket of an unmeasured call out of the cache hit rate", async () => {
+  const call = (
+    timestamp: string,
+    buckets: { input: number; cacheRead: number; cacheWrite: number },
+    cacheTelemetry?: { state: string },
+  ) =>
+    assistant(
+      timestamp,
+      {
+        ...buckets,
+        output: 10,
+        totalTokens: buckets.input + buckets.cacheRead + buckets.cacheWrite + 10,
+        cost: { total: 0.01, cacheWrite: buckets.cacheWrite ? 0.004 : 0 },
+        ...(cacheTelemetry ? { cacheTelemetry } : {}),
+      },
+      { provider: "openai", model: "gpt-mock" },
+    );
+  const range = { startMs: Date.UTC(2026, 1, 6), endMs: Date.UTC(2026, 1, 7) - 1 };
+  const measuredFile = path.join(sessionsDir, "cache-write-unmeasured.jsonl");
+  await writeEntries(measuredFile, [
+    { type: "session", version: 1, id: "cache-write-unmeasured" },
+    call("2026-02-06T12:00:00.000Z", { input: 100, cacheRead: 900, cacheWrite: 0 }),
+    // A Responses report with a cache write but no read count.
+    call(
+      "2026-02-06T12:01:00.000Z",
+      { input: 0, cacheRead: 0, cacheWrite: 1_000 },
+      { state: "unavailable" },
+    ),
+  ]);
+  const summary = expectDefined(
+    await readSummary({ sessionFile: measuredFile }),
+    "session summary",
+  );
+  // 90% of the measured call's prompt, not 900 / (1,000 + the unmeasured 1,000 write) = 45%.
+  expect(promptCacheHitRate(summary)).toBe(0.9);
+  // The unmeasured write keeps its tokens and cost.
+  expect(summary).toMatchObject({ cacheWrite: 1_000, totalTokens: 2_020, totalCost: 0.02 });
+  expect(summary.cacheWriteCost).toBeCloseTo(0.004);
+  const cached = (await readCachedAggregate(range)).totals;
+  expect(promptCacheHitRate(cached)).toBe(0.9);
+  expect(cached).toMatchObject({ cacheWrite: 1_000, totalTokens: 2_020 });
+});
+
+it("counts a split larger than the prompt as measured in both hit-rate terms", async () => {
+  const sessionFile = path.join(sessionsDir, "cache-split-oversized.jsonl");
+  const call = (timestamp: string, cacheRead: number, cacheWrite: number) =>
+    assistant(
+      timestamp,
+      {
+        input: cacheRead === 6_000 ? 0 : 100,
+        output: 10,
+        cacheRead,
+        cacheWrite,
+        totalTokens: (cacheRead === 6_000 ? 0 : 100) + cacheRead + cacheWrite + 10,
+        cost: { total: 0.01 },
+        ...(cacheRead === 6_000 ? {} : { cacheTelemetry: { state: "available" } }),
+      },
+      { provider: "openai", model: "gpt-mock" },
+    );
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "cache-split-oversized" },
+    call("2026-02-08T12:00:00.000Z", 900, 0),
+    // Billed buckets of an oversized split, recorded without cache telemetry.
+    call("2026-02-08T12:01:00.000Z", 6_000, 300),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  expect(summary).toMatchObject({ cacheRead: 6_900, cacheWrite: 300, cacheUnmeasuredInput: 0 });
+  expect(promptCacheHitRate(summary)).toBeCloseTo(6_900 / 7_300, 12);
+});
+
+it("reports no cache hit rate when no call measured its cache use", async () => {
+  const sessionFile = path.join(sessionsDir, "cache-write-only-unmeasured.jsonl");
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "cache-write-only-unmeasured" },
+    assistant(
+      "2026-02-07T12:00:00.000Z",
+      {
+        input: 50,
+        output: 10,
+        cacheRead: 0,
+        cacheWrite: 1_000,
+        totalTokens: 1_060,
+        cost: { total: 0.005, cacheWrite: 0.004 },
+        cacheTelemetry: { state: "unavailable" },
+      },
+      { provider: "openai", model: "gpt-mock" },
+    ),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  expect(promptCacheHitRate(summary)).toBeNull();
+  expect(summary).toMatchObject({ cacheWrite: 1_000, totalTokens: 1_060 });
 });
 
 it("prices and aggregates usage with each row's agent-local registry", async () => {

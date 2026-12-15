@@ -12,7 +12,7 @@ export type GatewayService = {
   unsupportedReason?: string;
   stage: (args: GatewayServiceInstallArgs) => Promise<void>;
   install: (args: GatewayServiceInstallArgs) => Promise<void>;
-  uninstall: (args: GatewayServiceManageArgs) => Promise<void>;
+  uninstall: (args: GatewayServiceManageArgs) => Promise<GatewayServiceUninstallResult>;
   start: (args: GatewayServiceControlArgs) => Promise<void>;
   stop: (args: GatewayServiceControlArgs) => Promise<void>;
   restart: (args: GatewayServiceControlArgs) => Promise<GatewayServiceRestartResult>;
@@ -56,10 +56,9 @@ export type GatewayServiceInstallArgs = {
   definitionTransaction?: GatewayServiceDefinitionTransactionHooks;
 };
 
-export type GatewayServiceManageArgs = {
-  env: GatewayServiceEnv;
-  stdout: NodeJS.WritableStream;
-};
+export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "stdout" | "warn">;
+
+export type GatewayServiceUninstallResult = "legacy-running" | void;
 
 export type GatewayServiceControlArgs = {
   deadline?: { remainingMs: () => number; signal: AbortSignal };
@@ -158,7 +157,11 @@ export type SystemdServiceReadBinding = {
 
 export type GatewayServiceCommandInspection =
   | { kind: "absent" }
-  | { kind: "present"; command?: GatewayServiceCommandConfig }
+  | {
+      kind: "present";
+      command?: GatewayServiceCommandConfig;
+      systemdReadTarget?: SystemdServiceReadTarget;
+    }
   | { kind: "unavailable"; error: unknown };
 
 export type SystemdServiceReadTarget = Pick<
@@ -178,6 +181,7 @@ export type SystemdGatewayInstallation =
 
 export type GatewayServiceReadOptions = {
   inspectStateIdentity?: boolean;
+  checkDeadline?: () => number;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;

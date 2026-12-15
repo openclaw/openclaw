@@ -14,7 +14,6 @@ const reporterConfigs = [
 it.each(["false", "true"])(
   "redacts every reporter selection and preserves overrides with GITHUB_ACTIONS=%s",
   (githubActions) => {
-    // Configs capture their environment on import; assert in that same fresh process.
     const result = spawnNodeEvalSync(
       `import assert from "node:assert/strict";
           import path from "node:path";

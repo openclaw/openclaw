@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
+  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -63,8 +64,8 @@ async function healthyInstall(): Promise<Fixture> {
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const databasePath = createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e1")] } });
   expect((await migrate({ env })).warnings).toEqual([]);
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
   return { env, stateDir, databasePath };
 }
 
@@ -72,7 +73,6 @@ let migratedAgent: Buffer | undefined;
 async function createGuardFixture(): Promise<Fixture> {
   if (!migratedAgent) {
     const fixture = await healthyInstall();
-    await closeOpenClawAgentDatabaseByPathAsync(fixture.databasePath);
     migratedAgent = fs.readFileSync(fixture.databasePath);
     return fixture;
   }
@@ -115,7 +115,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   const { env, stateDir, databasePath } = await healthyInstall();
   const agentDir = path.join(stateDir, "agents");
   const agentFiles = fileFacts(agentDir, true);
-  await planAgentDatabaseMigration({ env, configuredAgentDatabaseTargets: [] });
   const before = fileFacts(stateDir);
   const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
   const leases = vi.spyOn(maintenanceLease, "withAgentDatabaseMaintenanceLease");
@@ -140,8 +139,8 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(fileFacts(agentDir, true)).toEqual(agentFiles);
 });
 
-it.skipIf(alwaysWork.length > 0).each([true, false])(
-  "checks integrity during boot migration only if proof is missing (sealed: %s)",
+it.each([true, false])(
+  "imports a legacy TUI pointer without verifying its agent database (sealed: %s)",
   async (sealed) => {
     const { env, stateDir, databasePath } = await healthyInstall();
     const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
@@ -178,9 +177,7 @@ it.skipIf(alwaysWork.length > 0).each([true, false])(
     await upgradeStateOnGatewayStart({ ...env, OPENCLAW_CONFIG_PATH: configPath }, () => true);
 
     expect(fs.existsSync(legacy)).toBe(false);
-    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toHaveLength(
-      sealed ? 0 : 1,
-    );
+    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toEqual([]);
     if (sealed) {
       expect(
         readSqliteCleanCloseSeal(databasePath, fs.statSync(databasePath, { bigint: true })),

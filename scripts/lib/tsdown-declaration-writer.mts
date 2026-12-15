@@ -1,4 +1,3 @@
-// Canonical declaration groups share one private compiler and publication lifetime.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,7 +41,6 @@ export async function writeTsdownDeclarations(
   };
   const failures: unknown[] = [];
   try {
-    // The private child retains declared cwd ownership; snapshot/output paths are physical.
     await withDistArtifactOwnership(process.cwd(), async () => {
       await ensureKyselyTypes(root);
       const { default: configs }: { default: typeof import("../../tsdown.config.ts").default } =
@@ -56,14 +54,9 @@ export async function writeTsdownDeclarations(
       const generatorInputs = cacheEnabled
         ? resolveTsdownDeclarationGeneratorInputs(root, generatorEntry)
         : [];
-      // All groups share configuration, topology, tools and overlapping source reads.
       const before = cacheEnabled
         ? new CompilerInputSnapshot(root, {
             toolchainFiles: resolveTsdownCompilerFiles(),
-            // The compiler reports read sources, not failed resolution probes or the
-            // manifests and configs it consulted; key on all of those instead. Dependency
-            // versions need no lockfile key: read dependency files resolve to versioned
-            // node_modules/.pnpm paths, so a version change already changes the inputs.
             generatorInputs,
             isGeneratorInput: (file) =>
               /(?:^|\/)(?:package|openclaw\.plugin)\.json$/u.test(file) ||
@@ -83,7 +76,6 @@ export async function writeTsdownDeclarations(
         ) {
           throw new Error(`Missing canonical declaration group ${name}`);
         }
-        // Runtime worker entries are absolute; declaration roots are checkout-relative.
         const entries = Object.entries(config.entry).map(
           ([entry, inputs]) =>
             [entry, [inputs].flat().map((input) => path.resolve(root, input))] as const,
@@ -119,7 +111,6 @@ export async function writeTsdownDeclarations(
           cache: {
             env: TSDOWN_UNIFIED_CACHE_ENV,
             inputs: generatorInputs,
-            // Successful publication includes the compiler membership receipt.
             outputs: [{ path: "dist", extensions: TSDOWN_DECLARATION_EXTENSIONS }, receipt],
             requiredOutputs: [...required.map((entry) => `dist/${entry}`), receipt],
             restore: "always",
@@ -137,7 +128,6 @@ export async function writeTsdownDeclarations(
             : undefined,
         };
         const state = before ? resolveBuildStepCacheState(step, params) : undefined;
-        // Record the lookup before compilation replaces the signature and cache record.
         console.error(
           `[${label}] ${name}: cache ${state?.fresh ? "hit" : "miss"} (${state?.reason ?? "disabled"})`,
         );
@@ -167,7 +157,6 @@ export async function writeTsdownDeclarations(
             ],
           },
           {
-            // Only cache misses launch compilers and need their memory admission.
             cleanup() {},
             reportShortfall(shortfall) {
               console.error(shortfall.message);
@@ -217,8 +206,6 @@ export async function writeTsdownDeclarations(
   } catch (error) {
     failures.push(error);
   }
-  // An unjoined child may still be writing a stage; retain its inputs and error
-  // under the checkout's existing fail-closed ownership until explicit recovery.
   for (const stage of failures.some(hasUnjoinedWork) ? [] : stages) {
     try {
       fs.rmSync(stage, { recursive: true, force: true });
@@ -226,8 +213,6 @@ export async function writeTsdownDeclarations(
       failures.push(error);
     }
   }
-  // The private entry observes this after module evaluation. Keep unjoined build
-  // metadata even if removing the private staging tree also failed.
   if (failures.length) {
     throw failures.length === 1
       ? failures[0]

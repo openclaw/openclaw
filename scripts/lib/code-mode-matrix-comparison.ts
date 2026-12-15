@@ -106,7 +106,6 @@ function metricDifferences(before: ComparableResult, after: ComparableResult) {
   };
 }
 
-/** Match fixed workloads before reporting measurements; missing metrics remain missing. */
 export function compareCodeModeMatrixResults(
   baselineValues: readonly unknown[],
   candidateValues: readonly unknown[],
@@ -162,7 +161,6 @@ export function compareCodeModeMatrixResults(
       baselinePassed: before.passed,
       candidatePassed: after.passed,
       bothPassed,
-      // Failed task timings are retained in the source rows, never called speedups.
       deltas: bothPassed ? metricDifferences(before, after) : null,
       taskBehavior: {
         baselinePassed: beforeOutcomes.taskBehaviorPassed,
@@ -275,7 +273,6 @@ function percentile(sorted: readonly number[], quantile: number): number | null 
   return sorted[lower]! + (sorted[upper]! - sorted[lower]!) * (index - lower);
 }
 
-/** These deliberately selected workloads support descriptive pilot statistics only. */
 function distribution(values: readonly number[]) {
   const sorted = values.toSorted((a, b) => a - b);
   const mean =
@@ -316,7 +313,6 @@ function modeTotals(rows: readonly ModeResult[]) {
     knownCostUsd: rows.reduce((sum, row) => sum + (row.accounting?.knownCostUsd ?? 0), 0),
     totalTokens: tokenTotal,
     costUsd: costTotal,
-    // Failed attempts stay in the numerator, even when no task completes.
     tokensPerCompletedTask: completed > 0 && tokenTotal !== null ? tokenTotal / completed : null,
     costPerCompletedTask: completed > 0 && costTotal !== null ? costTotal / completed : null,
   };
@@ -399,7 +395,6 @@ function summarizeModeGroup(
   };
 }
 
-/** Same-source treatment comparison; the existing revision comparator remains unchanged. */
 export function compareCodeModeMatrixModes(values: readonly unknown[]) {
   if (values.length > 10_000) {
     throw new Error("Mode comparison exceeds the 10,000-observation bound.");

@@ -73,6 +73,7 @@ export type GatewayRestartSignalAdmissionLease = {
 };
 
 const GATEWAY_ROOT_WORK_ORIGIN_MAX_CHARS = 80;
+const GATEWAY_SHUTDOWN_CLEANUP_ORIGIN = "shutdown-cleanup";
 
 function createGatewayRootWorkAdmission(
   origin: string,
@@ -479,6 +480,21 @@ export const runWithGatewayRootWorkReadmission = <T>(run: () => Promise<T>): Pro
   currentRootWork.getStore()?.retiredByReset
     ? runWithGatewayIndependentRootWorkAdmission(run, "runtime:readmission")
     : run();
+
+export function runWithGatewayShutdownCleanupAdmission<T>(
+  run: () => Promise<T>,
+  origin = GATEWAY_SHUTDOWN_CLEANUP_ORIGIN,
+): Promise<T> {
+  const admission = createGatewayRootWorkAdmission(origin);
+  return admission.run(run).finally(admission.release);
+}
+
+export function isInsideGatewayShutdownCleanupChain(): boolean {
+  const current = currentRootWork.getStore();
+  return (
+    current !== undefined && !current.released && current.origin === GATEWAY_SHUTDOWN_CLEANUP_ORIGIN
+  );
+}
 
 export function runWithGatewayIndependentRootWorkContinuation<T>(
   run: () => Promise<T>,

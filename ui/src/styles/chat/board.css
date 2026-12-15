@@ -123,72 +123,68 @@
   border-radius: var(--menu-radius-large);
   font-size: 13px;
   line-height: 18px;
-}
 
-.chat-dashboard-menu__panel .oc-menu-item {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) 16px;
-  align-items: center;
-  column-gap: 10px;
-  min-height: 34px;
-  padding: 7px 10px;
-  border-radius: var(--menu-item-radius);
-  font: inherit;
-}
+  .oc-menu-item {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 16px;
+    align-items: center;
+    column-gap: 10px;
+    min-height: 34px;
+    padding: 7px 10px;
+    border-radius: var(--menu-item-radius);
+    font: inherit;
+  }
 
-.chat-dashboard-menu__panel .oc-menu-item__icon {
-  grid-column: 1;
-  grid-row: 1;
-  margin: 0;
-  color: var(--muted);
-}
+  .oc-menu-item__icon {
+    grid-column: 1;
+    grid-row: 1;
+    margin: 0;
+    color: var(--muted);
+  }
 
-.chat-dashboard-menu__panel .session-menu__icon,
-.chat-dashboard-menu__panel .session-menu__check,
-.chat-dashboard-menu__panel .board-widget__menu-icon {
-  width: 16px;
-  height: 16px;
-}
+  .session-menu__icon,
+  .session-menu__check,
+  .board-widget__menu-icon,
+  .oc-menu-item__icon svg,
+  .session-menu__check svg {
+    width: 16px;
+    height: 16px;
+  }
 
-.chat-dashboard-menu__panel .oc-menu-item__icon svg,
-.chat-dashboard-menu__panel .session-menu__check svg {
-  width: 16px;
-  height: 16px;
-}
+  .oc-menu-item__label {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
 
-.chat-dashboard-menu__panel .oc-menu-item__label {
-  grid-column: 2;
-  grid-row: 1;
-  min-width: 0;
-}
+  .oc-menu-item__check,
+  .oc-menu-item__submenu-icon {
+    grid-column: 3;
+    grid-row: 1;
+    margin: 0;
+  }
 
-.chat-dashboard-menu__panel .oc-menu-item__check,
-.chat-dashboard-menu__panel .oc-menu-item__submenu-icon {
-  grid-column: 3;
-  grid-row: 1;
-  margin: 0;
-}
+  .oc-menu-item__check {
+    color: var(--accent);
+  }
 
-.chat-dashboard-menu__panel .oc-menu-item__check {
-  color: var(--accent);
-}
+  .session-menu__text,
+  .session-menu__description {
+    display: block;
+    min-width: 0;
+    white-space: normal;
+  }
 
-.chat-dashboard-menu__panel .session-menu__text,
-.chat-dashboard-menu__panel .session-menu__description {
-  display: block;
-  min-width: 0;
-  white-space: normal;
-}
+  .session-menu__description {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 17px;
+  }
 
-.chat-dashboard-menu__panel .session-menu__description {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 17px;
-}
-
-.chat-dashboard-menu__panel [data-value="dashboard-default"] {
-  align-items: start;
-  padding-block: 8px;
+  [data-value="dashboard-default"] {
+    align-items: start;
+    padding-block: 8px;
+  }
 }
 
 .chat-dashboard-menu__default-status {

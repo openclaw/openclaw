@@ -54,7 +54,6 @@ it("fails with the wrapper trailer when a tracked file carries a key marker", ()
     "leaked.pem": "-----BEGIN RSA PRIVATE KEY-----\n",
     "fixture.test.ts": "-----BEGIN EC PRIVATE KEY-----\n",
   });
-  // PR CI executes the base-ref scanner outside the candidate tree, without siblings.
   const standaloneCopy = path.join(tempDirs.make("dpk-copy-"), "s.mts");
   fs.copyFileSync(script, standaloneCopy);
 

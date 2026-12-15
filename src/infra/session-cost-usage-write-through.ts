@@ -1,10 +1,14 @@
 import type { SQLInputValue } from "node:sqlite";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { RawBuilder } from "kysely";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
+import { readInheritedThrough } from "../config/sessions/transcript-header.js";
 import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
 import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript-tree.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -78,6 +82,7 @@ function writeThroughReady(db: EngineConnection): boolean {
 export type TranscriptUsageCursor = {
   sourceId?: number | null;
   lastUserTimestamp?: number;
+  copiedThrough?: Set<string>;
 };
 
 type TranscriptUsageScope = { agentId: string; sessionId: string; storePath: string };
@@ -535,8 +540,19 @@ function addTranscriptEventUsage(
 ): void {
   const queries = usageWriteQueries(db);
   const record = isRecord(event) ? event : undefined;
+  if (record?.type === "session") {
+    const through = readInheritedThrough(record);
+    cursor.copiedThrough = through.length > 0 ? new Set(through) : undefined;
+  }
+  const copied = Boolean(cursor.copiedThrough?.size);
+  if (copied) {
+    const id = readNonBlankString(record?.id);
+    if (id) {
+      cursor.copiedThrough?.delete(id);
+    }
+  }
   const entry =
-    record && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
+    record && !copied && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
       ? parseUsageCostTranscriptRecord(record)
       : null;
   if (entry) {

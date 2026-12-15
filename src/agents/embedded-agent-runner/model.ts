@@ -31,6 +31,7 @@ import {
   resolveExplicitModelWithRegistry,
   resolveModelWithPreparedRegistry,
   resolveRuntimePreferredSuppressedModel,
+  isCatalogDerivedRuntimeRow,
   shouldCompareProviderRuntimeResolvedModel,
 } from "./model.registry-resolution.js";
 import {
@@ -309,7 +310,8 @@ export async function resolveModelAsync(
       });
     };
     const providerRuntimeMetadataShouldWin =
-      shouldCompareProviderRuntimeResolvedModel(registryParams);
+      shouldCompareProviderRuntimeResolvedModel(registryParams) ||
+      (explicitModel?.kind === "resolved" && isCatalogDerivedRuntimeRow(explicitModel.model));
     let model =
       explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
         ? explicitModel.model

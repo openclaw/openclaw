@@ -452,6 +452,14 @@ outputs reach GitHub can prevent automated cleanup; the provider expiry limits
 compute lifetime, but does not prove data deletion. An unconfirmed deletion
 reports its operation ID for reconciliation with `boat deletion status`.
 
+Provisioning also saves these public cleanup receipts as separate 30-day
+artifacts named `boat-release-<run-id>-<attempt>-<role>-vm` and
+`boat-release-<run-id>-<attempt>-<role>-runner`. The VM receipt is uploaded before
+runner registration; a registration failure still uploads any validated runner
+receipt it produced. Download receipts from the original attempt when recovery
+needs its allocation identity. An interrupted or failed upload can leave no
+artifact, so artifact absence does not prove that no resource was created.
+
 Mantis Discord and web UI actor authorization, request resolution, ref validation,
 and ordinary proof orchestration use `ubuntu-24.04`. This preserves access for all
 authorized maintainers without requiring Boat account admission. Request-bound
@@ -537,15 +545,16 @@ canonical-main admission, protected environments, commands, and 120-minute deadl
 
 Plugin Prerelease prepares hourly extension jobs for the repository-wide Boat
 backend. Only file-bounded extension shards qualify for Boat. Mixed extension
-batches use GitHub-hosted runners after observed Boat RAM and swap exhaustion; their
-parallelism and file inventory are unchanged. The manifest translates the resolved physical two-CPU Blacksmith class
+batches use GitHub-hosted runners after observed Boat RAM and swap exhaustion.
+The manifest translates the resolved physical two-CPU Blacksmith class
 to `boat` (four CPUs, 8 GiB) and the four-CPU class to `boat-large` (eight CPUs,
 16 GiB). Canonical scheduled first attempts use the same account start budget
-as ordinary CI: at most 20 jobs per run, with daily, hourly, and minute headroom.
-Missing or unavailable limits select no Boat jobs. Overflow uses
+as ordinary CI, with daily, hourly, and minute headroom. The hourly workflow
+admits at most two eligible Boat jobs per run within the 14-job matrix limit.
+Missing or unavailable limits
+select no Boat jobs. Overflow uses
 `ubuntu-24.04`; inactive matrices consume no allowance. This is a snapshot,
-not an atomic reservation across concurrent workflows. Logical planner labels
-and test concurrency stay unchanged. Manual dispatches and retries use
+not an atomic reservation across concurrent workflows. Manual dispatches and retries use
 `ubuntu-24.04`; runner groups, coverage,
 runtime policies, artifact identities and deadlines are unchanged.
 

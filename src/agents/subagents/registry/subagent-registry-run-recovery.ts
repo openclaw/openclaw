@@ -26,6 +26,8 @@ import {
 import { assertRequiredCompletionCustody } from "./subagent-completion-batch-authority.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import {
+  cancelLateExecCompletion,
+  pendingLateExecRunId,
   clearDeliveryState,
   hasConsumedRequesterInput,
   normalizeSubagentRunState,
@@ -175,20 +177,22 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         !matchesSubagentChildSessionOwner(current, next.childSessionKey, next.childAgentId) ||
         current.runId === next.runId ||
         compareSubagentRunGeneration(current, next) >= 0 ||
-        !current.killReconciliation
+        (!current.killReconciliation && !pendingLateExecRunId(current))
       ) {
         continue;
       }
-      postimages.set(current.runId, {
-        ...current,
-        killReconciliation: {
+      const previous = { ...current };
+      if (current.killReconciliation) {
+        previous.killReconciliation = {
           ...current.killReconciliation,
           supersededAt: Math.min(
             current.killReconciliation.supersededAt ?? next.createdAt,
             next.createdAt,
           ),
-        },
-      });
+        };
+      }
+      cancelLateExecCompletion(previous, current);
+      postimages.set(current.runId, previous);
     }
     return postimages;
   }
@@ -551,6 +555,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,
+            watchdogStopped: undefined,
+            lateExecCompletion: undefined,
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource
@@ -634,7 +640,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           postimages.set(nextRunId, next);
           if (preserveCompletedRun) {
             postimages.set(previousRunId, {
-              ...source,
+              ...(postimages.get(previousRunId) ?? source),
               execution: { ...source.execution, suppressSessionEffects: true },
             });
           } else if (previousRunId !== nextRunId) {

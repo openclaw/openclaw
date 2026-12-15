@@ -1,14 +1,3 @@
-/**
- * Measure receipt adoption only: 64 retained managers, 10,240 synthetic transcript
- * entries, 5,000 historical keyed-user receipts. The reload is already prepared;
- * this excludes SQLite, model execution and Gateway load. Correctness lives in the
- * manager and prompt-admission integration regressions.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/keyed-user-replay-measure.ts
- * Add --owner-file src/agents/sessions/.session-manager-append.base.ts for a saved
- * sibling baseline; --allocation enables a separate 1 KiB sampled allocation pass.
- * Compare rejection/success counts and CPU/allocation; no whole-Gateway claim.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

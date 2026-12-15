@@ -13,14 +13,20 @@ export function isOfficialOpenAIResponsesBaseUrl(baseUrl: string | undefined): b
     url.pathname.replace(/\/+$/, "") === "/v1"
   );
 }
-export function supportsNativeOpenAIResponsesEndpoint(params: {
+
+type ResponsesEndpoint = {
   provider: string;
   api: string;
   baseUrl?: string;
-}): boolean {
-  return (
-    params.provider.trim().toLowerCase() === "openai" &&
-    params.api === "openai-responses" &&
+};
+
+export function resolveOfficialOpenAIResponsesApi(params: ResponsesEndpoint): string | undefined {
+  return params.provider.trim().toLowerCase() === "openai" &&
     isOfficialOpenAIResponsesBaseUrl(params.baseUrl)
-  );
+    ? params.api
+    : undefined;
+}
+
+export function supportsNativeOpenAIResponsesEndpoint(params: ResponsesEndpoint): boolean {
+  return resolveOfficialOpenAIResponsesApi(params) === "openai-responses";
 }

@@ -62,7 +62,10 @@ export async function publishSessionPatchEffects(params: {
           ? { catalogChanged: true }
           : {}),
       },
-      { accessChanged },
+      {
+        accessChanged,
+        ...(target.fullPatch.archived === true ? { rowAlreadyPublished: true } : {}),
+      },
     );
     if (target.accessProgramChange) {
       const { publishSessionPatchAccessProgramNotice } =

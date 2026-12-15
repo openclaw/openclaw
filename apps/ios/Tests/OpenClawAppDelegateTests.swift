@@ -146,7 +146,7 @@ import UIKit
 
             #expect(!model.pendingLiveVoiceStart)
             #expect(!model.talkMode.isEnabled)
-            #expect(model.toasts.current?.toast.text == "Connect to start Live Voice.")
+            #expect(model.toasts.current?.toast.text == "Connect to start Live Voice")
             model.consumeLiveVoiceStartRequest(
                 isSceneActive: true, isOnboardingPresented: false, hasGatewayConfiguration: true)
             #expect(!model.talkMode.isEnabled)
@@ -166,7 +166,7 @@ import UIKit
             #expect(!model.pendingLiveVoiceStart)
             #expect(!model.talkMode.isEnabled)
             #expect(model.talkMode.statusText == "Demo mode only")
-            #expect(model.toasts.current?.toast.text == "Couldn’t start Live Voice.")
+            #expect(model.toasts.current?.toast.text == "Couldn’t start Live Voice")
             #expect(model.toasts.current?.toast.action?.title == "Try again")
             #expect(model.consumeOpenChatRequest(model.openChatRequestID))
         }

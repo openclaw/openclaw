@@ -62,7 +62,9 @@ struct ChatViewModelOptimisticSendTests {
         try #require(vm.recallPreviousInput(caretOnFirstLine: true))
         await vm.persistComposerDraft()
 
-        let send = try #require(vm.send())
+        let send = try #require(vm.send(queueMode: nil) {
+            Issue.record("Sending a recalled message must not dismiss the restored draft")
+        })
         await send.value
         await settleComposerDraft(vm)
 
@@ -318,4 +320,27 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
     }
     #endif
+
+    @Test func `a held attachment returns to the draft beneath a history preview`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true, routeUnavailableReason: "offline")
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.routeLeaseGate = gate }
+        vm.recordSuccessfulInput("history", sessionKey: vm.visibleComposerKey)
+        vm.input = "caption"
+        vm.attachments = [Self.photo()]
+        let send = try #require(vm.send())
+        await gate.waitUntilStarted()
+        vm.input = "next draft"
+        #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        await gate.release()
+        await send.value
+
+        #expect(vm.input == "caption\n\nnext draft")
+        #expect(vm.composerAttachments.map(\.fileName) == ["photo.jpg"])
+        #expect(Self.userRows(vm).isEmpty)
+    }
 }

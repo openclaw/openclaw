@@ -31,6 +31,7 @@ import {
   isSessionWorkStartInvalidatedError,
   SessionReplayAdmissionConflictError,
 } from "../../../config/sessions/work-start-error.js";
+import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -68,7 +69,11 @@ type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
 
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (entry.type === "custom_message") {
-    return entry.customType === "openclaw:turn-aborted";
+    return (
+      entry.customType === "openclaw:turn-aborted" ||
+      (entry.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE &&
+        entry.excludeFromContext === true)
+    );
   }
   if (entry.type !== "message") {
     return false;

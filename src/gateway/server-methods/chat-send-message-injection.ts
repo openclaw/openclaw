@@ -1,14 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  hasSessionAutoModelFallbackProvenance,
-  resolveAgentWorkspaceDir,
-} from "../../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
-import { resolveModelFallbackAvailability } from "../../agents/model-selection-config.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -108,13 +103,7 @@ export function createChatSendMessageInjectionStarter(params: {
   >;
   session: Pick<
     PreparedChatSendSession,
-    | "agentId"
-    | "cfg"
-    | "entry"
-    | "sessionKey"
-    | "storePath"
-    | "clientRunId"
-    | "resolvedSessionModel"
+    "agentId" | "cfg" | "entry" | "sessionKey" | "storePath" | "clientRunId"
   >;
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   turn: Pick<
@@ -136,8 +125,7 @@ export function createChatSendMessageInjectionStarter(params: {
   const rejectionMessage = activeSteer
     ? "active-only steering rejected; no fallback"
     : "chat steering rejected; falling back to follow-up dispatch";
-  const { agentId, cfg, entry, sessionKey, storePath, clientRunId, resolvedSessionModel } =
-    params.session;
+  const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
   params.sourceRef.input.steer = {
     retry: async (target, assertCurrent) => {
@@ -168,7 +156,7 @@ export function createChatSendMessageInjectionStarter(params: {
       params.assertCurrent?.();
       assertRetryCurrent?.();
     };
-    if (!target || isInternalTextSlashCommandTurn || !resolvedSessionModel) {
+    if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
@@ -276,21 +264,6 @@ export function createChatSendMessageInjectionStarter(params: {
             config: cfg,
             agentId,
             sessionEntry: entry,
-          }),
-          selectedRoute: resolvedSessionModel,
-          fallbackAvailability: resolveModelFallbackAvailability({
-            cfg,
-            agentId,
-            sessionKey,
-            selectedModel: resolvedSessionModel,
-            hasSessionModelOverride:
-              entry?.modelOverrideSource !== "default" &&
-              Boolean(entry?.modelOverride || entry?.providerOverride) &&
-              !hasLegacyAutoFallbackWithoutOrigin(entry),
-            modelOverrideSource:
-              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-            hasAutoFallbackProvenance: hasSessionAutoModelFallbackProvenance(entry),
-            modelSelectionLocked: entry?.modelSelectionLocked,
           }),
         },
       });

@@ -314,7 +314,19 @@ suite.define(() => {
             .locator("img")
             .first()
             .evaluate(async (image: HTMLImageElement) => {
-              await image.decode();
+              const preview = image.src;
+              try {
+                await image.decode();
+              } catch (error) {
+                if (
+                  image.src === preview ||
+                  !(error instanceof DOMException) ||
+                  error.name !== "EncodingError"
+                ) {
+                  throw error;
+                }
+                await image.decode();
+              }
               const canvas = document.createElement("canvas");
               canvas.width = 1;
               canvas.height = 1;

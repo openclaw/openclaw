@@ -284,6 +284,12 @@ export async function resolveRuntimePreferredSuppressedModel(
   return resolvePluginDynamicModelWithRegistry({ ...params, runtimeHooks });
 }
 
+export function isCatalogDerivedRuntimeRow(
+  model: { catalogReasoningEfforts?: boolean } | undefined,
+): boolean {
+  return model?.catalogReasoningEfforts === true;
+}
+
 export function shouldCompareProviderRuntimeResolvedModel(params: {
   provider: string;
   modelId: string;
@@ -373,7 +379,8 @@ export async function resolveModelWithPreparedRegistry(
   }
   if (
     explicitModel?.kind === "resolved" &&
-    !shouldCompareProviderRuntimeResolvedModel({ ...params, runtimeHooks })
+    !shouldCompareProviderRuntimeResolvedModel({ ...params, runtimeHooks }) &&
+    !isCatalogDerivedRuntimeRow(explicitModel.model)
   ) {
     return explicitModel.model;
   }

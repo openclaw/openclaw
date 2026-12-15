@@ -105,7 +105,7 @@ NODE
     return 1
   fi
 
-  # Outputs are consumed by the workflow step that sources this helper.
+
   # shellcheck disable=SC2034
   RELEASE_FILTER_LIVE_SUITE_FILTER="$live_suite_filter"
   # shellcheck disable=SC2034

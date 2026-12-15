@@ -92,6 +92,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/plugins/plugin-card.tsx":
     case "ui/src/pages/plugins/catalog-skeleton.tsx":
     case "ui/src/components/solid/middle-truncated.tsx":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
       return "plugin-catalog-runtime";
     case "ui/src/components/sandbox-host.ts":
     case "ui/src/components/mcp-app-security.ts":
@@ -103,6 +104,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
       return "route-controls-runtime";
+    case "ui/src/app/control-ui-environment-presentation.runtime.ts":
+      return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
@@ -165,7 +168,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
+    // Shared path helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
+    case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
@@ -184,7 +189,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
     case "ui/src/components/solid/sanitized-html.tsx":
@@ -301,19 +305,18 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-transcript-runtime";
     case "ui/src/pages/chat/chat-provider-review-controller.tsx":
       return "chat-provider-review";
+    case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
+    case "ui/src/i18n/locales/en-chat-command-results.ts":
+      return "chat-command-dispatch";
     case "ui/src/pages/chat/chat-send-delivery.runtime.ts":
     case "ui/src/pages/chat/chat-send-queue-runtime.ts":
     case "ui/src/pages/chat/chat-model-recovery.runtime.ts":
-    case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
-    case "ui/src/pages/chat/chat-pane-session-operations.ts":
-    case "ui/src/pages/chat/chat-pane-session-operations.runtime.ts":
       return "chat-interaction-runtime";
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
     case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
-    case "ui/src/pages/chat/components/chat-details-environment-body.tsx":
     case "ui/src/lib/session-context-report.ts":
-      return "chat-interaction-runtime";
+      return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":

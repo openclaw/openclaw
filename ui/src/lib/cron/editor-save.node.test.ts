@@ -302,7 +302,7 @@ it.each<
   [
     name: string,
     expr: string,
-    original: number,
+    original: number | undefined,
     exact: boolean,
     amount: string,
     expected: number | undefined,
@@ -310,6 +310,7 @@ it.each<
     unchanged?: boolean,
   ]
 >([
+  ["default hourly timing", "0 * * * *", undefined, false, "", 300_000, "15 * * * *"],
   ["disabling exact hourly timing", "0 * * * *", 0, false, "", 300_000],
   ["clearing a custom daily stagger", "0 7 * * *", 120_000, false, "", 0],
   ["changing the daily expression", "0 8 * * *", 120_000, false, "", undefined, "0 7 * * *"],
@@ -353,6 +354,9 @@ it.each<
         expected === undefined || expected === 0 ? "" : expected === 300_000 ? "5" : "45",
       staggerUnit: expected === 300_000 ? "minutes" : "seconds",
     });
+    if (originalExpr && !exact && !amount) {
+      expect(submittedSchedule).not.toHaveProperty("staggerMs");
+    }
     if (unchanged) {
       expect(submittedSchedule).toBeUndefined();
     }

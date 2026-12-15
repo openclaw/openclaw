@@ -62,22 +62,26 @@ describe("memory forget source removal", () => {
     };
   }
 
-  it("skips unselectable sources while preserving explicit file removals", async () => {
-    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
-    db.prepare(`INSERT INTO memory_index_sources (path, source, hash, mtime, size)
-      VALUES ('memory/retained.md', 'memory', 'retained', 1, 1)`).run();
-    const request = {
+  function indexRequest(databasePath: string, changedPath: string, sessionIds: string[] = []) {
+    return {
       kind: "forget-index-plan" as const,
       agentId: "main",
       databasePath,
       stateDir: h.stateDir,
-      changedPaths: ["MEMORY.md"],
+      changedPaths: [changedPath],
       removedPaths: [],
-      sessionIds: ["target"],
+      sessionIds,
       excludedSessionIds: [],
       entryKeys: [],
       corpusSnippets: [],
     };
+  }
+
+  it("skips unselectable sources while preserving explicit file removals", async () => {
+    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    db.prepare(`INSERT INTO memory_index_sources (path, source, hash, mtime, size)
+      VALUES ('memory/retained.md', 'memory', 'retained', 1, 1)`).run();
+    const request = indexRequest(databasePath, "MEMORY.md", ["target"]);
     expect(await readMemoryForgetIndexInWorker(request)).toMatchObject({
       chunks: [],
       sources: [],
@@ -97,18 +101,7 @@ describe("memory forget source removal", () => {
       source: "memory",
       text: "Unselected indexed detail.",
     });
-    const request = {
-      kind: "forget-index-plan" as const,
-      agentId: "main",
-      databasePath,
-      stateDir: h.stateDir,
-      changedPaths: ["memory/selected.md"],
-      removedPaths: [],
-      sessionIds: [],
-      excludedSessionIds: [],
-      entryKeys: [],
-      corpusSnippets: [],
-    };
+    const request = indexRequest(databasePath, "memory/selected.md");
     const execute = sqliteWorkerRuntime.executeSqliteQuerySync;
     const materializingRead = vi
       .spyOn(sqliteWorkerRuntime, "executeSqliteQuerySync")
@@ -144,18 +137,7 @@ describe("memory forget source removal", () => {
       throw error;
     }
 
-    const plan = await readMemoryForgetIndexInWorker({
-      kind: "forget-index-plan",
-      agentId: "main",
-      databasePath,
-      stateDir: h.stateDir,
-      changedPaths: ["memory/large.md"],
-      removedPaths: [],
-      sessionIds: [],
-      excludedSessionIds: [],
-      entryKeys: [],
-      corpusSnippets: [],
-    });
+    const plan = await readMemoryForgetIndexInWorker(indexRequest(databasePath, "memory/large.md"));
     expect(plan.chunks).toHaveLength(count);
     expect(plan.chunks[0]).toEqual({
       id: "large-0",

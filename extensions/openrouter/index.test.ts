@@ -102,8 +102,12 @@ function providerConfig<T>(openrouter: T) {
   return { models: { providers: { openrouter } } };
 }
 
-function dynamicContext(modelId: string) {
-  return { provider: "openrouter", modelId, modelRegistry: { find: vi.fn(() => null) } as never };
+function dynamicContext(modelId: string, preparedRow?: ReturnType<typeof runtimeModel>) {
+  return {
+    provider: "openrouter",
+    modelId,
+    modelRegistry: { find: vi.fn(() => preparedRow ?? null) } as never,
+  };
 }
 
 function doneStream() {
@@ -266,9 +270,14 @@ describe("openrouter provider hooks", () => {
     }
   });
 
-  it.each(["nitro", "floor:exacto"])(
-    "resolves :%s routing variants from the base catalog row",
-    async (suffix) => {
+  it.each([
+    { suffix: "nitro", prepared: false },
+    { suffix: "nitro", prepared: true },
+    { suffix: "floor:exacto", prepared: false },
+    { suffix: "floor:exacto", prepared: true },
+  ])(
+    "resolves :$suffix routing variants with prepared=$prepared from the base catalog row",
+    async ({ suffix, prepared }) => {
       loadedCapabilities.mockReset();
       loadCapabilities.mockClear();
       loadedCapabilities.mockImplementation((id: string) =>
@@ -284,7 +293,7 @@ describe("openrouter provider hooks", () => {
           : undefined,
       );
       const modelId = `openrouter/acme/vision-model:${suffix}`;
-      const context = dynamicContext(modelId);
+      const context = dynamicContext(modelId, prepared ? runtimeModel(modelId) : undefined);
 
       await provider.prepareDynamicModel?.(context);
       const model = provider.resolveDynamicModel?.(context);
@@ -332,6 +341,32 @@ describe("openrouter provider hooks", () => {
       contextWindow: 200_000,
       maxTokens: 64_000,
     });
+  });
+
+  it("keeps the prepared registry row when capabilities failed to load", async () => {
+    loadedCapabilities.mockReset();
+    loadedCapabilities.mockReturnValue(undefined);
+    const preparedRow = {
+      id: "acme/effort-model",
+      reasoning: true,
+      input: ["text", "image"],
+      compat: { supportedReasoningEfforts: ["high", "medium", "low"] },
+    };
+    const modelId = "acme/effort-model";
+
+    const withPreparedRow = provider.resolveDynamicModel?.({
+      provider: "openrouter",
+      modelId,
+      modelRegistry: { find: vi.fn(() => preparedRow) },
+    } as never);
+    expect(withPreparedRow).toBeUndefined();
+
+    const withoutPreparedRow = provider.resolveDynamicModel?.({
+      provider: "openrouter",
+      modelId,
+      modelRegistry: { find: vi.fn(() => null) },
+    } as never);
+    expect(withoutPreparedRow).toMatchObject({ id: modelId, api: "openai-completions" });
   });
 
   it.each([

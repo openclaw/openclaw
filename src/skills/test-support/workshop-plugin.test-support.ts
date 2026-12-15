@@ -4,7 +4,6 @@ import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../../plugins/test-helpers/vitest-plugin-host-graph.js";
 
-/** The config with the bundled skill-workshop plugin enabled; Vitest runs with plugins off. */
 function withWorkshopPlugin(config: OpenClawConfig = {}): OpenClawConfig {
   const allow = config.plugins?.allow;
   return {
@@ -17,19 +16,10 @@ function withWorkshopPlugin(config: OpenClawConfig = {}): OpenClawConfig {
   };
 }
 
-/**
- * Gives the skill-workshop plugin the real loader or an in-process Gateway loads this test's
- * core module graph and its checkout source. Returns the restore, so `beforeAll` can take it.
- */
 export async function shareCoreWithWorkshopPluginForTest(): Promise<() => void> {
   return await shareVitestModuleGraphWithBundledPlugin("skill-workshop");
 }
 
-/**
- * Loads and activates the bundled skill-workshop plugin through the real loader, so its tool,
- * prompt guidance, hooks, /learn contribution, CLI and Gateway methods serve the test like a
- * Gateway's startup load does. Call the returned reset in afterEach/afterAll.
- */
 export async function activateWorkshopPluginForTest(
   config: OpenClawConfig = {},
   workspaceDir?: string,

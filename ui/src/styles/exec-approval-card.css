@@ -111,7 +111,6 @@
   color: var(--warn);
 }
 
-
 .exec-approval-card--command {
   gap: 10px;
   padding: 14px 16px;
@@ -417,7 +416,6 @@
   inset: 0;
   margin: auto;
 }
-
 
 .exec-approval-card.exec-approval-card--mobile {
   min-height: 36px;

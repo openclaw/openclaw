@@ -29,6 +29,7 @@ import {
 } from "./chat-application-context.test-support.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
@@ -84,7 +85,7 @@ describe("chat pane retained presentation", () => {
   it.each(["hidden", "frame", "no-frame"] as const)(
     "keeps session publications current during %s presentation",
     async (presentation) => {
-      const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
+      const { pane, state } = createPaneWithRequest(makeRequestMock());
       pane.presented = presentation !== "hidden";
       if (presentation === "no-frame") {
         vi.stubGlobal("requestAnimationFrame", undefined);
@@ -404,7 +405,9 @@ describe("chat pane header state", () => {
   ])("does not resurrect a reveal failure after $name", async ({ retire }) => {
     const revealed = createDeferred<{ ok: false; error: string }>();
     const request = vi.fn(() => revealed.promise);
-    const { pane, state } = createPaneWithRequest(request);
+    const { pane, state } = createPaneWithRequest(
+      makeRequestMock({ "sessions.files.reveal": request }),
+    );
     pane.handleHeaderMenuAction("reveal", workspaceSession, "/src/openclaw", null);
     await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
     retire(pane);
