@@ -140,6 +140,54 @@ describePosix("native hosted merge handoff", () => {
   });
 });
 
+describePosix("reviewed-head GitHub handoff", () => {
+  let f: Fixture;
+
+  beforeAll(() => {
+    f = createMainRefreshFixture(tempDirs.make("openclaw-pr-reviewed-head-"));
+    delete f.env.OPENCLAW_TESTBOX;
+    f.env.OPENCLAW_PR_GATES_REMOTE = "github";
+    observe(f, () => f.run("prepare-run"));
+  });
+
+  it.each(["stale", "pending", "BLOCKED", "BEHIND", "queue", "auto"])(
+    "refuses %s before intent or dispatch",
+    (fault) => {
+      f.configure({
+        requiredChecks: fault === "pending" ? "pending" : "pass",
+        metadata: {
+          ...f.metadata,
+          mergeStateStatus: fault === "BLOCKED" || fault === "BEHIND" ? fault : "CLEAN",
+          isMergeQueueEnabled: fault === "queue",
+        },
+      });
+      const head = fault === "stale" ? f.sameTreeHead : f.head;
+      const args = ["merge-run", "42", "--reviewed-head", head];
+      if (fault === "auto") {
+        args.push("--auto-merge");
+      }
+      const { events } = observe(f, () => f.run(args), fault === "auto" ? 2 : 1);
+      expect(events.some((event) => isGraphqlMerge(event) || isMerge(event))).toBe(false);
+      expectNoIntent(f);
+    },
+  );
+
+  it("submits only one immediate pinned squash once the reviewed head passes", () => {
+    f.configure({ requiredChecks: "pass", metadata: f.metadata });
+    const { events } = observe(f, () => f.run(["merge-run", "42", "--reviewed-head", f.head]));
+    expect(events.filter(isGraphqlMerge)).toHaveLength(1);
+    expect(events.some(isMerge)).toBe(false);
+    expect(outcomeRecord(f)).toMatchObject({ head: f.head, route: "immediate", phase: "complete" });
+    const retry = observe(
+      f,
+      () => f.run(["merge-run", "42", "--reviewed-head", f.sameTreeHead]),
+      1,
+    );
+    expect(retry.output).toContain("retained attempt does not match");
+    expect(retry.events.some((event) => isGraphqlMerge(event) || isMerge(event))).toBe(false);
+  });
+});
+
 describePosix("native pending GitHub merge handoff", () => {
   let f: ReturnType<typeof createMainRefreshFixture>;
   let pendingGates: string;

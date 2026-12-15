@@ -257,11 +257,12 @@ merge_verify() {
     return 2
   fi
   local pr="$1" options="$2" replacement_head auto_merge_requested qualified_refusal
-  local qualified_stale_head_retirement qualified_immediate_recovery json
+  local qualified_stale_head_retirement qualified_immediate_recovery reviewed_head json
   if ! printf '%s\n' "$options" | jq -e '
     type == "object" and
-    (keys - ["qualifiedStaleHeadRetirement","qualifiedImmediateRecovery"]) ==
+    (keys - ["qualifiedStaleHeadRetirement","qualifiedImmediateRecovery","reviewedHead"]) ==
       ["autoMergeRequested","observation","qualifiedRefusal","replacementHead"] and
+    (if has("reviewedHead") then (.reviewedHead | type == "string") else true end) and
     (.replacementHead | type == "string") and (.autoMergeRequested | type == "boolean") and
     (.qualifiedRefusal | type == "boolean") and
     (if has("qualifiedStaleHeadRetirement") then (.qualifiedStaleHeadRetirement | type == "boolean") else true end) and
@@ -271,6 +272,7 @@ merge_verify() {
     echo "Invalid merge verification options: require replacementHead, autoMergeRequested, qualifiedRefusal, and observation." >&2
     return 2
   fi
+  reviewed_head=$(jq -r '.reviewedHead // ""' <<< "$options") || return 1
   replacement_head=$(printf '%s\n' "$options" | jq -r .replacementHead) || return 1
   auto_merge_requested=$(printf '%s\n' "$options" | jq -r .autoMergeRequested) || return 1
   qualified_refusal=$(printf '%s\n' "$options" | jq -r .qualifiedRefusal) || return 1
@@ -300,6 +302,10 @@ merge_verify() {
   # shellcheck disable=SC1091
   source .local/prep.env || return 1
   if [ "${GATES_MODE:-}" = remote_crabbox_aws ]; then MERGE_TRANSPORT=graphql; fi
+  if [ -n "$reviewed_head" ] && { [ "$reviewed_head" != "$PREP_HEAD_SHA" ] || [ "${GATES_MODE:-}" != github_pending ]; }; then
+    echo "Reviewed head requires matching GitHub preparation; refresh review, proof and preparation after a push." >&2
+    return 1
+  fi
   local github_pending=false
   if [ "${MERGE_USE_PRIOR_CI_ADMIN:-false}" = true ] &&
     { [ "${GATES_MODE:-}" != github_pending ] || [ "${HOSTED_GATES_TARGET_HEAD_SHA:-}" != "$PREP_HEAD_SHA" ]; }; then
@@ -308,7 +314,7 @@ merge_verify() {
   fi
   if [ "${GATES_MODE:-}" = github_pending ] && [ "${MERGE_USE_PRIOR_CI_ADMIN:-false}" != true ]; then
     if { [ "$qualified_refusal" != true ] && [ "$qualified_immediate_recovery" != true ] &&
-      { [ "$auto_merge_requested" != true ] ||
+      { { [ "$auto_merge_requested" != true ] && [ -z "$reviewed_head" ]; } ||
         { [ -n "$replacement_head" ] && [ "$qualified_stale_head_retirement" != true ]; }; }; } ||
       { [ "$qualified_stale_head_retirement" = true ] &&
         { [ "$auto_merge_requested" != true ] || [ -z "$replacement_head" ]; }; } ||
@@ -316,7 +322,7 @@ merge_verify() {
         { [ "$auto_merge_requested" = true ] || [ -n "$replacement_head" ]; }; } ||
       [ "${HOSTED_GATES_TARGET_HEAD_SHA:-}" != "$PREP_HEAD_SHA" ] ||
       [ "${MERGE_TRANSPORT:-graphql}" != graphql ]; then
-      echo "Deferred GitHub gates require --auto-merge at the exact prepared head or qualified recovery." >&2
+      echo "Deferred GitHub gates require --auto-merge or --reviewed-head at the exact prepared head or qualified recovery." >&2
       return 1
     fi
     github_pending=true
@@ -440,7 +446,7 @@ merge_verify() {
   fi
 
   if [ "$pending_required" -gt 0 ] && [ "${MERGE_USE_PRIOR_CI_ADMIN:-false}" != true ] &&
-    { [ "$github_pending" != true ] || [ "$qualified_refusal" = true ] || [ "$qualified_immediate_recovery" = true ]; }; then
+    { [ "$github_pending" != true ] || [ -n "$reviewed_head" ] || [ "$qualified_refusal" = true ] || [ "$qualified_immediate_recovery" = true ]; }; then
     echo "Required checks are still pending."
     exit 1
   fi
@@ -656,6 +662,7 @@ merge_run() {
   local refused_fork_source="" fork_source=""
   local retired_auto_admin=false stale_admin_head=false qualified_immediate_recovery=false
   local MERGE_REQUIRED_CHECKS_PASSED=false
+  local reviewed_head="${14:-}"
   local retain_resources="${13:-false}" retention_resources="" retention_reader=retention-select default_fork_proof=""
   local retention_fork_proof="" MERGE_RETENTION_SYNC_REQUIRED=false
   local MERGE_REFUSAL_DIRECTORY=""
@@ -789,11 +796,17 @@ merge_run() {
   elif [ -n "$refusal_directory" ]; then
     merge_outcome_stop "pre-dispatch qualification requires explicit operator recovery"; return 1
   elif [ -n "$MERGE_OUTCOME_OID" ]; then
+    if [ -n "$reviewed_head" ] && ! jq -e --arg head "$reviewed_head" '
+      .head == $head and .route == "immediate" and .method == "squash"
+    ' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+      merge_outcome_stop "retained attempt does not match the reviewed immediate squash; reconcile it separately"
+      return 1
+    fi
     # Reconciliation needs neither the old worktree nor its prepare artifacts.
     merge_outcome_resume "$pr"
     return
   fi
-  if [ -n "$recovery_record" ] || [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] || [ "${OPENCLAW_PR_MERGE_METHOD:-squash}" != squash ]; then
+  if [ -n "$reviewed_head$recovery_record" ] || [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] || [ "${OPENCLAW_PR_MERGE_METHOD:-squash}" != squash ]; then
     MERGE_TRANSPORT=graphql
   elif [ "$retain_resources" = true ] && jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null; then
     local entry_head
@@ -916,11 +929,11 @@ merge_run() {
   validate_review_artifact_data || return 1
   require_prepared_review "$pr" || return 1
   local verify_options
-  verify_options=$(jq -cn --arg replacementHead "$replacement_head" \
+  verify_options=$(jq -cn --arg reviewedHead "$reviewed_head" --arg replacementHead "$replacement_head" \
     --argjson autoMergeRequested "$auto_merge_requested" --argjson observation "$MERGE_ENTRY_OBSERVATION" \
     --argjson qualifiedRefusal "$qualified_refusal" --argjson qualifiedStaleHeadRetirement "$stale_admin_head" \
     --argjson qualifiedImmediateRecovery "$qualified_immediate_recovery" \
-    '{replacementHead:$replacementHead,autoMergeRequested:$autoMergeRequested,qualifiedRefusal:$qualifiedRefusal,qualifiedStaleHeadRetirement:$qualifiedStaleHeadRetirement,qualifiedImmediateRecovery:$qualifiedImmediateRecovery,observation:$observation}') || return 1
+    '{reviewedHead:$reviewedHead,replacementHead:$replacementHead,autoMergeRequested:$autoMergeRequested,qualifiedRefusal:$qualifiedRefusal,qualifiedStaleHeadRetirement:$qualifiedStaleHeadRetirement,qualifiedImmediateRecovery:$qualifiedImmediateRecovery,observation:$observation}') || return 1
   merge_verify "$pr" "$verify_options" || return 1
   MERGE_ENTRY_OBSERVATION="$PR_HEAD_OBSERVATION"
   # shellcheck disable=SC1091
@@ -1016,7 +1029,7 @@ merge_run() {
       admission_start=$admission_observed_at; admission_deadline=$((admission_start + 60))
     fi
     if [ "$MERGE_TRANSPORT" = rest ] && [ "$MERGE_PRIOR_CI_REST_OBSERVATION" = false ] &&
-      { [ "$merge_method" != squash ] || [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; }; then
+      { [ -n "$reviewed_head" ] || [ "$merge_method" != squash ] || [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; }; then
       merge_outcome_stop "REST fallback supports ordinary immediate squash only; auto, queue, and admin routes require GraphQL"
       return 1
     fi
@@ -1103,7 +1116,13 @@ merge_run() {
     fi
     merge_body_snapshot=$(snapshot_merge_body "$merge_body_file") || return 1
   fi
-  if [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; then
+  if [ -n "$reviewed_head" ]; then
+    if [ "$reviewed_head" != "$PREP_HEAD_SHA" ] || [ "$MERGE_REQUIRED_CHECKS_PASSED" != true ] ||
+      ! jq -e '.pr | .isMergeQueueEnabled == false and .mergeable == "MERGEABLE" and .mergeStateStatus == "CLEAN"' <<< "$MERGE_OBSERVATION" >/dev/null; then
+      merge_outcome_stop "reviewed-head landing requires passing checks and MERGEABLE/CLEAN without a merge queue; refresh proof if the head moves"
+      return 1
+    fi
+  elif [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; then
     route="admin"
     merge_args=(--admin "${merge_args[@]}")
   elif [ "$(printf '%s\n' "$MERGE_OBSERVATION" | jq -r .pr.isMergeQueueEnabled)" = true ]; then
@@ -1206,7 +1225,7 @@ merge_run() {
     if [ "$MERGE_PRIOR_CI_REST_OBSERVATION" = true ]; then
       [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] && [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = false ] &&
         [ "$route" = admin ] && [ "$merge_method" = squash ] && [ "$auto_merge_requested" = false ] || return 1
-    elif [ "$merge_method" != squash ] || [ "$route" != immediate ] ||
+    elif [ -n "$reviewed_head" ] || [ "$merge_method" != squash ] || [ "$route" != immediate ] ||
       [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ]; then
       merge_outcome_stop "REST fallback supports ordinary immediate squash only; auto, queue, and admin routes require GraphQL"
       return 1

@@ -68,6 +68,8 @@ scripts/pr review-artifacts-init <pr>
 scripts/pr review-validate-artifacts <pr>
 # Local review complete → submit with enforced GitHub gates.
 env -u OPENCLAW_TESTBOX OPENCLAW_PR_GATES_REMOTE=github scripts/pr prepare-run <pr>
+# Moving contributor branch or approval limited to one SHA: wait for checks, then use
+# scripts/pr merge-run <pr> --reviewed-head <reviewed-published-sha> INSTEAD of auto-merge.
 scripts/pr merge-run <pr> --auto-merge
 ```
 
@@ -79,6 +81,7 @@ scripts/pr merge-run <pr> --auto-merge
 - Preparation binds pending gates to head, no success stamps/separate scheduled Testbox proof. Merge submits one pinned squash/auto-merge; known failed required checks reject absent admin exception. GitHub waits for `openclaw/ci-gate` (CI + applicable security review) + required reviews. Clean mergeable PR, or UNSTABLE with only superseded same-lane runs non-passing (watcher GREEN), lands immediately.
 - Stay active through publication/review/CI/accepted auto-merge until verified merge + closeout, user pause, or concrete user-input blocker. One watcher/owner; exact PR head/checks/mergeability every two to three minutes, narrow JSON. No tight loops/repeated unchanged updates. Remote change → `merge-run` reconciliation. Watcher timeout ends observation, not task; collect result, investigate, continue/supported successor under same authority. Honor user time limits/pauses/cancellations; no automatic retry instead.
 - Follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures). Identify infrastructure cause before recovery. Head change requires fresh review, preparation and CI. Recover any accepted or uncertain request before replacement.
+- Never arm auto-merge on a moving contributor branch, including same-repository branches. Use `--reviewed-head` with the full published SHA covered by review and proof, not a freshly queried tip. Wait for passing checks and a CLEAN projection; do not switch to auto-merge or a queue if blocked. After a push, refresh review, preparation and exact-head CI; repeat affected smoke tests for material changes.
 - GitHub's head precondition applies at submission only; collaborator push may retain auto-merge. Pushed head merged → `merge-recover ... --merged-head <SHA>` ([recovery](landing-recovery.md)); changed head ≠ originally approved head.
 
 Completed hosted evidence specifically needed:
