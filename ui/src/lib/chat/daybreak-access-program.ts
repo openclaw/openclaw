@@ -1,22 +1,26 @@
 import type { CyberAccessProgram } from "../../api/types.ts";
 
-/** A model switch keeps Daybreak on: store the destination's program unless it is already stored. */
+const CYBER_ACCESS_PROGRAM_DOWNGRADES: Record<CyberAccessProgram, readonly CyberAccessProgram[]> = {
+  standard: [],
+  daybreak_blue: ["standard"],
+  daybreak_red: ["daybreak_blue", "standard"],
+};
+
+/** Reconcile compatible or lower Access only. Higher Access requires an explicit selection. */
 export function resolveDaybreakModelSwitch(
-  programs: readonly CyberAccessProgram[],
+  programs: readonly CyberAccessProgram[] | undefined,
   current: CyberAccessProgram | undefined,
   stored: CyberAccessProgram | undefined,
-) {
-  const selectedDaybreak = current === "standard" ? undefined : current;
-  const standardAvailable = programs.includes("standard");
-  // Leave Daybreak off on destinations that still offer Standard.
-  if (selectedDaybreak === undefined && standardAvailable) {
+): CyberAccessProgram | undefined {
+  if (programs === undefined || current === undefined) {
     return undefined;
   }
-
-  const next =
-    selectedDaybreak && programs.includes(selectedDaybreak)
-      ? selectedDaybreak
-      : (programs.find((value) => value !== "standard") ??
-        (standardAvailable ? "standard" : undefined));
-  return next !== stored ? next : undefined;
+  const supported: readonly CyberAccessProgram[] = programs.length === 0 ? ["standard"] : programs;
+  const next = supported.includes(current)
+    ? current
+    : CYBER_ACCESS_PROGRAM_DOWNGRADES[current].find((program) => supported.includes(program));
+  if (next === stored || (current === "standard" && stored === undefined)) {
+    return undefined;
+  }
+  return next;
 }

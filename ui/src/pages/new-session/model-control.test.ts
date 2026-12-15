@@ -827,7 +827,7 @@ it.each(["configured", null, "last-used"] as const)(
   },
 );
 
-it("submits the advertised Daybreak variant rather than an incompatible saved preference", async () => {
+it("preserves saved Blue when only Red is advertised", async () => {
   const model: ModelCatalogEntry = {
     ...luna,
     availableAccessPrograms: { cyber: ["daybreak_red"] },
@@ -840,10 +840,10 @@ it("submits the advertised Daybreak variant rather than an incompatible saved pr
   });
   await control.metadataRead;
   await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
-  expect(control.accessProgramForSubmission()).toBe("daybreak_red");
+  expect(control.accessProgramForSubmission()).toBe("daybreak_blue");
   expect(
     control.renderProps({ context, agentId: "main", agent, sending: false }).requestedAccessProgram,
-  ).toBe("daybreak_red");
+  ).toBe("daybreak_blue");
 });
 
 it.each([undefined, "daybreak_blue"] as const)(

@@ -90,7 +90,7 @@ export function resolveDraftAccessProgram(
     : resolveDraftDefaultModelTarget(params);
   const selected = params.requested ?? target?.entry?.cyberAccessProgramDefault;
   const programs = target?.entry?.availableAccessPrograms?.cyber;
-  return (programs && resolveDaybreakModelSwitch(programs, selected, selected)) ?? selected;
+  return resolveDaybreakModelSwitch(programs, selected, selected) ?? selected;
 }
 
 export function resolveDraftModelControls(params: {
