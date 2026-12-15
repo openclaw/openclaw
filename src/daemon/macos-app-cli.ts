@@ -54,18 +54,18 @@ export function macosAppCliDispatch(
   dirs: readonly string[],
 ) {
   const state = resolveGatewayStateDir(env);
-  const bin = path.join(state, "bin");
+  const sibling = path.join(path.dirname(process.execPath), "openclaw");
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
   const entry = fs.realpathSync.native(path.join(root, "openclaw.mjs"));
   const matches = [cli.script, ...cli.previous]
     .map((script) => `printf '%s' ${quote(script)} | /usr/bin/cmp -s - "$profile"`)
     .join(" || ");
-  return `profile=${quote(path.join(bin, "openclaw"))}
+  return `profile=${quote(path.join(state, "bin/openclaw"))}
 use_profile_cli() {
   if [ "$cli" -ef "$profile" ]; then return 0; fi
-  [ "\${cli%/*}" -ef ${quote(path.dirname(process.execPath))} ] || return 1
+  [ "$cli" -ef ${quote(sibling)} ] || return 1
   for dir in ${dirs.map(quote).join(" ")}; do
-    [ "$dir" -ef ${quote(bin)} ] && return 0
+    [ "$dir/openclaw" -ef "$profile" ] && return 0
   done
   return 1
 }
