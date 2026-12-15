@@ -266,24 +266,35 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   );
   createInvite.mockImplementation((await realInvites()).createInvite);
   const { source, menu, publishEvent } = invitation(client);
+  const requestPeople = vi.fn(async (): Promise<UsersMentionableResult> => ({
+    users: [],
+    truncated: false,
+  }));
+  requestPeople.mockResolvedValueOnce({
+    users: [{ profileId: "placeholder-dana", displayName: "Dana", online: false }],
+    truncated: false,
+  });
   const done = showMentionInviteDialog({
     source,
     menu,
     email: "dana@example.test",
-    requestPeople: async () => ({ users: [], truncated: false }),
+    requestPeople,
   });
   const changed = () =>
     publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
   const url = () => document.querySelector(".ocid-access__url")?.textContent;
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
-  await vi.waitFor(() => expect(url()).toBeTruthy());
+  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  button("Mention them")!.focus();
+  expect(url()).toBeTruthy();
   const original = url();
   const open = vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
     throw new DOMException("Temporary device read failure", "UnknownError");
   });
   changed();
   await vi.waitFor(() => expect(button("Update list")).toBeDefined());
+  expect(document.activeElement?.closest(".chat-mention-invite__card")).not.toBeNull();
   expect(url()).toBeUndefined();
   expect(button("Retry")).toBeUndefined();
   const update = button("Update list")!;

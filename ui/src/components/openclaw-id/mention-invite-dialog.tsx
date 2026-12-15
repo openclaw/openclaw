@@ -148,6 +148,12 @@ export function showMentionInviteDialog(params: {
         roles()[0];
       const host = createAccessHost(context, lifetime.signal);
       let observer: ReturnType<typeof observePeople>;
+      const suspendOwnerActions = () => {
+        if (document.activeElement === retryButton || document.activeElement === mentionButton) {
+          heading?.focus();
+        }
+        setOwnerBrowser(null);
+      };
       const connected = () => {
         const { client, phase, selfUser } = gateway.snapshot;
         if (
@@ -165,10 +171,7 @@ export function showMentionInviteDialog(params: {
           return false;
         }
         if (phase !== "connected" || !selfUser || !client.recoveryScopeReady) {
-          if (document.activeElement === retryButton || document.activeElement === mentionButton) {
-            heading?.focus();
-          }
-          setOwnerBrowser(null);
+          suspendOwnerActions();
           return false;
         }
         return true;
@@ -200,10 +203,11 @@ export function showMentionInviteDialog(params: {
           const resume = latest(ownerBrowser) === null;
           setLink(next);
           setPeopleState(ownerError ?? null);
-          setOwnerBrowser(ownerError ? null : Boolean(own));
           if (ownerError) {
+            suspendOwnerActions();
             return;
           }
+          setOwnerBrowser(Boolean(own));
           peopleCurrent = isCurrent;
           if (invite?.publication === "ready") {
             if (
