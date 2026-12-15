@@ -38,7 +38,7 @@ export function renderUpdateAdmissionRefusal(reason: unknown): string | undefine
     case "host-owned-install":
       return "The update didn’t start. Update OpenClaw through the app or deployment that manages this installation.";
     case "immutable-native-updater-required":
-      return "The update didn’t start. Ask the installation owner to run `openclaw update` as root on the Gateway host, outside the Gateway service.";
+      return "The update didn’t start. Ask the installation owner to run `openclaw update` as root on the Gateway host, outside the Gateway service. Without explicitly enabled activation, the command prepares the release but doesn’t switch versions.";
     default:
       return undefined;
   }

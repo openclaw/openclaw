@@ -312,7 +312,7 @@ it.each([
   ],
   [
     "immutable-native-updater-required",
-    "The update didn’t start. Ask the installation owner to run `openclaw update` as root on the Gateway host, outside the Gateway service.",
+    "The update didn’t start. Ask the installation owner to run `openclaw update` as root on the Gateway host, outside the Gateway service. Without explicitly enabled activation, the command prepares the release but doesn’t switch versions.",
   ],
 ] as const)(
   "explains the typed pre-run refusal %s without offering a report",

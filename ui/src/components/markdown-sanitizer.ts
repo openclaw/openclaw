@@ -394,7 +394,7 @@ export function normalizeDocsRootHref(href: string): string {
   const segments = pathSegments(pathname);
   const [root, subpath] = segments;
   if (root === "plugins" && DOCS_PLUGIN_SECTIONS.has(subpath ?? "")) {
-    return url.href;
+    return isMountedUpdatesHref(trimmed) ? href : url.href;
   }
   if (!DOCS_SHORTLINK_PATHS.has(pathname) && !DOCS_ROOT_SEGMENTS.has(root ?? "")) {
     return href;

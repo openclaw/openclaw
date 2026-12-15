@@ -228,6 +228,30 @@ it.each(["completed", "streaming"] as const)(
   },
 );
 
+it.each(["Open Updates", "Check Settings → Updates in the Control UI"] as const)(
+  "keeps %s on the exact Updates route at a plugin-docs mount",
+  (label) => {
+    const source = [
+      `[${label}](/plugins/hooks/settings/updates)`,
+      "[Plugin docs](/plugins/hooks)",
+      "[Other mount](/plugins/reference/settings/updates)",
+      "[File](/plugins/hooks/settings/updates.txt)",
+    ].join(" ");
+    const fragment = withControlUiBasePath("/plugins/hooks", () => render(source));
+    expect(fileLinks(fragment).map((node) => node.dataset.filePath)).toEqual([
+      "/plugins/hooks/settings/updates.txt",
+    ]);
+    expect(
+      Array.from(fragment.querySelectorAll("a[href]"), (node) => node.getAttribute("href")),
+    ).toEqual([
+      "/plugins/hooks/settings/updates",
+      "https://docs.openclaw.ai/plugins/hooks",
+      "https://docs.openclaw.ai/plugins/reference/settings/updates",
+    ]);
+    expect(fragment.querySelector("a[data-app-route]")?.textContent).toBe(label);
+  },
+);
+
 it("scopes authored relative file links to document readers without changing message links", () => {
   const source = [
     "[Evidence](evidence/log.md#details)",
