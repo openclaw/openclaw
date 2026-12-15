@@ -129,9 +129,14 @@ it.each(["start", "connect", "plugins"])(
 describe("startup config requests", () => {
   afterEach(() => document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE));
 
-  it.each([false, true])(
-    "waits for a device credential on bootstrap (embedded: %s)",
-    async (embedded) => {
+  it.each([
+    { embedded: false, rejectBootstrap: false },
+    { embedded: true, rejectBootstrap: false },
+    { embedded: false, rejectBootstrap: true },
+    { embedded: true, rejectBootstrap: true },
+  ])(
+    "waits for a device credential on bootstrap (embedded: $embedded, terminal rejection then manual retry: $rejectBootstrap)",
+    async ({ embedded, rejectBootstrap }) => {
       window.history.replaceState({}, "", "/focus/terminal#bootstrapToken=fixture-bootstrap");
       if (embedded) {
         document.documentElement.setAttribute(
@@ -155,18 +160,52 @@ describe("startup config requests", () => {
       });
       await startDocument();
       expect(fetchMock).not.toHaveBeenCalled();
-      if (embedded) {
-        expect(runtime!.context.config.current.serverVersion).toBe("embedded");
+      const { gateway, config } = runtime!.context;
+      const initial = connections[0]!;
+      expect(initial.bootstrapToken).toBe("fixture-bootstrap");
+      expect(config.current.serverVersion).toBe(embedded ? "embedded" : null);
+      if (rejectBootstrap) {
+        initial.onClose?.({
+          code: 4008,
+          reason: "connect failed",
+          willRetry: false,
+          error: {
+            code: "INVALID_REQUEST",
+            message: "bootstrap token invalid",
+            details: { code: ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID },
+          },
+        });
+        expect(gateway.snapshot).toMatchObject({
+          phase: "stopped",
+          lastErrorCode: ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID,
+        });
+        expect(gateway.connection.bootstrapToken).toBe("");
+        expect(config.current.serverVersion).toBe(embedded ? "embedded" : null);
+        expect(connections).toHaveLength(1);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        gateway.connect({
+          gatewayUrl: gateway.connection.gatewayUrl,
+          token: "fixture-retry",
+          password: "",
+        });
+        expect(connections[1]!.token).toBe("fixture-retry");
+        expect(connections[1]!.bootstrapToken).toBeUndefined();
+        initial.onHello?.(hello);
+        expect(gateway.snapshot.phase).toBe("connecting");
+        expect(fetchMock).not.toHaveBeenCalled();
       }
-      connections[0]!.onHello?.(hello);
-      await expect.poll(() => runtime!.context.config.current.serverVersion).toBe("connected");
+      connections.at(-1)!.onHello?.(hello);
+      await expect.poll(() => config.current.serverVersion).toBe("connected");
+      expect(gateway.snapshot.phase).toBe("connected");
+      expect(connections).toHaveLength(rejectBootstrap ? 2 : 1);
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(fetchMock.mock.calls[0]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
       expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("Authorization")).toBe(
         "Bearer fixture-device",
       );
-      runtime!.context.gateway.connect();
-      connections[1]!.onHello?.(hello);
+      gateway.connect();
+      connections.at(-1)!.onHello?.(hello);
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(fetchMock.mock.calls[1]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
     },
