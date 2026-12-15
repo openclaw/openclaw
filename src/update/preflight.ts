@@ -32,17 +32,13 @@ export async function systemdPinRefusal(prefix: string, env: NodeJS.ProcessEnv) 
     process.platform === "linux"
       ? await readSystemdServiceCommandLocation(env).catch(ignoreNonCleanupCommandError)
       : undefined;
-  if (location?.kind !== "command") {
-    return undefined;
-  }
-  const pinned = await findPinnedGatewayReleaseEntry(
-    location.command,
-    path.join(prefix, "releases"),
-  );
-  return pinned
+  const command = location?.kind === "command" ? location.command : undefined;
+  const pinned =
+    command && (await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases")));
+  return command && pinned
     ? refuse(
         "service-pins-release",
-        `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+        `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
       )
     : undefined;
 }
