@@ -26,6 +26,12 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import {
+  hasNonzeroUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  type UsageLike,
+} from "../../usage.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -72,6 +78,7 @@ export type CheckpointSource = {
 };
 
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+  usage?: UsageLike;
   historyDropped?: boolean;
 };
 export type CheckpointRequest = (
@@ -558,6 +565,7 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
+  recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
   const previous =
@@ -643,10 +651,18 @@ export async function runCheckpointCompaction(params: {
         ["cold", params.cold],
         ["second cold", params.cold],
       ] as const);
-  for (const [variant, request] of attempts) {
-    if (!request) {
+  for (const [variant, summarize] of attempts) {
+    if (!summarize) {
       continue;
     }
+    const request: CheckpointRequest = async (...args) => {
+      const reply = await summarize(...args);
+      const { usage } = reply;
+      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+        params.recordUsage?.(usage);
+      }
+      return reply;
+    };
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
       hasRequestFailure ||= attempt.requestFailed;

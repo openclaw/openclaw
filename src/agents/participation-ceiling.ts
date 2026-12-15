@@ -102,13 +102,13 @@ export function participationAllowsTool(ceiling: ParticipationCeiling, name: str
   return filterParticipationTools([{ name }], ceiling).length === 1;
 }
 
-export type ParticipationToolRefusal = {
+type ParticipationToolRefusal = {
   readonly status: "requestable" | "not_grantable";
   readonly tool: string;
   readonly sessionKey: string;
 };
 
-export function resolveParticipationToolRefusal(
+function resolveParticipationToolRefusal(
   ceiling: ParticipationCeiling,
   tool: string,
 ): ParticipationToolRefusal {
@@ -119,7 +119,7 @@ export function resolveParticipationToolRefusal(
   };
 }
 
-export function formatParticipationToolRefusal(refusal: ParticipationToolRefusal): string {
+function formatParticipationToolRefusal(refusal: ParticipationToolRefusal): string {
   return refusal.status === "not_grantable"
     ? `${refusal.tool} is not available to invited session participants, and the session creator cannot grant it. Do not retry ${refusal.tool}; continue without it.`
     : `${refusal.tool} is outside this participant's access to the session. The session creator can grant it; until then, do not retry ${refusal.tool}. Tell the participant what you would use it for.`;

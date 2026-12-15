@@ -35,7 +35,7 @@ it.each([
 });
 
 describe.skipIf(process.platform === "win32")("CI browser and grep setup", () => {
-  it.each([true, false])("reuses runner rg=%s and refuses corrupt downloads", (installed) => {
+  it.each(["15.2.0", "14.1.1", undefined])("checks runner rg %s against the CI pin", (version) => {
     const root = tempDirs.make("openclaw-grep-setup-");
     const bin = path.join(root, "bin");
     mkdirSync(bin);
@@ -62,8 +62,14 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
       '#!/bin/bash\nwhile [[ "$1" != "--output" ]]; do shift; done\nshift\nprintf corrupt > "$1"\n',
       { mode: 0o755 },
     );
-    if (installed) {
-      writeFileSync(path.join(bin, "rg"), "#!/bin/bash\necho existing-rg\n", { mode: 0o755 });
+    if (version) {
+      writeFileSync(
+        path.join(bin, "rg"),
+        `#!/bin/bash\necho 'ripgrep ${version} (rev fixture)'\n`,
+        {
+          mode: 0o755,
+        },
+      );
     }
     const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", ripgrep.runs.steps[0].run], {
       encoding: "utf8",
@@ -76,9 +82,9 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
         GITHUB_PATH: githubPath,
       },
     });
-    if (installed) {
+    if (version === "15.2.0") {
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain("existing-rg");
+      expect(result.stdout).toContain("ripgrep 15.2.0 (rev fixture)");
     } else {
       expect(result.status).not.toBe(0);
       expect(result.stdout + result.stderr).toContain("FAILED");
