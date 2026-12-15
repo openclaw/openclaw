@@ -142,6 +142,10 @@ export function createComposerKeyDownHandler({
 
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && props.onHistoryKeydown) {
       const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+      if (event.key === "ArrowDown") {
+        // Down withdraws an active read even when the caret movement stays native.
+        state.pendingRecallRevision = null;
+      }
       if (modified) {
         if (event.key === "ArrowDown") {
           void props.onHistoryKeydown({

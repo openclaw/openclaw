@@ -27,11 +27,7 @@ import {
   isHistoryCursor,
   attachHistoryActivity,
 } from "./chat-history-snapshot.ts";
-import {
-  chatHistoryRequests,
-  matchesChatHistoryTarget,
-  type InitialChatHistoryReceipt,
-} from "./chat-history-state.ts";
+import { matchesChatHistoryTarget, type InitialChatHistoryReceipt } from "./chat-history-state.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
@@ -270,20 +266,6 @@ export function chatHistoryOlderSelector(state: ChatState): OlderHistorySelector
   return chatHistoryBoundarySelector(state);
 }
 
-export function captureOlderHistoryClaim(state: ChatState, client: GatewayBrowserClient) {
-  const sessionKey = state.sessionKey;
-  return {
-    client,
-    sessionKey,
-    sessions: state.sessions,
-    connectionEpoch: state.connectionEpoch,
-    version: chatHistoryRequests(state).historyVersion,
-    agentId: isUiSelectedGlobalSessionKey(state, sessionKey)
-      ? resolveUiSelectedSessionAgentId(state)
-      : undefined,
-  };
-}
-
 export function chatHistoryBoundarySelector(state: ChatState) {
   const sessionId = state.currentSessionId?.trim();
   const messageId = nativeHistoryMessageSourceId(oldestNativeHistoryMessage(state.chatMessages));
@@ -331,12 +313,9 @@ export async function requestOlderChatHistoryPage(
   };
 }
 
-export async function loadOlderChatHistoryPage(
-  state: ChatState,
-  selector: OlderHistorySelector,
-  signal?: AbortSignal,
-  compactFill = false,
-) {
+// A recent-window refresh may replace the pagination object without replacing
+// the older edge. Both the viewport and composer bind to that edge at admission.
+export function captureOlderHistoryWindow(state: ChatState, selector: OlderHistorySelector) {
   const { client, sessions, sessionKey, currentSessionId, chatHistoryPagination } = state;
   if (!client || !state.connected) {
     return undefined;
@@ -346,7 +325,6 @@ export async function loadOlderChatHistoryPage(
     ? resolveUiSelectedSessionAgentId(state)
     : undefined;
   const isCurrent = () =>
-    !signal?.aborted &&
     ownsConnection() &&
     state.sessions === sessions &&
     matchesChatHistoryTarget(state, sessionKey, agentId) &&
@@ -357,10 +335,24 @@ export async function loadOlderChatHistoryPage(
           state.chatHistoryPagination.olderCursor === selector.cursor
         : nativeHistoryMessageSourceId(oldestNativeHistoryMessage(state.chatMessages)) ===
           selector.messageId));
+  return { client, sessionKey, agentId, isCurrent };
+}
+
+export async function loadOlderChatHistoryPage(
+  state: ChatState,
+  selector: OlderHistorySelector,
+  signal?: AbortSignal,
+  compactFill = false,
+) {
+  const window = captureOlderHistoryWindow(state, selector);
+  if (!window) {
+    return undefined;
+  }
+  const isCurrent = () => !signal?.aborted && window.isCurrent();
   const result = await requestOlderChatHistoryPage(
-    client,
-    sessionKey,
-    agentId,
+    window.client,
+    window.sessionKey,
+    window.agentId,
     selector,
     isCurrent,
     signal,

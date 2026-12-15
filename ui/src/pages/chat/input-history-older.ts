@@ -7,19 +7,17 @@ import {
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { resolveChatAgentId } from "./chat-agent-id.ts";
 import {
   requestOlderChatHistoryPage,
-  type captureOlderHistoryClaim,
-  type chatHistoryOlderSelector,
   chatHistoryBoundarySelector,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import { resolveChatHistoryPagination } from "./chat-history-snapshot.ts";
-import { setChatError } from "./chat-history-state.ts";
 import { requiresChatHistoryReload } from "./chat-history.ts";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { resolveChatAgentId } from "./chat-state-route.ts";
+import type { RecallPage } from "./input-history-request.ts";
 import {
   CHAT_INPUT_HISTORY_LIMIT,
   userInput,
@@ -37,120 +35,34 @@ function appendOlderInputs(
     return;
   }
   const known = new Set(items.map(inputIdentity));
-  for (let i = end - 1; i >= 0 && items.length < CHAT_INPUT_HISTORY_LIMIT; i--) {
+  let complete = items.filter((item) => typeof item === "string").length;
+  for (let i = end - 1; i >= 0 && complete < CHAT_INPUT_HISTORY_LIMIT; i--) {
     const text = userInput(asOptionalRecord(messages[i]));
     if (text && !known.has(inputIdentity(text))) {
       known.add(inputIdentity(text));
       items.push(text);
+      if (typeof text === "string") {
+        complete++;
+      }
     }
   }
 }
 
-export async function recallOlderInput(
-  input: ChatPageHost,
-  gateway: ApplicationGateway,
-  round: ChatInputRecall,
-  claim: ReturnType<typeof captureOlderHistoryClaim> | null,
-  cursor: { selector: ReturnType<typeof chatHistoryOlderSelector>; boundaryId?: string },
-  sessionId: string | null | undefined,
-  signal: AbortSignal,
-  current: () => boolean,
-): Promise<boolean> {
-  const { items, index } = round;
-  // The user may cancel while the optional module itself is loading.
-  if (!current()) {
-    return false;
-  }
-  for (const key of ["lastError", "chatError"] as const) {
-    if (input.recallError && input[key] === input.recallError) {
-      input[key] = null;
-    }
-  }
-  input.recallError = undefined;
-  const messages = input.chatMessages;
-  if (round.firstMessage !== messages[0]) {
-    appendOlderInputs(items, messages, messages.indexOf(round.firstMessage));
-    round.firstMessage = messages[0];
-    const next = items[index + 1];
-    if (next !== undefined) {
-      return selectFullInput(input, gateway, round, index + 1, current);
-    }
-  }
-  if (!claim) {
-    return false;
-  }
-  try {
-    for (let page = 0; page < 3 && cursor.selector; page++) {
-      const requested = cursor.selector;
-      const boundary =
-        "messageId" in requested
-          ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(input.chatMessages))
-          : undefined;
-      const result = await requestOlderChatHistoryPage(
-        claim.client,
-        claim.sessionKey,
-        claim.agentId,
-        requested,
-        current,
-        signal,
-      );
-      if (!current()) {
-        return false;
-      }
-      const next = resolveChatHistoryPagination(result);
-      if (
-        requiresChatHistoryReload(result, sessionId?.trim() ?? "", boundary) ||
-        (next.hasMore &&
-          (!next.olderCursor || ("cursor" in requested && requested.cursor === next.olderCursor)))
-      ) {
-        cursor.selector = "cursor" in requested ? chatHistoryBoundarySelector(input) : null;
-        cursor.boundaryId = cursor.selector?.messageId;
-        throw new Error(t("chat.thread.earlierInterrupted"));
-      }
-      cursor.selector = next.hasMore && next.olderCursor ? { cursor: next.olderCursor } : null;
-      // A boundary probe reopens a cursor; its anchor is not an older prompt.
-      if ("cursor" in requested) {
-        appendOlderInputs(items, result.messages ?? []);
-      }
-      const older = items[index + 1];
-      if (older !== undefined) {
-        return selectFullInput(input, gateway, round, index + 1, current);
-      }
-    }
-  } catch (error) {
-    if (current()) {
-      setChatError(input, (input.recallError = formatChatHistoryLoadError(error)));
-    }
-  }
-  return false;
-}
-
-export async function selectFullInput(
+async function loadFullInput(
   state: ChatPageHost,
   gateway: ApplicationGateway,
-  round: ChatInputRecall,
-  index: number,
-  current: () => boolean,
-): Promise<boolean> {
-  const item = round.items[index];
-  if (typeof item === "string") {
-    return selectChatInput(state, round, index, item);
-  }
-  if (!state.connected) {
-    return false;
-  }
-  let full: string | null = null;
-  if (item?.messageId) {
-    setChatError(state, null);
+  messageId: string | null,
+) {
+  if (messageId) {
     try {
       const result = await createSidebarFullMessageLoader(
         state,
         gateway,
       )?.({
-        sessionKey: round.sessionKey,
+        sessionKey: state.sessionKey,
         agentId: resolveChatAgentId(state),
         sessionId: state.currentSessionId ?? undefined,
-        messageId: item.messageId,
+        messageId,
         maxChars: CHAT_MESSAGE_MAX_CHARS,
       });
       const message = asOptionalRecord(result?.message);
@@ -159,18 +71,116 @@ export async function selectFullInput(
         message?.role === "user" &&
         asOptionalRecord(message["__openclaw"])?.truncated !== true
       ) {
-        full = extractText(message) ?? null;
+        return extractText(message)?.replace(/\r\n?/g, "\n") ?? null;
       }
     } catch {
       // An unavailable full prompt must never replace the draft with its excerpt.
     }
   }
-  if (!current()) {
-    return false;
+  return null;
+}
+
+export async function readInput(
+  state: ChatPageHost,
+  gateway: ApplicationGateway,
+  round: ChatInputRecall,
+  startIndex: number,
+  page: RecallPage,
+  signal: AbortSignal,
+  current: () => boolean,
+  showError: (message: string) => void,
+): Promise<boolean> {
+  const { items } = round;
+  let index = startIndex;
+  let paged = index >= items.length;
+  const accepts = () => current() && (!paged || page.current());
+  let fullReads = 0,
+    pageReads = 0;
+  while (accepts()) {
+    const item = items[index];
+    if (typeof item === "string") {
+      return selectChatInput(state, round, index, item);
+    }
+    if (item) {
+      if (!state.connected) {
+        index++;
+        continue;
+      }
+      if (fullReads++ >= CHAT_INPUT_HISTORY_LIMIT) {
+        return false;
+      }
+      const full = await loadFullInput(state, gateway, item.messageId);
+      if (!accepts()) {
+        return false;
+      }
+      if (full === null) {
+        showError(t("chat.composer.recallUnavailable"));
+        return false;
+      }
+      const duplicate = items.indexOf(full);
+      if (duplicate >= 0) {
+        // Keep the first occurrence in traversal order, not the first ID resolved.
+        items.splice(duplicate < index ? index : duplicate, 1);
+        if (duplicate < index) {
+          continue;
+        }
+      }
+      return selectChatInput(state, round, index, full);
+    }
+    paged = true;
+    if (!accepts()) {
+      return false;
+    }
+    const messages = state.chatMessages;
+    if (round.firstMessage !== messages[0]) {
+      appendOlderInputs(items, messages, messages.indexOf(round.firstMessage));
+      round.firstMessage = messages[0];
+      if (index < items.length) {
+        continue;
+      }
+    }
+    const requested = page.selector;
+    const window = page.window;
+    if (!requested || !window || pageReads++ >= 3) {
+      return false;
+    }
+    const boundary =
+      "messageId" in requested
+        ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages))
+        : undefined;
+    try {
+      const result = await requestOlderChatHistoryPage(
+        window.client,
+        window.sessionKey,
+        window.agentId,
+        requested,
+        accepts,
+        signal,
+      );
+      if (!accepts()) {
+        return false;
+      }
+      const next = resolveChatHistoryPagination(result);
+      if (
+        requiresChatHistoryReload(result, state.currentSessionId?.trim() ?? "", boundary) ||
+        (next.hasMore &&
+          (!next.olderCursor || ("cursor" in requested && requested.cursor === next.olderCursor)))
+      ) {
+        page.selector = "cursor" in requested ? chatHistoryBoundarySelector(state) : null;
+        page.boundaryId = page.selector?.messageId;
+        showError(t("chat.thread.earlierInterrupted"));
+        return false;
+      }
+      page.selector = next.hasMore && next.olderCursor ? { cursor: next.olderCursor } : null;
+      if ("cursor" in requested) {
+        appendOlderInputs(items, result.messages ?? []);
+      }
+    } catch (error) {
+      if (accepts()) {
+        showError(formatChatHistoryLoadError(error));
+      }
+      return false;
+    }
   }
-  if (full === null) {
-    setChatError(state, t("chat.composer.recallUnavailable"));
-    return false;
-  }
-  return selectChatInput(state, round, index, full.replace(/\r\n?/g, "\n"));
+  return false;
 }

@@ -38,7 +38,6 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 export type ChatInputHistoryState = ChatDraftWithRecall & {
   connected: boolean;
   connectionEpoch?: number;
-  recallError?: string;
   currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
@@ -123,10 +122,14 @@ function collectChatInputHistory(state: ChatInputHistoryState): HistoryItem[] {
     seen.add(id);
     return true;
   };
-  for (let i = state.chatMessages.length - 1; i >= 0 && seen.size < CHAT_INPUT_HISTORY_LIMIT; i--) {
+  let complete = 0;
+  for (let i = state.chatMessages.length - 1; i >= 0 && complete < CHAT_INPUT_HISTORY_LIMIT; i--) {
     const msg = asOptionalRecord(state.chatMessages[i]);
     const input = userInput(msg);
     if (input !== undefined && distinct(input)) {
+      if (typeof input === "string") {
+        complete++;
+      }
       candidates.push({ input, ts: typeof msg?.timestamp === "number" ? msg.timestamp : 0 });
     }
   }
@@ -134,8 +137,7 @@ function collectChatInputHistory(state: ChatInputHistoryState): HistoryItem[] {
   return candidates
     .toSorted((a, b) => b.ts - a.ts)
     .map(({ input }) => input)
-    .filter(distinct)
-    .slice(0, CHAT_INPUT_HISTORY_LIMIT);
+    .filter(distinct);
 }
 
 export function selectChatInput(
@@ -201,11 +203,20 @@ export function handleChatInputHistoryKey(
     resetChatInputHistoryNavigation(state);
     return true;
   }
+  // An offline pass may have skipped references without selecting a full prompt.
+  if (
+    up &&
+    index >= CHAT_INPUT_HISTORY_LIMIT &&
+    round.items.slice(0, index).filter((item) => typeof item === "string").length >=
+      CHAT_INPUT_HISTORY_LIMIT
+  ) {
+    return false;
+  }
   const item = round.items[index];
   if (typeof item === "string") {
     return selectChatInput(state, round, index, item);
   }
-  if (!read || (!item && round.items.length >= CHAT_INPUT_HISTORY_LIMIT)) {
+  if (!read) {
     return false;
   }
   state.chatInputRecall = round;

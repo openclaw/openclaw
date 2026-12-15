@@ -4,16 +4,15 @@ import { t } from "../../i18n/index.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
-  captureOlderHistoryClaim,
+  captureOlderHistoryWindow,
   chatHistoryBoundarySelector,
   chatHistoryOlderSelector,
 } from "./chat-history-request.ts";
-import { acceptsHistoryResult, setChatError } from "./chat-history-state.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { handleChatInputHistoryKey, type ChatInputRecall } from "./input-history.ts";
 
-type OlderPage = {
-  claim: ReturnType<typeof captureOlderHistoryClaim> | null;
+export type RecallPage = {
+  window: ReturnType<typeof captureOlderHistoryWindow>;
   selector: ReturnType<typeof chatHistoryOlderSelector>;
   boundaryId?: string;
   current(): boolean;
@@ -24,9 +23,13 @@ export function createInputHistoryNavigation(
   state: ChatPageHost,
   gateway: ApplicationGateway,
 ): ChatPageHost["handleChatInputHistoryKey"] {
-  const pages = new WeakMap<ChatInputRecall, OlderPage>();
+  const pages = new WeakMap<ChatInputRecall, RecallPage>();
+  let clearError: (() => void) | undefined;
+  const showError = (message: string) => {
+    clearError = state.setRecoverableChatError(message);
+  };
   const read = (round: ChatInputRecall, index: number) => {
-    const { client, connected, currentSessionId, chatMessage } = state;
+    const { connected, currentSessionId, chatMessage } = state;
     const ownsConnection = captureChatConnectionOwner(state, connected);
     const agentId = resolveChatAgentId(state);
     const ownsScope = () =>
@@ -35,66 +38,66 @@ export function createInputHistoryNavigation(
       state.sessionKey === round.sessionKey &&
       state.currentSessionId === currentSessionId &&
       resolveChatAgentId(state) === agentId;
-    let older: OlderPage | undefined;
-    if (index >= round.items.length) {
-      older = pages.get(round);
-      if (!older?.current()) {
-        const selector = client && connected ? chatHistoryOlderSelector(state) : null;
-        const pagination = state.chatHistoryPagination;
-        const claim = client && captureOlderHistoryClaim(state, client);
-        older = {
-          selector,
-          claim,
-          boundaryId: selector && "messageId" in selector ? selector.messageId : undefined,
-          current() {
-            return (
-              ownsScope() &&
-              state.chatHistoryPagination === pagination &&
-              (!claim || acceptsHistoryResult(state, claim)) &&
-              (!this.boundaryId ||
-                chatHistoryBoundarySelector(state)?.messageId === this.boundaryId)
-            );
-          },
-        };
-        pages.set(round, older);
-      }
-      if (
-        !older.selector &&
-        (round.firstMessage === state.chatMessages[0] ||
-          !state.chatMessages.includes(round.firstMessage))
-      ) {
-        return null;
-      }
+    let page = pages.get(round);
+    if (!page?.current()) {
+      const selector = chatHistoryOlderSelector(state);
+      const window = selector ? captureOlderHistoryWindow(state, selector) : undefined;
+      const pagination = state.chatHistoryPagination;
+      page = {
+        window,
+        selector: window ? selector : null,
+        boundaryId: selector && "messageId" in selector ? selector.messageId : undefined,
+        current() {
+          return (
+            (window
+              ? window.isCurrent()
+              : ownsScope() && state.chatHistoryPagination === pagination) &&
+            (!this.boundaryId || chatHistoryBoundarySelector(state)?.messageId === this.boundaryId)
+          );
+        },
+      };
+      pages.set(round, page);
+    }
+    if (
+      index >= round.items.length &&
+      !page.selector &&
+      (state.chatMessages[0] === round.firstMessage ||
+        !state.chatMessages.includes(round.firstMessage))
+    ) {
+      return null;
     }
     const controller = new AbortController();
     const current = () =>
       !controller.signal.aborted &&
       state.chatInputRecall === round &&
       round.pending?.controller === controller &&
-      !state.chatLoading &&
       state.chatMessage === chatMessage &&
-      (older ? older.current() : ownsScope());
+      ownsScope();
+    const previousError = clearError;
     const result = olderPrompts()
-      .then(({ recallOlderInput, selectFullInput }) => {
+      .then(async ({ readInput }) => {
         if (!current()) {
           return false;
         }
-        return older
-          ? recallOlderInput(
-              state,
-              gateway,
-              round,
-              older.claim,
-              older,
-              currentSessionId,
-              controller.signal,
-              current,
-            )
-          : selectFullInput(state, gateway, round, index, current);
+        const selected = await readInput(
+          state,
+          gateway,
+          round,
+          index,
+          page,
+          controller.signal,
+          current,
+          showError,
+        );
+        if (selected && clearError === previousError) {
+          clearError?.();
+          clearError = undefined;
+        }
+        return selected;
       })
       .catch(() => {
         if (current()) {
-          setChatError(state, (state.recallError = t("lazyView.staleSubtitle")));
+          showError(t("lazyView.staleSubtitle"));
         }
         return false;
       })
@@ -103,7 +106,11 @@ export function createInputHistoryNavigation(
           round.pending = undefined;
         }
       });
-    round.pending = { controller, result, current };
+    round.pending = {
+      controller,
+      result,
+      current: () => current() && (index < round.items.length || page.current()),
+    };
     return result;
   };
   return (input) => handleChatInputHistoryKey(state, input, read);
