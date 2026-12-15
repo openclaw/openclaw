@@ -1,4 +1,5 @@
 import type { BrowserContextOptions, Locator, Page } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -307,22 +308,27 @@ suite.define(() => {
       await baseRef.press("Enter");
       await expectInput(baseRef, "release/next");
       await expectFocus(baseRef);
-      const name = checkout.getByLabel("Name", { exact: true });
+      const name = checkout.locator("[data-worktree-name]");
       await baseRef.press("Tab");
       await expectFocus(name);
       await expectOpen(checkout, true);
+      await expectBrowser(name).toHaveAccessibleName("Name");
       await name.fill("picker-inputs");
-      await expect
-        .poll(() => name.getAttribute("title"))
-        .toBe("Creates branch openclaw/picker-inputs in a separate checkout.");
+      const branchPreview = "Creates branch openclaw/picker-inputs in a separate checkout.";
+      await expectBrowser(name).toHaveAccessibleDescription(branchPreview);
 
       const box = await name.boundingBox();
       expect(box).not.toBeNull();
       await page.mouse.move(box!.x + box!.width - 8, box!.y + box!.height / 2);
+      await expectBrowser(
+        name.locator("..").getByRole("tooltip", { name: branchPreview, exact: true }),
+      ).toBeVisible();
+      await expectBrowser(name).toHaveAccessibleName("Name");
       await page.mouse.down();
       await page.mouse.move(box!.x - 12, box!.y + box!.height / 2, { steps: 6 });
       await page.mouse.up();
       await expectOpen(checkout, true);
+      await expectBrowser(name).toHaveAccessibleName("Name");
 
       await name.press("Enter");
       await expectOpen(checkout, false);

@@ -142,6 +142,7 @@ function WorktreeFields(props: {
   const nameDisabled = () => props.params.submitting || props.params.pendingPlacement;
   const nameInvalid = () =>
     !nameDisabled() && !isWorktreeNameValid(props.params.place.worktreeName);
+  const nameInputId = createUniqueId();
   const nameErrorId = createUniqueId();
   const branchNoteId = createUniqueId();
   const baseRefInput = (
@@ -260,10 +261,11 @@ function WorktreeFields(props: {
       </RepositoryRead>
       {props.params.place.remoteRepository ? undefined : (
         <>
-          <label class="new-session-page__menu-field">
-            <span>{t("newSession.worktreeName")}</span>
+          <div class="new-session-page__menu-field">
+            <label for={nameInputId}>{t("newSession.worktreeName")}</label>
             <openclaw-tooltip prop:content={branchNote() ?? ""} prop:describe={false}>
               <input
+                id={nameInputId}
                 type="text"
                 data-worktree-name=""
                 disabled={nameDisabled()}
@@ -281,7 +283,7 @@ function WorktreeFields(props: {
                 ref={[(node) => (nameInput = node), nativeListener("keydown", handleFieldKeydown)]}
               />
             </openclaw-tooltip>
-          </label>
+          </div>
           <span id={branchNoteId} hidden>
             {branchNote()}
           </span>
