@@ -5,13 +5,13 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
 import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
-import { renderUpdateRunNotice, renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -729,7 +729,9 @@ describe("scheduleRestartSentinelWake", () => {
       if (terminal) {
         expect(result.finishedAtMs).toBe(existing.finishedAtMs);
       }
-      const message = renderUpdateRunSummary(result);
+      const message = terminal
+        ? `OpenClaw couldn’t finish the update.${channel === "webchat" ? "\n\n[Check Settings → Updates in the Control UI](/settings/updates)" : " Check Settings → Updates in the OpenClaw app."}`
+        : `OpenClaw updated to ${resolveRuntimeServiceVersion()}.`;
       if (channel === "webchat") {
         expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
           expect.objectContaining({ text: message }),
@@ -848,7 +850,7 @@ describe("scheduleRestartSentinelWake", () => {
       await Promise.all(publications);
       expect(publicationErrors).toEqual([]);
       const finishedRun = getUpdateRun(updateRun.runId)!;
-      const report = renderUpdateRunSummary(finishedRun);
+      const report = "OpenClaw updated.";
       expect.soft(finishedRun?.verification.noticeDelivered).toBe(true);
       expect.soft(sessionDeliveryPublications).toEqual([]);
       expect.soft(mocks.enqueueSessionEvent).not.toHaveBeenCalled();

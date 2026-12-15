@@ -16,11 +16,11 @@ import type { ReasoningLevel, ThinkLevel, VerboseLevel } from "../../../auto-rep
 import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readAgentAssistantSource } from "../../../infra/agent-events.js";
-import { hasMeaningfulAutomationResult } from "../../../infra/agent-run-registry.automation.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
+import { resolveProviderFailure } from "../../../shared/provider-failure-notice.js";
 import { sanitizeAssistantVisibleText } from "../../../shared/text/assistant-visible-text.js";
 import { trimTextPreservingCode } from "../../../shared/text/text-projection.js";
 import { extractTtsDirectiveFacts } from "../../../tts/directive-facts.js";
@@ -30,7 +30,7 @@ import {
 } from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { classifyOAuthRefreshFailure } from "../../auth-profiles/oauth-refresh-failure.js";
-import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -50,6 +50,7 @@ import {
   extractAssistantThinking,
   extractAssistantVisibleText,
 } from "../../embedded-agent-utils.js";
+import { classifySpecificProviderAccessFailure } from "../../failover/assistant-request-failure-copy.js";
 import { isTimeoutErrorMessage } from "../../failover/classify.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { renderRateLimitRetryExhaustion } from "../../failover/user-copy.js";
@@ -60,7 +61,7 @@ import {
   hasVisibleCommittedMessagingToolDeliveryEvidence,
 } from "../delivery-evidence.js";
 import { buildSourceReplyPayloadState } from "./source-reply-payloads.js";
-import { buildFailureWarning } from "./tool-error-warning.js";
+import { createToolFailureWarningPayload } from "./tool-error-warning.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function renderNativeAssistantReply(
@@ -268,12 +269,36 @@ export function buildEmbeddedRunPayloads(params: {
       isTimeoutErrorMessage(rawErrorMessage) &&
       errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
     if (errorText && !deferAssistantTimeoutError) {
+      const failureFacts = resolveAssistantFailoverFacts(assistantForPayload, errorContext);
+      const selectedError =
+        !runAborted && lastAssistantErrored && assistantForPayload === params.currentAssistant;
+      const isAuth = failureFacts?.reason === "auth" || failureFacts?.reason === "auth_permanent";
+      const failure =
+        selectedError &&
+        assistantForPayload &&
+        failureFacts &&
+        !(isAuth && params.authMode === "api-key") &&
+        !classifySpecificProviderAccessFailure({
+          message: rawErrorMessage,
+          body: assistantForPayload.errorBody,
+          code: assistantForPayload.errorCode,
+          errorType: assistantForPayload.errorType,
+          status: failureFacts.status,
+        })
+          ? resolveProviderFailure({
+              provider: params.provider ?? assistantForPayload.provider,
+              model: params.model ?? assistantForPayload.model,
+              failoverReason: failureFacts.reason,
+              rateLimitResetAt: failureFacts.rateLimitResetAt,
+            })
+          : undefined;
       const errorPayload = {
         text: errorText,
         isError: true,
+        ...(failure ? { failure } : {}),
         ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
       };
-      if (!runAborted && lastAssistantErrored && assistantForPayload === params.currentAssistant) {
+      if (selectedError) {
         selectedProviderErrorPayload = errorPayload;
       }
       replyItems.push(
@@ -286,7 +311,7 @@ export function buildEmbeddedRunPayloads(params: {
             assistantForPayload.errorBody)
             ? {
                 providerFailure: {
-                  reason: classifyAssistantFailoverReason(assistantForPayload, errorContext),
+                  reason: failureFacts?.reason ?? null,
                   rawError: rawErrorMessage,
                   ...(typeof assistantForPayload.retryAfterMs === "number" &&
                   Number.isFinite(assistantForPayload.retryAfterMs) &&
@@ -473,33 +498,22 @@ export function buildEmbeddedRunPayloads(params: {
         hasCompletedMessagingToolDeliveryEvidence(params))) &&
     !params.runAborted;
   if (params.lastToolError && !respectIntentionalSilence && !sourceReplyPending) {
-    const isRestartStatus = params.runStopReason === "restart";
-    const warningText = isRestartStatus
-      ? "Gateway restarting…"
-      : buildFailureWarning({
-          lastToolError: params.lastToolError,
-          hasUserFacingReply: hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
-          verboseLevel: params.verboseLevel,
-          useMarkdown,
-        });
-    if (warningText) {
-      const normalizedWarning = normalizeTextForComparison(warningText);
+    const warning = createToolFailureWarningPayload({
+      lastToolError: params.lastToolError,
+      hasUserFacingReply,
+      runId: params.runId,
+      runStopReason: params.runStopReason,
+      verboseLevel: params.verboseLevel,
+      useMarkdown,
+    });
+    if (warning?.text) {
+      const normalizedWarning = normalizeTextForComparison(warning.text);
       const duplicateWarning = normalizedWarning
         ? replyItems.some(
             (item) => item.text && normalizeTextForComparison(item.text) === normalizedWarning,
           )
         : false;
       if (!duplicateWarning) {
-        const warning = {
-          text: warningText,
-          ...(!isRestartStatus ? { isError: true } : {}),
-        };
-        setReplyPayloadMetadata(
-          warning,
-          isRestartStatus
-            ? { hostNotice: true }
-            : { toolErrorWarning: { toolName: params.lastToolError.toolName } },
-        );
         replyItems.push(warning);
       }
     }

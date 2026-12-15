@@ -546,7 +546,7 @@ export function extractToolBlockCardsCached(
   if (cached) {
     return cached;
   }
-  const cards = extractToolCards({ ...message, content: [block] });
+  const cards = extractToolCards({ ...message, activity: undefined, content: [block] });
   if (!byBlock) {
     byBlock = new WeakMap();
     toolCardsByBlock.set(message, byBlock);

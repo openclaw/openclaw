@@ -458,27 +458,39 @@ export async function readProxyBody(
   return Buffer.concat(chunks);
 }
 
-const RESPONSE_PREFIX = Buffer.from("response.");
+const RESPONSE_PREFIX = Buffer.from('"response.');
+const DOT = ".".charCodeAt(0);
 const UNICODE_ESCAPE = Buffer.from("\\u");
-const TERMINAL_SUFFIXES = new Map(
+const TERMINAL_TYPES_BY_SECOND_BYTE = new Map(
   ["completed", "failed", "incomplete"].map((suffix) => [
-    suffix.charCodeAt(0),
-    Buffer.from(suffix),
+    suffix.charCodeAt(1),
+    Buffer.from(`"response.${suffix}"`),
   ]),
 );
 
 export function isTerminalResponse(bytes: Buffer): boolean {
   if (!bytes.includes(UNICODE_ESCAPE)) {
-    let offset = 0;
-    let suffix: Buffer | undefined;
-    do {
-      const index = bytes.indexOf(RESPONSE_PREFIX, offset);
+    let dot = bytes.indexOf(DOT);
+    if (dot === -1) {
+      return false;
+    }
+    for (;;) {
+      const type = TERMINAL_TYPES_BY_SECOND_BYTE.get(bytes[dot + 2] ?? -1);
+      const start = dot + 1 - RESPONSE_PREFIX.length;
+      if (
+        type &&
+        start >= 0 &&
+        start + type.length <= bytes.length &&
+        type.compare(bytes, start, start + type.length) === 0
+      ) {
+        break;
+      }
+      const index = bytes.indexOf(RESPONSE_PREFIX, dot + 1);
       if (index === -1) {
         return false;
       }
-      offset = index + RESPONSE_PREFIX.length;
-      suffix = TERMINAL_SUFFIXES.get(bytes[offset] ?? -1);
-    } while (!suffix || !bytes.subarray(offset, offset + suffix.length).equals(suffix));
+      dot = index + RESPONSE_PREFIX.length - 1;
+    }
   }
   try {
     const event: unknown = JSON.parse(bytes.toString("utf8"));

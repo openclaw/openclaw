@@ -146,6 +146,7 @@ it.each([
   ]);
   await withServer(
     (req, res) => {
+      res.setHeader("connection", "close");
       void handleHostedLineMediaRequest(req, res);
     },
     async (origin) => {

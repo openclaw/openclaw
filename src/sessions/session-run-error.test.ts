@@ -26,6 +26,104 @@ const storageFailures = [
   ],
 ] as const;
 
+const selectedLoginTitle = "This saved login isn't available.";
+const selectedLoginDescription =
+  "Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+const selectedLoginSummary = `${selectedLoginTitle} ${selectedLoginDescription}`;
+
+it.each([
+  {
+    error: "Opaque private provider diagnostic",
+    notice: selectedLoginSummary,
+    summary: selectedLoginSummary,
+    presentation: { title: selectedLoginTitle, description: selectedLoginDescription },
+  },
+  {
+    error: selectedLoginSummary,
+    summary: "Your request couldn't be completed.",
+  },
+  {
+    error: "Opaque private provider diagnostic",
+    notice: `${selectedLoginSummary} Private provider detail.`,
+    summary: `${selectedLoginSummary} Private provider detail.`,
+  },
+])("only structures the exact saved-login notice ($summary)", async (test) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved).toMatchObject({ content: test.summary });
+    expect(saved?.details).not.toHaveProperty("cause");
+    expect(saved?.details).not.toHaveProperty("summaryAsTitle");
+    if (test.presentation) {
+      expect(saved?.details).toHaveProperty("presentation", test.presentation);
+    } else {
+      expect(saved?.details).not.toHaveProperty("presentation");
+    }
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:selected-login",
+      sessionId: "selected-login",
+    },
+    runId: "failed-run",
+    error: test.error,
+    notice: test.notice,
+  });
+});
+
+it.each([
+  [
+    `⚠️ ${SKILL_READ_CHANGED_MESSAGE}`,
+    "This skill's folder changed while it was in use.",
+    "Wait for any update to finish, open Skills, choose Refresh, and try again.",
+  ],
+  [
+    `⚠️ ${SKILL_READ_UNAVAILABLE_MESSAGE}`,
+    "This skill's folder is unavailable.",
+    "Make sure it is still installed and any update has finished, open Skills, choose Refresh, and try again.",
+  ],
+  [
+    "managed worktree was removed: /synthetic/workspace-main",
+    "The managed worktree was removed before this run could start.",
+    "Select an available worktree or create a new one.",
+  ],
+  [
+    "managed worktree is unusable because its Git removal guard could not be acquired: /synthetic/workspace-main",
+    "OpenClaw could not lock the managed worktree.",
+    "Repair its Git metadata or create a new worktree before retrying.",
+  ],
+] as const)("keeps exact sibling recovery for %s", async (error, title, description) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)?.details).toHaveProperty("presentation", {
+      title,
+      description,
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:host-guidance",
+      sessionId: "host-guidance",
+    },
+    runId: "failed-run",
+    error,
+  });
+});
+
 it.each([
   ...[
     "No answer was returned. Ask again if you still need one.",
@@ -141,6 +239,14 @@ it.each([
     });
     expect(saved?.details).not.toHaveProperty("cause.code");
     expect(saved?.details).not.toHaveProperty("cause.failoverReason");
+    if (kind) {
+      const description = "Wait a moment, then try again.";
+      expect(saved?.details).toHaveProperty("presentation", {
+        title: content.slice(0, -description.length).trimEnd(),
+        description,
+        recoveries: ["retry"],
+      });
+    }
     return { ok: true, value: undefined };
   });
 
@@ -207,6 +313,12 @@ it("keeps the update-required code and its instructions in the failure notice", 
     expect(appended?.content).toContain("npm i -g @openai/codex");
     expect(appended?.details).toMatchObject({
       cause: { provider: "openai", code: "harness_update_required" },
+      presentation: {
+        title: "Harness update required",
+        description:
+          "This model needs a newer version of the harness. Start a new session for help updating it.",
+        recoveries: ["start_new_session"],
+      },
     });
     return { ok: true, value: undefined };
   });

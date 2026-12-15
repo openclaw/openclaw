@@ -114,6 +114,7 @@ struct ApprovalReviewSheet: View {
         return Form {
             Section {
                 self.request
+                ApprovalScopeDetails(prompt: self.prompt)
             } header: {
                 HStack {
                     Text(self.isExec ? "Command" : "Request")

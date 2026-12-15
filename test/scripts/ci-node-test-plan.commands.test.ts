@@ -271,7 +271,6 @@ it("projects serial timings once, retaining complete history and indivisible fil
       }
       observations = { ...priorObservations, [`${owner}#file-parallel-8`]: 250 };
       const commandJob = jobFor(create(), owner);
-      // Reserve the worker-specific sample before deciding whether rows can share.
       expect(commandJob.groups).toHaveLength(1);
       expect(commandJob.groups[0]?.includePatterns?.toSorted()).toEqual(files.toSorted());
       expect(commandJob.predictedTestSeconds).toBeLessThanOrEqual(300);
@@ -319,8 +318,6 @@ it("keeps Doctor session SQLite owners complete and isolated", () => {
     .filter((shard) => shard.projects.length > 0);
   fullSuiteVitestShards.splice(0, fullSuiteVitestShards.length, ...fixtureShards);
   try {
-    // Affordable descendants must also stay apart from their unsplit ancestors'
-    // siblings: an immediate-selector-only rule loses the Doctor/giant boundary.
     const fixtureTimings = Object.fromEntries(
       base
         .filter((shard) => shard.configs.some((config) => fixtureConfigs.has(config)))

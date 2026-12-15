@@ -25,12 +25,10 @@ export async function restoreBundledFiles(root: string): Promise<number> {
   const changed = (
     await Promise.all(
       inventory.map(async (file) => {
-        try {
-          const bytes = await fs.readFile(path.join(root, file.path));
-          return createHash("sha256").update(bytes).digest("hex") === file.sha256 ? null : file;
-        } catch {
-          return file;
-        }
+        const bytes = await fs.readFile(path.join(root, file.path)).catch(() => undefined);
+        return bytes && createHash("sha256").update(bytes).digest("hex") === file.sha256
+          ? null
+          : file;
       }),
     )
   ).filter((file) => file !== null);

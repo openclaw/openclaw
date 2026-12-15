@@ -401,8 +401,6 @@ const history = "knowledge_history";
 const revision = "knowledge_revision";
 const body = "Authored text in a retained snapshot.";
 
-// Use a real retained revision. A missing revision or unprovisioned store could
-// otherwise look like a successful denial regardless of the caller's tool cap.
 async function fixture() {
   const f = await register();
   const { id } = await f.write("knowledge_save_page", { type: "note", title: "Sample", body });

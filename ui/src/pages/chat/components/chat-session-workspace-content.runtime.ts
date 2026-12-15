@@ -64,6 +64,7 @@ type WorkspaceFileOptions = {
   draftContext?: SessionWorkspaceHost["sessionWorkspaceDraftContext"];
   gatewayUrl: string;
   relativeTo?: FileSidebarContent;
+  searchBareName?: boolean;
 };
 
 export async function loadSessionWorkspaceFileContent(
@@ -78,6 +79,7 @@ export async function loadSessionWorkspaceFileContent(
     options.agentId,
     options.requestPath,
     options.messageEntryId,
+    options.searchBareName === true,
   );
   const document = options.relativeTo;
   if (
@@ -443,7 +445,8 @@ async function readSessionFileReference(
   sessionKey: string,
   agentId: string | undefined,
   path: string,
-  messageEntryId?: string,
+  messageEntryId: string | undefined,
+  searchBareName: boolean,
 ): Promise<{ result: SessionWorkspaceGetResult; actionPath: string } | null> {
   const options = { agentId, ...(messageEntryId ? { messageEntryId } : {}) };
   const read = async (actionPath: string) => {
@@ -493,6 +496,7 @@ async function readSessionFileReference(
   } catch (error) {
     const details = error instanceof GatewayRequestError ? error.details : null;
     if (
+      !searchBareName ||
       !details ||
       typeof details !== "object" ||
       !("type" in details) ||
@@ -503,7 +507,7 @@ async function readSessionFileReference(
     }
     const listing = await state.sessions.listFiles(sessionKey, { agentId, path: "", search: path });
     const browser = listing?.browser;
-    if (!listing?.root || !browser || browser.truncated) {
+    if (!browser || browser.truncated) {
       throw error;
     }
     const matches = browser.entries.filter((entry) => entry.kind === "file" && entry.name === path);

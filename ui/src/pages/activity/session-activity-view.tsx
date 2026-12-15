@@ -15,6 +15,7 @@ import { pathForRoute } from "../../app-route-paths.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { resolveIdentityHue } from "../../lib/identity-avatar.ts";
 import "../../components/solid/viewer-facepile.tsx";
 import { presenceViewerLabel, type PresenceViewer } from "../../lib/presence-users.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -23,7 +24,13 @@ import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { SessionsSearch } from "../sessions/sessions-search.tsx";
-import { PeriodMenu, PersonProfileHeader, PersonUsageBlock, personHue } from "./person-profile.tsx";
+import {
+  PeriodMenu,
+  PersonProfileHeader,
+  PersonUsageBlock,
+  PersonProfileSkeleton,
+  useActivityProfileViewer,
+} from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
 import {
@@ -36,7 +43,6 @@ import {
 registerEnglishCatalog(registerActivityEnglish);
 
 export type SessionActivityViewProps = {
-  expandedAutomationDays: ReadonlySet<string>;
   filters: SessionActivityFilters;
   searchInputValue: string;
   presenceViewers: readonly PresenceViewer[];
@@ -44,6 +50,7 @@ export type SessionActivityViewProps = {
   result?: SessionsListResult;
   read?: { promise: Promise<void> };
   loading: boolean;
+  reserveProfile?: boolean;
   retrying: boolean;
   denied?: boolean;
   runningLimit?: { total: number };
@@ -54,7 +61,6 @@ export type SessionActivityViewProps = {
   onRunningRetry?: () => void;
   error?: string;
   onRetry: () => void;
-  onAutomationDayToggle: (dayKey: string) => void;
   onFiltersChange: (filters: SessionActivityFilters) => void;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
 };
@@ -66,17 +72,8 @@ function DaySessions(props: {
   viewing?: ReadonlySet<string>;
   reading?: boolean;
 }) {
-  const automation = createMemo(() =>
-    props.view.filters.query || props.view.filters.personId
-      ? []
-      : props.day.sessions.filter((row) => row.hasAutomation === true),
-  );
-  const grouped = () => automation().length >= 2;
-  const regular = createMemo(() =>
-    grouped() ? props.day.sessions.filter((row) => row.hasAutomation !== true) : props.day.sessions,
-  );
   const motion = createKeyedListMotion({
-    ids: () => regular().map(activityRowIdentity),
+    ids: () => props.day.sessions.map(activityRowIdentity),
     scope: () => props.scope,
     // Animated rows and section heights suppress the browser's scroll anchoring for the reader.
     active: () => !props.reading,
@@ -85,7 +82,7 @@ function DaySessions(props: {
   return (
     <div class="activity-feed__sessions" ref={motion.shell}>
       <div ref={motion.content}>
-        <For each={regular()} keyed={activityRowIdentity}>
+        <For each={props.day.sessions} keyed={activityRowIdentity}>
           {(row) => (
             <SessionLinkView
               row={row()}
@@ -96,51 +93,28 @@ function DaySessions(props: {
             />
           )}
         </For>
-        {grouped() ? (
-          <>
-            <button
-              type="button"
-              class="activity-feed__session activity-feed__automation-group"
-              data-activity-automation-group={props.day.key}
-              aria-expanded={
-                props.view.expandedAutomationDays.has(props.day.key) ? "true" : "false"
-              }
-              onClick={() => props.view.onAutomationDayToggle(props.day.key)}
-            >
-              <span class="activity-feed__automation-group-icon" aria-hidden="true">
-                <Icon name="clock" />
-              </span>
-              <span>
-                {t("activityFeed.automationGroup", { count: String(automation().length) })}
-              </span>
-              <span class="activity-feed__automation-group-chevron" aria-hidden="true">
-                <Icon name="chevronRight" />
-              </span>
-            </button>
-            {props.view.expandedAutomationDays.has(props.day.key) ? (
-              <For each={automation()} keyed={activityRowIdentity}>
-                {(row) => (
-                  <SessionLinkView
-                    row={row()}
-                    onSummaryRetry={props.view.onSummaryRetry}
-                    presentationRevision={props.view.presentationRevision}
-                  />
-                )}
-              </For>
-            ) : undefined}
-          </>
-        ) : undefined}
       </div>
     </div>
   );
 }
 
-function renderActivityLoading() {
+function renderActivityLoading(profile = false, busy = true, scrollOffset = 0) {
   return (
-    <section class="activity-feed__loading" aria-busy="true">
-      <span class="sr-only" role="status">
-        {t("common.loading")}
-      </span>
+    <section
+      class="activity-feed__loading"
+      aria-busy={busy ? "true" : undefined}
+      style={{ "min-height": scrollOffset > 0 ? `calc(100dvh + ${scrollOffset}px)` : undefined }}
+    >
+      <Show when={busy}>
+        <span class="sr-only" role="status">
+          {t("common.loading")}
+        </span>
+      </Show>
+      <Show when={profile}>
+        <div class="activity-profile__loading-heading" aria-hidden="true">
+          <span class="skeleton skeleton-line" />
+        </div>
+      </Show>
       <div class="activity-feed__sessions" aria-hidden="true">
         {Array.from({ length: 4 }, () => (
           <div class="activity-feed__session-row">
@@ -183,16 +157,16 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   const [readingScope, setReadingScope] = createSignal<string>();
   let main!: HTMLDivElement;
   let page: Element | null;
-  const away = () => main.scrollTop > 1 || (page?.scrollTop ?? 0) > 1;
+  const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
   const settle = createTimeout(() => {
-    if (!away()) {
+    if (scrollOffset() <= 1) {
       setReadingScope(undefined);
     }
   }, 180);
   onSettled(() => {
     page = main.closest("main.content");
     const scroll = () => {
-      if (away()) {
+      if (scrollOffset() > 1) {
         settle.cancel();
         setReadingScope(scope());
       } else {
@@ -254,9 +228,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         ),
       ),
   );
+  const profileReference = () =>
+    !props.denied && (props.result || props.loading || props.reserveProfile || props.error)
+      ? props.filters.personId
+      : null;
   const identity = createMemo<PresenceViewer | null>((previous) => {
-    const personId = props.filters.personId;
-    if (!personId || props.denied) {
+    const personId = profileReference();
+    if (!personId) {
       return null;
     }
     const known =
@@ -297,9 +275,15 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     );
   }
   const viewing = createMemo(() => new Set(identity()?.watchedSessions ?? []));
+  const pendingProfile = () => !props.result && !props.error && profileReference();
+  const profileViewer = useActivityProfileViewer(
+    () => (props.result ? (identity()?.id ?? null) : profileReference()),
+    onlineById,
+  );
+  const shownPerson = () => (identity()?.name ? identity() : (profileViewer() ?? identity()));
   const profileHue = createMemo(() => {
-    const person = identity();
-    return person ? personHue(person) : undefined;
+    const id = shownPerson()?.id;
+    return id ? resolveIdentityHue({ id }) : undefined;
   });
   const searchInput = (label: () => string) => (
     <SessionsSearch
@@ -321,12 +305,24 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </Errored>
     </Loading>
   );
+  const loadingRows = (busy = true) =>
+    !props.result && !props.denied && !props.error
+      ? renderActivityLoading(
+          Boolean(props.filters.personId),
+          busy,
+          props.filters.personId ? scrollOffset() : 0,
+        )
+      : undefined;
   const loadingRegion = () => (
     <Errored fallback={() => null}>
-      <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
+      <Loading on={request()} fallback={loadingRows()}>
         {
           (latest(read),
-          (props.loading || isPending(read)) && !props.result ? renderActivityLoading() : undefined)
+          props.loading || isPending(read)
+            ? loadingRows()
+            : props.reserveProfile
+              ? loadingRows(false)
+              : undefined)
         }
       </Loading>
     </Errored>
@@ -423,47 +419,53 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
               {t("activity.profile.back")}
             </a>
           </nav>
-        </Show>
-        {loadingRegion()}
-        <Show when={props.filters.personId && !identity()}>
-          <div class="activity-feed__feedback activity-profile__feedback">{feedbackRegion()}</div>
-        </Show>
-        <Show when={props.filters.personId} keyed>
           <Show
-            when={identity()}
+            when={shownPerson()}
             fallback={
-              <Show when={props.result}>
-                <section class="activity-feed__not-found" role="status">
-                  <h2>{t("activityFeed.notFoundTitle")}</h2>
-                  <p>{t("activity.profile.notFound")}</p>
-                </section>
+              <Show when={pendingProfile()}>
+                <PersonProfileSkeleton />
               </Show>
             }
           >
             {(person) => (
-              <>
-                <PersonProfileHeader
-                  person={person()}
-                  presentationRevision={props.presentationRevision}
-                />
-                <PersonUsageBlock
-                  person={person()}
-                  time={props.filters.time}
-                  hue={profileHue() ?? 0}
-                />
-                <div class="activity-profile__toolbar">
-                  {searchInput(() =>
-                    t("activity.profile.search", { name: presenceViewerLabel(person()) }),
-                  )}
-                  <div class="activity-feed__feedback activity-profile__feedback">
-                    {feedbackRegion()}
-                  </div>
-                  <PeriodMenu time={props.filters.time} onChange={selectTime} />
-                </div>
-              </>
+              <PersonProfileHeader
+                person={person()}
+                presentationRevision={props.presentationRevision}
+              />
             )}
           </Show>
+          <Show
+            when={identity() || pendingProfile()}
+            fallback={
+              <>
+                <div class="activity-feed__feedback activity-profile__feedback">
+                  {feedbackRegion()}
+                </div>
+                <Show when={props.result}>
+                  <section class="activity-feed__not-found" role="status">
+                    <h2>{t("activityFeed.notFoundTitle")}</h2>
+                    <p>{t("activity.profile.notFound")}</p>
+                  </section>
+                </Show>
+              </>
+            }
+          >
+            <PersonUsageBlock person={identity()} time={props.filters.time} />
+            <div class="activity-profile__toolbar">
+              {searchInput(() => {
+                const person = shownPerson();
+                return person
+                  ? t("activity.profile.search", { name: presenceViewerLabel(person) })
+                  : t("activityFeed.searchPlaceholder");
+              })}
+              <div class="activity-feed__feedback activity-profile__feedback">
+                {feedbackRegion()}
+              </div>
+              <PeriodMenu time={props.filters.time} onChange={selectTime} />
+            </div>
+          </Show>
         </Show>
+        {loadingRegion()}
         {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
       </div>
     </div>

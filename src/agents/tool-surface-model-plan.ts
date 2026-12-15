@@ -1,6 +1,7 @@
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "./code-mode.js";
+import { resolveModelProfileSelection } from "./model-profile-selection.js";
 import { toolSearchDefaultsSchema } from "./model-profile.js";
 import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
@@ -49,13 +50,16 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     : selectedToolConfig;
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.modelProvider,
-        canonicalModelId: params.modelId,
-        wireModelId: params.model?.id,
-        runtime: "embedded",
-        task: "chat",
-      });
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.modelProvider,
+          canonicalModelId: params.modelId,
+          wireModelId: params.model?.id,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(runtimeConfig, params.agentId),
+      );
   const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
   const toolSearchDefaults =
     params.runtimePlan && modelProfile?.toolSearch

@@ -100,7 +100,6 @@ it.skipIf(process.platform === "win32").each<IdentityCase>([
     }
     return source.slice(start, end);
   };
-  // Execute the registered flow and real identity CLI with fixture install/unrelated phases.
   const script = `set -eu
 SCENARIO="$UNIT_SCENARIO"
 CANDIDATE_KIND=tarball

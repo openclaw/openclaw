@@ -136,13 +136,16 @@ export async function readSqliteInspectionBudgetAsync(
   let sizeBytes = mainSizeBytes;
   try {
     sizeBytes ??= (await fs.promises.stat(pathname, { bigint: true })).size;
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
-      try {
-        sizeBytes += (await fs.promises.stat(pathname + suffix, { bigint: true })).size;
-      } catch (error) {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
+    const sidecars = await Promise.allSettled(
+      ["-wal", "-shm", "-journal"].map((suffix) =>
+        fs.promises.stat(pathname + suffix, { bigint: true }),
+      ),
+    );
+    for (const stat of sidecars) {
+      if (stat.status === "fulfilled") {
+        sizeBytes += stat.value.size;
+      } else if (!hasErrnoCode(stat.reason, "ENOENT")) {
+        break;
       }
     }
   } catch {}

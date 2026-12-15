@@ -2,9 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { activityPersonFromPath } from "../../app-route-paths.ts";
-import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import { useSessionActivityControllerFixture } from "./session-activity-controller.test-support.ts";
 import {
@@ -13,7 +12,7 @@ import {
   projectSessionActivity,
   reconcileSessionActivityRead,
   sessionActivityLocation,
-  sessionActivityOwner,
+  sessionActivityCreator,
 } from "./session-activity.ts";
 
 const { active, listing, setup } = useSessionActivityControllerFixture();
@@ -79,48 +78,14 @@ function result(sessions: GatewaySessionRow[]): SessionsListResult {
 }
 
 describe("session activity projection", () => {
-  it.each([
-    ["gateway-owner", undefined, undefined],
-    ["gateway-owner", "  ", undefined],
-    ["gateway-owner", "Alex", "Alex"],
-    ["profile-ada", undefined, undefined],
-    [undefined, undefined, "main"],
-  ])("keeps actor %s names separate from the session agent", (id, label, name) => {
+  it("does not substitute the assigned owner for a non-human or unidentified creator", () => {
+    const owner = { actor: { type: "human" as const, id: "owner", label: "Alex" } };
+    const row = { key: "agent:main:work", kind: "direct" as const, owner };
     expect(
-      sessionActivityOwner(
-        {
-          key: "agent:main:work",
-          kind: "direct",
-          agentId: "main",
-          createdActor: id ? { type: "human", id, label } : undefined,
-        },
-        null,
-      ),
-    ).toMatchObject({ id: id ?? "main", name });
-  });
-
-  it.each(["main", "codex"])("does not invent an avatar for ownerless %s sessions", (agentId) => {
-    expect(
-      sessionActivityOwner({ key: `agent:${agentId}:main`, kind: "direct", agentId }, null),
-    ).toEqual({ id: agentId, name: agentId, avatarUrl: undefined, watchedSessions: [] });
-  });
-
-  it("uses the advertised owner's avatar instead of the creator's avatar", () => {
-    const agents: AgentsListResult = makeBootRoster({
-      agents: [{ id: "main", identity: { avatarUrl: "/avatar/main?roster=1" } }],
-    });
-    const row: GatewaySessionRow = {
-      key: "agent:main:work",
-      kind: "direct",
-      agentId: "main",
-      createdActor: { type: "agent", id: "main", avatarUrl: "/avatar/main?v=1" },
-      owner: { actor: { type: "agent", id: "codex", label: "Codex" } },
-    };
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBeUndefined();
-    row.owner!.actor.avatarUrl = "/avatar/codex?v=2";
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBe("/avatar/codex?v=2");
-    delete row.owner;
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBe("/avatar/main?v=1");
+      sessionActivityCreator({ ...row, createdActor: { type: "agent", id: "main" } }),
+    ).toBeNull();
+    expect(sessionActivityCreator({ ...row, createdActor: { type: "human", id: " " } })).toBeNull();
+    expect(sessionActivityCreator(row)).toEqual(owner.actor);
   });
 
   it("refreshes decorative names while retaining exact references, longer prefixes, filters and anchors", () => {

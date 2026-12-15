@@ -12,6 +12,7 @@ export type LocalWorkspaceOwner = {
   worktree: ManagedWorktreeRecord;
   assertCurrent: () => void;
   workerAuthority?: WorktreeWorkerAuthority;
+  reportNote?: (message: string, omissionId: string) => Promise<void>;
   env?: NodeJS.ProcessEnv;
 };
 

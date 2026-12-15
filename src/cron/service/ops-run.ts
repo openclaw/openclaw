@@ -77,8 +77,8 @@ export async function runOnExit(state: CronServiceState, id: string, opts: OnExi
       opts.commitGuard();
     };
     try {
+      let retriedWithoutWait = false;
       while (!opts.signal.aborted && !state.stopped && generation === state.lifecycleGeneration) {
-        const waited = await racePromiseWithAbortSignal(waitForCronJobRun(state, id), opts.signal);
         const result = await requestManualCronRun(state, id, "force", {
           onExit: { ...opts, commitGuard },
           commitGuard,
@@ -86,9 +86,18 @@ export async function runOnExit(state: CronServiceState, id: string, opts: OnExi
         if ("requested" in result) {
           return await result.requested.completion;
         }
-        if (!waited || !(result.ok && "reason" in result && result.reason === "already-running")) {
+        if (!(result.ok && "reason" in result && result.reason === "already-running")) {
           return result;
         }
+        const waited = await racePromiseWithAbortSignal(waitForCronJobRun(state, id), opts.signal);
+        if (waited) {
+          retriedWithoutWait = false;
+          continue;
+        }
+        if (retriedWithoutWait) {
+          return result;
+        }
+        retriedWithoutWait = true;
       }
     } catch (error) {
       if (!isAbortError(error)) {

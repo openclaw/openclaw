@@ -16,6 +16,10 @@ import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { commandError, requireGit, runGit } from "./git.js";
 
 const ADVERTISED_HEAD = /^ref: refs\/heads\/(.+)\tHEAD\r?$(?:\n([a-f0-9]{40,64})\tHEAD\r?$)?/mu;
+const remoteProcessOptions = {
+  killProcessTree: true,
+  requireProcessTreeExtinction: true,
+} as const;
 
 export async function fetchRemoteDefault(
   repoRoot: string,
@@ -34,6 +38,7 @@ export async function fetchRemoteDefault(
   }
   const advertised = await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
     ...options,
+    ...remoteProcessOptions,
     timeoutMs: 30_000,
   });
   if (advertised.cleanup === "uncertain") {
@@ -63,14 +68,12 @@ export async function fetchRemoteDefault(
     );
   }
   let remoteRef = `refs/remotes/origin/${branch}`;
-  const cachedObject =
-    advertisedCommit &&
-    (await requireGit(
-      repoRoot,
-      ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      { ...options, input: `${remoteRef}\n` },
-    ));
-  const cachedCommit = cachedObject && /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
+  const cachedObject = await requireGit(
+    repoRoot,
+    ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    { ...options, input: `${remoteRef}\n` },
+  );
+  const cachedCommit = /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
   let fetchSucceeded = advertisedCommit !== undefined && advertisedCommit === cachedCommit;
   if (!fetchSucceeded) {
     const args = [
@@ -150,7 +153,7 @@ async function fetchDefaultWithIsolatedRefs(
     repoRoot,
     options,
     async (transport) => {
-      const result = await runGit(repoRoot, args, transport);
+      const result = await runGit(repoRoot, args, { ...transport, ...remoteProcessOptions });
       if (result.cleanup === "uncertain") {
         throw new CommandProcessCleanupError();
       }

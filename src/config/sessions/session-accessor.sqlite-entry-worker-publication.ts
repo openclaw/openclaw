@@ -473,7 +473,6 @@ export function retainSessionEntryWorkerPublication(params: {
         const entry = replacement?.current.get(sessionKey);
         const sharingProjection =
           prepared && readCurrentSessionEntryProjection(owner, replacement, sessionKey);
-        const sharingEntry = entry ? projectSessionSharingEntry(entry) : undefined;
         const placeholder =
           initialization?.sessionKey === sessionKey ? initialization.placeholder : undefined;
         const creationSource = creation?.source;
@@ -483,7 +482,10 @@ export function retainSessionEntryWorkerPublication(params: {
           creationSource.databaseIdentity === params.databaseIdentity &&
           creationSource.agentId === params.agentId &&
           creation.sessionKey === sessionKey;
-        for (const read of preparedSharingReads.get(`${identityKey}\0${sessionKey}`) ?? []) {
+        const reads = preparedSharingReads.get(`${identityKey}\0${sessionKey}`);
+        const sharingEntry =
+          entry && (reads?.size || ownsCreation) ? projectSessionSharingEntry(entry) : undefined;
+        for (const read of reads ?? []) {
           if (placeholder) {
             revokePreparedSessionEntryPredicate(read);
           } else if (current(sessionKey)) {

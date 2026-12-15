@@ -29,7 +29,37 @@ These are per-request envelopes. The Discord Gateway WebSocket reconnect loop is
 separate and does not use them: it allows up to 50 reconnect attempts and backs
 off exponentially from 2000 ms to a 30000 ms cap, with no jitter.
 
+Reconnect loops that use the shared numeric backoff helper add jitter to the
+nominal delay. As the upper end of that range reaches the cap, the range stops
+growing rather than all draws landing on the cap. For example, a Slack relay
+that repeatedly fails to connect waits between 24 and 30 seconds at its
+30-second cap. A fixed initial delay equal to the cap leaves no room for jitter.
+Server-provided retry minimums are handled separately, as described below.
+
 ## Behavior
+
+### Shared request retries
+
+The shared `retryAsync` runner does not shorten a finite server-provided retry
+minimum to fit its effective allowed wait. The allowance comes from normalized
+`retryAfterMaxDelayMs`, or `maxDelayMs` when no separate allowance is supplied.
+An explicit allowance is at least the resolved minimum delay; a zero
+`maxDelayMs` without a separate allowance leaves the wait uncapped. If the server
+minimum exceeds that effective allowance, the runner stops retrying and returns
+the failure through its existing error path. Equality remains eligible.
+
+With `jitter: "full"`, exponential backoff samples between the resolved minimum
+and the capped exponential delay, then rounds to the nearest millisecond. The
+first retry waits exactly the minimum. An explicit `delayMs` or an eligible
+server hint instead spreads the wait upward from its bounded base, up to twice
+that base or the applicable cap, whichever is lower. The runner samples within
+that range and rounds up so it never undercuts a fractional server minimum.
+A server hint takes precedence over an explicit delay.
+
+This is the shared runner's contract, not a new configuration setting or a change
+to native harness retry policies. Callers must pass the original minimum rather
+than truncate it first. Any whole-operation deadline remains the caller's
+responsibility.
 
 ### Model providers
 
@@ -144,8 +174,10 @@ waits until its last lease expires.
 
 Lease expiry does not erase evidence that a send already started. When the
 channel can reconcile such an entry, its answer decides: an already-sent message
-is settled and a proven unsent one is replayed. Without that proof, only an
-ordinary agent final text (no media, interactive controls, or tool-initiated
+is settled and a proven unsent one is replayed. A retryable reconciliation failure
+keeps the saved reply queued for another lookup within the existing recovery budget;
+it does not authorize a new send. Otherwise, only an ordinary agent final text
+(no media, interactive controls, or tool-initiated
 action) is resent, once per entry, accepting a rare duplicate over a lost reply.
 If that resend is also interrupted, recovery stops without another send. An
 unreplaced owner can record a late result without authorizing another send.

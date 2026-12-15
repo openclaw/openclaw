@@ -9,6 +9,8 @@ import type { TranscriptEvent } from "./session-accessor.types.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import type { SessionArchivePruningRead } from "./session-history-archive-pruning.types.js";
 
+export const SQLITE_COLD_PREPARATION_CHILD = "--openclaw-sqlite-cold-preparation";
+
 export type SessionColdArchive = Selectable<DB["session_transcript_cold_archives"]>;
 type SessionColdChunk = Selectable<DB["session_transcript_cold_archive_chunks"]>;
 export type SessionColdChunkMetadata = Omit<SessionColdChunk, "archive_blob">;
@@ -34,6 +36,13 @@ type SessionColdOversized = {
   lowerBoundBytes: number;
 };
 export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
+export type SessionColdCleanupMarkVerdict = {
+  sessionId: string;
+  archiveSha256: string;
+  archivedAt: number;
+  maxSeq: number;
+  observedEpoch: number | null;
+};
 export type SessionColdBatchInput = {
   detachBeforeMs?: number;
   detachCursor?: import("./session-cold-storage-selection.js").SessionDetachmentCursor;
@@ -54,6 +63,8 @@ export type SessionColdBatchPrepared = {
   cleanupSkipped?: boolean;
   freePages: number;
   cleanupSessionIds: string[];
+  cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[];
+  installCleanupMarks: boolean;
   needsReconcile: boolean;
   protectionKeys: string[];
   prepared: SessionColdPrepared[];

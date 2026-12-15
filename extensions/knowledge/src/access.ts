@@ -42,8 +42,9 @@ export function featurePrincipal(
   operatorAgent: string | undefined,
   grants: GrantLookup,
   requiredVisibility?: "private",
-): () => Principal {
-  return () => {
+): (admitted?: Principal) => Principal {
+  const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
+  return (admitted) => {
     if (context.source === "session-action") {
       const { client, sessionKey } = context.action;
       if (!operatorRead || !client?.connId || !client.scopes.some((s) => OPERATOR_READ.has(s))) {
@@ -82,7 +83,10 @@ export function featurePrincipal(
     }
     tool.assertInvocationCurrent();
     tool.assertMemoryAudienceCurrent?.();
-    const principal = audiencePrincipal(tool.memoryAudience, grants, write);
+    if (tool.memoryAudience !== audience) {
+      throw denied();
+    }
+    const principal = audiencePrincipal(audience, grants, write, admitted);
     if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
       throw new Error(
         "This conversation needs permission to save to the agent's private Knowledge.",
@@ -104,12 +108,16 @@ function audiencePrincipal(
   audience: MemoryAudience | undefined,
   grants: GrantLookup,
   write: boolean,
+  admitted?: Principal,
 ): Principal {
   if (!audience) {
     throw noAudience();
   }
   if (audience.kind === "owner-private") {
     return { agentId: audience.agentId, scope: { visibility: "private" } };
+  }
+  if (admitted?.scope.visibility === "conversation" && admitted.agentId === audience.agentId) {
+    return admitted;
   }
   const grant = grants(audience.sessionKey);
   if (grant && write && grant !== "read-write") {
@@ -200,14 +208,14 @@ export function assertCallerCurrent(context: FeatureInvocationContext): void {
 }
 
 export function pinPrincipal<P extends Principal>(
-  resolve: () => P,
+  resolve: (admitted?: P) => P,
 ): { principal: P; assertSame(): void } {
   const principal = resolve(),
     identity = JSON.stringify(principal);
   return {
     principal,
     assertSame() {
-      if (JSON.stringify(resolve()) !== identity) {
+      if (JSON.stringify(resolve(principal)) !== identity) {
         throw denied();
       }
     },

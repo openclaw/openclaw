@@ -299,7 +299,6 @@ describe("iOS screenshot evidence", () => {
       workspace,
       String(download.with?.path).replace(revision, TARGET_SHA),
     );
-    // download-artifact v8 extracts a single match directly into the requested path.
     fs.cpSync(path.join(input, containerName()), receiverPath, { recursive: true });
     reduceAll(path.join(workspace, "apps/ios/build/ScreenshotEvidenceInputs"), output);
 

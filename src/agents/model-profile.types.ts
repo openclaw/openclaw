@@ -43,8 +43,14 @@ export type ProviderModelProfilePolicy = {
   ) => Record<string, unknown>;
 };
 
+export type ModelProfileSelection = Readonly<{
+  agent?: string;
+  defaults?: string;
+}>;
+
 export type PreparedCandidateModelProfile = Readonly<{
   modelProfile: PreparedModelProfile;
+  selection?: ModelProfileSelection;
   catalogCanonicalModelId?: string;
   policy: ProviderModelProfilePolicy | undefined;
 }>;

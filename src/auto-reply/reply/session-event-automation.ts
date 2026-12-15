@@ -151,6 +151,7 @@ export async function settleSessionEventTurn(params: {
   sessionKey: string;
   binding?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">;
   runStartedAt: number;
+  turnStartedAtMs?: number;
   signal: AbortSignal;
   assertCurrent: () => void;
   onFailure: (error: string, generic: boolean) => void;
@@ -168,7 +169,11 @@ export async function settleSessionEventTurn(params: {
     | "conversationResultCommitted"
   >
 > {
-  const { automation, runId, deliveryEvidence } = params;
+  const { automation, runId, deliveryEvidence, turnStartedAtMs } = params;
+  const turn =
+    turnStartedAtMs === undefined
+      ? undefined
+      : { startedAtMs: turnStartedAtMs, endedAtMs: Date.now() };
   const failed = params.outcome !== "completed";
   const failureCause = deliveryEvidence?.failureCause;
   const signInReason = failed
@@ -272,6 +277,8 @@ export async function settleSessionEventTurn(params: {
       agentId: params.agentId,
       jobId: automation.job.id,
       runStartedAt: automation.job.state.runningAtMs ?? params.runStartedAt,
+      idempotencyKey: `cron-current-completion:${runId}`,
+      turn,
       conversation: { sessionKey: params.sessionKey },
       displayOnly: true,
       payloads,

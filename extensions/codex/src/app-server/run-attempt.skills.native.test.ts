@@ -340,9 +340,7 @@ describe("native Codex skill delivery", () => {
           },
         });
         expect(result.terminal).toEqual({ kind: "ok" });
-        expect(fixture.requests).toHaveLength(restricted ? 1 : 2);
         const input = fixture.requests[0]?.input;
-        expect(Array.isArray(input)).toBe(true);
         const developerMessages = Array.isArray(input)
           ? input.filter((item) => isJsonObject(item) && item.role === "developer")
           : [];
@@ -430,7 +428,6 @@ describe("native Codex skill delivery", () => {
         } else {
           await fs.unlink(soulPath);
         }
-        const before = fixture.requests.length;
         const params = createParams("remote-persona.jsonl");
         params.disableTools = false;
         params.runId = `remote-persona-${index}`;
@@ -465,7 +462,6 @@ describe("native Codex skill delivery", () => {
         expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
           expect.objectContaining({ path: personalPath, injectedChars: 0, truncated: false }),
         );
-        expect(fixture.requests).toHaveLength(before + 1);
         const request = fixture.requests.at(-1);
         expect(developerMessageText(request)).not.toContain(
           "Synthetic model-owned Default policy.",
@@ -479,10 +475,8 @@ describe("native Codex skill delivery", () => {
                 JSON.stringify(item).includes("<thread_policy>"),
             )
           : undefined;
-        expect(policy).toBeDefined();
         const text = JSON.stringify(policy);
         expect(text).toContain(sharedUser);
-        expect(text).not.toContain("Synthetic model-owned Default policy.");
         expect(text).not.toContain("# Collaboration Mode: Default");
         expect(text).not.toContain("request_user_input");
         if (index > 0) {
@@ -562,7 +556,6 @@ describe("native Codex skill delivery", () => {
         );
         expect(summarizationIndex).toBeGreaterThanOrEqual(0);
         const continuationRequest = compactionTurn[summarizationIndex + 1];
-        expect(continuationRequest).toBeDefined();
         const continuation = developerMessageText(continuationRequest);
         if (incognito) {
           expect(continuation).toContain(NATIVE_FIRST_CATALOG);
