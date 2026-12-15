@@ -99,6 +99,23 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
 });
 
 describe("buildEmbeddedRunPayloads", () => {
+  it("shows the actual native accepted-turn speed rejection instead of generic reply copy", () => {
+    const payloads = buildPayloads({
+      lastAssistant: makeAssistant({
+        content: [],
+        errorMessage: "400 service_tier ultrafast is not supported for this model",
+      }),
+      provider: "openai",
+      model: "speed-fixture",
+    });
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.isError).toBe(true);
+    expect(payloads[0]?.text).toBe(
+      "LLM request rejected: service\\_tier ultrafast is not supported for this model",
+    );
+    expect(payloads[0]?.text).not.toContain("couldn't finish this reply");
+  });
+
   it.each([
     { message: "429 Too Many Requests", retryAfterMs: 30_000, reason: "rate_limit", wait: 30_000 },
     { message: "429 Too Many Requests", reason: "rate_limit" },

@@ -140,6 +140,14 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it("shows the real accepted native-turn speed failure without retrying inference", async () => {
+    const message = "400 service_tier ultrafast is not supported for this model";
+    const payload = await rejectedPayload(Object.assign(new Error(message), { status: 400 }));
+    expect(payload.text).toContain("ultrafast is not supported for this model");
+    expect(payload.text).not.toContain("couldn't finish this reply");
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, "auto"])(
     "rechecks configured profile selection for actual fallback candidates (%s)",
     async (agentProfile) => {

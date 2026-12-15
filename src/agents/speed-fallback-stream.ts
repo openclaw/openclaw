@@ -25,6 +25,18 @@ class RejectedSpeedStream extends Error {
 
 const log = createSubsystemLogger("speed-fallback");
 
+function hasOutputOrUsage(message: AssistantMessage): boolean {
+  return (
+    message.content.length > 0 ||
+    message.usage.totalTokens > 0 ||
+    message.usage.input > 0 ||
+    message.usage.output > 0 ||
+    message.usage.cacheRead > 0 ||
+    message.usage.cacheWrite > 0 ||
+    message.usage.cost.total > 0
+  );
+}
+
 export function createSpeedFallbackStream(params: {
   context: ProviderWrapStreamFnContext;
   policy: Pick<ProviderPlugin, "resolveSupportedSpeeds" | "resolveServiceTiers">;
@@ -116,18 +128,13 @@ export function createSpeedFallbackStream(params: {
               if (
                 next.value.type === "error" &&
                 next.value.reason === "error" &&
-                next.value.error.content.length === 0 &&
-                next.value.error.usage.totalTokens === 0 &&
-                next.value.error.usage.input === 0 &&
-                next.value.error.usage.output === 0 &&
-                next.value.error.usage.cacheRead === 0 &&
-                next.value.error.usage.cacheWrite === 0
+                !hasOutputOrUsage(next.value.error)
               ) {
                 await iterator.return?.();
                 throw new RejectedSpeedStream(next.value);
               }
               pending.push(next.value);
-              if (next.value.type !== "start") {
+              if (next.value.type !== "start" || hasOutputOrUsage(next.value.partial)) {
                 return { source, iterator, pending };
               }
             }

@@ -79,6 +79,7 @@ async function run(params: {
   inheritedTier?: string;
   thrownError?: Error;
   billed?: boolean;
+  startupUsage?: boolean;
   signal?: AbortSignal;
 }) {
   const provider = providers.get(params.model.provider);
@@ -105,7 +106,12 @@ async function run(params: {
     if (params.billed) {
       message.usage = { ...message.usage, input: 1, totalTokens: 1 };
     }
-    stream.push({ type: "start", partial: message });
+    stream.push({
+      type: "start",
+      partial: params.startupUsage
+        ? { ...message, usage: { ...message.usage, input: 1, totalTokens: 1 } }
+        : message,
+    });
     if (params.partial) {
       stream.push({ type: "text_delta", contentIndex: 0, delta: "Already paid output" });
     }
@@ -278,6 +284,18 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
     });
     expect(result.requests).toHaveLength(1);
     expect(result.message.usage.input).toBe(1);
+  });
+
+  it("never replays a request whose startup event already recorded usage", async () => {
+    const result = await run({
+      model: model("openai"),
+      mode: true,
+      failures: ["400 service_tier priority is unsupported"],
+      startupUsage: true,
+    });
+    expect(result.requests).toHaveLength(1);
+    expect(result.events.map((event) => event.type)).toEqual(["start", "error"]);
+    expect(result.message.errorMessage).toBe("400 service_tier priority is unsupported");
   });
 
   it("preserves typed local errors instead of creating an unclassified silent retry", async () => {

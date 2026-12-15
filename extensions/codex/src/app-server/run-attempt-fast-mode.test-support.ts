@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
@@ -327,4 +328,35 @@ export function registerCodexFastModeTests({
       );
     },
   );
+
+  it("surfaces a native tier rejection after acceptance without replaying the turn", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "model/list" ? { data: [fastModeModel(true)] } : undefined,
+    );
+    const params = createParams(sessionFile, workspaceDir);
+    params.fastMode = "ultrafast";
+    params.onSpeedFallback = vi.fn();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    const error = {
+      message: "400 service_tier ultrafast is not supported for this model",
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 400 } },
+    };
+    await harness.notify({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "failed", items: [], error },
+      },
+    });
+    const result = await run;
+    expect(readAttemptTerminal(result).promptError).toMatchObject({
+      message: error.message,
+      status: 400,
+    });
+    expect(readAttemptTerminal(result).promptErrorSource).toBe("prompt");
+    expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+    expect(params.onSpeedFallback).not.toHaveBeenCalled();
+  });
 }
