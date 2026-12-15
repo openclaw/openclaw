@@ -22,12 +22,24 @@ import { openUsageDisplay, openUsageFilter } from "./view-render.test-support.ts
 
 afterEach(cleanupUsagePageTest);
 
+function setupTimedQuery(status: "fresh" | "partial") {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
+  focusDocument();
+  return cacheSnapshot(status);
+}
+
+function createDeferredOverviewPage(readOverview: () => unknown) {
+  const request = vi.fn(async (method: string) =>
+    method === "sessions.usage" ? readOverview() : { updatedAt: Date.now(), providers: [] },
+  );
+  // SAFETY: The fixture exercises only the mocked request method.
+  return createPage({ request } as unknown as GatewayBrowserClient, true);
+}
+
 describe("Usage query failure ownership", () => {
   it("does not repeat a date change already sent with another filter", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-    focusDocument();
-    const { result } = cacheSnapshot("fresh");
+    const { result } = setupTimedQuery("fresh");
     const request = vi.fn(async (method: string, _params?: Record<string, unknown>) =>
       method === "sessions.usage" ? result : { updatedAt: Date.now(), providers: [] },
     );
@@ -156,10 +168,7 @@ describe("Usage query failure ownership", () => {
   it.each(["sort", "page"] as const)(
     "retains the selected analytics without rebuilding while a %s request settles",
     async (change) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-      focusDocument();
-      const snapshot = cacheSnapshot("fresh");
+      const snapshot = setupTimedQuery("fresh");
       const date = "2026-08-07";
       const original = {
         ...snapshot.result,
@@ -176,15 +185,9 @@ describe("Usage query failure ownership", () => {
       };
       const reply = deferred<typeof original>();
       let pending = false;
-      const request = vi.fn(async (method: string) =>
-        method === "sessions.usage"
-          ? pending
-            ? reply.promise
-            : structuredClone(original)
-          : { updatedAt: Date.now(), providers: [] },
+      const page = await createDeferredOverviewPage(() =>
+        pending ? reply.promise : structuredClone(original),
       );
-      // SAFETY: The fixture exercises only the mocked request method.
-      const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
       await preloadUsage(page);
       page.read().callbacks.filters.onSelectDay(date, false, [date]);
       await vi.advanceTimersByTimeAsync(0);
@@ -227,10 +230,7 @@ describe("Usage query failure ownership", () => {
   );
 
   it("retains hidden analytics and model options while a text query settles", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-    focusDocument();
-    const snapshot = cacheSnapshot("fresh");
+    const snapshot = setupTimedQuery("fresh");
     const date = "2026-08-07";
     const daily = dailyEntry(date, 200, 2);
     const original = {
@@ -251,14 +251,7 @@ describe("Usage query failure ownership", () => {
     };
     let reply = deferred<typeof original>();
     let pending = false;
-    const request = vi.fn(async (method: string) => {
-      if (method === "sessions.usage") {
-        return pending ? reply.promise : original;
-      }
-      return { updatedAt: Date.now(), providers: [] };
-    });
-    // SAFETY: The fixture exercises only the mocked request method.
-    const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
+    const page = await createDeferredOverviewPage(() => (pending ? reply.promise : original));
     await preloadUsage(page);
     page.read().callbacks.filters.onDatesChange({ startDate: "2026-01-01" });
     await vi.advanceTimersByTimeAsync(400);
@@ -361,10 +354,7 @@ describe("Usage query failure ownership", () => {
   });
 
   it("does not mount hidden charts for an incomplete zero cache", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-    focusDocument();
-    const snapshot = cacheSnapshot("partial");
+    const snapshot = setupTimedQuery("partial");
     const zero = dailyEntry("2026-08-07", 0);
     const original = {
       ...snapshot.result,
@@ -373,15 +363,7 @@ describe("Usage query failure ownership", () => {
     };
     const reply = deferred<typeof original>();
     let pending = false;
-    const request = vi.fn(async (method: string) =>
-      method === "sessions.usage"
-        ? pending
-          ? reply.promise
-          : original
-        : { updatedAt: Date.now(), providers: [] },
-    );
-    // SAFETY: The fixture exercises only the mocked request method.
-    const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
+    const page = await createDeferredOverviewPage(() => (pending ? reply.promise : original));
     await preloadUsage(page);
     page.read().callbacks.filters.onDatesChange({ startDate: "2026-01-01" });
     await vi.advanceTimersByTimeAsync(400);
@@ -403,10 +385,7 @@ describe("Usage query failure ownership", () => {
   it.each(["start date", "end date", "scope", "time zone", "agent", "creator"] as const)(
     "does not attribute cached or late results to a changed %s",
     async (change) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-      focusDocument();
-      const snapshot = cacheSnapshot("fresh");
+      const snapshot = setupTimedQuery("fresh");
       const original = {
         ...snapshot.result,
         aggregates: {
@@ -590,10 +569,7 @@ describe("Usage query failure ownership", () => {
   it.each(["same query", "dates"] as const)(
     "keeps overview data owned by its query after a failed %s request",
     async (change) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-      focusDocument();
-      const snapshot = cacheSnapshot("fresh");
+      const snapshot = setupTimedQuery("fresh");
       let phase: "initial" | "failure" | "recovered" = "initial";
       const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
         if (method === "usage.status") {

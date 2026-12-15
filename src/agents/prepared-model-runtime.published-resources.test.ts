@@ -29,7 +29,6 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
-import { runBtwSideQuestion } from "./btw.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
 import { createContextEngineLogicalTurnLease } from "./harness/context-engine-logical-turn.js";
 import {
@@ -49,6 +48,7 @@ import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.res
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 import { observeSettlement } from "./promise-settlement.test-support.js";
+import { runSessionSideFork } from "./session-side-fork.js";
 
 function fixtureProvider(name = "model", apiKey = "synthetic-test-key") {
   return {
@@ -227,7 +227,7 @@ module.exports = {
         const acquisitionEntered = createDeferredCore();
         const acquisitionFinish = createDeferredCore();
         const cancellationReason = new Error("BTW parent closed");
-        let sideQuestion: ReturnType<typeof runBtwSideQuestion> | undefined;
+        let sideQuestion: ReturnType<typeof runSessionSideFork> | undefined;
         try {
           first = await acquireReadOnlyPreparedModelRuntime(input, { catalogMode: "static" });
           const original = expectDefined(connections[0], "original provider registration");
@@ -239,7 +239,10 @@ module.exports = {
             };
           }
           sideQuestion = owner.track(() =>
-            runBtwSideQuestion({
+            runSessionSideFork({
+              owner: "btw",
+              prompt: "What is the answer?",
+              tools: [],
               cfg: config,
               agentId: "main",
               agentDir: input.agentDir,
