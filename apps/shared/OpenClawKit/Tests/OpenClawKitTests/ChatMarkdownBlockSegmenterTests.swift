@@ -910,14 +910,57 @@ struct ChatMarkdownBlockSegmenterTests {
             variant: .standard,
             typography: .thinking,
             textColor: OpenClawChatTheme.assistantText)
-        let listView = renderer.listView(list)
-        let nestedListView = listView.nestedListView(nestedList)
+        let listView = renderer.listView(list, isLast: true)
+        let nestedListView = listView.nestedListView(nestedList, isStreaming: false)
 
         #expect(renderer.typography == .thinking)
         #expect(listView.typography == .thinking)
         #expect(listView.markdownRenderer("Parent \\(x\\)").typography == .thinking)
         #expect(nestedListView.typography == .thinking)
         #expect(nestedListView.markdownRenderer("Child \\(y\\)").typography == .thinking)
+    }
+
+    @Test @MainActor func `streaming list fades only the growing end`() throws {
+        let snapshot = ChatMarkdownRenderSnapshot(
+            text: "- Parent\n  - Child A\n  - Child B",
+            isComplete: false)
+        guard case let .list(list) = try #require(snapshot.blocks.first),
+              case let .list(nestedList) = try #require(list.items.first?.content.last)
+        else {
+            Issue.record("expected nested list block")
+            return
+        }
+
+        let renderer = ChatMarkdownRenderer(
+            snapshot: snapshot,
+            context: .assistant,
+            variant: .standard,
+            typography: .response,
+            textColor: OpenClawChatTheme.assistantText)
+
+        // A list above the final block has already settled, however incomplete the message is.
+        #expect(renderer.listView(list, isLast: false).isStreaming == false)
+
+        // So has a list in an earlier segment, even when it is that segment's last block.
+        let earlierSegment = ChatMarkdownRenderer(
+            snapshot: snapshot,
+            context: .assistant,
+            variant: .standard,
+            typography: .response,
+            textColor: OpenClawChatTheme.assistantText,
+            isLastSegment: false)
+        #expect(earlierSegment.listView(list, isLast: true).isStreaming == false)
+
+        let growingList = renderer.listView(list, isLast: true)
+        #expect(growingList.isStreaming == true)
+        #expect(growingList.isGrowingEnd(itemIndex: 0, contentIndex: 0) == false)
+        #expect(growingList.isGrowingEnd(itemIndex: 0, contentIndex: 1) == true)
+
+        let nested = growingList.nestedListView(nestedList, isStreaming: true)
+        #expect(nested.isGrowingEnd(itemIndex: 0, contentIndex: 0) == false)
+        #expect(nested.isGrowingEnd(itemIndex: 1, contentIndex: 0) == true)
+        let settled = growingList.nestedListView(nestedList, isStreaming: false)
+        #expect(settled.isGrowingEnd(itemIndex: 1, contentIndex: 0) == false)
     }
 
     #if canImport(UIKit)

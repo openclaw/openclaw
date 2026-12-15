@@ -114,6 +114,8 @@ struct ChatMarkdownRenderer: View {
     let textColor: Color
 
     var reveal: ChatMarkdownProseReveal?
+    /// The message's final segment. Only it can still be growing while streaming.
+    var isLastSegment: Bool
 
     @Environment(\.self) private var environment
     @ScaledMetric private var inlineMathFontSize: CGFloat
@@ -152,7 +154,8 @@ struct ChatMarkdownRenderer: View {
         variant: ChatMarkdownVariant,
         typography: Typography = .document,
         textColor: Color,
-        reveal: ChatMarkdownProseReveal? = nil)
+        reveal: ChatMarkdownProseReveal? = nil,
+        isLastSegment: Bool = true)
     {
         self.init(
             input: .snapshot(snapshot),
@@ -160,7 +163,8 @@ struct ChatMarkdownRenderer: View {
             variant: variant,
             typography: typography,
             textColor: textColor,
-            reveal: reveal)
+            reveal: reveal,
+            isLastSegment: isLastSegment)
     }
 
     private init(
@@ -169,7 +173,8 @@ struct ChatMarkdownRenderer: View {
         variant: ChatMarkdownVariant,
         typography: Typography,
         textColor: Color,
-        reveal: ChatMarkdownProseReveal? = nil)
+        reveal: ChatMarkdownProseReveal? = nil,
+        isLastSegment: Bool = true)
     {
         self.input = input
         self.context = context
@@ -177,6 +182,7 @@ struct ChatMarkdownRenderer: View {
         self.typography = typography
         self.textColor = textColor
         self.reveal = reveal
+        self.isLastSegment = isLastSegment
         let inlineMath = typography.inlineMath
         self._inlineMathFontSize = ScaledMetric(
             wrappedValue: inlineMath.size,
@@ -360,7 +366,7 @@ struct ChatMarkdownRenderer: View {
             self.tableView(table)
             #endif
         case let .list(list):
-            self.listView(list)
+            self.listView(list, isLast: isLast)
         case let .disclosure(disclosure):
             ChatMarkdownDisclosureView(
                 disclosure: disclosure,
@@ -411,14 +417,14 @@ struct ChatMarkdownRenderer: View {
             cardWidth: initialWidth)
     }
 
-    func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
+    func listView(_ list: ChatMarkdownList, isLast: Bool) -> ChatMarkdownListView {
         ChatMarkdownListView(
             list: list,
             context: self.context,
             variant: self.variant,
             typography: self.typography,
             textColor: self.textColor,
-            isStreaming: !self.snapshot.isComplete)
+            isStreaming: isLast && self.isLastSegment && !self.snapshot.isComplete)
     }
 
     @ViewBuilder

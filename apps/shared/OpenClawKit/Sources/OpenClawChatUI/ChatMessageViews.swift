@@ -1811,7 +1811,8 @@ struct ChatStreamingAssistantTextBody: View {
                         variant: self.markdownVariant,
                         typography: segment.kind.markdownTypography,
                         textColor: color,
-                        reveal: reveal)
+                        reveal: reveal,
+                        isLastSegment: entry.offset == self.snapshot.segments.count - 1)
                         .chatMarkdownFileLinks()
                 }
             }

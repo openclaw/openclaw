@@ -47,7 +47,7 @@ struct ChatCodeBlockPreviewTests {
                 context: context,
                 variant: .standard,
                 typography: typography,
-                textColor: OpenClawChatTheme.assistantText).listView(list).codeBlockView(code)
+                textColor: OpenClawChatTheme.assistantText).listView(list, isLast: true).codeBlockView(code)
         }
         #expect(code.preview?.hiddenLines == 23)
         #expect(view(.assistant, .response).isAnswer)
