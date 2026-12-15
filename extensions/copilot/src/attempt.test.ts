@@ -528,6 +528,54 @@ describe("runCopilotAttempt", () => {
     },
   );
 
+  it("reuses Fusion's standard tier until the effective model tier changes", async () => {
+    const sdk = makeFakeSdk();
+    const harness = createCopilotAgentHarness({ pool: makeFakePool(sdk) });
+    const run = async (runId: string, modelTier?: string, configuredTier?: string) => {
+      const params = makeParams({
+        runId,
+        model: makeCopilotModel({
+          id: "fusion",
+          ...(modelTier ? { params: { fusionTier: modelTier } } : {}),
+        }),
+        config: configuredTier
+          ? {
+              agents: {
+                defaults: {
+                  models: { "github-copilot/fusion": { params: { fusionTier: configuredTier } } },
+                },
+              },
+            }
+          : {},
+      });
+      const result = await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
+        harness.runAttempt(admitted),
+      );
+      expect(result).toMatchObject({ terminal: { kind: "ok" } });
+    };
+
+    try {
+      await run("omitted");
+      expect(requireCreateSessionConfig(sdk)).toMatchObject({
+        model: "fusion",
+        capi: { fusionTier: "standard" },
+      });
+      await run("configured", "high", "standard");
+      expect(sdk.resumeSession).toHaveBeenCalledExactlyOnceWith(
+        "sess-1",
+        expect.objectContaining({ model: "fusion", capi: { fusionTier: "standard" } }),
+      );
+      await run("model-only", "high");
+      expect(sdk.resumeSession).toHaveBeenCalledOnce();
+      expect(sdk.createSession).toHaveBeenCalledTimes(2);
+      expect(sdk.createSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: "fusion", capi: { fusionTier: "high" } }),
+      );
+    } finally {
+      await harness.dispose?.();
+    }
+  });
+
   it.each(["provider headers", "prepared header auth", "token auth"] as const)(
     "preserves BYOK %s in the pool, session, and model request",
     async (mode) => {

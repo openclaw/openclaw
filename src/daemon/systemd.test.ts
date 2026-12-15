@@ -1862,9 +1862,9 @@ describe("systemd service install and uninstall", () => {
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
-              "MainPID=4242",
-              `ActiveState=${inactive ? "inactive" : "active"}`,
-              `SubState=${inactive ? "dead" : "running"}`,
+              `MainPID=${inactive ? 0 : 4242}`,
+              `ActiveState=${inactive ? "inactive" : kind === "active-file" ? "activating" : "active"}`,
+              `SubState=${inactive ? "dead" : kind === "active-file" ? "start-post" : "running"}`,
               `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
@@ -1885,6 +1885,8 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
+      } else if (kind === "active-file") {
+        await expect(uninstall).resolves.toBe("legacy-running");
       } else {
         await uninstall;
       }
