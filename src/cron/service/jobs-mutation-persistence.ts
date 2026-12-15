@@ -100,7 +100,7 @@ export async function persistUpdatedJob(params: {
     previousJob.state.lastError !== nextJob.state.lastError;
   const pending =
     !discardAll && !isJobEnabled(previousJob) && touchesReceiver && noticeContextChanged
-      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, previousJob)
+      ? await state.deps.planDeferredSessionEventEdit?.(previousJob)
       : undefined;
   const recover = enabling ? pending?.overflow : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
@@ -195,8 +195,8 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (discardAll) {
-    await discardCommittedJobNotices(state, committedJob.id, "already-cleared");
+  if (discardAll || pending) {
+    await discardCommittedJobNotices(state, committedJob.id, "live");
   } else if (
     touchesReceiver &&
     isJobEnabled(previousJob) &&

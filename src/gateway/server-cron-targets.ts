@@ -1090,44 +1090,37 @@ export function createGatewayCronTargetResolver(
         }
       });
     },
-    discardDeferredSessionEvents(
-      jobId: string,
-      keepOverflowFor?: CronStoredJob | "already-cleared",
-    ) {
+    planDeferredSessionEventEdit(job: CronStoredJob) {
+      const key = jobKey(job.id);
+      return turns.enqueue(key, async () => {
+        const overflow = new Set<string>();
+        const discardOnEdit: string[] = [];
+        const entries = await inbox(key).entries();
+        const conversation = entries.length ? await currentConversation(job) : undefined;
+        for (const { key: id, value } of entries) {
+          if (
+            value.overflowForJobCreatedAtMs === job.createdAtMs &&
+            value.conversation === conversation &&
+            waitingForRun(job, key, id, value)
+          ) {
+            overflow.add(id);
+          } else {
+            discardOnEdit.push(id);
+          }
+        }
+        return { overflow, discardOnEdit };
+      });
+    },
+    discardDeferredSessionEvents(jobId: string, scope?: "live") {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
-        const overflow = new Set<string>();
-        const discardOnEdit: string[] = [];
-        if (!keepOverflowFor) {
+        if (scope !== "live") {
           await inbox(key).clear();
-        } else if (keepOverflowFor !== "already-cleared") {
-          const store = inbox(key);
-          const stale: string[] = [];
-          const entries = await store.entries();
-          const conversation = entries.length
-            ? await currentConversation(keepOverflowFor)
-            : undefined;
-          for (const { key: id, value } of entries) {
-            if (
-              value.conversation !== conversation ||
-              !waitingForRun(keepOverflowFor, key, id, value)
-            ) {
-              stale.push(id);
-            } else if (value.overflowForJobCreatedAtMs === keepOverflowFor.createdAtMs) {
-              overflow.add(id);
-            } else {
-              discardOnEdit.push(id);
-            }
-          }
-          if (stale.length) {
-            await store.deleteKeys(stale);
-          }
         }
         releaseRequesters(key);
         adopted.delete(key);
-        return { overflow, discardOnEdit };
       });
     },
     enqueueSessionEvent,

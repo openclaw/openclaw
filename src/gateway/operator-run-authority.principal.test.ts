@@ -1314,9 +1314,21 @@ it.for([
           await withinTest(holdStarted.promise, signal);
         }
         now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 60_000) + 1;
+        const openInbox = async () => {
+          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
+          const { createCorePluginStateKeyedStore } =
+            await import("../plugin-state/plugin-state-store.js");
+          return createCorePluginStateKeyedStore<{ text: string }>({
+            ownerId: "core:cron-deferred-notices",
+            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
+            retention: "retained",
+            env: state.env,
+          });
+        };
         if (lifecycle === "failed-one-shot") {
           const worker = await import("../plugin-state/plugin-state-worker-client.js");
-          using _ = vi
+          using read = vi
             .spyOn(worker, "listPluginStateInWorker")
             .mockRejectedValueOnce(new Error("Invalid input"));
           await withPluginRuntimeGatewayContextResolver(
@@ -1324,11 +1336,39 @@ it.for([
             () => cron.run(job.id, "due"),
             { inheritRequestScope: false },
           );
-          expect(cron.getJob(job.id)).toMatchObject({
+          expect(read).toHaveBeenCalledOnce();
+          const failed = cron.getJob(job.id);
+          expect.assert(failed);
+          expect(failed).toMatchObject({
             enabled: false,
             state: { lastRunStatus: "error" },
           });
           expect(observed.some((entry) => entry.marker === "WAKE-DEFERRED")).toBe(false);
+          const store = await openInbox();
+          const before = await store.entries();
+          expect(before).toHaveLength(1);
+          const schedule = { kind: "every" as const, everyMs: 120_000 };
+          const edited = structuredClone(failed);
+          applyJobPatch(
+            edited,
+            { schedule },
+            { defaultAgentId: "main", scheduleValidationNowMs: now },
+          );
+          const mutation = await import("../cron/service/runtime-mutation.js");
+          using _ = vi
+            .spyOn(mutation, "runCronRuntimeMutation")
+            .mockRejectedValueOnce(new Error("edit rejected"));
+          await expect(
+            cron.update(
+              job.id,
+              { schedule },
+              {
+                operatorSource: ownerSource,
+                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(edited),
+              },
+            ),
+          ).rejects.toThrow("edit rejected");
+          expect(await store.entries()).toEqual(before);
         }
         const running = withPluginRuntimeGatewayContextResolver(
           resolveGatewayContext,
@@ -1338,16 +1378,7 @@ it.for([
         if (held) {
           const receipt = await withinTest(deferredReceipt.promise, signal);
           await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
-          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
-          const { createCorePluginStateKeyedStore } =
-            await import("../plugin-state/plugin-state-store.js");
-          const store = createCorePluginStateKeyedStore<{ text: string }>({
-            ownerId: "core:cron-deferred-notices",
-            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
-            retention: "retained",
-            env: state.env,
-          });
+          const store = await openInbox();
           expect((await store.entries()).map(({ value }) => value.text)).toEqual(["WAKE-DEFERRED"]);
           await adapter.restoreDeferredSessionEvents({
             ...job,

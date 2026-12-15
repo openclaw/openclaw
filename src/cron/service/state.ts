@@ -203,10 +203,10 @@ export type CronServiceDeps = {
     toMs: number,
     overflowForJobCreatedAtMs?: number,
   ) => Promise<void>;
-  discardDeferredSessionEvents?: (
-    jobId: string,
-    keepOverflowFor?: CronStoredJob | "already-cleared",
-  ) => Promise<{ overflow: ReadonlySet<string>; discardOnEdit: string[] } | void>;
+  planDeferredSessionEventEdit?: (
+    job: CronStoredJob,
+  ) => Promise<{ overflow: ReadonlySet<string>; discardOnEdit: string[] }>;
+  discardDeferredSessionEvents?: (jobId: string, scope?: "live") => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
@@ -495,10 +495,10 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
 export async function discardCommittedJobNotices(
   state: CronServiceState,
   jobId: string,
-  keepOverflowFor?: CronStoredJob | "already-cleared",
+  scope?: "live",
 ) {
   try {
-    await state.deps.discardDeferredSessionEvents?.(jobId, keepOverflowFor);
+    await state.deps.discardDeferredSessionEvents?.(jobId, scope);
   } catch (error) {
     state.deps.log.warn(
       { jobId, error: String(error) },

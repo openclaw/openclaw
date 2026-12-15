@@ -551,27 +551,30 @@ it.each([
       await cron.waitForIdle();
       resetSystemEventsForTest();
       cron = createCron(gateway());
-      if (mode !== "interrupted") {
+      if (mode === "interrupted force") {
         now += 60_000;
         using _ = vi
           .spyOn(operations, "deletePluginStateKeys")
           .mockRejectedValueOnce(new Error("busy"));
-        const attempt = () =>
-          mode === "interrupted force"
-            ? cron.run(job.id, "force")
-            : cron.update(job.id, { state: { lastError: "updated" } });
-        if (mode === "interrupted force") {
-          await expect(attempt()).resolves.toMatchObject({ ran: true });
-          expect(cron.getJob(job.id)?.state.lastError).toContain("busy");
-          expect(turns).toEqual([[a]]);
-        } else {
-          await expect(attempt()).rejects.toThrow("busy");
-          expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+        await expect(cron.run(job.id, "force")).resolves.toMatchObject({ ran: true });
+        expect(cron.getJob(job.id)?.state.lastError).toContain("busy");
+        expect(turns).toEqual([[a]]);
+        await cron.run(job.id, "force");
+        expect(turns.pop()).toEqual([]);
+      } else if (mode === "interrupted edit") {
+        const edit = () => cron.update(job.id, { state: { lastError: "updated" } });
+        const { db } = openOpenClawStateDatabase();
+        db.exec(`CREATE TRIGGER reject_notice_discard BEFORE DELETE ON plugin_state_entries
+          WHEN OLD.plugin_id = 'core:cron-deferred-notices'
+          BEGIN SELECT RAISE(ABORT, 'notice delete busy'); END`);
+        try {
+          await expect(edit()).rejects.toThrow("notice delete busy");
+        } finally {
+          db.exec("DROP TRIGGER reject_notice_discard");
         }
-        await attempt();
-        if (mode === "interrupted force") {
-          expect(turns.pop()).toEqual([]);
-        }
+        expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+        expect(await noticeStore(job.id).count()).toBe(1);
+        await edit();
       }
     } else if (separateEnable) {
       const edited = await cron.update(job.id, { schedule });
