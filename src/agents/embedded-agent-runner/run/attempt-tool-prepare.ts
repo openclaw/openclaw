@@ -48,6 +48,10 @@ import {
   resolveSessionPermissionExecMode,
   type PreparedSessionPermissionPolicy,
 } from "../../tool-fs-policy.js";
+import {
+  isSessionEventSteerEligible,
+  promptToolsAllowRestrictsTools,
+} from "../../tool-policy-scope.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
@@ -315,6 +319,17 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       pluginMetadataSnapshot: attempt.preparedModelRuntime?.metadataSnapshot,
     });
   const { policy } = runtimeCapabilityProfile;
+  const sessionEventSteerEligibility = {
+    eligible: isSessionEventSteerEligible({
+      disableTools: attempt.disableTools,
+      toolsAllow: attempt.toolsAllow,
+      scheduled: attempt.scheduledToolPolicy !== undefined,
+      runtimePluginToolGrant: attempt.runtimePluginToolGrant,
+      swarmCollector: attempt.swarmCollector,
+      policy,
+    }),
+    narrowed: false,
+  };
   const computerAllowed =
     shouldConstructTools &&
     allowsConversationTool(
@@ -399,6 +414,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
         spillOwner,
+        ...(sessionEventSteerEligibility.eligible
+          ? { sessionEventSteerEligible: () => sessionEventSteerEligibility.eligible }
+          : {}),
+        sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
         toolBindings: {
           ...attempt.toolBindings,
@@ -548,6 +567,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   try {
     const toolsRaw = await constructTools(params.setup.sessionPermissionPolicy, toolAbortSignal);
     return {
+      settleSessionEventSteerEligibility: (promptToolsAllow: string[] | undefined) => {
+        if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
+          sessionEventSteerEligibility.eligible = false;
+          sessionEventSteerEligibility.narrowed = true;
+        }
+      },
       bindRunAbortDeadline: (source: () => number | undefined) => {
         getRunAbortDeadlineAtMs = source;
       },
