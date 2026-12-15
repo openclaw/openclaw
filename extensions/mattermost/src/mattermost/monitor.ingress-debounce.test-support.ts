@@ -22,14 +22,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type Mock } f
 import { mattermostPostEvent } from "./monitor-websocket.test-support.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
-type Post = {
-  id: string;
-  message: string;
-  senderId?: string;
-  senderName?: string;
-  rootId?: string;
-  fileIds?: string[];
-};
+type Post = Parameters<typeof mattermostPostEvent>[0];
 type Transport = {
   monitor: Promise<void>;
   open: () => void;
@@ -356,10 +349,13 @@ export function registerMattermostIngressDebounceTests(harness: {
       mockState.resolveChannelInfo.mockRejectedValue(new Error("Mattermost API 503"));
       await f.edit({ id: "consumed", message: "ignored" });
       await f.expectQueue();
-      const type = test.kind === "direct" ? "D" : "O";
-      mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type });
-      await f.post(provider, { id: "first-root", message: "first" });
+      const channelType = test.kind === "direct" ? "D" : undefined;
+      await f.post(provider, { id: "first-root", message: "first", channelType });
+      if (channelType === "D") {
+        await f.edit({ id: "first-root", message: "ignored" });
+      }
       expect(mockState.resolveChannelInfo).not.toHaveBeenCalled();
+      mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: channelType ?? "O" });
       await f.post(provider, { id: "second-root", message: "second" });
       await f.flush("second-root");
       expect(f.bodies()).toEqual(test.merged ? ["first\nsecond"] : ["first", "second"]);

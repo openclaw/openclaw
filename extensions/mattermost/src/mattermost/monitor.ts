@@ -247,7 +247,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
         item.post.user_id === post.user_id &&
         normalizeOptionalString(item.post.root_id) === normalizeOptionalString(post.root_id),
     );
-    if (!entry) {
+    if (!entry || entry.payload.data?.channel_type?.trim().toUpperCase() === "D") {
       return undefined;
     }
     return async (edit) => {
