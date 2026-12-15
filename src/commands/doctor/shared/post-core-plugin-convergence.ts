@@ -99,7 +99,6 @@ function disableNewInstallsMissingConfig(params: {
       params.pluginIds.includes(owner) &&
       resolvePluginConfigEnablement({ config, pluginId: manifest.id, manifest }).mode ===
         "missing" &&
-      // Config validation skips inactive plugins, so their policy stays as authored.
       resolveEffectivePluginActivationState({
         id: manifest.id,
         origin: manifest.origin,
