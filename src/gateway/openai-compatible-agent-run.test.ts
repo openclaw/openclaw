@@ -14,6 +14,10 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import {
+  AgentDatabaseAdmissionError,
+  createAgentDatabaseInspectionRefusal,
+} from "../state/agent-database-admission.js";
 import * as profileReader from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../state/user-profile-openclaw-id.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
@@ -647,5 +651,34 @@ describe("OpenAI-compatible agent error envelopes", () => {
       status,
       error: { message, type: status === 409 ? "invalid_request_error" : "api_error", code },
     });
+  });
+
+  const databaseRefusal = (pending: boolean) =>
+    new AgentDatabaseAdmissionError(
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: ["/synthetic/db"],
+        reason: "inspection",
+        pending,
+      }),
+    );
+
+  it("maps an agent database that is still starting to a retryable 503", () => {
+    const expected = {
+      status: 503,
+      error: {
+        message: "Agent database is starting. Please retry.",
+        type: "service_unavailable",
+        code: "agent_database_starting",
+      },
+    };
+    expect(resolveOpenAiCompatibleAgentError(databaseRefusal(true))).toEqual(expected);
+    expect(
+      resolveOpenAiCompatibleAgentError(new Error("run failed", { cause: databaseRefusal(true) })),
+    ).toEqual(expected);
+  });
+
+  it("keeps a permanent agent database refusal an internal error", () => {
+    expect(resolveOpenAiCompatibleAgentError(databaseRefusal(false)).status).toBe(500);
   });
 });

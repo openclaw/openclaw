@@ -97,7 +97,11 @@ should pass credentials through supported onboarding or model-auth commands
 instead of writing `auth-profiles.json` or modifying SQLite directly.
 
 - `--classic`: opens the full step-by-step wizard. It cannot be combined with
-  `--non-interactive`; omit `--classic` for automated setup.
+  `--non-interactive`; omit `--classic` for automated setup. Its provider
+  picker marks the current default model's provider **currently configured**
+  and offers **Keep current config** first. When that provider's sign-in has
+  expired or can no longer renew, it is marked **sign-in expired** and lists
+  its sign-in methods before **Keep current config**.
 - `--agent-name <name>`: names the first agent when no roster exists. Without this flag,
   interactive setup creates the single agent with ID `main` and no display name.
   The first chat introduces it as Molty. Non-interactive onboarding keeps `main`. The id
@@ -159,7 +163,8 @@ and the picker waits for your next choice. Cancellation stops the attempt withou
 trying another provider.
 
 The provider picker includes installed and installable official providers.
-Choose **More…** for additional provider groups; regions, plans, and auth methods
+Choose **More…** to search every available provider group, including the ones
+on the first screen; regions, plans, and auth methods
 then appear in a second menu. Supported browser or device sign-in and masked
 API-key or token methods use the same live completion path. OpenClaw persists
 only the verified model route and its credential after the test succeeds; a
