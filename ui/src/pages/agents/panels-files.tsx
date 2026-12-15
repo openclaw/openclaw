@@ -114,7 +114,9 @@ function OptionalScripts(props: Pick<AgentsPageView, "readData"> & { agentId: st
     if (
       !agent() ||
       !snapshot?.client ||
-      !canCallGatewayMethod(snapshot, "templates.scripts.list", "operator.admin")
+      !canCallGatewayMethod(snapshot, "templates.scripts.list", "operator.admin", {
+        requireAdvertisement: false,
+      })
     ) {
       return [];
     }

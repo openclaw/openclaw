@@ -105,6 +105,7 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
       },
       "agents.files.get": fileGetResponses(content),
       "agents.files.list": fileListResponses,
+      "templates.scripts.list": { paths: [] },
       ...options.methodResponses,
     },
   });
@@ -144,13 +145,16 @@ suite.define(() => {
     );
   });
 
-  it("retries optional scripts independently of Core Files", async () => {
+  it("shows a missing script list method and retries independently of Core Files", async () => {
     await withFilePage(
       "# Research brief",
-      async ({ page, gateway, editor }) => {
+      async ({ page, gateway, editor, waitForRequests }) => {
         await expect.poll(() => editor.inputValue()).toBe("# Research brief");
-        await gateway.waitForRequest("templates.scripts.list");
-        await gateway.rejectDeferred("templates.scripts.list", { message: "Unable to load." });
+        await waitForRequests("templates.scripts.list", 1);
+        await gateway.rejectDeferred("templates.scripts.list", {
+          code: "INVALID_REQUEST",
+          message: "unknown method: templates.scripts.list",
+        });
         const alert = page
           .getByRole("alert")
           .filter({ hasText: "Couldn’t load optional scripts." });
@@ -164,10 +168,7 @@ suite.define(() => {
         await page.getByRole("button", { name: "Review script", exact: true }).waitFor();
         expect(await gateway.getRequests("agents.files.list")).toHaveLength(1);
       },
-      {
-        deferredMethods: ["templates.scripts.list"],
-        methodResponses: { "templates.scripts.list": { paths: [] } },
-      },
+      { deferredMethods: ["templates.scripts.list"] },
     );
   });
 
