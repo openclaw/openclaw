@@ -1,8 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const STOP_WORDS_GENERAL = new Set([
-  // English
-  // Articles and determiners
   "a",
   "an",
   "the",
@@ -10,7 +8,6 @@ const STOP_WORDS_GENERAL = new Set([
   "that",
   "these",
   "those",
-  // Pronouns
   "i",
   "me",
   "my",
@@ -23,7 +20,6 @@ const STOP_WORDS_GENERAL = new Set([
   "it",
   "they",
   "them",
-  // Common verbs
   "is",
   "are",
   "was",
@@ -44,7 +40,6 @@ const STOP_WORDS_GENERAL = new Set([
   "can",
   "may",
   "might",
-  // Prepositions
   "in",
   "on",
   "at",
@@ -65,7 +60,6 @@ const STOP_WORDS_GENERAL = new Set([
   "between",
   "under",
   "over",
-  // Conjunctions
   "and",
   "or",
   "but",
@@ -81,7 +75,6 @@ const STOP_WORDS_GENERAL = new Set([
   "who",
   "how",
   "why",
-  // Time references (vague, not useful for FTS)
   "yesterday",
   "today",
   "tomorrow",
@@ -92,7 +85,6 @@ const STOP_WORDS_GENERAL = new Set([
   "ago",
   "just",
   "now",
-  // Vague references
   "thing",
   "things",
   "stuff",
@@ -100,7 +92,6 @@ const STOP_WORDS_GENERAL = new Set([
   "anything",
   "everything",
   "nothing",
-  // Question words
   "please",
   "help",
   "find",
@@ -108,8 +99,6 @@ const STOP_WORDS_GENERAL = new Set([
   "get",
   "tell",
   "give",
-  // Spanish
-  // Articles and determiners
   "el",
   "la",
   "los",
@@ -122,7 +111,6 @@ const STOP_WORDS_GENERAL = new Set([
   "esta",
   "ese",
   "esa",
-  // Pronouns
   "yo",
   "me",
   "mi",
@@ -134,7 +122,6 @@ const STOP_WORDS_GENERAL = new Set([
   "ustedes",
   "ellos",
   "ellas",
-  // Prepositions and conjunctions
   "de",
   "del",
   "a",
@@ -150,7 +137,6 @@ const STOP_WORDS_GENERAL = new Set([
   "si",
   "porque",
   "como",
-  // Common verbs / auxiliaries
   "es",
   "son",
   "fue",
@@ -160,7 +146,6 @@ const STOP_WORDS_GENERAL = new Set([
   "haber",
   "tener",
   "hacer",
-  // Time references (vague)
   "ayer",
   "hoy",
   "mañana",
@@ -169,7 +154,6 @@ const STOP_WORDS_GENERAL = new Set([
   "después",
   "ahora",
   "recientemente",
-  // Question/request words
   "que",
   "qué",
   "cómo",
@@ -180,8 +164,6 @@ const STOP_WORDS_GENERAL = new Set([
   "porqué",
   "favor",
   "ayuda",
-  // Portuguese
-  // Articles and determiners
   "o",
   "a",
   "os",
@@ -194,7 +176,6 @@ const STOP_WORDS_GENERAL = new Set([
   "esta",
   "esse",
   "essa",
-  // Pronouns
   "eu",
   "me",
   "meu",
@@ -207,7 +188,6 @@ const STOP_WORDS_GENERAL = new Set([
   "ela",
   "eles",
   "elas",
-  // Prepositions and conjunctions
   "de",
   "do",
   "da",
@@ -223,7 +203,6 @@ const STOP_WORDS_GENERAL = new Set([
   "se",
   "porque",
   "como",
-  // Common verbs / auxiliaries
   "é",
   "são",
   "foi",
@@ -232,7 +211,6 @@ const STOP_WORDS_GENERAL = new Set([
   "estar",
   "ter",
   "fazer",
-  // Time references (vague)
   "ontem",
   "hoje",
   "amanhã",
@@ -240,7 +218,6 @@ const STOP_WORDS_GENERAL = new Set([
   "depois",
   "agora",
   "recentemente",
-  // Question/request words
   "que",
   "quê",
   "quando",
@@ -248,15 +225,12 @@ const STOP_WORDS_GENERAL = new Set([
   "porquê",
   "favor",
   "ajuda",
-  // Arabic
-  // Articles and connectors
   "ال",
   "و",
   "أو",
   "لكن",
   "ثم",
   "بل",
-  // Pronouns / references
   "أنا",
   "نحن",
   "هو",
@@ -268,7 +242,6 @@ const STOP_WORDS_GENERAL = new Set([
   "تلك",
   "هنا",
   "هناك",
-  // Common prepositions
   "من",
   "إلى",
   "الى",
@@ -280,7 +253,6 @@ const STOP_WORDS_GENERAL = new Set([
   "ل",
   "ب",
   "ك",
-  // Common auxiliaries / vague verbs
   "كان",
   "كانت",
   "يكون",
@@ -289,7 +261,6 @@ const STOP_WORDS_GENERAL = new Set([
   "أصبح",
   "يمكن",
   "ممكن",
-  // Time references (vague)
   "بالأمس",
   "امس",
   "اليوم",
@@ -298,7 +269,6 @@ const STOP_WORDS_GENERAL = new Set([
   "قبل",
   "بعد",
   "مؤخرا",
-  // Question/request words
   "لماذا",
   "كيف",
   "ماذا",
@@ -311,7 +281,6 @@ const STOP_WORDS_GENERAL = new Set([
 ]);
 
 const STOP_WORDS_KO = new Set([
-  // Particles (조사)
   "은",
   "는",
   "이",
@@ -338,7 +307,6 @@ const STOP_WORDS_KO = new Set([
   "마다",
   "밖에",
   "대로",
-  // Pronouns (대명사)
   "나",
   "나는",
   "내가",
@@ -356,7 +324,6 @@ const STOP_WORDS_KO = new Set([
   "여기",
   "저기",
   "거기",
-  // Common verbs / auxiliaries (일반 동사/보조 동사)
   "있다",
   "없다",
   "하다",
@@ -367,7 +334,6 @@ const STOP_WORDS_KO = new Set([
   "주다",
   "오다",
   "가다",
-  // Nouns (의존 명사 / vague)
   "것",
   "거",
   "등",
@@ -376,7 +342,6 @@ const STOP_WORDS_KO = new Set([
   "곳",
   "중",
   "분",
-  // Adverbs
   "잘",
   "더",
   "또",
@@ -386,7 +351,6 @@ const STOP_WORDS_KO = new Set([
   "많이",
   "너무",
   "좀",
-  // Conjunctions
   "그리고",
   "하지만",
   "그래서",
@@ -394,7 +358,6 @@ const STOP_WORDS_KO = new Set([
   "그러나",
   "또는",
   "그러면",
-  // Question words
   "왜",
   "어떻게",
   "뭐",
@@ -403,7 +366,6 @@ const STOP_WORDS_KO = new Set([
   "누구",
   "무엇",
   "어떤",
-  // Time (vague)
   "어제",
   "오늘",
   "내일",
@@ -412,13 +374,10 @@ const STOP_WORDS_KO = new Set([
   "아까",
   "나중",
   "전에",
-  // Request words
   "제발",
   "부탁",
 ]);
 
-// Common Korean trailing particles to strip from words for tokenization
-// Sorted by descending length so longest-match-first is guaranteed.
 const KO_TRAILING_PARTICLES = [
   "에서",
   "으로",
@@ -457,17 +416,13 @@ function stripKoreanTrailingParticle(token: string): string | null {
 }
 
 function isUsefulKoreanStem(stem: string): boolean {
-  // Prevent bogus one-syllable stems from words like "논의" -> "논".
   if (/[\uac00-\ud7af]/.test(stem)) {
     return stem.length >= 2;
   }
-  // Keep stripped ASCII stems for mixed tokens like "API를" -> "api".
   return /^[a-z0-9_]+$/i.test(stem);
 }
 
 const STOP_WORDS_JA_ZH = new Set([
-  // Japanese
-  // Pronouns and references
   "これ",
   "それ",
   "あれ",
@@ -477,7 +432,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "ここ",
   "そこ",
   "あそこ",
-  // Common auxiliaries / vague verbs
   "する",
   "した",
   "して",
@@ -487,7 +441,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "ある",
   "なる",
   "できる",
-  // Particles / connectors
   "の",
   "こと",
   "もの",
@@ -500,7 +453,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "まで",
   "より",
   "だけ",
-  // Question words
   "なぜ",
   "どう",
   "何",
@@ -508,7 +460,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "どこ",
   "誰",
   "どれ",
-  // Time (vague)
   "昨日",
   "今日",
   "明日",
@@ -517,8 +468,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "さっき",
   "前",
   "後",
-  // Chinese
-  // Pronouns
   "我",
   "我们",
   "你",
@@ -533,7 +482,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "那个",
   "这些",
   "那些",
-  // Auxiliary words
   "的",
   "了",
   "着",
@@ -547,7 +495,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "呀",
   "嘛",
   "啦",
-  // Verbs (common, vague)
   "是",
   "有",
   "在",
@@ -568,7 +515,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "能",
   "会",
   "可以",
-  // Prepositions and conjunctions
   "和",
   "与",
   "或",
@@ -587,7 +533,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "再",
   "才",
   "只",
-  // Time (vague)
   "之前",
   "以前",
   "之后",
@@ -598,7 +543,6 @@ const STOP_WORDS_JA_ZH = new Set([
   "今天",
   "明天",
   "最近",
-  // Vague references
   "东西",
   "事情",
   "事",
@@ -608,14 +552,12 @@ const STOP_WORDS_JA_ZH = new Set([
   "怎么",
   "为什么",
   "多少",
-  // Question/request words
   "请",
   "帮",
   "帮忙",
   "告诉",
 ]);
 
-/** Returns true for low-value conversational tokens that should not drive FTS matching. */
 export function isQueryStopWordToken(token: string): boolean {
   return STOP_WORDS_GENERAL.has(token) || STOP_WORDS_JA_ZH.has(token) || STOP_WORDS_KO.has(token);
 }
@@ -628,7 +570,6 @@ function isValidKeyword(token: string): boolean {
   );
 }
 
-/** Extract ordered, unique keywords from a conversational query for FTS search. */
 export function extractKeywords(
   query: string,
   opts?: { ftsTokenizer?: "unicode61" | "trigram" },
@@ -642,8 +583,6 @@ export function extractKeywords(
   for (const segment of segments) {
     const japanese = /[\u3040-\u30ff]/.test(segment);
     if (japanese || /[\u4e00-\u9fff]/.test(segment)) {
-      // Keep script runs separate so embedded ASCII terms survive and Han
-      // characters on either side are never joined into one term.
       const parts =
         segment.match(
           japanese
@@ -652,8 +591,6 @@ export function extractKeywords(
         ) ?? [];
       for (const part of parts) {
         const han = /^[\u4e00-\u9fff]+$/.test(part);
-        // Chinese default queries use unigrams; Japanese and trigram queries
-        // retain whole runs. Trigram FTS cannot match individual characters.
         if (!japanese && han && !useTrigram) {
           tokens.push(...Array.from(part));
         } else {
@@ -666,14 +603,11 @@ export function extractKeywords(
         }
       }
     } else if (/[\uac00-\ud7af\u3131-\u3163]/.test(segment)) {
-      // For Korean (Hangul syllables and jamo), keep the word as-is unless it is
-      // effectively a stop word once trailing particles are removed.
       const stem = stripKoreanTrailingParticle(segment);
       const stemIsStopWord = stem !== null && STOP_WORDS_KO.has(stem);
       if (!STOP_WORDS_KO.has(segment) && !stemIsStopWord) {
         tokens.push(segment);
       }
-      // Also emit particle-stripped stems when they are useful keywords.
       if (stem && !stemIsStopWord && isUsefulKoreanStem(stem)) {
         tokens.push(stem);
       }

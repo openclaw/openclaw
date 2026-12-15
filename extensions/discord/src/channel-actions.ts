@@ -92,9 +92,6 @@ const channelLayoutActions: readonly ChannelMessageActionName[] = [
 ];
 const moderationActions: readonly ChannelMessageActionName[] = ["timeout", "kick", "ban"];
 
-// Discord-only params for shared action names. Core keeps channel-neutral fields,
-// so other channels' turns do not carry guild, role, or channel-layout fields.
-// All-configured keeps them for Discord actions advertised from bound or scheduled turns.
 const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[] = [
   actionFields(
     [
@@ -170,9 +167,6 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     "event-list",
   ],
   writeAuthorityActions: ["channel-edit", "delete", "edit", "pin", "unpin"],
-  // Credential-only Discord actions run in the gateway when one is available.
-  // Send/file-style actions stay local because core owns their thread, media,
-  // component, and client-local payload semantics.
   resolveExecutionMode: ({ action }) => (localExecutionActions.has(action) ? "local" : "gateway"),
   describeMessageTool: ({ cfg, accountId }) => {
     const accounts = (accountId ? [accountId] : listDiscordAccountIds(cfg))

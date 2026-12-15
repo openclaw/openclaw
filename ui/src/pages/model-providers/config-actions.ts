@@ -1,12 +1,12 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelsProbeResult } from "../../api/types.ts";
+import type { ModelAuthStatusProvider, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
-import { activateAddedKey, startAddedChat } from "./add-provider-activation.ts";
+import { activateAddedKey } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
   modelProviderErrorMessage,
@@ -15,7 +15,9 @@ import {
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
+import { openModelProviderChat } from "./login-start-chat.ts";
 import type { ModelProvidersState } from "./page-state.ts";
+import { profileIdentity } from "./profiles-view.tsx";
 
 export function createModelProviderConfigActions(deps: {
   context: ApplicationContext;
@@ -23,6 +25,7 @@ export function createModelProviderConfigActions(deps: {
   state: ModelProvidersState;
   mutations: ReturnType<typeof createModelProviderMutationPresentation>;
   getAgentEpoch: () => number;
+  isFirstRun: () => boolean;
   canMutate: () => boolean;
   clearProbe: (provider: string) => () => boolean;
   setProbeResult: (provider: string, result: ModelsProbeResult) => void;
@@ -50,14 +53,12 @@ export function createModelProviderConfigActions(deps: {
     state.keyDraft = "";
   }
 
-  // A save warns about its own provider's listing, not another provider's failure.
   function providerCatalogWarning(provider: string): string | null {
     const id = canonicalModelAuthProviderId(provider);
     const own = (state.data?.providerOutcomes ?? []).filter(
       (outcome) => canonicalModelAuthProviderId(outcome.provider) === id,
     );
     if (own.length === 0) {
-      // A pending provider has no outcome yet; another provider's failure is not its warning.
       if (
         !state.data?.catalogRequestFailed &&
         state.data?.pendingProviders.some(
@@ -73,7 +74,6 @@ export function createModelProviderConfigActions(deps: {
       : null;
   }
 
-  // The same check as Test access, run on the key just saved. Null when the Gateway can't check.
   async function checkSavedKey(params: {
     client: GatewayBrowserClient;
     agentId: string;
@@ -84,7 +84,6 @@ export function createModelProviderConfigActions(deps: {
     activate: boolean;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
-    // With no usable model yet, activation runs the same check and makes the key the default.
     if (params.activate) {
       const activated = await activateAddedKey({
         context,
@@ -145,11 +144,9 @@ export function createModelProviderConfigActions(deps: {
         ),
       };
     }
-    // The Gateway reports a fixed, secret-free reason per status; fall back to the status label.
     const reason = formatUiExternalText(
       result.error ?? t(`modelProviders.probe.status.${result.status}`),
     );
-    // Authentication and billing failures need different recovery; other checks are inconclusive.
     const inconclusive = result.status !== "auth" && result.status !== "billing";
     return {
       kind: inconclusive ? "warning" : "error",
@@ -182,6 +179,7 @@ export function createModelProviderConfigActions(deps: {
     const isCurrent = () =>
       gateway.isCurrent({ client, epoch: clientEpoch }) && getAgentEpoch() === capturedAgentEpoch;
     const isLatestProbe = clearProbe(provider);
+    let refreshedProvider: ModelAuthStatusProvider | undefined;
     const result = await mutations.run(
       "apiKey",
       () =>
@@ -194,6 +192,29 @@ export function createModelProviderConfigActions(deps: {
             checkSavedKey: async (receipt) => {
               if (!receipt.profileId) {
                 return null;
+              }
+              const profile = refreshedProvider?.profiles.find(
+                (p) => p.profileId === receipt.profileId,
+              );
+              if (
+                !activate &&
+                profile?.type === "api_key" &&
+                (profile.source === "saved" || profile.source === "inherited") &&
+                refreshedProvider?.profileOrder?.includes(receipt.profileId) === false &&
+                refreshedProvider.effectiveProfileOrder?.includes(receipt.profileId) === false
+              ) {
+                const name = profileIdentity(profile, refreshedProvider.profiles);
+                return {
+                  kind: "info",
+                  text: t("modelProviders.apiKey.outsideOrder", {
+                    name:
+                      name === profile.profileId ? t("modelProviders.profiles.kindApiKey") : name,
+                  }),
+                  help: {
+                    url: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
+                    label: t("modelProviders.apiKey.outsideOrderHelp"),
+                  },
+                };
               }
               setBusy(`check:${key}`, true);
               try {
@@ -218,6 +239,10 @@ export function createModelProviderConfigActions(deps: {
                 const warning = state.data.error;
                 state.data = previous;
                 return warning;
+              }
+              const status = state.data?.authStatus;
+              if (status && status !== previous?.authStatus) {
+                refreshedProvider = status.providers.find((entry) => entry.provider === configKey);
               }
               return state.data?.error ?? providerCatalogWarning(provider) ?? null;
             },
@@ -249,13 +274,10 @@ export function createModelProviderConfigActions(deps: {
     if (!result?.ok || !isCurrent()) {
       return;
     }
-    // A key the provider rejected stays in its form, ready to correct. A check that couldn't
-    // finish says nothing about the key, so the saved key closes its form as before.
     if (result.rejected) {
       return;
     }
     if (action === "add") {
-      // An activated first provider keeps its dialog open on Start chat.
       if (state.addStartChat) {
         state.addProviderKey = "";
         return;
@@ -295,13 +317,11 @@ export function createModelProviderConfigActions(deps: {
         }),
       (error) => setMessage("defaults", { kind: "error", text: modelProviderErrorMessage(error) }),
     );
-    // Retry retains rejected writes in the config owner; the picker shows saved defaults.
     if (settled != null && state.defaultsDraft === defaults) {
       state.defaultsDraft = null;
     }
   }
 
-  // The add dialog's actions; Save activates the key when the agent has no usable model yet.
   const addProviderActions = {
     onAddProviderToggle: () => {
       setAddProviderOpen((open) => !open);
@@ -318,12 +338,25 @@ export function createModelProviderConfigActions(deps: {
     },
     onAddStartChat: async () => {
       const model = state.addStartChat;
-      if (!model || state.busy.add) {
+      const connection = gateway.capture();
+      if (!model || !connection || state.busy.add) {
         return;
       }
       setBusy("add", true);
       try {
-        const error = await startAddedChat(context, state.selectedAgentId, model);
+        const agentEpoch = getAgentEpoch();
+        const isCurrent = () => gateway.isCurrent(connection) && agentEpoch === getAgentEpoch();
+        const error = await openModelProviderChat({
+          context,
+          agentId: state.selectedAgentId,
+          model: `${model.provider}/${model.id}`,
+          ...(model.agentRuntime ? { agentRuntime: model.agentRuntime } : {}),
+          firstRun: deps.isFirstRun(),
+          isCurrent,
+        });
+        if (!isCurrent()) {
+          return;
+        }
         if (error) {
           setMessage("add", { kind: "error", text: error });
           return;

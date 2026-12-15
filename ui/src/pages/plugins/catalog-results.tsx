@@ -1,6 +1,18 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, For, latest, Loading, Repeat, Reveal, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  latest,
+  Loading,
+  onSettled,
+  Repeat,
+  Reveal,
+  Show,
+} from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
@@ -14,12 +26,15 @@ import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import type { PageReadResult } from "../../lib/page-request.ts";
-import type {
-  PluginCatalogItem,
-  PluginDiscoveryEntry,
-  PluginInstallRequest,
+import {
+  loadPluginDiscoveryDetail,
+  type PluginDiscoveryDetailResult,
+  type PluginCatalogItem,
+  type PluginDiscoveryEntry,
+  type PluginInstallRequest,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { observeIntersection } from "../../lib/reactive/observers.ts";
 import { categoryIcon } from "./catalog-category-icon.tsx";
 import { PluginCatalogGrid } from "./catalog-grid.tsx";
 import {
@@ -43,7 +58,7 @@ import {
   PLUGIN_PREVIEW_SIZE,
 } from "./plugin-overview-previews.ts";
 import { renderPluginRowMessage, type PluginRowMessage } from "./plugin-row-message.tsx";
-import type { PluginMutationAction } from "./plugins-page-model.ts";
+import { dictationInstall, type PluginMutationAction } from "./plugins-page-model.ts";
 import { PluginArtTile, resolvePluginCatalogIconUrl } from "./presentation.tsx";
 
 export type PluginCatalogResultsProps = PluginDiscoveryState & {
@@ -59,7 +74,6 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   installTitle?: string;
   busy?: Readonly<Record<string, PluginMutationAction>>;
   installProgress?: ReadonlyMap<string, PluginInstallProgress>;
-  /** Installed inventory; publishes local state before catalog pages are read again. */
   inventory?: readonly PluginCatalogItem[];
   messages?: Readonly<Record<string, PluginRowMessage>>;
   onContinueInstall?: (id: string, request: PluginInstallRequest) => void;
@@ -68,9 +82,9 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   onCategoryChange: (category: string | null) => void;
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
-  onInstall: (id: string) => void;
+  client?: GatewayBrowserClient | null;
+  onInstall: (id: string, disclosed?: PluginDiscoveryDetailResult) => void;
   onRetryInstall: (id: string) => void;
-  /** Present only while this operator can sign plugin accounts in. */
   onSignIn?: (pluginId: string, serverName: string) => void;
   signInBusy?: boolean;
   onLoadMore: () => void;
@@ -79,7 +93,6 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
 
 type CatalogResultsState = PluginCatalogResultsProps & {
   installedByCatalogId: ReadonlyMap<string, PluginCatalogItem>;
-  /** Result entries visible in the current selection. */
   listed: readonly PluginDiscoveryEntry[];
 };
 
@@ -89,8 +102,6 @@ const sameEntries = (
   right: readonly PluginDiscoveryEntry[],
 ) => left.length === right.length && left.every((entry, index) => entry === right[index]);
 
-// Estimate the current registry footprint without duplicating its taxonomy.
-// The actual labels, ordering, and count still come only from ClawHub.
 const CATEGORY_SKELETON_COUNT = 22;
 const PROMOTED_SECTIONS = [
   ["featured", "pluginsPage.featuredTitle", "star"],
@@ -114,7 +125,6 @@ function CatalogIcon(props: {
     <PluginArtTile
       class="plugin-catalog-card__art"
       neutralFallback
-      registerIcon={props.state.registerIcon}
       slug={props.plugin.local.pluginId ?? props.plugin.id}
       name={props.plugin.catalog.name}
       iconUrl={iconUrl() ?? undefined}
@@ -143,6 +153,28 @@ function CatalogCard(props: {
   state: CatalogResultsState;
   contentRef?: (element: HTMLDivElement) => void;
 }): JSX.Element {
+  let card!: HTMLElement;
+  onSettled(() => {
+    const register = props.state.registerIcon;
+    if (!register) {
+      return undefined;
+    }
+    let unregister: (() => void) | undefined;
+    const stop = observeIntersection(
+      [card],
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          unregister = register(() => props.plugin.local.pluginId ?? props.plugin.id);
+          stop();
+        }
+      },
+      { root: card.closest(".content"), rootMargin: "400px 0px" },
+    );
+    return () => {
+      stop();
+      unregister?.();
+    };
+  });
   const state = createMemo(() => installedState(props.plugin, props.state.installedByCatalogId));
   const progress = () => props.state.installProgress?.get(`install:${props.plugin.id}`);
   const installing = () => Boolean(progress() && progress()?.finishedAt === undefined);
@@ -153,14 +185,52 @@ function CatalogCard(props: {
     retry()?.kind !== "reload" &&
     progress()?.operation !== "reload";
   const busy = () => Boolean(props.state.busy?.[`install:${props.plugin.id}`]);
+  const voiceRead = createMemo(() => {
+    const client = props.state.client;
+    if (
+      !client ||
+      props.plugin.local.action !== "install" ||
+      !props.plugin.catalog.categories.includes("voice")
+    ) {
+      return undefined;
+    }
+    const id = props.plugin.id;
+    const [detail, setDetail] = createSignal<PluginDiscoveryDetailResult>();
+    onSettled(() => {
+      const controller = new AbortController();
+      const stop = observeIntersection(
+        [card],
+        ([entry]) => {
+          if (!entry?.isIntersecting) {
+            return;
+          }
+          stop();
+          void loadPluginDiscoveryDetail(client, id, controller.signal).then(
+            (result) => {
+              if (!controller.signal.aborted && result.plugin.id === id) {
+                setDetail(result);
+              }
+            },
+            () => undefined,
+          );
+        },
+        { root: card.closest(".content"), rootMargin: "400px 0px" },
+      );
+      return () => {
+        stop();
+        controller.abort();
+      };
+    });
+    return detail;
+  });
+  const voiceDetail = () => voiceRead()?.();
   const canInstall = () =>
     props.state.canInstall &&
+    (!voiceRead() || Boolean(voiceDetail())) &&
     !busy() &&
     (Boolean(retry()) ||
       (props.plugin.local.action === "install" &&
         !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall));
-  // An enabled plugin that still needs its account is not ready: Sign in stands in for its status.
-  // A plugin that needs attention keeps that status, which sign-in would not resolve.
   const signIn = createMemo(() => {
     const entry = props.state.installedByCatalogId.get(props.plugin.id);
     const serverName =
@@ -171,6 +241,7 @@ function CatalogCard(props: {
   });
   return (
     <article
+      ref={(element) => (card = element)}
       class="plugin-catalog-card plugin-catalog-row plugin-catalog-entry"
       data-plugin-id={props.plugin.id}
     >
@@ -223,12 +294,13 @@ function CatalogCard(props: {
                 title={props.state.installTitle}
                 disabled={!canInstall()}
                 progress={progress()}
-                onInstall={() => props.state.onInstall(props.plugin.id)}
+                onInstall={() => props.state.onInstall(props.plugin.id, voiceDetail())}
                 onRetry={() => props.state.onRetryInstall(props.plugin.id)}
               />
             )}
           </div>
         </div>
+        {!installed() && dictationInstall(voiceDetail())?.notice}
         {!retry() &&
           renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
             busy: busy(),
@@ -261,7 +333,6 @@ function createCatalogRead(
   source: () => Promise<PageReadResult> | null,
   readError?: () => string | null,
 ) {
-  // Unrelated artwork and install publications must not restart readiness.
   const receipt = createMemo(() => ({ promise: source() }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -600,8 +671,6 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const intent = createMemo(() => props.intent);
   const category = createMemo(() => props.category);
   const connected = createMemo(() => props.connected);
-  // Keep newly installed rows under the pointer until the selection changes, even on
-  // discovery shelves that normally list only plugins to add.
   const installedHere = createMemo<{ selection: string; ids: ReadonlySet<string> }>(
     (previous) => {
       const selection = JSON.stringify([intent(), category(), query()]);
@@ -635,15 +704,12 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
     },
     { equals: sameEntries },
   );
-  // Featured always keeps its curated lineup; Trending fills its preview with plugins to add.
   const trending = createMemo(() => props.trending.filter((plugin) => listable(plugin, null)), {
     equals: sameEntries,
   });
   const grouped = () => !query() && intent() === "all" && category() === null;
-  // Publisher headers must not repeat the virtualizer's scroll compensation.
   const windowed = () => !grouped() && listed().length > 60;
   const readCatalog = () => {
-    // Same-selection refreshes must not hold live installation state or card controls.
     if (props.hasCurrentResult) {
       latest(ready);
     } else {
@@ -666,7 +732,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
           onInput={(event) => props.onQueryChange(event.currentTarget.value)}
         />
       </CatalogDiscoverySearch>
-      {/* First results enter below the settled categories; later reads keep their own boundaries. */}
+      {}
       <Reveal collapsed>
         <CategoryChips {...props} categories={visibleCategories()} />
         {connected() && props.remoteError

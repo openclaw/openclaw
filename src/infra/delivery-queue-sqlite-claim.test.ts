@@ -138,7 +138,6 @@ describe("delivery queue SQLite dispatch ownership", () => {
             }),
           ).toEqual({ status: "reserved", attemptCount: 2 });
         } else {
-          // Expiry forbids more work, but the exact owner may settle an observed outcome.
           expect(
             transitionOwnedDeliveryQueueEntryInDatabase(
               openTestDatabase(params.stateDir),

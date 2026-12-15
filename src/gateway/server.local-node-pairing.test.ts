@@ -30,7 +30,6 @@ const MAC_CLIENT = {
   mode: GATEWAY_CLIENT_MODES.UI,
 };
 
-// Native macOS advertisement with Computer Control enabled; recording stays policy-blocked.
 const MAC_SURFACE = {
   caps: ["canvas", "screen", "computer"],
   commands: [

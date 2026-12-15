@@ -1,4 +1,3 @@
-// Telegram provider-owned authorization for message mutations in forum topics.
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
 import type {
   ChannelMessageActionContext,
@@ -133,8 +132,6 @@ export async function resolveTelegramMessageMutationChatId(params: {
   const currentMessageId = parseStrictPositiveInteger(
     params.context?.toolContext?.currentMessageId,
   );
-  // Current-message context is server-owned. Earlier messages need the
-  // persisted provider observation so a sibling topic cannot borrow the ID.
   if (currentMessageId === params.messageId) {
     return target.chatId;
   }

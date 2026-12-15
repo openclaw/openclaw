@@ -443,7 +443,7 @@ describe("Memory overview request presentation", () => {
     expect(f.container.textContent).toContain("OpenClaw Memory · hybrid search");
     const button = findButton(f.container, /^Test$/)!;
     button.click();
-    await waitForSolid(() => expect(button.disabled).toBe(true));
+    await waitForSolid(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
     expect(f.container.textContent).toContain("accepted-engine");
     expect(findButton(f.container, /Testing/)).toBe(button);
     expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", {
@@ -451,7 +451,31 @@ describe("Memory overview request presentation", () => {
       probe: true,
     });
     await settle(f, 1, "probed-engine");
-    expect(findButton(f.container, /^Test$/)?.disabled).toBe(false);
+    expect(findButton(f.container, /^Test$/)?.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("lets Test supersede a held status refresh without repeating the probe", async () => {
+    const f = fixture();
+    await settle(f, 0, "accepted-engine");
+    const refresh = findButton(f.container, /^Refresh status$/)!;
+    const test = findButton(f.container, /^Test$/)!;
+    refresh.click();
+    await waitForSolid(() => expect(refresh.getAttribute("aria-disabled")).toBe("true"));
+    expect(test.hasAttribute("aria-disabled")).toBe(false);
+
+    test.click();
+    test.click();
+    expect(f.request.mock.calls).toEqual([
+      ["doctor.memory.status", { agentId: "main" }],
+      ["doctor.memory.status", { agentId: "main" }],
+      ["doctor.memory.status", { agentId: "main", probe: true }],
+    ]);
+    await settle(f, 2, "probed-engine");
+    f.pending[1]!.resolve(payload("stale-refresh"));
+    await f.pending[1]!.promise;
+    flush();
+    expect(f.container.textContent).toContain("probed-engine");
+    expect(f.container.textContent).not.toContain("stale-refresh");
   });
 
   it("keeps the accepted cards and focused refresh control until the new status arrives", async () => {

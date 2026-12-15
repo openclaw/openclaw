@@ -11,7 +11,6 @@ type Owner = {
   signal: AbortSignal;
   assertCurrent(): void;
 };
-// Routing only: the plugin's canonical grant owner makes every authorization decision.
 const owners = new WeakMap<object, Map<string, Owner>>();
 
 export function registerIngressPrincipalRecovery(
@@ -38,7 +37,6 @@ export function registerIngressPrincipalRecovery(
   );
 }
 
-/** Capture only audiences the owner can actually reconstruct, not ephemeral consent handles. */
 export async function captureIngressPrincipalRecovery(
   context: GatewayRequestContext,
   source: { pluginId: string; audienceId: string },
@@ -56,8 +54,6 @@ export async function captureIngressPrincipalRecovery(
       restored.release();
     }
   } catch {
-    // Optional recovery must not reject a valid interactive grant. Scheduling
-    // reports missing durable custody; restoration itself remains fail-closed.
     return undefined;
   }
 }

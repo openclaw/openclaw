@@ -18,7 +18,6 @@ import { firstReviewChangeForCurrentSkill } from "./skill-mutation.js";
 const REVIEW_RUN_PREFIX = "skill-workshop-review:";
 const UNDO_RUN_PREFIX = "skill-workshop-undo:";
 
-/** Run id of one background review; `reviewId` is the id `/learn undo` takes. */
 export function workshopReviewRunId(reviewId: string): string {
   return `${REVIEW_RUN_PREFIX}${reviewId}`;
 }
@@ -29,18 +28,15 @@ export function workshopReviewIdOf(runId: string): string | undefined {
     : undefined;
 }
 
-/** The review id names no recorded change; callers word this differently from other refusals. */
 export class WorkshopReviewNotFoundError extends WorkshopWriteError {
   override name = "WorkshopReviewNotFoundError";
 }
 
 export type WorkshopReviewUndoResult = {
   status: "undone" | "already-undone";
-  /** Revert changes made by this call; empty when an earlier undo already reverted the review. */
   changes: WorkshopChange[];
 };
 
-/** "restored `a`; archived `b`" for the revert changes of one undo. */
 export function describeWorkshopReviewUndo(changes: readonly WorkshopChange[]): string {
   return changes
     .map(
@@ -60,7 +56,6 @@ function notifyReviewedSession(
   if (!sessionKey || reverted.length === 0) {
     return;
   }
-  // The review's notice event told the agent how to revert; without this it would do it again.
   getWorkshopRuntime().system.enqueueSystemEvent(
     `The user already undid background skill review ${reviewId} from its notice (${describeWorkshopReviewUndo(reverted)}). That skill change is reverted; do not revert it again if asked to undo it.`,
     { sessionKey, agentId: ctx.agentId },
@@ -82,9 +77,6 @@ async function revertReview(
   if (!reviewStart) {
     throw new WorkshopReviewNotFoundError(`No skill changes recorded for review ${runId}.`);
   }
-  // The feed drops its oldest rows past the cap. If it is full and nothing older than this
-  // review's first retained row is left, the review's first changes may be gone, and their
-  // revert anchors with them; refuse rather than restore the wrong version.
   const oldestRetained = feed.at(-1);
   if (
     feed.length >= WORKSHOP_CHANGES_MAX_LIMIT &&
@@ -113,7 +105,6 @@ async function revertReview(
     const first = firstReviewChangeForCurrentSkill(feed, name, reviewChangeIds);
     return first && !undone.has(name) && (first.versionId || live.has(name)) ? [first] : [];
   });
-  // Check every saved version before the first write, so a pruned one refuses the whole undo.
   const retained = new Map(
     (await listWorkshopArchive(ctx.config, ctx.agentId)).map((skill) => [
       skill.name,
@@ -132,7 +123,6 @@ async function revertReview(
   try {
     for (const { skillName: name, versionId, id } of targets) {
       const undoCtx = { ...ctx, runId: undoRunId, undoReviewChange: { id, runId } };
-      // No saved version before the review's first change means the review created the skill.
       changes.push(
         versionId
           ? await restoreWorkshopSkill(undoCtx, {
@@ -147,7 +137,6 @@ async function revertReview(
     if (changes.length === 0) {
       throw error;
     }
-    // Reverts already committed stay; report them and tell the agent, then surface the refusal.
     notifyReviewedSession(ctx, reviewChanges, reviewId, changes);
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkshopWriteError(
@@ -164,11 +153,6 @@ async function revertReview(
 
 const inFlight = new KeyedAsyncQueue();
 
-/**
- * Reverts every skill one background review changed: restores the version saved before the
- * review's first change of it, or archives a skill the review created. Reverts are recorded
- * under the review's undo run id, so a repeated undo skips skills already reverted.
- */
 export async function undoWorkshopReview(
   ctx: WorkshopMutationContext,
   params: { runId: string },
@@ -177,7 +161,6 @@ export async function undoWorkshopReview(
   if (!reviewId) {
     throw new WorkshopReviewNotFoundError(`No skill changes recorded for review ${params.runId}.`);
   }
-  // A double-pressed Undo waits for the first press, then finds the review already undone.
   const key = `${ctx.agentId}\0${reviewId}`;
   return await inFlight.enqueue(key, () => revertReview(ctx, params.runId, reviewId));
 }

@@ -37,8 +37,6 @@ const reasoningDelta = (reasoningContent: { text: string } | { redactedContent: 
 });
 
 function bedrockEvent(type: string, payload: unknown): Buffer {
-  // Amazon event-stream frames carry string headers and CRCs over the prelude
-  // and full message. Exercise the SDK decoder instead of mocking its output.
   const headers = Buffer.concat(
     Object.entries({
       ":message-type": "event",
@@ -137,8 +135,6 @@ it.for(["incremental", "buffered"] as const)(
         async (streamModel, context, options) => {
           const response = await streamFn(streamModel, context, options);
           if (consumption === "buffered") {
-            // Queued events retain mutable partials. Redaction must stay
-            // authoritative even when no earlier event has been consumed.
             await response.result();
           }
           return response;

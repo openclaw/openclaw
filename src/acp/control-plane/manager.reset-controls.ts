@@ -1,4 +1,3 @@
-/** Core-only reset custody, kept off the plugin-facing session manager. */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 type AcpResetTarget = {
@@ -17,6 +16,7 @@ type AcpSessionResetControls = {
       reason: string;
       isCurrent?: () => boolean;
       assertCurrent?: () => void;
+      skipRuntimeClose?: boolean;
     },
   ) => Promise<void>;
 };

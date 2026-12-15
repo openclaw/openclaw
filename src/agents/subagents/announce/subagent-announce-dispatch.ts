@@ -8,7 +8,6 @@ import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type { AgentInternalEvent } from "../../internal-events.js";
 import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-receipt.types.js";
 
-// A "queued" path that did not deliver means a queue or mailbox owns the delivery now.
 type SubagentDeliveryPath = "steered" | "direct" | "queued" | "none";
 type SubagentAnnounceDeliveryFailureReason =
   | "completion_handoff_pending"
@@ -19,16 +18,15 @@ type SubagentAnnounceDeliveryFailureReason =
   | "requester_turn_pending"
   | "source_owner_changed";
 
+export type CompletedRequesterReview = PreparedSessionRun & { spawnedChildren: boolean };
+
 export type SubagentAnnounceDeliveryResult = {
   delivered: boolean;
   path: SubagentDeliveryPath;
   deliveredAt?: number;
   enqueuedAt?: number;
-  /** Direct delivery that already committed the requester's visible final. */
   requesterVisibleFinalDelivered?: true;
-  /** Exact nested requester turn that returned a visible conclusion. Not an upstream delivery. */
-  requesterReview?: PreparedSessionRun;
-  /** Bounded visible final returned by the direct requester synthesis turn. */
+  requesterReview?: CompletedRequesterReview;
   finalAssistantVisibleText?: string;
   reason?: SubagentAnnounceDeliveryFailureReason;
   error?: string;
@@ -55,7 +53,6 @@ export type SubagentAnnounceDirectParams = {
   triggerMessage: string;
   internalEvents?: AgentInternalEvent[];
   subagentCompletions?: readonly SubagentCompletion[];
-  /** Exact producer-owned outputs admitted as inputs to the completion turn. */
   inputAttachments?: AgentRunRequest["attachments"];
   expectsCompletionMessage: boolean;
   completionTarget?: "parent";
@@ -73,8 +70,6 @@ export type SubagentAnnounceDirectParams = {
   settleWakeSourceSessionKeys?: readonly string[];
   isSourceSessionEffectsAllowed?: () => boolean;
   sourceReceiptAdmission?: GatewayToolCallerReceiptAdmission;
-  /** Reconcile an already-admitted public settle turn; never dispatch or send. */
-  /** Additional source guard released by the accepting Gateway or injection owner. */
   isSourceSessionAdmissionAllowed?: () => boolean;
   isCompletionOwnedByRequesterYield?: () => boolean;
   requesterIsSubagent: boolean;

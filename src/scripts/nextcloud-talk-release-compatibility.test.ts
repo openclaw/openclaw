@@ -20,7 +20,6 @@ it("release-aligns the actual Nextcloud manifest before plugin-first publication
       "utf8",
     ),
   );
-  // Synthetic versions exercise release ordering, not a promised publication version.
   const releaseVersion = "9999.1.2";
   const oldHostVersion = "9999.1.1";
   const packagePath = path.join(packageDir, "package.json");

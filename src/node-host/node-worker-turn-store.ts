@@ -12,7 +12,6 @@ const log = createSubsystemLogger("node/worker");
 
 export type { NodeWorkerTurnReceipt } from "./node-worker-journal.types.js";
 
-/** Immutable turn outcomes attached to a separately supervised physical worker. */
 export class NodeWorkerTurnStore {
   readonly get;
   readonly finish;

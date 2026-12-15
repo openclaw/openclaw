@@ -41,7 +41,7 @@ verified_download "$ASSET" "$ARCHIVE_SHA" \
   "https://github.com/cloudflare/cloudflared/releases/download/$VERSION/$ASSET"
 verified_download LICENSE "$LICENSE_SHA" \
   "https://raw.githubusercontent.com/cloudflare/cloudflared/$VERSION/LICENSE"
-# Select only the published executable; never extract arbitrary archive paths.
+
 tar -xzf "$CACHE_DIR/$ASSET" -C "$WORK" cloudflared
 if [[ ! -f "$WORK/cloudflared" || -L "$WORK/cloudflared" || "$(/usr/bin/lipo -archs "$WORK/cloudflared")" != "$ARCH" ]]; then
   echo "ERROR: cloudflared archive did not contain the expected $ARCH executable" >&2

@@ -53,8 +53,6 @@ export async function auditTelegramGroupMembership(
     };
   }
 
-  // Lazy import to avoid pulling `undici` (ProxyAgent) into cold-path callers that only need
-  // `collectTelegramUnmentionedGroupIds` (e.g. config audits).
   const { auditTelegramGroupMembershipImpl } = await import("./audit-membership-runtime.js");
   const result = await auditTelegramGroupMembershipImpl({
     ...params,

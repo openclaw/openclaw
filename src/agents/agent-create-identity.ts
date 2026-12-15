@@ -24,7 +24,6 @@ export async function writeIdentityFile(params: {
   }
   const content = mergeIdentityMarkdownContent(existing, params.identity);
   beforeFileMutation?.();
-  // Root.write rechecks after its own async preparation and before each mutation.
   await workspaceRoot.write(DEFAULT_IDENTITY_FILENAME, content, {
     encoding: "utf8",
     assertBeforeMutation: beforeFileMutation,

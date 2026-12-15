@@ -1,8 +1,6 @@
-/** Run-scoped Ultra guidance shared by host harnesses; tools remain policy-owned. */
 export function buildProactiveSubagentOrchestrationSection(params: {
   enabled: boolean;
   hasSessionsSpawn: boolean;
-  /** Operator-kept native delegation tools on this run, such as Claude Code's `Agent`. */
   nativeDelegationTools?: readonly string[];
 }): string[] {
   if (!params.enabled) {
@@ -17,10 +15,10 @@ export function buildProactiveSubagentOrchestrationSection(params: {
     "Ultra active for this turn. Plan the work, carry it through, and verify the result before replying.",
     ...(delegationTools.length > 0
       ? [
-          `Use ${delegationTools.join(" or ")} when independent work improves speed/quality.`,
-          "- Parallelize independent investigation, implementation, verification.",
-          "- Simple/tightly coupled stays local.",
-          "- Give bounded objectives; synthesize results before replying.",
+          `Use ${delegationTools.join(" or ")} when independent work improves speed or quality.`,
+          "- Parallelize independent investigation, implementation, and verification.",
+          "- Keep simple or tightly coupled work local.",
+          "- Give each child a bounded objective, and synthesize results before replying.",
         ]
       : []),
     "",

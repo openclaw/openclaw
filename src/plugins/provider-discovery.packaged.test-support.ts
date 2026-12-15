@@ -14,7 +14,6 @@ import { createPluginRecord } from "./status.test-helpers.js";
 
 export const packagedDiscoveryProbePath = fileURLToPath(import.meta.url);
 
-// Keep SDK resolution outside Vitest's aliases while exposing the subprocess entrypoint.
 if (process.argv[1] === packagedDiscoveryProbePath) {
   for (const active of [false, true]) {
     const name = active ? "active" : "inventory";

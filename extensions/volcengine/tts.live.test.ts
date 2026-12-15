@@ -1,4 +1,3 @@
-// Volcengine tests cover tts plugin behavior.
 import { describe, expect, it } from "vitest";
 import { buildVolcengineSpeechProvider } from "./speech-provider.js";
 

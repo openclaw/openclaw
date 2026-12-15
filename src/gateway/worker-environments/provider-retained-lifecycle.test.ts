@@ -358,8 +358,6 @@ describe("retained lifecycle through the environment service", () => {
     await service.suspendRetained(request);
     const credentialBeforeWake = support.testState.store.getCredential(request.environmentId);
     const completed = vi.fn();
-    // The real service lock is deliberately held by ensureRetainedRunning: using
-    // the public locking resumer here deadlocks before the node wait is entered.
     const wake = service.ensureRetainedRunning(request).then(completed);
     try {
       await Promise.race([waiting.promise, wake]);
@@ -393,8 +391,6 @@ describe("retained lifecycle through the environment service", () => {
     f.inspect.mockImplementation(async (lease) => {
       expect(lease).toMatchObject({ resourceReceipt: receipt, retention: policy });
       const status = await inspect(lease);
-      // Retained reconciliation sees the committed disk; the separate inspection
-      // immediately before node launch detects a replacement at that boundary.
       return f.inspect.mock.calls.length === 2
         ? { ...status, resourceReceipt: { ...receipt, identity: { disk: "replacement" } } }
         : status;
@@ -428,7 +424,6 @@ describe("retained lifecycle through the environment service", () => {
     expect(support.testState.store.get(request.environmentId)!.retention!.operation).toBeNull();
     f.setRetainedState
       .mockImplementationOnce(async (lease) => {
-        // Pause already observed: the next effect is a durable resume.
         return mutate(lease);
       })
       .mockImplementationOnce(async (lease) => {

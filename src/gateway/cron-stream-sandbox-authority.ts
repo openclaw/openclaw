@@ -43,7 +43,6 @@ class PolicySessionReadRequired extends Error {
   }
 }
 
-/** Admit current requester policy once; retain the sandbox and session data owners. */
 export async function prepareCronStreamSandboxAuthority(params: {
   job: CronStoredJob;
   context: OperatorAdmissionContext;
@@ -118,7 +117,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
       base: applyExecPolicyLayer(globalExec ?? {}, agentExec),
       permissionPolicy: entry.permissionMode ? { mode: entry.permissionMode } : undefined,
     });
-    // Saved consent covers asks for this exact stream; it never overrides current denial or placement.
     if (
       defaults.kind !== "resolved" ||
       defaults.defaults.effectiveHost !== "sandbox" ||
@@ -127,7 +125,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
     ) {
       throw unavailable();
     }
-    // Native locked model ownership needs the same retained projection as session resource policy.
     if (entry.modelSelectionLocked) {
       throw unavailable();
     }
@@ -243,7 +240,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
   const sourceAborted = () => revoke(params.signal?.reason ?? unavailable());
   subscriptions.push(
     sessionChanges.subscribe((change) => {
-      // Run projections do not change authority and can arrive before entry writes settle.
       if (
         ("sessionKey" in change && change.scope === "runtime") ||
         ("all" in change && change.scope === "agent-runs")
@@ -316,8 +312,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
       sessionKey: target.sessionKey,
       preparedSessionEntry: prepared.entry,
     });
-    // Discover only lineage requested by the canonical policy resolvers. Retained reads prevent
-    // their synchronous lookup from opening SQLite or adopting a new parent after preparation.
     for (;;) {
       const current = assertPreparedCurrent();
       if (!current.entry) {
@@ -341,7 +335,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
         assertAuthorityCurrent();
       }
     }
-    // Policy changes affect the next process start, not this admitted process.
     admitted = true;
     const authority = requester
       ? createAdmittedRunOperatorAuthority({

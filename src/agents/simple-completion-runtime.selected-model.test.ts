@@ -170,9 +170,7 @@ module.exports = {
         storePath: state.path("unused-session-store.sqlite"),
       };
       if (mode === "worker") {
-        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({
-          boundaryCount: 0,
-        });
+        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({});
         vi.spyOn(sessionEntryRuntime, "readSessionEntryInWorker").mockImplementation(
           async (target) => {
             expect(target).toEqual(sessionTarget);

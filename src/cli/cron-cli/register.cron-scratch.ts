@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Cron scratch CLI: private per-job prompt context reads and compare-and-swap writes.
 import type { Command } from "commander";
 import type {
   CronScratchGetResult,
@@ -32,8 +31,6 @@ export function registerCronScratchCommand(cron: Command) {
           if (mutations > 1) {
             throw new CronCliError("choose only one of --set, --file, or --unset");
           }
-          // Inline writes with a valid explicit revision already have their CAS input.
-          // Keep the initial read before file/stdin consumption and input errors.
           let expectedRevision =
             mutations === 1 &&
             opts.expectedRevision !== undefined &&

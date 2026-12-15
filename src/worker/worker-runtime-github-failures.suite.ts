@@ -15,7 +15,6 @@ export function registerWorkerGitHubFailureTests({ setup, sessionId }: GitHubFai
   it.skipIf(process.platform === "win32")(
     "keeps exec unbound and creates no GitHub profile without a turn identity",
     async () => {
-      // Direct in-process fixtures bypass the node supervisor's sanitized child environment.
       vi.stubEnv("GH_CONFIG_DIR", undefined);
       vi.stubEnv("GH_TOKEN", undefined);
       vi.stubEnv("GITHUB_TOKEN", undefined);
@@ -56,7 +55,6 @@ export function registerWorkerGitHubFailureTests({ setup, sessionId }: GitHubFai
     };
     const environment = await createWorkerRuntimeEnvironment(sessionId);
     try {
-      // A file in the root's parent path cannot be repaired by removing github-profiles.
       const blockedStateDir = path.join(environment.stateDir, "obstruction");
       await writeFile(blockedStateDir, "obstruction");
       await expect(

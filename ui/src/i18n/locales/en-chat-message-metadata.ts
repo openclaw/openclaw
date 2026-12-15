@@ -91,6 +91,9 @@ const enChatMessageMetadata = {
     },
     systemNotice: {
       modelChanged: "Model changed from {from} to {to}.",
+      contextHandoff: "Context handoff {from} → {to}",
+      contextHandoffDetail: "Earlier messages omitted: {omitted} · Full history still saved",
+      contextHandoffRestored: "Returned to selected model",
       movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",

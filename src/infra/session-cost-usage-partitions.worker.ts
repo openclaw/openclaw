@@ -1,23 +1,25 @@
 import { isMainThread } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ExpressionBuilder, Generated } from "kysely";
+import type { ExpressionBuilder } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
-  SESSION_USAGE_TABLES,
-  type SessionUsageSourceFacts,
+  hasSessionUsageTables,
+  type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
-import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
+import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
+  sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import {
   boundedUsageCacheColumn,
@@ -45,36 +47,11 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
+import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
-type Owned<T> = T & { source_id: number };
-/** First-use SQLite tables outside the generated agent schema (`ensureSessionUsageTables`). */
-export type UsageTablesDatabase = CacheDatabase & {
-  session_usage_sources: {
-    source_id: Generated<number>;
-    rollup_key: string;
-    pricing_fingerprint: string;
-    rollup_updated_at: number;
-    rollup_facts: string | null;
-  } & SourceFactColumns;
-  session_usage_quarters: Owned<SessionUsageRows["quarters"][number]>;
-  session_usage_models: Owned<SessionUsageRows["models"][number]>;
-  session_usage_tools: Owned<SessionUsageRows["tools"][number]>;
-};
-/** Fact columns (`ensureSessionUsageTables`). This build's writer sets the rollup facts with
- * every row write and the session facts once, from the session's entry. */
-type SourceFactColumns = {
-  facts_updated_at: number | null;
-  session_id: string | null;
-  checkpoint_mtime_ms: number | null;
-  checkpoint_generation: string | null;
-  applied_seq: number | null;
-  timed: number | null;
-  scanned_at: number | null;
-} & { [Column in keyof SessionUsageSourceFacts]: SessionUsageSourceFacts[Column] | null };
 
-/** Rollup fact columns of one source row; a SQLite transcript key names its session. */
 function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: number) {
   const columns = usageCostRollupFactColumns(facts, updatedAt);
   return {
@@ -88,11 +65,6 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
   };
 }
 
-/**
- * Session facts for sources that have none yet, from the live entry of their window's session
- * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
- * is gone keep none; the entry writer keeps the facts current after this.
- */
 function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
   const kysely = getNodeSqliteKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
@@ -143,7 +115,6 @@ function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly 
   }
 }
 
-// Quarter rows share partition keys and lifetime; every partition deletion removes both.
 const PARTITION_SCOPES = [USAGE_COST_PARTITION_SCOPE, USAGE_COST_QUARTER_SCOPE];
 const USAGE_ROW_TABLES = [
   "session_usage_tools",
@@ -151,7 +122,6 @@ const USAGE_ROW_TABLES = [
   "session_usage_quarters",
 ] as const;
 
-/** Quarter-time range of a `YYYY-MM-01` partition month. */
 function usageMonthRange(date: string): [number, number] {
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7)) - 1;
@@ -161,21 +131,15 @@ function usageMonthRange(date: string): [number, number] {
 export type SessionUsageRowsWrite = {
   rollupId: string;
   pricingFingerprint: string;
-  /** The rollup row's `updated_at`; readers count rows only while both match. */
   updatedAt: number;
-  /** `encodeUsageCostRollupFacts` of this rollup update. */
   facts: string;
-  /** Months to rewrite, or every month when `replace` is set. */
   months: ReadonlyArray<{ date: string; rows: SessionUsageRows }>;
   removedDates?: readonly string[];
   replace: boolean;
   untimestamped: SessionUsageRows;
+  recount?: true;
 };
 
-/**
- * Replace a source's report rows for the months its refresh rewrote, in the
- * rollup's own write transaction, and record the rollup update they belong to.
- */
 export function writeSessionUsageRowsInDatabase(
   db: EngineConnection,
   params: readonly SessionUsageRowsWrite[],
@@ -187,7 +151,6 @@ export function writeSessionUsageRowsInDatabase(
   assertUsagePartitionWorker();
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
   if (tables.factsAdded) {
-    // Sources written before the fact columns fill them once, in the transaction adding them.
     const stored = executeSqliteQuerySync(
       db,
       kysely
@@ -215,10 +178,8 @@ export function writeSessionUsageRowsInDatabase(
         .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
-    // Transcript appends keep these rows current past this refresh's checkpoint
-    // (`applyTranscriptEventUsageInTransaction`); the scanner replaces them only once that
-    // chain breaks: a rewrite, an older build's append, a change of prices or of counting rules.
     const ownedAppliedSeq =
+      !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
@@ -259,6 +220,7 @@ export function writeSessionUsageRowsInDatabase(
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
     if (ownedAppliedSeq !== undefined) {
+      repairTranscriptUsageTailInTransaction(db, sourceId);
       continue;
     }
     const ranges: Array<[number, number]> = write.replace
@@ -283,7 +245,6 @@ export function writeSessionUsageRowsInDatabase(
     }
     const rows = [write.untimestamped, ...write.months.map((month) => month.rows)];
     const owned = <T>(values: T[]) => values.map((value) => ({ ...value, source_id: sourceId }));
-    // Parents first: model and tool rows reference their quarter row.
     for (const batch of chunkItems(
       rows.flatMap((month) => month.quarters),
       100,
@@ -302,23 +263,13 @@ export function writeSessionUsageRowsInDatabase(
     )) {
       executeSqliteQuerySync(db, kysely.insertInto("session_usage_tools").values(owned(batch)));
     }
+    if (factColumns.applied_seq !== null) {
+      repairTranscriptUsageTailInTransaction(db, sourceId);
+    }
   }
   fillSessionUsageSourceFacts(db, sourceIds);
 }
 
-/** Whether this store holds report usage rows yet (SQLite, after the first usage write). */
-export function hasSessionUsageTables(db: EngineConnection): boolean {
-  return (
-    !isPostgresSqlConnection(db) && SESSION_USAGE_TABLES.every((table) => tableExists(db, table))
-  );
-}
-
-/**
- * Rollup update each source's report rows and rollup facts belong to; the refresh compares it
- * with the rollup row and backfills the rest from stored partitions. Sources without facts for
- * their update (rows written before `rollup_facts`, or re-upserted by a build without it) are
- * absent. Undefined on PostgreSQL, which keeps no report rows.
- */
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
   rollupIds?: readonly string[],
@@ -350,26 +301,84 @@ export function readSessionUsageSourceUpdatesInDatabase(
   return updates;
 }
 
-/** A source's validity and freshness, decided in SQL from its fact columns. */
+export function readBehindSessionUsageSourcesPageInDatabase(
+  db: EngineConnection,
+  after: number,
+  limit: number,
+): { rebuild: string[]; tails: SessionUsageRowsWrite[]; next?: number } {
+  const rebuild: string[] = [];
+  const tails: SessionUsageRowsWrite[] = [];
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "applied_seq")
+  ) {
+    return { rebuild, tails };
+  }
+  const kysely = getNodeSqliteKysely<
+    UsageTablesDatabase &
+      Pick<DB, "session_windows" | "transcript_rewrite_watermarks" | "transcript_events">
+  >(db);
+  const query = kysely
+    .selectFrom("session_usage_sources as s")
+    .innerJoin("session_windows as w", "w.session_id", "s.session_id")
+    .leftJoin("transcript_rewrite_watermarks as rw", "rw.session_id", "s.session_id")
+    .select((eb) => [
+      "s.source_id",
+      "s.rollup_key",
+      "s.rollup_facts",
+      "s.rollup_updated_at",
+      "s.pricing_fingerprint",
+      "s.applied_seq",
+      eb("s.checkpoint_generation", "is", eb.ref("rw.generation")).as("current"),
+    ])
+    .where("s.source_id", ">", after)
+    .where("s.rollup_key", "like", "sqlite:%")
+    .where((eb) =>
+      eb.or([
+        eb("s.checkpoint_generation", "is not", eb.ref("rw.generation")),
+        eb("s.applied_seq", "is", null),
+        eb.and([
+          eb("w.transcript_updated_at", ">", eb.fn.coalesce("s.scanned_at", eb.val(0))),
+          eb(
+            "s.applied_seq",
+            "<",
+            eb
+              .selectFrom("transcript_events as e")
+              .select((inner) => inner.fn.max("e.seq").as("seq"))
+              .whereRef("e.session_id", "=", "s.session_id"),
+          ),
+        ]),
+      ]),
+    );
+  const empty = { quarters: [], models: [], tools: [] };
+  const rows = executeSqliteQuerySync(db, query.orderBy("s.source_id").limit(limit)).rows;
+  for (const row of rows) {
+    if (row.current && row.applied_seq !== null && row.rollup_facts !== null) {
+      tails.push({
+        rollupId: row.rollup_key,
+        pricingFingerprint: row.pricing_fingerprint,
+        updatedAt: row.rollup_updated_at,
+        facts: row.rollup_facts,
+        months: [],
+        replace: false,
+        untimestamped: empty,
+      });
+    } else {
+      rebuild.push(row.rollup_key);
+    }
+  }
+  return { rebuild, tails, next: rows.length === limit ? rows.at(-1)?.source_id : undefined };
+}
+
 export type SessionUsageSourceState = {
   rollupKey: string;
   rollupUpdatedAt: number;
   scannedAt: number;
-  /** The session window's last transcript mutation. */
   mutationMs: number;
-  /** `pending`: no window or a rewrite since the rollup; `stale`: written to since, or untimed. */
   state: "fresh" | "stale" | "pending";
 };
 
-/**
- * Validity and freshness of every SQLite transcript source whose fact columns describe its
- * current rollup update, in one statement that binds no session list: the rollup row pairs
- * by `updated_at`, pricing must match, and the session window and rewrite watermark decide
- * freshness as `evaluateInstance` does. Sources without current fact columns are left out;
- * readers take the rollup envelope path for them. Undefined before the fact columns exist,
- * and when `requested` sources are a small share of the store: key probes read those
- * cheaper than a scan of every source and month.
- */
 export function readSessionUsageSourceStatesInDatabase(
   db: EngineConnection,
   params: { pricingFingerprint: string; requested: number },
@@ -387,7 +396,6 @@ export function readSessionUsageSourceStatesInDatabase(
     db,
     kysely.selectFrom("session_usage_sources").select((eb) => eb.fn.countAll<number>().as("count")),
   ).rows[0]?.count;
-  // Same share as the rollup snapshot's scan choice.
   if (params.requested * 4 < (stored ?? 0)) {
     return undefined;
   }
@@ -432,7 +440,6 @@ export function readSessionUsageSourceStatesInDatabase(
         .as("state"),
     ])
     .whereRef("source.facts_updated_at", "=", "source.rollup_updated_at")
-    // Facts of an older rollup version describe usage counted by older rules.
     .where(
       (eb) =>
         eb.fn<string>("substr", [
@@ -459,7 +466,6 @@ export function readSessionUsageSourceStatesInDatabase(
   }));
 }
 
-/** Report rows summed for one fold: quarter rows with their models and tools. */
 export type SessionUsageGroupedRows = {
   quarters: Array<SessionUsageRows["quarters"][number]>;
   models: Array<SessionUsageRows["models"][number]>;
@@ -476,10 +482,6 @@ const QUARTER_SUMS = [
   "timed_cost",
 ] as const;
 
-/**
- * Report rows of the selected sources from `startMs` through `endMs`, summed per quarter
- * across sources. Latency extremes keep their bounds over rows with timed turns.
- */
 export function readSessionUsageGroupedRowsInDatabase(
   db: EngineConnection,
   params: {
@@ -487,16 +489,33 @@ export function readSessionUsageGroupedRowsInDatabase(
     startMs: number;
     endMs: number;
   },
-): SessionUsageGroupedRows {
+): Omit<SessionUsageGroupedRows, "tools"> {
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const filter = selectionFilter(params.sources);
-  type Rows = "session_usage_quarters" | "session_usage_models" | "session_usage_tools";
+  const filter = "include" in params.sources ? "in" : "not in";
+  const sourceIds = "include" in params.sources ? params.sources.include : params.sources.exclude;
+  const ids =
+    filter === "in" || sourceIds.length > 0
+      ? kysely
+          .selectFrom(
+            sqliteStringSetEntries(encodeSqliteStringSet(sourceIds.map(String))).as("ids"),
+          )
+          .select((eb) => eb.cast<number>("value", "integer").as("source_id"))
+      : undefined;
+  type Rows = "session_usage_quarters" | "session_usage_models";
   const selected = (eb: ExpressionBuilder<UsageTablesDatabase, Rows>) =>
     eb.and([
       eb("quarter_time", ">=", params.startMs),
       eb("quarter_time", "<=", params.endMs),
-      ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
+      ...(ids ? [eb("source_id", filter, ids)] : []),
     ]);
+  const range = kysely.selectFrom("session_usage_quarters");
+  const outside = (operator: "<" | ">", bound: number) =>
+    executeSqliteQuerySync(
+      db,
+      range.select("quarter_time").where("quarter_time", operator, bound).limit(1),
+    ).rows.length > 0;
+  const seekSources =
+    filter !== "in" && (outside("<", params.startMs) || outside(">", params.endMs));
   return {
     quarters: executeSqliteQuerySync(
       db,
@@ -533,23 +552,14 @@ export function readSessionUsageGroupedRowsInDatabase(
           ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
         ])
         .where(selected)
+        .$if(seekSources, (query) =>
+          query.where("source_id", "in", range.select("source_id").distinct().where(selected)),
+        )
         .groupBy(["quarter_time", "provider", "model"]),
-    ).rows,
-    tools: executeSqliteQuerySync(
-      db,
-      kysely
-        .selectFrom("session_usage_tools")
-        .select((eb) => ["quarter_time", "tool", eb.fn.sum<number>("calls").as("calls")])
-        .where(selected)
-        .groupBy(["quarter_time", "tool"]),
     ).rows,
   };
 }
 
-/**
- * Every source's report-row id, rollup update and stored rollup facts (`null` until the
- * source's next write under this build). One read per report; readers match the rollup row.
- */
 export function readSessionUsageSourcesInDatabase(
   db: EngineConnection,
 ): Map<string, { sourceId: number; updatedAt: number; facts: string | null }> {
@@ -572,18 +582,10 @@ export function readSessionUsageSourcesInDatabase(
   return sources;
 }
 
-/**
- * Report rows to sum: the listed sources, or every source except the listed ones. A report
- * over most sources names the few it leaves out, so the sums scan the range index alone.
- */
 export type SessionUsageSourceSelection =
   | { include: readonly number[] }
   | { exclude: readonly number[] };
 
-/**
- * The source filter of a selection; `undefined` when it keeps every source. Ids bind as one
- * JSON text set, so the comparison reads the id as text.
- */
 function selectionFilter(sources: SessionUsageSourceSelection) {
   if ("include" in sources) {
     return { op: "in" as const, ids: sqliteStringSet(sources.include.map(String)) };
@@ -595,7 +597,6 @@ function selectionFilter(sources: SessionUsageSourceSelection) {
 
 type UsageQuarterTotals = UsageTotalsColumns & { quarter_time: number };
 
-/** Report totals of the selected sources, summed per timed quarter that overlaps the range. */
 export function readSessionUsageQuarterTotalsInDatabase(
   db: EngineConnection,
   params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
@@ -619,7 +620,6 @@ export function readSessionUsageQuarterTotalsInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Every source's own row for the given quarters, with its activity offsets. */
 export function readSessionUsageSourceQuartersInDatabase(
   db: EngineConnection,
   quarterTimes: readonly number[],
@@ -633,7 +633,6 @@ export function readSessionUsageSourceQuartersInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Missing-cost entries of the selected sources per timed quarter and model, inside the range. */
 export function readSessionUsageMissingCostInDatabase(
   db: EngineConnection,
   params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
@@ -658,7 +657,6 @@ export function readSessionUsageMissingCostInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Every source's missing-cost entries per model for the given quarters. */
 export function readSessionUsageSourceMissingCostInDatabase(
   db: EngineConnection,
   quarterTimes: readonly number[],
@@ -678,7 +676,6 @@ export function readSessionUsageSourceMissingCostInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Remove the report rows of rollups whose rows the caller deletes. */
 function deleteSessionUsageSourcesInDatabase(db: EngineConnection, rollupIds: readonly string[]) {
   if (!hasSessionUsageTables(db)) {
     return;
@@ -706,7 +703,6 @@ function assertUsagePartitionWorker(): void {
 }
 
 function indexedUsageCacheEntries(db: EngineConnection) {
-  // Keep range probes indexed even when statistics still describe a one-row cache.
   return (
     /* kysely-allow-raw: SQLite's table index hint follows the alias; PostgreSQL omits it. */
     sql<DB["cache_entries"]>`"cache_entries"`.as<"cache_entries">(
@@ -726,7 +722,6 @@ export function deleteSessionCostUsagePartitionsInDatabase(
   assertUsagePartitionWorker();
   const kysely = getNodeSqliteKysely<CacheDatabase>(db);
   const entries = indexedUsageCacheEntries(db);
-  // Combining ranges lets stale small-table statistics turn a refresh into a full scan.
   for (const row of params.filter((param) => param.replacePartitions)) {
     executeSqliteQuerySync(
       db,
@@ -781,7 +776,6 @@ export function readSessionCostUsagePartitionsInDatabase(
           .where("key", ">=", usageCostPartitionKey(filePath, start))
           .where("key", "<=", usageCostPartitionKey(filePath, end)),
       )
-      // Separate ranges retain indexed access; merging their rows preserves budget order.
       .reduce((ranges, next) => ranges.unionAll(next))
       .orderBy("key", "asc");
     for (const row of iterateSqliteQuerySync(db, query)) {
@@ -855,7 +849,6 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
   for (const row of iterateSqliteQuerySync(db, query)) {
     bytes += 2 * (row.header_bytes ?? 0) + (row.body_bytes ?? 0);
     if (bytes > USAGE_CACHE_READ_BYTES) {
-      // The refresh can scan the source without loading the old checkpoint.
       return undefined;
     }
     if (row.scope === USAGE_COST_ROLLUP_SCOPE) {
@@ -897,8 +890,6 @@ export function pruneSessionCostUsagePartitionsInDatabase(
           .where("key", ">=", usageCostPartitionKey(row.key, ""))
           .where("key", "<=", usageCostPartitionKey(row.key, "\uffff")),
       );
-      // A SQLite transcript's report rows outlive it: a deleted session keeps its spend and
-      // facts in the totals. Rows of transcript files go with their rescan cache.
       if (!parseSqliteSessionFileMarker(row.key)) {
         deleteSessionUsageSourcesInDatabase(db, [row.key]);
       }

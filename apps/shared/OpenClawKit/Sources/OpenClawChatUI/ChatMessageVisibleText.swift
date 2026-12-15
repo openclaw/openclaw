@@ -3,10 +3,7 @@ import Foundation
 extension OpenClawChatDisplayOptions {
     func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
         if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
-        let primaryText = ChatMessageVisibleText.displayText(
-            in: message,
-            includeThinking: self.contains(.reasoning))
-        if message.content.contains(where: \.isInlineAttachment) {
+        if message.hasRecommendation || message.content.contains(where: \.isInlineAttachment) {
             return true
         }
 
@@ -14,16 +11,10 @@ extension OpenClawChatDisplayOptions {
             return self.contains(.toolActivity) && message.hasDisplayableToolActivity
         }
 
-        if !primaryText.isEmpty {
-            if message.role.lowercased() == "user" {
-                return true
-            }
-            if AssistantTextParser.hasVisibleContent(
-                in: primaryText,
-                includeThinking: self.contains(.reasoning))
-            {
-                return true
-            }
+        if ChatMessageVisibleText.hasVisibleText(
+            in: message, includeThinking: self.contains(.reasoning), isUser: message.role.lowercased() == "user")
+        {
+            return true
         }
 
         return self.contains(.toolActivity) && message.hasDisplayableToolActivity
@@ -64,31 +55,30 @@ public enum ChatMessageVisibleText {
     }
 
     static func hasVisibleText(in message: OpenClawChatMessage) -> Bool {
-        !self.visibleText(in: message)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
+        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return self.hasVisibleText(in: message, includeThinking: false, isUser: role == "user")
     }
 
-    /// Classify a plain reply without building the text that rendering and export need.
-    static func hasWorkReplyText(in message: OpenClawChatMessage) -> Bool {
-        if message.errorMessage == nil, let single = self.singleVisibleReplyBlock(in: message),
-           !ChatInternalContext.mayContainProtectedContext(single), !single.contains("<")
+    fileprivate static func hasVisibleText(
+        in message: OpenClawChatMessage,
+        includeThinking: Bool,
+        isUser: Bool) -> Bool
+    {
+        // Later tags cannot hide text already visible on the first line. Let the
+        // full projection handle tags, delivery envelopes, errors and runtime headers.
+        if message.role == "assistant" || message.role == "user",
+           let block = message.content.first, block.type == "text", let text = block.text,
+           let start = text.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         {
-            return single.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil
-        }
-        return self.hasVisibleText(in: message)
-    }
-
-    private static func singleVisibleReplyBlock(in message: OpenClawChatMessage) -> String? {
-        var result: String?
-        for part in message.content {
-            guard Self.isVisibleContentType(part.type?.lowercased(), role: message.role), let text = part.text else {
-                continue
+            let first = text.unicodeScalars[start]
+            if first != "<", first != "≮", first != "[", !text[start...].hasPrefix(ChatInternalContext.header) {
+                return true
             }
-            if result != nil { return nil }
-            result = text
         }
-        return result
+        let text = self.displayText(in: message, includeThinking: includeThinking)
+        return isUser ? !text.isEmpty : AssistantTextParser.hasVisibleContent(
+            in: text,
+            includeThinking: includeThinking)
     }
 
     static func displayText(in message: OpenClawChatMessage, includeThinking: Bool) -> String {

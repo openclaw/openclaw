@@ -6,7 +6,6 @@ import { MARKDOWN_PARSE_LIMIT } from "./markdown-render-options.ts";
 
 registerCodeBlocksEnglish();
 
-// Keep the existing auto-JSON budget; bound recursive parser depth and generated DOM too.
 const MAX_JSON_CHARS = 20_000;
 const MAX_JSON_DEPTH = 64;
 const MAX_JSON_TOKENS = 4_000;
@@ -14,7 +13,6 @@ const MAX_JSON_TOKENS = 4_000;
 export type MarkdownJson = { text: string; root?: Node };
 
 export function parseMarkdownJson(text: string, language = ""): MarkdownJson | null {
-  // Above the shared parse limit the message renderer already keeps all text literal.
   if (text.length > MARKDOWN_PARSE_LIMIT || (language && language.toLowerCase() !== "json")) {
     return null;
   }
@@ -22,18 +20,12 @@ export function parseMarkdownJson(text: string, language = ""): MarkdownJson | n
   if (!/^(?:\{[\s\S]*\}|\[[\s\S]*\])$/.test(trimmed)) {
     return null;
   }
-  // Budget the original source, including surrounding whitespace. JSON-shaped
-  // input above the tree budget stays Raw, never interpreted as Markdown.
   if (text.length > MAX_JSON_CHARS) {
     return { text };
   }
-  // jsonc-parser preserves ordered duplicate members and offsets, but recurses.
-  // Scan before parsing; oversized trees retain complete literal Raw/Copy content.
   const scanner = createScanner(text, true);
   let depth = 0;
   let tokens = 0;
-  // The scanner gives whole string tokens, so braces inside strings never affect depth.
-  // EOF has an empty span; no runtime import of the package's ambient const enums is needed.
   for (scanner.scan(); scanner.getTokenLength() > 0; scanner.scan()) {
     const delimiter = text[scanner.getTokenOffset()];
     if (delimiter === "{" || delimiter === "[") {
@@ -82,7 +74,6 @@ export function renderMarkdownJsonTree(
         const property = child.type === "property";
         const key = property ? child.children?.[0] : undefined;
         const value = property ? child.children?.[1] : child;
-        // Only an error-free AST reaches rendering; properties own a key and value.
         if (!value) {
           return "";
         }

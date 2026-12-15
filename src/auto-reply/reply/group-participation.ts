@@ -2,6 +2,7 @@ import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-ch
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isDecisionAssistanceEligible } from "../../agents/decision-assistance.js";
 import { buildBootstrapContextForFiles } from "../../agents/embedded-agent-helpers/bootstrap.js";
+import { resolveRunEntryCandidateRoute } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { projectPersistedSenderContext } from "../../agents/embedded-agent-runner/run/attempt-history.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
@@ -12,10 +13,11 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { selectBoundedContextStart } from "../../config/sessions/session-bounded-context-selection.js";
 import type { DecisionBatch } from "../../decisions/types.js";
 import { decisionJsonLimits } from "../../decisions/validation-common.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
-import { resolveReplyCandidateRuntime } from "./agent-runner-runtime.js";
+import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { InternalFollowupRun } from "./queue/types.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
@@ -38,25 +40,28 @@ function resolveGroupParticipationCandidate(params: Params) {
     run.images?.length ||
     run.media?.length ||
     !isDecisionAssistanceEligible(run.run.config, run.run.agentId) ||
-    resolveReplyCandidateRuntime({
-      run: run.run,
+    resolveRunEntryCandidateRoute({
       config: run.run.config,
       provider: run.run.provider,
       model: run.run.model,
-      sessionEntry,
+      agentId: run.run.agentId,
+      authProfileId: resolveRunAuthProfile(
+        resolveFallbackCandidateRun(run.run, run.run.provider, run.run.model),
+        run.run.provider,
+      ).authProfileId,
       sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
         provider: run.run.provider,
         entry: sessionEntry,
         cfg: run.run.config,
       }),
-    }).useCliExecution
+      pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
+    }).kind === "cli"
   ) {
     return undefined;
   }
   return { recorder: run.userTurnTranscriptRecorder, sessionKey, storePath };
 }
 
-/** Decide once before generation; declined input uses the normal transcript owner. */
 export async function prepareGroupParticipation(params: Params & { operation: ReplyOperation }) {
   const candidate = resolveGroupParticipationCandidate(params);
   if (!candidate) {
@@ -116,8 +121,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         assertCurrent,
       },
       async (limits, signal) => {
-        // Bound aggregate input by serialized UTF-8 bytes as well as estimated tokens:
-        // opaque replay data can exceed the provider's token cap under a prose estimate.
         const inputBytes = Math.min(
           decisionJsonLimits.maxBytes,
           limits?.maxStateAndQuestionTokens ?? Infinity,
@@ -134,7 +137,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         if (historyBytes < 0 || historyTokens < 0) {
           return undefined;
         }
-        // Keep native call/result pairs, measuring the serialized evidence the Decision receives.
         const conversation = await readSessionManagerContextAsync(
           {
             agentId: run.run.agentId,
@@ -143,7 +145,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
             storePath: candidate.storePath,
           },
           (messages, _header, seed) => {
-            // Reuse primary user-prompt projection; tool calls/results keep their receipt evidence.
             const recent = projectPersistedSenderContext(
               Array.from(messages, (message) =>
                 message.role === "user"
@@ -171,7 +172,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
           {
             signal,
             seed: {
-              // Bound hydration separately; model caps apply to the projected evidence above.
               maxBytes: decisionJsonLimits.maxBytes,
               tokenBudget: decisionJsonLimits.maxBytes / 4,
               beforeAdmittedUser: true,

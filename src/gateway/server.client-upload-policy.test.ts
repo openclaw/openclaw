@@ -239,7 +239,6 @@ it.each([
           expect(f.context.dedupe.has(`agent:${f.runId}-fresh`)).toBe(false);
         }
       } else if (method === "sessions.create") {
-        // Creation remains committed; only its initial input is rejected.
         expect(respond.mock.calls.at(-1)?.[1]).toMatchObject({
           runStarted: false,
           runError: uploadsDisabled,

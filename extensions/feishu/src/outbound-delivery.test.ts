@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
+import { resolveConfigDir } from "openclaw/plugin-sdk/text-utility-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sendMediaFeishuMock = vi.hoisted(() => vi.fn<typeof import("./media.js").sendMediaFeishu>());
@@ -130,14 +131,18 @@ describe("Feishu outbound shared delivery", () => {
     expect(sendCardFeishuMock).not.toHaveBeenCalled();
     expect(sendMediaFeishuMock).toHaveBeenCalledTimes(1);
     const sentMedia = sendMediaFeishuMock.mock.calls[0]?.[0];
+    const localRoots = [
+      ...mediaAccess.localRoots,
+      path.join(resolveConfigDir(), "media", "outbound"),
+    ];
     expect(sentMedia).toMatchObject({
       mediaUrl: "pipeline.png",
-      mediaAccess,
-      mediaLocalRoots: mediaAccess.localRoots,
+      mediaAccess: { ...mediaAccess, localRoots },
+      mediaLocalRoots: localRoots,
       mediaReadFile: readFile,
       to: "chat_1",
     });
-    expect(sentMedia?.mediaAccess?.localRoots).toBe(mediaAccess.localRoots);
+    expect(sentMedia?.mediaAccess?.localRoots).toBe(sentMedia?.mediaLocalRoots);
     expect(sentMedia?.mediaAccess?.readFile).toBe(readFile);
     expect(textChunks.length).toBeGreaterThan(1);
     expect(textChunks.every((chunk) => Array.from(chunk).length <= 4000)).toBe(true);

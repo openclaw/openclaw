@@ -1,4 +1,3 @@
-// Register shared pool mocks before modules that consume them.
 // oxfmt-ignore
 import { emptyReply, mock, queueTask, source } from "./openclaw-state-read-worker.test-harness.js";
 import { expect, it } from "vitest";

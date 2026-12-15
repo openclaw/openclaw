@@ -3,7 +3,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import { expect, it, onTestFinished } from "vitest";
-import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
+import { createConfigIO } from "../config/io.factory.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
@@ -29,8 +30,12 @@ async function createAcpProcessEnv(): Promise<NodeJS.ProcessEnv> {
     scenario: "minimal",
   });
   onTestFinished(() => state.cleanup());
-  // Exclude the one-time migration diagnostic from the clean-exit signal.
-  closeOpenClawStateDatabaseByPath(openOpenClawStateDatabase({ env: state.env }).path);
+  const { path: databasePath } = openOpenClawStateDatabase({ env: state.env });
+  try {
+    await createConfigIO({ env: state.env, configPath: state.configPath }).loadConfigAsync();
+  } finally {
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  }
   return {
     ...state.env,
     NODE_ENV: undefined,
@@ -43,8 +48,6 @@ async function createAcpProcessEnv(): Promise<NodeJS.ProcessEnv> {
 }
 
 function withoutSqliteTransactionWarnings(stderr: string): string {
-  // Slow-hold logger output is load-dependent performance diagnostics, not ACP clean-exit
-  // signal; see the settlement diagnostics in sqlite-transaction.ts.
   return stderr
     .split("\n")
     .filter(
@@ -94,8 +97,6 @@ it("processes an initialize frame buffered before Gateway hello", async () => {
       env,
       interact: async (runningChild) => {
         const responsePromise = waitForJsonLine(runningChild, INITIALIZE_FRAME.id);
-        // Write before the Gateway handshake completes. Startup monitoring must
-        // retain this frame for the eventual AgentSideConnection reader.
         runningChild.stdin.write(`${JSON.stringify(INITIALIZE_FRAME)}\n`);
         response = await responsePromise;
         runningChild.stdin.end();

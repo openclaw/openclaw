@@ -6,9 +6,7 @@ export type LabFeature = {
   id: string;
   title: () => string;
   description: () => string;
-  /** Leaf whose value decides whether the row reads as on. */
   configPath: readonly [string, ...string[]];
-  /** Reset the parent when its presence changes defaults; null retains required gates. */
   resetScope: LabFeatureResetScope;
 };
 
@@ -51,8 +49,6 @@ export function labFeatureOverridePath(
   if (!key) {
     return null;
   }
-  // Boolean/string shorthands own the parent node rather than an `enabled`
-  // child. Resetting the child would replace the shorthand with an empty object.
   if (
     key === "enabled" &&
     parent !== undefined &&

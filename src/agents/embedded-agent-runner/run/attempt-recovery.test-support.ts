@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
+import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -87,6 +88,7 @@ export type TransportDropScenario = {
   lastToolError?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["lastToolError"];
   pluginHarnessOwnsTransport?: boolean;
   retryAvailable?: boolean;
+  retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
@@ -105,8 +107,6 @@ export const disabledCompactionRuntime = {
   },
 };
 
-// Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
-// died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
@@ -244,12 +244,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           config: scenario.config ?? {},
           agentId: "main",
           trigger: scenario.trigger,
+          retryTransientErrors: scenario.retryTransientErrors,
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
-          // This fixture owns no durable session, including under a frozen retry clock.
           sessionPersistence: "detached",
           runId: "run:transport-drop",
           onAgentEvent,
@@ -264,6 +264,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         provider,
         modelId,
         model: { id: modelId },
+        continueAfterRepetition: resolveModelExtraParamSources({
+          config: scenario.config,
+          provider,
+          modelId,
+          agentId: "main",
+        }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
@@ -297,6 +303,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimePlan: { auth: {} },
       sessionPromptState: {
         sessionFile: "/tmp/session.jsonl",
+        activePrompt: { internal: false },
         withSessionWriterContext: (run: () => Promise<unknown>) => run(),
         recordOutputLimitNotice: vi.fn(async () => {}),
         settleOwnedTranscriptProjection: vi.fn(async () => {}),
@@ -386,9 +393,7 @@ export function handleAssistantFailureAfterRecovery(
     previousRetryFailoverReason,
     traceAttempts: [],
     suspensionSessionId: "session:transport-drop",
-    transcriptContinuationFallback:
-      fixture.recovery.action === "proceed"
-        ? fixture.recovery.transcriptContinuationFallback
-        : undefined,
+    settledToolContinuation:
+      fixture.recovery.action === "proceed" ? fixture.recovery.settledToolContinuation : undefined,
   });
 }

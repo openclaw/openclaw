@@ -47,7 +47,6 @@ describe.skipIf(!connection)("PostgreSQL plugin cohort backup restoration", () =
   const siblingNamespace = `restore_${randomUUID().replaceAll("-", "")}`;
   beforeAll(async () => {
     await sibling.connect();
-    // The complete orphan inventory must not include other suites' restores.
     await sibling.query(`CREATE DATABASE "${database}"`);
     await client.connect();
     await client.query(

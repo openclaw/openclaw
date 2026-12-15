@@ -1,5 +1,3 @@
-// Temporary upgrade dead-end repair; remove after 2026-11-29 with
-// Doctor compat record doctor-pre-july-retired-state.
 import os from "node:os";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -75,7 +73,6 @@ function normalizeLegacyBinding(input: unknown): SessionBindingRecord {
   };
 }
 
-/** Doctor-only import; ordinary runtime readers never open these retired sources. */
 export async function migrateRetiredRuntimeState(
   params: RetiredRuntimeMigrationParams,
 ): Promise<MigrationMessages> {
@@ -127,7 +124,6 @@ export async function migrateRetiredRuntimeState(
       }
       return routing;
     },
-    // The canonical Voice Wake reader owns route normalization, including legacy defaults.
     (routing) => {
       updateConfigMachineState(
         "voicewake.routing",
@@ -151,7 +147,6 @@ export async function migrateRetiredRuntimeState(
         ({ db }) => {
           params.assertCurrent();
           for (const record of records) {
-            // An expired canonical binding still supersedes this older source.
             const existing = executeSqliteQueryTakeFirstSync(
               db,
               getNodeSqliteKysely<
@@ -175,7 +170,6 @@ export async function migrateRetiredRuntimeState(
     },
     "Use /focus in each archived conversation to reconnect its target session.",
   );
-  // The old approvals writer used the default home even when a profile was selected.
   const defaultStateDir = path.join(resolveRequiredHomeDir(env, os.homedir), ".openclaw");
   if (path.resolve(params.stateDir) === path.resolve(defaultStateDir)) {
     await migrate(

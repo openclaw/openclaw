@@ -8,7 +8,6 @@ export async function createResourceLoader(
   extension?: ExtensionFactory,
   paths?: { cwd: string; agentDir: string },
 ): Promise<DefaultResourceLoader> {
-  // Empty explicit resource paths do no I/O; never discover resources in the operator's home.
   const cwd = paths?.cwd ?? join(tmpdir(), `openclaw-test-resource-loader-${randomUUID()}`);
   const loader = new DefaultResourceLoader({
     cwd,

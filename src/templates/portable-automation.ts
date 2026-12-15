@@ -10,14 +10,12 @@ import type { TemplateAddPlanAction } from "./types.js";
 
 function createInput(job: CronStoredJob): CronJobCreate {
   const { id: _id, createdAtMs: _created, updatedAtMs: _updated, state: _state, ...input } = job;
-  // Add owns the local identity and schedule phase, not the package or its preview.
   if (input.schedule.kind === "every") {
     input.schedule = { kind: "every", everyMs: input.schedule.everyMs };
   }
   return input;
 }
 
-/** Deprecated package input becomes ordinary jobs before consent and installation. */
 export function planTemplatePortableAutomation(params: {
   actions: TemplateAddPlanAction[];
   heartbeat: TemplateOpenClawAgentSettings["heartbeat"];
@@ -39,7 +37,6 @@ export function planTemplatePortableAutomation(params: {
   monitor.enabled = everyMs > 0;
   monitor.sessionTarget = heartbeat.isolatedSession ? "isolated" : monitor.sessionTarget;
   const activeHours = heartbeat.activeHours;
-  // Incomplete legacy windows were unrestricted.
   monitor.activeHours =
     activeHours?.start && activeHours.end
       ? {

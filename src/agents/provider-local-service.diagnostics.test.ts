@@ -65,7 +65,6 @@ describe("managed service failure diagnostics", () => {
     expect(message).not.toContain(secret);
     expect(message).not.toContain("old-line-0");
     expect(Buffer.byteLength(message)).toBeLessThanOrEqual(8 * 1024 + 256);
-    // The owner keeps raw output; only the failure crossing the diagnostic boundary is redacted.
     const rawTail = getManagedProviderLocalServiceDiagnosticsForTest()[0]?.stderrTail ?? "";
     expect(rawTail).toContain(secret);
     expect(Buffer.byteLength(rawTail)).toBeLessThanOrEqual(8 * 1024);

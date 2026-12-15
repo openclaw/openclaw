@@ -80,7 +80,6 @@ it("sorts and caps watched sessions with store-derived titles and overflow", asy
   const sql = observeMainThreadSql();
   let prepared;
   try {
-    // The sync golden also proves the SQL instrumentation observes caller-thread reads.
     const original = prepareSync(input);
     expect(sql.count()).toBeGreaterThan(0);
     sql.clear();
@@ -159,7 +158,6 @@ it.each(["authority", "watch", "watch-final", "sandbox", "sandbox-cleanup", "sto
       if (change === "sandbox") {
         sandbox.sessionToolsVisibility = "spawned";
       }
-      // Ambient process selection must not retarget captured readers.
       if (change === "store") {
         stubStateDir();
       }

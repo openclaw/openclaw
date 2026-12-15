@@ -86,15 +86,17 @@ extension OpenClawChatViewModel {
         var sessionRoutingContract: String?
     }
 
-    func replaceMessages(_ messages: [OpenClawChatMessage], narrationSettled: Bool = false) {
+    func replaceMessages(
+        _ messages: [OpenClawChatMessage], narrationSettled: Bool = false, restoringCache: Bool = false)
+    {
         // Do not publish a narration mutation for an unchanged history response.
         var narration = self.narration
         let reconciled = narration.reconcile(messages, settled: narrationSettled)
         if reconciled.changed { self.narration = narration }
         guard self.messages != reconciled.messages || reconciled.changed else { return }
         self.retireStreamingSource(for: reconciled.messages)
+        self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
-        self.seedInputHistory(from: reconciled.messages)
         self.flushPendingStreamingAssistantDisplay()
         self.markTimelineChanged()
     }
@@ -124,26 +126,19 @@ extension OpenClawChatViewModel {
         return self.displayedStreamingAssistantTextUntracked != nil
     }
 
-    func streamingTextShape(_ text: String?, transcript: inout [OpenClawChatMessage]?) -> [Bool] {
-        let live = self.liveText(text, transcript: &transcript)
-        let segments = live.map { AssistantTextParser.segments(from: $0) } ?? []
-        return [text != nil, !segments.isEmpty, segments.contains { $0.kind == .response }]
+    func streamingTextShape(_ text: String?) -> AssistantTextParser.Visibility? {
+        guard let text else { return nil }
+        guard let live = self.liveText(text) else { return .empty }
+        return AssistantTextParser.visibility(in: live)
     }
 
     func liveText(_ streaming: String?) -> String? {
-        var transcript: [OpenClawChatMessage]?
-        return self.liveText(streaming, transcript: &transcript)
-    }
-
-    private func liveText(_ streaming: String?, transcript: inout [OpenClawChatMessage]?) -> String? {
         guard let text = streaming else { return nil }
         let live = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !live.isEmpty else { return text }
-        let currentTranscript = transcript ?? self.transcriptMessages
-        transcript = currentTranscript
         // Exact recorded text also covers narration and durable-before-stream delivery.
         // Only the partial-prefix case below needs a newly arrived completed reply.
-        let exact = currentTranscript.reversed().prefix { $0.role.lowercased() != "user" }.contains {
+        let exact = self.transcriptMessages.reversed().prefix { $0.role.lowercased() != "user" }.contains {
             $0.role.lowercased() == "assistant" && $0.rawText == live &&
                 (self.streamingAssistantRunID == nil || $0.workRunID == nil ||
                     $0.workRunID == self.streamingAssistantRunID)
@@ -208,15 +203,30 @@ extension OpenClawChatViewModel {
         }
         // Chain writes so an older snapshot can never land after a newer one;
         // detached tasks alone give no ordering guarantee across awaits.
+        let confirmedOlderIDs = self.olderHistoryMessageIDs.subtracting(self.provisionalOlderHistoryIDs)
         let previous = pendingCacheWriteTask
         pendingCacheWriteTask = Task.detached {
             await previous?.value
             if let transcriptCache {
-                await transcriptCache.storeCanonicalTranscript(
+                let redacted = messages.contains { $0.privateCommandRedactedContent != nil }
+                    ? messages.map(\.retiringPrivateCommandDisplay) : messages
+                let agentID = await Self.transcriptCacheAgentID(
                     sessionKey: session.key,
-                    agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages.map(\.retiringPrivateCommandDisplay),
-                    canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+                    agentID: session.deliveryAgentID)
+                if let store = transcriptCache as? OpenClawChatSQLiteTranscriptCache {
+                    await store.storeCanonicalTranscript(
+                        sessionKey: session.key,
+                        agentID: agentID,
+                        messages: redacted,
+                        canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+                        confirmedOlderIDs: confirmedOlderIDs)
+                } else {
+                    await transcriptCache.storeCanonicalTranscript(
+                        sessionKey: session.key,
+                        agentID: agentID,
+                        messages: redacted,
+                        canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+                }
             }
             if let outbox,
                let scope,
@@ -255,7 +265,7 @@ extension OpenClawChatViewModel {
     /// while the live requests are in flight (or failing while offline).
     /// Live history replaces the painted rows wholesale via the normal
     /// applyHistoryPayload reconciliation path.
-    func paintFromCacheIfNeeded(session: SessionSnapshot) {
+    func paintFromCacheIfNeeded(session: SessionSnapshot, transcriptAlreadyRead: Bool = false) {
         guard let transcriptCache else { return }
         if sessions.isEmpty, !hasAppliedLiveSessions {
             let rosterRead = self.sidebarData?.beginRead()
@@ -297,7 +307,7 @@ extension OpenClawChatViewModel {
                 }
             }
         }
-        guard messages.isEmpty, !hasAppliedLiveHistory else { return }
+        guard !transcriptAlreadyRead, self.canPaintCachedTranscript else { return }
         let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
         self.transcriptCacheReadTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard !Task.isCancelled else { return }
@@ -312,10 +322,53 @@ extension OpenClawChatViewModel {
         self.transcriptCacheReadTask = nil
     }
 
-    private func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
-        guard self.isCurrentSession(session), !self.hasAppliedLiveHistory, self.messages.isEmpty else { return }
-        self.replaceMessages(cached)
+    private var canPaintCachedTranscript: Bool {
+        !self.hasAppliedLiveHistory && self.messages.allSatisfy { self.outboxCommandIDsByMessageID[$0.id] != nil }
+    }
+
+    func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
+        guard self.isCurrentSession(session), self.canPaintCachedTranscript else { return }
+        var restored = cached
+        for pending in self.messages {
+            if let key = pending.idempotencyKey,
+               let index = cached.firstIndex(where: { $0.role.lowercased() == "user" && $0.idempotencyKey == key })
+            {
+                restored[index] = Self.cachedMessage(cached[index], pending: pending, visibleID: pending.id)
+            } else {
+                restored.append(pending)
+            }
+        }
+        self.replaceMessages(restored, restoringCache: true)
         self.isShowingCachedTranscript = true
+    }
+
+    static func cachedMessage(
+        _ cached: OpenClawChatMessage, pending: OpenClawChatMessage, visibleID: UUID) -> OpenClawChatMessage
+    {
+        var restored = Self.adoptingCanonicalMessage(cached, over: pending)
+        restored.id = visibleID
+        let photos = pending.content.filter { $0.mediaKind == .image }
+        guard !photos.isEmpty else { return restored }
+        let content = restored.content
+        let indices = content.indices.filter { content[$0].mediaKind == .image }
+        if indices.count == 1, photos.count == 1, let index = indices.first, let photo = photos.first {
+            restored.content[index].restorePendingImage(from: photo)
+            return restored
+        }
+        func matches(_ cached: OpenClawChatMessageContent, _ photo: OpenClawChatMessageContent) -> Bool {
+            guard let name = cached.fileName, !name.isEmpty, name == photo.fileName else { return false }
+            if let size = cached.sizeBytes, size != photo.sizeBytes { return false }
+            if let mime = cached.mimeType, let localMime = photo.mimeType,
+               mime.caseInsensitiveCompare(localMime) != .orderedSame { return false }
+            return true
+        }
+        for index in indices {
+            let candidates = photos.filter { matches(content[index], $0) }
+            guard candidates.count == 1, let photo = candidates.first,
+                  !indices.contains(where: { $0 != index && matches(content[$0], photo) }) else { continue }
+            restored.content[index].restorePendingImage(from: photo)
+        }
+        return restored
     }
 
     static func transcriptCacheAgentID(sessionKey: String, agentID: String?) -> String? {

@@ -96,7 +96,6 @@ describe("googleChatApprovalCapability", () => {
   it("posts the card in the originating space when the stored session route matches", async () => {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const sessionKey = "agent:main:googlechat:channel:spaces/AAA";
-    // The monitor records the space route with its account and no thread.
     await upsertSessionEntry({
       storePath,
       sessionKey,

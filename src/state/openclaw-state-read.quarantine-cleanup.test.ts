@@ -83,7 +83,6 @@ function request(): OpenClawStateReadRequest {
   const root = tempDirs.make("openclaw-quarantine-cleanup-");
   const state = path.join(root, "state");
   fs.mkdirSync(state);
-  // Only existence/identity are real; every SQLite connection is a plain mocked object.
   fs.writeFileSync(path.join(state, "openclaw-quarantine.sqlite"), "mock quarantine store");
   const databasePath = path.join(state, "openclaw.sqlite");
   fs.writeFileSync(databasePath, "mock state source");

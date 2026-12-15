@@ -1,4 +1,3 @@
-// Register loopback transport mocks before loading proxy consumers.
 // oxfmt-ignore
 import {
   child,

@@ -82,9 +82,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         : [];
     }),
   );
-  // Post-upgrade validates the newly installed CLI even while the old Gateway
-  // is still running; the persisted index owns the selected plugins' enablement.
-  // Carry only update intent so current config cannot re-filter that selection.
   const drift = await resolvePluginVersionDriftTargets(
     detectPluginVersionDrift({
       gatewayVersion: VERSION,
@@ -98,7 +95,7 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
       : updateCommand
-        ? `Run \`${updateCommand}\`, then restart the Gateway.`
+        ? `Stop the Gateway, run \`${updateCommand}\`, then start the Gateway.`
         : "No confirmed repair target is available; check registry availability and rerun this command.";
     findings.push({
       level: "warn",
@@ -137,8 +134,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         const reason = err instanceof Error ? err.message : String(err);
         const message = `[doctor-post-upgrade] could not read package.json for ${record.pluginId} at ${record.rootDir}: ${reason}`;
         writeConsoleDiagnosticWarning(message);
-        // A declared package is required to validate its runtime entry; logging
-        // alone otherwise makes a broken enabled plugin exit as healthy.
         addError(
           "plugin.entry_unresolved",
           `could not read package.json (${pkgRelPath}): ${reason}. Reinstall the plugin or run \`openclaw plugins registry --refresh\`.`,
@@ -155,9 +150,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         );
       } else if (resolvedEntries.status === "ok") {
         const entries = resolvedEntries.entries;
-        // Delegate to the install-time resolver so the probe enforces the same
-        // contract as plugin install/discovery: runtimeExtensions shape, plugin-root
-        // boundary, and inferred-built-output / TypeScript-source-only handling.
         const validation = await validatePackageExtensionEntriesForInstall({
           packageDir: record.rootDir,
           extensions: [...entries],
@@ -180,7 +172,6 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
         const raw = await fs.readFile(record.manifestPath);
         currentHash = crypto.createHash("sha256").update(raw).digest("hex");
       } catch (err) {
-        // Doctor checks current disk state; cached existence can predate a file transition.
         if (hasErrnoCode(err, "ENOENT") && isOptionalPluginManifestFile(record)) {
           continue;
         }

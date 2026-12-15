@@ -41,6 +41,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
 import { resolveConfiguredGitHubHost } from "../../agents/github-host.js";
 import { resolveSystemGitHubIdentityStatus } from "../../agents/github-tool-identity.js";
+import { isAuditLedgerEnabled } from "../../audit/audit-config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-state.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
@@ -81,6 +82,7 @@ import {
 } from "./gateway-client-identity.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import { respondError } from "./response.js";
+import { recordProfileDisplayNameChange } from "./system-changes.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
@@ -244,7 +246,6 @@ export const usersHandlers: GatewayRequestHandlers = {
     "users.linkAuthProfile",
     validateUsersLinkAuthProfileParams,
     (service, action, params) => service.linkAsync(action, params.authProfileId),
-    // Choosing an existing shared credential remains an explicit admin decision.
     "operator.admin",
   ),
   "users.unlinkAuthProfile": connectHandler(
@@ -381,7 +382,6 @@ export const usersHandlers: GatewayRequestHandlers = {
         try {
           await client.authenticatedGitHubIdentitySync();
         } catch (error) {
-          // A previously attached immutable profile stays usable; unresolved aliases stay hidden.
           syncError = error;
         }
       }
@@ -582,7 +582,6 @@ export const usersHandlers: GatewayRequestHandlers = {
       try {
         assertCurrent();
       } catch {
-        // An implicit merge can retire its requester; the committed receipt still completes.
         canPublish = false;
       }
       if (canPublish) {
@@ -619,7 +618,6 @@ export const usersHandlers: GatewayRequestHandlers = {
       try {
         assertCurrent();
       } catch {
-        // A committed merge can revoke its requester; its receipt still completes the held response.
         canPublish = false;
       }
       if (canPublish) {
@@ -635,15 +633,33 @@ export const usersHandlers: GatewayRequestHandlers = {
     validateUsersSetDisplayNameParams,
     async (options) => {
       const { context, params, respond } = options;
-      const assertCurrent = await prepareProfileMutationAccess(options, params.profileId);
-      if (!assertCurrent) {
+      const access = await prepareProfileMutationAccess(options, params.profileId);
+      if (!access) {
         return;
       }
-      const { profile } = await setCanonicalUserProfileDisplayName(
-        params.profileId,
-        params.displayName,
-        { assertCurrent },
-      );
+      const { assertCurrent, requesterProfileId } = access;
+      const cfg = context.getRuntimeConfig();
+      let recorded: Promise<void> | undefined;
+      const onDisplayNameChanged =
+        isAuditLedgerEnabled(cfg) && cfg.logging?.audit?.profileChanges === true
+          ? (profileId: string) => {
+              recorded = recordProfileDisplayNameChange(
+                profileId,
+                requesterProfileId,
+                context.logGateway,
+              );
+            }
+          : undefined;
+      let result;
+      try {
+        result = await setCanonicalUserProfileDisplayName(params.profileId, params.displayName, {
+          assertCurrent,
+          onDisplayNameChanged,
+        });
+      } finally {
+        await recorded;
+      }
+      const { profile } = result;
       assertCurrent();
       refreshConnectedProfile(context, profile.id);
       respond(true, { profile });
@@ -668,10 +684,11 @@ export const usersHandlers: GatewayRequestHandlers = {
     }
     const bytes = Buffer.from(avatarBase64, "base64");
     try {
-      const assertCurrent = await prepareProfileMutationAccess(options, params.profileId);
-      if (!assertCurrent) {
+      const access = await prepareProfileMutationAccess(options, params.profileId);
+      if (!access) {
         return;
       }
+      const { assertCurrent } = access;
       const result = await setCanonicalUserProfileAvatar(params.profileId, bytes, params.mime, {
         assertCurrent,
       });

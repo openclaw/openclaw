@@ -86,7 +86,6 @@ const importCachedWebhookModule = createLazyRuntimeModule(
 
 export async function resetLifecycleTestState() {
   waitForLifecycleIngressIdle = undefined;
-  // Close agents first: releasing their leases needs shared state (Windows handles).
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   await closeOpenClawStateDatabaseAsync();

@@ -4,6 +4,7 @@ import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
@@ -46,8 +47,6 @@ registerSessionOrganizationEnglish();
 registerNewSessionSetupEnglish();
 
 export type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
-// The organizer loads this module as a single namespace, so the catalog
-// operations stay reachable under their original names after the split.
 export {
   deleteSessionGroup,
   renameSessionGroup,
@@ -66,12 +65,6 @@ export {
   snoozeSessionWithUndo,
 } from "./session-organizer-archive.runtime.ts";
 
-/**
- * Session deletes are the repeatable, per-row destructive action here, so they
- * carry an opt-out. Stopping a cloud worker and removing a preserved worktree
- * deliberately get none: the first is a rare shared-resource action and the
- * second destroys the only copy of uncommitted work.
- */
 function sessionDeleteSkipPreference(
   scope: SidebarSessionMutationScope,
 ): ConfirmDialogSkipPreference {
@@ -79,15 +72,11 @@ function sessionDeleteSkipPreference(
     skipped: loadSettings().sessionDeleteConfirm === false,
     remember: () => {
       patchSettings({ sessionDeleteConfirm: false });
-      // A mounted Settings -> Appearance rereads settings only on this
-      // notification; without it its toggle keeps showing the stale value
-      // while deletes already skip the prompt.
       scope.context.theme.refresh();
     },
   };
 }
 
-// Delete always confirms; bound automations add an unskippable pause warning.
 function confirmSessionDelete(
   sessions: readonly SessionActionRow[],
   options: { title: string; message: string; skipPreference?: ConfirmDialogSkipPreference },
@@ -112,7 +101,6 @@ function confirmSessionDelete(
   );
 }
 
-/** One confirm and one preserved-worktrees alert for the whole selection. */
 export async function deleteSessionsBatch(
   deps: SessionOrganizerDependencies,
   rows: readonly SidebarRecentSession[],
@@ -130,11 +118,6 @@ export async function deleteSessionsBatch(
     },
     scope,
   );
-  // A reconnect or a replaced sessions capability can land while the modal is
-  // open, so the captured scope is revalidated before any delete leaves here.
-  // Checked ahead of `confirmed`: a retired scope aborts the dialog to `false`
-  // too, so without this order the operator's lost intent would look like an
-  // ordinary cancel instead of the reconnect that actually dropped it.
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
@@ -200,11 +183,6 @@ export async function deleteSessionsBatch(
   }
 }
 
-/**
- * Reading a parent also acknowledges the hidden runs folded into its unread state.
- * These reads are implicit, so they stay conditional: a manual unread marker on a
- * run, including one set after this snapshot, survives at the Gateway.
- */
 async function acknowledgeUnreadHiddenRuns(
   deps: SessionActionHost,
   rows: readonly SidebarRecentSession[],
@@ -226,8 +204,6 @@ async function acknowledgeUnreadHiddenRuns(
   });
 }
 
-// A child may temporarily render as a root while its parent is archived.
-// Pinnability retains the durable lineage; hidden workers are never promoted.
 function needsGroupPromotion(session: SessionActionRow): boolean {
   return (
     !isSubagentSessionKey(session.key) &&
@@ -243,7 +219,6 @@ async function moveSessionRowsToCategory(
   scope: SidebarSessionMutationScope,
 ): Promise<SessionActionRow[] | null> {
   const successful: SessionActionRow[] = [];
-  // Keep caller order and batch together only rows needing the same placement.
   for (let start = 0; start < rows.length;) {
     const promote = needsGroupPromotion(rows[start]!);
     let end = start + 1;
@@ -367,7 +342,7 @@ export async function renameSession(
           const message = formatUiError(error);
           const duplicateName = /^label already in use:/iu.test(message);
           failure = duplicateName ? t("sessionsView.sessionNameInUse") : message;
-          return duplicateName;
+          return duplicateName || isArchivedSessionLabelInUseError(error);
         },
       });
       return result === "completed"
@@ -423,8 +398,6 @@ export async function createSessionGroup(
   if (remembered !== "completed") {
     return remembered;
   }
-  // The Gateway checks the identities captured with the action. A bounded
-  // roster can page them out or replace a key, so it cannot authorize the move.
   if (sessions.length > 0) {
     if (sessions.length === 1) {
       const session = sessions[0]!;
@@ -473,7 +446,6 @@ export async function assignSessionCategory(
     });
     return "failed";
   }
-  // Keep the session in Pinned until its shared placement is durable, including queued moves.
   const unpin = options.unpinOnMove
     ? () => deps.pruneSidebarSessionEntry(currentSession.key)
     : undefined;
@@ -548,7 +520,6 @@ export async function stopCloudWorker(
   scope: SidebarSessionMutationScope,
 ) {
   const stopAction = session.cloudWorkerStopAction;
-  // The Gateway revalidates placement and run state after confirmation.
   if (!stopAction || (stopAction.blocksActiveRun && session.hasActiveRun)) {
     return;
   }
@@ -560,9 +531,6 @@ export async function stopCloudWorker(
     danger: true,
     signal: scope.signal,
   });
-  // Checked ahead of `confirmed`: a retired scope aborts the dialog to `false`
-  // too, so without this order the operator's lost intent would look like an
-  // ordinary cancel instead of the reconnect that actually dropped it.
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
@@ -602,8 +570,6 @@ export async function deleteSession(
   deps: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
-  // The chat header shares this operation, so the opt-out is opt-in per caller:
-  // only the sidebar the setting names may offer it, and the default keeps asking.
   options: { offerSkip?: boolean } = {},
 ) {
   const confirmed = await confirmSessionDelete(
@@ -615,9 +581,6 @@ export async function deleteSession(
     },
     scope,
   );
-  // Checked ahead of `confirmed`: a retired scope aborts the dialog to `false`
-  // too, so without this order the operator's lost intent would look like an
-  // ordinary cancel instead of the reconnect that actually dropped it.
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
@@ -686,8 +649,6 @@ export async function deleteSession(
           danger: true,
           signal: scope.signal,
         });
-        // Reconnect cancels the worktree prompt, not the confirmed deletion.
-        // Report the preserved worktree without using the retired client.
         if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
           showToast({ severity: undefined, message: formatPreservedWorktreesNotice([preserved]) });
           return;

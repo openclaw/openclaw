@@ -130,7 +130,6 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       assertCurrent: assertServerCurrent,
       createSession: (assertCurrent) =>
         new WizardSession(async (prompter, signal, runner) => {
-          // Keep the original physical chat target until this wizard cancels or hands it to chat.
           const target = request.sessionMutationAuthorization?.admittedTarget;
           const releaseTarget = target && request.sessionMutationAuthorization?.retain?.();
           using _ = { [Symbol.dispose]: () => releaseTarget?.() };
@@ -217,8 +216,6 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             } = await import("@modelcontextprotocol/client");
             let reason = "unexpected";
             let message: string | undefined;
-            // Provider errors can contain callback codes, tokens, and untrusted text.
-            // Select fixed copy instead of exposing their messages or response bodies.
             if (
               error instanceof IssuerMismatchError ||
               error instanceof AuthorizationServerMismatchError
@@ -248,7 +245,6 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             );
             throw message ? new Error(message) : failure();
           }
-          // Reopening an already authorized account never saves tokens or starts another turn.
           if (saved && target) {
             try {
               const { continuePluginCardChat } = await import("./plugin-card-chat.js");
@@ -256,10 +252,9 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
                 method: "mcp.authLogin",
                 attemptId: params.sessionId,
                 resource: params.serverName,
-                message: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. Continue the user's request that needed this connection. Use the connected tools as needed. Do not ask the user to repeat the request. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
+                outcome: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
               });
             } catch (error) {
-              // A replaced chat does not undo the saved credentials or turn sign-in into an error.
               context.logGateway.warn(
                 `Could not continue chat after MCP sign-in: ${formatErrorMessage(error)}`,
               );

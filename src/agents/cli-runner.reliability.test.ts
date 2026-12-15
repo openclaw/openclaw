@@ -244,7 +244,6 @@ async function warmedPluginContext(
   try {
     await executePreparedCliRun({ ...context, openClawHistoryPrompt: undefined }, undefined);
     context.requiredClaudeLiveSessionGeneration = liveHandle?.generation;
-    // The warmup is a separate turn and must not consume this run's recovery budget.
     return {
       context: { ...context, ...captureCliRunStartTime() },
       close,
@@ -420,10 +419,7 @@ const CLI_RESEED_PROMPT =
 
 describe("runCliAgent reliability", () => {
   beforeEach(() => {
-    // Failed attempts must not leave queued spawn results for the next case.
     supervisorSpawnMock.mockReset();
-    // Binding-flush retry timing has dedicated coverage. Reliability cases only
-    // need its stable not-yet-flushed outcome, without filesystem polling/sleeps.
     vi.spyOn(cliTranscript, "claudeCliSessionTranscriptHasContent").mockResolvedValue(false);
     vi.spyOn(sleepModule, "sleep").mockResolvedValue(undefined);
   });
@@ -581,7 +577,6 @@ describe("runCliAgent reliability", () => {
   });
 
   it("preserves fresh retry for direct CLI callers without a pre-clear hook", async () => {
-    // Image preparation must not consume this retry-policy fixture's budget.
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     queueRuns(
       { exitCode: 1, durationMs: 150, stderr: "session expired" },
@@ -624,8 +619,6 @@ describe("runCliAgent reliability", () => {
         },
       ],
       imageOrder: ["offloaded", "inline"],
-      // Offloaded attachments are carried as structured facts; the trailing
-      // marker text is presentation only and is never parsed for hydration.
       media: [{ url: `media://inbound/${mediaId}`, contentType: "image/png" }],
     };
 
@@ -1109,7 +1102,6 @@ describe("runCliAgent reliability", () => {
         return true;
       });
 
-      // This scenario proves recovery ordering; the recovery owner tests budget expiry.
       const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
       try {
         const context = makeClaudePreparedContext({
@@ -1987,7 +1979,6 @@ describe("runCliAgent reliability", () => {
       if (!capability || !warm) {
         throw new Error("Expected the warm live process.");
       }
-      // As the Claude runtime does: adopt the warm process, then retire it after a failed result.
       capability.activate(warm);
       if (before) {
         yield before;
@@ -2018,7 +2009,6 @@ describe("runCliAgent reliability", () => {
       expect(execution.useResume).toBe(true);
       expect(execution.args).toEqual(expect.arrayContaining(["--resume", "warm-session"]));
       if (fork) {
-        // Reruns from the last answer, so the refused prompt is not replayed after itself.
         expect(execution.args).toEqual(
           expect.arrayContaining([
             "--fork-session",
@@ -2060,7 +2050,6 @@ describe("runCliAgent reliability", () => {
           yield* attempt(execution, attemptNumber) as AsyncIterable<Record<string, unknown>>;
         },
       );
-      // The native transcript exists, so the conversation is not pinned to the warm generation.
       fixture.context.requiredClaudeLiveSessionGeneration = undefined;
       Object.assign(fixture.context.preparedBackend.backend, {
         forkArg: "--fork-session",

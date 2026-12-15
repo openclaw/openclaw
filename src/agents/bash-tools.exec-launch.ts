@@ -15,7 +15,6 @@ export class ExecProcessPreflightError extends Error {
   }
 }
 
-/** Retain launch custody separately from process lifetime and proven-no-initiation fallback. */
 export function createExecLaunchLifecycle(
   initialInitiation?: SpawnInitiation,
   initialRelease?: (reason?: "retry") => void,

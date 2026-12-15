@@ -21,7 +21,6 @@ export function readCronStoreSelectionForDoctor(
   );
 }
 
-/** Selection is the only deferred cron operation; unrelated Doctor work remains available. */
 export async function maybeRepairCronStoreSelection(params: {
   cfg: OpenClawConfig;
   options: DoctorOptions;

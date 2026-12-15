@@ -20,7 +20,6 @@ async function listenRfbSecurity(securityTypes: number[]) {
   const server = net.createServer((socket) => {
     peers.add(socket);
     socket.once("close", () => peers.delete(socket));
-    // Cancellation destroys the client socket; the synthetic server owns the matching reset.
     socket.on("error", handleExpectedPeerTeardownError);
     socket.write(Buffer.from("RFB 003.008\n", "ascii"));
     socket.once("data", () => socket.write(Buffer.from([securityTypes.length, ...securityTypes])));

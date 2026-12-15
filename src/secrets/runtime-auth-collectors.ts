@@ -1,4 +1,3 @@
-/** Collects auth-profile and OAuth secret refs for runtime preparation. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAuthProfileEligibility } from "../agents/auth-profiles/order.js";
 import { assertNoOAuthSecretRefPolicyViolations } from "../agents/auth-profiles/policy.js";
@@ -42,7 +41,6 @@ function collectAuthStoreSecretInputAssignment(
   }
 }
 
-/** Collects SecretRef assignments from agent auth-profile stores for runtime materialization. */
 export function collectAuthStoreAssignments(params: {
   store: AuthProfileStore;
   context: ResolverContext;
@@ -79,7 +77,6 @@ export function collectAuthStoreAssignments(params: {
       if (!ref) {
         continue;
       }
-      // Promote inline refs before eligibility reads the authoritative ref field.
       if (!explicitRef && inlineRef) {
         if (profile.type === "api_key") {
           profile.keyRef = inlineRef;
@@ -105,7 +102,6 @@ export function collectAuthStoreAssignments(params: {
           : (value: string | undefined) => {
               profile.token = value;
             };
-      // Only successful runtime materialization may populate the authoritative secret slot.
       setValue(undefined);
       const eligibility = resolveAuthProfileEligibility({
         cfg: context.sourceConfig,

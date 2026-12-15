@@ -1,8 +1,3 @@
-/**
- * Effective tool inventory resolver.
- *
- * Builds model-visible tool lists after profile, provider, plugin, policy, and compatibility filters.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -87,7 +82,6 @@ function buildToolInventoryNotices(params: {
     return undefined;
   }
 
-  // Browser can be configured yet absent after policy/profile/plugin filtering; surface why.
   const browserDenied = [
     params.effectivePolicy.globalPolicy,
     params.effectivePolicy.globalProviderPolicy,
@@ -116,7 +110,6 @@ function buildToolInventoryNotices(params: {
     ];
   }
 
-  // Name plugins.allow only when the loader's activation policy excludes browser for that reason.
   if (
     resolveEffectivePluginActivationState({
       id: "browser",
@@ -138,7 +131,6 @@ function buildToolInventoryNotices(params: {
   return undefined;
 }
 
-/** Resolves configured or bundled metadata without starting provider discovery. */
 function resolveStaticToolInventoryRuntimeModelContext(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -166,7 +158,6 @@ function resolveStaticToolInventoryRuntimeModelContext(params: {
   });
   let runtimeModel: ProviderRuntimeModel;
   if (configuredModel) {
-    // Configured model entries override the bundled catalog but inherit missing transport details.
     const configuredApi =
       normalizeOptionalString(configuredModel.api) ??
       normalizeOptionalString(providerConfig?.api) ??
@@ -245,7 +236,6 @@ async function withGatewayToolInventoryScope<T>(
   ) {
     return run();
   }
-  // Full tool facts need their own custody; the selected model lease stays narrow.
   const releaseWork = retainRuntimePluginWork([registry]);
   try {
     return await withPluginRuntimeRegistryScope(registry, () =>
@@ -261,7 +251,6 @@ async function withGatewayToolInventoryScope<T>(
   }
 }
 
-/** Keeps dynamic model hooks owned and scoped until inventory projection finishes. */
 export async function acquireEffectiveToolInventoryRuntimeModelContext(
   params: Parameters<typeof resolveStaticToolInventoryRuntimeModelContext>[0],
 ): Promise<
@@ -286,11 +275,8 @@ export async function acquireEffectiveToolInventoryRuntimeModelContext(
       agentDir,
       config: params.cfg,
       workspaceDir,
-      // The selected provider owner must join the generation before dynamic hooks resolve.
       loadRuntimePlugins: true,
       runtimePluginSelections: [{ provider, modelId, agentId }],
-      // Gateway-hosted reads borrow the admitting Gateway's live plugin instances
-      // instead of synchronously loading another copy on every cold refresh.
       allowGatewaySubagentBinding: true,
     },
     { catalogMode: "static" },
@@ -337,7 +323,6 @@ export async function acquireEffectiveToolInventoryRuntimeModelContext(
   }
 }
 
-/** Resolves compatibility metadata explicitly configured for a provider/model pair. */
 export function resolveConfiguredModelCompat(params: {
   cfg: OpenClawConfig;
   modelProvider?: string;
@@ -355,7 +340,6 @@ export function resolveConfiguredModelCompat(params: {
   return extractModelCompat(match);
 }
 
-/** Resolves the grouped effective tool inventory and user-visible filtering notices. */
 export async function resolveEffectiveToolInventory(
   params: ResolveEffectiveToolInventoryParams,
 ): Promise<EffectiveToolInventoryResult> {
@@ -420,7 +404,6 @@ export async function resolveEffectiveToolInventory(
     if (params.agentRuntime !== "codex" || !params.githubPublicationAvailable) {
       return tools;
     }
-    // Only project these brokered additions here; other tools retain their native-surface semantics.
     const toolsByName = buildReadableToolsByName(tools);
     const githubToolNames = ["github_identity_status", "github_publish"].filter((name) =>
       toolsByName.has(name),

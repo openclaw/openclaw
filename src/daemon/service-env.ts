@@ -29,8 +29,6 @@ export const SERVICE_PROXY_ENV_KEYS = [
 
 function normalizeServicePathDir(dir: string | undefined): string | undefined {
   const trimmed = dir?.trim();
-  // Service PATH snapshots are only emitted for macOS/Linux; keep POSIX semantics
-  // even when tests or helper callers run on Windows.
   if (!trimmed || !path.posix.isAbsolute(trimmed)) {
     return undefined;
   }
@@ -48,8 +46,6 @@ function realpathServicePathDir(dir: string): string | undefined {
 function realpathExistingServicePathDir(dir: string): string | undefined {
   const parts: string[] = [];
   let current = dir;
-  // Resolve the nearest existing ancestor so future-created bin dirs can still
-  // be compared against the install workspace realpath.
   while (true) {
     const realCurrent = realpathServicePathDir(current);
     if (realCurrent) {
@@ -69,7 +65,6 @@ function isSameOrChildPath(candidate: string, parent: string): boolean {
 }
 
 function isWorkspaceDerivedPath(dir: string, homeDir: string): boolean {
-  // Install-time workspace env vars must not become durable service PATH entries.
   if (isSameOrChildPath(dir, "/proc")) {
     return true;
   }
@@ -129,7 +124,6 @@ function resolveSystemPathDirs(platform: NodeJS.Platform): string[] {
   return [];
 }
 
-/** Resolve Linux user bin directories after trusted system directories. */
 function resolveUserBinDirs(
   home: string | undefined,
   env: Record<string, string | undefined>,
@@ -158,7 +152,6 @@ function resolveUserBinDirs(
   for (const directory of [".volta/bin", ".asdf/shims", ".bun/bin"]) {
     addExistingDir(dirs, `${home}/${directory}`);
   }
-  // Nix gives the rightmost profile highest priority; otherwise use the default profile.
   const nixProfiles = env.NIX_PROFILES?.trim();
   if (nixProfiles) {
     for (const profile of nixProfiles.split(/\s+/).toReversed()) {
@@ -170,7 +163,6 @@ function resolveUserBinDirs(
       dirs.push(defaultProfileBin);
     }
   }
-  // Preserve both the pnpm root (v10) and its bin subdirectory (v11) in order.
   for (const directory of [
     ".nvm/current/bin",
     ".local/share/fnm/aliases/default/bin",
@@ -197,8 +189,6 @@ export function getMinimalServicePathPartsFromEnv(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   if (platform === "win32") {
-    // Windows scheduled tasks inherit PATH from the task host; generated cmd
-    // launchers should not freeze install-time PATH snapshots.
     return [];
   }
 
@@ -246,8 +236,6 @@ export function buildServiceEnvironment(
   const systemdUnit = resolveGatewaySystemdUnitEnv(env);
   return {
     ...commonEnvironment,
-    // An empty assignment clears supervisor ambient options; omission would
-    // allow preloads/debug flags to bypass the heap-only service boundary.
     NODE_OPTIONS: resolveGatewayHeapNodeOptions(
       params.existingNodeOptions,
       wrapperPath ? undefined : params.runtime,
@@ -285,8 +273,6 @@ export function buildNodeServiceEnvironment(
     OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: normalizeOptionalString(
       env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS,
     ),
-    // launchd manager variables outlive the installer. Worker snapshots scope
-    // this host fence by the canonical managed-node service identity.
     NODE_DISABLE_COMPILE_CACHE: platform === "darwin" ? "1" : undefined,
     ...resolveNodeServiceIdentityEnvironment(env),
   };
@@ -298,22 +284,17 @@ function buildCommonServiceEnvironment(
 ): Record<string, string | undefined> {
   const env = omitSecretEgressProxyEnvironment(invocationEnv, platform);
   const tmpDir = resolveServiceTmpDir(env, platform);
-  // On macOS, launchd services don't inherit the shell environment, so default
-  // NODE_USE_SYSTEM_CA to read the macOS trust store when running as a LaunchAgent.
-  // On Linux, nvm-installed Node may need the host CA bundle injected before startup.
   const startupTlsEnv = resolveNodeStartupTlsEnvironment({
     env,
     platform,
     execPath,
   });
-  // Windows tasks inherit PATH rather than freezing an install-time snapshot.
   const minimalPath =
     platform === "win32"
       ? undefined
       : getMinimalServicePathPartsFromEnv({ env, platform, extraDirs: extraPathDirs }).join(
           path.posix.delimiter,
         );
-  // Generic shell proxy vars are audited but never frozen into services.
   const proxyUrl = normalizeOptionalString(env.OPENCLAW_PROXY_URL);
   const environment: Record<string, string | undefined> = {
     HOME: env.HOME,
@@ -325,7 +306,6 @@ function buildCommonServiceEnvironment(
     ...(proxyUrl ? { OPENCLAW_PROXY_URL: proxyUrl } : {}),
     ...(minimalPath ? { PATH: minimalPath } : {}),
   };
-  // Match the installing shell's probed SQLite library; wrappers hide the runtime.
   if (
     platform === "darwin" &&
     (runtime === "bun" || runtime === "standalone" || normalizeOptionalString(env.OPENCLAW_WRAPPER))

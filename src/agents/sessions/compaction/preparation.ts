@@ -57,7 +57,6 @@ type WorkSource<E, P> = {
   emptyReplacementTokens: (preparation: P, budget: CompactionRequestBudget) => number;
 };
 
-/** Plans the SDK's current-array compaction without model, session, or write authority. */
 export function prepareAgentCompactionWork(
   pathEntries: SessionEntry[],
   options: AgentCompactionPreparationOptions,
@@ -152,7 +151,6 @@ function prepareAgentCompactionSource<
   } else {
     const result = source.prepare(
       options.settings,
-      // Unrecorded queued input belongs to the prompt owner, not older history.
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
       requestBudget || requestBoundaryEntryId
         ? {
@@ -183,7 +181,6 @@ function prepareAgentCompactionSource<
     const emptyRequestTokens = source.emptyReplacementTokens(preparation, requestBudget);
     requestTokenLimit = retention.replacementLimit(emptyRequestTokens);
     const remaining = requestTokenLimit - emptyRequestTokens;
-    // Leave one token for independent summary and complete-request rounding.
     preparation.summaryTokenBudget = Math.floor(remaining / SAFETY_MARGIN) - 1;
   }
   return {
@@ -196,7 +193,6 @@ function prepareAgentCompactionSource<
   };
 }
 
-/** One projection owner for full history and the private retained-only consumer. */
 function createCompactionReplacementProjector(
   pathEntries: SessionEntry[],
   itemId: string,

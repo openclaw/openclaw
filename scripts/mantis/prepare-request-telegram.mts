@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Secretless exact-source preparation; never acquire a Telegram credential here.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 const [

@@ -117,7 +117,6 @@ async function promptReadyBeforeSettlement(
   operation: PromiseLike<unknown>,
   readyPath = pidPath,
 ): Promise<number> {
-  // The receipt identifies pidPath; an escaped descendant can publish readiness in readyPath.
   const recorded = () => existsSync(readyPath) && readFileSync(readyPath, "utf8").trim() !== "";
   await fixtureReadyBeforeSettlement(receipts, pidPath, operation, recorded);
   return Number.parseInt(readFileSync(pidPath, "utf8"), 10);
@@ -744,7 +743,6 @@ describe("script-specific dev tooling hardening", () => {
           } catch (error) {
             failures.push(error);
           }
-          // Rescue extra launches too, even when the one-prompt assertion fails.
           const ownedPids = new Set(descendantPid > 1 ? [descendantPid] : []);
           try {
             const journal = await fs.readFile(path.join(tempRoot, "launches.jsonl"), "utf8");
@@ -820,7 +818,6 @@ describe("script-specific dev tooling hardening", () => {
         const descendantPid = await ready();
         process.kill(probe.pid!, "SIGTERM");
         await expect(withinTest(closed, signal)).resolves.toEqual({ code: 143, signal: null });
-        // runDirectPrompt joins its strict managed process tree before the parent exits.
         expect(isProcessAlive(descendantPid)).toBe(false);
       });
     },
@@ -974,7 +971,6 @@ describe("script-specific dev tooling hardening", () => {
       if (sendsHeaders) {
         response.writeHead(200, { "content-type": "application/json" });
         response.flushHeaders();
-        // Start an incomplete body so fetch exposes the streaming response before it stalls.
         response.write('{"partial":');
       }
     });

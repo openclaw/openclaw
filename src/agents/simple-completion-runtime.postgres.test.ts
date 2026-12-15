@@ -54,7 +54,6 @@ import {
   startCompletionServer,
 } from "./simple-completion.test-support.js";
 
-// A test Worker would bypass the Gateway main-thread database restriction.
 expect(threadId).toBe(0);
 databaseAdmission.installDatabaseProcessRole("gateway");
 const assertEngineStoreExecutionAllowed = databaseAdmission.assertEngineStoreExecutionAllowed;
@@ -69,7 +68,6 @@ async function readPersistedHealth(agentId: string, agentDir: string) {
   try {
     const context = captureOpenClawStateWorkerContext();
     const sharedPath = context.admission.databasePath;
-    // Read both authoritative owners afresh; acquisition's store and row cache are not proof of a commit.
     const rows = await readAuthProfileSources(
       context,
       [{ kind: "shared-state", databasePath: sharedPath }, reader.source],
@@ -207,7 +205,6 @@ module.exports = {
                 "completion-provider": {
                   api: "openai-completions" as const,
                   baseUrl: server.baseUrl,
-                  // Direct auth excludes cooldown profiles retained by earlier cases in this pair.
                   ...(!storedProfiles
                     ? { auth: "api-key" as const, apiKey: "fixture-completion-key" }
                     : {}),
@@ -226,7 +223,6 @@ module.exports = {
           } satisfies OpenClawConfig;
           setRuntimeConfigSnapshot(config);
           publishSystemEventStoreConfig(config);
-          // Gateway startup publishes the complete inventory before the first acquisition.
           const metadata = await resolvePluginMetadataSnapshotAsync({
             config,
             env: process.env,
@@ -256,7 +252,6 @@ module.exports = {
           try {
             const agentDir = resolveAgentDir(config, agentId);
             if (storedProfiles) {
-              // Fail shared/state credentials, then succeed with the agent's own credential.
               await upsertAuthProfileAsync({
                 profileId: primaryId,
                 credential: {
@@ -353,7 +348,6 @@ module.exports = {
                 const draining = work.drain().then(() => {
                   drained = true;
                 });
-                // The caller may settle before plugin teardown; its parent still owns that resource.
                 await withinTest(
                   awaitGateBeforeSettlement(
                     disposalStarted.promise,

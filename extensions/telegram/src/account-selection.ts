@@ -9,7 +9,6 @@ export function resolveDefaultTelegramAccountSelection(cfg: OpenClawConfig): {
   accountId: string;
   shouldWarnMissingDefault: boolean;
 } {
-  // Explicit fleets use channel defaults, not a retained legacy migration owner.
   const boundDefault =
     cfg.agents?.ownership === "explicit" && listAgentIds(cfg).length !== 1
       ? null

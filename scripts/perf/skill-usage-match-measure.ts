@@ -1,12 +1,3 @@
-/**
- * Owner cost for 200 skills and 10,000 read-tool calls; no Gateway, DB or discovery I/O.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skill-usage-match-measure.ts
- *   [timing|allocation|cpu] [owner.ts] [profile-output]
- * Preserve the baseline diagnostics module beside its source, pass its path, then
- * alternate five baseline/candidate pairs. Repeat baseline for A/A controls.
- * Timing excludes profiler overhead. Allocation includes collected objects. Cold
- * preparation is measured separately; full emitted matches contribute to the digest.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";

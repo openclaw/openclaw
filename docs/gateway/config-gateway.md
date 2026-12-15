@@ -397,7 +397,7 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 ```
 
 - `enabled`: enables TLS termination at the gateway listener (HTTPS/WSS) (default: `false`).
-- `autoGenerate`: defaults to `true`. Gateway startup generates a local self-signed cert/key pair only when both files are missing, including at configured paths; for local/dev use only. An existing partial pair is left untouched and startup fails. Generated files are published without overwriting existing paths and their parent directories are synchronized when the filesystem supports it; unsupported directory flushing emits a structured degraded-durability warning.
+- `autoGenerate`: defaults to `true`. Gateway startup generates a local self-signed cert/key pair only when both files are missing, including at configured paths; for local/dev use only. Newly generated certificates use RSA-3072 and SHA-384. An existing partial pair is left untouched and startup fails. Generated files are published without overwriting existing paths and their parent directories are synchronized when the filesystem supports it; unsupported directory flushing emits a structured degraded-durability warning.
 - `certPath`: path to the server certificate. If the file includes intermediates, put the server certificate first, followed by each certificate’s issuing CA. The root does not need to be included.
 - `keyPath`: filesystem path to the TLS private key file; keep permission-restricted.
 - `caPath`: optional CA bundle path for client verification or custom trust chains.
@@ -478,11 +478,14 @@ plugins such as Knowledge also keep their own workers. Runtimes where closing a 
 database is not qualified to release its native resources (such as Bun on Windows) keep
 dedicated workers too, because their cleanup relies on worker exit.
 
-Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
-long transcript read delays other hosted work until it finishes. A failed, cancelled or
-timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
-fails with an explicit error, and the next request starts a new host. Neither profile is a
-memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+Hosted endpoints share one thread. Their work runs in turn, so a long transcript read delays
+other hosted work until it finishes. An individual read can fail while sibling work continues.
+For example, cancelling a state read before dispatch or with its reply already available
+can leave the database writer running on the same thread.
+
+If the physical worker terminates, in-flight work on all its endpoints fails with an explicit
+error. A later request starts a new host. Neither profile is a memory cap or OOM guarantee.
+One-shot CLI commands outside the Gateway, such as
 `openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
