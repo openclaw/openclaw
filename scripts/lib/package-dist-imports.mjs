@@ -108,6 +108,8 @@ function appendImportEdges(
   controlUiImports,
 ) {
   const occurrences = onImportOccurrence ? [] : undefined;
+  // A failed script probe can be retried as a module; do not publish it twice.
+  const notifications = onStaticImport || onLiteralCall ? [] : undefined;
   function visit(node) {
     if (node.type === "Identifier" || node.type === "Literal" || node.type === "TemplateElement") {
       return;
@@ -115,7 +117,7 @@ function appendImportEdges(
     if (onLiteralCall && node.type === "CallExpression") {
       const argument = literal(node.arguments[0]);
       if (argument?.startsWith(".")) {
-        onLiteralCall(argument);
+        notifications.push([onLiteralCall, argument]);
       }
     }
     let kind;
@@ -136,8 +138,12 @@ function appendImportEdges(
               ? "static-import"
               : "static-export";
       }
-      if (node.source?.type === "Literal" && typeof node.source.value === "string") {
-        onStaticImport?.(node.source.value);
+      if (
+        onStaticImport &&
+        node.source?.type === "Literal" &&
+        typeof node.source.value === "string"
+      ) {
+        notifications.push([onStaticImport, node.source.value]);
       }
     } else if (
       node.type === "CallExpression" &&
@@ -242,7 +248,15 @@ function appendImportEdges(
       if (occurrences) {
         occurrences.length = 0;
       }
+      if (notifications) {
+        notifications.length = 0;
+      }
       scan("module");
+    }
+  }
+  if (notifications) {
+    for (const [notify, specifier] of notifications) {
+      notify(specifier);
     }
   }
   for (const occurrence of occurrences ?? []) {

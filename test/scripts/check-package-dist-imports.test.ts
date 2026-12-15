@@ -154,6 +154,24 @@ describe("collectPackageDistImports", () => {
     ]);
   });
 
+  it("delivers legacy callbacks once after a script-to-module retry", () => {
+    const notifications: string[] = [];
+    const scan = (source: string) =>
+      collectPackageDistImports({
+        files: ["dist/index.js"],
+        readText: () => source,
+        onStaticImport: (specifier) => notifications.push(`import:${specifier}`),
+        onLiteralCall: (specifier) => notifications.push(`call:${specifier}`),
+      });
+    expect(scan('import("./chunk.js"); load("./literal.js"); export {};')).toEqual([
+      { importerPath: "dist/index.js", importedPath: "dist/chunk.js" },
+    ]);
+    expect(notifications).toEqual(["import:./chunk.js", "call:./literal.js"]);
+    notifications.length = 0;
+    expect(() => scan('import("./chunk.js"); load("./literal.js"); const =;')).toThrow(SyntaxError);
+    expect(notifications).toEqual([]);
+  });
+
   it("carries raw string import specifiers without adding templates, require calls, or URLs", () => {
     const specifiers: string[] = [];
     collectPackageDistImports({
