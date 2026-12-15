@@ -411,7 +411,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                 <button
                   class="btn primary"
                   type="button"
-                  onClick={() => store().exitSetup("model-setup")}
+                  onClick={() => void store().exitSetup("model-setup")}
                 >
                   {t("modelSetup.required.action")}
                 </button>

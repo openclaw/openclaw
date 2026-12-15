@@ -31,6 +31,7 @@ import * as worktreeGit from "./git.js";
 import { requireGit } from "./git.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { findLiveRegistryWorktreeByPath, getRegistryWorktree } from "./registry.test-support.js";
+import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import * as retiredCleanup from "./removal-git.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
@@ -571,6 +572,31 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await fs.stat(retained)).toBeTruthy();
     } finally {
       removal.mockRestore();
+    }
+  });
+
+  it("retries an orphan deferred for live process use on the next sweep", async () => {
+    const fingerprint = path.join(stateDir, "worktrees", "fingerprint");
+    const retired = path.join(
+      fingerprint,
+      ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab",
+    );
+    await fs.mkdir(retired, { recursive: true });
+    await fs.writeFile(path.join(retired, "payload"), "preserved");
+    const deletion = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockRejectedValueOnce(
+        new RetiredCheckoutInUseError("A local process is using the retired checkout"),
+      );
+    try {
+      const deferred = await service.gc();
+      expect(deferred).toMatchObject({ orphansDeleted: 0, deferredCount: 1, failedCount: 0 });
+      const [held] = await fs.readdir(fingerprint);
+      expect(await fs.readFile(path.join(fingerprint, held!, "payload"), "utf8")).toBe("preserved");
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+      expect(await fs.readdir(fingerprint)).toEqual([]);
+    } finally {
+      deletion.mockRestore();
     }
   });
 

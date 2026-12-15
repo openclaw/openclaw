@@ -652,6 +652,18 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);
   }
 
+  private async startPresentedWelcome(): Promise<void> {
+    const state = this.state;
+    if (state?.sessionKey.endsWith(":dashboard:welcome")) {
+      const { startPresentedWelcome } = await import("./chat-welcome-start.ts");
+      startPresentedWelcome(
+        state,
+        () => this.isConnected && this.state === state,
+        () => this.conversationPresented && !this.routeResolutionPending,
+      );
+    }
+  }
+
   override afterRender(focusComposerChanged: boolean) {
     this.panelActions?.syncLaunch();
     void chatAvatars.refreshSenderAgentAvatars(this.state);
@@ -699,6 +711,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         ),
       ),
     );
+    void this.startPresentedWelcome();
   }
 
   override dispose() {
