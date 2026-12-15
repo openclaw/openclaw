@@ -116,11 +116,13 @@ describe("/acpx agent sessions", () => {
       getRuntime: async () =>
         ({ findSession: async () => undefined }) as unknown as CompleteAcpRuntime,
     });
-    controls.list.mockImplementation(nativeControls.list);
+    controls.list.mockImplementation((...args) => nativeControls.list(...args));
     let deadline: AbortSignal | undefined;
     const cursors = [undefined, "older", "oldest"].values();
     vi.mocked(listAgentSessions).mockImplementation(async ({ cursor, signal }) => {
       expect(cursor).toBe(cursors.next().value);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal).toBe(controls.list.mock.lastCall?.[1]);
       deadline ??= signal;
       expect(signal).toBe(deadline);
       if (cursor === "older") {
