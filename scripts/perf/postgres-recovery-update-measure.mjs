@@ -187,7 +187,7 @@ function groupLive(pid, birth) {
       continue;
     }
     const member = processStat(Number(entry));
-    if (member?.group !== pid || member.session !== pid) {
+    if (member?.group !== pid) {
       continue;
     }
     found = true;
@@ -219,13 +219,65 @@ function liveGroups(task, signal) {
   }
   return task.groups.size;
 }
-function start(name, args, nodeArgs = []) {
+function launcherGroups(task, runtime) {
+  let ancestor = runtime;
+  const groups = [];
+  while (ancestor && ancestor.pid !== task.child.pid && ancestor.pid > 1) {
+    if (ancestor.group === ancestor.pid && ancestor.session === ancestor.pid) {
+      groups.push(ancestor);
+    }
+    ancestor = processStat(ancestor.parent);
+  }
+  return live(runtime) &&
+    live(ancestor) &&
+    ancestor.pid === task.child.pid &&
+    ancestor.birth === task.groups.get(task.child.pid)
+    ? groups
+    : undefined;
+}
+function hasLaunchTag(pid, tag) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(tag);
+  } catch (error) {
+    if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) {
+      return false;
+    }
+    throw error;
+  }
+}
+function discoverGatewayGroups(task) {
+  if (!task.launchId) {
+    return;
+  }
+  const tag = "OPENCLAW_PERF_GATEWAY_LAUNCH=" + task.launchId;
+  for (const entry of fs.readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) {
+      continue;
+    }
+    const member = processStat(Number(entry));
+    if (!live(member) || member.group <= 1 || task.groups.has(member.group)) {
+      continue;
+    }
+    if (launcherGroups(task, member) || hasLaunchTag(member.pid, tag)) {
+      const leader = processStat(member.group);
+      const current = processStat(member.pid);
+      if (live(current) && current.birth === member.birth && current.group === member.group) {
+        task.groups.set(member.group, leader?.birth);
+      }
+    }
+  }
+}
+function start(name, args, launchId, nodeArgs = []) {
   const stdout = fs.openSync(path.join(artifacts, name + ".stdout"), "w");
   const stderr = fs.openSync(path.join(artifacts, name + ".stderr"), "w");
   const child = spawn(process.execPath, [...nodeArgs, cli, ...args], {
-    env: nodeArgs.length
-      ? { ...env, NODE_OPTIONS: nodeArgs.map((arg) => JSON.stringify(arg)).join(" ") }
-      : env,
+    env: {
+      ...env,
+      ...(launchId && { OPENCLAW_PERF_GATEWAY_LAUNCH: launchId }),
+      ...(nodeArgs.length && {
+        NODE_OPTIONS: nodeArgs.map((arg) => JSON.stringify(arg)).join(" "),
+      }),
+    },
     cwd: home,
     detached: true,
     stdio: ["ignore", stdout, stderr],
@@ -234,6 +286,7 @@ function start(name, args, nodeArgs = []) {
   fs.closeSync(stderr);
   const task = {
     child,
+    launchId,
     groups: new Map(),
     exited: once(child, "exit").catch((error) => [null, error.message]),
   };
@@ -247,11 +300,11 @@ const captures = [];
 function startGateway(name) {
   const args = ["gateway", "run"];
   if (profileDir === undefined) {
-    return start(name, args);
+    return start(name, args, randomUUID());
   }
   const directory = path.join(profileDir, name);
   fs.mkdirSync(directory, { mode: 0o700 });
-  const task = start(name, args, ["--cpu-prof", "--cpu-prof-dir=" + directory]);
+  const task = start(name, args, randomUUID(), ["--cpu-prof", "--cpu-prof-dir=" + directory]);
   captures.push({ name, directory, launcherPid: task.child.pid, launchArgs: task.child.spawnargs });
   return task;
 }
@@ -265,21 +318,8 @@ function servingPid(name) {
 }
 function bindServingGateway(task, name) {
   const runtime = processStat(servingPid(name));
-  let ancestor = runtime;
-  const groups = [];
-  while (ancestor && ancestor.pid !== task.child.pid && ancestor.pid > 1) {
-    if (ancestor.group === ancestor.pid && ancestor.session === ancestor.pid) {
-      groups.push(ancestor);
-    }
-    ancestor = processStat(ancestor.parent);
-  }
-  assert(
-    live(runtime) &&
-      live(ancestor) &&
-      ancestor.pid === task.child.pid &&
-      ancestor.birth === task.groups.get(task.child.pid),
-    "Serving Gateway is not a live child of the workload launcher",
-  );
+  const groups = launcherGroups(task, runtime);
+  assert(groups, "Serving Gateway is not a live child of the workload launcher");
   for (const group of groups) {
     ownGroup(task, group);
   }
@@ -350,14 +390,17 @@ async function join(task, ms, stopRemaining = false) {
     if (!exit) {
       return null;
     }
-    if (stopRemaining) {
-      liveGroups(task, "SIGTERM");
-    }
-    while (liveGroups(task)) {
-      if (expired) {
-        return null;
+    for (;;) {
+      discoverGatewayGroups(task);
+      if (!liveGroups(task, stopRemaining ? "SIGTERM" : undefined)) {
+        break;
       }
-      await delay(20);
+      do {
+        if (expired) {
+          return null;
+        }
+        await delay(20);
+      } while (liveGroups(task));
     }
     children.delete(task);
     return exit;
@@ -376,22 +419,21 @@ async function terminate(task, strict = false) {
         live(processStat(task.child.pid)),
       "Gateway exited before requested shutdown",
     );
+    const sent = task.child.kill("SIGTERM");
+    const exit = await join(task, 30000);
+    assert(exit, "Gateway shutdown required supplemental cleanup");
+    const [code, signal] = exit;
+    assert(sent && code === 0, "Gateway shutdown failed: " + (signal ?? code));
+    return;
   }
-  const sent = strict && task.child.kill("SIGTERM");
-  if (!strict) {
-    liveGroups(task, "SIGTERM");
-  }
+  discoverGatewayGroups(task);
+  liveGroups(task, "SIGTERM");
   let exit = await join(task, 30000, true);
-  const forced = !exit;
-  if (forced) {
+  if (!exit) {
+    discoverGatewayGroups(task);
     liveGroups(task, "SIGKILL");
     exit = await join(task, 5000);
     assert(exit, "Workload process group did not exit after SIGKILL");
-  }
-  if (strict) {
-    const [code, signal] = exit;
-    assert(!forced, "Gateway shutdown required SIGKILL");
-    assert(sent && code === 0, "Gateway shutdown failed: " + (signal ?? code));
   }
 }
 async function ready({ child }) {
@@ -462,8 +504,16 @@ function schemaCompatibility(metadata) {
   );
   return { version, minReader };
 }
+function diagnosticClient(statementMs = 30_000) {
+  return new pg.Client({
+    connectionString: dsn,
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: statementMs,
+    query_timeout: statementMs + 5_000,
+  });
+}
 async function stores() {
-  const client = new pg.Client({ connectionString: dsn });
+  const client = diagnosticClient();
   await client.connect();
   try {
     const result = {};
@@ -511,6 +561,11 @@ async function checkRecovery(summary) {
   assert.equal(manifest.runId, runId);
   const entries = manifest.files.filter((entry) => entry.live === stateFile);
   if (recovery === "no-state-copy") {
+    assert.equal(
+      summary.after.state.namespace,
+      summary.before.state.namespace,
+      "Live state namespace changed in no-state-copy control",
+    );
     assert.equal(entries.length, 0, "Unexpected state recovery manifest entry");
     assert(!fs.existsSync(statePreimage), "Unexpected state recovery preimage");
   } else {
@@ -522,11 +577,11 @@ async function checkRecovery(summary) {
     assert.equal(entries[0].preimage, statePreimage);
     assert(fs.lstatSync(statePreimage).isFile(), "Expected a regular state preimage");
   }
-  const client = new pg.Client({ connectionString: dsn });
+  const client = diagnosticClient();
   await client.connect();
   try {
     if (recovery === "no-state-copy") {
-      const existing = new Set([...summary.before.storeNamespaces, summary.after.state.namespace]);
+      const existing = new Set(summary.before.storeNamespaces);
       for (const namespace of summary.after.storeNamespaces.filter((n) => !existing.has(n))) {
         const { rowCount } = await client.query(
           "SELECT 1 FROM " +
@@ -570,7 +625,7 @@ async function checkRecovery(summary) {
   }
 }
 async function payloadFingerprint(namespace) {
-  const c = new pg.Client({ connectionString: dsn });
+  const c = diagnosticClient(600_000);
   await c.connect();
   try {
     return (
@@ -585,7 +640,7 @@ async function payloadFingerprint(namespace) {
   }
 }
 async function seedPayload(namespace, mib) {
-  const c = new pg.Client({ connectionString: dsn });
+  const c = diagnosticClient();
   await c.connect();
   try {
     const rows = mib * rowsPerMiB;
@@ -639,6 +694,7 @@ let stopToReadyMs;
 try {
   current = startGateway("gateway-before");
   await ready(current);
+  discoverGatewayGroups(current);
   await call("rpc-bootstrap", "health", {});
   await call("rpc-read", "status", {});
   summary.beforeServing = await serving("probe-before");
@@ -698,6 +754,7 @@ try {
   current = startGateway("gateway-after");
   await ready(current);
   stopToReadyMs = performance.now() - stoppedAt;
+  discoverGatewayGroups(current);
   summary.afterServing = await serving("probe-after");
   assert.equal(summary.afterServing.buildId, expected.buildId);
   bindServingGateway(current, "gateway-after");
