@@ -1,5 +1,5 @@
 import type { Generated } from "kysely";
-import { sql } from "kysely";
+import { expressionBuilder, sql } from "kysely";
 import { jsonArrayTextElement } from "../infra/database-engine/json-values.js";
 import {
   getNodeSqliteKysely,
@@ -62,7 +62,7 @@ export function sessionNodeUsageFactsQuery(
   const sessionId = includeHistory
     ? jsonArrayTextElement(
         db,
-        sql<string>`facts`,
+        expressionBuilder<{ source: { facts: string } }, "source">().ref("facts"),
         SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId"),
       )
     : sql`current_session_id`;
