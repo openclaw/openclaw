@@ -338,15 +338,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
-      const source = kind === "queued_followup" && sources.length === 1 ? sources[0] : undefined;
-      const prepare = source?.userTurnTranscriptRecorder?.prepareQueuedMessage;
-      if (source && prepare) {
+      const queuedSource =
+        kind === "queued_followup" && sources.length === 1 ? sources[0] : undefined;
+      const prepare = queuedSource?.userTurnTranscriptRecorder?.prepareQueuedMessage;
+      if (queuedSource && prepare) {
         const refresh = await prepare(operation.abortSignal);
         finishQueuedRead = refresh?.finish;
         if (operation.abortSignal.aborted) {
           const cause = readAgentRunAbortCause(operation.abortSignal.reason);
           if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
-            await admitFollowupRunLifecycle(source);
+            await admitFollowupRunLifecycle(queuedSource);
           }
         }
         assertAdmissionCurrent();
