@@ -327,16 +327,15 @@ export function approvalNotificationIntent(params: {
   detail?: string;
 }): NotificationIntent & { path: string } {
   const title = `Approval ${params.terminal ? "updated" : "requested"}`;
+  const body = params.terminal
+    ? "This approval is no longer pending."
+    : "Review this request in OpenClaw.";
   return {
     category: "approval-requested",
     title,
     ...(params.terminal ? { identifiedTitle: title } : { labelsSession: true }),
-    body: params.terminal
-      ? "This approval is no longer pending."
-      : "Open OpenClaw to review this request.",
-    identifiedBody: params.terminal
-      ? "This approval is no longer pending."
-      : "Needs your approval.",
+    body,
+    identifiedBody: body,
     tag: `openclaw-approval-${params.approvalId}`,
     path: `approve/${encodeURIComponent(params.approvalId)}`,
     ...(params.agentId ? { agentId: params.agentId } : {}),
