@@ -1,9 +1,25 @@
 #if canImport(Sparkle)
 import Foundation
+import Sparkle
 import Testing
 @testable import OpenClaw
 
 struct SparkleVersionDisplayTests {
+    @MainActor
+    @Test func `only install prompts request the comparison`() {
+        let presentation = SparkleUpdatePresentation()
+        #expect(presentation.standardUserDriverRequestsVersionDisplayer() == nil)
+        for stage in [SPUUserUpdateStage.downloaded, .installing] {
+            presentation.withStage(stage) {
+                #expect(presentation.standardUserDriverRequestsVersionDisplayer() is SparkleVersionDisplay)
+            }
+            #expect(presentation.standardUserDriverRequestsVersionDisplayer() == nil)
+        }
+        presentation.withStage(.notDownloaded) {
+            #expect(presentation.standardUserDriverRequestsVersionDisplayer() == nil)
+        }
+    }
+
     @Test func `compares release dates`() {
         let english = Locale(identifier: "en_US")
         let versions = SparkleVersionDisplay.comparison(installed: "2026.12.7", offered: "2026.12.11", locale: english)

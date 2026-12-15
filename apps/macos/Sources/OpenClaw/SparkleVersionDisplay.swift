@@ -2,11 +2,40 @@
 import Foundation
 import Sparkle
 
-final class SparkleVersionDisplay: NSObject, SPUStandardUserDriverDelegate, SUVersionDisplay {
-    func standardUserDriverRequestsVersionDisplayer() -> (any SUVersionDisplay)? {
-        self
+final class SparkleUpdateDriver: SPUStandardUserDriver {
+    private let presentation = SparkleUpdatePresentation()
+
+    init(hostBundle: Bundle) {
+        super.init(hostBundle: hostBundle, delegate: self.presentation)
     }
 
+    override func showUpdateFound(
+        with appcastItem: SUAppcastItem,
+        state: SPUUserUpdateState,
+        reply: @escaping (SPUUserUpdateChoice) -> Void)
+    {
+        self.presentation.withStage(state.stage) {
+            super.showUpdateFound(with: appcastItem, state: state, reply: reply)
+        }
+    }
+}
+
+@MainActor
+final class SparkleUpdatePresentation: NSObject, @MainActor SPUStandardUserDriverDelegate {
+    private var versionDisplay: SparkleVersionDisplay?
+
+    func withStage(_ stage: SPUUserUpdateStage, show: () -> Void) {
+        self.versionDisplay = stage == .downloaded || stage == .installing ? SparkleVersionDisplay() : nil
+        defer { self.versionDisplay = nil }
+        show()
+    }
+
+    func standardUserDriverRequestsVersionDisplayer() -> (any SUVersionDisplay)? {
+        self.versionDisplay
+    }
+}
+
+final class SparkleVersionDisplay: NSObject, SUVersionDisplay {
     func formatUpdateVersion(
         fromUpdate update: SUAppcastItem,
         andBundleDisplayVersion bundle: AutoreleasingUnsafeMutablePointer<NSString>,
