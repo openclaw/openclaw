@@ -27,6 +27,7 @@ const profileSources = /** @type {const} */ ([
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
