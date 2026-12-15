@@ -260,109 +260,77 @@ class RealtimeAgentCoordinatorTest {
     }
 
   @Test
-  fun `consult stays pending until its result is submitted and then settles once`() =
+  fun `consult opens with its tool call and closes once after its result submit returns`() =
     runTest {
       val ack = CompletableDeferred<String>()
-      val settled = mutableListOf<RealtimeAgentSession>()
+      val submit = CompletableDeferred<String>()
+      val phases = mutableListOf<String>()
       val coordinator =
         coordinator(
-          responses = { method -> if (method == "talk.client.toolCall") ack.await() else "{}" },
-          onSettled = settled::add,
+          responses = { method -> if (method == "talk.client.toolCall") ack.await() else submit.await() },
+          onConsult = phases.recorder(),
         )
-      val session = RealtimeAgentSession("relay-1", "session-1")
-      coordinator.beginSession(session)
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
 
       assertTrue(coordinator.consult("call-1"))
+      assertEquals("The consult is open before its request starts", listOf("call-1 Opened"), phases)
       runCurrent()
-      assertTrue(coordinator.hasPendingConsult("relay-1"))
-      assertFalse(coordinator.hasPendingConsult("relay-other"))
-
       ack.complete("""{"runId":"run-1"}""")
       runCurrent()
-      assertTrue("The acknowledged run still owes its result", coordinator.hasPendingConsult("relay-1"))
-      assertTrue(settled.isEmpty())
+      assertEquals("The acknowledged run still owes its result", listOf("call-1 Opened"), phases)
 
       assertTrue(coordinator.complete("session-1", "run-1", "done"))
       runCurrent()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertEquals(listOf(session), settled)
       assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting"), phases)
+
+      submit.complete("{}")
+      runCurrent()
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting", "call-1 Closed"), phases)
     }
 
   @Test
-  fun `failed consult settles and overlapping consults settle after the last one`() =
+  fun `overlapping consults close individually`() =
     runTest {
       val acks = List(2) { CompletableDeferred<String>() }
       var requestIndex = 0
-      val settled = mutableListOf<RealtimeAgentSession>()
+      val phases = mutableListOf<String>()
       val coordinator =
         coordinator(
           responses = { method -> if (method == "talk.client.toolCall") acks[requestIndex++].await() else "{}" },
-          onSettled = settled::add,
+          onConsult = phases.recorder(),
         )
-      val session = RealtimeAgentSession("relay-1", "session-1")
-      coordinator.beginSession(session)
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
 
       coordinator.consult("call-1")
       coordinator.consult("call-2")
       runCurrent()
       acks[0].completeExceptionally(IllegalStateException("gateway offline"))
       runCurrent()
-      assertTrue(coordinator.hasPendingConsult("relay-1"))
-      assertTrue(settled.isEmpty())
+      assertEquals(listOf("call-1 Opened", "call-2 Opened", "call-1 Closed"), phases)
 
-      acks[1].completeExceptionally(IllegalStateException("gateway offline"))
+      acks[1].complete("""{"runId":"run-2"}""")
       runCurrent()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertEquals(listOf(session), settled)
-
-      coordinator.endSession()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertTrue(coordinator.complete("session-1", "run-2", "done"))
+      runCurrent()
+      assertEquals(
+        listOf("call-1 Opened", "call-2 Opened", "call-1 Closed", "call-2 AnswerSubmitting", "call-2 Closed"),
+        phases,
+      )
     }
 
   @Test
-  fun `consult stays pending while its result submit is in flight`() =
-    runTest {
-      val submit = CompletableDeferred<String>()
-      val settled = mutableListOf<RealtimeAgentSession>()
-      val coordinator =
-        coordinator(
-          responses = { method ->
-            if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-1"}"""
-          },
-          onSettled = settled::add,
-        )
-      val session = RealtimeAgentSession("relay-1", "session-1")
-      coordinator.beginSession(session)
-      coordinator.consult("call-1")
-      runCurrent()
-
-      assertTrue(coordinator.complete("session-1", "run-1", "done"))
-      runCurrent()
-      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
-      assertTrue("The result submit has not returned yet", coordinator.hasPendingConsult("relay-1"))
-      assertTrue(settled.isEmpty())
-
-      submit.complete("{}")
-      runCurrent()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertEquals(listOf(session), settled)
-    }
-
-  @Test
-  fun `early final keeps the consult pending until its delayed submit ends`() =
+  fun `early final keeps the consult open until its delayed submit ends`() =
     runTest {
       val ack = CompletableDeferred<String>()
       val submit = CompletableDeferred<String>()
-      val settled = mutableListOf<RealtimeAgentSession>()
+      val phases = mutableListOf<String>()
       val coordinator =
         coordinator(
           responses = { method -> if (method == "talk.client.toolCall") ack.await() else submit.await() },
-          onSettled = settled::add,
+          onConsult = phases.recorder(),
         )
-      val session = RealtimeAgentSession("relay-1", "session-1")
-      coordinator.beginSession(session)
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
       coordinator.consult("call-1")
       runCurrent()
 
@@ -370,30 +338,27 @@ class RealtimeAgentCoordinatorTest {
       ack.complete("""{"runId":"run-early"}""")
       runCurrent()
       assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
-      assertTrue("The acknowledged call still submits its early result", coordinator.hasPendingConsult("relay-1"))
-      assertTrue(settled.isEmpty())
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting"), phases)
 
       submit.complete("{}")
       runCurrent()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertEquals(listOf(session), settled)
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting", "call-1 Closed"), phases)
     }
 
   @Test
-  fun `overflowed consult stays pending until its error submit ends`() =
+  fun `overflowed consult stays open until its error submit ends`() =
     runTest {
       val submit = CompletableDeferred<String>()
-      val settled = mutableListOf<RealtimeAgentSession>()
+      val phases = mutableListOf<String>()
       val coordinator =
         coordinator(
           responses = { method ->
             if (method == "talk.client.toolCall") CompletableDeferred<String>().await() else submit.await()
           },
-          onSettled = settled::add,
+          onConsult = phases.recorder(),
           maxCachedCompletions = 1,
         )
-      val session = RealtimeAgentSession("relay-1", "session-1")
-      coordinator.beginSession(session)
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
       coordinator.consult("call-1")
       runCurrent()
 
@@ -401,150 +366,95 @@ class RealtimeAgentCoordinatorTest {
       coordinator.complete("session-1", "run-2", "second")
       runCurrent()
       assertTrue(calls.single { it.method == "talk.session.submitToolResult" }.params.contains("correlation buffer overflow"))
-      assertTrue("The overflow error has not been delivered yet", coordinator.hasPendingConsult("relay-1"))
-      assertTrue(settled.isEmpty())
+      assertEquals("The overflow error has not been delivered yet", listOf("call-1 Opened"), phases)
 
       submit.complete("{}")
       runCurrent()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertEquals(listOf(session), settled)
+      assertEquals(listOf("call-1 Opened", "call-1 Closed"), phases)
     }
 
   @Test
-  fun `session end drops consults whose result submit never returns`() =
+  fun `only a spoken final result announces an answer`() =
     runTest {
-      val settled = mutableListOf<RealtimeAgentSession>()
-      val coordinator =
-        coordinator(
-          responses = { method ->
-            if (method == "talk.session.submitToolResult") CompletableDeferred<String>().await() else """{"runId":"run-1"}"""
-          },
-          onSettled = settled::add,
-        )
-      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
-      coordinator.consult("call-1")
-      runCurrent()
-      coordinator.complete("session-1", "run-1", "done")
-      runCurrent()
-      assertTrue(coordinator.hasPendingConsult("relay-1"))
-
-      coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
-      runCurrent()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertFalse(coordinator.hasPendingConsult("relay-2"))
-      assertTrue(settled.isEmpty())
-    }
-
-  @Test
-  fun `a delivered spoken result closes the consult before its submit returns`() =
-    runTest {
-      val submit = CompletableDeferred<String>()
-      val settled = mutableListOf<RealtimeAgentSession>()
-      val coordinator =
-        coordinator(
-          responses = { method ->
-            if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-1"}"""
-          },
-          onSettled = settled::add,
-        )
-      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
-      coordinator.consult("call-1")
-      runCurrent()
-      assertFalse("The agent has not answered yet", coordinator.handleToolResultDelivered("call-1"))
-
-      assertTrue(coordinator.complete("session-1", "run-1", "done"))
-      runCurrent()
-      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
-      assertFalse(coordinator.handleToolResultDelivered("call-other"))
-      assertTrue(coordinator.hasPendingConsult("relay-1"))
-
-      assertTrue(coordinator.handleToolResultDelivered("call-1"))
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertFalse("A result is delivered once", coordinator.handleToolResultDelivered("call-1"))
-
-      submit.complete("{}")
-      runCurrent()
-      assertTrue("The surface already waits for the reply", settled.isEmpty())
-    }
-
-  @Test
-  fun `silent failed cancelled or stale results are never delivered replies`() =
-    runTest {
-      val openUntilSubmitted = setOf("empty", "error", "aborted", "cancelled by provider")
-      for (case in openUntilSubmitted + setOf("turn cancelled", "session replaced", "session ended")) {
-        val submit = CompletableDeferred<String>()
-        val settled = mutableListOf<RealtimeAgentSession>()
-        val coordinator =
-          coordinator(
-            responses = { method ->
-              if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-1"}"""
-            },
-            onSettled = settled::add,
-          )
-        val session = RealtimeAgentSession("relay-1", "session-1")
-        coordinator.beginSession(session)
+      for (case in listOf("spoken", "empty", "error", "aborted")) {
+        val phases = mutableListOf<String>()
+        val coordinator = coordinator(responses = { """{"runId":"run-1"}""" }, onConsult = phases.recorder())
+        coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
         coordinator.consult("call-1")
         runCurrent()
 
-        if (case == "cancelled by provider") coordinator.handleToolCallCancelled("call-1")
         when (case) {
+          "spoken" -> coordinator.complete("session-1", "run-1", "done")
           "empty" -> coordinator.complete("session-1", "run-1", " ")
-          "error", "aborted" -> coordinator.handleChatEvent("session-1", "run-1", case, null)
-          else -> coordinator.complete("session-1", "run-1", "done")
+          else -> coordinator.handleChatEvent("session-1", "run-1", case, null)
         }
         runCurrent()
         assertEquals(case, 1, calls.count { it.method == "talk.session.submitToolResult" })
-        when (case) {
-          "turn cancelled" -> coordinator.handleTurnCancelled()
-          "session replaced" -> coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
-          "session ended" -> coordinator.endSession()
-        }
-
-        assertFalse(case, coordinator.handleToolResultDelivered("call-1"))
-        assertEquals(case, case in openUntilSubmitted, coordinator.hasPendingConsult("relay-1"))
-        submit.complete("{}")
-        runCurrent()
-        assertEquals(case, if (case in openUntilSubmitted) listOf(session) else emptyList(), settled)
+        assertEquals(
+          case,
+          listOfNotNull("call-1 Opened", "call-1 AnswerSubmitting".takeIf { case == "spoken" }, "call-1 Closed"),
+          phases,
+        )
         coordinator.endSession()
       }
     }
 
   @Test
-  fun `a cancelled turn closes every consult and later requests do not settle again`() =
+  fun `a session that ends takes its consults with it`() =
     runTest {
-      val submit = CompletableDeferred<String>()
-      val settled = mutableListOf<RealtimeAgentSession>()
-      var toolCalls = 0
+      for (end in listOf("replaced", "ended", "transport reset")) {
+        val submit = CompletableDeferred<String>()
+        val phases = mutableListOf<String>()
+        var toolCalls = 0
+        val coordinator =
+          coordinator(
+            responses = { method ->
+              when {
+                method == "talk.session.submitToolResult" -> submit.await()
+                ++toolCalls == 1 -> """{"runId":"run-1"}"""
+                else -> CompletableDeferred<String>().await()
+              }
+            },
+            onConsult = phases.recorder(),
+          )
+        coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+        coordinator.consult("call-1")
+        coordinator.consult("call-2")
+        runCurrent()
+        coordinator.complete("session-1", "run-1", "done")
+        runCurrent()
+        val open = listOf("call-1 Opened", "call-2 Opened", "call-1 AnswerSubmitting")
+        assertEquals(end, open, phases)
+
+        when (end) {
+          "replaced" -> coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
+          "ended" -> coordinator.endSession()
+          "transport reset" -> coordinator.resetTransport()
+        }
+        submit.complete("{}")
+        runCurrent()
+        assertEquals(end, open, phases)
+        coordinator.endSession()
+      }
+    }
+
+  @Test
+  fun `a rejected consult is never opened`() =
+    runTest {
+      val phases = mutableListOf<String>()
       val coordinator =
         coordinator(
-          responses = { method ->
-            if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-${++toolCalls}"}"""
-          },
-          onSettled = settled::add,
+          responses = { method -> if (method == "talk.client.toolCall") CompletableDeferred<String>().await() else "{}" },
+          onConsult = phases.recorder(),
+          maxCachedCompletions = 1,
         )
       coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+
       coordinator.consult("call-1")
       coordinator.consult("call-2")
       runCurrent()
-      assertTrue(coordinator.complete("session-1", "run-2", "done"))
-      runCurrent()
-      assertTrue(coordinator.hasPendingConsult("relay-1"))
-
-      coordinator.handleTurnCancelled()
-      assertFalse(coordinator.hasPendingConsult("relay-1"))
-      assertFalse(coordinator.handleToolResultDelivered("call-2"))
-
-      assertTrue(coordinator.complete("session-1", "run-1", "late"))
-      runCurrent()
-      assertEquals(2, calls.count { it.method == "talk.session.submitToolResult" })
-      assertFalse(coordinator.handleToolResultDelivered("call-1"))
-      submit.complete("{}")
-      runCurrent()
-      assertTrue(settled.isEmpty())
-
-      coordinator.consult("call-3")
-      runCurrent()
-      assertTrue("A new consult after the cancelled turn is tracked again", coordinator.hasPendingConsult("relay-1"))
+      assertTrue(calls.single { it.method == "talk.session.submitToolResult" }.params.contains("too many concurrent"))
+      assertEquals(listOf("call-1 Opened"), phases)
     }
 
   @Test
@@ -867,7 +777,7 @@ class RealtimeAgentCoordinatorTest {
     onWorking: (RealtimeAgentSession) -> Unit = {},
     onError: (String) -> Unit = {},
     onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
-    onSettled: (RealtimeAgentSession) -> Unit = {},
+    onConsult: (RealtimeAgentConsult, RealtimeAgentConsultPhase) -> Unit = { _, _ -> },
     maxCachedCompletions: Int = 128,
   ): RealtimeAgentCoordinator {
     calls = mutableListOf()
@@ -880,10 +790,12 @@ class RealtimeAgentCoordinatorTest {
       onWorking = onWorking,
       onError = { _, message -> onError(message) },
       onUnhandledCompletion = onUnhandledCompletion,
-      onSettled = onSettled,
+      onConsult = onConsult,
       maxCachedCompletions = maxCachedCompletions,
     )
   }
+
+  private fun MutableList<String>.recorder(): (RealtimeAgentConsult, RealtimeAgentConsultPhase) -> Unit = { consult, phase -> add("${consult.callId} $phase") }
 
   private fun RealtimeAgentCoordinator.consult(
     callId: String,
