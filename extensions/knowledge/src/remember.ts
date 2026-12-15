@@ -356,8 +356,8 @@ export function planRemember(
     const ambiguousOccurrence =
       omitted &&
       (item.kind === "event" || item.kind === "commitment") &&
-      excerpt !== undefined &&
-      excerpt.split(item.text, 3).length > 2;
+      input.importSource &&
+      matchingImportEntries(input.importSource.lines, item.text).length > 1;
     let current: LoadedRecord | undefined;
     let otherAttribution: LoadedRecord | undefined;
     const submittedDigest =
