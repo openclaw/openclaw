@@ -154,17 +154,15 @@ export function readSessionCostUsageRollupRowsInDatabase(
 
 export type UsageCostRollupPageScope = {
   key?: string;
-  archive?: { prefix: string; currentKey: string };
   after?: string;
-  first?: true;
   include?: (row: Pick<SessionCostUsageRollupRow, "key" | "updatedAt">) => boolean;
 };
 
 export function readSessionCostUsageRollupPageInDatabase(
   db: EngineConnection,
-  { key, after, archive, first, include }: UsageCostRollupPageScope,
+  { key, after, include }: UsageCostRollupPageScope,
 ) {
-  const limit = key !== undefined || first ? 1 : SQLITE_BYTE_PAGE_ROWS;
+  const limit = key !== undefined ? 1 : SQLITE_BYTE_PAGE_ROWS;
   return runSqliteReadSnapshotSync(db, () => {
     let query = getNodeSqliteKysely<AgentCacheDatabase>(db)
       .selectFrom("cache_entries")
@@ -184,12 +182,6 @@ export function readSessionCostUsageRollupPageInDatabase(
     }
     if (after !== undefined) {
       query = query.where("key", ">", after);
-    }
-    if (archive) {
-      query = query
-        .where("key", ">=", archive.prefix)
-        .where("key", "<", archive.prefix.slice(0, -1) + ".")
-        .where("key", "!=", archive.currentKey);
     }
     const identities = executeSqliteQuerySync(db, query).rows;
     const { rows, deferred } = takeSqliteBytePage(

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import {
+  isPrimarySessionTranscriptFileName,
   isUsageCountedSessionTranscriptFileName,
   parseUsageCountedSessionIdFromFileName,
 } from "../config/sessions/artifacts.js";
@@ -81,6 +81,9 @@ async function listUsageCountedTranscriptFileSources(
   } & UsageCostCollectionAccess,
 ): Promise<UsageCostJsonlSource[]> {
   const { sessionsDir, storePath } = params;
+  if (path.basename(sessionsDir) === "session-archive-read-cache") {
+    return [];
+  }
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(sessionsDir, { withFileTypes: true });
@@ -133,7 +136,29 @@ async function listUsageCountedTranscriptFileSources(
   if (hasError) {
     throw firstError;
   }
-  return results.filter((file): file is UsageCostJsonlSource => Boolean(file));
+  return [...selectUsageCostSources(results, (file) => file.sessionId ?? file.sourcePath).values()];
+}
+
+export function selectUsageCostSources<
+  T extends Pick<UsageCostTranscriptFile, "sourcePath" | "mtimeMs">,
+>(results: readonly (T | undefined)[], keyOf: (file: T) => string) {
+  const selected = new Map<string, T>();
+  for (const file of results) {
+    if (!file) {
+      continue;
+    }
+    const key = keyOf(file);
+    const prior = selected.get(key);
+    if (
+      !prior ||
+      isPrimarySessionTranscriptFileName(path.basename(file.sourcePath)) ||
+      (!isPrimarySessionTranscriptFileName(path.basename(prior.sourcePath)) &&
+        file.mtimeMs >= prior.mtimeMs)
+    ) {
+      selected.set(key, file);
+    }
+  }
+  return selected;
 }
 
 async function readUsageCostSqliteFiles(
@@ -171,9 +196,12 @@ type UsageCostSqliteEntry = Pick<
 export function resolveUsageCostTranscriptSourcePath(
   source: UsageCostJsonlSource | UsageCostSqliteEntry,
 ): string {
-  return source.kind === "sqlite"
-    ? source.sourcePath
-    : resolveSessionArchiveReadPath(source.sourcePath, source.stats);
+  const { sourcePath } = source;
+  if (source.kind === "sqlite" || sourcePath.endsWith(".jsonl")) {
+    return sourcePath;
+  }
+  const id = parseUsageCountedSessionIdFromFileName(path.basename(sourcePath));
+  return id ? path.join(path.dirname(sourcePath), id + ".jsonl") : sourcePath;
 }
 
 export async function listUsageCountedTranscriptFiles(
@@ -261,6 +289,9 @@ async function resolveUsageCostTranscriptSource(
   const marker = parseSqliteSessionFileMarker(sessionFile);
   if (marker) {
     return (await readUsageCostSqliteFiles([marker], access))[0];
+  }
+  if (path.basename(path.dirname(sessionFile)) === "session-archive-read-cache") {
+    return undefined;
   }
   try {
     const stats = await fs.promises.stat(sessionFile);
