@@ -173,7 +173,9 @@ describe("explicit full-message reads", () => {
       if (change === "connection") {
         state.connectionEpoch += 1;
       } else if (change === "authorization") {
+        const previous = load();
         state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;
+        expect(load()).not.toBe(previous);
       } else {
         session.lifecycleRevision = "revision-2";
       }

@@ -1,3 +1,4 @@
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -5,6 +6,7 @@ import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content-types.ts";
 import type { SidebarRegionParams } from "./components/chat-sidebar-region-types.ts";
 import {
@@ -69,7 +71,38 @@ export function presentMobileSidebarLayout(
   };
 }
 
-const fullMessageLoaders = new WeakMap<ChatPageHost, SidebarFullMessageLoader>();
+type FullMessageCache = {
+  key: string;
+  load?: SidebarFullMessageLoader;
+  messages: Map<string, Awaited<ReturnType<SidebarFullMessageLoader>>>;
+};
+const fullMessageCaches = new WeakMap<ChatPageHost, FullMessageCache>();
+
+function currentFullMessageCache(
+  state: ChatPageHost,
+  gateway: ApplicationGateway,
+): FullMessageCache {
+  const auth = gateway.snapshot.hello?.auth;
+  const session = selectedChatSessionRow(state);
+  const key = JSON.stringify([
+    gatewayPresentationScope(gateway).key,
+    state.sessionKey,
+    resolveChatAgentId(state),
+    session?.sessionId,
+    state.currentSessionId,
+    session?.lifecycleRevision,
+    state.mediaPolicyEpoch ?? 0,
+    auth?.role,
+    (auth?.scopes ?? []).toSorted(),
+  ]);
+  const cache = fullMessageCaches.get(state);
+  if (cache?.key === key) {
+    return cache;
+  }
+  const next: FullMessageCache = { key, messages: new Map() };
+  fullMessageCaches.set(state, next);
+  return next;
+}
 
 export function createSidebarFullMessageLoader(
   state: ChatPageHost,
@@ -78,20 +111,13 @@ export function createSidebarFullMessageLoader(
   if (parseCatalogSessionKey(state.sessionKey) || !state.client || !state.connected) {
     return null;
   }
-  let load = fullMessageLoaders.get(state);
-  if (!load) {
-    load = async (request) => {
-      const current = captureChatConnectionOwner(state);
-      const { sessionKey, currentSessionId, mediaPolicyEpoch } = state;
-      const { loadFullMessage } = await import("./chat-full-message.runtime.ts");
-      return current() &&
-        state.sessionKey === sessionKey &&
-        state.currentSessionId === currentSessionId &&
-        state.mediaPolicyEpoch === mediaPolicyEpoch
-        ? loadFullMessage(state, gateway, request)
-        : null;
-    };
-    fullMessageLoaders.set(state, load);
-  }
-  return load;
+  const cache = currentFullMessageCache(state, gateway);
+  cache.load ??= async (request) => {
+    const connected = captureChatConnectionOwner(state);
+    const scope = currentFullMessageCache(state, gateway);
+    const current = () => connected() && currentFullMessageCache(state, gateway) === scope;
+    const { loadFullMessage } = await import("./chat-full-message.runtime.ts");
+    return loadFullMessage(state, request, scope.messages, current);
+  };
+  return cache.load;
 }
