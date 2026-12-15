@@ -13,9 +13,11 @@ import { readPackageName } from "../infra/package-json.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
+  isPowerShellInlineFileCommandFlag,
   resolveInlineCommandMatch,
+  resolvePowerShellInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
-import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
+import { POSIX_SHELL_WRAPPERS, POWERSHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { splitArgsPreservingQuotes } from "./arg-split.js";
@@ -286,14 +288,25 @@ export function detectWindowsServiceExecutionMarker(
   cwd?: string,
   npmCommands?: Set<string>,
 ): Marker | null {
-  const executable = args[0]?.toLowerCase() === "call" ? args[1] : args[0];
-  if (
-    npmCommands &&
-    executable &&
-    path.win32.isAbsolute(executable) &&
-    path.win32.basename(executable).toLowerCase() === "openclaw.cmd"
-  ) {
-    npmCommands.add(executable);
+  if (npmCommands) {
+    const argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
+    let file = argv[0];
+    if (file && POWERSHELL_WRAPPERS.has(path.win32.basename(file).toLowerCase())) {
+      const { valueTokenIndex } = resolvePowerShellInlineCommandMatch(argv);
+      if (
+        valueTokenIndex !== null &&
+        isPowerShellInlineFileCommandFlag(argv[valueTokenIndex - 1] ?? "")
+      ) {
+        file = argv[valueTokenIndex];
+      }
+    }
+    if (
+      file &&
+      path.win32.isAbsolute(file) &&
+      /^openclaw\.(?:cmd|ps1)$/iu.test(path.win32.basename(file))
+    ) {
+      npmCommands.add(file);
+    }
   }
   if (
     classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
@@ -329,7 +342,7 @@ export function detectLauncherGatewayMarker(
     if (/^(?:#|;|'|rem\s)/.test(command) || (npmCommands && /^(?:::|echo\s)/.test(command))) {
       continue;
     }
-    if (npmCommands && (command.includes("node") || command.includes("openclaw.cmd"))) {
+    if (npmCommands && (command.includes("node") || command.includes("openclaw."))) {
       const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
       const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands);
       if (marker) {

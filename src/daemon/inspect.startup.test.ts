@@ -712,6 +712,7 @@ describe("inventory projections", () => {
   it.each([
     '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
     'call "C:/npm/openclaw.cmd" status',
+    'powershell.exe -NoProfile -File "C:/npm/openclaw.ps1" status',
   ])("checks a Startup command without managing its batch file: %s", async (command) => {
     const env = environment();
     const directory = path.dirname(resolveStartupEntryPath(env));
@@ -773,11 +774,12 @@ describe("inventory projections", () => {
 
   it.each([
     task("OpenClaw Node", []),
+    task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
       action("C:/Node/node.exe", '"C:/npm/node_modules/openclaw/openclaw.mjs" node run'),
     ]),
-  ])("limits incomplete node-host checks to npm retirement for $taskPath", async (entry) => {
+  ])("limits non-Gateway dependency checks to npm retirement for $taskPath", async (entry) => {
     vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([entry]);
     vi.mocked(taskLayout.readScheduledTaskCommand).mockRejectedValue(new Error("multiple actions"));
     await expect(
