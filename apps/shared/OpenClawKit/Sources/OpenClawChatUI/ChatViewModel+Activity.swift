@@ -116,6 +116,7 @@ extension OpenClawChatViewModel {
         let result = try? await self.transport.listChildSessions(parentKey: request.parentKey)
         guard !Task.isCancelled, self.isCurrentSession(request.session), request == self.activityChildrenRequest
         else { return }
+        self.activityChildren.completedRequest = result?.isComplete == true ? request : nil
         if let result { self.activityChildren.receive(result) } else { self.activityChildren.load = .failed }
     }
 

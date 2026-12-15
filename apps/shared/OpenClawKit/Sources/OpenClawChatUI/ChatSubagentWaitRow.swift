@@ -12,8 +12,9 @@ struct ChatSubagentWaitRow: View {
         if let wait = self.viewModel.transcriptSubagentWait {
             let label = self.label(wait.child)
             Button {
+                guard let current = self.viewModel.transcriptSubagentWait else { return }
                 ChatActivityDock.dismissKeyboardForSubagents()
-                if let child = wait.child {
+                if let child = current.child, child.key == wait.child?.key {
                     if let openChildChat {
                         openChildChat(child.key, child.name)
                     } else {

@@ -54,12 +54,14 @@ extension OpenClawChatViewModel {
         guard ChatSubagentWait.isWaiting(self.currentSessionEntry(), runActive: self.hasBlockingRunActivity) else {
             return nil
         }
-        guard self.activityChildren.load == .complete else { return ChatSubagentWait(child: nil) }
+        guard self.activityChildren.completedRequest == self.activityChildrenRequest else {
+            return ChatSubagentWait(child: nil)
+        }
         var working = self.activityChildren.rows.values.lazy.filter { !ChatActivityChild.state(of: $0).isFinished }
             .makeIterator()
         guard let first = working.next() else { return nil }
         guard working.next() == nil else { return ChatSubagentWait(child: nil) }
-        return ChatSubagentWait(child: .init(key: first.key, name: ChatSessionSidebarModel.displayName(for: first)))
+        return ChatSubagentWait(child: .init(key: first.key, name: ChatActivityChild.name(for: first)))
     }
     #endif
 }
