@@ -259,7 +259,8 @@ export async function runRestartStress(argv: string[]) {
     activity?: unknown;
     executions?: unknown[];
     metrics?: string[];
-    error?: string;
+    completedAt?: number;
+    errors?: { probe: string; message: string }[];
   }> = [];
   const captureAudit = async (stage: string) => {
     if (!values["audit-health"] || !client) {
@@ -267,24 +268,40 @@ export async function runRestartStress(argv: string[]) {
     }
     const sample: (typeof auditSnapshots)[number] = { stage, at: Date.now() };
     auditSnapshots.push(sample);
-    try {
-      const began = performance.now();
-      await client.request("health", {});
-      sample.healthMs = performance.now() - began;
-      sample.activity = await client.request("audit.activity.list", { limit: 200 });
-      const runIds = [
-        ...new Set(
-          inputs.flatMap(({ ack }) =>
-            isRecord(ack) && typeof ack.runId === "string" ? [ack.runId] : [],
-          ),
-        ),
-      ].slice(-8);
-      sample.executions = [];
-      for (const runId of runIds) {
-        sample.executions.push(await client.request("audit.run.inspect", { runId }));
+    const probe = async (name: string, read: () => Promise<void>) => {
+      try {
+        await read();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        (sample.errors ??= []).push({ probe: name, message });
+        errors.push(`audit evidence ${stage}/${name}: ${message}`);
       }
+    };
+    await probe("health", async () => {
+      const began = performance.now();
+      await client!.request("health", {});
+      sample.healthMs = performance.now() - began;
+    });
+    await probe("activity", async () => {
+      sample.activity = await client!.request("audit.activity.list", { limit: 200 });
+    });
+    const runIds = [
+      ...new Set(
+        inputs.flatMap(({ ack }) =>
+          isRecord(ack) && typeof ack.runId === "string" ? [ack.runId] : [],
+        ),
+      ),
+    ].slice(-8);
+    const executions: unknown[] = [];
+    sample.executions = executions;
+    for (const runId of runIds) {
+      await probe("execution", async () => {
+        executions.push(await client!.request("audit.run.inspect", { runId }));
+      });
+    }
+    await probe("metrics", async () => {
       const response = await fetch(`http://127.0.0.1:${instance.port}/api/diagnostics/prometheus`, {
-        headers: { authorization: "Bearer synthetic-restart-stress-token" },
+        headers: { authorization: `Bearer ${instance.gatewayToken}` },
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
       });
       if (!response.ok) {
@@ -295,10 +312,8 @@ export async function runRestartStress(argv: string[]) {
         .filter((line) =>
           /^openclaw_(audit_|diagnostic_async_queue_|telemetry_exporter_)/u.test(line),
         );
-    } catch (error) {
-      sample.error = error instanceof Error ? error.message : String(error);
-      errors.push(`audit evidence ${stage}: ${sample.error}`);
-    }
+    });
+    sample.completedAt = Date.now();
   };
   const tracked = new Set<object>();
   const trackProcess = () => {
@@ -499,6 +514,7 @@ export async function runRestartStress(argv: string[]) {
         "followup",
       );
       await churn;
+      await captureAudit(`before-${kind}`);
       const active: string[] = [];
       for (const key of keys) {
         const h = await history(key);
@@ -507,7 +523,6 @@ export async function runRestartStress(argv: string[]) {
           active.push(key);
         }
       }
-      await captureAudit(`before-${kind}`);
       const record: RestartRecord = { kind, at: Date.now(), active, idle: [idle] };
       restarts.push(record);
       const child = instance.child;

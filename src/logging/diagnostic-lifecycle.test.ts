@@ -12,6 +12,10 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import * as workerCpu from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import * as spawnDiagnostics from "../process/spawn-diagnostics.js";
@@ -108,18 +112,21 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
   });
   cleanups.push(() => recorder.stop());
   startGatewayDiagnosticHeartbeat(scheduler, {}, heartbeatOptions());
-  recorder.record({
-    runId: "private-buffered-run",
-    seq: 1,
-    stream: "lifecycle",
-    ts: Date.now(),
-    data: { phase: "start" },
-  });
+  runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    recorder.record({
+      runId: "private-buffered-run",
+      seq: 1,
+      stream: "lifecycle",
+      ts: Date.now(),
+      data: { phase: "start" },
+    }),
+  );
   expect(events.filter((event) => event.type === "audit.health")).toEqual([]);
   await Promise.resolve();
   await waitForDiagnosticEventsDrained();
   const audit = () => events.filter((event) => event.type === "audit.health");
   expect(audit().at(-1)?.bufferedRunStarts).toBe(1);
+  expect(audit().at(-1)?.trace).toBeUndefined();
   const firstCount = audit().length;
   monotonic = 350;
   await clock.advanceBy(30_000);

@@ -156,6 +156,9 @@ export function createAuditEventWriter(options: {
       }
     } catch (error) {
       recordAuditHealthAttempt("maintenanceErrors");
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        recordAuditHealthAttempt("unknownOutcomes");
+      }
       fail(error);
     }
     return more ? "more" : "settled";

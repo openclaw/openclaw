@@ -456,6 +456,88 @@ describe("audit writer async settlement", () => {
     },
   );
 
+  it("counts unknown maintenance attempts without assigning an activity-row disposition", async () => {
+    const health = observeAuditHealth();
+    mockEventRequests(async () => ({ status: "settled" }));
+    execute.mockRejectedValueOnce(new SqliteWorkerError("Unknown prune result", "outcome-unknown"));
+    const writer = startWriter();
+    try {
+      await advanceDispatch();
+      await writer.ready;
+      const before = health.events[0]!;
+      const after = health.events.at(-1)!;
+      expect(after.maintenanceErrors - before.maintenanceErrors).toBe(1);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(1);
+      expect(after.rows).toEqual(before.rows);
+    } finally {
+      await stopWriter(writer);
+    }
+  });
+
+  it.each([false, true])(
+    "accounts for a settled prefix and late shutdown retry (prior unknown: %s)",
+    async (priorUnknown) => {
+      const health = observeAuditHealth();
+      const submitted = createDeferred();
+      const finish = createDeferred<AuditWriterResult[]>();
+      let attempts = 0;
+      execute.mockImplementation(async (command) => {
+        if (command.type === "audit.writer.prune") {
+          return [];
+        }
+        attempts += 1;
+        if (priorUnknown && attempts === 1) {
+          throw new SqliteWorkerError("Unknown first batch result", "outcome-unknown");
+        }
+        submitted.resolve();
+        return finish.promise;
+      });
+      const writer = startWriter({ maxPending: 4 });
+      try {
+        await advanceDispatch();
+        await writer.ready;
+        const before = health.events[0]!;
+        const start = event("paired-prefix");
+        expect(
+          writer.recordRun(start, {
+            ...start,
+            sourceId: "paired-end",
+            sourceSequence: 2,
+            action: "agent.run.finished",
+            status: "succeeded",
+          }),
+        ).toBe(true);
+        expect(writer.record(event("retry-suffix"))).toBe(true);
+        await advanceDispatch();
+        if (priorUnknown) {
+          await vi.advanceTimersByTimeAsync(25);
+          await advanceDispatch();
+        }
+        await submitted.promise;
+        expect(writer.record(event("waiting"))).toBe(true);
+        const stopping = writer.stop();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await health.waitFor((event) => event.rows.shutdown - before.rows.shutdown === 1);
+        const submittedCalls = execute.mock.calls.length;
+        finish.resolve([{ status: "settled" }, { status: "retry" }]);
+        await stopping;
+        await advanceDispatch();
+        const after = health.events.at(-1)!;
+        expect(after.rows.accepted - before.rows.accepted).toBe(4);
+        expect(after.rows.acknowledged - before.rows.acknowledged).toBe(2);
+        expect(after.rows.shutdown - before.rows.shutdown).toBe(priorUnknown ? 1 : 2);
+        expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(priorUnknown ? 1 : 0);
+        expect(after.pendingRows).toBe(0);
+        expect(after.inFlightRows).toBe(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(execute).toHaveBeenCalledTimes(submittedCalls);
+      } finally {
+        finish.resolve([]);
+        await stopWriter(writer);
+      }
+    },
+  );
+
   it("settles an absent-database batch once without rescheduling", async () => {
     const health = observeAuditHealth();
     execute.mockResolvedValue(undefined);
