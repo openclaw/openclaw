@@ -35,7 +35,70 @@ function restoreState(files, suffix) {
   }
 }
 
+function inspectPendingHistoricalUpgradePlanHoldLauncher(stateDir) {
+  const doc = "docs/cli/doctor/sqlite-maintenance.md#historical-upgrade-plan-recovery";
+  try {
+    fs.lstatSync(stateDir);
+  } catch (error) {
+    if (error?.code === "ENOENT") return undefined;
+    return "HOLD: Cannot inspect " + stateDir + " for historical interrupted state upgrade plans (" + (error?.message ?? String(error)) + "). Activation stays stopped; see " + doc + ".";
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(stateDir);
+  } catch (error) {
+    return "HOLD: Cannot inspect " + stateDir + " for historical interrupted state upgrade plans (" + (error?.message ?? String(error)) + "). Activation stays stopped; see " + doc + ".";
+  }
+  const findings = [];
+  for (const entry of entries.toSorted()) {
+    if (!entry.startsWith(".upgrade-")) continue;
+    const workDir = path.join(stateDir, entry);
+    const planPath = path.join(workDir, "plan.json");
+    let entryStat;
+    try {
+      entryStat = fs.lstatSync(workDir, { throwIfNoEntry: false });
+    } catch (error) {
+      findings.push(planPath + " (unreadable: " + (error?.message ?? String(error)) + ")");
+      continue;
+    }
+    if (!entryStat || entryStat.isFile()) continue;
+    if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
+      findings.push(planPath + " (unreadable: upgrade work entry is not a regular directory)");
+      continue;
+    }
+    let stat;
+    try {
+      stat = fs.lstatSync(planPath, { throwIfNoEntry: false });
+    } catch (error) {
+      findings.push(planPath + " (unreadable: " + (error?.message ?? String(error)) + ")");
+      continue;
+    }
+    if (!stat) continue;
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      findings.push(planPath + " (unreadable: plan.json is present but not a regular file)");
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(planPath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.ops)) {
+        findings.push(planPath + " (unreadable: plan.json does not contain a valid ops array)");
+      } else {
+        findings.push(workDir + " (appVersion=" + (typeof parsed.appVersion === "string" ? parsed.appVersion : "unknown") + ")");
+      }
+    } catch (error) {
+      findings.push(planPath + " (unreadable: " + (error?.message ?? String(error)) + ")");
+    }
+  }
+  if (findings.length === 0) return undefined;
+  return "HOLD: Historical interrupted copy-and-swap state upgrade plan(s) found (" + findings.join(", ") + "). In-product live database replacement is disabled for this pilot; activation stays stopped with all cached handles untouched and all plan/recovery files preserved. Stop and inhibit relaunch of ALL state-directory users and follow " + doc + ".";
+}
+
 function retirePlans(stateDir, generation, since = 0) {
+  const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(stateDir);
+  if (historicalHold) {
+    console.error(historicalHold);
+    process.exit(1);
+  }
   const applied = path.join(stateDir, ".upgraded-" + generation + ".json");
   if ((fs.lstatSync(applied, { throwIfNoEntry: false })?.ctimeMs ?? -Infinity) >= since) {
     let record;

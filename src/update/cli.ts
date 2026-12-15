@@ -294,6 +294,7 @@ export async function tryRunSystemServicePackageUpdate(
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
+  assertNoPendingHistoricalUpgradePlanHold(process.env);
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;

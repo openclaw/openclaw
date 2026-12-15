@@ -80,6 +80,11 @@ function attemptKey(trial, n) {
   return JSON.stringify([trial.runId, trial.target, trial.buildId, n]);
 }
 function rollback(trial, reason) {
+  const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+  if (historicalHold) {
+    console.error(historicalHold);
+    process.exit(1);
+  }
   const replay = trial.phase === "restoring";
   const manifest = readRestoreManifest(trial, replay);
   if (!replay) {

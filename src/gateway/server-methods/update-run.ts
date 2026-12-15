@@ -97,6 +97,19 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(
+    path.resolve(resolveStateDir(process.env)),
+  );
+  if (historicalHold) {
+    respond(true, {
+      runId: null,
+      ok: false,
+      code: "historical-upgrade-plan-hold",
+      message: historicalHold,
+      result: { status: "failed", reason: "historical-upgrade-plan-hold" },
+    });
+    return;
+  }
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
@@ -132,19 +145,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     : noticeInApp || isBrowserOperatorUiClient(client?.connect.client)
       ? "control-ui"
       : "api";
-  const historicalHold = inspectPendingHistoricalUpgradePlanHold(
-    path.resolve(resolveStateDir(process.env)),
-  );
-  if (historicalHold) {
-    respond(true, {
-      runId: null,
-      ok: false,
-      code: "historical-upgrade-plan-hold",
-      message: historicalHold,
-      result: { status: "failed", reason: "historical-upgrade-plan-hold" },
-    });
-    return;
-  }
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {

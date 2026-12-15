@@ -6,6 +6,8 @@ import { updateAdmitCommand } from "../cli/update-cli/update-command-admit.js";
 import { updateMigrateCommand } from "../cli/update-cli/update-command-migrate.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { UpdateCampaignController } from "../infra/update-campaign.js";
+import { runCampaignUpdate } from "../infra/update-startup-auto-run.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
 import { defaultRuntime } from "../runtime.js";
 import {
@@ -15,6 +17,7 @@ import {
 import { preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { UPGRADE_WORK_PREFIX } from "../state/state-upgrade-receipts.js";
 import { checkRelease } from "./check-release.js";
+import { runReleaseUpdateCli } from "./cli.js";
 import { preflight } from "./preflight.js";
 import { prepareUpdate } from "./run.js";
 
@@ -359,6 +362,102 @@ it("refuses prepareUpdate, inspectUpdateAdmission, and updateMigrateCommand with
     }
   }
 
+  expect(await fs.readFile(stateDb)).toEqual(stateBefore);
+  expect(await fs.readFile(planPath)).toEqual(planBefore);
+});
+
+it("refuses runReleaseUpdateCli before saveChannel and runCampaignUpdate before createUpdateRun when a historical plan exists", async () => {
+  const stateDb = path.join(root, "state", "openclaw.sqlite");
+  const db = openNodeSqliteDatabase(stateDb);
+  db.exec("PRAGMA journal_mode = DELETE");
+  db.exec("PRAGMA user_version = 39");
+  db.exec("CREATE TABLE markers (value TEXT); INSERT INTO markers VALUES ('original');");
+  db.close();
+
+  const workDir = path.join(root, `${UPGRADE_WORK_PREFIX}2026.11.10-c4`);
+  await fs.mkdir(workDir, { recursive: true });
+  const planPath = path.join(workDir, "plan.json");
+  await fs.writeFile(
+    planPath,
+    JSON.stringify({
+      appVersion: "2026.11.10",
+      ops: [
+        { live: configPath, next: path.join(workDir, "openclaw.json"), kind: "replace" },
+        { live: stateDb, next: path.join(workDir, "openclaw.sqlite"), kind: "replace" },
+      ],
+    }),
+  );
+
+  const configBefore = await fs.readFile(configPath);
+  const stateBefore = await fs.readFile(stateDb);
+  const planBefore = await fs.readFile(planPath);
+
+  const prevStateDir = process.env.OPENCLAW_STATE_DIR;
+  const prevConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+  process.env.OPENCLAW_STATE_DIR = root;
+  process.env.OPENCLAW_CONFIG_PATH = configPath;
+  try {
+    // 1. runReleaseUpdateCli must refuse with HOLD BEFORE saveChannel writes update.channel to openclaw.json.
+    await expect(
+      runReleaseUpdateCli({
+        runningRoot: root,
+        channel: "beta",
+        tag: "2026.12.1",
+        restart: false,
+        yes: true,
+        json: true,
+      }),
+    ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+    expect(await fs.readFile(configPath)).toEqual(configBefore);
+
+    // 2. runCampaignUpdate must refuse with HOLD BEFORE creating any update_runs row or invoking runAuto.
+    const campaign = new UpdateCampaignController({
+      now: () => Date.now(),
+      schedule: () => ({ cancel: () => {} }),
+    } as unknown as ConstructorParameters<typeof UpdateCampaignController>[0]);
+    campaign.announce({
+      target: { kind: "package", version: "2026.12.1" },
+      apply: async () => "failed",
+      onChange: () => {},
+    });
+    const runAuto = vi.fn(async () => ({ status: "handoff" as const }));
+    const onAttempt = vi.fn();
+    const onUpdateRunCreated = vi.fn();
+    const logs: string[] = [];
+    const result = await runCampaignUpdate({
+      channel: "stable",
+      mode: "npm",
+      version: "2026.12.1",
+      tag: "2026.12.1",
+      forced: false,
+      log: { info: (msg) => logs.push(msg) },
+      runAuto,
+      canApply: () => true,
+      campaign,
+      onAttempt,
+      onUpdateRunCreated,
+    });
+    expect(result).toBe("failed");
+    expect(runAuto).not.toHaveBeenCalled();
+    expect(onAttempt).not.toHaveBeenCalled();
+    expect(onUpdateRunCreated).not.toHaveBeenCalled();
+    expect(logs.some((msg) => /HOLD:.*2026\.11\.10/u.test(msg))).toBe(true);
+    expect(campaign.getState()?.state).not.toBe("applying");
+    campaign.clear();
+  } finally {
+    if (prevStateDir === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = prevStateDir;
+    }
+    if (prevConfigPath === undefined) {
+      delete process.env.OPENCLAW_CONFIG_PATH;
+    } else {
+      process.env.OPENCLAW_CONFIG_PATH = prevConfigPath;
+    }
+  }
+
+  expect(await fs.readFile(configPath)).toEqual(configBefore);
   expect(await fs.readFile(stateDb)).toEqual(stateBefore);
   expect(await fs.readFile(planPath)).toEqual(planBefore);
 });

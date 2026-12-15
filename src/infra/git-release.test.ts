@@ -372,23 +372,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         path.join(stateDir, ".upgraded-2.0.0.json"),
         JSON.stringify({ appVersion: "2.0.0", ops: [{ kind: "add", live: created }] }),
       );
-      const plan = path.join(stateDir, ".upgrade-2.0.0-1-1");
-      const added = path.join(stateDir, "state", "added.sqlite");
-      const pending = path.join(stateDir, "state", "pending.sqlite");
-      await fs.mkdir(plan);
-      await fs.writeFile(added, "new only");
-      await fs.writeFile(pending, "old pending");
-      await fs.writeFile(path.join(plan, "pending.next"), "new pending");
-      await fs.writeFile(
-        path.join(plan, "plan.json"),
-        JSON.stringify({
-          appVersion: "2.0.0",
-          ops: [
-            { kind: "add", live: added, next: path.join(plan, "added.next") },
-            { kind: "replace", live: pending, next: path.join(plan, "pending.next") },
-          ],
-        }),
-      );
 
       expect(startGateway(prefix).status).not.toBe(0);
       expect(startGateway(prefix).status).not.toBe(0);
@@ -404,10 +387,40 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       await expect(fs.access(`${db}-shm`)).rejects.toThrow();
       await expect(fs.access(`${db}.seal`)).rejects.toThrow();
       await expect(fs.access(path.join(prefix, "releases", GIT_RELEASE_TRIAL))).rejects.toThrow();
-      await expect(fs.access(plan)).rejects.toThrow();
-      await expect(fs.access(added)).rejects.toThrow();
       await expect(fs.access(created)).rejects.toThrow();
-      expect(await fs.readFile(pending, "utf8")).toBe("old pending");
+    });
+
+    it("refuses with HOLD before retirePlans consumes a pending historical .upgrade-*/plan.json on an exhausted trial", async () => {
+      const { stateDir, prefix } = await setup();
+      const good = await release(prefix, "1.0.0", 'console.log("old " + process.argv[1]);\n');
+      await publishGitRelease({ prefix, releaseRoot: good, trial: true });
+      const bad = await release(prefix, "2.0.0", 'throw new Error("boot");\n');
+      await publishGitRelease({ prefix, releaseRoot: bad, trial: true });
+      const trialPath = path.join(prefix, "releases", GIT_RELEASE_TRIAL);
+      const trial = JSON.parse(await fs.readFile(trialPath, "utf8"));
+      await fs.writeFile(trialPath, JSON.stringify({ ...trial, pending: false, attempts: 2 }));
+
+      const planDir = path.join(stateDir, ".upgrade-2.0.0-hold");
+      const added = path.join(stateDir, "state", "added.sqlite");
+      await fs.mkdir(path.dirname(added), { recursive: true });
+      await fs.mkdir(planDir, { recursive: true });
+      await fs.writeFile(added, "keep-me");
+      const planFile = path.join(planDir, "plan.json");
+      await fs.writeFile(
+        planFile,
+        JSON.stringify({
+          appVersion: "2.0.0",
+          ops: [{ kind: "add", live: added, next: path.join(planDir, "added.next") }],
+        }),
+      );
+      const planBefore = await fs.readFile(planFile);
+
+      const res = startGateway(prefix);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toMatch(/HOLD:.*2\.0\.0/u);
+      expect(res.stdout).not.toContain("old ");
+      expect(await fs.readFile(planFile)).toEqual(planBefore);
+      expect(await fs.readFile(added, "utf8")).toBe("keep-me");
     });
 
     it("resumes an interrupted rollback before the link moves", async () => {

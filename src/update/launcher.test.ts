@@ -352,15 +352,7 @@ describe("resident update launcher", () => {
     await fs.writeFile(later, "later user data");
     const applied = path.join(state, ".upgraded-new-build.json");
     await fs.writeFile(applied, JSON.stringify({ ops: [{ kind: "add", live: later }] }));
-    const work = path.join(state, ".upgrade-new-build-old");
-    await fs.mkdir(work);
-    const plan = path.join(work, "plan.json");
-    await fs.writeFile(
-      plan,
-      JSON.stringify({ ops: [{ kind: "add", live: later, next: path.join(work, "consumed") }] }),
-    );
-    const createdAt =
-      Math.max((await fs.stat(applied)).ctimeMs, (await fs.stat(work)).ctimeMs) + 2000;
+    const createdAt = (await fs.stat(applied)).ctimeMs + 2000;
     const trial = await pending(prefix);
     await switchLink(trial.target, prefix);
     await writeTrial({ ...trial, phase: "trial", attempts: 2, createdAt }, prefix);
@@ -370,7 +362,34 @@ describe("resident update launcher", () => {
 
     expect(await fs.readFile(later, "utf8")).toBe("later user data");
     expect(await fs.stat(applied)).toBeDefined();
-    expect(await fs.stat(plan)).toBeDefined();
+  });
+
+  it("refuses with HOLD before retirePlans consumes a pending historical .upgrade-*/plan.json", async () => {
+    const { state, prefix, launcher } = await fixture("process.exit(78);");
+    const later = path.join(state, "runtime-created.sqlite");
+    await fs.writeFile(later, "later user data");
+    const work = path.join(state, ".upgrade-new-build-hold");
+    await fs.mkdir(work);
+    const plan = path.join(work, "plan.json");
+    await fs.writeFile(
+      plan,
+      JSON.stringify({
+        appVersion: "2026.11.10",
+        ops: [{ kind: "add", live: later, next: path.join(work, "consumed") }],
+      }),
+    );
+    const planBefore = await fs.readFile(plan);
+    const trial = await pending(prefix);
+    await switchLink(trial.target, prefix);
+    await writeTrial({ ...trial, phase: "trial", attempts: 2, createdAt: Date.now() }, prefix);
+
+    const run = start(launcher);
+    const [code] = await once(run.child, "close");
+    expect(code).not.toBe(0);
+    expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+    expect(run.stdout()).not.toContain("OLD");
+    expect(await fs.readFile(plan)).toEqual(planBefore);
+    expect(await fs.readFile(later, "utf8")).toBe("later user data");
   });
 
   it("replays a manifest restore after an image rename was already completed", async () => {

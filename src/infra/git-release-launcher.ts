@@ -125,6 +125,11 @@ if (trial && counts) {
   if (linked(fs.readlinkSync(slot)) !== linked(trial.target)) {
     fs.rmSync(trialFile, { force: true });
   } else if (trial.attempts >= 2) {
+    const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+    if (historicalHold) {
+      console.error(historicalHold);
+      process.exit(1);
+    }
     // State first, link last: until the link moves, an interrupted rollback reruns here.
     // The trial's build names what it replaced; an older trial build used its version.
     // The inventory is recorded before any rename, so a retry still knows a family's
