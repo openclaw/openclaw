@@ -552,6 +552,9 @@ async function notifyOnExit(
             {
               ...eventOptions,
               expectedTarget: admitted?.target ?? target,
+              onExecStarted: (runId) => {
+                session.execWakeRunId = runId;
+              },
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,

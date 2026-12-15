@@ -193,8 +193,8 @@ it.each([true, false])(
   },
 );
 
-async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
-  const entry: SubagentRunRecord = {
+function childEntry(rearmGeneration: number): SubagentRunRecord {
+  return {
     runId: "C",
     childSessionKey: "C-session",
     requesterSessionKey: "B",
@@ -205,6 +205,10 @@ async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, fi
     execution: { status: "terminal" },
     requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration },
   };
+}
+
+async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
+  const entry = childEntry(rearmGeneration);
   promoteFollowupYield({ requesterTurnRunId, entries: [entry], rearmGeneration });
   expect(await owner.settle(requesterTurnRunId, yielded)).toEqual({ kind: "yielded" });
   if (finish) {
@@ -228,6 +232,38 @@ const final = {
   terminalReply: { disposition: "visible", text: "B_DONE" },
   replyText: "B_DONE",
 } as const;
+
+it("hands the worker result from a resumed command to its committed child", async () => {
+  owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
+  const command = createProcessSessionFixture({ id: "before-child" });
+  command.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
+  await markProcessAwaitedByYield(command, "first");
+  beginNotifyOnExit(command);
+  try {
+    await owner.settle("first", yielded);
+    owner.finishExecution("first");
+    command.execWakeRunId = "resumed";
+    const promote = (requesterTurnRunId: string) => {
+      const entry = childEntry(1);
+      promoteFollowupYield({ requesterTurnRunId, entries: [entry], rearmGeneration: 1 });
+      return entry;
+    };
+    expect(getFollowupForCohort([promote("unrelated")])).toBeUndefined();
+    const child = promote("resumed");
+    expect(getFollowupForCohort([child])).toBe(owner);
+    markExitNoticeAdopted(command, { yieldedRunId: "resumed" });
+    settleNotifyOnExit(command);
+    await nextTurn();
+    const resumed = successor(child);
+    await owner.prepareSuccessor(resumed);
+    adopt(resumed);
+    await owner.settle(resumed.runId, final);
+    owner.finishExecution(resumed.runId);
+    await expect(owner.take()).resolves.toEqual(final);
+  } finally {
+    settleNotifyOnExit(command);
+  }
+});
 
 it.each(["replacement", "cleared wake", "cleared adopted wake"] as const)(
   "retains only the canonical committed cohort after publication: %s",

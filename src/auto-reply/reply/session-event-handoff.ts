@@ -318,6 +318,9 @@ export function enqueueSessionEventForHost(
     }
     input.configPolicy.start();
     startedAtMs = Date.now();
+    if (options.source === "exec" && runId) {
+      options.onExecStarted?.(runId);
+    }
     accept(source);
     const progress = options.restartProgress;
     if (!progress || options.source !== "restart" || !runId) {

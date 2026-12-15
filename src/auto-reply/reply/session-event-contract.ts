@@ -121,6 +121,7 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
+  onExecStarted?: (runId: string) => void;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */

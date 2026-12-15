@@ -96,6 +96,7 @@ export interface ProcessSession {
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
   execWake?: SessionEventOutcome["execWake"];
+  execWakeRunId?: string;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -360,7 +361,17 @@ export function waitForExecYieldWake(
   for (const session of sessions.keys()) {
     observe(session);
   }
-  return wake.promise;
+  return {
+    settled: wake.promise,
+    ownsWake: (id: string) => {
+      for (const session of pending) {
+        if (session.execWakeRunId === id) {
+          return true;
+        }
+      }
+      return false;
+    },
+  };
 }
 
 function releaseYieldWaiter(session: ProcessSession) {
