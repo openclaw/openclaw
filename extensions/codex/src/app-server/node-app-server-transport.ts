@@ -14,6 +14,7 @@ import { trackIsolatedCodexAppServerClient } from "./shared-client-lifecycle.js"
 import type { CodexAppServerClientFactory } from "./shared-client.js";
 import type { CodexAppServerTransport } from "./transport.js";
 
+const LINE_FEED = Buffer.from("\n");
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
 export function createCodexWorkerClientFactory(params: {
@@ -180,7 +181,7 @@ export function createCodexWorkerClientFactory(params: {
         nativeExit = { code: value.code, signal: value.signal };
         return;
       }
-      if (!stdout.write(Buffer.concat([Buffer.from(frame), Buffer.from("\n")]))) {
+      if (!stdout.write(Buffer.concat([frame, LINE_FEED]))) {
         await Promise.race([once(stdout, "drain"), channel.closed]);
       }
     });
