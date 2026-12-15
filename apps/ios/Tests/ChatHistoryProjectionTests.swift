@@ -1,5 +1,6 @@
 import Observation
 import OpenClawKit
+import SwiftUI
 import Synchronization
 import XCTest
 @testable import OpenClaw
@@ -7,6 +8,17 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testSessionResetFitsTheSameSingleCaptionAsCompaction() {
+        func height(_ kind: ChatTranscriptRow.HistoryDividerKind) -> CGFloat {
+            let row = ChatHistoryDividerRow(divider: .init(
+                id: UUID(), kind: kind, savedTokens: nil, timestamp: nil))
+            let host = UIHostingController(rootView: row.dynamicTypeSize(.large))
+            return host.sizeThatFits(in: CGSize(width: 320, height: 500)).height
+        }
+
+        XCTAssertEqual(height(.reset), height(.compaction), accuracy: 1)
+    }
+
     func testWorkReplyClassificationPreservesVisibleText() {
         let cases: [([OpenClawChatMessageContent], Bool)] = [
             ([.init(type: "text", text: " Answer ")], true),

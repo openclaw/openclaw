@@ -140,7 +140,8 @@ struct ChatHistoryDividerRow: View {
     let divider: ChatTranscriptRow.HistoryDivider
 
     var body: some View {
-        if case .modelFallback = self.divider.kind {
+        switch self.divider.kind {
+        case .modelFallback:
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: self.divider.systemImage)
                     .font(OpenClawChatTypography.caption)
@@ -153,10 +154,36 @@ struct ChatHistoryDividerRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(self.accessibilityLabel)
-        } else {
+        case .compaction, .reset:
+            #if os(iOS)
+            ChatSystemRules(spacing: 12, thickness: 0.5) {
+                Text(self.caption)
+                    .font(OpenClawChatTypography.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([self.divider.label, self.divider.metric].compactMap(\.self).joined(separator: ", "))
+            #else
+            self.historyLine
+            #endif
+        case .projectMove:
             self.historyLine
         }
     }
+
+    #if os(iOS)
+    private var caption: AttributedString {
+        var text = AttributedString(self.divider.label)
+        text.font = OpenClawChatTypography.caption.weight(.medium)
+        text.foregroundColor = OpenClawChatTheme.muted
+        if let metric = self.divider.metric {
+            text.append(AttributedString(" · \(metric)"))
+        }
+        return text
+    }
+    #endif
 
     private var historyLine: some View {
         VStack(spacing: 6) {
