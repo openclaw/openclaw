@@ -20,7 +20,10 @@ import {
   runSqliteTranscriptArchiveWorkerOperation,
 } from "./session-accessor.sqlite-archive.js";
 import type { SessionLifecycleArchivedTranscript } from "./session-accessor.sqlite-contract.js";
-import { withSqliteSessionDeletions } from "./session-accessor.sqlite-deletion.js";
+import {
+  CompetingSessionWorkError,
+  withSqliteSessionDeletions,
+} from "./session-accessor.sqlite-deletion.js";
 import type {
   SessionEntryMaintenancePlan,
   SessionEntryMaintenanceResult,
@@ -47,6 +50,7 @@ import {
   createSessionMaintenanceStatisticsOperation,
   resolveSessionReclamationDatabaseOptions,
 } from "./session-accessor.sqlite-reclamation.js";
+import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import {
   toDatabaseOptions,
   type ResolvedSqliteReadScope,
@@ -295,6 +299,79 @@ export function applySessionEntryMaintenance(
   );
 }
 
+type SessionMaintenanceBatch = ReturnType<typeof buildSessionMaintenanceBatches>[number];
+
+function deferCompetingSessionBatchWork(
+  batch: SessionMaintenanceBatch,
+  error: CompetingSessionWorkError,
+) {
+  const sessionKeys = new Set<string>([error.sessionKey]);
+  const sessionIds = new Set<string>([error.sessionId]);
+  const removalSessionIds = (removal: SessionMaintenanceBatch["entryRemovals"][number]) =>
+    removal.expectedEntry ? collectSessionStateIdsForEntry(removal.expectedEntry) : [];
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const removal of batch.entryRemovals) {
+      const ids = removalSessionIds(removal);
+      if (!sessionKeys.has(removal.sessionKey) && !ids.some((id) => sessionIds.has(id))) {
+        continue;
+      }
+      if (!sessionKeys.has(removal.sessionKey)) {
+        sessionKeys.add(removal.sessionKey);
+        expanded = true;
+      }
+      for (const id of ids) {
+        if (!sessionIds.has(id)) {
+          sessionIds.add(id);
+          expanded = true;
+        }
+      }
+    }
+    for (const plan of batch.stateDeletePlans) {
+      const key = plan.snapshot.sessionKey;
+      if (!sessionIds.has(plan.sessionId) && !(key && sessionKeys.has(key))) {
+        continue;
+      }
+      if (!sessionIds.has(plan.sessionId)) {
+        sessionIds.add(plan.sessionId);
+        expanded = true;
+      }
+      if (key && !sessionKeys.has(key)) {
+        sessionKeys.add(key);
+        expanded = true;
+      }
+    }
+  }
+  const isDeferredRemoval = (removal: SessionMaintenanceBatch["entryRemovals"][number]) =>
+    sessionKeys.has(removal.sessionKey) ||
+    removalSessionIds(removal).some((id) => sessionIds.has(id));
+  const isDeferredPlan = (plan: SessionMaintenanceBatch["stateDeletePlans"][number]) =>
+    sessionIds.has(plan.sessionId) ||
+    Boolean(plan.snapshot.sessionKey && sessionKeys.has(plan.snapshot.sessionKey));
+  const deferredRemovals = batch.entryRemovals.filter(isDeferredRemoval);
+  const deferredPlans = batch.stateDeletePlans.filter(isDeferredPlan);
+  const remainingRemovals = batch.entryRemovals.filter((removal) => !isDeferredRemoval(removal));
+  const remainingPlans = batch.stateDeletePlans.filter((plan) => !isDeferredPlan(plan));
+  const workItems = Math.max(
+    remainingRemovals.length,
+    new Set(remainingPlans.map((plan) => plan.sessionId)).size,
+  );
+  return {
+    deferredCount: deferredRemovals.length + deferredPlans.length,
+    deferredEntryCount: deferredRemovals.length,
+    deferredStateDeletePlanCount: deferredPlans.length,
+    remaining: {
+      archiveBytes: batch.archiveBytes,
+      entryRemovals: remainingRemovals,
+      stateDeletePlans: remainingPlans,
+      workItems,
+    },
+    sessionIds: [...sessionIds].toSorted(),
+    sessionKeys: [...sessionKeys].toSorted(),
+  };
+}
+
 function captureMaintenanceMcpRetirement(entries: SessionEntryMaintenancePlan["entryRemovals"]) {
   const ids = entries.flatMap(({ expectedEntry }) =>
     expectedEntry ? [expectedEntry.sessionId] : [],
@@ -511,119 +588,172 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
   }
   const publishedTranscripts: SessionLifecycleArchivedTranscript[] = [];
   let deletedEntries = options.deletedEntriesBeforeMaintenance ?? 0;
-  for (const batch of buildSessionMaintenanceBatches({
+  batches: for (const plannedBatch of buildSessionMaintenanceBatches({
     archiveBytesBySessionId,
     entryRemovals,
     stateDeletePlans,
   })) {
-    if (!isCurrent()) {
-      break;
-    }
-    let archivedTranscripts: SessionLifecycleArchivedTranscript[];
-    let removalOutcomes: Array<
-      Pick<SessionEntryMaintenancePlan["entryRemovals"][number], "sessionKey" | "maintenanceReason">
-    > = [];
-    let changedEntryRemovals: typeof removalOutcomes;
-    let committedEntryRemovals: typeof removalOutcomes;
-    let mcp: ReturnType<typeof captureMaintenanceMcpRetirement>;
-    try {
-      const materializedPlans = await withSqliteTranscriptArchiveSession(
-        {
-          ...toDatabaseOptions(scope),
-          path: batch.stateDeletePlans[0]?.databasePath ?? scope.path,
-        },
-        () => materializeSessionStateDeletePlans(batch.stateDeletePlans),
-      );
+    let batch = plannedBatch;
+    while (true) {
       if (!isCurrent()) {
+        break batches;
+      }
+      let archivedTranscripts: SessionLifecycleArchivedTranscript[] = [];
+      let removalOutcomes: Array<
+        Pick<
+          SessionEntryMaintenancePlan["entryRemovals"][number],
+          "sessionKey" | "maintenanceReason"
+        >
+      > = [];
+      let changedEntryRemovals: typeof removalOutcomes = [];
+      let committedEntryRemovals: typeof removalOutcomes = [];
+      let mcp: ReturnType<typeof captureMaintenanceMcpRetirement>;
+      let retryBatch = false;
+      let exhaustedBatch = false;
+      let failed = false;
+      try {
+        const materializedPlans = await withSqliteTranscriptArchiveSession(
+          {
+            ...toDatabaseOptions(scope),
+            path: batch.stateDeletePlans[0]?.databasePath ?? scope.path,
+          },
+          () => materializeSessionStateDeletePlans(batch.stateDeletePlans),
+        );
+        if (!isCurrent()) {
+          break batches;
+        }
+        const result = await withSqliteSessionDeletions(
+          scope,
+          batch.entryRemovals.flatMap(({ expectedEntry: entry, sessionKey }) =>
+            entry ? [{ entry, sessionKey }] : [],
+          ),
+          async (assertCurrent) => {
+            const assertCommitAllowed = () => {
+              options.retainedExecution?.assertCurrent();
+              assertCurrent();
+              if (!isCurrent()) {
+                throw new Error("SQLite automatic maintenance owner retired");
+              }
+            };
+            removalOutcomes = batch.entryRemovals.map(({ sessionKey, maintenanceReason }) => ({
+              sessionKey,
+              maintenanceReason,
+            }));
+            mcp = captureMaintenanceMcpRetirement(batch.entryRemovals);
+            const plan = createSessionMaintenanceFinalizationOperation({
+              agentId: scope.agentId,
+              ...(mcp && { retainedMcpSessionIds: mcp.sessionIds }),
+              databaseOptions: toDatabaseOptions(scope),
+              entries: batch.entryRemovals,
+              materializedPlans,
+            });
+            return options.retainedExecution
+              ? finalizeSessionMaintenanceInWorker(
+                  plan,
+                  options.retainedExecution,
+                  assertCommitAllowed,
+                  options.readCustody,
+                  mcp?.record,
+                )
+              : runSqliteSessionReclamation({
+                  diagnostics: { kind: "maintenance-finalize" },
+                  onMaintenanceMcpCommit: mcp?.record,
+                  assertCommitAllowed,
+                  plan,
+                });
+          },
+        );
+        archivedTranscripts = result.value.archivedTranscripts;
+        const committedIndices = new Set(result.value.committedEntryIndices);
+        changedEntryRemovals = removalOutcomes.filter((_, index) => !committedIndices.has(index));
+        committedEntryRemovals = result.value.committedEntryIndices.map((index) =>
+          expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
+        );
+      } catch (error) {
+        if (error instanceof CompetingSessionWorkError) {
+          const deferred = deferCompetingSessionBatchWork(batch, error);
+          if (deferred.deferredCount === 0) {
+            warn("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
+            failed = true;
+          } else {
+            getChildLogger({ subsystem: "session-sqlite" }).info(
+              "SQLite session maintenance deferred busy entries",
+              {
+                agentId: scope.agentId,
+                path: scope.path,
+                sessionKeys: deferred.sessionKeys,
+                sessionIds: deferred.sessionIds,
+                count: deferred.deferredCount,
+                entryCount: deferred.deferredEntryCount,
+                stateDeletePlanCount: deferred.deferredStateDeletePlanCount,
+              },
+            );
+            if (
+              deferred.remaining.entryRemovals.length > 0 ||
+              deferred.remaining.stateDeletePlans.length > 0
+            ) {
+              batch = deferred.remaining;
+              retryBatch = true;
+            } else {
+              exhaustedBatch = true;
+            }
+          }
+        } else {
+          warn("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
+          failed = true;
+        }
+      } finally {
+        await mcp
+          ?.drain()
+          .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
+      }
+      if (failed) {
+        break batches;
+      }
+      if (retryBatch) {
+        continue;
+      }
+      if (exhaustedBatch) {
         break;
       }
-      const result = await withSqliteSessionDeletions(
-        scope,
-        batch.entryRemovals.flatMap(({ expectedEntry: entry, sessionKey }) =>
-          entry ? [{ entry, sessionKey }] : [],
-        ),
-        async (assertCurrent) => {
-          const assertCommitAllowed = () => {
-            options.retainedExecution?.assertCurrent();
-            assertCurrent();
-            if (!isCurrent()) {
-              throw new Error("SQLite automatic maintenance owner retired");
-            }
-          };
-          removalOutcomes = batch.entryRemovals.map(({ sessionKey, maintenanceReason }) => ({
-            sessionKey,
-            maintenanceReason,
-          }));
-          mcp = captureMaintenanceMcpRetirement(batch.entryRemovals);
-          const plan = createSessionMaintenanceFinalizationOperation({
-            agentId: scope.agentId,
-            ...(mcp && { retainedMcpSessionIds: mcp.sessionIds }),
-            databaseOptions: toDatabaseOptions(scope),
-            entries: batch.entryRemovals,
-            materializedPlans,
-          });
-          return options.retainedExecution
-            ? finalizeSessionMaintenanceInWorker(
-                plan,
-                options.retainedExecution,
-                assertCommitAllowed,
-                options.readCustody,
-                mcp?.record,
-              )
-            : runSqliteSessionReclamation({
-                diagnostics: { kind: "maintenance-finalize" },
-                onMaintenanceMcpCommit: mcp?.record,
-                assertCommitAllowed,
-                plan,
-              });
-        },
-      );
-      archivedTranscripts = result.value.archivedTranscripts;
-      const committedIndices = new Set(result.value.committedEntryIndices);
-      changedEntryRemovals = removalOutcomes.filter((_, index) => !committedIndices.has(index));
-      committedEntryRemovals = result.value.committedEntryIndices.map((index) =>
-        expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
-      );
-    } catch (error) {
-      warn("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
-      break;
-    } finally {
-      await mcp
-        ?.drain()
-        .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
-    }
-    if (!isCurrent()) {
-      break;
-    }
-    if (changedEntryRemovals.length > 0) {
-      getChildLogger({ subsystem: "session-sqlite" }).warn(
-        "SQLite session maintenance skipped changed entries",
-        {
-          agentId: scope.agentId,
-          path: scope.path,
-          sessionKeys: changedEntryRemovals.map((removal) => removal.sessionKey),
-        },
-      );
-    }
-    deletedEntries +=
-      batch.workItems - (batch.entryRemovals.length - committedEntryRemovals.length);
-    for (const removal of committedEntryRemovals) {
-      if (removal.maintenanceReason === "model-run-pruned") {
-        committedCounts.modelRunPruned += 1;
-      } else if (removal.maintenanceReason === "pruned") {
-        committedCounts.pruned += 1;
-      } else if (removal.maintenanceReason === "capped") {
-        committedCounts.capped += 1;
+      if (!isCurrent()) {
+        break batches;
       }
-    }
-    try {
-      publishedTranscripts.push(
-        ...(await (options.publishArchives
-          ? options.publishArchives(archivedTranscripts)
-          : publishSessionStateArchives(scope, archivedTranscripts))),
-      );
-    } catch (error) {
-      warn("SQLite session maintenance archive publication failed", error, batch.stateDeletePlans);
+      if (changedEntryRemovals.length > 0) {
+        getChildLogger({ subsystem: "session-sqlite" }).warn(
+          "SQLite session maintenance skipped changed entries",
+          {
+            agentId: scope.agentId,
+            path: scope.path,
+            sessionKeys: changedEntryRemovals.map((removal) => removal.sessionKey),
+          },
+        );
+      }
+      deletedEntries +=
+        batch.workItems - (batch.entryRemovals.length - committedEntryRemovals.length);
+      for (const removal of committedEntryRemovals) {
+        if (removal.maintenanceReason === "model-run-pruned") {
+          committedCounts.modelRunPruned += 1;
+        } else if (removal.maintenanceReason === "pruned") {
+          committedCounts.pruned += 1;
+        } else if (removal.maintenanceReason === "capped") {
+          committedCounts.capped += 1;
+        }
+      }
+      try {
+        publishedTranscripts.push(
+          ...(await (options.publishArchives
+            ? options.publishArchives(archivedTranscripts)
+            : publishSessionStateArchives(scope, archivedTranscripts))),
+        );
+      } catch (error) {
+        warn(
+          "SQLite session maintenance archive publication failed",
+          error,
+          batch.stateDeletePlans,
+        );
+      }
+      break;
     }
   }
   if (isCurrent()) {
