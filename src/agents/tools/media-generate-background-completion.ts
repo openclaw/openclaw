@@ -552,13 +552,13 @@ async function wakeMediaGenerationTaskCompletionOnce(
       (!run ||
         matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
     ) {
-      const bound = await resolveBoundCompletionOrigin(
+      threadOrigin = await resolveBoundCompletionOrigin(
         [target.sessionKey],
         handle.requestedThreadOrigin ?? handle.requesterOrigin,
+        handle.requestedThreadOrigin
+          ? { requireExactMatch: true, cfg: getRuntimeConfig() }
+          : undefined,
       );
-      if (!handle.requestedThreadOrigin || bound?.matchesRequester) {
-        threadOrigin = bound?.origin;
-      }
     }
     updateMediaGenerationOperation(handle.runId, { boundReplyOrigin: threadOrigin });
   }

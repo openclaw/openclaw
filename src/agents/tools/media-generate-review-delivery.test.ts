@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as channelMessage from "../../channels/message/runtime.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
@@ -29,11 +30,18 @@ import {
 import * as queue from "../../infra/session-delivery-queue-storage.js";
 import { observeSessionDeliveryPublications } from "../../infra/session-delivery-queue.test-helpers.js";
 import { cleanOldMedia } from "../../media/store.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
 import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -108,6 +116,9 @@ it.each([
   ["run", false, false],
   ["run-followup", true, false],
   ["run-other-thread", false, false],
+  ["topic", true, false],
+  ["topic-other-chat", false, false],
+  ["topic-other-account", false, false],
   ["bound-session", true, false],
   ["swept-session", true, false],
   ["unbound-session", false, false],
@@ -132,17 +143,38 @@ it.each([
       const entry = { sessionId: "media-reviewer", lifecycleRevision: "original", updatedAt: 1 };
       await replaceSessionEntry(scope, entry);
       const run = mode.startsWith("run");
-      const followup = mode === "run-followup" || mode === "run-other-thread";
-      const origin = {
-        channel: "discord",
-        to:
-          mode === "run-other-thread"
-            ? "channel:other-thread"
-            : run
-              ? "channel:review-thread"
-              : "dm:reviewer",
-        accountId: "default",
-      };
+      const topic = mode.startsWith("topic");
+      if (topic) {
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          {
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          },
+        );
+        const registry = captureActivePluginRegistrySnapshot();
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+      }
+      const followup = topic || mode === "run-followup" || mode === "run-other-thread";
+      const origin = topic
+        ? {
+            channel: "telegram",
+            to: mode === "topic-other-chat" ? "-1001234567888" : "-1001234567890",
+            accountId: mode === "topic-other-account" ? "other" : "default",
+            threadId: 42,
+          }
+        : {
+            channel: "discord",
+            to:
+              mode === "run-other-thread"
+                ? "channel:other-thread"
+                : run
+                  ? "channel:review-thread"
+                  : "dm:reviewer",
+            accountId: "default",
+          };
       const bound = visible && mode !== "external";
       vi.spyOn(registryRead, "getLatestSubagentRunByChildSessionKey").mockResolvedValue(
         mode === "external" || mode === "swept-session"
@@ -163,12 +195,19 @@ it.each([
                 bindingId: "review-thread",
                 targetSessionKey: reviewerKey,
                 targetKind: "subagent",
-                conversation: {
-                  channel: "discord",
-                  accountId: "default",
-                  conversationId: "review-thread",
-                  parentConversationId: "reviewer",
-                },
+                conversation: topic
+                  ? {
+                      channel: "telegram",
+                      accountId: "default",
+                      conversationId: "-1001234567890:topic:42",
+                      parentConversationId: "-1001234567890",
+                    }
+                  : {
+                      channel: "discord",
+                      accountId: "default",
+                      conversationId: "review-thread",
+                      parentConversationId: "reviewer",
+                    },
                 status: "active",
                 boundAt: 1,
               },
@@ -220,9 +259,11 @@ it.each([
         deliver: visible,
         inputProvenance: { sourceTool: "image_generate" },
       });
-      expect(request.channel).toBe(visible ? "discord" : undefined);
-      expect(request.to).toBe(bound ? "channel:review-thread" : visible ? origin.to : undefined);
-      expect(request.threadId).toBe(bound ? "review-thread" : undefined);
+      expect(request.channel).toBe(visible ? origin.channel : undefined);
+      expect(request.to).toBe(
+        bound && !topic ? "channel:review-thread" : visible ? origin.to : undefined,
+      );
+      expect(request.threadId).toBe(bound ? (topic ? "42" : "review-thread") : undefined);
       if (!failure) {
         const candidate = { taskId: handle.taskId, sessionKey: reviewerKey, agentId: "main" };
         const reviewed = await createImageGenerateReviewActionResult({
