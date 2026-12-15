@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCodeModeConfig } from "./code-mode-runtime.js";
+import { resolveCodeModeConfig, type CodeModeLimitAdjustment } from "./code-mode-runtime.js";
 
 describe("Code Mode configuration", () => {
   it("uses the original Code Mode limits without a model or authored settings", () => {
@@ -72,6 +72,36 @@ describe("Code Mode configuration", () => {
     expect(
       resolveCodeModeConfig(cfg, "ops", { provider: "test", modelId: "model-b" }).enabled,
     ).toBe(false);
+  });
+
+  it("records each winning source and both bounds without changing execution settings", () => {
+    const config: OpenClawConfig = {
+      tools: { codeMode: { executor: "node", mode: "only", timeoutMs: 1 } },
+      agents: { entries: { ops: { tools: { codeMode: { executor: "node" } } } } },
+    };
+    const defaults = { enabled: true, maxPendingToolCalls: 129 };
+    const sources: Record<string, string> = {};
+    const adjustments: CodeModeLimitAdjustment[] = [];
+    const resolved = resolveCodeModeConfig(config, "ops", undefined, defaults, {
+      source(field, source) {
+        sources[field] = source;
+      },
+      adjustment: (adjustment) => adjustments.push(adjustment),
+    });
+    expect(resolved).toEqual(resolveCodeModeConfig(config, "ops", undefined, defaults));
+    expect(resolved).toMatchObject({ enabled: false, timeoutMs: 100, maxPendingToolCalls: 128 });
+    expect(sources).toMatchObject({
+      enabled: "global",
+      executor: "agent",
+      mode: "global",
+      timeoutMs: "global",
+      maxPendingToolCalls: "profile",
+      memoryLimitBytes: "base",
+    });
+    expect(adjustments).toEqual([
+      { field: "timeoutMs", requested: 1, effective: 100, reason: "minimum" },
+      { field: "maxPendingToolCalls", requested: 129, effective: 128, reason: "maximum" },
+    ]);
   });
 
   it("resolves object config defaults", () => {

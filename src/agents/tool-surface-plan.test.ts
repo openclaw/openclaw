@@ -87,6 +87,11 @@ describe("resolveAgentToolSurfacePlan", () => {
           searchDefaultLimit: 8,
           maxSearchLimit: 20,
         });
+        expect(result.codeModeOrigins.enabled).toMatchObject({
+          kind: "base",
+          profileId: "openclaw/base",
+        });
+        expect(result.codeModeLimitAdjustments).toEqual([]);
       }
       expect(resolve).not.toHaveBeenCalled();
     } finally {
@@ -278,12 +283,71 @@ describe("resolveAgentToolSurfacePlan", () => {
     expect(config.tools).toBeUndefined();
     expect(config.agents?.defaults).toBeUndefined();
   });
+
+  it("keeps the inherited Code Mode origin and records a lower configured maximum locally", () => {
+    const modelProfile = modelProfiles.resolveBuiltInModelProfile(
+      { runtime: "embedded", task: "chat" },
+      { agent: "openclaw/gpt-5" },
+    );
+    const params = {
+      ...basePlanParams,
+      config: { tools: { codeMode: { enabled: true, maxSearchLimit: 2 } } },
+      runtimePlan: { modelProfile },
+    };
+    const plan = resolveAgentToolSurfacePlan(params);
+    expect(plan.codeModeOrigins.searchDefaultLimit).toMatchObject({
+      kind: "base",
+      profileId: "openclaw/base",
+      packIdentity: "openclaw/built-in",
+      inherited: true,
+    });
+    expect(plan.codeModeOrigins.maxSearchLimit).toEqual({ kind: "configuration", scope: "global" });
+    expect(plan.codeModeLimitAdjustments).toEqual([
+      { field: "searchDefaultLimit", requested: 8, effective: 2, reason: "max-search-limit" },
+    ]);
+    const presentation = prepareAgentToolSurfacePresentation(params);
+    expect(presentation.codeMode).toEqual({
+      ...modelProfile.codeMode.defaults,
+      enabled: true,
+      searchDefaultLimit: 2,
+      maxSearchLimit: 2,
+    });
+    expect(presentation).not.toHaveProperty("codeModeOrigins");
+    expect(presentation).not.toHaveProperty("codeModeLimitAdjustments");
+  });
+
+  it.each([
+    { agent: { tools: { codeMode: { timeoutMs: 10000 } } }, scope: "global-model" },
+    { agent: { tools: { codeMode: false } }, scope: "agent" },
+    {
+      agent: { tools: { codeMode: false }, models: { "test/model": { codeMode: false } } },
+      scope: "agent-model",
+    },
+  ])("credits the winning $scope even for equal Code Mode overrides", ({ agent, scope }) => {
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      agentId: "ops",
+      modelProvider: "test",
+      modelId: "model",
+      config: {
+        tools: { codeMode: false },
+        agents: {
+          defaults: { models: { "test/model": { codeMode: false } } },
+          entries: { ops: agent },
+        },
+      },
+    });
+    expect(plan.codeModeConfig.enabled).toBe(false);
+    expect(plan.codeModeOrigins.enabled).toEqual({ kind: "configuration", scope });
+  });
+
   it.each([
     { codeModeOverride: false, modelOverride: true, expected: false },
+    { codeModeOverride: false, modelOverride: false, expected: false },
     { codeModeOverride: true, modelOverride: false, expected: true },
     { codeModeOverride: "auto", modelOverride: false, expected: true },
   ] as const)(
-    "honors invocation activation $codeModeOverride before model policy",
+    "honors invocation activation $codeModeOverride before model policy $modelOverride",
     ({ codeModeOverride, modelOverride, expected }) => {
       const plan = resolveAgentToolSurfacePlan({
         ...basePlanParams,
@@ -294,6 +358,8 @@ describe("resolveAgentToolSurfacePlan", () => {
         codeModeOverride,
       });
       expect(plan.codeModeControlsEnabled).toBe(expected);
+      expect(plan.codeModeConfig.enabled).toBe(codeModeOverride);
+      expect(plan.codeModeOrigins.enabled).toEqual({ kind: "runtime-override" });
     },
   );
 
@@ -316,6 +382,8 @@ describe("resolveAgentToolSurfacePlan", () => {
         model: { ...model, compat },
       });
       expect(plan.codeModeControlsEnabled).toBe(false);
+      expect(plan.codeModeConfig.enabled).toBe("auto");
+      expect(plan.codeModeOrigins.enabled?.kind).toBe("base");
       expect(plan.toolSearchControlsEnabled).toBe(true);
     }
     expect(config.tools).toBeUndefined();

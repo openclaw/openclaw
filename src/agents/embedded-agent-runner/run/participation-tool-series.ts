@@ -1,5 +1,11 @@
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "../../code-mode-runtime.js";
+import type { CodeModeConfig } from "../../code-mode-config.types.js";
+import {
+  hasCodeModeExecBudgetOverrides,
+  isCodeModeEngagedForModel,
+  projectCodeModeExecBudget,
+  resolveCodeModeConfig,
+} from "../../code-mode-runtime.js";
 import type { ParticipationCeiling } from "../../participation-ceiling.js";
 import type { AgentToolSurfacePlanParams } from "../../tool-surface-plan.js";
 import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
@@ -17,27 +23,36 @@ export function selectSessionToolPolicyDigest(
   agentId: string,
   participationCeiling: ParticipationCeiling | undefined,
   hasPin: (toolPolicy: string) => boolean,
+  prepared?: { codeModeControlsEnabled: boolean; codeModeConfig?: Readonly<CodeModeConfig> },
 ): string {
-  const shared = resolveSessionToolPolicyDigest(attempt.config, agentId, attempt.toolBindings);
-  if (!participationCeiling) {
+  const { config, toolBindings } = attempt;
+  const defaults = attempt.runtimePlan?.modelProfile?.codeMode?.defaults;
+  const model = { provider: attempt.provider, modelId: attempt.modelId };
+  // Flush admission runs before planning. Participants also need the owner's
+  // activation decision because their own prepared controls are always off.
+  const activeOwnerConfig = () => {
+    const resolved = resolveCodeModeConfig(config, agentId, model, defaults);
+    const enabled = attempt.codeModeOverride ?? resolved.enabled;
+    return isCodeModeEngagedForModel({ enabled }, attempt.model) ? resolved : undefined;
+  };
+  let budget: ReturnType<typeof projectCodeModeExecBudget> | undefined;
+  if (
+    !participationCeiling &&
+    prepared?.codeModeControlsEnabled !== false &&
+    hasCodeModeExecBudgetOverrides(defaults)
+  ) {
+    const active = prepared?.codeModeConfig ?? activeOwnerConfig();
+    if (active) {
+      const current = projectCodeModeExecBudget(active);
+      const base = projectCodeModeExecBudget(resolveCodeModeConfig(config, agentId, model));
+      if (current.some((value, index) => value !== base[index])) {
+        budget = current;
+      }
+    }
+  }
+  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, budget);
+  if (!participationCeiling || (!activeOwnerConfig() && hasPin(shared))) {
     return shared;
   }
-  const codeMode = resolveCodeModeConfig(
-    attempt.config,
-    agentId,
-    { provider: attempt.provider, modelId: attempt.modelId },
-    attempt.runtimePlan?.modelProfile?.codeMode?.defaults,
-  );
-  const usesCodeMode = isCodeModeEngagedForModel(
-    { enabled: attempt.codeModeOverride ?? codeMode.enabled },
-    attempt.model,
-  );
-  return !usesCodeMode && hasPin(shared)
-    ? shared
-    : resolveSessionToolPolicyDigest(
-        attempt.config,
-        agentId,
-        attempt.toolBindings,
-        participationCeiling,
-      );
+  return resolveSessionToolPolicyDigest(config, agentId, toolBindings, participationCeiling);
 }

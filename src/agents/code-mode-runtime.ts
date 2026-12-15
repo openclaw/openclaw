@@ -49,6 +49,14 @@ export type CodeModeHeadlessResult =
 
 type CodeModeOptions = Exclude<AuthoredCodeModeConfig, boolean | "auto">;
 type CodeModeLimit = Exclude<keyof CodeModeOptions, "enabled" | "executor" | "mode">;
+export type CodeModeConfigScope = "global" | "global-model" | "agent" | "agent-model";
+type CodeModeSource = CodeModeConfigScope | "profile" | "base";
+export type CodeModeLimitAdjustment = {
+  field: CodeModeLimit;
+  requested: number;
+  effective: number;
+  reason: "minimum" | "maximum" | "max-search-limit";
+};
 
 function normalizeCodeModeRawConfig(
   value: AuthoredCodeModeConfig | undefined,
@@ -63,33 +71,61 @@ export function resolveCodeModeConfig(
   config?: OpenClawConfig,
   agentId?: string,
   model?: { provider: string; modelId: string },
-  profileDefaults: Readonly<Partial<CodeModeConfig>> = BASE_CODE_MODE_DEFAULTS,
+  profileDefaults?: Readonly<Partial<CodeModeConfig>>,
+  diagnostics?: {
+    source: (field: keyof CodeModeConfig, source: CodeModeSource) => void;
+    adjustment: (adjustment: CodeModeLimitAdjustment) => void;
+  },
 ): CodeModeConfig {
-  const globalRaw: CodeModeOptions = normalizeCodeModeRawConfig(config?.tools?.codeMode) ?? {
-    enabled: profileDefaults.enabled ?? BASE_CODE_MODE_DEFAULTS.enabled,
-  };
+  const globalRaw = normalizeCodeModeRawConfig(config?.tools?.codeMode);
   const agent = config && agentId ? resolveAgentConfig(config, agentId) : undefined;
   const agentRaw = normalizeCodeModeRawConfig(agent?.tools?.codeMode);
   const raw = { ...globalRaw, ...agentRaw };
   const key = model
     ? normalizeAgentModelRefForConfig(modelKey(model.provider, model.modelId))
     : undefined;
-  const limit = (field: CodeModeLimit, min: number, max: number) =>
-    clampNumber(
-      asPositiveInteger(raw[field]) ?? profileDefaults[field] ?? BASE_CODE_MODE_DEFAULTS[field],
-      min,
-      max,
-    );
+  // Record the winning branch even when an override repeats the inherited value.
+  function select<T>(field: keyof CodeModeConfig, source: CodeModeSource, value: T): T {
+    if (value !== undefined) {
+      diagnostics?.source(field, source);
+    }
+    return value;
+  }
+  const defaults = <K extends keyof CodeModeConfig>(field: K): CodeModeConfig[K] =>
+    select(field, "profile", profileDefaults?.[field]) ??
+    select(field, "base", BASE_CODE_MODE_DEFAULTS[field]);
+  const configured = <T>(field: keyof CodeModeConfig, value: T) =>
+    select(field, agentRaw?.[field] === undefined ? "global" : "agent", value);
+  const limit = (field: CodeModeLimit, min: number, max: number) => {
+    const requested = configured(field, asPositiveInteger(raw[field])) ?? defaults(field);
+    const effective = clampNumber(requested, min, max);
+    if (effective !== requested) {
+      const ceiling = field === "searchDefaultLimit" ? "max-search-limit" : "maximum";
+      diagnostics?.adjustment({
+        field,
+        requested,
+        effective,
+        reason: requested < min ? "minimum" : ceiling,
+      });
+    }
+    return effective;
+  };
   const maxSearchLimit = limit("maxSearchLimit", 1, 50);
   return {
     enabled:
-      (key ? agent?.models?.[key]?.codeMode : undefined) ??
-      agentRaw?.enabled ??
-      (key ? config?.agents?.defaults?.models?.[key]?.codeMode : undefined) ??
-      globalRaw.enabled ??
-      false,
-    executor: raw.executor ?? profileDefaults.executor ?? BASE_CODE_MODE_DEFAULTS.executor,
-    mode: profileDefaults.mode ?? BASE_CODE_MODE_DEFAULTS.mode,
+      select("enabled", "agent-model", key ? agent?.models?.[key]?.codeMode : undefined) ??
+      select("enabled", "agent", agentRaw?.enabled) ??
+      select(
+        "enabled",
+        "global-model",
+        key ? config?.agents?.defaults?.models?.[key]?.codeMode : undefined,
+      ) ??
+      // A global options object stages limits with activation off. Agent options inherit it.
+      (globalRaw ? select("enabled", "global", globalRaw.enabled ?? false) : defaults("enabled")),
+    executor: configured("executor", raw.executor) ?? defaults("executor"),
+    mode:
+      configured("mode", raw.mode === BASE_CODE_MODE_DEFAULTS.mode ? raw.mode : undefined) ??
+      defaults("mode"),
     timeoutMs: limit("timeoutMs", 100, 60_000),
     memoryLimitBytes: limit("memoryLimitBytes", 1024 * 1024, 1024 * 1024 * 1024),
     maxOutputBytes: limit("maxOutputBytes", 1024, 10 * 1024 * 1024),
@@ -113,6 +149,35 @@ export function isCodeModeEngagedForModel(
       ? (model.compat as { codeMode?: unknown })
       : undefined;
   return compat?.codeMode === "preferred";
+}
+
+const EXEC_BUDGET_FIELDS = [
+  "timeoutMs",
+  "maxOutputBytes",
+  "memoryLimitBytes",
+  "maxSnapshotBytes",
+] as const;
+
+export function hasCodeModeExecBudgetOverrides(defaults?: Readonly<Partial<CodeModeConfig>>) {
+  if (!defaults) {
+    return false;
+  }
+  return EXEC_BUDGET_FIELDS.some((field) => {
+    const value = defaults[field];
+    return value !== undefined && value !== BASE_CODE_MODE_DEFAULTS[field];
+  });
+}
+
+// The session pin and the exec description must agree on the visible limits.
+// Either inbox bound can win after applying the agent's own settings.
+export function projectCodeModeExecBudget(
+  config: Pick<CodeModeConfig, (typeof EXEC_BUDGET_FIELDS)[number]>,
+) {
+  return [
+    config.timeoutMs,
+    config.maxOutputBytes,
+    Math.min(config.memoryLimitBytes, config.maxSnapshotBytes),
+  ] as const;
 }
 
 export function toToolSearchConfig(config: CodeModeConfig): ToolSearchConfig {
