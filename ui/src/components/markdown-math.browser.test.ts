@@ -322,6 +322,21 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(signInView).toEqual([true, true]);
   });
 
+  it("reveals a base and its single script without selecting the whole equation", async () => {
+    for (const content of [String.raw`\(x^2+\text{suffix}\)`, String.raw`\(x_2+\text{suffix}\)`]) {
+      const host = mount(content);
+      await typeset(host);
+      const search = compileTranscriptSearch("x 2");
+      expect(search.matches!({ role: "assistant", content })).toBe(true);
+      const matcher = search.highlightMatcher!;
+      expect(matcher.firstMatch(host)?.range.toString()).toBe("x2");
+      expect(matcher.matchBlock(host).nodes.map(({ node }) => node.textContent)).toEqual([
+        "x",
+        "2",
+      ]);
+    }
+  });
+
   it("finds displayed unary signs without joining binary operators", async () => {
     await loadMarkdownMath();
     for (const [source, query] of [

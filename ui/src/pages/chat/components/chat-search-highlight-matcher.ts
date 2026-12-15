@@ -166,7 +166,9 @@ function readBlock(
       append(
         node instanceof Element && node.localName === "br"
           ? "\n"
-          : node instanceof HTMLElement && node.classList.contains("mspace")
+          : node instanceof HTMLElement &&
+              (node.classList.contains("mspace") ||
+                node.matches(".msupsub > .vlist-t > .vlist-r:first-child > .vlist > :only-child"))
             ? " "
             : IMAGE_BARRIER,
       );

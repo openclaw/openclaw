@@ -1,5 +1,6 @@
 import { onSettled } from "solid-js";
 import {
+  type InlineScrollTarget,
   revealInlineInScrollRegion,
   revealInScrollRegion,
 } from "../../../components/scroll-state.ts";
@@ -13,6 +14,38 @@ import { SearchTablePans } from "./chat-search-table-pans.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+
+function revealSearchTarget(
+  region: Element,
+  first: InlineScrollTarget,
+  others?: readonly InlineScrollTarget[],
+) {
+  if (others?.length) {
+    let { left, right } = first.getBoundingClientRect();
+    for (const target of others) {
+      const rect = target.getBoundingClientRect();
+      left = Math.min(left, rect.left);
+      right = Math.max(right, rect.right);
+    }
+    const style = getComputedStyle(region);
+    const viewportLeft = region.getBoundingClientRect().left + region.clientLeft;
+    const start = viewportLeft + (Number.parseFloat(style.scrollPaddingLeft) || 0);
+    const end =
+      viewportLeft + region.clientWidth - (Number.parseFloat(style.scrollPaddingRight) || 0);
+    const offset = region.scrollLeft;
+    const extent = region.scrollWidth - region.clientWidth;
+    const rtl = style.direction === "rtl";
+    const min = Math.ceil(Math.max(rtl ? -extent : 0, offset + right - end));
+    const max = Math.floor(Math.min(rtl ? 0 : extent, offset + left - start));
+    if (min <= max) {
+      if (offset < min || offset > max) {
+        region.scrollLeft = Math.max(min, Math.min(max, offset));
+      }
+      return;
+    }
+  }
+  revealInlineInScrollRegion(region, first);
+}
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
   const tablePans = new SearchTablePans();
@@ -158,7 +191,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       const otherTargets = otherMathClips
                         ?.filter((part) => region.contains(part.clip))
                         .map((part) => part.inlineTarget ?? part.range);
-                      revealInlineInScrollRegion(region, inlineTarget, otherTargets);
+                      revealSearchTarget(region, inlineTarget, otherTargets);
                       if (
                         region instanceof HTMLElement &&
                         region.scrollHeight > region.clientHeight
