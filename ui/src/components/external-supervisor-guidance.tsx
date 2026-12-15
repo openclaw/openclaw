@@ -1,7 +1,10 @@
 import { Show } from "solid-js";
 import type { ExternalSupervisorGuidance as Guidance } from "../api/types.ts";
-import { t } from "../lib/reactive/i18n.ts";
+import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { CopyButton } from "./solid/copy-button.tsx";
+
+registerEnglishCatalog(registerUpdateActionsEnglish);
 
 type Props = { guidance: Guidance | null };
 

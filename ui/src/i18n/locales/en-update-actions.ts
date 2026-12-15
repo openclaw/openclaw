@@ -152,7 +152,11 @@ const enUpdateActions = {
       submit: "Report failure",
       cancel: "Cancel",
     },
-    externalSupervisor: en.updates.externalSupervisor,
+    externalSupervisor: {
+      managedBy: "Managed by {name}.",
+      runFrom: "Run from: {location}",
+      copyCommand: "Copy update command",
+    },
     failureReasons: en.updates.failureReasons,
     failedAtStep: en.updates.failedAtStep,
   },

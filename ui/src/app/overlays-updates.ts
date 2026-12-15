@@ -26,6 +26,7 @@ import {
   projectUpdateRunFailure,
   resolveUnknownUpdateOutcomeBanner,
   resolveUpdateStatusBanner,
+  resolveUpdateStatusCheckBanner,
   type UpdateRestartStatusResponse,
   type UpdateRunResponse,
   type UpdateFailureTriage,
@@ -37,7 +38,6 @@ import {
   projectUpdateAvailableEvent,
   resolveHeldUpdateCampaignId,
 } from "./update-schedule-projection.ts";
-import { projectUpdateStatusReadError } from "./update-status-read-error.ts";
 
 export type ApplicationUpdateOverlayHooks = {
   connectionBootstrap?: ConnectionBootstrapCoordinator;
@@ -372,11 +372,21 @@ export function createApplicationUpdateOverlays(
     },
     onStatus: applyUpdateStatusResponse,
     onError: (error, mode) => {
-      const update = projectUpdateStatusReadError(snapshot, error, mode);
-      if (!update) {
+      const externalSupervisorGuidance =
+        error === null ? snapshot.externalSupervisorGuidance : null;
+      const updateStatusCheckBanner =
+        mode === "completion" && snapshot.updateStatusCheckBanner?.mode === "manual"
+          ? snapshot.updateStatusCheckBanner
+          : error === null
+            ? null
+            : { ...resolveUpdateStatusCheckBanner(error), mode };
+      if (
+        externalSupervisorGuidance === snapshot.externalSupervisorGuidance &&
+        updateStatusCheckBanner === snapshot.updateStatusCheckBanner
+      ) {
         return;
       }
-      snapshot = { ...snapshot, ...update };
+      snapshot = { ...snapshot, externalSupervisorGuidance, updateStatusCheckBanner };
       publish();
     },
   });
