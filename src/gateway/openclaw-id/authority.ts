@@ -23,6 +23,7 @@ import {
   registerInvite,
   ROOT_EPOCH,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import { verifyBinding } from "./binding-check.js";
@@ -566,7 +567,7 @@ export function createOpenClawIdAuthority(
     ...createTokenBindingOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
-    resetImpact() {
+    resetImpact(scheduledWorkImpact?: ScheduledWorkImpact) {
       return serialize(async () => {
         if (!loading) {
           return {
@@ -577,7 +578,7 @@ export function createOpenClawIdAuthority(
         }
         await loading;
         assertReadable();
-        return resetImpact(record, nowSeconds());
+        return resetImpact(record, nowSeconds(), scheduledWorkImpact);
       });
     },
     ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),

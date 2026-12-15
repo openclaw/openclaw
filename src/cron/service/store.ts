@@ -95,6 +95,12 @@ function isValidatedCronJob(
   return getInvalidPersistedCronJobReason(value) === null;
 }
 
+export function hasCurrentCronStore(state: CronServiceState): boolean {
+  return (
+    loadedCronStoreRevisions.get(state)?.revision === getCronJobsStoreRevision(state.deps.storeKey)
+  );
+}
+
 export async function ensureLoaded(
   state: CronServiceState,
   opts?: {

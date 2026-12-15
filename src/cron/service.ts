@@ -6,6 +6,10 @@ import type {
 } from "./service-contract.js";
 import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
+import {
+  countOpenClawIdJobs,
+  type OpenClawIdScheduleLineage,
+} from "./service/openclaw-id-impact.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
 import * as mutationOps from "./service/ops-mutations.js";
@@ -23,6 +27,7 @@ import {
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
+import { hasCurrentCronStore } from "./service/store.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
 
@@ -216,6 +221,13 @@ export class CronService implements CronServiceContract {
 
   getStoreKey() {
     return this.state.deps.storeKey;
+  }
+
+  openClawIdResetImpact(lineage: OpenClawIdScheduleLineage) {
+    const { store, stopped } = this.state;
+    return store && !stopped && hasCurrentCronStore(this.state)
+      ? countOpenClawIdJobs(store.jobs, lineage)
+      : null;
   }
 
   getLoadedJobs(): readonly CronStoredJob[] | undefined {

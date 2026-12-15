@@ -187,6 +187,9 @@ export function createLazyGatewayCronState(
     acceptsScriptPayload(job, script) {
       return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
     },
+    openClawIdResetImpact(lineage) {
+      return loaded?.cron.openClawIdResetImpact?.(lineage) ?? null;
+    },
     getLoadedJobs() {
       return loaded?.cron.getLoadedJobs();
     },

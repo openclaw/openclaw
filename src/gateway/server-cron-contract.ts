@@ -1,11 +1,13 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronJobScratchState, CronJobScratchWriteResult } from "../cron/scratch-contract.js";
 import type { CronServiceContract } from "../cron/service-contract.js";
+import type { ScheduledWorkImpact } from "../cron/service/openclaw-id-impact.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import type { CronExitWatchers } from "./cron-exit-watchers.js";
 
 export type GatewayCronServiceContract = CronServiceContract & {
+  openClawIdResetImpact?: ScheduledWorkImpact;
   getLoadedJobs(): readonly CronStoredJob[] | undefined;
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
   getStoreKey?(): string;
