@@ -139,10 +139,7 @@ export async function repairOpenClawStateDatabaseIndexesForDoctor(
     await openOpenClawStateDatabaseForDoctor(options);
     return { changes: [], warnings: [] };
   }
-  return repairDoctorStateSchemaAsync(
-    { ...options, integrityCheck: options.integrityCheck ?? "full" },
-    "indexes",
-  );
+  return repairDoctorStateSchemaAsync(options, "indexes");
 }
 
 export async function repairOpenClawStateDatabaseReadabilityForDoctor(

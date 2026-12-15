@@ -152,10 +152,7 @@ async function readConfigIdentity(configPath: string): Promise<Receipt["configId
     : null;
 }
 
-export async function updateMigrateCommand(
-  backupRoot: string,
-  options: { fullIntegrityCheck?: boolean } = {},
-): Promise<void> {
+export async function updateMigrateCommand(backupRoot: string): Promise<void> {
   const startedAtMs = Date.now();
   const measure = <T>(phase: string, run: () => T | Promise<T>) =>
     withDoctorProgress(
@@ -284,7 +281,6 @@ export async function updateMigrateCommand(
             repair: true,
             nonInteractive: true,
             workspaceSuggestions: false,
-            fullIntegrityCheck: options.fullIntegrityCheck,
           },
           undefined,
           preflight,

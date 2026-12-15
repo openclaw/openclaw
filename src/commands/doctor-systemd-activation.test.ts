@@ -11,6 +11,7 @@ import { testApi as configGuardTestApi } from "../cli/program/config-guard.js";
 import * as serviceInstallation from "../cli/run-main-service-installation.js";
 import { createGatewayDispatchStartupTrace } from "../cli/startup-trace.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import { runDoctorHealthFlow } from "../flows/doctor-health.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
@@ -192,6 +193,28 @@ test("backs up and migrates a managed activation, preserving data and skipping r
     expect(
       runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Systemd activation:")),
     ).toHaveLength(1);
+  });
+});
+
+test("an update's Doctor pass migrates live stores without scanning them", async () => {
+  await fixture(async (pathname, home) => {
+    const scans = await recordIntegrityScans(home);
+    // The options update-command-migrate and the migrated-finalize worker pass.
+    await runDoctorHealthFlow(runtime, {
+      repair: true,
+      nonInteractive: true,
+      workspaceSuggestions: false,
+    });
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
   });
 });
 

@@ -118,7 +118,7 @@ async function readSourceSnapshot(params: {
       {
         operationLabel: "state-migration.shared-auth-source-read",
         repairAdmission: {
-          integrityCheck: params.integrityCheck ?? "quick",
+          integrityCheck: params.integrityCheck,
           integrityTables: SOURCE_AUTH_TABLES,
         },
       },
@@ -459,7 +459,7 @@ async function cleanupSourceRows(params: {
       {
         operationLabel: "state-migration.shared-auth-cleanup",
         repairAdmission: {
-          integrityCheck: params.integrityCheck ?? "quick",
+          integrityCheck: params.integrityCheck,
           integrityTables: SOURCE_AUTH_TABLES,
         },
       },

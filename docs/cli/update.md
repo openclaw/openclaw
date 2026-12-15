@@ -875,7 +875,9 @@ work, and retained generations. See
 for retention, cleanup warnings, and legacy recovery distinctions.
 
 Candidate SQLite migrations use whole-database `quick_check`, full integrity
-checks of rewritten or re-indexed tables, and foreign-key checks by default. Agent
+checks of rewritten or re-indexed tables, and foreign-key checks by default.
+These checks run on candidate copies; an update, including its Doctor pass,
+never integrity-scans a live database. Run `openclaw doctor` for that. Agent
 database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
@@ -1104,7 +1106,7 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | `--yes`                                          | Skip confirmation prompts (for example downgrade confirmation).                                                                                                                                                                                                                                                                                                                                  |
 | `--reapply-local-overrides`                      | Replay trusted packaged code edits on the first forward package-to-dev switch. Other prepared-release updates require [manual replay](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                          |
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
-| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                              |
+| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`, where it applies to copies only; `update wizard` follows the selected update path.                                                                                                                             |
 
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,

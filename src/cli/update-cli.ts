@@ -465,15 +465,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       .description(`Internal externally supervised update ${action}`)
       .requiredOption("--backup-root <path>", "Absolute recovery artifact prefix")
       .action(
-        createUpdateLeafAction(async (opts, command) => {
+        createUpdateLeafAction(async (opts) => {
           const { updateMigrateCommand, updateRestoreCommand, updateFinishCommand } =
             await import("./update-cli/update-command-migrate.js");
           if (action === "migrate") {
-            await updateMigrateCommand(requiredUpdateLeafString(opts, "backupRoot"), {
-              fullIntegrityCheck: Boolean(
-                inheritOptionFromParent<boolean>(command, "fullIntegrityCheck"),
-              ),
-            });
+            await updateMigrateCommand(requiredUpdateLeafString(opts, "backupRoot"));
             return;
           }
           const execute = {
