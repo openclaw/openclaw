@@ -609,8 +609,8 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
-      sessionSignIn ? undefined : ownerNotice ? routeIncident.signature : ownerSignature,
+      params.previousAlertNotDelivered && (!sessionSignIn || previousSignature === ownerSignature),
+      ownerNotice ? routeIncident.signature : ownerSignature,
     );
     if (!notification) {
       return;

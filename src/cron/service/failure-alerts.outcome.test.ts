@@ -239,6 +239,60 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
+  it.each(["unknown", "not-delivered"] as const)(
+    "keeps a v2026.12.12 sign-in incident quiet without authorizing a retry (%s)",
+    async (status) => {
+      const store = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = "ops";
+      job.owner = undefined;
+      job.sessionKey = undefined;
+      job.failureAlert = undefined;
+      job.delivery = { mode: "none" };
+      job.state.lastFailureAlertAtMs = dueAt;
+      job.state.lastFailureNotificationDeliveryStatus = status;
+      job.state.failureAlertIncident = {
+        scope: "run",
+        signature: "e11d32190c9a7543eef517ef6543a3e60e022fa6f224c81acb05580bdad4477e",
+      };
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      const send = vi.fn<SendCronFailureAlert>(async () => {});
+      let now = dueAt;
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      state.deps.cronConfig = undefined;
+      state.deps.resolveSessionEventTarget = () => ({
+        agentId: "ops",
+        sessionKey: "agent:ops:main",
+      });
+      for (const hours of [2, 24]) {
+        now = dueAt + hours * 3_600_000;
+        const current = (await loadCronStore(store.storePath)).jobs[0]!;
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            jobId: job.id,
+            job: current,
+            activeJobMarker: markCronJobActive(job.id),
+            ...authorCronRunCompletion(current, {
+              status: "error",
+              error: "Sign in again",
+              errorClassification: { kind: "reason" as const, reason: "auth" as const },
+            }),
+            startedAt: now,
+            endedAt: now + 10,
+          },
+        ]);
+        expect(send).not.toHaveBeenCalled();
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(hours === 2 ? 0 : 1);
+        const saved = (await loadCronStore(store.storePath)).jobs[0]!;
+        expect(saved.state.lastFailureAlertAtMs).toBe(hours === 2 ? dueAt : now);
+      }
+    },
+  );
+
   it.each(["agent", "main session"])(
     "does not move a failed sign-in notice to a different %s",
     async (change) => {
