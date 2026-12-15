@@ -428,7 +428,8 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   const unit = parseKeyValueOutput(result.stdout, "=");
   const unitPath = unit.fragmentpath;
-  const retained = unit.substate === "running" ? "running" : "kept";
+  const pid = parseStrictPositiveInteger(unit.mainpid);
+  const retained = unit.substate === "running" || pid ? "running" : "kept";
   if (!unitPath && retained !== "running") {
     return undefined;
   }
@@ -528,7 +529,6 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   let startedAt: number | undefined;
   if (unit.activestate !== "inactive") {
-    const pid = parseStrictPositiveInteger(unit.mainpid);
     const launch =
       pid && (await fs.readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined));
     if (!launch) {
