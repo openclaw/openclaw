@@ -187,7 +187,7 @@ export function resolveUltrafastFallback(params: {
     return undefined;
   }
   const policy = resolveProviderPolicySurface(model.provider, { config: params.config });
-  if (!policy?.resolveServiceTiers && !policy?.resolveFastModeSupport) {
+  if (!policy?.resolveServiceTiers) {
     return undefined;
   }
   const context: ProviderFastModePolicyContext = {
@@ -199,7 +199,7 @@ export function resolveUltrafastFallback(params: {
         ? model.compat.supportedServiceTiers
         : undefined,
   };
-  const tiers = policy.resolveServiceTiers ? policy.resolveServiceTiers(context) : [];
+  const tiers = policy.resolveServiceTiers(context);
   if (!tiers || tiers.includes("ultrafast")) {
     return undefined;
   }

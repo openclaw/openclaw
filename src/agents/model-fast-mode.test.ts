@@ -292,16 +292,16 @@ describe("Ultrafast fallback", () => {
     ["OpenAI with Ultrafast", platform(["default", "priority", "ultrafast"]), "api_key", undefined],
     ["OpenAI with unknown tiers", platform(), "api_key", undefined],
     [
-      "Google with Fast",
+      "Google without declared tiers",
       model("google", "google-interactions", "https://generativelanguage.googleapis.com"),
       "api_key",
-      "fast",
+      undefined,
     ],
     [
-      "Anthropic without Fast",
+      "Anthropic without declared tiers",
       model("anthropic", "anthropic-messages", "https://api.anthropic.com"),
       "oauth",
-      "standard",
+      undefined,
     ],
     [
       "a provider without speed policy",
@@ -323,7 +323,7 @@ describe("Ultrafast fallback", () => {
   it("keeps an explicitly configured service tier", () => {
     expect(
       resolveUltrafastFallback({
-        model: model("google", "google-interactions", "https://generativelanguage.googleapis.com"),
+        model: platform(["default", "priority"]),
         runtimeId: "openclaw",
         params: { serviceTier: "flex" },
         authMode: "api_key",
