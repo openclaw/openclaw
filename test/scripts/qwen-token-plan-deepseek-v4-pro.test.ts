@@ -8,7 +8,11 @@ import { prepareCandidateModelProfile } from "../../src/agents/model-profile-sel
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
-import { isProviderThinkLevel, type ThinkLevel } from "../../src/auto-reply/thinking.shared.js";
+import {
+  isProviderThinkLevel,
+  type ThinkingCatalogEntry,
+  type ThinkLevel,
+} from "../../src/auto-reply/thinking.shared.js";
 import type { StreamFn } from "../../src/plugin-sdk/agent-core.js";
 import * as providerThinking from "../../src/plugins/provider-thinking.js";
 import type { ProviderThinkingRegistry } from "../../src/plugins/provider-thinking.types.js";
@@ -67,7 +71,7 @@ function prepare(candidate: Model) {
 }
 
 function select(
-  candidate: Model,
+  candidate: ThinkingCatalogEntry,
   preparedModelProfile: PreparedCandidateModelProfile | undefined,
   level?: ThinkLevel,
 ) {
@@ -104,7 +108,7 @@ async function request(
   candidate: Model<"openai-completions">,
   level?: ThinkLevel,
 ) {
-  if (level !== undefined && !isProviderThinkLevel(level)) {
+  if (level !== undefined && (!isProviderThinkLevel(level) || level === "adaptive")) {
     throw new Error(`Expected a transport thinking level, received ${level}`);
   }
   let payload: Record<string, unknown> | undefined;
@@ -237,10 +241,12 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
   });
 
   it("retains explicit catalog authority over a matching prepared profile", async () => {
-    const candidate = model({
+    const candidate = model();
+    const row: ThinkingCatalogEntry = {
+      ...candidate,
       compat: { defaultThinkingLevel: "off", thinkingLevels: ["off", "low", "high", "max"] },
-    });
-    const selected = select(candidate, prepare(candidate));
+    };
+    const selected = select(row, prepare(candidate));
     expect(selected).toEqual({ requestedLevel: "off", level: "off", supported: true });
     const payload = await request(hook, candidate, selected.level);
     expect(payload).toHaveProperty("enable_thinking", false);
