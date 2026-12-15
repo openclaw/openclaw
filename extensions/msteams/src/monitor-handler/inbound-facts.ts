@@ -37,8 +37,6 @@ function extractTextFromHtmlAttachments(
     }
     const source = htmlCommandSourceToPlainText(
       replaceChannelCommandSource(
-        // Teams emoji sprites are message text: keep their alt text when the
-        // media reference is discarded so emoji-only messages stay deliverable.
         normalizeMSTeamsCommandSource(replaceTeamsEmojiSpriteImagesWithAltText(raw), activity, {
           preserveHtml: true,
         }),
@@ -65,7 +63,6 @@ export async function prepareMSTeamsDebounceEntry(params: {
     ? activity.attachments
     : [];
   const rawText = activity.text?.trim() ?? "";
-  // Normalize mention markup before decoding so literally typed <at> tags survive.
   const htmlSource = rawText ? undefined : extractTextFromHtmlAttachments(attachments, activity);
   const commandSource = rawText
     ? normalizeMSTeamsCommandSource(rawText, activity)
@@ -100,7 +97,6 @@ export async function prepareMSTeamsDebounceEntry(params: {
   };
 }
 
-/** Proactive sends replay this reference, so every inbound owner stores the same shape. */
 export function buildMSTeamsConversationReference(
   activity: MSTeamsTurnContext["activity"],
   threadId?: string,
@@ -110,8 +106,6 @@ export function buildMSTeamsConversationReference(
   const clientInfo = activity.entities?.find((entity) => entity.type === "clientInfo") as
     | { timezone?: string }
     | undefined;
-  // Proactive sends require the tenant and normalized regional service URL
-  // captured from the original Bot Framework activity.
   const tenantId = activity.channelData?.tenant?.id ?? conversation?.tenantId;
   const aadObjectId = from?.aadObjectId;
   const serviceUrl = tryNormalizeBotFrameworkServiceUrl(activity.serviceUrl);
@@ -164,7 +158,6 @@ export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
     teamId,
     graphChannelId: activity.channelData?.channel?.id?.trim() || conversationId,
     threadId,
-    // Pending history must follow the channel thread through recording, reads, and cleanup.
     historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
     conversationRef,
   };

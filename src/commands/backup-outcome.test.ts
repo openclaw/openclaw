@@ -123,7 +123,6 @@ it.each(["accepted", "reply-lost", "refused"])(
     const owner = stateOwner.captureGatewayStateOwner(databasePath)!;
     const before = outcome === "refused" ? await fs.readFile(databasePath) : undefined;
     expect(await readBackupRuns(process.env)).toEqual([]);
-    // Model a CLI process without hiding the real lock or the Gateway's owner guard.
     vi.spyOn(stateOwner, "captureGatewayStateOwner").mockReturnValueOnce(undefined);
     transport.call.mockImplementation(async (options: CallGatewayOptions) => {
       expect(options).toMatchObject({

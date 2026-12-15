@@ -33,7 +33,6 @@ import {
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
 
-/** Materialize one visible agent final before its Gateway run releases custody. */
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
@@ -205,7 +204,6 @@ export async function finalizeAgentRunMedia(
         if (!rewritten) {
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
-        // Committed transcript references own their artifacts even if this run is then revoked.
         retained = true;
         if (
           content.some(

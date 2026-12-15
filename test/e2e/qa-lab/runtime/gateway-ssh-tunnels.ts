@@ -1,4 +1,3 @@
-// Real OpenSSH and Gateway status proof for the SSH tunnel fallback path.
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -94,9 +93,7 @@ async function resolveBinary(candidates: readonly string[], label: string): Prom
     try {
       await fs.access(candidate);
       return candidate;
-    } catch {
-      // Keep checking trusted system locations.
-    }
+    } catch {}
   }
   throw new Error(`missing required system OpenSSH ${label}`);
 }
@@ -239,7 +236,6 @@ async function startIsolatedSshd(
       "KbdInteractiveAuthentication no",
       "PermitEmptyPasswords no",
       "PermitRootLogin prohibit-password",
-      // Testbox runner accounts are password-locked; PAM still permits generated-key auth.
       "UsePAM yes",
       "StrictModes no",
       "AllowTcpForwarding yes",
@@ -283,7 +279,6 @@ async function startIsolatedSshd(
     stopPromise ??= (async () => {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
-        // Escalation never settles cleanup: retain the controller's one exit completion.
         const escalation = setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null) {
             child.kill("SIGKILL");
@@ -562,7 +557,6 @@ export async function runGatewaySshTunnels(
         ? async () => {
             await fs.writeFile(fixtureReadyPath, "ready\n", "utf8");
             process.stdout.write(`${sshTrustPreparedMarker}\n`);
-            // The parent's open pipe keeps this fixture alive until its deliberate SIGKILL.
             process.stdin.resume();
             await finished(process.stdin);
             throw new Error("Gateway SSH tunnel fixture lost its parent before termination");

@@ -62,7 +62,6 @@ import {
 } from "./doctor-update-schema-guard.js";
 
 beforeEach(() => {
-  // Exact 2026.9.2 package caller arguments; plugin deferral does not identify the schema phase.
   for (const [key, value] of Object.entries(
     buildUpdateDoctorEnv({
       allowGatewayServiceRepair: false,
@@ -133,7 +132,6 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     [process.env.NODE_OPTIONS, handoff.nodeOption].filter(Boolean).join(" "),
   );
   handoff.assertPath();
-  // The guard's install discovery sees an isolated package, not the test checkout.
   const root = path.join(resolveStateDir(), "npm", "candidate");
   fs.mkdirSync(root, { recursive: true });
   writeFixtureJsonSync(path.join(root, "package.json"), { name: "openclaw", version: VERSION });
@@ -434,8 +432,6 @@ it("retains a verified canonical backup before permitting the normal schema migr
             }),
           ]);
           await migrateAgent(f.pathname, state.env);
-          // A current maintenance owner may publish a same-version rebuilt image
-          // after migration; the old backup cannot fence unrelated later repairs.
           await withAgentDatabaseMaintenanceLease({ env: state.env }, async (lease) => {
             const before = fs.statSync(f.pathname);
             replaceFileAtomicSync({
@@ -572,8 +568,6 @@ it("refuses early unregistered WAL state and admits post-core repair after verif
         INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
           VALUES ('upgrade-proof','wal-only','{"durable":true}',NULL,8);`);
     expect(fs.statSync(`${pathname}-wal`).size).toBeGreaterThan(32);
-    // Online SQLite readers can update SHM read marks; DB/WAL/config are the
-    // durable input bytes, and the WAL-only row below must remain readable.
     const expectUnchanged = captureBytes([pathname, `${pathname}-wal`, state.configPath]);
     const schemas = await prepareDoctorDatabasePreflight();
     await expect(guardUpdateDoctorSchemaUpgrade({ schemas })).rejects.toThrow(
@@ -664,7 +658,6 @@ it.each([false, true])(
       expect(create).not.toHaveBeenCalled();
       expect(onVerifiedBackup).not.toHaveBeenCalled();
       expectUnchanged();
-      // A diagnostic success is not authority for the subsequent live migration.
       await expect(guardUpdateDoctorSchemaUpgrade({ schemas: f.schemas })).rejects.toMatchObject({
         code: "update-schema-bump-unfenced",
       });

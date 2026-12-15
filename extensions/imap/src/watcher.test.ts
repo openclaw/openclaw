@@ -152,8 +152,6 @@ describe("IMAP watcher protocol boundary", () => {
     mailboxOpenSpy.mockImplementationOnce(async function (this: ImapFlow, ...args) {
       mailboxOpenSpy.mockRestore();
       const mailbox = await this.mailboxOpen(...args);
-      // Complete the real EXAMINE before delivering a new EXISTS, then let the
-      // watcher choose the sequence number from the observed mailbox count.
       const changed = once(this, "exists");
       fixture.messages.push(...existingMail([9010]));
       fixture.announce();
@@ -192,8 +190,6 @@ describe("IMAP watcher protocol boundary", () => {
     releaseFetch();
     await startup;
     expect(await state.cursors.lookup("inbox")).toMatchObject({ lastSeenUid: 9007 });
-    // EXISTS arrived before the watcher registered its listener; the owned
-    // reconciliation job must still find mail beyond the saved watermark.
     await clock.advanceBy(20);
     await clock.advanceBy(0);
     await waitForCursor(9008);
@@ -222,9 +218,6 @@ describe("IMAP watcher protocol boundary", () => {
       const sender = retry && uid === 30 ? "blocked@evil.example" : "trusted@example.com";
       server.append(`From: ${sender}\r\nSubject: Retry ${uid}\r\n\r\nMessage ${uid}`);
     }
-    // The 60-message backlog sweep runs against real timers; under a loaded machine
-    // (shared CI runners, parallel shards) it can exceed a tight deadline, so both
-    // variants use the same margin the retry path already needed.
     await waitForCursor(61, 10_000);
     const expected = Array.from({ length: 60 }, (_, index) => index + 2).filter(
       (uid) => !retry || uid !== 30,
@@ -663,9 +656,6 @@ describe("IMAP watcher protocol boundary", () => {
     const pem = privateKey.export({ type: "pkcs8", format: "pem" });
     const sign = (raw: string, signingDomain: string) =>
       dkimSign(raw, { signatureData: [{ signingDomain, selector: "test", privateKey: pem }] });
-    // mailauth reads the folded field name as its only From header (attacker@evil.example,
-    // which the attacker's own domain signs to a DMARC pass), while mailparser skips those
-    // lines and reads the vertical-tab-spelled field below them as From: trusted@example.com
     const spoofed = [
       "From\r\n",
       ": attacker@evil.example\r\n",
@@ -720,8 +710,6 @@ describe("IMAP watcher protocol boundary", () => {
     const { authenticate: realAuthenticate, dkimSign } =
       await vi.importActual<typeof import("mailauth")>("mailauth");
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    // mailparser decodes the A-label domain to Unicode for the allowlist match, while
-    // mailauth's headerFrom keeps the punycode spelling the signature aligned with
     const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const legit = "From: trusted@xn--exmple-cua.com\r\nSubject: Payroll\r\n\r\nMail";
     vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
@@ -763,8 +751,6 @@ describe("IMAP watcher protocol boundary", () => {
     const { authenticate: realAuthenticate, dkimSign } =
       await vi.importActual<typeof import("mailauth")>("mailauth");
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    // mailparser drops the optional quotes around a plain local part, while
-    // mailauth's headerFrom keeps them, so both spellings name the same mailbox
     const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const legit = 'From: "trusted"@example.com\r\nSubject: Payroll\r\n\r\nMail';
     vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
@@ -798,8 +784,6 @@ describe("IMAP watcher protocol boundary", () => {
     const { authenticate: realAuthenticate, dkimSign } =
       await vi.importActual<typeof import("mailauth")>("mailauth");
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    // RFC 6532 allows UTF-8 in a quoted local part; mailparser drops these optional
-    // quotes too, while mailauth's headerFrom keeps them, so both spellings must match
     const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const legit = 'From: "tr\u00fcst\u00e9d"@example.com\r\nSubject: SMTPUTF8\r\n\r\nMail';
     vi.spyOn(Resolver.prototype, "resolveTxt").mockImplementation(async (domain) => {
@@ -857,7 +841,6 @@ describe("IMAP watcher protocol boundary", () => {
     const { server, context, dispatch, waitForCursor } = await startWatcher({
       omitUidNext: true,
     });
-    // mailparser rejects messages with more than 9,999 MIME child nodes.
     const part = "--b\r\nContent-Type: text/plain\r\n\r\nx\r\n";
     server.append(
       `From: outsider@evil.example\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary="b"\r\n\r\n${part.repeat(10_002)}--b--\r\n`,
@@ -874,7 +857,6 @@ describe("IMAP watcher protocol boundary", () => {
   it("serializes reconnect admission with later mailbox wakeups", async () => {
     const { server, state, context, dispatch, waitForCursor } = await startPollingWatcher();
     dispatch.mockImplementationOnce(async () => {
-      // Keep admission unresolved across subsequent mailbox notifications and polls.
       server.append(mailText("Later", "Mail", "Message-ID: <later@example.com>\r\n"));
       await delay(100);
       return { ok: false, reason: "Gateway temporarily unavailable" };

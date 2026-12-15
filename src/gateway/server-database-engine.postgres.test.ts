@@ -124,7 +124,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     resetConfigRuntimeState();
     await closeStateDatabaseForTest();
     try {
-      // Real agent turns also create agent namespaces; drain owners before removing either family.
       await state?.restoreEnv();
       await dropPostgresTestSchemas(client, PREFIX);
     } finally {
@@ -286,7 +285,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         await workers.store.close();
       }
       const context = captureOpenClawStateWorkerContext({ env: current.env });
-      // A captured lifetime must not re-resolve its SecretRef when a worker opens later.
       await withEnvAsync({ [DSN_ENV]: "postgresql://127.0.0.1:1/unreachable" }, async () => {
         await executeOpenClawStateWorker(context, {
           type: "machineState.write",
@@ -335,7 +333,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           if (request.method === "POST" && request.url === "/sink") {
             deliveries.push(JSON.parse(body));
             if (window === "response-lost") {
-              // The sink accepted the request; the caller receives no response or identity.
               response.destroy();
               return;
             }
@@ -416,7 +413,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       await current.writeConfig(config);
       delete instance.env.VITEST;
       delete instance.env.NODE_ENV;
-      // Preflight owns migration completion; full runtime bootstrap belongs to the real Gateways.
       const preflight = await runStartupConfigPreflight({ gateway: true, observe: false });
       try {
         expect(preflight.snapshot.valid).toBe(true);
@@ -449,7 +445,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         sessionId: "final-receipt-crash",
         updatedAt: Date.now(),
       };
-      // Seed produced output through real workers; Gateway startup owns both transport settlements.
       await replaceSessionEntry(scope, source);
       await markFinal(scope, source, payloads, context);
       const completion = resolvePendingFinalDeliveryCompletion(payloads);
@@ -534,8 +529,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       if (window !== "response-lost") {
         expect(crashed.availableAt).toEqual(expect.any(Number));
       }
-      // Advance past the persisted lease and retry deadline without rewriting custody.
-      // The heartbeat owner and its worker must observe the same epoch clock.
       gatewayPrefix[2] = createDeliveryCrashPreload({
         window,
         id: boundary.id,
@@ -695,7 +688,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     await using claims = new AsyncDisposableStack();
     claims.defer(claim.release);
     await installGatewayDatabaseEngine(snapshot);
-    // Acquisition awaits the real heartbeat worker's initial durable renewal.
     const lock = await acquireGatewayLock({
       env: current.env,
       port: claim.port,
@@ -739,7 +731,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       /postgres|connection|connect|invalid URL|ECONNREFUSED/iu,
     );
     await closeStateDatabaseForTest();
-    // A failed PG connection may persist its anchor, but must not initialize SQLite state.
     await readPostgresAnchor(current);
   });
 });

@@ -1,4 +1,3 @@
-// Telegram public-poll answer context prepared before sequentialization.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   findTelegramPollRegistryEntry,

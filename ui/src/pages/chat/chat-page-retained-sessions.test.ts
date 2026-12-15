@@ -577,7 +577,6 @@ describe("chat page retained sessions", () => {
     const paneB = expectDefined(paneFor("agent:main:b"), "retained navigation target");
     const commit = vi.fn(() => true);
     try {
-      // The router advances history before a cold route replaces the visible Chat page.
       window.history.pushState(null, "", "/sessions");
       expect(page.presented).toBe(true);
       runSessionNavigationIntent(paneB, {
@@ -613,7 +612,6 @@ describe("chat page retained sessions", () => {
         face: "chat",
         sessionKey: paneB.sessionKey,
         commit: () => {
-          // Route history advances immediately; data is still awaiting its loader.
           history.pushState(null, "", "/chat/pending-b");
           return true;
         },

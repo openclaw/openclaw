@@ -42,7 +42,6 @@ export function loadCronStoreFromDatabase(
   if (!writer) {
     rows = rows.filter((row) => !retiredIds.has(row.job_id));
   } else if (retiredIds.size > 0) {
-    // Retire generated jobs before runtime validation, including databases already
     const removed = writer.write((db) => {
       const current = loadCronRows(db, storeKey, retiredIds).filter(isRetiredCollectionReview);
       for (const row of current) {

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -310,7 +311,6 @@ it("classifies a pending batch with bounded SQL and preserves later projection c
   try {
     expectStatus(maintain(db), sessionIds);
     expect(statements.counts.status).toBe(0);
-    // Classification and queue consumption are bounded commands, not commands per session.
     expect(statements.counts.all + statements.counts.status).toBeLessThanOrEqual(16);
   } finally {
     statements.restore();
@@ -429,7 +429,6 @@ it("bounds empty-window projection probes by maintenance page, not session count
 it("limits orphan deletion per table while completing all sessions and FTS content", () => {
   const db = createDatabase();
   expectStatus(settle(db));
-  // Simulate a foreign repair that left invalid derived rows with FK enforcement disabled.
   db.exec("PRAGMA foreign_keys = OFF");
   transaction(db, () => {
     const active = db.prepare(`INSERT INTO session_transcript_active_events
@@ -491,7 +490,6 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'z-299'");
   siblingRevision.unknown = true;
   try {
-    // Mirrors the reconcile backlog loop: each pass resumes from the previous traversal.
     let traversal: TranscriptProjectionPublicationOperations["preflight"]["output"]["traversal"];
     for (let pass = 0; pass < 3; pass++) {
       const status = await drainTranscriptIndexStatus(
@@ -509,3 +507,42 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
     siblingRevision.unknown = false;
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "keeps index tracking larger than the default cache off temp files",
+  () => {
+    const db = createDatabase(path.join(tempDirs.make("index-temp-store-"), "agent.sqlite"));
+    db.exec("PRAGMA temp_store = FILE");
+    maintain(db);
+    transaction(db, () =>
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+        INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n ORDER BY i * 7919 % 40000;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+          SELECT current_session_id, session_key, 1, 1 FROM session_nodes ORDER BY rowid;`),
+    );
+    maintain(db);
+    const ids = db
+      .prepare("SELECT session_id FROM session_windows ORDER BY session_id LIMIT 128")
+      .all()
+      .map((row) => (row as { session_id: string }).session_id);
+    transaction(db, () =>
+      db
+        .prepare(
+          `DELETE FROM session_windows WHERE session_id IN (${ids.map(() => "?").join(", ")})`,
+        )
+        .run(...ids),
+    );
+    const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return fs.readlinkSync(`/proc/self/fd/${fd}`).includes("etilqs_");
+      } catch {
+        return false;
+      }
+    });
+    expect(
+      (db.prepare("PRAGMA temp.page_count").get() as { page_count: number }).page_count,
+    ).toBeGreaterThan(500);
+    expect(tempFiles).toEqual([]);
+  },
+);

@@ -38,9 +38,7 @@ export const nativeStatusCheck: HealthCheck = {
           if (isRecord(header) && typeof header.glibcVersionRuntime === "string") {
             runtime = ` (glibc ${header.glibcVersionRuntime})`;
           }
-        } catch {
-          // Runtime diagnostics must not prevent Doctor from reporting the remedy.
-        }
+        } catch {}
       }
       const baseMessage = `${library}: ${status.reason}${runtime}`;
       const remedy = linuxProcessLoadFailure

@@ -1,5 +1,3 @@
-// A session whose context engine owns its history: after a model switch rebuilds the system
-// prompt and retires an earlier prompt update, the next request must still carry the user's text.
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -21,7 +19,6 @@ const TARGET = "agent:main:engine-rebuild-target";
 const ENGINE_ID = "stored-history-engine";
 const api = "anthropic-messages";
 
-// A store-backed engine: it keeps the host's live notes but only conversation it has committed.
 const ENGINE_SOURCE = `module.exports = { id: "${ENGINE_ID}", register(api) {
   const stored = new Set();
   const key = (message) => message.role + ":" + message.timestamp;
@@ -68,7 +65,6 @@ it(
       });
     });
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-    // The engine's history legitimately differs from the host's; only the current turn is under test.
     const assertSetting = process.env.OPENCLAW_PROMPT_CACHE_ASSERT;
     process.env.OPENCLAW_PROMPT_CACHE_ASSERT = "0";
     try {

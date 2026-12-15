@@ -396,7 +396,6 @@ it.each(["main", "worker"] as const)(
         expect(JSON.stringify(history)).not.toContain("current turn");
         expect(JSON.stringify(history)).not.toContain("later turn");
         const prepared = sql.calls[0]!.mock.calls.map((call) => String(call[0]));
-        // Restoration still checks metadata locally; transcript payload hydration belongs to the worker.
         expect(prepared.some((statement) => statement.includes("event_json"))).toBe(false);
       } finally {
         sql.restore();

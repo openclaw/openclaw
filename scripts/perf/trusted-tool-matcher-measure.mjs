@@ -1,15 +1,3 @@
-// Measure real trusted-policy dispatch with 40 synthetic plugin policies.
-// Build each revision: node scripts/perf/trusted-tool-matcher-measure.mjs --build ROOT BUNDLE
-// Run: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trusted-tool-matcher-measure.mjs BUNDLE timing|allocation [2000]
-// Each bundle snapshots only trusted-tool-policy.ts; its unchanged dependencies
-// resolve from the source checkout through tsx. Keep that dependency graph fixed.
-// Half the policies match each call; all use multi-name canonical matchers.
-// Fixtures and warmup precede measurement. No session key, persistence, Gateway,
-// credentials, or provider calls are used. Keep HOME/state isolated on benchmark hosts.
-// Alternate baseline/candidate timing passes; allocation passes use 4 KiB sampling
-// including collected objects and must not supply timing/GC acceptance evidence.
-// This measures the production owner, not whole-Gateway latency. A pass fails if
-// dispatch semantics change or measured work exceeds 25 seconds; lower count if needed.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

@@ -133,7 +133,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "workspace.reconcile.patch":
             case "workspace.reconcile.diff":
             case "workspace.manifest.remote-capture":
-              // Streamed fs-safe creation owns native descriptors until cleanup settles.
               return control.runNativeSection(async () => {
                 const { executeWorkspaceManifestComputation } =
                   await import("../gateway/worker-environments/workspace-manifest-computation.runtime.js");
@@ -214,7 +213,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
     } catch (error) {
       return { ok: false, error: serializeGitWorkerFailure(error) };
     } finally {
-      // V8 retains the last successful regex input, including task-owned checkout paths.
       /(?:)/.test("");
     }
   },
@@ -229,9 +227,11 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
       }
       if (value && typeof value === "object" && "patch" in value) {
         return [
-          value.patch.buffer,
-          value.basePack.buffer,
-          ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ...new Set([
+            value.patch.buffer,
+            value.basePack.buffer,
+            ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ]),
         ];
       }
       return [];

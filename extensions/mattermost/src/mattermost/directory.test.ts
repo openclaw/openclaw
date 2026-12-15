@@ -1,4 +1,3 @@
-// Mattermost tests cover directory plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listMattermostDirectoryGroups, listMattermostDirectoryPeers } from "./directory.js";
 
@@ -145,8 +144,6 @@ describe("mattermost directory", () => {
   });
 
   it("labels public O channels as channel and private P channels as group (#95646)", async () => {
-    // A public `O` channel must NOT be keyed as `group`, otherwise a name-resolved
-    // public channel forks a phantom `group:<id>` session on outbound routing.
     const client = {
       token: "token-default",
       request: vi.fn().mockResolvedValueOnce([

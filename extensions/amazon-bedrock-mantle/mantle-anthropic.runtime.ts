@@ -1,7 +1,3 @@
-/**
- * Anthropic Messages stream adapter for Bedrock Mantle. It rewrites Mantle
- * endpoints to Anthropic-compatible URLs and adjusts thinking-token budgets.
- */
 import Anthropic from "@anthropic-ai/sdk";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -150,7 +146,6 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     };
     const adjusted = adjustMaxTokensForThinking(base.maxTokens || 0, model.maxTokens, reasoning, {
       ...thinkingBudgets,
-      // Mantle's xhigh budget is independent of a custom high budget.
       ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
     });
     const thinkingEnabled = adjusted.thinkingBudget >= 1024;

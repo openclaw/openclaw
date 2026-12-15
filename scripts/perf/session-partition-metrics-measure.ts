@@ -1,4 +1,3 @@
-// Compare identical frozen checkouts with and without partition counters; no Gateway or live state.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

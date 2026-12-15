@@ -56,7 +56,6 @@ describe("resolveRunFailoverDecision", () => {
       { failoverCode: "cli_turn_stopped", failoverReason: "unknown", profileRotated: false },
       surface("unknown"),
     ],
-    // Run-budget exhaustion stays terminal even when replay would otherwise be safe.
     [{ timedOutByRunBudget: true, promptTimeoutFallbackSafe: true }, surface("timeout")],
     [{ externalAbort: true, profileRotated: false }, surface("timeout")],
     [{ harnessOwnsTransport: true }, surface("timeout")],
@@ -100,7 +99,6 @@ describe("resolveRunFailoverDecision", () => {
       { failoverFailure: true, failoverReason: "route_unavailable", fallbackConfigured: false },
       surface("route_unavailable"),
     ],
-    // Tool execution must not trigger model/profile rotation.
     [{ terminal: timeout("tool_execution", "runtime") }, normal],
     [{ failoverFailure: true, failoverReason: "timeout", harnessOwnsTransport: true }, normal],
     [

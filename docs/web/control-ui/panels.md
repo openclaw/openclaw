@@ -48,7 +48,7 @@ Outside onboarding, this page can show at most one dismissible event chip per vi
 
 ## Home dock
 
-Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. Select the session name in the header to continue in that session’s chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
+Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. The agent's avatar and name sit at the top of the dock; select either to continue that conversation in its chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
 
 Home stays on the right and starts at 400 pixels wide. Drag its left edge, or focus the divider and use the arrow keys, to adjust it between 360 and 480 pixels. The browser remembers your choice separately from other panels. On phones, Home overlays the page as a full-width sheet without changing its saved desktop width.
 
@@ -60,7 +60,7 @@ The Home transcript leaves out participant avatars and their columns. Sender nam
 
 Your Home draft and attachments follow the conversation between the page and dock. Files still being prepared keep their progress and Remove action, and Send waits until preparation finishes.
 
-To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer. The dock also skips the temporary notices that appear when chat switches to a fallback model or returns to the selected model.
+While Home has running subagents, task progress, a goal, or pull requests, compact pills appear above the dock composer. Select a pull request to open it on GitHub. Select any other pill to open Home full page, where **Details** shows the full activity. The pills disappear when there is no current activity. The dock also skips the temporary notices that appear when chat switches to a fallback model or returns to the selected model.
 
 Opening Home does not automatically attach the current page to your messages. While the Home dock is open beside another chat, highlighting text in that chat replaces **Ask in side chat** with **Add to Home agent** in the selection popup. Add an optional comment and save it to the Home composer. Home sends the quoted passage and comment with your message; the source draft stays unchanged.
 

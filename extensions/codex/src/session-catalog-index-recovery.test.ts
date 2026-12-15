@@ -113,7 +113,6 @@ it.each([false, true])(
     const physicalPath = await compress(file);
     const readNative = vi.fn(async () => {
       const projected = await project([original]);
-      // Delete after the hydration stat snapshot, before any currency read.
       if (duringHydration) {
         await fs.unlink(physicalPath);
       }
@@ -164,7 +163,6 @@ it("publishes changed provisional rollout metadata alongside a concurrent native
       return handle;
     });
     await writeCatalogRollout(root, { ...original, cwd: "/workspace/changed" });
-    // Exercise metadata authority independently of asynchronous watcher delivery.
     const changedAt = new Date("2030-01-01T00:00:00.000Z");
     await fs.utimes(path.dirname(file), changedAt, changedAt);
     const reconciling = index.reconcile();
@@ -193,11 +191,9 @@ it("retries a failed rollout read after access recovers without a fingerprint ch
   const index = catalog(root, readNative);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   await index.initialize();
-  // Drain the startup scan before changing the rollout and arranging its read failure.
   await vi.advanceTimersByTimeAsync(0);
   await index.reconcile();
   await writeCatalogRollout(root, { ...original, cwd: "/workspace/changed" });
-  // Exercise metadata authority independently of asynchronous watcher delivery.
   const changedAt = new Date("2030-01-01T00:00:00.000Z");
   await fs.utimes(path.dirname(file), changedAt, changedAt);
   const changed = await fs.stat(file);

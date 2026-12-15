@@ -1,12 +1,7 @@
-// Gateway chat runtime projects agent events into chat/session subscriber
-// streams, lifecycle persistence, and live UI updates.
 import { performance } from "node:perf_hooks";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import {
-  projectChatErrorDetail,
-  type ChatEvent,
-} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
@@ -43,7 +38,11 @@ import type {
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
-import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
+import {
+  projectLifecycleChatErrorDetail,
+  readChatErrorKind,
+  resolveChatErrorKindFromError,
+} from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
   shouldMirrorAgentEventToHiddenSessionMessages,
@@ -76,7 +75,10 @@ import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.j
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
+import {
+  tryResolveRunLookupAgentId,
+  tryResolveSessionCompatibilityOwnerAgentId,
+} from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 import { formatForLog } from "./ws-log.js";
@@ -93,8 +95,6 @@ const CHAT_STATE_BY_TERMINAL_CLASSIFICATION = {
   cancellation: "aborted",
   failure: "error",
 } as const;
-// Canvas document retention and native Quick Chat both keep at most 32 widgets.
-// Keep the newest handles, independently of tool-progress verbosity and eviction.
 const MAX_LIVE_CANVAS_BLOCKS = 32;
 const MAX_LIVE_CANVAS_BYTES = 64 * 1024;
 
@@ -214,14 +214,29 @@ export function createAgentEventHandler({
     const chatLink = evt.contextClaimId ? undefined : chatRunState.registry.peek(evt.runId);
     const runContext = getAgentRunContext(evt.runId);
     const sessionAgentId = chatLink?.agentId ?? evt.agentId;
-    const sessionKey =
+    let sessionKey =
       chatLink?.sessionKey ??
       evt.deliverySessionKey ??
       (typeof evt.sessionKey === "string" && evt.sessionKey.trim() ? evt.sessionKey : undefined) ??
-      runContext?.sessionKey ??
-      resolveSessionKeyForRun(evt.runId, sessionAgentId ? { agentId: sessionAgentId } : undefined);
+      runContext?.sessionKey;
+    const unownedStatus =
+      evt.stream === "run_status" &&
+      sessionKey === undefined &&
+      !sessionAgentId?.trim() &&
+      !runContext &&
+      !tryResolveRunLookupAgentId(getRuntimeConfig());
+    if (sessionKey === undefined && !unownedStatus) {
+      sessionKey = resolveSessionKeyForRun(
+        evt.runId,
+        sessionAgentId ? { agentId: sessionAgentId } : undefined,
+      );
+    }
     const clientRunId = chatLink?.clientRunId ?? evt.runId;
-    const isControlUiVisible = evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true;
+    const isControlUiVisible =
+      (evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true) ||
+      (runContext?.projectNodePermissionNotices === true &&
+        evt.stream === "notice" &&
+        evt.data.kind === "permission_missing");
     const chatDelivery = sessionKey
       ? {
           sessionKey,
@@ -240,6 +255,7 @@ export function createAgentEventHandler({
       clientRunId,
       chatDelivery,
       isControlUiVisible,
+      unownedStatus,
       projectSessionLifecycle:
         evt.projectSessionLifecycle ?? runContext?.projectSessionLifecycle ?? true,
       projectSessionMessages:
@@ -352,7 +368,6 @@ export function createAgentEventHandler({
       projectSessionMessages,
       isAborted,
     } = resolveEventSession(evt);
-    // Captured now: the context clears before a held terminal publishes, under the client id.
     const notificationRun = captureNotificationRunFacts(evt.runId);
     const currentLifecycleGeneration =
       resolveActiveLifecycleGenerationForRun(evt.runId) ?? runContext?.lifecycleGeneration;
@@ -414,9 +429,6 @@ export function createAgentEventHandler({
           };
           const terminalError = terminalOutcome.error ?? evt.data.error;
           const terminalStopReason = terminalOutcome.stopReason;
-          // Timeout is a recorded classification, not event metadata: the
-          // lifecycle producer emits no errorKind, so without this the UI
-          // shows a generic "failed" while sessions.list says "timeout".
           const terminalErrorKind =
             terminalClassification === "timeout"
               ? "timeout"
@@ -425,7 +437,6 @@ export function createAgentEventHandler({
           const terminalAbortErrorMessage = readToolValidationErrorSummary(
             evt.data.toolErrorSummary,
           );
-          const terminalErrorObservation = evt.data.errorObservation;
           const terminalSuppressErrorNotice = evt.data.suppressErrorNotice === true;
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data.assistantTranscriptIdempotencyKey,
@@ -433,6 +444,25 @@ export function createAgentEventHandler({
           const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data.terminalReply);
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);
+
+          const earlySenderConnId =
+            terminalState === "error" &&
+            terminalPersistence &&
+            isControlUiVisible &&
+            chatLink?.chatSend &&
+            evt.data.executionSettled === true &&
+            !evt.replayAdmissionConflict &&
+            !opts.failureNotice &&
+            !terminalSuppressErrorNotice
+              ? chatLink.senderConnId
+              : undefined;
+          const publishAfterPersistence = (publish: () => void) => {
+            void terminalPersistence?.then(publish, publish).catch((publicationError: unknown) => {
+              logError(
+                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
+              );
+            });
+          };
 
           const readBuffer = chatRunState.captureFinalBuffer(terminalRunId);
           const run = chatRunState.runs.get(terminalRunId);
@@ -447,7 +477,7 @@ export function createAgentEventHandler({
             getSessionRowProjection,
           );
           broadcastBufferedChatDelta(terminalDelivery);
-          const publishTerminal = () => {
+          const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
@@ -471,7 +501,6 @@ export function createAgentEventHandler({
                   })
                 : undefined;
             if (terminalState !== "error") {
-              // Prepared silent output has no model text; tool-owned widgets remain visible.
               const payload = {
                 ...terminalPayload,
                 state: terminalState === "done" ? ("final" as const) : ("aborted" as const),
@@ -497,13 +526,7 @@ export function createAgentEventHandler({
               return;
             }
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
-            const errorDetail =
-              publicNotice?.source === "policy"
-                ? undefined
-                : projectChatErrorDetail(terminalErrorObservation);
-            if (publicNotice?.source === "host" && errorDetail) {
-              delete errorDetail.providerErrorMessagePreview;
-            }
+            const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
@@ -526,6 +549,28 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts.failureNotice;
             if (!failureNotice) {
+              if (targetConnIds) {
+                sendLivePayload(
+                  "agent",
+                  terminalSessionKey,
+                  {
+                    ...terminalPayload,
+                    ts: timestamp,
+                    stream: "notice",
+                    data: {
+                      phase: "chat_error",
+                      message: payload.errorMessage,
+                      error: {
+                        errorKind: payload.errorKind,
+                        errorDetail: payload.errorDetail,
+                        stopReason: payload.stopReason,
+                      },
+                    },
+                  },
+                  { ...terminalDelivery, targetConnIds },
+                );
+                return;
+              }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
               return;
             }
@@ -548,8 +593,6 @@ export function createAgentEventHandler({
               publishTerminal();
             }
           };
-          // Admit the error terminal before persistence cleanup retires its claim.
-          // The transcript barrier still checks its captured owner at actual delivery.
           const publishReplayConflictEarly =
             chatLink?.chatSend === true &&
             evt.replayAdmissionConflict === true &&
@@ -557,11 +600,10 @@ export function createAgentEventHandler({
             !opts.failureNotice &&
             !terminalSuppressErrorNotice;
           if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
-            void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
-              logError(
-                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
-              );
-            });
+            if (earlySenderConnId) {
+              publishTerminal(new Set([earlySenderConnId]));
+            }
+            publishAfterPersistence(publish);
           } else {
             publish();
           }
@@ -570,8 +612,6 @@ export function createAgentEventHandler({
     }
 
     toolEventRecipients.markFinal(evt.runId);
-    // Payload dispatch owns its chat terminal and registration until delivery
-    // settles; lifecycle observers still receive the runtime's terminal below.
     if (!replyDispatchOwnsCompletion) {
       chatRunState.clearRun(clientRunId);
       if (!evt.contextClaimId) {
@@ -611,8 +651,6 @@ export function createAgentEventHandler({
       }
     }
     if (!replyDispatchOwnsCompletion && evt.contextClaimId) {
-      // The queued write's commit guard requires this exact claim to stay active.
-      // Abort or replacement can still revoke it before the write settles.
       const clearOwnedRunContext = () =>
         clearAgentRunContext(evt.runId, evt.lifecycleGeneration, evt.contextClaimId);
       if (terminalPersistence) {
@@ -710,7 +748,6 @@ export function createAgentEventHandler({
 
   const broadcastBufferedChatDelta = (delivery: ChatDelivery) => {
     const { text, suppress } = chatRunState.resolveBuffer(delivery.clientRunId);
-    // Suppression retracts a prior visible snapshot; omission would leave stale text.
     broadcastChatDelta(delivery, suppress ? "" : text);
   };
 
@@ -762,6 +799,10 @@ export function createAgentEventHandler({
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    if (opts?.targetConnIds) {
+      broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
+      return;
+    }
     if (visible) {
       broadcast(event, payload, broadcastOpts);
       if (deliverySessionKeys?.[0]) {
@@ -860,6 +901,7 @@ export function createAgentEventHandler({
       projectSessionLifecycle,
       projectSessionMessages,
       isAborted,
+      unownedStatus,
     } = resolveEventSession(evt);
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
@@ -876,14 +918,12 @@ export function createAgentEventHandler({
       clearPendingTerminalLifecycleError(evt.runId);
     }
     const publishLifecycle = evt.admitLifecyclePublication?.() ?? true;
-    const last = agentRunSeq.get(evt.runId) ?? 0;
+    const last = unownedStatus ? 0 : (agentRunSeq.get(evt.runId) ?? 0);
     const hasSequenceGap = publishLifecycle && last > 0 && evt.seq !== last + 1;
     const isToolEvent = evt.stream === "tool";
     const isItemEvent = evt.stream === "item";
     const outputOnly = isToolEvent && evt.data.phase === "update" && evt.data.outputOnly === true;
 
-    // Include sessionKey so Control UI can filter tool streams per session.
-    // Output facts need no session lineage; sequence-gap diagnostics still carry the current parent.
     const spawnedBy =
       sessionKey && (!outputOnly || hasSequenceGap)
         ? resolveChatSessionSpawnedBy(sessionKey, getSessionRowProjection)
@@ -934,7 +974,9 @@ export function createAgentEventHandler({
         run.liveTextEpoch = {};
       }
     }
-    agentRunSeq.set(evt.runId, evt.seq);
+    if (!unownedStatus) {
+      agentRunSeq.set(evt.runId, evt.seq);
+    }
     if (evt.stream === "assistant") {
       updateRunToolErrorSummary?.({ runId: evt.runId, clientRunId, summary: undefined });
     }
@@ -948,9 +990,6 @@ export function createAgentEventHandler({
       };
     }
     if (recordsInFlightProgress && !isAborted && publishLifecycle) {
-      // Persist the client-facing identity after run/session remapping. Route
-      // changes discard transient UI rows, so history replay must use the same
-      // payload identity as live delivery or tool results cannot reconcile.
       chatRunState.recordProgressEvent(clientRunId, agentPayload, chatLink ? "full" : "summary");
     }
     if (evt.stream === "run_status" && chatLink && isControlUiVisible && sessionKey && !isAborted) {
@@ -993,7 +1032,6 @@ export function createAgentEventHandler({
       const hadRawText = Boolean(run.rawBuffer);
       const hasRawText =
         chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase) > 0;
-      // Joining a hidden run still needs the display prefix preceding its next delta.
       if (!hasAudience) {
         run.bufferIsCurrent = isCurrent;
         return;
@@ -1023,7 +1061,6 @@ export function createAgentEventHandler({
       }
     };
     if (isItemEvent) {
-      // Retract reclassified live text before publishing its commentary item.
       emitAssistantChatProjection();
     }
     if (isToolEvent) {
@@ -1040,8 +1077,6 @@ export function createAgentEventHandler({
           summary: readToolValidationErrorSummary(evt.data.toolErrorSummary),
         });
       }
-      // Flush pending assistant text before tool-start events so clients can
-      // render complete pre-tool text above tool cards (not truncated by delta throttle).
       if (toolPhase === "start" && hasAudience && chatDelivery && !isAborted) {
         broadcastBufferedChatDelta(chatDelivery);
         flushBufferedAgentDeltaIfNeeded(clientRunId);
@@ -1075,15 +1110,10 @@ export function createAgentEventHandler({
             );
           }
           const run = chatRunState.getOrCreate(clientRunId);
-          // Commit even an empty suffix: newer documents already consumed retention
-          // slots, so keeping old handles could resurrect documents Canvas pruned.
           run.canvasBlocks = blocks;
-          // Tool-only turns need the same claim retirement as buffered text.
           run.bufferIsCurrent = isCurrent;
         }
       }
-      // Send tool events to node/channel subscribers only when verbose is enabled;
-      // WS clients already received the event above via broadcastToConnIds.
       if (isControlUiVisible && sessionKey) {
         sendNodeToolPayload(evt, sessionKey, sessionAgentId, agentPayload);
       }
@@ -1108,15 +1138,12 @@ export function createAgentEventHandler({
           agentId: sessionAgentId,
           controlUiVisible: isControlUiVisible,
           payload: agentPayload,
-          // The client payload loses non-enumerable ownership on spread.
-          // Delayed sends must still belong to the original run claim.
           isCurrent,
         },
         lifecyclePhase === "end" && !isAborted && evt.data.aborted !== true ? true : undefined,
       );
     }
     if (!isItemEvent) {
-      // Dual subscribers must receive canonical assistant text before its derived chat projection.
       emitAssistantChatProjection();
     }
 
@@ -1131,16 +1158,10 @@ export function createAgentEventHandler({
         phase: lifecyclePhase,
         data: evt.data,
       });
-      // Only retryable failures get grace. Definitive cancellation and timeout
-      // must persist before dispatch closes the run and the sidebar reads its status.
       if (isAborted || definitiveTerminal || lifecycleErrorRetryGraceMs <= 0) {
-        // finalizeLifecycleEvent clears the buffer itself, after terminal publication
-        // has flushed the throttled tail and resolved the terminal message.
         finalizeLifecycleEvent(evt, lifecyclePhase, options);
       } else {
         if (evt.data.completionSource !== "reply-dispatch") {
-          // Runtime retries isolate failed text; reply-dispatch retains its
-          // post-hook payloads and abort state until its own completion settles.
           chatRunState.clearRun(clientRunId);
         }
         scheduleTerminalLifecycleError(evt, options);
@@ -1176,7 +1197,6 @@ export function createAgentEventHandler({
     isCurrent: (evt) =>
       shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration),
     dispose: () => {
-      // Deferred provider errors cannot project into a successor subscription.
       for (const pending of pendingTerminalLifecycleErrors.values()) {
         clearTimeout(pending.timer);
       }

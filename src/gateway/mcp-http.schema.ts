@@ -48,8 +48,6 @@ function flattenUnionSchema(
   raw: Record<string, unknown>,
   toolName: string,
 ): Record<string, unknown> {
-  // MCP clients vary in union-schema support. Merge only safe object variants
-  // and keep common required fields so generated forms remain usable.
   const variants = raw.anyOf ?? raw.oneOf;
   if (!Array.isArray(variants) || variants.length === 0) {
     return raw;
@@ -92,8 +90,6 @@ function flattenUnionSchema(
         if (isDeepStrictEqual(existing, schema, { skipPrototype: true })) {
           continue;
         }
-        // A prior const merge becomes an enum. Treat both as one literal family
-        // so later union variants cannot silently disappear based on ordering.
         const mergedLiterals = mergeLiteralSchemas(existing, schema);
         if (mergedLiterals) {
           mergedProps[key] = mergedLiterals;
@@ -122,8 +118,6 @@ function isPropertySchema(value: unknown): value is boolean | Record<string, unk
   return typeof value === "boolean" || isRecord(value);
 }
 
-// Deduplicate by tool, field, and reason across per-session schema cache misses.
-// Tool metadata stays stable until restart or explicit reload.
 const emittedSchemaWarnings = new Set<string>();
 
 function warnSchemaOnce(message: string) {

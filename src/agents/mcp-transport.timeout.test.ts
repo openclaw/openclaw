@@ -16,7 +16,6 @@ import {
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
 
-// Advance Undici's own clock while keeping the HTTP and MCP clients real.
 const undiciTimers: { tick: (delay: number) => void } = createRequire(import.meta.url)(
   "undici/lib/util/timers.js",
 );

@@ -58,7 +58,6 @@ async function inspectDatabaseOwnership(databasePath: string) {
   const readFailed = errors.isConfigReadFailure(snapshot);
   if (readFailed || snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
     const { readBackupEngine } = await import("../../infra/database-engine/physical-store.js");
-    // An intact native store can still report its claim during config recovery.
     if (!existsSync(databasePath) || readBackupEngine(databasePath).engine !== "sqlite") {
       throw readFailed
         ? errors.createConfigReadError(snapshot)

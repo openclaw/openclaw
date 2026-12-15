@@ -16,14 +16,12 @@ import { isolateMemoryManagerTestConfig } from "./memory/test-config-helpers.js"
 import { resetMemoryCoreDreamingStateForTests } from "./test-helpers.js";
 import { createMemorySearchTool, testing } from "./tools.js";
 
-// Loaded after the runtime mocks above take effect.
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./memory/index.js");
 
 type Mode = "serve" | number;
 
 const closeServers: Array<() => Promise<void>> = [];
 
-// A chat endpoint that may or may not serve /v1/embeddings, like a metering proxy.
 async function startChatEndpoint(initial: Mode) {
   const statuses: number[] = [];
   let mode = initial;
@@ -71,8 +69,6 @@ vi.setConfig({ testTimeout: 240_000 });
 let workspace = "";
 let state: Awaited<ReturnType<typeof createMemoryForgetFixture>>;
 
-// memory.search names no provider, so embeddings follow the chat provider's endpoint implicitly.
-// With plugins isolated, the generic OpenAI-compatible adapter serves "openai" and needs a model.
 function implicitConfig(baseUrl: string, model = "text-embedding-3-small"): OpenClawConfig {
   return isolateMemoryManagerTestConfig({
     models: {
@@ -85,7 +81,6 @@ function implicitConfig(baseUrl: string, model = "text-embedding-3-small"): Open
   } as OpenClawConfig);
 }
 
-// One tool call per "process": managers and agent databases close afterwards.
 async function searchOnce(cfg: OpenClawConfig, query: string) {
   const tool = createMemorySearchTool({ config: cfg, agentId: "main", oneShotCliRun: true });
   if (!tool) {
@@ -100,7 +95,6 @@ async function searchOnce(cfg: OpenClawConfig, query: string) {
   }
 }
 
-// What a later `openclaw memory status --deep` (or `--index`, purpose "cli") reports.
 async function readRecordedStatus(cfg: OpenClawConfig, purpose: "status" | "cli" = "status") {
   const { manager } = await getMemorySearchManager({ cfg, agentId: "main", purpose });
   try {
@@ -143,20 +137,17 @@ it("remembers an endpoint without embeddings and keeps keyword search working", 
   }
 
   expect(endpoint.statuses).toEqual(Array(refusedByFirstProcess).fill(404));
-  // Status and its read-only readiness check report the refusal instead of probing again.
   const status = await readRecordedStatus(cfg);
   expect(status.refusal).toContain("refused embeddings for text-embedding-3-small (404)");
   expect(status.probe).toMatchObject({ ok: false, error: status.refusal });
   expect(status.vectors).toBe(false);
   expect(endpoint.statuses).toHaveLength(refusedByFirstProcess);
-  // A changed model or endpoint is no longer covered by the old endpoint's refusal.
   const changed = implicitConfig(endpoint.baseUrl, "text-embedding-3-large");
   expect((await readRecordedStatus(changed)).refusal).toBeUndefined();
   const moved = await startChatEndpoint("serve");
   const movedStatus = await readRecordedStatus(implicitConfig(moved.baseUrl));
   expect(movedStatus.refusal).toBeUndefined();
   expect(movedStatus.probe).toMatchObject({ ok: true });
-  // `memory status --index` on the restored endpoint re-checks it and clears the record.
   endpoint.setMode("serve");
   expect((await readRecordedStatus(cfg, "cli")).probe).toMatchObject({ ok: true });
   expect((await readRecordedStatus(cfg)).refusal).toBeUndefined();

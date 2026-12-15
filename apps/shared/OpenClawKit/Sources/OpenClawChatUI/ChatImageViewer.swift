@@ -731,10 +731,10 @@ final class ChatImageViewerController: UIViewController,
     }
 
     private func loadStripThumbnail(at index: Int, using stripLoad: StripLoad) async {
-        guard !Task.isCancelled else { return }
         let id = self.items[index].artifactId
+        guard !Task.isCancelled, !self.removedImages.contains(id) else { return }
         if let display, await display(id, .thumbnail, { [weak self] update in
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, !self.removedImages.contains(id) else { return }
             switch update {
             case let .image(pixels, replacing):
                 let image = UIImage(cgImage: pixels)
@@ -747,14 +747,14 @@ final class ChatImageViewerController: UIViewController,
             }
             self.updateStrip()
         }) { return }
-        guard !Task.isCancelled, self.stripThumbnail(for: id) == nil else { return }
-        guard let image = await stripLoad(id), !Task.isCancelled else { return }
+        guard !Task.isCancelled, !self.removedImages.contains(id), self.stripThumbnail(for: id) == nil else { return }
+        guard let image = await stripLoad(id), !Task.isCancelled, !self.removedImages.contains(id) else { return }
         self.loadedStripThumbnails[id] = image
         self.pages[index]?.showPreview(image)
         self.updateStrip()
     }
 
-    private var removedImages = Set<String>()
+    fileprivate private(set) var removedImages = Set<String>()
     fileprivate var onReplacement: ((String) -> Void)?
     private var onRemoval: ((String) -> Void)?
 
@@ -941,10 +941,18 @@ final class ChatImageViewerPageController: UIViewController {
         scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
     }
 
+    private var imageWasRemoved: Bool {
+        self.host?.removedImages.contains(self.item.artifactId) == true
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         self.view.backgroundColor = .clear
         self.view.isAccessibilityElement = false
+        if self.imageWasRemoved {
+            self.removeImage()
+            return
+        }
         if let image = self.image {
             self.installScrollView(image: image, pixelSize: self.layoutPixelSize(for: image))
         } else if let pixelSize = self.item.pixelSize {
@@ -1003,7 +1011,7 @@ final class ChatImageViewerPageController: UIViewController {
         let display = self.host?.display
         self.loadTask = Task { [weak self] in
             if let display, await display(artifactId, .original, { [weak self] update in
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, !self.imageWasRemoved else { return }
                 switch update {
                 case let .image(pixels, replacing):
                     self.show(UIImage(cgImage: pixels))
@@ -1012,6 +1020,7 @@ final class ChatImageViewerPageController: UIViewController {
                 case .unavailable: self.showLoadFailure()
                 }
             }) { return }
+            guard !Task.isCancelled, self?.imageWasRemoved == false, self?.hasDecodedImage == false else { return }
             let decoded: UIImage? = await {
                 guard let loaded = try? await load(artifactId),
                       case let .data(media) = loaded,
@@ -1021,7 +1030,7 @@ final class ChatImageViewerPageController: UIViewController {
                     ChatMediaImageDecoder.decode(media.data, maxPixelSize: ChatImageViewerItem.maximumPixelSize)
                 }.value
             }()
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, !self.imageWasRemoved else { return }
             self.show(decoded)
         }
     }
@@ -1041,8 +1050,6 @@ final class ChatImageViewerPageController: UIViewController {
             self.showLoadFailure()
             return
         }
-        self.unavailableLabel?.removeFromSuperview()
-        self.unavailableLabel = nil
         let hadImage = self.image != nil
         self.hasDecodedImage = true
         self.image = decoded
@@ -1052,7 +1059,7 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func display(_ image: UIImage, fadesIn: Bool) {
-        self.scrollView?.isHidden = false
+        self.scrollView?.imageView.isHidden = false
         self.placeholder?.removeFromSuperview()
         self.placeholder = nil
         if let scrollView {
@@ -1078,7 +1085,7 @@ final class ChatImageViewerPageController: UIViewController {
 
     private func showLoadFailure() {
         guard self.shareImage == nil else { return }
-        self.scrollView?.isHidden = true
+        self.scrollView?.imageView.isHidden = true
         let failure = UIHostingConfiguration {
             ChatImageLoadFailure(fullScreen: true) { [weak self] in
                 guard let self else { return }
@@ -1092,8 +1099,6 @@ final class ChatImageViewerPageController: UIViewController {
         self.host?.revealChromeAfterLoadFailure()
     }
 
-    private var unavailableLabel: UILabel?
-
     fileprivate func removeImage() {
         self.image = nil
         self.shareImage = nil
@@ -1104,11 +1109,11 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func showUnavailable(_ message: String) {
-        if let label = self.unavailableLabel { label.text = message
+        if let label = self.placeholder as? UILabel {
+            label.text = message
             return
         }
         let label = UILabel()
-        self.unavailableLabel = label
         label.text = message
         label.font = OpenClawChatTypography.bodyUIFont
         label.adjustsFontForContentSizeCategory = true

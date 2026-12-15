@@ -132,7 +132,6 @@ beforeEach(() => i18n.setLocale("en"));
 it("refreshes retained timestamps with locale and accepted history, not grants or loading", async () => {
   const NativeDateTimeFormat = Intl.DateTimeFormat;
   let timeZone = "UTC";
-  // Both rendering paths use native formatting with a simulated OS timezone.
   vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
     return new NativeDateTimeFormat(locales, { ...options, timeZone });
   });

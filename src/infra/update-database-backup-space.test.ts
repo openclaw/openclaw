@@ -14,10 +14,8 @@ afterEach(() => vi.restoreAllMocks());
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
-// NTFS extends a truncated file with written zeros, not a sparse tail.
 const sparse = it.skipIf(process.platform === "win32");
 
-/** Two SQLite families; `sharedBytes` extends the shared file sparsely, as SQLite allows. */
 async function fixture({
   sharedBytes,
   agentBlob = 1,
@@ -44,7 +42,6 @@ async function fixture({
     db.prepare("INSERT INTO witness(rowid,value) VALUES(42,zeroblob(?))").run(size);
   }
   if (sharedBytes) {
-    // The header's page count still wins, so the database stays valid.
     await fs.truncate(shared, sharedBytes);
   }
   const files = [shared, agent];
@@ -57,7 +54,6 @@ async function fixture({
         mtimeNs: (await fs.stat(file, { bigint: true })).mtimeNs,
       })),
     );
-  // A sparse 20 GiB file is never hashed; only real-content fixtures compare bytes.
   const before = sharedBytes ? undefined : await artifacts();
   const input = { stateDir, backupRoot, stagingRoot, config: {}, env: {} };
   return {
@@ -83,7 +79,6 @@ function freeSpace(bytes: () => number) {
 sparse(
   "continues past a pre-migration image that does not fit and names what it gives up",
   async () => {
-    // A 20 GiB shared database with 35 GiB free: the former 5x preflight wanted 100 GiB.
     const f = await fixture({ sharedBytes: 20 * GiB });
     freeSpace(() => 35 * GiB);
 
@@ -133,7 +128,6 @@ sparse("keeps the image when it fits beside the migration", async () => {
 });
 
 it("admits a capture by what it writes and refuses it before any checkpoint or copy", async () => {
-  // About 4 MiB of agent: the image plus the larger of one family of staging and the migration's room.
   const f = await fixture({ agentBlob: 4 * MiB });
   let available = 70 * MiB;
   freeSpace(() => available);

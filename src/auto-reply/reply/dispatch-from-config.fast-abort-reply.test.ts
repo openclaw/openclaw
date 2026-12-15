@@ -25,7 +25,6 @@ describe("channel /stop reply", () => {
       text: "⚙️ Cancelled 1 queued message.",
     },
   ])("replies with what a fast abort stopped ($stopped)", async ({ outcome, text }) => {
-    // The fast abort owner reports an idle or queue-only Stop as handled but not aborted.
     mocks.tryFastAbortFromMessage.mockResolvedValue({
       handled: true,
       aborted: false,

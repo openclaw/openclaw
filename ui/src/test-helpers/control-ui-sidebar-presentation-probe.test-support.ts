@@ -1,4 +1,3 @@
-/** Sidebar row presentation and saved scroll across cached/live adoption. */
 export function sidebarPresentationProbe() {
   type Row = {
     key: string;
@@ -104,7 +103,6 @@ export function sidebarPresentationProbe() {
                 .map(artwork);
               const running = glyph.classList.contains("session-glyph--running");
               const badge = glyph.querySelectorAll(".session-glyph__badge--unread").length;
-              // Avatar shape is separate; its run/unread decoration still belongs in the gate.
               return content.length || running || badge
                 ? [
                     JSON.stringify({
@@ -162,7 +160,6 @@ export function sidebarPresentationProbe() {
   channel.port1.start();
   const requestSample = () => {
     if (!stopped) {
-      // rAF precedes ResizeObserver; this task samples after the rendering update.
       channel.port2.postMessage(null);
       requestAnimationFrame(requestSample);
     }

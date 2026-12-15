@@ -123,7 +123,6 @@ it.each([
     await page.settle();
     expected = null;
     if (intent === "another job") {
-      // The automation opens on its history.
       await openJob(page, other.id);
       await page.settle();
       expected = other;
@@ -174,7 +173,6 @@ it.each([
   expect(page.querySelector(".cron-run-entry--highlighted")?.textContent ?? null).toEqual(
     intent === "keep" ? expect.stringContaining("Linked run") : null,
   );
-  // Reconnection does not overwrite the destination chosen with Show all activity.
   expect(page.routeSearch).toBe(
     intent === "show all runs" ? "?job=linked" : "?job=linked&run=target",
   );

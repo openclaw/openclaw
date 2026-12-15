@@ -1,4 +1,3 @@
-// Direct cold route loads through production HTTP with synthetic Gateway data.
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -19,6 +18,7 @@ import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/cont
 import { createControlUiTeamScaleFixture } from "../ui/src/test-helpers/control-ui-team-scale-fixture.ts";
 import { TEAM_SCALE_COUNTS } from "../ui/src/test-helpers/control-ui-team-scale-inventory.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -119,16 +119,6 @@ async function metrics(cdp: CDPSession) {
     await cdp.send("Performance.getMetrics");
   return Object.fromEntries(response.metrics.map(({ name, value }) => [name, value]));
 }
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
-}
 type Sample = {
   pair: number;
   variant: string;
@@ -188,7 +178,6 @@ async function save() {
 }
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 try {
-  // Prepare both immutable asset roots before timing; HTTP client caches stay cold.
   if (head) {
     await server.selectBuild(head);
   }
@@ -198,7 +187,6 @@ try {
   });
   for (let pair = 0; pair < pairs; pair++) {
     for (const cell of cells) {
-      // Reverse complete triplets to expose drift; the control always repeats base.
       for (const variant of pair % 2 ? variants.toReversed() : variants) {
         await server.selectBuild(variant.directory);
         const id = `${cell.route}-${cell.viewport}-${cell.theme}-${cell.cpuRate}x-${pair + 1}-${variant.name}`;
@@ -426,8 +414,6 @@ try {
             ),
           };
           if (css) {
-            // Coverage is observed rule use, not dead-CSS or selector deletion authority.
-            // Chromium reports ranges for a rule when any selector matches during boot.
             const filename = `${id}.coverage.json`;
             await writeFile(path.join(output, filename), JSON.stringify(css));
             sample.coverage = {
@@ -463,7 +449,6 @@ try {
               hostLoad,
             }),
           );
-          // Capture after the measured interval; screenshot font/animation settling is not timed.
           if (pair === 0 && cell.cpuRate === cpuRates[0]) {
             await page.locator("openclaw-app").screenshot({
               path: path.join(output, `${id}.png`),

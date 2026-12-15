@@ -179,8 +179,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                // Filesystem discovery is asynchronous and must not hold the
-                // agent database's write admission while attaching watchers.
                 await manager.memoryWatcherReady;
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
@@ -260,7 +258,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       cachedProbe?.result.ok === false &&
       cachedProbe.expireAtMs > performance.now()
     ) {
-      // Detached maintenance inherits the remaining cooldown, never a fresh deadline.
       this.embeddingBootstrapFailure = source.embeddingBootstrapFailure;
       this.providerUnavailableReason = source.embeddingBootstrapFailure.reason;
       this.embeddingProbeCache.set(this.cacheKey, cachedProbe);
@@ -295,9 +292,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       (this.sources.has("memory") && (!transient || !meta)) ||
       this.memorySourceProvenanceRepairPending;
     if (this.sources.has("sessions") && invalidatedSources.has("sessions")) {
-      // Migration cannot map a durable session source path back to one live
-      // transcript file. Carry a full-session retry so unchanged and deleted
-      // transcripts both converge on the next startup/search sync.
       this.sessionsDirty = true;
       this.sessionsFullRetryDirty = true;
     }
@@ -323,11 +317,8 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     if (this.closing || this.closed) {
       return;
     }
-    // Close must drain accepted syncs through provider initialization and final writes.
     return await this.withManagerOperation(async () => {
       if (hasTargetedSessionSyncParams(params) && this.sessionSyncQueue.hasPending) {
-        // A failed queued batch stays manager-owned. Route the next targeted
-        // call through the queue even while idle so it adopts that retained work.
         return await this.sessionSyncQueue.enqueue(params);
       }
       return await this.syncAdmitted(params);
@@ -376,9 +367,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     if (this.syncing) {
       if (hasTargetedSessionSyncParams(params)) {
         if (options?.queuedSessionOwner) {
-          // Another caller claimed the sync slot after this queue owner was
-          // created. Wait for it, then retry admission instead of enqueueing
-          // into the promise that is already awaiting this call.
           await this.syncing.catch(() => undefined);
           if (this.closing || this.closed) {
             return;
@@ -391,8 +379,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         const joinedWatchGeneration = this.syncingMemoryWatchGeneration;
         await this.joinIndexSync(this.syncing, options?.background);
         if (!this.closing && !this.closed) {
-          // MemoryManagerSessionSyncOps resumes yielded work via syncBackground after idle.
-          // Join only newer watch generations; another waiter may already own that pass.
           const nextSync = this.syncing;
           if (nextSync !== null && this.syncingMemoryWatchGeneration > joinedWatchGeneration) {
             return await this.joinIndexSync(nextSync, options?.background);
@@ -432,7 +418,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
             if (this.providerRequirement.mode !== "optional") {
               throw err;
             }
-            // Background indexing must establish optional keyword fallback before the first search.
             this.markEmbeddingBootstrapFailure(err);
             forceFtsOnly = true;
           }
@@ -443,12 +428,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
 
         const runGeneration = async (keywordOnly: boolean) => {
-          // Reset must not overtake embeddings awaiting their final incremental writes.
-          // All sync generations own the existing maintenance lease through cleanup.
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {
-            // A preceding generation may have replaced the index while this sync waited.
             try {
               await this.publishedDatabase.refreshFacts();
             } catch (error) {
@@ -579,7 +561,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     snapshot?: ReturnType<typeof collectMemoryStatusSnapshot>,
   ): MemoryProviderStatus {
     const aggregateState = snapshot?.aggregate;
-    // A current recorded refusal means search runs keyword-only, as after a bootstrap failure.
     const refusal = this.projectStatusEmbeddingRefusal(snapshot?.embeddingRefusal);
     const keywordOnly = Boolean(this.embeddingBootstrapFailure || (refusal && !this.provider));
     if (keywordOnly) {
@@ -589,8 +570,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         providerKeyKnown: this.providerInitialized,
       });
     }
-    // Status projects the effective keyword-only search mode while degraded.
-    // Sync generations still snapshot this.provider so recovery can rebuild vectors.
     const providerInfo = resolveStatusProviderInfo({
       provider: keywordOnly ? null : this.provider,
       providerInitialized: keywordOnly ? true : this.providerInitialized,
@@ -598,7 +577,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       resolveConfiguredModel: () =>
         this.resolveConfiguredIndexIdentity()?.provider.model || this.settings.model,
     });
-    // A shadow reindex can retire the provider without changing the published store's probe.
     const activeSemanticProbe = this.provider ? this.vector.semanticAvailable : undefined;
     const semanticAvailable = providerInfo.searchMode === "fts-only" ? false : activeSemanticProbe;
     return {
@@ -687,7 +665,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
 
   private async retryFailedClose(): Promise<void> {
     const errors: unknown[] = [];
-    // A retained observer failure must not strand independently owned resources.
     await this.closeWatchResources().catch((error: unknown) => errors.push(error));
     await this.discardReindex().catch((error: unknown) => errors.push(error));
     const retirementErrors = await this.drainPendingProviderRetirements();
@@ -724,13 +701,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     };
     await pendingProviderInit?.catch(reportPendingWorkError);
     await pendingFallbackInit?.catch(reportPendingWorkError);
-    // Initialization may attach sync work; observe its promise only after it settles.
     await this.syncing?.catch(reportPendingWorkError);
     await this.retryFailedClose();
   }
 }
 
-// Provider layers depend on registry contracts; concrete assembly stays with this manager.
 const managerRegistryStore = createPluginRuntimeStore<MemoryManagerRegistry<MemoryIndexManager>>({
   key: "memory-core:manager-registry",
   errorMessage: "Memory manager registry is not initialized",

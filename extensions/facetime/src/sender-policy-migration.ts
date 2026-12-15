@@ -14,7 +14,6 @@ type SenderPolicyRepair = {
   path: string;
 };
 
-/** Doctor materializes the former bare-handle policy before runtime uses canonical identities. */
 export function collectFaceTimeSenderPolicyRepairs(raw: unknown): SenderPolicyRepair[] {
   const cfg = asObjectRecord(raw);
   const entries = asObjectRecord(asObjectRecord(cfg?.plugins)?.entries);
@@ -36,8 +35,6 @@ export function collectFaceTimeSenderPolicyRepairs(raw: unknown): SenderPolicyRe
     if (!policies) {
       continue;
     }
-    // Ignore fallback/mutable selectors and retired untyped keys. Core Doctor owns those keys;
-    // the existing policy resolver owns normalization, specificity, and collision precedence.
     const exact: GroupToolPolicyBySenderConfig = {};
     for (const [key, value] of Object.entries(policies)) {
       const policy = asObjectRecord(value);
@@ -48,7 +45,6 @@ export function collectFaceTimeSenderPolicyRepairs(raw: unknown): SenderPolicyRe
     for (const senderId of senderIds) {
       const lookup = (id: string) =>
         resolveToolsBySender({ toolsBySender: exact, messageProvider: "voice", senderId: id });
-      // An explicit canonical policy is the operator's current decision, including an empty one.
       if (lookup(senderId)) {
         continue;
       }

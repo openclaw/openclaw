@@ -8,6 +8,7 @@ import { AttachmentTooLargeError } from "../media/attachment-processor.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { deleteMediaBuffer } from "../media/store.js";
+import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../worker/node-workspace-protocol.js";
 import { resolveChatAttachmentMaxBytes } from "./chat-attachment-policy.js";
 import {
   type ChatAttachment,
@@ -81,7 +82,12 @@ export async function prepareNodeAgentMedia({
         maxBytes: resolveChatAttachmentMaxBytes(cfg),
         log: ctx.logGateway,
         supportsInlineImages,
-        acceptNonImage: entry?.deviceFolder ? false : resolveFileExtractionLimits(cfg),
+        ...(entry?.deviceFolder
+          ? {
+              acceptNonImage: false,
+              imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED },
+            }
+          : { acceptNonImage: resolveFileExtractionLimits(cfg) }),
       });
       if (!(await isNodeEventConnectionCurrent(opts))) {
         await cleanupNodeEventMedia(parsed.offloadedRefs ?? [], ctx);
@@ -117,7 +123,8 @@ export async function prepareNodeAgentMedia({
         err instanceof AttachmentTooLargeError &&
         normalizedAttachments.some((a) => a.type !== "image" && !a.mimeType?.startsWith("image/"))
           ? "attachment_too_large"
-          : err instanceof UnsupportedAttachmentError && err.reason === "unsupported-non-image"
+          : (err instanceof UnsupportedAttachmentError && err.reason === "unsupported-non-image") ||
+              formatErrorMessage(err) === DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED
             ? "unsupported_attachment_type"
             : "invalid_attachments";
       ctx.logGateway.warn(`agent.request attachment parse failed: ${formatErrorMessage(err)}`);

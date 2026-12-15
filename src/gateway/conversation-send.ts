@@ -24,7 +24,6 @@ import {
   prepareConversationDeliveryRouteAuthorization,
 } from "./conversation-route-ownership.js";
 
-/** Performs one durable conversation send inside the Gateway channel owner. */
 export async function runGatewayConversationSend(params: {
   config: OpenClawConfig;
   readCurrentConfig?: () => OpenClawConfig;
@@ -71,7 +70,6 @@ export async function runGatewayConversationSend(params: {
       conversation,
     });
     routeAuthority.assertRequestEligible();
-    // Completed retries retain persisted metadata and bypass current delivery-store resolution.
     const completed = operation ? resultFromExistingOperation(operation) : undefined;
     const sent =
       completed ??

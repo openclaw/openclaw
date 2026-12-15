@@ -24,7 +24,6 @@ const observed = vi.hoisted(() => ({
   setTimeout: vi.spyOn(globalThis, "setTimeout"),
   clearTimeout: vi.spyOn(globalThis, "clearTimeout"),
   run: vi.fn<(input: unknown, options: WorkerTaskOptions<unknown>) => Promise<unknown>>(),
-  // Import-time pools are drained even when a name filter skips every test.
   rotate: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   closeResources: vi.fn<(key?: string) => Promise<void>>().mockResolvedValue(undefined),
   unregister: vi.fn<() => void>(),
@@ -67,8 +66,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
 });
 
-// Transport controls model settled native preparation and its published format facts;
-// cold-admission regressions exercise the real writer queue before either exists.
 vi.mock("../../infra/sqlite-database-admission.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/sqlite-database-admission.js")>()),
   hasSqliteDatabaseSchemaAdmissionForPath: () => observed.preparedDatabase,

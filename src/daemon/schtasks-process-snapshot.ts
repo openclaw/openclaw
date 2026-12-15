@@ -3,10 +3,16 @@ import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  resolveGitReleaseEntrypointForForwardingTree,
+  resolveGitReleaseEntrypointForLauncher,
+} from "../infra/git-release-paths.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
+import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
+import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import {
   readWindowsTaskSupervisorRestartExitCode,
@@ -15,6 +21,7 @@ import {
 
 export type WindowsProcessSnapshotEntry = {
   ProcessId?: number;
+  ParentProcessId?: number;
   CommandLine?: string | null;
   Name?: string | null;
 };
@@ -115,6 +122,64 @@ export function findInstalledGatewayChildPid(
   return supervisedPid ?? findInstalledProcessPid(entries, port, directArguments, () => true);
 }
 
+export function findForwardedGatewayAncestors(
+  entries: WindowsProcessSnapshotEntry[],
+  installedArguments: string[],
+  owner: { pid: number; startedAt: number | null },
+): Map<number, number> {
+  const captured = new Map<number, number>();
+  const { position } = resolveRuntimeScriptPosition(installedArguments);
+  if (typeof position !== "number" || !path.isAbsolute(installedArguments[position]!)) {
+    return captured;
+  }
+  const selected = resolveGitReleaseEntrypointForLauncher(installedArguments[position]!);
+  if (!selected || owner.startedAt === null) {
+    return captured;
+  }
+  const child = entries.find((entry) => getSnapshotProcessId(entry) === owner.pid);
+  const ownerStartedAt = readWindowsProcessStartTimeSync(owner.pid, 5_000);
+  if (!child || ownerStartedAt === null || ownerStartedAt !== owner.startedAt) {
+    return captured;
+  }
+  let childStartedAt = ownerStartedAt;
+  let parentPid: number | undefined = child.ParentProcessId;
+  const seen = new Set([owner.pid]);
+  while (parentPid && !seen.has(parentPid)) {
+    const pid: number = parentPid;
+    const parent = entries.find((entry) => getSnapshotProcessId(entry) === pid);
+    if (!parent) {
+      break;
+    }
+    const startedAt = readWindowsProcessStartTimeSync(pid, 5_000);
+    if (startedAt === null || startedAt > childStartedAt) {
+      break;
+    }
+    const argv = parseWindowsNativeCommandLine(parent.CommandLine ?? "");
+    const entrypoint = argv?.[position];
+    if (argv && entrypoint && path.isAbsolute(entrypoint)) {
+      const comparable = argv.with(position, installedArguments[position]!);
+      const matches =
+        matchesInstalledProgramArguments(comparable, installedArguments) ||
+        matchesInstalledProgramArguments(comparable, [
+          ...installedArguments,
+          WINDOWS_TASK_SUPERVISOR_FLAG,
+        ]) ||
+        matchesInstalledGatewayChildArguments(comparable, installedArguments);
+      const forwarded = matches ? resolveGitReleaseEntrypointForForwardingTree(entrypoint) : null;
+      if (
+        forwarded &&
+        normalizeProgramArguments([forwarded])[0] === normalizeProgramArguments([selected])[0]
+      ) {
+        captured.set(pid, startedAt);
+      }
+    }
+    seen.add(pid);
+    parentPid = parent.ParentProcessId;
+    childStartedAt = startedAt;
+  }
+  return captured;
+}
+
 function nativeImageBasename(value: unknown): string | undefined {
   return typeof value === "string" &&
     value.length > 0 &&
@@ -158,6 +223,7 @@ export function isCompleteWindowsProcessSnapshot(
 
 export function readWindowsProcessSnapshot(
   timeoutMs?: number,
+  purpose: "inspect" | "ancestors" = "inspect",
 ): WindowsProcessSnapshotEntry[] | null {
   if (
     process.platform !== "win32" ||
@@ -169,6 +235,7 @@ export function readWindowsProcessSnapshot(
     timeoutMs,
     WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
   );
+  const detail = purpose === "ancestors" ? "ParentProcessId" : "Name";
   const processSnapshot = spawnSync(
     getWindowsPowerShellExePath(),
     [
@@ -176,7 +243,7 @@ export function readWindowsProcessSnapshot(
       "-Command",
       [
         "$ErrorActionPreference='Stop'",
-        "$json = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine,Name | ConvertTo-Json -Compress",
+        `$json = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine,${detail} | ConvertTo-Json -Compress`,
         "$bytes = [Text.Encoding]::UTF8.GetBytes($json)",
         "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       ].join("; "),
@@ -184,6 +251,7 @@ export function readWindowsProcessSnapshot(
     {
       env: resolveServiceManagerEnv(),
       encoding: "utf8",
+      ...(purpose === "ancestors" ? { maxBuffer: 2 * 1024 * 1024 } : {}),
       timeout: processTimeoutMs,
       windowsHide: true,
     },

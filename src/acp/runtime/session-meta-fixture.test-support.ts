@@ -3,7 +3,6 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { buildAcpDatabaseSessionKey, parseAcpDatabaseSessionKey } from "./session-meta-keys.js";
 import { writeAcpSessionMetaForMigration } from "./session-meta.js";
 
-/** Seed current metadata; migration fixtures write historical keys explicitly. */
 export function seedCanonicalAcpSessionMeta(
   params: Parameters<typeof writeAcpSessionMetaForMigration>[0] & { agentId?: string },
 ): void {

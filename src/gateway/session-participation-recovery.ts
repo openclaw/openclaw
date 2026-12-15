@@ -8,7 +8,6 @@ import { followSessionParticipationMove } from "../config/sessions/session-parti
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** The recovery owner supplies already-authenticated custody, avoiding a recorded-source restore cycle. */
 export async function prepareRecoveredParticipation(params: {
   context: GatewayRequestContext;
   authority: AdmittedRunOperatorAuthority;

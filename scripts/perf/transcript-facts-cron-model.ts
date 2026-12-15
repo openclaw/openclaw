@@ -1,9 +1,3 @@
-/**
- * Real same-session cron-model opens on synthetic, writer-created compacted history.
- * See transcript-facts-cron-model.md. No production state or model calls are used.
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-facts-cron-model.ts \
- *   --output .local/facts-cron --shape frv --mode prepare
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";

@@ -53,9 +53,7 @@ export function createNativeWorkerResource(
           error: encodeNativeWorkerFailure(error),
         } satisfies ContainerEnvFileReply),
     )
-    .catch(() => {
-      // A closed transport still owns cleanup through the resource's close operation.
-    });
+    .catch(() => {});
   return {
     async close() {
       const file = await staged.catch(() => undefined);

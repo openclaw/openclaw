@@ -110,7 +110,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     ({ bot, mediaDir, photoPath } = fixture);
     resetTelegramAccountThrottlersForTest();
     const { botToken } = cfg.channels.telegram;
-    // Conformance keeps real scheduling without Telegram's wall-clock pacing.
     for (const token of [botToken, "654321:host-media", "654321:topic-owner"]) {
       getOrCreateAccountThrottler(token, () =>
         apiThrottler({ global: {}, group: { maxConcurrent: 1 }, out: { maxConcurrent: 1 } }),
@@ -727,7 +726,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           presentation: buttonPresentation(staging),
         });
         await sendPayload({ text: "Choose", presentation }, { cfg: actionCfg });
-        // An all-disabled keyboard still retires the previous buttons on plain accounts.
         expect(inertEdit.details).toMatchObject({ ok: true });
         expect(asNullableRecord(inertEdit.details)?.degradedDelivery).toEqual(
           richMessages
@@ -738,7 +736,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
               }),
         );
         const deploy = { text: "Deploy", callback_data: "env|prod" };
-        // Native disabled buttons follow the rich-message opt-in; plain accounts keep the label as text.
         const inert: Array<Record<string, unknown>> = richMessages
           ? [{ text: "✓ Staging", disabled: {} }]
           : [];
@@ -893,10 +890,16 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         action(name, { chatId: "-1001", ...params }, { accountId: "work" });
       await topic("topic-create", { name: "Primary", threadName: "Alias" });
       await topic("topic-edit", { threadId: 99, threadName: "Renamed" });
+      rejections.push("Bad Request: TOPIC_NOT_MODIFIED");
+      await expect(
+        topic("topic-edit", { threadId: 99, threadName: "Renamed" }),
+      ).resolves.toMatchObject({
+        details: { ok: true, chatId: "-1001", messageThreadId: 99, name: "Renamed" },
+      });
       await topic("topic-edit", { threadId: 99, iconCustomEmojiId: "5231419410191111111" });
-      expectMethods("createForumTopic", "editForumTopic", "editForumTopic");
+      expectMethods("createForumTopic", "editForumTopic", "editForumTopic", "editForumTopic");
       expect(requests[0]!.fields.name).toBe("Primary");
-      expectFields({ message_thread_id: 99, icon_custom_emoji_id: "5231419410191111111" }, 2);
+      expectFields({ message_thread_id: 99, icon_custom_emoji_id: "5231419410191111111" }, 3);
       resetTelegramTopicNameCacheForTest();
       const opsStore = resolveStorePath(actionCfg.session?.store, { agentId: "ops" });
       const mainStore = resolveStorePath(actionCfg.session?.store, { agentId: "main" });

@@ -1,6 +1,5 @@
 import type { TemplateManifest, TemplateDependency } from "./schema.js";
 
-/** The collection owns kind; a local path and a pinned registry release are distinct sources. */
 export function templateDependencyInventory(
   manifest: TemplateManifest,
   bundledSources: ReadonlyArray<{ kind: "skill" | "plugin"; path: string; name?: string }> = [],

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
+import { accessProgramLabels } from "../../../shared/model-access-program.js";
 import { recordAccessProgramFallback } from "../../access-program-fallback.js";
 import {
   assertOperatorAccessProgramAllowed,
@@ -17,18 +18,14 @@ import {
   resolveOperatorCompatibleCyberAccessProgram,
 } from "../../model-catalog-access-programs.js";
 import { getPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
+import {
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+} from "../../prepared-model-runtime.errors.js";
 import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-const accessProgramLabels = {
-  standard: "Standard",
-  daybreak_blue: "Daybreak Blue",
-  daybreak_red: "Daybreak Red",
-} as const;
-
-// OAuth refresh rotates tokens without changing the account that discovery observed.
-// The provider owns account-and-user identity; workspace ids or optional emails are not enough.
 function isSameDiscoveredAccount(
   discovered: AuthProfileCredential | undefined,
   credential: AuthProfileCredential,
@@ -51,10 +48,6 @@ function isSameDiscoveredAccount(
   );
 }
 
-/**
- * Reads the programs the prepared catalog advertises for one attempt's account, model, route,
- * and runtime. Harness-owned auth reads that runtime's native observations.
- */
 export async function prepareAttemptAccessPrograms(
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -103,9 +96,6 @@ export async function prepareAttemptAccessPrograms(
       return undefined;
     }
     const snapshot = runtime?.readFullModelCatalog?.() ?? runtime?.modelCatalog;
-    // Direct discovery belongs to the current prepared runtime generation.
-    // A cold private catalog can reuse shared discovery only for the same account.
-    // A published empty private catalog is authoritative and must not fall back.
     const providerOutcomes =
       selectedCredential?.source === "direct"
         ? (snapshot?.providerOutcomes ?? [])
@@ -144,7 +134,6 @@ export async function prepareAttemptAccessPrograms(
     route?.requestTransportOverrides !== "present" &&
     !read()?.includes(requiredProgram)
   ) {
-    // Discover during preparation only. The final HTTP guard must stay synchronous and live.
     if (selectedCredential?.source === "direct") {
       await runtime.loadFullModelCatalog?.({
         providerIds: [attempt.provider],
@@ -189,10 +178,6 @@ export async function prepareAttemptAccessPrograms(
   return read;
 }
 
-/**
- * Programs for one dispatch's Access default, read only for routes that send a program. A saved
- * session choice replaces the default, and a superseded prepared runtime leaves programs unknown.
- */
 export async function readDispatchAccessPrograms(
   input: {
     runInput: Pick<PreparedEmbeddedAttemptDispatchInput["runInput"], "preparedModelRuntime">;
@@ -235,11 +220,14 @@ export async function readDispatchAccessPrograms(
       runtimeId,
     },
     program === "standard" ? undefined : program,
-  );
+  ).catch((error: unknown) => {
+    throw isPreparedModelRuntimePublicationSupersededError(error)
+      ? new PreparedModelRuntimeSupersededBeforeRequestError(error)
+      : error;
+  });
   return read();
 }
 
-/** Effective Access, including configured defaults, requires current role and account authority. */
 export async function prepareEmbeddedAccessProgramGuard(
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -309,7 +297,6 @@ export async function prepareEmbeddedAccessProgramGuard(
           ? `${attempt.modelId} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
           : "This Daybreak program is not advertised for the current account, model, and runtime. Turn Daybreak off for this chat or refresh account capabilities.",
         {
-          // A stale session choice says nothing about shared credential health.
           reason: "format",
           provider: attempt.provider,
           model: attempt.modelId,

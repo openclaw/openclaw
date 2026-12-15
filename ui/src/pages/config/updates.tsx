@@ -1,5 +1,3 @@
-// Settings → Updates: a timeline of what happened and what is next, beside the facts and
-// policy. Authored policy stays in config; the Gateway schedule DTO and run ledger own status.
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   action,
@@ -159,7 +157,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const [reporting, report] = useCommand(props, () =>
     props.onReportFailure(props.update.reportableUpdateFailureId!),
   );
-  // Seed only the first paint so checking does not suspend the surrounding settings.
   const completion = createMemo<{ error?: unknown } | null>(
     () =>
       props.statusRead?.then(
@@ -168,7 +165,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ) ?? null,
     { loadingValue: null },
   );
-  // A memo keeps the pending probe out of render effects that also translate copy.
   const checking = createMemo(
     () =>
       props.update.updateStatusRefreshing ||
@@ -190,7 +186,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const schedule = () => props.update.updateSchedule;
   const run = () => props.update.updateRun;
   const restartScheduled = () => props.update.updateRunRestartScheduled;
-  // A saved failure the serving Gateway has moved past is context, not the current state.
   const historical = () => {
     const current = run();
     return current ? projectUpdateRunHistory(current, serving()) : null;
@@ -198,7 +193,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const settings = createMemo(() => {
     const update = asConfigRecord(props.configObject.update);
     const auto = asConfigRecord(update?.auto);
-    // Authored policy wins; a configless package install resolves its channel at the Gateway.
     const channel =
       UPDATES_CHANNELS.find((candidate) => candidate === update?.channel) ??
       UPDATES_CHANNELS.find((candidate) => candidate === schedule()?.channel) ??
@@ -254,11 +248,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         : checkRequired()
           ? t("updates.page.checkRequired")
           : "";
-  // Optional context: read only under the boundaries below, so a pending or failed ledger
-  // read never holds or replaces the current state or the policy controls.
   const typical = createMemo(() => typicalUpdate(history()), { loadingValue: null });
 
-  // The one state at the top of the timeline. Each state names its own next action.
   const now = createMemo(
     () => {
       getLocale();
@@ -299,7 +290,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       return { kind: "status" } as const;
     },
     {
-      // Keyed below: remount the state only when it changes, not on every snapshot.
       equals: (a, b) =>
         a.kind === b.kind &&
         ("run" in a ? a.run : null) === ("run" in b ? b.run : null) &&
@@ -603,7 +593,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             </UpdateEvent>
           );
         }
-        // Up to date, available, or counting down to an automatic update.
         const campaign = () => schedule()?.campaign;
         const holdVisible = () => {
           const current = campaign();
@@ -647,7 +636,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             }
             title={statusTitle().title}
           >
-            {/* A historical failure replaces its stale failure banner. */}
+            {}
             <Show
               when={historical()}
               fallback={

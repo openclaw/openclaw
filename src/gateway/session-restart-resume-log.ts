@@ -10,7 +10,6 @@ function logStartupOutcome(agentId: string, sessionKey: string, result: string) 
   );
 }
 
-/** Count unique sessions, including candidates that never reached the writer. */
 export function createRestartResumeSummary(phase: "shutdown" | "startup") {
   const agents = new Map<string, Map<string, string>>();
   let published = false;

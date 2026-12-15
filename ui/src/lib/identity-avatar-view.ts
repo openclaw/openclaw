@@ -8,7 +8,6 @@ import {
 
 export type IdentityAvatarView = ReturnType<typeof resolveIdentityAvatarView>;
 
-/** Resolve one user identity consistently across the roster, profile, and chat. */
 export function resolveIdentityAvatarView(identity: IdentityAvatarInput, cachedOnly = false) {
   const avatar = resolveAvatar(identity);
   const fallback = avatar.kind === "initials" ? avatar : resolveAvatarInitials(identity);

@@ -94,7 +94,6 @@ export function buildConfigureCandidatesForScope(params: {
         const refPathExists = entry.refPathSegments
           ? hasPath(authoredConfig, entry.refPathSegments)
           : false;
-        // Generated/defaulted paths remain configurable but are marked as derived.
         Object.assign(
           candidate,
           pathExists || refPathExists ? {} : { isDerived: true },

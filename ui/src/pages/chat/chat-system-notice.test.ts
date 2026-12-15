@@ -128,7 +128,6 @@ describe("system notices through pending-to-history promotion", () => {
         [before, after],
         [before, message, after],
       ];
-      // Promotion must not be separated by search, which evicts the pending notice.
       for (const [stage, messages] of stages.entries()) {
         const items = render(messages, inputs);
         const canonicalOrder = [
@@ -147,7 +146,6 @@ describe("system notices through pending-to-history promotion", () => {
         expect(notice.collapsedBody).toBe(midTurn ? true : undefined);
         const framed = coalesceAgentRunFrames(items);
         expect(framed).toContain(notice);
-        // A known-run reply frames even before promotion supplies a causal boundary.
         expect(framed.filter((item) => item.kind === "agent-run-frame")).toMatchObject([
           { runId: "run", boundaryId: "send:run", parts: [items[stage === 1 ? 2 : 1]] },
         ]);
@@ -454,7 +452,6 @@ describe("skill review notices", () => {
     [{ idempotencyKey: "skill-workshop-notice:review", provider: "model-provider" }, false],
     [{ idempotencyKey: "skill-workshop-notice:review", model: "model-output" }, false],
     [{ idempotencyKey: "skill-workshop-notice:review", role: "user" }, false],
-    // A row written by 2026.10.10 betas, before the plugin-notice marker, stays a text notice.
     [
       {
         idempotencyKey: "skill-workshop-notice:review",
@@ -529,9 +526,7 @@ it("records only submitted model transitions and coalesces repeated queued selec
       item.kind === "notice" && item.icon === "brain" ? [item.label] : [],
     );
 
-  // Changing the picker and returning to A leaves the submitted selection unchanged.
   expect(labels([submitted("1", "a")])).toEqual([]);
-  // Draft B is absent: only the final selection C belongs to the sent message.
   const before = {
     role: "assistant",
     provider: "fixture",
@@ -542,7 +537,6 @@ it("records only submitted model transitions and coalesces repeated queued selec
   const first = submitted("2", "c");
   expect(labels([before, first])).toEqual(["Model changed from fixture/a to fixture/c."]);
   expect(labels([{ ...before, model: "fallback-b" }, submitted("2", "a")])).toEqual([]);
-  // The last-run fallback can still be A while several user messages are queued.
   const lateMedia = submitted("3", "a");
   const history = [
     before,

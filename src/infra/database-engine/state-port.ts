@@ -24,13 +24,10 @@ export const statePortProvider: DatabasePortProvider = {
   },
 };
 
-/** Shared-state discovery is also used before plugin metadata can read the state store. */
 export function resolveStatePortRoots(
   context: Pick<Parameters<DatabasePortProvider["resolveRoots"]>[0], "config" | "stateDir" | "env">,
 ): string[] {
   const roots = [context.stateDir, path.join(context.stateDir, "voice-calls")];
-  // Retained stores outlive Voice Call installation. Read its public config path
-  // contract without requiring the optional plugin or activating its runtime.
   for (const id of ["voice-call", "@openclaw/voice-call"]) {
     const store = asOptionalRecord(context.config.plugins?.entries?.[id]?.config)?.store;
     if (typeof store === "string" && store.trim()) {

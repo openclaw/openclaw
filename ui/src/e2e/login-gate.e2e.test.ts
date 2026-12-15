@@ -1,4 +1,3 @@
-// Control UI tests cover the responsive disconnected login gate.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -98,8 +97,6 @@ suite.define(() => {
 
     const retryHealthResponse = page.waitForResponse("**/healthz");
     await page.clock.runFor(1_000);
-    // The first probe's busy state can survive while the retry probe is still in flight.
-    // Finish its real response before advancing the virtual one-second abort deadline.
     expect(await (await retryHealthResponse).finished()).toBeNull();
     await recovery.waitFor();
     expect(await gateway.getRequests("connect")).toHaveLength(0);
@@ -471,7 +468,6 @@ suite.define(() => {
     expect(await gatewayInput.getAttribute("spellcheck")).toBe("false");
     expect(await gatewayInput.getAttribute("enterkeyhint")).toBe("go");
 
-    // Editing the production form rerenders the root while preserving its connection action.
     const originalUrl = await gatewayInput.inputValue();
     await gatewayInput.fill(`${originalUrl}/edited`);
     await gatewayInput.fill(originalUrl);
@@ -560,7 +556,6 @@ suite.define(() => {
       await page.locator('.login-gate__failure[data-kind="auth-required"]').waitFor();
       const chatModuleUrl = await chatModule.request;
       const priorConnects = await gateway.deferNext("connect");
-      // Retry clears the owner error and pins the gate while the handshake is held.
       await page.getByRole("button", { name: "Connect", exact: true }).click();
       await gateway.waitForRequest("connect", { after: priorConnects });
       expect(await page.locator("openclaw-chat-page").count()).toBe(0);
@@ -597,7 +592,6 @@ suite.define(() => {
         root.style.setProperty("--safe-area-bottom", "21px");
         root.style.setProperty("--safe-area-left", "18px");
         if (installed) {
-          // Installed-mode contract simulation, not a native iPhone capture.
           for (const sheet of document.styleSheets) {
             for (const rule of sheet.cssRules) {
               if (rule instanceof CSSMediaRule) {

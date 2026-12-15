@@ -94,7 +94,6 @@ describe("session deletion and native owner state", () => {
 
   afterEach(async () => {
     try {
-      // Retire scheduled maintenance before the next case changes its environment.
       await closeOpenClawAgentDatabasesAsync(tempDir);
     } finally {
       vi.restoreAllMocks();
@@ -209,7 +208,6 @@ describe("session deletion and native owner state", () => {
       archiveTranscript: true,
     });
 
-  // Full tool outputs leave with their transcript; another chat's stay readable.
   it("removes a deleted session's spill files with its transcript and keeps another session's", async () => {
     await seed(sessionKey, null);
     replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
@@ -226,8 +224,6 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
   });
 
-  // A cron continuation row shares the stable row's session id: deleting one keeps the
-  // transcript the other still references, so the files its footers name stay too.
   it("keeps spill files when another row still references the transcript", async () => {
     await seed(sessionKey, null);
     await seed(baseKey, null);
@@ -244,7 +240,6 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(file), { recursive: true, force: true });
   });
 
-  // A reset leaves the older transcript and its files; deleting the chat removes both generations.
   it("removes spill files of historical transcripts the deletion removes", async () => {
     const historicalId = "historical-spill-session";
     await replaceSessionEntry({ sessionKey, storePath }, { sessionId: historicalId, updatedAt: 1 });
@@ -499,10 +494,8 @@ describe("session deletion and native owner state", () => {
             );
           }
           if (deleteWindows) {
-            // Admitted schema facts already own the node artifact inventory.
             expect.soft(counter.counts.inventory).toBe(0);
           }
-          // Both artifact owners reuse the schema admitted before deletion.
           const inventoryBudget = deleteWindows ? 0 : 1;
           expect.soft(counter.counts.inventory).toBeLessThanOrEqual(inventoryBudget);
         } finally {
@@ -543,7 +536,6 @@ describe("session deletion and native owner state", () => {
         }
       };
       if (sparse) {
-        // Deliberately incomplete schema belongs to Doctor's native maintenance owner.
         const schemaOwner = acquireGatewayStateOwner({
           databasePath: resolveOpenClawStateSqlitePath(),
         });
@@ -824,7 +816,6 @@ describe("session deletion and native owner state", () => {
       const owner = nativeOwner(phase === "prepare" ? { prepare: wait } : { finalize: wait });
       const deletion = owner.run(() => remove());
       try {
-        // Native cleanup stays held; bind waits to the test so a stall still releases it below.
         await withinTest(
           awaitGateBeforeSettlement(
             entered.promise,
@@ -930,7 +921,6 @@ describe("session deletion and native owner state", () => {
     vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementationOnce(
       async (...args) => {
         const result = await materialize(...args);
-        // Retire at the pre-commit boundary, independent of archive Worker latency.
         markPluginRegistryRetired(owner.registry);
         return result;
       },

@@ -130,7 +130,6 @@ async function expectIdleParentNotice(scope: RequesterScope, reason = "") {
   expect(notice?.content).toBe(
     `Couldn't deliver the automatic follow-up from "Fix the parser"${reason}. Its status is saved for the next turn.`,
   );
-  // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
   const [status] = await customRows(scope, "subagent-completion");
   expect(status).toMatchObject({ display: false });
   expect(String(status?.content)).toContain("PARSER FIXED");
@@ -316,7 +315,6 @@ it("still tells an idle parent when another agent's session shares its raw key",
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
     seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
-    // Same logical key, different agent and physical session: its run is not this parent's turn.
     const other = { ...scope, agentId: "worker", sessionId: "worker-session" };
     await withSessionTurn(other, () =>
       settleRequesterCompletionBatch({
@@ -441,7 +439,6 @@ it("keeps tool call and result adjacent at the provider boundary when a child en
       isError: false,
       timestamp: 2,
     });
-    // The status lands between the call and its result; replay pairing moves it after the result.
     const llm = convertToLlm(
       sanitizeToolUseResultPairingForModel(
         (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,

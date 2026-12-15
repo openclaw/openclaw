@@ -65,7 +65,6 @@ describe("Codex native input target scope", () => {
           expect.anything(),
         );
       } else {
-        // Cold same-tree recovery needs native metadata, never turn history.
         expect(client.request).toHaveBeenCalledWith(
           "thread/read",
           { threadId: target, includeTurns: false },

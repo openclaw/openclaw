@@ -693,7 +693,6 @@ describe("memory-core doctor dreaming migration", () => {
     const raw = `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
     await fs.writeFile(eventPath, raw);
     await eventStore().clear();
-    // The age-preserving importer owns a native connection distinct from the async store.
     openOpenClawStateDatabase({ env });
     const db = new DatabaseSync(path.join(rootDir, "state", "state", "openclaw.sqlite"));
     try {
@@ -801,7 +800,6 @@ describe("memory-core doctor dreaming migration", () => {
         await fs.writeFile(file, "preserve or reclaim");
         await fs.utimes(file, old, old);
       }
-      // A recent companion protects the entire family, even when its base is old.
       await fs.writeFile(`${survivors[0]}-wal`, "recent WAL");
       const linked = `${base}.tmp-22222222-2222-3333-4444-555555555555`;
       await fs.symlink(`${base}.migrated`, linked);
@@ -1307,7 +1305,6 @@ describe("memory-core doctor dreaming migration", () => {
     const revision = readMemoryIndexRevision(agentPath);
 
     expect((await migrateIndex()).warnings).toEqual([]);
-    // Import and the subsequent provenance backfill each commit one index batch.
     expect(readMemoryIndexRevision(agentPath)).toBe(revision + 2);
     expect(await searchMigratedKeywordRows(agentPath, "stale")).toEqual([]);
     expect((await searchMigratedKeywordRows(agentPath, "remember")).map((row) => row.id)).toEqual([

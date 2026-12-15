@@ -51,8 +51,6 @@ vi.mock("../agents/mcp-ui-resource.js", async (importOriginal) => ({
   getMcpAppViewLease: mocks.getMcpAppViewLease,
 }));
 
-// Keep exported production bindings local: Vitest's mock hoisting rewrites static
-// imports but not their export specifiers, leaving those exports undefined.
 const { executeMcpAppOperation, resolveMcpAppActiveView } = await import("./mcp-app-operations.js");
 const { createMcpAppStandaloneTicket, handleMcpAppStandaloneHttpRequest } =
   await import("./mcp-app-standalone.js");
@@ -77,7 +75,6 @@ export function issueTicket(
 export let nowMs = 1_800_000_000_000;
 afterEach(() => vi.restoreAllMocks());
 const policyConfig = { mcp: { apps: { enabled: true } } };
-/** Ticket requests carry no requester; the Gateway context supplies their current policy. */
 export const policyContext = { getRuntimeConfig: () => policyConfig };
 export const policyEntry: SessionEntry = { sessionId: "runtime-session", updatedAt: 1 };
 export const policyServer: McpServerConfig = { command: "demo" };
@@ -203,7 +200,6 @@ export async function createSerializedHost(options: StandaloneHostBrowserOptions
 }
 
 export function resetStandaloneMcpAppTestState() {
-  // Expire the preceding case through the normal ticket lifecycle.
   nowMs += 15 * 60_000;
   vi.spyOn(Date, "now").mockReturnValue(nowMs);
   vi.clearAllMocks();

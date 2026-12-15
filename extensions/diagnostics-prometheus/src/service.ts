@@ -389,7 +389,6 @@ function recordDiagnosticEvent(
       recordSessionDiagnosticEvent(store, evt);
       return;
     case "diagnostic.child_process.spawn":
-      // Git owners and SQLite session transports carry bounded operation labels.
       store.counter(
         "openclaw_child_process_spawn_total",
         "Successful child launches through the shared spawn and exec owners.",
@@ -521,9 +520,6 @@ function recordDiagnosticEvent(
   }
 }
 
-// Gateway authentication applies the caller's named-role scope ceiling, but the route's own
-// read authorization belongs to this plugin. Mirror the Gateway read implication set so a
-// scope-narrowed operator identity cannot scrape diagnostics it may not read.
 const METRICS_READ_SCOPE = "operator.read";
 const METRICS_READ_IMPLYING_SCOPES = [
   METRICS_READ_SCOPE,
@@ -542,8 +538,6 @@ function createMetricsHandler(
   beforeRender: () => void,
 ): OpenClawPluginHttpRouteHandler {
   return (req: IncomingMessage, res: ServerResponse) => {
-    // Fail closed before any metric rendering, including for HEAD probes that would
-    // otherwise disclose the document size to an unauthorized caller.
     if (!hasMetricsReadScope()) {
       res.statusCode = 403;
       res.setHeader("Cache-Control", "no-store");
@@ -567,7 +561,6 @@ function createMetricsHandler(
     res.setHeader("Content-Length", String(body.length));
     res.flushHeaders();
     res.end(req.method === "HEAD" ? undefined : body, (error?: Error | null) => {
-      // Only the completed response owns this backing store; prefixes stay in the metric store.
       if (!error) {
         body.buffer.transfer(0);
       }
@@ -605,9 +598,7 @@ export function createDiagnosticsPrometheusExporter() {
   const reportExporterStatus = (update: PrometheusExporterHealthUpdate) => {
     try {
       internalDiagnostics?.reportExporterHealth?.(update);
-    } catch {
-      // Exporter health must never affect the exporter lifecycle.
-    }
+    } catch {}
     const { transport: _transport, ...event } = update;
     internalDiagnostics?.emit({
       type: "telemetry.exporter",
@@ -633,7 +624,6 @@ export function createDiagnosticsPrometheusExporter() {
         : undefined;
       const identity = enabled ? ctx.internalDiagnostics?.getRuntimeIdentity?.() : undefined;
       if (identity) {
-        // Reserve one sample before event traffic; runtime identity must survive saturation.
         store.gauge(
           "openclaw_gateway_build_info",
           "Identity of the hosting process and its loaded build; not a health or exporter epoch.",
@@ -684,7 +674,6 @@ export function createDiagnosticsPrometheusExporter() {
               );
             }
           },
-          // Metrics do not consume logs; avoid enabling their diagnostic copy/formatting path.
           {
             exclude: ["log.record", "worker.request", "gateway.ws.event"],
             includePromptStats: false,

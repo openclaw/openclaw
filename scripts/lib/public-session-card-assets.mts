@@ -3,7 +3,6 @@ import path from "node:path";
 import type { TsdownPlugin } from "tsdown";
 import { exactIdFilter } from "./rolldown-id-filter.mts";
 
-/** Package the same font assets for production and compiled test workers. */
 export function createPublicSessionCardAssetsPlugin(
   rootDir = process.cwd(),
   recordInput?: (file: string) => void,

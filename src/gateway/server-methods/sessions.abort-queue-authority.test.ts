@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -77,7 +76,6 @@ async function setup(params: { clearQueued?: true } = { clearQueued: true }) {
     return run;
   };
   const active = source("active");
-  // This fixture has no native producer: its synthetic turn returns on cancellation.
   active.input.abortSignal.addEventListener(
     "abort",
     () => {

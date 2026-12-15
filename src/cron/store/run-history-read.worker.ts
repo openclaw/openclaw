@@ -59,6 +59,7 @@ function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
       "ended_at",
       "last_event_at",
       "status",
+      /* kysely-allow-raw: Portable CASE bounds large JSON before it crosses the driver. */
       sql<string | null>`CASE WHEN ${jsonValid(db, eb.ref("detail_json"))}
       THEN ${jsonPickObject(db, eb.ref("detail_json"), keys)} END`.as("detail_json"),
       ...(search ? (["error", "terminal_summary"] as const) : []),

@@ -11,14 +11,11 @@ import { selectSessionModelOverride } from "../../config/sessions/session-entry-
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { isAcpSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
 
-/** Builds the durable session fields retained across a reply-session rollover. */
 export function resolveReplySessionRolloverState(
   entry: SessionEntry,
   sessionKey: string,
 ): Partial<InternalSessionEntry> {
   const preservedSelection = resolveResetPreservedSelection({ entry });
-  // Stable ACP rows predate durable creation stamps. Preserve their restrictions
-  // fail-closed so rollover cannot turn an existing child into a root session.
   const preserveSpawnLineage =
     (entry.createdVia === "spawn" && Boolean(entry.spawnedBy)) ||
     isSubagentSessionKey(sessionKey) ||
@@ -62,9 +59,6 @@ export function resolveReplySessionRolloverState(
           blindPrompt: entry.blindPrompt,
         }
       : {}),
-    // Native worktrees and registered projects belong to the logical session, not its
-    // conversation context. Plain New Chat detaches separately through clearSpawnedCwd
-    // and lifecycle cleanup.
     ...(entry.worktree || entry.projectId
       ? {
           worktree: entry.worktree,
@@ -79,7 +73,6 @@ export function resolveReplySessionRolloverState(
     forkedFromParent: entry.forkedFromParent,
     forkSource: entry.forkSource,
     ...preserveCreationStamp({}, entry),
-    // Chat preferences survive rollover; native-runtime consent belongs to the old incarnation.
     permissionMode: entry.permissionMode,
     sandboxMode: entry.sandboxMode,
   };

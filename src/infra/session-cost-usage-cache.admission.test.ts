@@ -144,7 +144,6 @@ it("records all uncommitted rollups when a scan fails before publication", async
       return run(input, {
         ...options,
         onRequest: async (_value, context) => {
-          // Exercise the host's scan-failure boundary without a wall-clock-dependent batch.
           for (const sessionFile of sessionFiles) {
             await onRequest({ kind: "refresh-session", input: { sessionFile } }, context);
           }
@@ -188,7 +187,6 @@ it.each(["rollup", "prune"] as const)(
         await setImmediate();
         expect(readRows(agentId, databasePath)).toEqual(before);
         expect(settled).toBe(false);
-        // Worker-delivered rows stay owned until the awaited write completes.
         expect(
           clone.mock.calls.filter(([value]) => value === (operation === "rollup" ? rows : before)),
         ).toHaveLength(0);
@@ -251,7 +249,6 @@ it.each([
           }
         },
       );
-      // Hold an actual verification admission; runtime lease revocation no longer scans.
       const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
       const opening = maintenance.run(() =>
         withOpenClawAgentDatabaseAsync({ agentId, path: databasePath }, () => undefined),
@@ -544,10 +541,9 @@ it("keeps usage exclusion in its mixed-case Windows state root", async () => {
     expect(withMockedPlatform("win32", () => cloneEnv(mixedCaseEnv)).OPENCLAW_STATE_DIR).toBe(
       state.stateDir,
     );
-    const clone = vi.spyOn(configEnv, "cloneEnvWithPlatformSemantics").mockImplementation((input) =>
-      // Only the pure clone sees Windows; path resolution and SQLite use the real host.
-      withMockedPlatform("win32", () => cloneEnv(input)),
-    );
+    const clone = vi
+      .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
+      .mockImplementation((input) => withMockedPlatform("win32", () => cloneEnv(input)));
     const { entered, release, reservation } = holdWriter({ ...options, path: database.path });
     let owner: Awaited<ReturnType<typeof prepareLock>> | undefined;
     let acquiring: Promise<boolean> | undefined;
@@ -607,7 +603,6 @@ it("finishes a foreground session write while pruning a cold existing usage stor
     );
     await closeOpenClawAgentDatabaseByPathAsync(template.path, agentId);
     const storePath = state.statePath("cold-usage.sqlite");
-    // A closed snapshot gives the reader an existing file with no process admission yet.
     fs.copyFileSync(template.path, storePath);
     const scope = { agentId, sessionKey: `agent:${agentId}:first`, storePath, env: state.env };
     const entry = { sessionId: "created-during-prune", updatedAt: 1 };

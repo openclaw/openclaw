@@ -3,7 +3,6 @@ type MemoryAddonPresentation = {
   memoryAddon: { order: number; labelKey: string };
 };
 
-// Bundled presentation is available before the runtime plugin catalog loads.
 const presentations = import.meta.glob<MemoryAddonPresentation>(
   "../../../../extensions/*/control-ui.presentation.json",
   { eager: true, import: "default" },

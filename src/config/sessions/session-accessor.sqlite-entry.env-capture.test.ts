@@ -21,7 +21,6 @@ const boundary = vi.hoisted(() => ({
     params.assertCurrent();
     return {
       entry: prepared?.next ?? null,
-      // Maintenance is mocked below; this fact only selects its environment handoff.
       writtenSource: prepared?.next
         ? {
             kind: "file",
@@ -35,7 +34,6 @@ const boundary = vi.hoisted(() => ({
   history: vi.fn(),
 }));
 
-// This suite exercises the capture producer without opening a database or scheduling maintenance.
 vi.mock("node:sqlite", () => ({
   DatabaseSync: function DatabaseSync() {
     throw new Error("native SQLite is outside this environment-capture test");

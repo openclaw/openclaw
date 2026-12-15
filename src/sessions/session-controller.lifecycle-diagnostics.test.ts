@@ -156,7 +156,6 @@ afterEach(async () => {
     await flushLogger();
     expect(vi.getTimerCount()).toBe(0);
   } finally {
-    // A failed leak assertion must still release this fixture's process-wide state.
     vi.useRealTimers();
     vi.restoreAllMocks();
     setDiagnostics(diagnosticsWereEnabled);

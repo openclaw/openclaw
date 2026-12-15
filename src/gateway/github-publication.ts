@@ -37,7 +37,7 @@ import {
   type GitHubPublicationSessionRequest,
 } from "./github-publication-coordinator-methods.js";
 import {
-  GitHubPublicationBranchChangedError,
+  GitHubPublicationBranchCheckError,
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationSessionChangedError,
@@ -54,6 +54,7 @@ import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-pr
 import { publishGitHubWorktree } from "./github-publication-publish.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
+  gitHubPublicationUpdateTargetDigest,
   projectGitHubPublicationResult as publicationResult,
 } from "./github-publication-receipt.js";
 import { insertGitHubPublicationRequestAsync } from "./github-publication-request-async.js";
@@ -87,9 +88,7 @@ export type GitHubPublicationTranscriptReport = {
   sessionKey: string;
   agentId: string;
   result: SessionGitHubPublicationResult;
-  /** Task custody remains source-bound; the initiating transcript is recorded durably. */
   origin?: GitHubPublicationOrigin;
-  /** Initiating run, recovered from task origin when present. */
   runId?: string;
 };
 
@@ -187,6 +186,7 @@ export function createGitHubPublicationCoordinator(params: {
             idempotencyKey: request.idempotencyKey,
             title: request.title,
             body: request.body,
+            pullRequestUrl: request.pullRequestUrl,
             draft:
               existing && existing.draft == null && request.draft === undefined
                 ? undefined
@@ -219,7 +219,6 @@ export function createGitHubPublicationCoordinator(params: {
     return publicationResult(row);
   };
 
-  // Steps 3-7 for one row. The workspace exclusion keeps worker transfer and publication apart.
   const processRow = (
     initial: PublicationRow,
     admittedRequester?: GitHubPublicationRequesterV2,
@@ -259,7 +258,6 @@ export function createGitHubPublicationCoordinator(params: {
                 "The session worktree changed after the request",
               );
             }
-            // Step 3: the requester and the identity are checked once, right before any write.
             let requester: GitHubPublicationRequesterV2 | undefined = admittedRequester;
             if (!requester) {
               const lifecycle = await readGitHubPublicationSessionLifecycleInWorker({
@@ -271,7 +269,6 @@ export function createGitHubPublicationCoordinator(params: {
                   { cause },
                 );
               });
-              // A replay after /reset or /new belongs to the old conversation; do not publish it.
               if (
                 lifecycle &&
                 lifecycle.lifecycle_revision !== (owner.loaded.entry?.lifecycleRevision ?? null)
@@ -299,7 +296,6 @@ export function createGitHubPublicationCoordinator(params: {
               );
             }
             const pullRequest = owner.loaded.entry.worktree?.githubPullRequest;
-            // A resumed row keeps the branch it pushed, whatever the title is now.
             const publishedBranch = row.head_commit ? row.branch : undefined;
             const target = await prepareGitHubPublicationTarget({
               worktree: publishedBranch
@@ -311,8 +307,6 @@ export function createGitHubPublicationCoordinator(params: {
             });
             const actor = requester.snapshot.actor;
             const policy = requester;
-            // Continuing a bound PR: the requester must own it and the publisher must be able
-            // to push to it. One check, before any write; GitHub enforces the rest.
             let continuing = pullRequest;
             if (pullRequest) {
               const inspected = await inspectOwnGitHubPullRequest({
@@ -327,22 +321,20 @@ export function createGitHubPublicationCoordinator(params: {
               }).catch(() => {
                 throw new GitHubPublicationRequesterUnavailableError();
               });
-              // Someone else pushed to the PR since prepare_pr: refuse before writing.
               const remoteHead = inspected.result.head?.commit;
-              if (
-                remoteHead &&
-                (
-                  await runPublicationCommand(
-                    ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
-                    { cwd: owner.worktree.path },
-                  )
-                ).code !== 0
-              ) {
-                throw new GitHubPublicationBranchChangedError();
+              if (remoteHead) {
+                const ancestry = await runPublicationCommand(
+                  ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
+                  { cwd: owner.worktree.path },
+                );
+                if (ancestry.code !== 0) {
+                  // Exit 1 does not distinguish a PR ahead of the session from diverged histories.
+                  throw new GitHubPublicationBranchCheckError(
+                    inspected.result.url,
+                    ancestry.code === 1 && !ancestry.error ? "not_included" : "inconclusive",
+                  );
+                }
               }
-              // A closed or merged PR this session's own publication opened: the next change
-              // opens a new PR on the same branch, as it did before the PR was bound. An adopted
-              // PR keeps refusing.
               if (
                 pullRequest.origin === "session-publication" &&
                 inspected.ownPublication &&
@@ -365,6 +357,7 @@ export function createGitHubPublicationCoordinator(params: {
               readCurrentEntry: () => owner.loaded.entry,
               identity,
               target: { ...target, ...(continuing ? { pullRequestUrl: continuing.url } : {}) },
+              updateTargetDigest: gitHubPublicationUpdateTargetDigest(row),
               lastPublishedHead: row.head_commit ?? pullRequest?.head.commit,
               requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
               participantDisplayName: publicationParticipantDisplayName(policy),
@@ -382,7 +375,6 @@ export function createGitHubPublicationCoordinator(params: {
                   ...facts,
                 }),
             });
-            // Step 7: record the URL and head; the transcript sweep reports the row.
             const completed = await store.complete(row, {
               requestId: row.request_id,
               status: "published",
@@ -391,10 +383,6 @@ export function createGitHubPublicationCoordinator(params: {
               branch: target.branch,
               headCommit: published.headCommit,
             });
-            // A first publication to a readable branch, or a new PR after the bound one closed,
-            // binds its PR like prepare_pr does for a session's own PR: later publications, the chat PR panel and replays follow the
-            // bound head branch while the checkout keeps its fallback name. Best effort: the
-            // PR exists; without the binding a later publication derives the name again.
             if (!continuing && (pullRequest || target.branch !== owner.worktree.branch)) {
               await inspectOwnGitHubPullRequest({
                 pullRequestUrl: published.url,
@@ -408,7 +396,6 @@ export function createGitHubPublicationCoordinator(params: {
                 published: completed,
               })
                 .then(({ result }) => {
-                  // A head repository deleted right after the push has no head to bind.
                   if (!result.head) {
                     throw new Error("published pull request has no head repository");
                   }
@@ -477,9 +464,6 @@ export function createGitHubPublicationCoordinator(params: {
     assertCurrent,
     signal,
   );
-  // A publication processed inside its run's tool call reports into that run, so
-  // the transcript notice stays within the turn. Process-local by design: after a
-  // restart before reporting, the notice is recorded without a run, as it was before.
   const requestingRuns = new Map<string, string>();
   const methods = createGitHubPublicationCoordinatorMethods({
     placements: params.placements,
@@ -534,7 +518,6 @@ export function createGitHubPublicationCoordinator(params: {
         ? repository.requestForClaimV2(request)
         : requestForClaim(request);
     },
-    /** The accepted result is the worktree; shared rows publish from it once the claim is released. */
     async prepareClaimWorkspace(claim: WorkerSessionTurnClaim) {
       await params.placements.closeWorkerTurnToolAdmission(claim);
       await repository.prepareClaimWorkspace(claim);

@@ -1,4 +1,3 @@
-// Diagnostic event boundary evidence composes the real model-call producer with SDK subscribers.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

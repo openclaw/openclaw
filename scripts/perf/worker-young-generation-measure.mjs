@@ -1,11 +1,3 @@
-// Compare real built file-reader workers with default vs bounded young generations.
-// node scripts/perf/worker-young-generation-measure.mjs --output .local/worker-young.json
-// Optional: --samples 3000 --idle-ms 30000 --young-mb 16 --worker identity-file
-// Requires built dist and workspace packages. Runs serial AB/BA pairs through the
-// production task-port protocol, with 100 warmups and natural busy/idle snapshots.
-// No benchmark-triggered GC or inspector; production idle GC remains enabled.
-// RSS includes the parent and allocator retention;
-// this owner experiment does not replace whole-Gateway load acceptance.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";

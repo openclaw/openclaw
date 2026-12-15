@@ -1,4 +1,3 @@
-// Vitest ui config wires the ui test shard.
 import type { ViteUserConfig } from "vitest/config";
 import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales.ts";
 import { nonBrowserTestBasenamePattern } from "./vitest.include-patterns.ts";
@@ -11,7 +10,6 @@ import {
   uiTimingTestFiles,
 } from "./vitest.ui-paths.mjs";
 
-// Explicit nameable return type: inference reaches vite-internal names (TS4058/TS4082).
 export function createUiVitestConfig(env?: Record<string, string | undefined>): ViteUserConfig {
   const includePatterns = [
     ...new Set(
@@ -21,7 +19,6 @@ export function createUiVitestConfig(env?: Record<string, string | undefined>): 
     ),
     ...uiNodeDrivenBrowserTestFiles,
   ];
-  // Isolated files must never enter the shared module graph, including scoped runs.
   const exclude = [...controlUiE2eTestGlobs, ...uiIsolatedTestFiles, ...uiTimingTestFiles];
   const config = createScopedVitestConfig(includePatterns, {
     environment: "jsdom",

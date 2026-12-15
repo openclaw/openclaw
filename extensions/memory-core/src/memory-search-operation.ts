@@ -17,7 +17,6 @@ import { captureMemoryRebuildNotice } from "./memory-rebuild-notice.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { recordShortTermRecalls } from "./short-term-promotion-record.js";
 
-/** Shared CLI search semantics, independent of transport and terminal rendering. */
 export async function searchMemoryForCli(
   params: MemoryCliSearchParams,
 ): Promise<MemoryCliSearchResult> {
@@ -62,7 +61,6 @@ export async function searchMemoryForCli(
         timezone: dreaming.timezone,
       });
     const workspaceDir = status.workspaceDir?.trim();
-    // Cleanup keeps its workspace lease even when the request's mutation authority closes.
     await (
       assertCurrent && workspaceDir
         ? withMemoryWorkspaceLock(workspaceDir, () =>

@@ -1,4 +1,3 @@
-// Gateway RPC handlers for cooperative, host-neutral process suspension.
 import {
   ErrorCodes,
   errorShape,
@@ -123,7 +122,6 @@ export const suspendHandlers: GatewayRequestHandlers = {
       return;
     }
     const suspensionId = params.suspensionId.trim();
-    // Polling reports custody; only the handoff owner decides whether it can stop.
     const result = getGatewaySuspendStatus(suspensionId, params.includeLifecycle === true);
     respondSuspendStatus(result, context, respond, "a different gateway suspension is prepared");
   },

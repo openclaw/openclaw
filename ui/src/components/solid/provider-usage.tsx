@@ -5,8 +5,6 @@ import type {
   ProviderUsageSnapshot,
   UsageWindow,
 } from "../../../../src/infra/provider-usage.types.js";
-// Shared provider usage content: plan windows, balances and provider-billed cost.
-// Surrounding headers (name, plan, icon) stay surface-owned.
 import { registerProviderUsageEnglish } from "../../i18n/locales/en-provider-usage.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
@@ -30,7 +28,6 @@ const SPARK_WIDTH = 120;
 const SPARK_HEIGHT = 28;
 
 function steppedPath(input: number[], width: number, height: number): string {
-  // Provider-reported amounts can be negative or non-finite; they draw as zero.
   const values = input.map((value) => (Number.isFinite(value) && value > 0 ? value : 0));
   const max = Math.max(...values, 0);
   if (values.length === 0 || max <= 0) {
@@ -46,7 +43,6 @@ function steppedPath(input: number[], width: number, height: number): string {
     .join(" ");
 }
 
-/** A daily trend beside its totals; the tone is the series color. */
 function StepSparkline(props: { values: number[]; color: string; label: string }) {
   const path = createMemo(() => steppedPath(props.values, SPARK_WIDTH, SPARK_HEIGHT));
   return (
@@ -94,13 +90,11 @@ export function remainingPercent(window: UsageWindow): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
 
-/** Little headroom reads as a warning, none as an error. */
 export function remainingTone(window: UsageWindow): "warning" | "error" | undefined {
   const remaining = remainingPercent(window);
   return remaining <= 10 ? "error" : remaining <= 25 ? "warning" : undefined;
 }
 
-/** The plan limit worth a glance: the tightest window running out, or a failed check. */
 export function providerUsageAttention(
   usage: ProviderUsageDetails | undefined,
 ): { kind: "warn" | "danger"; label: string } | undefined {
@@ -138,7 +132,6 @@ export function hasProviderUsageDetails(usage: ProviderUsageDetails | undefined)
   );
 }
 
-/** One usage fact at every width: what it is, its mark and value, then when it matters. */
 function UsageFact(props: {
   class?: string;
   label: string;
@@ -161,7 +154,6 @@ function UsageFact(props: {
   );
 }
 
-/** Remaining headroom of one plan window; the fill shows what is left. */
 function UsageWindowMeter(props: { window: UsageWindow }) {
   return (
     <div
@@ -190,7 +182,6 @@ function historyAmount(history: CostHistory, days: number): number {
   }, 0);
 }
 
-/** The period total with its trend; the Usage page has the full breakdown. */
 function CostFact(props: { history: CostHistory }) {
   const format = createMemo(() => createProviderAmountFormatter(props.history.unit));
   const periods = () => [
@@ -307,10 +298,6 @@ function BilledCost(props: { history: CostHistory }) {
   );
 }
 
-/**
- * Every plan window with its reset, then balances, billed cost and notes.
- * `compact` keeps billed cost to its total and trend where the Usage page is one click away.
- */
 export function ProviderUsagePanel(props: { usage: ProviderUsageDetails; compact?: boolean }) {
   const groups = createMemo(() => [...groupUsageWindows(props.usage.windows)]);
   const history = () =>
@@ -327,7 +314,7 @@ export function ProviderUsagePanel(props: { usage: ProviderUsageDetails; compact
             <Show when={group()[0]}>
               <div class="provider-usage__note">{group()[0]}</div>
             </Show>
-            {/* Provider snapshots have no row IDs and may repeat labels. These slots own no state. */}
+            {}
             <For each={group()[1]} keyed={false}>
               {(window) => (
                 <UsageFact

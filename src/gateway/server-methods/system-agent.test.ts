@@ -1,4 +1,3 @@
-// OpenClaw gateway tests cover activation serialization and chat sessions.
 import "./system-agent.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -235,8 +234,6 @@ describe("openclaw.chat", () => {
   let pendingDiscovery: Promise<void> | undefined;
 
   afterEach(async () => {
-    // A timeout does not cancel the body. Join it before the outer fixture resets
-    // mocks and env, so its lazy RPC import cannot overlap the next case's import.
     if (pendingDiscovery) {
       await Promise.allSettled([pendingDiscovery]);
       pendingDiscovery = undefined;
@@ -310,8 +307,6 @@ describe("openclaw.chat", () => {
           env: { ...process.env, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: stateDir },
           homedir: () => stateDir,
         });
-        // Exercise first-write privacy separately from roster arrangement: the
-        // ownership-transition writer also runs unrelated legacy cron migration.
         await io.writeConfigFile(
           metadataCommand === "doctor"
             ? applyWizardMetadata({}, { command: "doctor", mode: "local" })

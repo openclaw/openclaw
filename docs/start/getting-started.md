@@ -85,8 +85,8 @@ is ready. Run `openclaw` for the TUI or
 
   </Step>
   <Step title="Install the Gateway service">
-    Quick start asks **Keep OpenClaw running in the background?** and installs
-    the service when you accept, so skip this step in that case. Otherwise, press
+    Quick start and Custom setup ask **Keep OpenClaw running in the background?**
+    and install the service when you accept, so skip this step in that case. Otherwise, press
     **Ctrl+C** to stop the foreground Gateway, then install the service and wait
     for it to be ready:
 

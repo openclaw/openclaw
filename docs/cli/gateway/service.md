@@ -254,7 +254,16 @@ Gateway is stopped, run `gateway start` or `gateway restart` from the new global
 npm installation. The Gateway uses the new installation's script and keeps its
 recorded Node if it still exists, including a Node pinned with `--runtime-path`.
 If an unpinned Node is missing, the Gateway uses a supported replacement. An
-existing script or custom launcher is kept.
+existing script or custom launcher is kept. OpenClaw recognizes its own resident
+launcher (`openclaw-launcher.mjs`) by the digest line the launcher carries, so a
+launcher from any release is reused. A hand-edited launcher no longer matches its
+digest and is kept as a custom launcher.
+After an update commits, the new Gateway writes its own release's launcher. The
+running launcher on macOS and Linux loads that file the next time it starts the
+Gateway, without a service restart. A launcher process from a release without
+this reload cannot reload itself, so it needs one `openclaw gateway restart` to
+pick up launcher fixes. On Windows, the new launcher takes effect when the scheduled
+task restarts.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.
@@ -344,6 +353,7 @@ openclaw gateway restart
     - On macOS, the LaunchAgent's `Program` key selects the executable. After changing it, run `openclaw gateway restart --preserve-definition` to apply the change with the existing arguments.
     - Node is the primary and recommended managed Gateway runtime and the default for fresh installations; with no explicit runtime, pin, or wrapper, an install running under supported Bun uses that executable without creating a pin if no supported Node is found. Implicit reinstalls retain a supported recorded Node or Bun runtime as described above.
     - For unpinned services, `gateway install` checks the Node executable recorded in the managed service. If it is missing, non-executable, or unsupported, installation refreshes the service without requiring `--force` and reports the replacement path. This also applies when an installer or update refreshes the service. Repair prefers the current CLI's supported Node, retaining stable Homebrew paths, then checks supported system installations. Custom wrappers keep control of their runtime; protected service definitions still require their deployment owner to repair them. A service Node that still exists while its package lives under a different or deleted version-manager version is not that refresh: gateway startup, `openclaw gateway status`, and `openclaw doctor` report it. Doctor keeps a supported recorded Node and any explicit runtime pin, so `openclaw doctor --fix` reinstalls that same Node. After stopping the service, select the Node that owns the install with `openclaw gateway install --runtime-path <path> --force`.
+    - When a Linux Gateway reinstall replaces its Node or Bun runtime, OpenClaw moves the previous runtime directory immediately after the selected directory if both exact directories are already in the generated PATH and the previous one comes first. It adds no directories, does not follow aliases, and leaves all other directories in order. A tool installed in the moved directory can lose precedence to a copy in an earlier directory. Fresh installs and operator-owned systemd drop-ins are unchanged.
     - Bun 1.4.4+ with WAL-reset-safe `node:sqlite` is available as an explicit opt-in with `gateway install --runtime bun`.
 
   </Accordion>

@@ -5,7 +5,6 @@ const workerExecArgv = runtimeWorker.resolveRuntimeWorkerThreadExecArgv;
 
 export function useAgedWorkspaceHashClock(): void {
   beforeEach(() => {
-    // Keep real worker I/O while making fixture ctimes old enough for memo reuse.
     const clock = `data:text/javascript,Date.now=()=>${Date.now() + 60_000};`;
     const spy = vi
       .spyOn(runtimeWorker, "resolveRuntimeWorkerThreadExecArgv")

@@ -17,7 +17,6 @@ const socketHarness = vi.hoisted(() => ({
   current: undefined as (EventEmitter & { terminate(): void }) | undefined,
 }));
 vi.mock("ws", async () => {
-  // Vitest hoists this factory before static imports; the fake socket needs EventEmitter here.
   const { EventEmitter } = await import("node:events");
   return {
     default: class Socket extends EventEmitter {
@@ -355,7 +354,6 @@ describe("Discord agent E2E authority and evidence", () => {
   it("preserves authorless revisions and reaction actors while excluding foreign channels", async () => {
     const f = fixture();
     const trigger = await f.driver.send({ text: "reply with UNIQUE_MARKER", mention: true });
-    // Cursor, author and reference rejection are covered by recorder-failure cleanup above.
     f.emit(
       "MESSAGE_CREATE",
       nativeMessage("523456789012345680", "UNIQUE_MARKER", { channel_id: "923456789012345678" }),

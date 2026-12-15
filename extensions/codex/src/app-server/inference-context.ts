@@ -48,10 +48,8 @@ function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: numb
     : prior?.inputTools;
   const snapshot: JsonObject = {};
   let carriedBytes: CarriedBytes | undefined;
-  // Charge the whole prepared wire body, plus declarations absent from those bytes.
   let bytes = wireBytes;
   for (const key of RETAINED_FIELDS) {
-    // A WS delta cannot stand in for full history. Only declarations survive it.
     if (continuation && key === "input") {
       continue;
     }
@@ -89,10 +87,8 @@ type Registration = {
   release: () => void;
 };
 
-/** One physical inference transport owns these confidential, nonpersistent snapshots. */
 export function createCodexInferenceContext(assertClientCurrent: () => void) {
   const roots = new Map<string, Registration>();
-  // Prepared bytes survive turn settlement, but confer no execution authority.
   const prefixes = new Map<string, PreparedPrefix>();
   const waiters = new Set<{ admit: () => void; cancel: (error: unknown) => void }>();
   const drain = () => {
@@ -209,7 +205,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         params.signal.addEventListener("abort", onAbort, { once: true });
       });
     },
-    /** A retained prefix is data; only the new root's caller grants model authority. */
     async fork(params: {
       sourceThreadId: string;
       threadId: string;
@@ -223,7 +218,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       }
       const request = retained.requests.get(prefix);
       if (request) {
-        // LRU is global across private routes; active forks keep their admitted snapshot.
         retained.requests.delete(prefix);
         retained.requests.set(prefix, request);
       }
@@ -242,14 +236,11 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       prefixes.delete(threadId);
       roots.get(threadId)?.release();
     },
-    /** Caller must authenticate its private transport before parsing any model request. */
-    // Host-held OAuth may fund only admitted generations; native background work has no such grant.
     prepare(body: JsonObject, preparedMetadata?: CodexInferenceMetadata, requireAdmission = false) {
       assertOpen();
       const metadata = preparedMetadata ?? readCodexInferenceMetadata(body);
       const child = Boolean(metadata.parentThreadId || metadata.subagentKind || metadata.subagent);
       const kind = metadata.requestKind;
-      // Native children/reviewers and compaction/memory keep their original instructions.
       if (!requireAdmission && (child || kind === "compaction" || kind === "memory")) {
         return { body, assertCurrent: assertOpen, signal: undefined };
       }
@@ -261,7 +252,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       }
       const registration = metadata.threadId ? roots.get(metadata.threadId) : undefined;
       const generation = metadata.generation;
-      // Startup prewarm precedes host admission; it must never borrow a later turn's persona.
       if (
         !requireAdmission &&
         kind === "prewarm" &&
@@ -276,7 +266,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       registration.assertCurrent();
       let preparedBody = body;
       if (kind !== "compaction") {
-        // Responses Lite carries native base instructions in input and omits this optional field.
         const instructions = body.instructions;
         if (instructions !== undefined && typeof instructions !== "string") {
           throw new Error("Codex inference request has invalid top-level instructions");
@@ -304,8 +293,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
                   : item,
               )
             : undefined;
-        // Only a complete matching prefix proves where current native history begins.
-        // A changed/compacted history uses native reconstruction rather than losing its tail.
         if (
           prefix &&
           Array.isArray(prefix.input) &&
@@ -313,8 +300,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           prefix.input.length <= input.length &&
           prefix.input.every((item, index) => JSON.stringify(item) === JSON.stringify(input[index]))
         ) {
-          // Native thread/fork reconstructs persisted history and settings. Replay the
-          // last actual wire prefix instead, without normalizing any prompt or schema.
           preparedBody = { ...body };
           delete preparedBody.previous_response_id;
           for (const key of ["instructions", "tools", "input"]) {
@@ -328,8 +313,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           }
           preparedBody.input = [...prefix.input, ...input.slice(prefix.input.length)];
         } else if (prefix) {
-          // Native history owns the tail; the retained request still owns prepared
-          // instructions and declarations, independently of input-prefix equality.
           preparedBody = {
             ...preparedBody,
             ...(prefix.tools !== undefined ? { tools: prefix.tools } : {}),

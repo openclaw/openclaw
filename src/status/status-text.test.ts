@@ -184,6 +184,127 @@ describe("prepared status", () => {
     await state.cleanup();
   });
 
+  it.each([undefined, "auto"])(
+    "honors named profile config and per-agent auto in status (%s)",
+    async (agentProfile) => {
+      const config = {
+        agents: {
+          defaults: { modelProfile: "unknown/missing" },
+          entries: { main: { modelProfile: agentProfile } },
+        },
+      };
+      const input = {
+        cfg: config,
+        provider: "fixture",
+        model: "model",
+        thinkingCatalog: [{ provider: "fixture", id: "model", reasoning: true }],
+        resolvedThinkLevel: "low" as const,
+        thinkingExplicit: true,
+      };
+      // An explicit level cannot hide a profile that execution would reject.
+      const execute = () =>
+        profileSelection.prepareCandidateModelProfile({
+          config,
+          agentId: "main",
+          provider: "fixture",
+          modelId: "model",
+          wireModelId: "model",
+          runtime: "openclaw",
+        });
+      if (agentProfile === undefined) {
+        expect(execute).toThrow("Unknown profile: unknown/missing");
+        await expect(prepared(input)).rejects.toThrow("Unknown profile: unknown/missing");
+      } else {
+        expect(execute().modelProfile.resolved.profileId).toBe("openclaw/base");
+        await expect(prepared(input)).resolves.toHaveProperty(
+          "text",
+          expect.stringContaining("think low"),
+        );
+      }
+    },
+  );
+
+  it.each([undefined, "low"] as const)(
+    "preserves a counted model's named profile default and explicit thinking (%s)",
+    async (resolvedThinkLevel) => {
+      await expectText(
+        render({
+          cfg: { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } },
+          provider: "zai",
+          model: "glm-5.2",
+          thinkingCatalog: [
+            { provider: "zai", id: "glm-5.2", reasoning: true, parameterCount: 25_000_000_000 },
+          ],
+          resolvedThinkLevel,
+          thinkingExplicit: resolvedThinkLevel !== undefined,
+        }),
+        [`think ${resolvedThinkLevel ?? "max"}`],
+        ["think off"],
+      );
+    },
+  );
+
+  it.each([
+    { name: "pending Anthropic transport", provider: "anthropic", model: "claude-sonnet-4-6" },
+    { name: "pending OpenAI transport", provider: "openai", model: "gpt-4o" },
+    { name: "another runtime row", provider: "openai", model: "gpt-4o", rowRuntime: "claude-cli" },
+    { name: "concrete native model", provider: "openai", model: "gpt-5.4", rowRuntime: "codex" },
+    {
+      name: "incompatible concrete native model",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      rowRuntime: "codex",
+      error: "Explicit profile does not apply",
+    },
+    {
+      name: "unknown profile on concrete native model",
+      provider: "openai",
+      model: "gpt-5.4",
+      rowRuntime: "codex",
+      profile: "unknown/missing",
+      error: "Unknown profile: unknown/missing",
+    },
+    {
+      name: "unknown profile before native identity",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      profile: "unknown/missing",
+    },
+    {
+      name: "unknown profile before OpenAI native identity",
+      provider: "openai",
+      model: "gpt-5.4",
+      profile: "unknown/missing",
+    },
+    {
+      name: "incompatible embedded model without a catalog row",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      runtime: "openclaw",
+      error: "Explicit profile does not apply",
+    },
+  ])(
+    "validates named status profiles only against concrete native identity: $name",
+    async (fixture) => {
+      const result = prepared({
+        cfg: { agents: { defaults: { modelProfile: fixture.profile ?? "openclaw/openai-gpt-5" } } },
+        provider: fixture.provider,
+        model: fixture.model,
+        resolvedHarness: fixture.runtime ?? "codex",
+        resolvedThinkLevel: "low",
+        thinkingExplicit: true,
+        thinkingCatalog: fixture.rowRuntime
+          ? [{ provider: fixture.provider, id: fixture.model, nativeRuntime: fixture.rowRuntime }]
+          : [],
+      });
+      if (fixture.error) {
+        await expect(result).rejects.toThrow(fixture.error);
+      } else {
+        await expect(result).resolves.toHaveProperty("text", expect.stringContaining("think low"));
+      }
+    },
+  );
+
   it.each([
     { marked: true, expected: "medium (requested high; clamped)" },
     { marked: false, expected: "medium" },
@@ -746,7 +867,6 @@ describe("prepared status", () => {
         resolvedHarness: "fixture-native",
       });
     await expectText(reply(), ["Context: 45k/128k"]);
-    // Include all status consumers, with headroom for the selected/active model lookups.
     expect(normalize.mock.calls.length).toBeLessThan(entries.length * 10);
     policy.mockImplementation((provider) =>
       provider === "fixture"
@@ -896,6 +1016,32 @@ describe("prepared status", () => {
       );
     },
   );
+
+  it("reads session cost while the provider usage probe is still pending", async () => {
+    let releaseUsage: (() => void) | undefined;
+    mocks.usage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseUsage = () => resolve(usageSummary());
+        }),
+    );
+    mocks.cost.mockResolvedValue({
+      cacheStatus: { status: "fresh" },
+      summaries: [{ totalTokens: 456_000, totalCost: 1.23, missingCostEntries: 0 }],
+    });
+    const pending = render({ ...oauth, sessionEntry: entry({ sessionId: "cost-session" }) });
+    await vi.waitFor(() => {
+      expect(mocks.usage).toHaveBeenCalledTimes(1);
+      expect(mocks.cost).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.cost.mock.calls[0]?.[0]).toMatchObject({
+      requestRefresh: false,
+      maxPublicationWaitMs: 1_000,
+    });
+    releaseUsage?.();
+    const text = await pending;
+    expect(text).toContain("📊 Usage: 5h 75% left\n💵 $1.23 · 456k tok (today)");
+  });
 
   it.each([
     { reasoning: true, expected: "think high" },

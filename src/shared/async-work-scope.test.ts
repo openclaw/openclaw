@@ -8,6 +8,7 @@ import {
   captureAsyncWorkTracker,
   getAsyncWorkSignal,
   isAsyncWorkScopeActiveHere,
+  runOutsideRetiredAsyncWorkScope,
   trackAsyncWork,
 } from "./async-work-scope.js";
 import { createDeferredCore, type Deferred } from "./deferred.js";
@@ -411,5 +412,31 @@ describe("async work resources", () => {
     await owner.drain();
     await outcome;
     expect(release).toHaveBeenCalledOnce();
+  });
+});
+
+describe("runOutsideRetiredAsyncWorkScope", () => {
+  const read = () => runOutsideRetiredAsyncWorkScope(() => getAsyncWorkSignal());
+
+  it("runs a continuation captured in a drained scope without that scope's abort", async () => {
+    const drained = new AsyncWorkScope();
+    const resume = drained.run(() => AsyncLocalStorage.snapshot());
+    await drained.drain();
+
+    expect(drained.isRetired).toBe(true);
+    expect(resume(() => getAsyncWorkSignal()?.aborted)).toBe(true);
+    expect(resume(read)).toBeUndefined();
+  });
+
+  it("keeps an open scope and an explicitly closed scope's reason", async () => {
+    const open = new AsyncWorkScope();
+    const closed = new AsyncWorkScope();
+    const reason = new Error("Gateway is closing");
+    const resume = closed.run(() => AsyncLocalStorage.snapshot());
+    closed.beginClose(reason);
+
+    expect(open.run(read)).toBe(open.signal);
+    expect(closed.isRetired).toBe(false);
+    expect(resume(read)?.reason).toBe(reason);
   });
 });

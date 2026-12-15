@@ -15,10 +15,6 @@ type GatewayCronAgentParams = {
   resolvePluginRegistry?: () => PluginRegistry | undefined;
 };
 
-/**
- * Agent-job deps of the Gateway cron service: the runner, and the loaded plugin instances the
- * scheduler claim can re-arm restartable command schedules onto.
- */
 export function createGatewayCronAgentDeps(
   params: GatewayCronAgentParams,
 ): Pick<CronServiceDeps, "runIsolatedAgentJob" | "resolvePluginCommandScheduleHosts"> {
@@ -29,7 +25,6 @@ export function createGatewayCronAgentDeps(
   };
 }
 
-/** Select the reserved command path before any ordinary cron prompt processing. */
 function createGatewayCronAgentJobRunner(
   params: GatewayCronAgentParams,
 ): CronServiceDeps["runIsolatedAgentJob"] {

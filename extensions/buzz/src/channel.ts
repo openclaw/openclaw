@@ -74,10 +74,7 @@ async function loadBuzzDirectoryState(
     if (refreshRooms) {
       try {
         await activeBus.refreshDirectory();
-      } catch {
-        // A stalled metadata refresh recycles the relay session. Directory
-        // reads can still return the last complete in-memory snapshot.
-      }
+      } catch {}
     }
     return activeBus.directory;
   }
@@ -141,7 +138,6 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
           if (replyDelivery?.replyToMode === "off") {
             return { threadId: null, replyToId: null };
           }
-          // Implicit replies belong to the root; explicit child targets keep their nesting.
           return threadId && replyToId && !replyToIsExplicit
             ? { threadId, replyToId: String(threadId) }
             : null;

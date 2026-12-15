@@ -233,7 +233,6 @@ it("defers shared-state closure until expired disposal and its late write settle
     expect(console.error).toHaveBeenCalledWith(
       "CLI cleanup deferred: shared-state until pending disposers settle: plugin-parent, prepared-model-runtime",
     );
-    // A subsequent command's drain must follow the first without waiting on itself.
     await runCommand(() => {});
     parent.release();
     await write.entered;

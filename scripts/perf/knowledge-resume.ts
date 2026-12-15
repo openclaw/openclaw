@@ -1,29 +1,3 @@
-/**
- * Knowledge resume owner benchmark: real SQLite, publication files and fsyncs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/knowledge-resume.ts
- *   [--source /absolute/path/to/storage-journal.ts] [--iterations 5]
- *   [--publication-files /absolute/path/to/publication-files.ts]
- *   [--storage-base /absolute/path/to/storage-base.ts]
- *   [--history 10000] [--records 100] [--replays 0] [--sample] [--fsync-delay-ms 500]
- *
- * Alternate base/candidate timing runs, then repeat with --sample for allocation.
- * --source can be a baseline copy under .local: its sibling imports resolve to
- * the current Knowledge owner directory. Companion overrides preserve baseline
- * storage-base and publication-files behavior when those owners also changed.
- * --replays 2000 adds a separate already-published replay pass; use --records 1
- * for a small replay workload or retain 100 to exercise a multi-MiB journal plan.
- *
- * Each arm seeds a private .local fixture and removes it afterward. Setup is
- * excluded. Accepted recovery runs with writesEnabled=false, omitting the Git
- * outbox/drain while retaining real file publication and durable SQL settlement.
- * There is one accepted request at a time, as the publisher contract requires.
- * Authority is a no-op counter here: main-thread authority IPC delay and Gateway
- * behavior are not measured. SQL time covers prepare and statement execution.
- * Transaction holds include application work between BEGIN and COMMIT. Heap
- * sampling includes collected objects, excluding native SQLite allocations;
- * instrumentation overhead is present in both arms. Tails with few samples are
- * context only. Query plans prove access paths, not runtime rows-scanned counts.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -123,8 +97,6 @@ const counters = () => ({
   fsyncMs: 0,
 });
 let measured: ReturnType<typeof counters> | undefined;
-// Delay one real fsync per measured operation: a single stalled flush must
-// lengthen publication, never the SQLite write-lock hold.
 const nativeFsync = fs.fsyncSync;
 const delaySignal = new Int32Array(new SharedArrayBuffer(4));
 fs.fsyncSync = (fd) => {

@@ -376,7 +376,6 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-// Binds a completed canonical receipt to the shared file with one recorded field shifted.
 function bindRecordedSharedFile(
   root: string,
   env: NodeJS.ProcessEnv,
@@ -427,7 +426,6 @@ it.each([false, true])(
         { readOnly },
       ),
     ).toEqual({ kind: "identity", identity: null });
-    // Writable admission records the new device; read-only inspection leaves the receipt alone.
     expect(recordedSharedFile(env)).toEqual(readOnly ? recorded : current);
   },
 );

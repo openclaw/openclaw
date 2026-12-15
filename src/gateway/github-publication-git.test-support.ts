@@ -49,7 +49,6 @@ export async function readPublicationCommit(
   };
 }
 
-/** Synthetic Git/GitHub transport for coordinator tests; real-Git fixtures wrap it below. */
 export function createSyntheticPublicationTransport(params: {
   root: string;
   syntheticIndex: string;
@@ -104,7 +103,6 @@ export function createSyntheticPublicationTransport(params: {
   return async (argv: string[], options?: { input?: string }) => {
     commands.push(argv);
     commandCalls.push({ argv, input: options?.input });
-    // Publication pins fsmonitor off on every Git call; replies key on the operation itself.
     const command = argv
       .join(" ")
       .replace(`git -c core.fsmonitor=false -c core.hooksPath=${os.devNull} `, "git ");
@@ -160,7 +158,6 @@ export function createSyntheticPublicationTransport(params: {
     }
     if (argv.includes("merge-base")) {
       if (argv.includes("--is-ancestor")) {
-        // Only the session's own history precedes the published head.
         const [ancestor, descendant] = argv.slice(-2);
         const older = ancestor === baseHead || ancestor === oldHead;
         return commandResult("", older && descendant === newHead ? 0 : 1);
@@ -199,7 +196,6 @@ export function createSyntheticPublicationTransport(params: {
   };
 }
 
-/** Real local Git/index with synthetic remote effects; no credential helper reaches a subprocess. */
 export async function createRealPublicationWorkspace(params: {
   root: string;
   branch: string;

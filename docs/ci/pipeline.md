@@ -100,7 +100,7 @@ the job's uploaded artifacts.
 | `control-ui-i18n`                | Verify generated Control UI locale bundles, metadata, and translation memory; advisory on automatic runs, blocking on manual release CI                                                                                                                                                                  | Control UI i18n-relevant changes and manual CI       |
 | `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                           | Node-relevant, non-frozen targets                    |
 | `checks-fast-core`               | Parallel fast Linux correctness lanes: startup corpus, coercion helpers, bundled + protocol, Bun launcher, and the CI-routing fast task                                                                                                                                                                  | Node-relevant changes                                |
-| `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one private-overlay build per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                                                              | QA-owned main changes and ordinary manual CI         |
+| `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one admitted shared private runtime, with a local-build fallback per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                       | QA-owned main changes and ordinary manual CI         |
 | `checks-fast-contracts-plugins`  | One setup shared by two sequential weighted plugin contract processes; frozen targets keep separate rows                                                                                                                                                                                                 | Node-relevant changes                                |
 | `checks-fast-contracts-channels` | One setup shared by two sequential weighted channel contract envelopes; frozen targets keep separate rows                                                                                                                                                                                                | Node-relevant changes                                |
 | `checks-node-*`                  | Changed-target Node tests on pull requests; compact integration shards on `main`; metadata-complete compact fallback on broad PRs; full named shards on manual and release runs                                                                                                                          | Node-relevant changes                                |
@@ -350,9 +350,9 @@ functions remain valid after the original cache buffer is garbage-collected.
 It also keeps allocator ownership during zero-time event-loop polls, while
 retaining the idle handoff for polls that can block.
 
-The pinned build pairs Bun `191755ec115ece3dd642eba3cb0143cecb5e5d7a` with WebKit
-`b82bc917e99110b61c3a21202d6def7457aa194c` in prerelease
-`openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9`.
+The pinned build pairs Bun `d55c6cad7db88362d72d904b45f0208a876788dc` with WebKit
+`3357f9d63e6dd87a53f2aade723482130a55c0cd` in prerelease
+`openclaw-v1.4.5-20261204-d55c6cad7d-webkit-3357f9d63e`.
 
 It includes the eMudhra compromised-key blocklist and checks current trust before
 accepting saved TLS sessions. QUIC clients recheck saved-session authorization,
@@ -360,9 +360,11 @@ and QUIC servers defer early application data until current client-certificate
 authorization succeeds ([fork change #213](https://github.com/openclaw/bun/pull/213)).
 These checks retain rejection when an affected certificate is added as an extra
 or explicit CA. Stock Bun 1.4.4's full-handshake blocklist alone does not provide
-these session and early-data repairs. Native incident/session/product proof is
-macOS ARM64; the other release targets have build and smoke qualification, with
-the shared Windows compatibility selection on x64 and ARM64.
+these session and early-data repairs. Native macOS ARM64 incident, session, and
+product verification was performed on the October build that introduced the
+repair. The [December release run](https://github.com/openclaw/bun/actions/runs/47277867250)
+covers build and smoke checks on all six targets and Windows compatibility
+checks on x64 and ARM64.
 
 It restores SNI set with `tlsSocket.setServername()` before connecting, including
 with `autoSelectFamily` ([fork change #197](https://github.com/openclaw/bun/pull/197)).
@@ -519,18 +521,26 @@ test partitions with coverage. `macos-swift (packages)` independently runs the
 OpenClawKit Talk-trait opt-out build, OpenClawKit tests, and Swabble tests. These
 separate package graphs previously ran before the app build in one job; a hosted
 baseline spent 7m57s on them in a 21m48s job. Separating them gives app compilation
-and tests their own 30-minute budget without removing coverage or increasing
-test-process parallelism.
+and tests their own budget without removing coverage or increasing
+test-process parallelism. Current app tests have 40 minutes so a cold build can
+finish the complete test partitions. Trusted pushes and scheduled runs can then
+save reusable products. Independent package jobs and historical app targets retain
+30 minutes.
 
 Package tests and full-validation release compilation start after preflight and do not
 consume the Linux runtime artifact. The release phase shares the independent package
 matrix and its two-worker cap. It no longer waits for Linux build verification;
 all native suites and total job counts are unchanged.
 App tests wait for `build-artifacts` before allocating their macOS runner, so Linux
-runner queueing cannot consume the native test job's 30-minute budget. They download
+runner queueing cannot consume the native test job's budget. They download
 the producer's artifact by its output ID and verify the selected checkout SHA before
 execution. Failed-job reruns retain the successful producer's artifact output.
-The aggregate CI gate still requires the Linux checks and both native phases.
+In full release validation with the app test lane selected, `build-artifacts`
+hands its built output to `verify-built-artifacts` by artifact ID. The Linux
+verifier and macOS app tests can then run concurrently without a Mac polling for
+its runtime. Ordinary CI and compatibility targets keep verification in the
+build job. The aggregate CI gate requires the selected verifier and both native
+phases.
 
 Full nonpublishing manual validation also stages the exact candidate runtime and runs
 ordinary bundled recovery and relaunch through two fresh `.app` test-host processes.
@@ -542,7 +552,8 @@ No host `node_modules` are transferred. The Mac still installs its own dependenc
 and performs native runtime staging, verification, and recovery tests; only the
 duplicate source build is omitted. Older selected sources retain that build.
 Only this full-tier test phase has a 75-minute budget for preparation, staging,
-and native composition; ordinary tests and independent packages retain 30 minutes.
+and native composition; ordinary current-target tests have 40 minutes, while
+independent packages and historical targets retain 30 minutes.
 The proof does not sign or publish an app.
 
 App tests run in three sequential launcher invocations: the default-profile suite,
@@ -573,7 +584,7 @@ Blacksmith registrations. Compare complete hosted timings, including queue and
 setup time, before treating the removed serial work as an observed speedup.
 
 The Xcode 27 rollout preserves the existing hosted placement, job counts,
-30-minute phase budgets, coverage, and Swift 6.3 source-language minimum.
+coverage, and Swift 6.3 source-language minimum.
 Native builds/tests and complete job timings must qualify the new toolchain;
 the earlier package-split measurement does not establish its performance.
 
@@ -702,9 +713,11 @@ not replace substantive CI runs. Newer running, failed, or canceled runs still
 take precedence, and skipped release-gate dispatches still block approval. The
 existing CI job retains its check with the same name.
 GitHub requires both the check and the commit status when both share a required
-context. Missing approval, failed CI, or evaluation errors fail the review status.
-Missing or running CI leaves it pending and keeps merging blocked. CI completion
-automatically evaluates it again. An unfinished run-list entry is refreshed by
+context. Missing approval, failed CI, and non-recoverable evaluation errors fail
+the review status. Missing or running CI leaves it pending and keeps merging
+blocked. Attempt-job, exact-run, and fallback read failures use the pending
+recovery described below; initial workflow-run discovery retains its existing error
+handling. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
 exact run ID before waiting, so delayed list updates do not hide a completed
 attempt. Approval comments do not rerun the test suite.
 
@@ -817,11 +830,33 @@ These retries exclude writes, caller cancellation, certificate errors, invalid
 JSON, oversized responses, and unrecognized errors. HTTP, connection, and
 response-body errors identify the request method and endpoint.
 
-GitHub can persistently fail a 100-job page of a CI attempt while smaller pages
-succeed. The review reads CI jobs at page sizes of 100, then 50, then 25. A size
-above 25 skips the server-error retries and immediately requests the same job
-range at half size. Pages at 25 jobs use the normal read retries, timeout, and
-recovery. Enumeration must still reach the reported job count.
+Security Review first reads the selected CI attempt's jobs at page sizes of 100,
+then 50, then 25 when larger pages fail. Complete, consistent attempt evidence determines
+the result without consulting the Checks API, including a failed or missing gate.
+If enumeration cannot complete, the review refreshes the run before looking up
+checks named `openclaw/ci-gate` in its check suite and reading their native Actions
+jobs. Exactly one job must belong to the selected attempt and have completed
+successfully. An incomplete list, an unreadable historical job, an unrelated job,
+or a same-named commit status cannot authorize success. The review rereads the
+CI run before publishing its result. Matching native job run IDs and heads establish
+attempt lower bounds as each primary page arrives, even when a later page cannot
+be read. These observations do not establish workflow completion and cannot
+authorize an older attempt after recovery.
+
+A newer completed attempt is re-evaluated once from fresh run metadata. Repeated
+changes, inconsistent gate evidence, stale observations, or unavailable exact-run
+or fallback evidence restart the complete evaluation within the existing
+three-restart budget. Once verified CI run observations exist, an unavailable,
+malformed, or overflowing workflow-run rediscovery also uses this recovery path.
+Initial discovery retains normal API error classification and validation failures.
+Exact-run responses are validated before recording observations. Malformed identity
+or status fields and mismatched run bindings use the same pending recovery; the
+binding requirements themselves are unchanged. Exhaustion leaves the required gate pending
+and fails the evaluation job, so a scheduled pass does not advance the
+reconciliation anchor past unresolved evidence. For pull-request CI
+runs, later scheduled passes can retry within the existing twelve-hour completion
+window and three-hour creation margin. This fallback cannot add a failed check to a healthy primary lookup: it
+is reached only when the normal attempt-job enumeration already could not finish.
 
 If a read-only request reaches its 30-second deadline, including while reading
 its response body, the script restarts the complete evaluation with fresh PR,
@@ -841,9 +876,26 @@ preparation step analyzes dependencies and completes both guards in one process
 when no lockfile cleanup is needed. A cleanup candidate still passes through the
 existing App-token/autoscrub steps and a fresh final enforcement. Only a completed
 evaluation can skip the duplicate enforcement process; errors and ineligible PRs
-leave that step active. CI-completion, scheduled, and command reviews keep their
-separate enforcement step and publication admission. Recovery also runs within
-the detection step, so a recovered mismatch does not leave an earlier step red.
+leave that step active. Successful publication of preparation’s `completed=true`
+output skips enforcement and omits the unused CI handoff. Otherwise, preparation
+accumulates verified CI observations across retries, then writes exactly one
+`ci_observations` snapshot to `GITHUB_OUTPUT` after the entire evaluation settles,
+including failure or recovery exhaustion. Final
+enforcement receives that output as `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so
+it cannot forget a newer run or attempt after preparation fails. The same trusted
+checkout produces and consumes this job-local, current-head handoff: it contains
+only numeric run identities and attempt floors plus verified wholly skipped
+pull-request run facts, not API responses or approval authority. A failure before
+CI observation produces a valid empty snapshot for the scheduled review head,
+allowing fresh enforcement to recover independently. The entire value must
+validate before any observation is loaded; valid other-head observations are
+ignored. Skipped preparation supplies an empty value. If preparation ran without
+a final output, enforcement receives `unavailable` and keeps CI pending through
+the existing bounded recovery, as it does for malformed state. The final output
+write has no separate retry budget; a later event can recover a failed handoff.
+CI-completion, scheduled, and command reviews keep their separate enforcement
+step and publication admission. Recovery also runs within the detection step,
+so a recovered mismatch does not leave an earlier step red.
 A persistent mismatch fails the review and reports the expected, returned, and
 current file counts.
 
@@ -1128,6 +1180,16 @@ not show fresh test execution or a speedup in the current run. A failure before
 Gradle writes XML can leave no artifact; the upload warns without replacing the
 original failure. The artifact contains only phone and Wear unit-test XML, not
 dependency caches or application build outputs.
+
+In `openclaw/openclaw`, current-target QA smoke parts on PRs, pushes, and schedules share one
+`qa-smoke-runtime` producer within the same workflow attempt. The private archive carries runtime outputs, generated
+assets, and original build stamps, without installed dependencies. Consumers
+verify the checkout, private build mode, Node/platform, and native input
+signatures before accepting it. They keep separate dependencies and test state.
+An unavailable producer, failed transfer, or rejected runtime retains each
+part's local `pnpm build qaRuntime`; it never skips smoke scenarios. Manual runs, frozen and
+compatibility targets retain their existing local build path. This archive is
+separate from public build artifacts and is never used for packaging.
 
 Node test shards that need a built CLI run `pnpm build qaRuntime` before starting
 Vitest. This profile builds runtime JavaScript, plugin assets, and freshness and

@@ -134,7 +134,6 @@ it.each([false, true])(
         if (collected) {
           const requestBytes: number[] = [];
           const serialize = v8.serialize;
-          // Native worker clients bypass Vite mocks; observe their actual serialization too.
           v8.serialize = (value: unknown) => {
             const bytes = serialize(value);
             if (
@@ -246,7 +245,6 @@ it("avoids duplicate outer actor checks and refuses authority revoked by a fresh
               },
             });
           await persist();
-          // The commit also brackets message admission; transaction admission has no callback.
           expect(grantChecks).toEqual([1, 3]);
           const before = await loadTranscriptEvents(target);
           expect(before.at(-1)).toMatchObject({ message });

@@ -404,7 +404,6 @@ suite.define(() => {
         await release.waitFor({ state: "detached" });
         await historical.click();
         await page.waitForURL("**/settings/updates");
-        // The historical failure is context, not the current state: it offers no retry.
         const report = page.locator(".updates-timeline > .updates-event").first();
         await expect.poll(() => report.textContent()).toMatch(/Last update run failed/u);
         expect(await page.getByRole("button", { name: "Retry update", exact: true }).count()).toBe(
@@ -550,7 +549,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         await gateway.waitForRequest("update.status");
         await gateway.waitForRequest("update.runs.list");
-        // A standalone repair reads as a repair, not as an update to the version it repaired.
         const surface = page.locator(`.updates-timeline [data-run-id="${run.runId}"]`);
         await expect
           .poll(() => surface.locator(".updates-event__title").textContent())
@@ -710,7 +708,6 @@ suite.define(() => {
           .getByRole("button", { name: "Close", exact: true })
           .click();
         await dialog.waitFor({ state: "detached" });
-        // Back on the page, the finished run is the newest update in the timeline.
         await page
           .locator(".updates-timeline [data-run-id] .updates-event__title", {
             hasText: "Updated to 2.0.0",
