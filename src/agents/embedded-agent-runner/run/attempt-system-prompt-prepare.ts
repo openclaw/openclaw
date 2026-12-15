@@ -40,7 +40,7 @@ import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
-import type { ToolSearchConfig } from "../../tool-search-protocol.js";
+import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
@@ -294,23 +294,50 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
-  const readPromptCapabilities = () => {
-    const names = [...params.capabilityToolNames];
+  const readToolPromptInputs = (effectiveTools: PromptTools, permissionChanged = false) => {
+    const allowed = params.visibleAllowedToolNames;
+    const tools = effectiveTools.filter(
+      (tool) => (!allowed || allowed.has(tool.name)) && isAgentToolExecutionAvailable(tool),
+    );
+    const catalogEntries = params.toolSearchCatalogRef?.current?.entries;
+    const catalogReachable = params.codeModeActive
+      ? tools.some((tool) => tool.name === "exec")
+      : !params.toolSearchDirectoryEnabled ||
+        params.deferredToolsDirectlyCallable === true ||
+        tools.some((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
+    const capabilities = new Set(params.capabilityToolNames);
+    if (!catalogReachable) {
+      const direct = new Set(tools.map((tool) => tool.name));
+      for (const name of capabilities) {
+        if (!direct.has(name)) {
+          capabilities.delete(name);
+        }
+      }
+    }
     if (
       params.codeModeActive &&
       params.toolSearchCatalogRef &&
-      !params.toolSearchCatalogRef.current?.entries.some(
+      !catalogEntries?.some(
         (entry) =>
           entry.source === "openclaw" &&
           entry.name === "exec" &&
           isAgentToolExecutionAvailable(entry.tool),
       )
     ) {
-      return names.filter((name) => name !== "exec").toSorted();
+      capabilities.delete("exec");
     }
-    return names.toSorted();
+    return {
+      mode: attempt.permissionMode,
+      tools,
+      capabilities: [...capabilities].toSorted(),
+      catalogEntries,
+      catalogReachable,
+      permissionChanged,
+      usageRanking: params.getUsageRanking?.(),
+    };
   };
-  const initialCapabilities = readPromptCapabilities();
+  const initialInputs = readToolPromptInputs(params.effectiveTools);
+  const { capabilities: initialCapabilities, tools: initialPromptTools } = initialInputs;
   const prepareToolContextSections = async (toolNames: Iterable<string>, sandboxed: boolean) => {
     const toolContext = { toolNames, sandboxed };
     using _ = observeDiagnosticsTimelinePhases("attempt.system-prompt.tool-context");
@@ -373,7 +400,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   let currentWatchedSessions = preparedWatchedSessions;
   phases.mark("attempt.system-prompt.transcript-inputs");
   const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
-  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
+  const toolSchemaDirectoryPrompt = initialInputs.catalogReachable
+    ? resolveToolSchemaDirectoryPrompt()
+    : undefined;
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
   const extraPrompt = splitExtraSystemPrompt(attempt);
@@ -392,11 +421,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
 
-  const selectPromptTools = (tools: PromptTools) => {
-    const allowed = params.visibleAllowedToolNames;
-    return allowed ? tools.filter((tool) => allowed.has(tool.name)) : tools;
-  };
-  const initialPromptTools = selectPromptTools(params.effectiveTools);
   const promptInputs: Parameters<typeof buildAttemptSystemPrompt>[0] = {
     isRawModelRun: params.isRawModelRun,
     transformSystemPrompt: (systemPrompt) =>
@@ -485,16 +509,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const systemPromptReport = buildSystemPromptReport(reportInputs);
   params.setup.prepStages?.mark("system-prompt");
 
-  const readToolPromptInputs = (tools: PromptTools, permissionChanged = false) => ({
-    mode: attempt.permissionMode,
-    tools,
-    capabilities: readPromptCapabilities(),
-    catalogEntries: params.toolSearchCatalogRef?.current?.entries,
-    permissionChanged,
-    usageRanking: params.getUsageRanking?.(),
-  });
   let toolPromptPreparation = {
-    ...readToolPromptInputs([...initialPromptTools]),
+    ...initialInputs,
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
   };
 
@@ -543,24 +559,24 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       effectiveTools: PromptTools = params.effectiveTools,
       { permissionChanged = false }: { permissionChanged?: boolean } = {},
     ): Promise<SystemPromptRefresh> => {
-      const promptTools = selectPromptTools(effectiveTools);
-      const inputs = readToolPromptInputs(promptTools, permissionChanged);
-      const { mode, capabilities, catalogEntries } = inputs;
+      const inputs = readToolPromptInputs(effectiveTools, permissionChanged);
+      const { mode, capabilities, catalogEntries, tools } = inputs;
       if (
         toolPromptPreparation.usageRanking === inputs.usageRanking &&
         toolPromptPreparation.mode === mode &&
         toolPromptPreparation.permissionChanged === permissionChanged &&
         toolPromptPreparation.catalogEntries === catalogEntries &&
-        toolPromptPreparation.tools.length === promptTools.length &&
-        toolPromptPreparation.tools.every((tool, index) => tool === promptTools[index]) &&
+        toolPromptPreparation.tools.length === tools.length &&
+        toolPromptPreparation.tools.every((tool, index) => tool === tools[index]) &&
         toolPromptPreparation.capabilities.length === capabilities.length &&
         toolPromptPreparation.capabilities.every((name, index) => name === capabilities[index])
       ) {
         return toolPromptPreparation.promise;
       }
-      const tools = [...promptTools];
-      const reportTools = promptTools === effectiveTools ? tools : [...effectiveTools];
-      const refreshedToolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
+      const reportTools = [...effectiveTools];
+      const refreshedToolSchemaDirectoryPrompt = inputs.catalogReachable
+        ? resolveToolSchemaDirectoryPrompt()
+        : undefined;
       const sandboxInfoPreparation = resolveSandboxInfo();
       const promise = (async () => {
         const refreshedSandboxInfo = await sandboxInfoPreparation;
@@ -612,7 +628,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       })();
       toolPromptPreparation = {
         ...inputs,
-        tools,
         promise,
       };
       return promise;

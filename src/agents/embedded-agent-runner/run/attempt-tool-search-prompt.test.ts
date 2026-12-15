@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -122,6 +123,19 @@ it("keeps explicit task creation discoverable in Code Mode and removes revoked c
   }
   const refreshPrompt = await prepared.prepareToolPrompt(restricted.tools);
   expect(refreshPrompt(prepared.systemPromptText)).not.toContain("`sessions_create`");
+});
+
+it("does not recommend a deferred skill through a refused dispatcher", async () => {
+  const { surface, prepared } = await promptFixture(false, "tools", true);
+  const original = prepared.systemPromptText;
+  expect(original).toContain('"id":"skills_read"');
+  const restricted = surface.tools.map((tool) =>
+    tool.name === "dispatch_action" ? markAgentToolExecutionUnavailable({ ...tool }) : tool,
+  );
+  const hidden = (await prepared.prepareToolPrompt!(restricted))(original);
+  expect(hidden).not.toContain("skills_read");
+  expect(hidden).not.toContain("Call dispatch_action");
+  expect((await prepared.prepareToolPrompt!(surface.tools))(hidden)).toBe(original);
 });
 
 it.each(["tools", "directory"] as const)(

@@ -218,9 +218,9 @@ export function buildCodeModeCatalogPrompt(
   const swarmGuidance = swarmEnabled
     ? " Swarm globals `agents.run`, `phase`, and `log` support orchestration when this run permits spawning; read `agents.d.ts` for types and orchestration idioms."
     : "";
-  const hasNodes = available.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID);
+  const hasNodes = catalog.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID);
   const nodesGuidance = hasNodes
-    ? "\n- nodes: paired Gateway nodes; nodes.list(), (await nodes.get(id)).invoke(command, params)\n"
+    ? "\n- nodes (when available): paired Gateway nodes; nodes.list(), (await nodes.get(id)).invoke(command, params)\n"
     : "";
   const hasSkillTool = (name: string) =>
     available.some((entry) => entry.source === "openclaw" && entry.name === name);
