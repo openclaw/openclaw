@@ -40,7 +40,6 @@ import {
   iterateSqliteQuerySync,
 } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../../infra/sql-connection.js";
-import type { SqliteReadOnlyOperationExecutionContext } from "../../../infra/sqlite-readonly-operation-types.js";
 import { runSqliteReadOnlyOperation } from "../../../infra/sqlite-readonly-worker.js";
 import {
   prepareArtifactPreservingSqliteRead,
@@ -81,6 +80,7 @@ import {
   migrateLegacySessionRunOutcome,
   type SessionEntryStateRepair,
 } from "./session-entry-shape.js";
+import type { StartupSessionReadHandlers } from "./startup-session-read.worker-contract.js";
 
 const DOCTOR_SESSION_REWRITE_BATCH_SIZE = 64;
 
@@ -319,11 +319,8 @@ async function readStartupSessionRepairs(
   return { runKeys, cutKeys, tombstones, warnings, terminalUnmatched, embeddedAcpSessionKey };
 }
 
-export const startupSessionReadOperations = {
-  "startupSessions.repairs": async (
-    input: { agentId: string; expectedIdentity: DatabaseFileIdentity },
-    context: SqliteReadOnlyOperationExecutionContext,
-  ) => {
+export const startupSessionReadOperations: StartupSessionReadHandlers = {
+  "startupSessions.repairs": async (input, context) => {
     context.assertCurrent();
     const plan = await readStartupSessionRepairs(
       { agentId: input.agentId, env: context.env, storePath: context.path },
