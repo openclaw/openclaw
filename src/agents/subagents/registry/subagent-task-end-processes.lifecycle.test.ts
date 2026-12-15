@@ -360,17 +360,19 @@ it
     const completionBinding =
       createDeferredCore<Awaited<ReturnType<typeof bindings.listSessionBindingsBySessionAsync>>>();
     const listBindings = bindings.listSessionBindingsBySessionAsync;
-    using _ = vi.spyOn(bindings, "listSessionBindingsBySessionAsync").mockImplementation((key) => {
-      if (key !== childSessionKey) {
-        return listBindings(key);
-      }
-      if (lateLaunch && !launched) {
-        lookupStarted.resolve();
-        return completionBinding.promise;
-      }
-      bindingStarted.resolve();
-      return lateLaunch ? Promise.resolve([]) : completionBinding.promise;
-    });
+    using lookup = vi
+      .spyOn(bindings, "listSessionBindingsBySessionAsync")
+      .mockImplementation((key) => {
+        if (key !== childSessionKey) {
+          return listBindings(key);
+        }
+        if (lateLaunch && !launched) {
+          lookupStarted.resolve();
+          return completionBinding.promise;
+        }
+        bindingStarted.resolve();
+        return lateLaunch ? Promise.resolve([]) : completionBinding.promise;
+      });
     const launchStartedAt = Date.now();
     const pids = initiallyLinkedPids ?? (await startChildProcesses(childSessionKey, runId));
     launched = true;
@@ -500,6 +502,17 @@ it
         );
       }
       await fixture.settle();
+      if (binding === "unavailable") {
+        // A later unbound chat cannot establish ownership at completion.
+        lookup.mockResolvedValue([]);
+        await mutateSubagentRuns([runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([
+            [runId, { ...structuredClone(rows.get(runId)!), label: "renamed" }],
+          ]),
+        }));
+        await fixture.settle();
+      }
       if (!binding.endsWith("unbound")) {
         expect(pids.every(isPidAlive)).toBe(true);
         if (binding === "active") {

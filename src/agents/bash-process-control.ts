@@ -194,26 +194,26 @@ export async function stopTaskExecProcesses(
         !selected.has(session) &&
         !session.exited &&
         !session.pendingSubagentTask &&
-        !session.durable?.onRestoreObserved &&
         matches(session),
     );
     if (sessions.length === 0) {
       return;
     }
-    for (const session of sessions) {
-      selected.add(session);
-    }
-    // A finished root may still be handing off live descendants. Rescan after
-    // that handoff without marking its natural exit as a cancellation.
-    const handingOff = sessions.filter((session) => session.processActivity?.resultSettled);
-    await Promise.all([
-      ...handingOff.map(waitForExecSession),
-      drainExecSessions(
-        sessions.filter((session) => !session.processActivity?.resultSettled),
-        assertCurrent,
-        "Task",
-      ),
-    ]);
+    await Promise.all(
+      sessions.map(async (session) => {
+        selected.add(session);
+        // The service can exit between observations, including during downtime.
+        if (session.durable && !session.processActivity?.resultSettled) {
+          await session.durable.observe();
+        }
+        if (session.exited || session.processActivity?.resultSettled) {
+          // Rescan after the root hands off its surviving children.
+          await waitForExecSession(session);
+        } else if (matches(session)) {
+          await drainExecSessions([session], assertCurrent, "Task");
+        }
+      }),
+    );
   }
 }
 

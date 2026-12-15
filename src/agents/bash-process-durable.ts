@@ -282,6 +282,7 @@ export async function initializeDurableProcesses(
   const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
+  const restoredTasks = new Map<string, () => void>();
   const restoredResults: Promise<void>[] = [];
   for (const record of records) {
     if (record.kind === "ordinary") {
@@ -337,15 +338,14 @@ export async function initializeDurableProcesses(
     };
     await prepareNotification();
     const run = bind(session, record, current);
-    // A saved running unit may have exited while the Gateway was down.
-    session.durable!.onRestoreObserved = restoreTask;
+    if (task && restoreTask) {
+      restoredTasks.set(task, restoreTask);
+    }
     if (task && !restoreTask && !finishedOnRestore) {
       void session.durable?.setTaskRunId?.(undefined).catch(warn);
     }
     addSession(session);
     const publishRestoredResult = () => {
-      // The root may have exited while its descendants stayed alive.
-      reconcileObservedTask(session);
       if (restoredResult) {
         session.startedByTaskRunId = task;
         restoredResult.resolve();
@@ -383,16 +383,17 @@ export async function initializeDurableProcesses(
       .finally(() => restoredResult?.resolve());
     if (restoredResult) {
       restoredResults.push(restoredResult.promise);
-    }
-    if (restoredResult || restoreTask) {
       void session.durable!.observe().catch(() => {
         warn();
-        restoredResult?.resolve();
+        restoredResult.resolve();
       });
     }
   }
   await Promise.all(restoredResults);
   setDurableProcessObserver(observe);
+  for (const reconcile of restoredTasks.values()) {
+    reconcile();
+  }
 }
 
 export async function disposeDurableProcesses() {
@@ -515,15 +516,6 @@ export async function startDurableExecProcess(
   return run;
 }
 
-function reconcileObservedTask(session: ProcessSession) {
-  const durable = session.durable;
-  if (durable?.onRestoreObserved) {
-    const reconcile = durable.onRestoreObserved;
-    delete durable.onRestoreObserved;
-    reconcile();
-  }
-}
-
 function bind(
   session: ProcessSession,
   record: DurableProcessRecord,
@@ -583,7 +575,6 @@ function bind(
       if (observed.state === "running") {
         session.pid = observed.pid;
         cgroupDirectory = observed.cgroupDirectory;
-        reconcileObservedTask(session);
         return;
       }
       if (observed.state === "missing" && !stopReason) {

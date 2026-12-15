@@ -675,47 +675,55 @@ for (const assignment of ["before-exit", "after-exit"] as const) {
   });
 }
 
-void it("keeps a downtime exit and stops its surviving child when the task ended", async (t) => {
-  await scenario(async (state, managerFile) => {
-    const runId = "offline-exit";
-    await initializeDurableProcesses();
-    const { id } = await launch(state, false);
-    await getSession(id)!.durable!.setTaskRunId!(runId);
-    await disposeDurableProcesses();
-    resetProcessRegistryForTests();
-    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
-    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-    using child = spawn("sleep", ["60"]);
-    await once(child, "spawn");
-    const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
-    const read = systemdDurableSupervisor.read;
-    t.mock.method(systemdDurableSupervisor, "read", async (unit: string) => {
-      const status = await read(unit);
-      return status.state === "exited" ? { ...status, survivors: [{ pid: child.pid! }] } : status;
-    });
-    seedSubagentRunForReadTest({
-      runId,
-      childSessionKey: sessionKey,
-      childAgentId: "main",
-      childSessionIdentity: { sessionId },
-      spawnMode: "run",
-      endedAt: Date.now(),
-      outcome: { status: "ok" },
-    });
-    try {
+for (const mode of ["restart", "task end"]) {
+  void it(`keeps an unobserved exit and stops its surviving child (${mode})`, async (t) => {
+    await scenario(async (state, managerFile) => {
+      const runId = "offline-exit";
       await initializeDurableProcesses();
-      const command = getSession(id) ?? getFinishedSession(id)!;
-      await waitForExecSession(command);
-      const [record] = await createDurableProcessStore().list();
-      assert.partialDeepStrictEqual(record?.result, { reason: "exit", exitCode: 7 });
-      assert.equal(record?.cancellationRequested, undefined);
-      assert.equal(command.cancellationRequested, undefined);
-      await closed;
-    } finally {
-      subagentRuns.clear();
-    }
+      const { id } = await launch(state, false);
+      await getSession(id)!.durable!.setTaskRunId!(runId);
+      if (mode === "restart") {
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+      }
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+      using child = spawn("sleep", ["60"]);
+      await once(child, "spawn");
+      const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+      const read = systemdDurableSupervisor.read;
+      t.mock.method(systemdDurableSupervisor, "read", async (unit: string) => {
+        const status = await read(unit);
+        return status.state === "exited" ? { ...status, survivors: [{ pid: child.pid! }] } : status;
+      });
+      seedSubagentRunForReadTest({
+        runId,
+        childSessionKey: sessionKey,
+        childAgentId: "main",
+        childSessionIdentity: { sessionId },
+        spawnMode: "run",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      });
+      try {
+        if (mode === "restart") {
+          await initializeDurableProcesses();
+        } else {
+          stopEndedSubagentProcesses({ runIds: [runId] });
+        }
+        const command = getSession(id) ?? getFinishedSession(id)!;
+        await waitForExecSession(command);
+        const [record] = await createDurableProcessStore().list();
+        assert.partialDeepStrictEqual(record?.result, { reason: "exit", exitCode: 7 });
+        assert.equal(record?.cancellationRequested, undefined);
+        assert.equal(command.cancellationRequested, undefined);
+        await closed;
+      } finally {
+        subagentRuns.clear();
+      }
+    });
   });
-});
+}
 
 void it("reports a previously polled exit neutrally while draining a running command", async () => {
   await scenario(async (state, managerFile) => {

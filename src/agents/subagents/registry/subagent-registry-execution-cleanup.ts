@@ -254,7 +254,7 @@ function taskForReview(sessionKey: string, runId: string) {
 }
 
 const TASK_LAUNCH_BINDING_TIMEOUT_MS = 500;
-const boundAtCompletion = new WeakMap<object, boolean | "pending">();
+const boundAtCompletion = new WeakMap<object, boolean | "unresolved">();
 
 export async function captureSubagentProcessTask(
   runId: string,
@@ -562,7 +562,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       });
     const key = getSubagentRunRuntimeKey(run);
     const bound = boundAtCompletion.get(key);
-    if (bound === "pending") {
+    if (bound === "unresolved") {
       continue;
     }
     if (run.spawnMode !== "session" || bound !== undefined) {
@@ -570,7 +570,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       continue;
     }
     // A binding adapter may never answer. Admit cleanup only once it does.
-    boundAtCompletion.set(key, "pending");
+    boundAtCompletion.set(key, "unresolved");
     // A continuation can finish under a different physical run.
     const scopes = new Set([run.childSessionKey]);
     for (const session of listExecSessionsForCancellation()) {
@@ -585,7 +585,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     runInDetachedAsyncContext(() => {
       void hasActiveBinding(run.childSessionKey).then((active) => {
         if (active === undefined) {
-          boundAtCompletion.delete(key);
+          // A later lookup cannot establish the binding at completion.
           return;
         }
         boundAtCompletion.set(key, active);

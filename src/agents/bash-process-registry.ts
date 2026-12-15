@@ -67,7 +67,6 @@ export interface ProcessSession {
   agentId?: string;
   durable?: {
     restoredResult?: boolean;
-    onRestoreObserved?: () => void;
     observe: () => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
