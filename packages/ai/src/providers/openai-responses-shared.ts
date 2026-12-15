@@ -9,8 +9,10 @@ import {
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
 import { prepareModelRequestBody } from "../transports/model-request-body.js";
-import { usesNativeOpenAICodexResponsesBackend } from "../transports/openai-completions-compat.js";
-import { isNativeOpenAIEndpoint } from "../transports/openai-completions-host.js";
+import {
+  isNativeOpenAIEndpoint,
+  usesNativeOpenAICodexResponsesBackend,
+} from "../transports/openai-completions-compat.js";
 import {
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,

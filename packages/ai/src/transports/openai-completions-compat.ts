@@ -10,7 +10,7 @@ import {
   resolveProviderEndpoint,
   resolveProviderRequestCapabilities as resolveModelProviderRequestCapabilities,
 } from "./host-policy.js";
-import { isAzureOpenAICompatibleHost, isNativeOpenAIEndpoint } from "./openai-completions-host.js";
+import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 
 type OpenAICompletionsSessionAffinity = "none" | "openai" | "openrouter";
 
@@ -62,6 +62,18 @@ export type ResolvedOpenAICompletionsCompat = Omit<
 
 function isDefaultRouteProvider(provider: string | undefined, ...ids: string[]) {
   return provider !== undefined && ids.includes(provider);
+}
+
+export function isNativeOpenAIEndpoint(model: { provider?: string; baseUrl?: string }): boolean {
+  const baseUrl = model.baseUrl?.trim();
+  if (!baseUrl) {
+    return model.provider === "openai";
+  }
+  const endpoint = URL.parse(baseUrl);
+  return (
+    endpoint?.protocol === "https:" &&
+    (endpoint.hostname === "api.openai.com" || endpoint.hostname.endsWith(".api.openai.com"))
+  );
 }
 
 export function isKnownOpenAIEndpoint(model: { provider?: string; baseUrl?: string }): boolean {

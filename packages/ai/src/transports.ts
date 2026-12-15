@@ -10,7 +10,6 @@ export * from "./transports/model-transport-debug.js";
 export * from "./transports/model-transport-url.js";
 export * from "./transports/openai-compatible-conversation-turn.js";
 export * from "./transports/openai-completions-compat.js";
-export { isNativeOpenAIEndpoint } from "./transports/openai-completions-host.js";
 export { applyCompletionsAnthropicCacheControl } from "./transports/openai-completions-cache-control.js";
 export * from "./transports/openai-completions-string-content.js";
 export {

@@ -35,8 +35,11 @@ import { buildGuardedModelFetch } from "./host-policy.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
-import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
-import { isAzureOpenAICompatibleHost, isNativeOpenAIEndpoint } from "./openai-completions-host.js";
+import {
+  isNativeOpenAIEndpoint,
+  resolveOpenAICompletionsCompat,
+} from "./openai-completions-compat.js";
+import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
