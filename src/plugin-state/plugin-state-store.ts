@@ -386,6 +386,8 @@ function createAsyncKeyedStore<T>(
         keyEndExclusive: range.keyEndExclusive,
         limit: range.limit,
         order: range.order,
+        exclusiveStart: range.exclusiveStart,
+        valueFilter: range.valueFilter,
       };
       validatePluginStateKeyRange(params);
       // SAFETY: The range remains bound to this store's namespace and JSON value type.

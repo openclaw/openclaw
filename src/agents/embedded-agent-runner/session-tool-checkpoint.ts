@@ -6,6 +6,7 @@ import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
+  participationPermission,
   participationToolConstraints,
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
@@ -74,8 +75,8 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
-  participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
+  participantSeries?: ParticipationCeiling,
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
@@ -88,12 +89,13 @@ export function resolveSessionToolPolicyDigest(
       config?.desktop,
       readGitHubPublicationToolSelection(config ?? {}),
       scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
-      ...(participationCeiling
+      ...(participantSeries
         ? [
             {
-              participation: participationToolConstraints(participationCeiling).map((allow) =>
+              participation: participationToolConstraints(participantSeries).map((allow) =>
                 [...new Set(allow)].toSorted(),
               ),
+              permission: participationPermission(participantSeries),
             },
           ]
         : []),

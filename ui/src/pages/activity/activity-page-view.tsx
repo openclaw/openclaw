@@ -25,20 +25,9 @@ import "../../styles/activity.css";
 
 registerEnglishCatalog(registerActivityEnglish);
 
-function toggle(ids: ReadonlySet<string>, id: string, open = !ids.has(id)) {
-  const next = new Set(ids);
-  if (open) {
-    next.add(id);
-  } else {
-    next.delete(id);
-  }
-  return next;
-}
-
 export function ActivityPageView(pageProps: { page: ActivityPageState }) {
   const state = () => pageProps.page.read();
   const pageRevision = () => pageProps.page.revision() + pageProps.page.agents.revision();
-  const [expandedAutomationDays, setExpandedAutomationDays] = createSignal(new Set<string>());
   const route = createMemo(() => state().routeData ?? state().presentedRoute?.data);
   const location = createMemo(() => state().routeLocation ?? state().presentedRoute?.location);
   const sessionRoute = createMemo(() => {
@@ -83,7 +72,6 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
           <Switch>
             <Match when={route()?.mode === "sessions"}>
               <SessionActivityView
-                expandedAutomationDays={expandedAutomationDays()}
                 filters={{
                   ...(sessionRoute()?.filters ?? {
                     personId: null,
@@ -125,9 +113,6 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                   )
                     ? (row) => state().sessionActivity.retrySummary(row)
                     : undefined
-                }
-                onAutomationDayToggle={(day) =>
-                  setExpandedAutomationDays((days) => toggle(days, day))
                 }
                 onFiltersChange={(nextFilters) =>
                   state().context.navigate(

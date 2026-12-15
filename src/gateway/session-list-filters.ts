@@ -566,7 +566,7 @@ export function filterSessionEntries(
     const storeKey = target.storeKey ?? key;
     if (
       selection.isCronRun ||
-      (opts.excludeCron === true && selection.isCron) ||
+      (opts.excludeCron === true && (selection.isCron || entry.createdVia === "cron")) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
