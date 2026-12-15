@@ -79,7 +79,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly preloads = new ControlUiPluginAssetPreloads();
   private readonly selected = new Map<
     ControlUiSurface,
-    { key: string; signal: AbortSignal; source: "user" | "plugin" }
+    | { key: string; signal: AbortSignal; source: "user" | "plugin" }
+    | { key: null; signal: null; source: "user" }
   >();
   private readonly listeners = new Set<() => void>();
   private publicationRevision = 0;
@@ -482,6 +483,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.owners.set(descriptor.pluginId, complete);
       if (previous) {
         for (const [surface, selection] of this.selected) {
+          if (selection.key === null) {
+            continue;
+          }
           const id = selection.key.slice(descriptor.pluginId.length + 1);
           if (
             selection.signal.aborted ||
@@ -625,7 +629,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     source: "user" | "plugin" = "user",
   ): void {
     if (key === null) {
-      this.selected.delete(surface);
+      if (source === "user") {
+        this.selected.set(surface, { key, signal: null, source });
+      } else {
+        this.selected.delete(surface);
+      }
     } else {
       const replacement = this.registrations("replacements").find(
         (entry) => entry.key === key && entry.value.surface === surface,
@@ -694,6 +702,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.grantTimer = null;
     }
     const owners = [...this.owners.values(), ...this.loadingOwners];
+    this.selected.clear();
     this.owners.clear();
     this.loadingOwners.clear();
     for (const owner of owners) {

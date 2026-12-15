@@ -633,6 +633,40 @@ it("keeps a personal view over activation defaults only while it remains availab
   expect(selected()?.key).toBe("review/standard");
 });
 
+it("keeps an explicit Built-in workspace through reloads until reconnect", async () => {
+  let revision = "one";
+  const context = connectedContext(
+    clientFor(async (method) =>
+      method === "plugins.controlUi.list" ? catalog([pluginDescriptor(revision)]) : { ok: true },
+    ),
+  );
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "custom");
+  });
+  const runtime = runtimeFor(context);
+  const selected = () => runtime.selectedReplacement("workspace");
+  runtime.start();
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/custom"));
+  runtime.selectReplacement("workspace", null);
+  revision = "two";
+  await runtime.refresh();
+  expect(runtime.errors).toEqual([]);
+  expect(selected()).toBeUndefined();
+  Object.assign(context.gateway.snapshot.hello!, { server: { connId: "next" } });
+  onConnection(context.gateway.snapshot);
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/custom"));
+  selected()!.host.ui.selectReplacement("workspace", null);
+  revision = "three";
+  await runtime.refresh();
+  expect(selected()?.key).toBe("review/custom");
+});
+
 it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
   "reconciles native UI on %s without retiring the unchanged connection",
   async (event) => {
