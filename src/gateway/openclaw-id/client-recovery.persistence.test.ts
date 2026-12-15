@@ -165,6 +165,19 @@ it("reopens a pending member request and atomically installs one pair and owner 
   expect((await readStoredClaw())?.client_trust?.notices).toEqual([]);
 });
 
+function previewService(authority: ReturnType<typeof createOpenClawIdAuthority>, stateDir: string) {
+  return createOpenClawIdService({
+    createAuthority: async () => authority,
+    getStateDir: () => stateDir,
+    getConfig: () => undefined,
+    getGatewayServer: () => undefined,
+    log: { info() {}, warn() {} },
+    scheduledWorkImpact: () => {
+      throw new Error("unexpected v1 inventory");
+    },
+  });
+}
+
 function resetCron(
   stateDir: string,
   scheduler: ReturnType<typeof createTestGatewayScheduler>,
@@ -226,6 +239,15 @@ it("keeps a committed reset closed across restart until exact successor publicat
     await closeOpenClawStateDatabaseAsync();
     const reopened = await open();
     const api = reopened.clientRecovery;
+    const service = previewService(reopened, state.stateDir);
+    try {
+      expect(await service.resetImpact("local_operator")).toMatchObject({
+        ok: false,
+        code: "reset_pending",
+      });
+    } finally {
+      await service.stop();
+    }
     cron = resetCron(state.stateDir, scheduler, api.resumeSuspension);
     await cron.start();
     expect(api.status()).toMatchObject({ generation: "g2", pendingResetOperationId: "reset-1" });
@@ -533,5 +555,124 @@ it("reports active stop requests until the retiring run has actually settled", a
     finish.resolve();
     cron.stop();
     await scheduler.stop();
+  }
+});
+
+it("previews a v2-only claw without treating recovery registrations as the complete inventory", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const scheduler = createTestGatewayScheduler();
+  const cron = resetCron(state.stateDir, scheduler);
+  const { authority, source, owner, member, connection, asMember, recovery, request } = await setup(
+    () => cron,
+  );
+  const service = previewService(authority, state.stateDir);
+  try {
+    const first = await request();
+    expect(await recovery.complete(connection, first.pending.operationId, first.proof)).toBe(true);
+    asMember();
+    expect(await recovery.register("member")).toBe(true);
+    const second = await request();
+    expect(await recovery.complete(connection, second.pending.operationId, second.proof)).toBe(
+      true,
+    );
+    const { pending } = await request();
+    const binding = authority.current()!.client_trust!.binding;
+    source.liveGrant = (_, id) =>
+      id === owner.registration.accountId ? owner.grant : member.grant;
+    const before = structuredClone(authority.current());
+    expect(before?.authority).toBeNull();
+    expect(before?.binding).toBeNull();
+    const preview = () => service.resetImpact("local_operator");
+    const inventory = vi.fn(() => ({
+      hostname: "synthetic.example.test",
+      members: 4,
+      ownerDevices: 3,
+      memberDevices: 5,
+      nodes: 2,
+      openInvites: 0,
+      pendingApprovals: 1,
+    }));
+    source.resetInventory = inventory;
+    for (const channel of ["mailbox", "tunnel", undefined] as const) {
+      expect(await service.resetImpact(channel)).toMatchObject({
+        ok: false,
+        code: "not_local_operator",
+      });
+    }
+    expect(inventory).not.toHaveBeenCalled();
+    await addRemote(cron, { clawId: binding.clawId, rootPub: "verified-public-root" });
+    await addRemote(cron, { clawId: binding.clawId, rootPub: binding.rootPin }, false);
+    const result = await preview();
+    expect(inventory).toHaveBeenCalledWith(binding, expect.any(Number));
+    expect(result).toEqual({
+      claw_id: "claw",
+      hostname: "synthetic.example.test",
+      members: 4,
+      ownerDevices: 3,
+      memberDevices: 5,
+      nodes: 2,
+      openInvites: 0,
+      pendingApprovals: 1,
+      recovery: {
+        ownerKits: 1,
+        memberKits: 1,
+        ownerDevices: 1,
+        memberDevices: 1,
+        pendingRequests: 1,
+      },
+      scheduledWork: { enabled: 1, disabled: 0 },
+    });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(pending.expiresAtMs);
+    try {
+      expect(await preview()).toMatchObject({ recovery: { pendingRequests: 0 } });
+    } finally {
+      clock.mockRestore();
+    }
+    member.grant.scopeDigest = digest(14);
+    expect(await preview()).toMatchObject({
+      recovery: { memberKits: 1, memberDevices: 0, pendingRequests: 0 },
+    });
+    member.grant.grantId = "rejoined";
+    expect(await preview()).toMatchObject({
+      recovery: { ownerKits: 1, ownerDevices: 1, memberKits: 0, memberDevices: 0 },
+    });
+    source.verifiedScheduleRoot = () => binding.rootPin;
+    source.resetInventory = () => null;
+    expect(await preview()).toMatchObject({ members: null, nodes: null, scheduledWork: null });
+    expect(authority.current()).toEqual(before);
+    expect(await readStoredClaw()).toMatchObject(before!);
+  } finally {
+    await service.stop();
+    cron.stop();
+    await scheduler.stop();
+  }
+});
+
+it("distinguishes an unavailable v2 trust owner from an empty inventory after restart", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await setup();
+  await closeOpenClawStateDatabaseAsync();
+  const authority = createOpenClawIdAuthority();
+  await authority.load();
+  const service = previewService(authority, state.stateDir);
+  try {
+    expect(await service.resetImpact("local_operator")).toEqual({
+      claw_id: "claw",
+      hostname: null,
+      members: null,
+      ownerDevices: null,
+      memberDevices: null,
+      nodes: null,
+      openInvites: null,
+      pendingApprovals: null,
+      recovery: null,
+      scheduledWork: null,
+    });
+  } finally {
+    await service.stop();
   }
 });

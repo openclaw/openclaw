@@ -267,6 +267,15 @@ of the same operation, binding, revision and digest reopens enrollment. This is 
 local state transition, not a code verifier, root custodian or Discovery publisher.
 No trust source is installed by default; no v1 records are converted.
 
+Only a direct local operator can preview a reset. For v2 the trusted inventory owner’s
+`resetInventory(binding, nowMs)` supplies the verified hostname and complete current
+member, device, node, open invitation and pending approval totals for that binding.
+A missing projection or unavailable field is `null`, not zero. The separate `recovery`
+counts cover only registered kits matching current grant incarnations, their paired
+devices within current scope and unexpired pending requests. Never add these counts
+to the complete totals or infer all membership from them. While publication is pending,
+finish that reset before previewing another. Preview neither grants nor revokes access.
+
 The verified binding owner must resolve the retiring scheduler `rootPub` for the exact
 predecessor. It is the public identity captured by job admission, **not** the `rootPin`
 digest. Missing verified lineage or unavailable inventory blocks reset before commit.

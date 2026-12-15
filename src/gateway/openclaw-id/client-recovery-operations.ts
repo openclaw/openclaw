@@ -33,9 +33,28 @@ export type ClientRecoveryTrustSource = {
   liveGrant(binding: Binding, accountId: string): Grant | null;
   approvedReset(): Reset | null;
   verifiedScheduleRoot(binding: Binding): string | null;
+  resetInventory?(
+    binding: Binding,
+    nowMs: number,
+  ): {
+    hostname: string | null;
+    members: number | null;
+    ownerDevices: number | null;
+    memberDevices: number | null;
+    nodes: number | null;
+    openInvites: number | null;
+    pendingApprovals: number | null;
+  } | null;
   publishedReset(operationId: string, binding: Binding, revision: number, digest: string): boolean;
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
 };
+
+export function verifiedScheduleLineage(binding: Binding, source?: ClientRecoveryTrustSource) {
+  const rootPub = source?.verifiedScheduleRoot(binding);
+  return rootPub?.trim() && rootPub.length <= 256 && rootPub !== binding.rootPin
+    ? { clawId: binding.clawId, rootPub }
+    : null;
+}
 
 export type ResetScheduler = Pick<
   GatewayCronServiceContract,
@@ -412,11 +431,10 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return false;
         }
-        const rootPub = source?.verifiedScheduleRoot(trust.binding);
-        if (!rootPub?.trim() || rootPub.length > 256 || rootPub === trust.binding.rootPin) {
+        const lineage = verifiedScheduleLineage(trust.binding, source);
+        if (!lineage) {
           throw new Error("Verified retiring OpenClaw ID scheduler root unavailable");
         }
-        const lineage = { clawId: trust.binding.clawId, rootPub };
         const cron = owner.scheduler?.();
         const inventory = cron?.openClawIdResetImpact?.(lineage);
         if (
@@ -443,7 +461,7 @@ export function createClientRecoveryOperations(owner: {
           assertOwner(cron, storeKey);
           assertSame(cron.openClawIdResetImpact?.(lineage), inventory);
           assertSame(source?.approvedReset(), reset);
-          assertSame(source?.verifiedScheduleRoot(trust.binding), rootPub);
+          assertSame(verifiedScheduleLineage(trust.binding, source), lineage);
         });
         const committed = owner.current();
         if (!committed || committed.client_trust?.pendingReset !== next.pendingReset) {

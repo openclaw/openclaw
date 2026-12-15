@@ -2,6 +2,13 @@ import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
+import {
+  verifiedScheduleLineage,
+  type ClientRecoveryTrustSource,
+  type ClientTrust,
+  type ResetScheduler,
+} from "./client-recovery-operations.js";
+import { matchesRecoveryRegistration } from "./client-recovery.js";
 import { listOwnerAttention } from "./owner-attention.js";
 
 export function remoteAccessCounts(state: AuthorityState) {
@@ -11,6 +18,66 @@ export function remoteAccessCounts(state: AuthorityState) {
     ownerDevices: Object.keys(state.owner_devices).length,
     memberDevices: members.reduce((count, member) => count + member.peer_keys.length, 0),
     nodes: Object.keys(state.nodes).length,
+  };
+}
+
+function recoveryCounts(trust: ClientTrust, source: ClientRecoveryTrustSource, nowMs: number) {
+  const counts = {
+    ownerKits: 0,
+    memberKits: 0,
+    ownerDevices: 0,
+    memberDevices: 0,
+    pendingRequests: 0,
+  };
+  for (const { registration, devices, pending } of trust.subjects) {
+    const grant = source.liveGrant(trust.binding, registration.accountId);
+    if (!grant || !matchesRecoveryRegistration(trust.binding, registration, grant)) {
+      continue;
+    }
+    const { role, scopeDigest } = grant;
+    counts[role === "owner" ? "ownerKits" : "memberKits"]++;
+    counts[role === "owner" ? "ownerDevices" : "memberDevices"] += devices.filter(
+      (device) => device.scopeDigest === scopeDigest,
+    ).length;
+    if (
+      pending &&
+      pending.expiresAtMs > nowMs &&
+      pending.scopeDigest === scopeDigest &&
+      pending.predecessorRevision === trust.revision &&
+      pending.predecessorDigest === trust.digest
+    ) {
+      counts.pendingRequests++;
+    }
+  }
+  return counts;
+}
+
+export function clientResetImpact(
+  trust: ClientTrust,
+  source: ClientRecoveryTrustSource | undefined,
+  scheduler: ResetScheduler | undefined,
+) {
+  if (trust.pendingReset) {
+    return {
+      ok: false,
+      code: "reset_pending",
+      detail: "Finish the pending OpenClaw ID reset before previewing another",
+    } satisfies AuthorityRefusal;
+  }
+  const nowMs = Date.now();
+  const inventory = source?.resetInventory?.(trust.binding, nowMs);
+  const lineage = verifiedScheduleLineage(trust.binding, source);
+  return {
+    claw_id: trust.binding.clawId,
+    hostname: inventory?.hostname ?? null,
+    members: inventory?.members ?? null,
+    ownerDevices: inventory?.ownerDevices ?? null,
+    memberDevices: inventory?.memberDevices ?? null,
+    nodes: inventory?.nodes ?? null,
+    openInvites: inventory?.openInvites ?? null,
+    pendingApprovals: inventory?.pendingApprovals ?? null,
+    recovery: source ? recoveryCounts(trust, source, nowMs) : null,
+    scheduledWork: lineage ? (scheduler?.openClawIdResetImpact?.(lineage) ?? null) : null,
   };
 }
 

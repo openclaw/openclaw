@@ -21,6 +21,20 @@ export type RecoveryAuthority = {
   predecessorDigest: string;
 };
 
+export function matchesRecoveryRegistration(
+  binding: Binding,
+  registration: NonNullable<RecoveryAuthority["registration"]>,
+  { accountId, role, grantId }: Grant,
+) {
+  return isDeepStrictEqual(registration, {
+    ...binding,
+    accountId,
+    role,
+    grantId,
+    recoveryKey: registration.recoveryKey,
+  });
+}
+
 function approved(state: RecoveryAuthority) {
   const {
     authenticatedAccountId,
@@ -35,7 +49,7 @@ function approved(state: RecoveryAuthority) {
   }
   const { accountId, role, grantId, scopeDigest } = liveGrant;
   const { recoveryKey } = registration;
-  if (!isDeepStrictEqual(registration, { ...binding, accountId, role, grantId, recoveryKey })) {
+  if (!matchesRecoveryRegistration(binding, registration, liveGrant)) {
     return null;
   }
   return {
