@@ -330,7 +330,8 @@ try {
   const passed =
     command === "overload"
       ? readyMs !== undefined && !refusal
-      : readyMs !== undefined && fullMs !== undefined && !refusal && sealAfter;
+      : // Startup never verifies, so an unsealed store must not gain a seal.
+        readyMs !== undefined && fullMs !== undefined && !refusal && (sealBefore || !sealAfter);
   const report = {
     command,
     ownerSha256,

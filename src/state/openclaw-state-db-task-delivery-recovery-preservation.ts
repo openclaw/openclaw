@@ -135,6 +135,7 @@ export function applyOrphanTaskDeliveryRecovery(
   pathname: string,
   expected: PreservedOrphanTaskDelivery,
   recoveryDirectory: string,
+  fullCheck = true,
 ): string[] {
   if (!database.isTransaction) {
     throw new Error("Orphan task delivery recovery requires the Doctor write transaction.");
@@ -150,7 +151,13 @@ export function applyOrphanTaskDeliveryRecovery(
   if (Number(removed.changes) !== expected.count) {
     throw new Error("Orphan task delivery recovery removed an unexpected number of rows.");
   }
-  assertSqliteIntegrity(database, pathname);
+  if (fullCheck) {
+    assertSqliteIntegrity(database, pathname);
+  } else if (database.prepare("PRAGMA foreign_key_check(task_delivery_state)").all().length > 0) {
+    throw new Error(
+      "Orphan task delivery recovery left task_delivery_state foreign key violations.",
+    );
+  }
   return [
     `Preserved and recovered ${expected.count} orphan task delivery rows; backup and row export: ${recoveryDirectory}`,
   ];

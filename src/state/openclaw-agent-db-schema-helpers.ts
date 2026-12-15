@@ -8,6 +8,7 @@ import { parseSqliteSessionEntryRecord } from "../config/sessions/session-entry-
 import { matchesSqliteMemorySearchFragment } from "../infra/database-engine/sqlite-memory-search-fragments.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
+import { assertSqliteTableIntegrity } from "../infra/sqlite-integrity.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { createSqliteTableContractReader } from "../infra/sqlite-schema-catalog.js";
 import {
@@ -427,7 +428,7 @@ export function finishAgentSchemaMigration(
   schemaSql: string,
   requiresMaintenance: boolean,
   assertMigration: () => void,
-  foreignKeyTables?: readonly string[],
+  integrity: { tables?: readonly string[]; foreignKeyTables?: readonly string[] } = {},
 ): void {
   const previousVersion = readSqliteUserVersion(db);
   const previousMetadata = readExistingAgentSchemaMeta(db);
@@ -442,9 +443,14 @@ export function finishAgentSchemaMigration(
     ),
   );
   assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
+  for (const table of integrity.tables ?? []) {
+    if (tableExists(db, table)) {
+      assertSqliteTableIntegrity(db, pathname, table);
+    }
+  }
   if (requiresMaintenance) {
     // The identity migration rewrites rows with foreign keys off; this validates that rewrite.
-    const checks = foreignKeyTables?.map(
+    const checks = integrity.foreignKeyTables?.map(
       (table) => `PRAGMA foreign_key_check(${quoteSqliteIdentifier(table)})`,
     ) ?? ["PRAGMA foreign_key_check"];
     for (const check of checks) {

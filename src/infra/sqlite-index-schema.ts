@@ -35,6 +35,8 @@ type RepairCanonicalSqliteIndexesOptions = {
   validateAfterRepair?: () => void;
   validateUnchanged?: (readTable?: SqliteTableContractReader) => void;
   integrity?: SqliteIntegrityCheckOptions;
+  /** Checks tables whose indexes were rebuilt; set only when the caller requested a check. */
+  checkRebuiltTables?: boolean;
   deferredForeignKeyMismatch?: DeferredForeignKeyMismatch;
 };
 
@@ -85,6 +87,7 @@ export function* verifyAndRepairCanonicalSqliteIndexSteps(
   const indexesStartedAt = performance.now();
   const repairedIndexes = repairCanonicalSqliteIndexes(db, databaseLabel, schemaSql, {
     ...repairOptions,
+    checkRebuiltTables: integrity !== undefined,
     deferredForeignKeyMismatch,
   });
   if (diagnostics) {
@@ -223,7 +226,7 @@ export function repairCanonicalSqliteIndexes(
       db.exec(`RELEASE SAVEPOINT ${savepoint};`);
       return [];
     }
-    if (options.integrity) {
+    if (options.integrity || options.checkRebuiltTables) {
       for (const table of new Set([...repairIndexes].map((index) => index.tableName))) {
         assertSqliteTableIntegrity(db, databaseLabel, table);
       }

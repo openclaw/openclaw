@@ -252,7 +252,8 @@ function createExistingOpenClawStateWriter(
             let version: number;
             let recoveryChanges: string[] = [];
             if (contract.recoverTaskDeliveryOrphans) {
-              recoveryChanges = recoverOrphanTaskDeliveryRows(db, pathname);
+              // Update admission is a live path: targeted checks only.
+              recoveryChanges = recoverOrphanTaskDeliveryRows(db, pathname, false);
               version = validate();
             } else {
               version = priorVersion ?? validate();

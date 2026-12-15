@@ -169,6 +169,7 @@ function ensureAgentSchema(
         supportedVersion: targetVersion,
         versionMigrationOnly,
       };
+      const checkRebuiltTables = integrityCheck !== undefined;
       const isEmptyDatabase = previousVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
       const schemaMigration =
         previousVersion < targetVersion && (previousVersion > 0 || metadata !== null);
@@ -295,7 +296,7 @@ function ensureAgentSchema(
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
-          repairCanonicalSqliteIndexes(db, pathname, schemaSql);
+          repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         }
         finishAgentSchemaMigration(
           db,
@@ -305,11 +306,19 @@ function ensureAgentSchema(
           schemaSql,
           identityMigration,
           assertMigration,
-          identityMigration && integrityCheck !== "full" && previousVersion > 0
-            ? resolveSchemaMigrationIntegrityTables(migration).filter((table) =>
-                tableExists(db, table),
-              )
-            : undefined,
+          {
+            // A requested check verifies the tables this migration rewrote.
+            tables:
+              schemaMigration && integrityCheck
+                ? resolveSchemaMigrationIntegrityTables(migration)
+                : undefined,
+            foreignKeyTables:
+              identityMigration && integrityCheck !== "full" && previousVersion > 0
+                ? resolveSchemaMigrationIntegrityTables(migration).filter((table) =>
+                    tableExists(db, table),
+                  )
+                : undefined,
+          },
         );
       };
       if (
@@ -344,7 +353,7 @@ function ensureAgentSchema(
           }
         }
         const previousSchema = getOpenClawAgentMigrationSchema(previousVersion);
-        repairCanonicalSqliteIndexes(db, pathname, previousSchema);
+        repairCanonicalSqliteIndexes(db, pathname, previousSchema, { checkRebuiltTables });
         assertAgentSchemaVersion(
           db,
           { agentId, pathname, version: previousVersion },
@@ -388,7 +397,7 @@ function ensureAgentSchema(
           migrateMemoryChunkMetadataSchema(db);
           db.exec(schemaSql);
         }
-        repairCanonicalSqliteIndexes(db, pathname, schemaSql);
+        repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         if (previousVersion === 16) {
           repairAndAssertOpenClawAgentV16Validity(db, pathname, schemaSql);
         }

@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,12 +11,15 @@ import { testApi as configGuardTestApi } from "../cli/program/config-guard.js";
 import * as serviceInstallation from "../cli/run-main-service-installation.js";
 import { createGatewayDispatchStartupTrace } from "../cli/startup-trace.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
+import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import * as schemaMigrations from "./doctor-schema-migrations.js";
@@ -76,6 +80,43 @@ const runtime = {
   },
 };
 
+/** Records the database file of every integrity PRAGMA, on the main thread and in SQLite workers. */
+async function recordIntegrityScans(dir: string): Promise<() => Promise<string[]>> {
+  const log = path.join(dir, "integrity-scans.log");
+  const preload = path.join(dir, "record-integrity-scans.cjs");
+  const pattern = /PRAGMA\s+(?:\w+\.)?(?:integrity|quick)_check/i;
+  await fs.writeFile(log, "");
+  await fs.writeFile(
+    preload,
+    `const fs = require("node:fs");
+const { DatabaseSync } = require("node:sqlite");
+for (const method of ["prepare", "exec"]) {
+  const run = DatabaseSync.prototype[method];
+  DatabaseSync.prototype[method] = function (sql, ...args) {
+    if (${pattern}.test(String(sql))) fs.appendFileSync(${JSON.stringify(log)}, this.location() + "\\n");
+    return run.call(this, sql, ...args);
+  };
+}`,
+  );
+  for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
+    vi.stubEnv(key, value);
+  }
+  const sqlite = requireNodeSqlite().DatabaseSync;
+  for (const method of ["prepare", "exec"] as const) {
+    const run = sqlite.prototype[method] as (this: DatabaseSync, ...args: unknown[]) => unknown;
+    vi.spyOn(sqlite.prototype, method).mockImplementation(function (
+      this: DatabaseSync,
+      ...args: unknown[]
+    ) {
+      if (pattern.test(String(args[0]))) {
+        appendFileSync(log, `${this.location()}\n`);
+      }
+      return run.apply(this, args);
+    } as never);
+  }
+  return async () => (await fs.readFile(log, "utf8")).split("\n");
+}
+
 async function bootstrap() {
   configGuardTestApi.resetConfigGuardStateForTests();
   const argv = ["node", "openclaw", "gateway", "run"];
@@ -99,7 +140,8 @@ async function bootstrap() {
 }
 
 test("backs up and migrates a managed activation, preserving data and skipping repair on healthy restart", async () => {
-  await fixture(async (pathname) => {
+  await fixture(async (pathname, home) => {
+    const scans = await recordIntegrityScans(home);
     const migrate = schemaMigrations.prepareDoctorDatabaseMigrations;
     vi.spyOn(schemaMigrations, "prepareDoctorDatabaseMigrations").mockImplementationOnce(
       async (params) => {
@@ -111,6 +153,13 @@ test("backs up and migrates a managed activation, preserving data and skipping r
       },
     );
     await bootstrap();
+    // Automatic activation never scans live databases; Doctor may verify its backup copies.
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
     expect(runtime.error).toHaveBeenCalledWith("synthetic completion receipt warning");
     {
       using db = new DatabaseSync(pathname, { readOnly: true });
