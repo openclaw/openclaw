@@ -26,8 +26,12 @@ import { resolveCiTestRuntimeSelections } from "../../scripts/lib/ci-test-runtim
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import { createAgentsCoreIsolatedVitestConfig } from "../vitest/vitest.agents-core-isolated.config.ts";
 import { createAgentsCoreVitestConfig } from "../vitest/vitest.agents-core.config.ts";
+import { createAgentsSpawnProductionBoundaryVitestConfig } from "../vitest/vitest.agents-spawn-production-boundary.config.ts";
 import { createAgentsSupportVitestConfig } from "../vitest/vitest.agents-support.config.ts";
+import { createAgentsToolsVitestConfig } from "../vitest/vitest.agents-tools.config.ts";
 import { createAutoReplyReplyVitestConfig } from "../vitest/vitest.auto-reply-reply.config.ts";
+import { createCliProcessVitestConfig } from "../vitest/vitest.cli-process.config.ts";
+import { createCliVitestConfig } from "../vitest/vitest.cli.config.ts";
 import { createGatewayServerVitestConfig } from "../vitest/vitest.gateway-server.config.ts";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createRuntimeConfigVitestConfig } from "../vitest/vitest.runtime-config.config.ts";
@@ -47,6 +51,26 @@ beforeEach(useNodePlanningTimings);
 afterEach(() => vi.unstubAllEnvs());
 
 const measuredConfigCases = [
+  {
+    owner: "agents-tools",
+    config: "test/vitest/vitest.agents-tools.config.ts",
+    createConfig: () => createAgentsToolsVitestConfig({}),
+  },
+  {
+    owner: "agents-spawn-production-boundary",
+    config: "test/vitest/vitest.agents-spawn-production-boundary.config.ts",
+    createConfig: () => createAgentsSpawnProductionBoundaryVitestConfig({}),
+  },
+  {
+    owner: "cli",
+    config: "test/vitest/vitest.cli.config.ts",
+    createConfig: () => createCliVitestConfig({}),
+  },
+  {
+    owner: "cli-process",
+    config: "test/vitest/vitest.cli-process.config.ts",
+    createConfig: () => createCliProcessVitestConfig({}),
+  },
   {
     owner: "agents-core-isolated",
     config: "test/vitest/vitest.agents-core-isolated.config.ts",
