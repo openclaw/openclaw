@@ -31,16 +31,8 @@ export function trackSqliteArchiveTemporaryFile(filePath: string, retained: bool
   }
 }
 
-function resolveRegisteredArchiveSessionIdComponent(sessionId: string): string {
-  if (
-    Buffer.byteLength(sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES &&
-    !/[<>:"|?*]/u.test(sessionId) &&
-    !containsAsciiControlCharacter(sessionId) &&
-    !WINDOWS_DEVICE_NAME.test(sessionId)
-  ) {
-    return sessionId;
-  }
-  return `session-${createHash("sha256").update(sessionId).digest("hex")}`;
+function fitsLiteralArchiveId(sessionId: string): boolean {
+  return Buffer.byteLength(sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES;
 }
 
 export function resolveSqliteTranscriptArchivePath(params: {
@@ -51,23 +43,38 @@ export function resolveSqliteTranscriptArchivePath(params: {
   sessionId: string;
   nowMs?: number;
 }): string {
+  const { sessionId, identityOwner } = params;
   const archiveDirectory = path.resolve(params.archiveDirectory);
   const generationSuffix = params.generation ? `.${params.generation}` : "";
-  const sessionIdComponent =
-    params.identityOwner === "registry"
-      ? resolveRegisteredArchiveSessionIdComponent(params.sessionId)
-      : params.sessionId;
-  const archivePath = path.resolve(
-    archiveDirectory,
-    `${sessionIdComponent}.jsonl.${params.reason}.${formatSessionArchiveTimestamp(params.nowMs)}${generationSuffix}`,
-  );
-  if (
-    path.dirname(archivePath) !== archiveDirectory ||
-    (params.identityOwner === "registry" && /[/\\]/u.test(params.sessionId))
-  ) {
-    throw new Error(`Cannot archive SQLite transcript outside ${archiveDirectory}`);
+  const suffix = `.jsonl.${params.reason}.${formatSessionArchiveTimestamp(params.nowMs)}${generationSuffix}`;
+  const pathFor = (component: string) => {
+    const archivePath = path.resolve(archiveDirectory, component + suffix);
+    if (
+      path.dirname(archivePath) !== archiveDirectory ||
+      (identityOwner === "registry" && path.basename(archivePath).includes("\\"))
+    ) {
+      throw new Error(`Cannot archive SQLite transcript outside ${archiveDirectory}`);
+    }
+    return archivePath;
+  };
+  if (identityOwner === "filename") {
+    return pathFor(sessionId);
   }
-  return archivePath;
+
+  // The released writer hashed long IDs before resolving paths. Only short IDs
+  // can name a directory or normalize to a basename such as "./fixture" -> "fixture".
+  if (fitsLiteralArchiveId(sessionId)) {
+    const literal = /[/\\]/u.test(sessionId) ? pathFor(sessionId) : undefined;
+    const component = literal ? path.basename(literal, suffix) : sessionId;
+    if (
+      !/[<>:"|?*]/u.test(component) &&
+      !containsAsciiControlCharacter(component) &&
+      !WINDOWS_DEVICE_NAME.test(component)
+    ) {
+      return literal ?? pathFor(component);
+    }
+  }
+  return pathFor(`session-${createHash("sha256").update(sessionId).digest("hex")}`);
 }
 
 export function resolveRegisteredSqliteTranscriptArchiveName(params: {
@@ -97,7 +104,7 @@ export function resolveRegisteredSqliteTranscriptArchiveName(params: {
     params.pendingName !== undefined &&
     params.pendingName !== portable &&
     !params.sessionId.includes("\0") &&
-    Buffer.byteLength(params.sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES &&
+    fitsLiteralArchiveId(params.sessionId) &&
     params.pendingName === nameFor("filename")
   ) {
     return params.pendingName;

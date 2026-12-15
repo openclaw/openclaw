@@ -368,6 +368,36 @@ describe("SQLite transcript archive worker", () => {
     );
   });
 
+  it.each([
+    { sessionId: `nested/${"x".repeat(100)}`, kind: "hashed" },
+    { sessionId: "./fixture", kind: "normalized" },
+  ])(
+    "reuses a released $kind basename after interrupted publication",
+    async ({ sessionId, kind }) => {
+      const transcript = event(sessionId, "already published");
+      const target = await seed(sessionId, [transcript]);
+      const [archive] = (await deletion(target.sessionKey)).archivedTranscripts;
+      assert.ok(archive);
+      const name = path.basename(archive.archivedPath);
+      const component = kind === "hashed" ? `session-${sha256(sessionId)}` : "fixture";
+      expect(name.startsWith(`${component}.jsonl.deleted.`)).toBe(true);
+      const inode = fs.statSync(archive.archivedPath, { bigint: true }).ino;
+      const { query, archives, rows } = databaseQueries();
+      rows(
+        query
+          .updateTable("session_transcript_archives")
+          .set({ published_at: null })
+          .where("session_id", "=", sessionId),
+      );
+      await expect(deletion(target.sessionKey)).resolves.toMatchObject({ deleted: false });
+      expect(rows(archives.where("session_id", "=", sessionId))).toMatchObject([
+        { archive_name: name, generation: archive.generation, published_at: expect.any(Number) },
+      ]);
+      expect(fs.statSync(archive.archivedPath, { bigint: true }).ino).toBe(inode);
+      expectArchive(archive.archivedPath, transcript);
+    },
+  );
+
   it("recovers pending deletion archives for the exact key without draining other keys", async () => {
     const target = await seed("recover-missing");
     const sibling = await seed("recover-sibling");

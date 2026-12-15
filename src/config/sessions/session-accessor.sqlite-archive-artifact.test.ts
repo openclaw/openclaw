@@ -64,10 +64,20 @@ describe("registered transcript archive filenames", () => {
     expect(name.startsWith(`${sessionId}.jsonl.reset.`)).toBe(true);
   });
 
-  it.each(["nested/cron:id", "nested\\cron:id"])("rejects path separators in %s", (sessionId) => {
-    expect(() => resolveSqliteTranscriptArchivePath({ ...archive, sessionId })).toThrow(
-      "Cannot archive SQLite transcript outside",
-    );
+  it.each(["nested/cron:id", "nested\\cron:id", `nested/${"x".repeat(89)}`])(
+    "rejects invalid literal paths in %s",
+    (sessionId) => {
+      expect(() => resolveSqliteTranscriptArchivePath({ ...archive, sessionId })).toThrow(
+        "Cannot archive SQLite transcript outside",
+      );
+    },
+  );
+
+  it.each(["/", "\\"])("hashes an ID above 96 bytes before interpreting %s", (separator) => {
+    const sessionId = `nested${separator}${"é".repeat(45)}`;
+    const hash = createHash("sha256").update(sessionId).digest("hex");
+    const name = path.basename(resolveSqliteTranscriptArchivePath({ ...archive, sessionId }));
+    expect(name.startsWith(`session-${hash}.jsonl.reset.`)).toBe(true);
   });
 });
 
