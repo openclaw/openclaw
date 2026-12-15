@@ -303,6 +303,33 @@ describe("message actions through the CLI parser", () => {
     );
   });
 
+  it("restores CLI account selection after re-enabling a delegated channel", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    const opts = { channel: "telegram", account: "secondary" };
+    for (const enabled of [false, true]) {
+      readCommandConfigSnapshot.mockResolvedValueOnce({
+        snapshot: { config: { channels: { telegram: { enabled } } } },
+      });
+      await runSendAction(opts);
+    }
+    const args = expect.objectContaining({ accountId: "secondary", channel: "telegram" });
+    expect(messageCommandMock).toHaveBeenNthCalledWith(
+      1,
+      args,
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ requestOwner: expect.any(Function) }),
+    );
+    expect(messageCommandMock).toHaveBeenNthCalledWith(
+      2,
+      args,
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
+
   it.each(["gateway", "local"] as const)(
     "checks the disabled channel at the %s send owner",
     async (mode) => {

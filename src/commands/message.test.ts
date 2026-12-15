@@ -359,6 +359,25 @@ describe("messageCommand", () => {
     },
   );
 
+  it("validates the enabled channel's local account before a delegated send", async () => {
+    const plugin = createAccountPlugin("telegram", ["main"]);
+    plugin.outbound = { deliveryMode: "gateway", sendText: vi.fn() };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    testConfig = { gateway: { mode: "remote" }, channels: { telegram: { enabled: true } } };
+
+    await expect(runMessageCommand({ accountId: "remote-only" })).rejects.toThrow(
+      'Unknown account "remote-only" for channel telegram.',
+    );
+    expect(resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+
+    await runMessageCommand({ accountId: "main" });
+    expect(readOnlyMessageActionCall().params).toMatchObject({
+      channel: "telegram",
+      accountId: "main",
+    });
+  });
+
   it("scopes unqualified broadcast secrets to channels accepting the explicit account", async () => {
     const slackPlugin = createAccountPlugin("slack", ["shared"]);
     slackPlugin.config.isEnabled = vi.fn(() => {

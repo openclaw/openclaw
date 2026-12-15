@@ -56,6 +56,7 @@ const requiredOptions = {
 
 const GATEWAY_STOP_TIMEOUT_MS = 2500;
 type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>;
+type SendRoute = "local" | "gateway-with-local-account" | "gateway-only";
 
 async function requestExplicitGateway<R>(
   method: string,
@@ -260,8 +261,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             };
           };
           let explicitConfig: Awaited<ReturnType<typeof readCommandConfig>> | undefined;
-          let delegateToExplicitGateway = false;
-          let explicitOwner: OwnerRequest | undefined;
+          let sendRoute: SendRoute = "local";
           if (explicitGateway) {
             await ensureReady(true);
             explicitConfig = await readCommandConfig();
@@ -275,9 +275,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             ]);
             const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
             try {
-              delegateToExplicitGateway = await withPluginRuntimeRegistryScope(
+              sendRoute = await withPluginRuntimeRegistryScope(
                 inspection.registry,
-                async () => {
+                async (): Promise<SendRoute> => {
                   const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
                   const named = normalizeMessageChannel(channel);
                   const delegates = (plugin: ReturnType<typeof getChannelPlugin>) =>
@@ -298,7 +298,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                         accountResolution: "read_only",
                         allowBootstrap: false,
                       });
-                      return delegates(selection.plugin);
+                      return delegates(selection.plugin) ? "gateway-with-local-account" : "local";
                     } catch (error) {
                       if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
                         throw error;
@@ -312,8 +312,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                       }
                     }
                   }
-                  explicitOwner = requestExplicitGateway;
-                  return true;
+                  return "gateway-only";
                 },
               );
             } finally {
@@ -355,7 +354,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               }
             }
           };
-          if (sending && !delegateToExplicitGateway) {
+          if (sending && sendRoute === "local") {
             const { runWithLocalStateOwner } = await import("../local-state-owner.js");
             result = await runWithLocalStateOwner({
               method: "message send",
@@ -366,8 +365,10 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               onForeignOwner: ({ requestOwner }) => run(undefined, requestOwner),
               runLocal: (scope) => run(scope),
             });
+          } else if (sendRoute === "gateway-only") {
+            result = await run(undefined, requestExplicitGateway);
           } else {
-            result = await run(undefined, explicitOwner);
+            result = await run();
           }
         },
         (err) => {
