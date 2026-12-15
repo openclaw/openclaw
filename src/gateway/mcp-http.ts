@@ -333,6 +333,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             if (callerIdentity && boundClientGrant?.personalToolParticipants) {
               callerIdentity.personalToolParticipants = boundClientGrant.personalToolParticipants;
             }
+            if (callerIdentity && boundClientGrant?.sessionEventSteerNarrowed) {
+              callerIdentity.sessionEventSteerNarrowed = true;
+            }
             return callerIdentity;
           };
           const toolCfg = boundClientGrant?.toolPolicyConfig ?? cfg;
