@@ -35,6 +35,10 @@ import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
+import {
+  describeSpawnWorkspaceForTurn,
+  type SpawnWorkspacePolicy,
+} from "../../spawn-requester-policy.js";
 import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
@@ -96,6 +100,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   runGrantedToolDirectory?: () => string | undefined;
   bootstrap: PreparedBootstrap;
   capabilityToolNames: Set<string>;
+  spawnWorkspacePolicy?: SpawnWorkspacePolicy;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
   readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
@@ -504,6 +509,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
+        ...describeSpawnWorkspaceForTurn(
+          params.spawnWorkspacePolicy ?? "standard",
+          !params.isRawModelRun &&
+            !params.workerPlacement &&
+            params.capabilityToolNames.has("sessions_spawn"),
+        ),
       ];
       const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
       if (participationCeiling) {
