@@ -3424,14 +3424,74 @@ jobs:
           wait_corpus_batch
           exit "$result"
 
+  qa-smoke-runtime:
+    permissions:
+      contents: read
+    name: Prepare shared QA smoke runtime
+    needs: [preflight]
+    if: ${{ github.repository == 'openclaw/openclaw' && contains(fromJSON('["pull_request","push","schedule"]'), github.event_name) && needs.preflight.outputs.run_qa_smoke_ci == 'true' && needs.preflight.outputs.frozen_target == 'false' && needs.preflight.outputs.compatibility_target == 'false' }}
+    # Keep the producer on the smoke plan's already qualified runner pool.
+    strategy:
+      matrix:
+        part_count:
+          - ${{ fromJSON(needs.preflight.outputs.qa_smoke_ci_matrix).include[0].part_count }}
+    runs-on: &qa_smoke_runner ${{ (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && github.run_attempt == 1 && (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' && needs.preflight.outputs.runner_profile == 'hybrid' && needs.preflight.outputs.frozen_target == 'false' && needs.preflight.outputs.compatibility_target == 'false' && matrix.part_count == 4) && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || ((github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04'))) }}
+    timeout-minutes: 20
+    # Reuse is optional; the required smoke jobs build locally if it is unavailable.
+    continue-on-error: true
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: *owned_checkout_run
+      - name: Setup Node environment
+        uses: ./.ci-harness/.github/actions/setup-node-env
+        with:
+          cache-mode: *cache_mode
+          install-bun: "false"
+          dependency-cache: *trusted_dependency_cache
+          node-compile-cache: "true"
+      - name: Build shared private QA runtime
+        id: build
+        continue-on-error: true
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          OPENCLAW_BUILD_PRIVATE_QA: "1"
+        run: pnpm build qaRuntime
+      - name: Pack shared private QA runtime
+        id: pack
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          OPENCLAW_BUILD_PRIVATE_QA: "1"
+        run: node --import ./scripts/tsx.mjs scripts/ci-qa-runtime.mts pack
+      - name: Upload shared private QA runtime
+        id: upload
+        if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: private-qa-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/ci-qa-runtime/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
   qa-smoke-ci-profile:
     permissions:
       contents: read
     name: QA Smoke CI (${{ matrix.name }})
-    needs: [preflight]
-    if: needs.preflight.outputs.run_qa_smoke_ci == 'true'
+    needs: [preflight, qa-smoke-runtime]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_qa_smoke_ci == 'true' }}
     # Only current main's four-part hybrid plan has complete 8-class qualification.
-    runs-on: ${{ (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && github.run_attempt == 1 && (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' && needs.preflight.outputs.runner_profile == 'hybrid' && needs.preflight.outputs.frozen_target == 'false' && needs.preflight.outputs.compatibility_target == 'false' && matrix.part_count == 4) && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || ((github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04'))) }}
+    runs-on: *qa_smoke_runner
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -3447,7 +3507,25 @@ jobs:
           dependency-cache: *trusted_dependency_cache
           node-compile-cache: "true"
 
+      - name: Download shared private QA runtime
+        id: runtime-download
+        if: needs.qa-smoke-runtime.outputs.artifact_id != '' && needs.qa-smoke-runtime.outputs.attempt == github.run_attempt
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.qa-smoke-runtime.outputs.artifact_id }}
+          path: .artifacts/ci-qa-runtime
+          merge-multiple: true
+      - name: Admit shared private QA runtime
+        id: runtime-restore
+        if: steps.runtime-download.outcome == 'success'
+        continue-on-error: true
+        env:
+          OPENCLAW_BUILD_PRIVATE_QA: "1"
+        run: node --import ./scripts/tsx.mjs scripts/ci-qa-runtime.mts restore
+
       - name: Build QA smoke runtime
+        if: steps.runtime-restore.outcome != 'success' || steps.runtime-restore.outputs.restored != 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: |
