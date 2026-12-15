@@ -159,6 +159,7 @@ describe("managed removal custody", () => {
     vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const target = argv.find((arg) => arg.includes(".openclaw-removing-")) ?? argv.at(-1)!;
       if (
+        argv.at(-1) === "preflight" ||
         !target.includes(".openclaw-removing-") ||
         path.dirname(target) !== path.dirname(created.path)
       ) {

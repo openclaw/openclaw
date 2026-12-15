@@ -1,5 +1,7 @@
 export const RETIRED_CHECKOUT_PRESSURE = 75;
 export const RETIRED_CHECKOUT_YIELD = 76;
+export const RETIRED_CHECKOUT_IN_USE = 77;
+export const RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE = 78;
 
 export type RetiredCheckoutBacklog = {
   directories: number;

@@ -1045,7 +1045,18 @@ Run-end cleanup records its outcome on the worktree record: lossless removal, re
 
 Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
 
-Batched deletion pauses for 100 ms between batches of at most 128 entries
+On Linux, the cleanup worker uses `btrfs subvolume delete` for a retired checkout
+that is a Btrfs subvolume when the command and filesystem permissions allow it.
+The checkout path disappears when the deletion succeeds. Btrfs reclaims its space
+asynchronously. This operation applies to the whole subvolume, including files
+with inode flags such as immutable. Managed worktree run leases protect active
+runs at removal admission. Linux cleanup checks visible process working directories,
+including bind-mounted paths, before deleting a retired checkout. It defers deletion
+when a process uses the checkout, or when a visible working directory on the same
+filesystem cannot be resolved to its backing path. Mounted filesystems in the
+retired checkout also defer deletion.
+
+Other checkouts use batched deletion, which pauses for 100 ms between batches of at most 128 entries
 or 8 MiB of apparent file bytes. An individual larger file occupies its own batch;
 file sizes do not measure physical space reclaimed from shared extents. Between
 batches, the existing host pressure probe checks sustained I/O stalls and current
