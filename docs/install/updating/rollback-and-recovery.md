@@ -504,39 +504,38 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 
 ### Recover an older Linux user service
 
-Use this only if an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`.
+Use this when an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`.
 **This briefly stops the Gateway.** Save the backup path. Only the service file is backed up.
 
 Run as the service owner using the systemd user manager’s [configuration directory](/cli/gateway/service#manage-the-gateway-service).
-Use this only for a single enabled user service with a configured port and no custom settings or drop-ins.
+You need one enabled user service with a configured port and no custom settings or drop-ins.
 Replace `work` with your profile. Skip `default`, `gateway`, `node`, `gateway-*` and `node-*`.
-
-If a system service manages this profile, leave the user service in place and ask the system administrator which service to keep.
-The checks below stop before disabling the user service if either system name or a matching instance exists.
+If a system service also manages this profile, ask the administrator which service to keep.
 
 ```bash
 (
   set -eu
   unset OPENCLAW_SYSTEMD_UNIT
   profile=work
-  case "$profile" in
-    default|gateway|gateway-*|node|node-*) exit 1 ;;
-  esac
+  case "$profile" in default|gateway|gateway-*|node|node-*) exit 1 ;; esac
   unit="openclaw-$profile.service"
   current="openclaw-gateway-$profile.service"
-  peers=("$unit" "$current" "${unit%.service}@*.service" "${current%.service}@*.service")
-  installed=$(systemctl --system list-unit-files --no-legend "${peers[@]}")
-  loaded=$(systemctl --system list-units --all --no-legend --state=loaded,masked,error,bad-setting,merged "${peers[@]}")
-  test -z "$installed$loaded"
+  installed=$(systemctl --system list-unit-files --type=service --no-legend --full)
+  loaded=$(systemctl --system list-units --all --type=service --no-legend --full --plain --state=loaded,masked,error,bad-setting,merged)
+  while read -r name _; do
+    case "$name" in
+      "$unit"|"$current"|"${unit%.service}@"*|"${current%.service}@"*)
+        echo "System service $name found. Leave the user service in place."
+        exit 1 ;;
+    esac
+  done <<< "$installed"$'\n'"$loaded"
   test "$(systemctl --user is-enabled "$unit")" = enabled
   dropins=$(systemctl --user show -p DropInPaths --value "$unit")
   test -z "$dropins"
   file=$(systemctl --user show --property=FragmentPath --value "$unit")
   test "$file" = "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
-  test -f "$file"
-  test ! -L "$file"
-  test ! -e "${file%/*}/$current"
-  test ! -L "${file%/*}/$current"
+  [[ -f "$file" && ! -L "$file" ]]
+  [[ ! -e "${file%/*}/$current" && ! -L "${file%/*}/$current" ]]
   grep -Fxq 'Environment=OPENCLAW_SERVICE_KIND=gateway' "$file"
   grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$file"
   grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$unit" "$file"
@@ -563,7 +562,8 @@ service name, then use the RPC check below.
 If the original file is in the backup and the update hasn’t started, use the
 same profile, configuration directory and printed backup path. OpenClaw finds
 even a disabled replacement first. Move it only if this attempt created it
-and nobody changed it since. If unsure, leave both files alone.
+and nobody changed it since. If a system service has taken over the profile
+or you’re unsure, leave both files alone.
 
 ```bash
 (
