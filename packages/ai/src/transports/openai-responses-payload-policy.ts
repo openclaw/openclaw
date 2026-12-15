@@ -187,10 +187,17 @@ export function resolveOpenAIRequestTierForPricing(
   if (tier !== "fast") {
     return tier;
   }
+  return resolveOpenAIResponsesNativePricing(model, baseUrl) ? tier : undefined;
+}
+
+export function resolveOpenAIResponsesNativePricing(
+  model: { provider: string; api: string; baseUrl?: string },
+  baseUrl = model.baseUrl,
+): boolean {
   const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
-  return isNativeOpenAIEndpoint({ ...model, baseUrl }) || capabilities.usesVerifiedNativeOpenAIRoute
-    ? tier
-    : undefined;
+  return (
+    isNativeOpenAIEndpoint({ ...model, baseUrl }) || capabilities.usesVerifiedNativeOpenAIRoute
+  );
 }
 
 function resolveOpenAIRequestedServiceTier(
