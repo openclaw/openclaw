@@ -1,0 +1,116 @@
+name: Branch Windows SQLite retained-WAL proof 205701
+on:
+  push:
+    branches: [diag/205701-retained-wal-896c4102]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SHA: 896c4102fbf9777d344500b709016b2b24491b1a
+jobs:
+  package:
+    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/diag/205701-retained-wal-896c4102'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: diagnostic
+          sparse-checkout: .github/windows-wal-proof
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 896c4102fbf9777d344500b709016b2b24491b1a
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 26.12.1
+          package-manager-cache: false
+      - name: Pack exact candidate and bundle its generation reader
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          npm install --global pnpm@12.15.0
+          pnpm install --frozen-lockfile
+          pnpm build:ci-artifacts
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0 node --import ./scripts/tsx.mjs scripts/write-unified-entry-dts.ts
+          p="$RUNNER_TEMP/proof-package"
+          mkdir -p "$p" .openclaw/tmp/disposition
+          diag="$GITHUB_WORKSPACE/diagnostic/.github/windows-wal-proof"
+          cp "$diag/generation.mts" .openclaw/tmp/disposition/generation.mts
+          cp "$diag/fixture.mjs" "$p/205701-wal-fixture.mjs"
+          cp "$diag/fixture.mjs" "$diag/installed.mjs" "$diag/observe.mjs" "$p/"
+          node_modules/.bin/esbuild .openclaw/tmp/disposition/generation.mts --bundle --platform=node --target=node24 --format=esm --banner:js='import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' --external:@openclaw/fs-safe --outfile="$p/generation.mjs"
+          node scripts/package-openclaw-for-docker.mjs --skip-build --allow-unreleased-changelog --output-dir "$p" --output-name candidate.tgz
+          archive="$(sha256sum "$p/candidate.tgz" | awk '{print $1}')"
+          tar -xOf "$p/candidate.tgz" package/package.json > "$p/manifest.json"
+          version="$(jq -er '.version' "$p/manifest.json")"
+          jq -e '.dependencies["@openclaw/fs-safe"] == "0.29.0"' "$p/manifest.json"
+          jq -n --arg sha "$CANDIDATE_SHA" --arg archive "$archive" --arg version "$version" '{sha:$sha,archive:$archive,version:$version}' | tee "$p/identity.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-proof-package-205701
+          path: ${{ runner.temp }}/proof-package/
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+  windows:
+    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/diag/205701-retained-wal-896c4102'
+    needs: package
+    runs-on: windows-11-arm
+    timeout-minutes: 33
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: exact-proof-package-205701
+          path: ${{ runner.temp }}/proof-package
+      - name: Verify runner and published fs-safe integrity
+        id: integrity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'ARM64') { throw 'Not a standard native GitHub Arm64 runner' }
+          Set-Location (Join-Path $env:RUNNER_TEMP 'proof-package')
+          $metadata = Get-Content identity.json -Raw | ConvertFrom-Json
+          if ($metadata.sha -ne $env:CANDIDATE_SHA -or $metadata.version -ne '2026.12.11') { throw 'Incorrect candidate identity' }
+          if ((Get-FileHash candidate.tgz -Algorithm SHA256).Hash.ToLowerInvariant() -ne $metadata.archive) { throw 'Candidate digest mismatch' }
+          $env:npm_config_cache = Join-Path (Get-Location) 'isolated-npm-cache'
+          $env:npm_config_registry = 'https://registry.npmjs.org'
+          $receipt = npm.cmd pack '@openclaw/fs-safe@0.29.0' --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'fs-safe pack failed' }
+          $actual = (Get-FileHash $receipt.filename -Algorithm SHA512).Hash.ToLowerInvariant()
+          $expected = [Convert]::ToHexString([Convert]::FromBase64String('l6kJlgQMUTfXUg99330CO6oJhtYsUE7UDmM0DdP4VsCwl8zD0yiChx26hrrp1eXsyw8Sht0/zO1dl3X7M1WBsQ==')).ToLowerInvariant()
+          if ($expected -ne $actual) { throw 'Unexpected fs-safe package digest' }
+          npm.cmd install --no-save --package-lock=false --ignore-scripts (Join-Path (Get-Location) $receipt.filename)
+          if ($LASTEXITCODE -ne 0) { throw 'fs-safe install failed' }
+          node -p "JSON.stringify({node:process.version,platform:process.platform,architecture:process.arch})"
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name,Free | ConvertTo-Json -Compress
+      - name: Reproduce mandatory lock and verify candidate private snapshot
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'proof-package')
+          node generation.mjs 2>&1 | Tee-Object native-proof.log
+          exit $LASTEXITCODE
+      - name: Execute installed forward update and verify Doctor boundary
+        if: always() && !cancelled() && steps.integrity.outcome == 'success'
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'proof-package')
+          node installed.mjs candidate.tgz identity.json 2>&1 | Tee-Object installed-proof.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-windows-proof-205701
+          path: |
+            ${{ runner.temp }}/proof-package/identity.json
+            ${{ runner.temp }}/proof-package/native-proof.log
+            ${{ runner.temp }}/proof-package/installed-proof.log
+          retention-days: 2
+          if-no-files-found: warn
