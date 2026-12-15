@@ -17,3 +17,4 @@ export * from "./enrollment/rebind.js";
 export * from "./authority/index.js";
 export * from "./v2/browser-device.js";
 export * from "./v2/software-ml-dsa.js";
+export * from "./v2/recovery-kit.js";

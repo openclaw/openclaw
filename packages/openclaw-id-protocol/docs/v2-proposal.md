@@ -192,3 +192,24 @@ in both directions. Include these cases, not just successful signature checks:
   same-host restore. Missing predecessor evidence must not turn reset into a host move.
 - Decide between local-first commit above and a Discovery reservation before commit;
   specify durable outcome lookup, code expiry and conflict resolution across both stores.
+
+## Client recovery kit codec (local proposal)
+
+`issueClientRecoveryKit(context)` returns a secret artifact for the client to save. Supply
+`role` (`owner` or `member`), `accountId`, `clawId`, `generation` and `rootPin` as nonblank
+strings of at most 256 UTF-16 code units each. The artifact is exact JCS text (at most 8192
+code units) of those fields plus `v: 2`, `kind: "client-recovery"`, a fresh 32-byte `secret`
+and `checksum`. The checksum is SHA-256 of UTF-8 JCS without `checksum`; both binary values
+use unpadded base64url. It catches damage, not forgery. Preserve the exact text.
+
+`withClientRecoverySeed(text, expected, consume)` reconstructs the artifact against the
+expected context before calling the client-side consumer. HKDF-SHA-256 uses the secret,
+UTF-8 salt `openclaw/client-recovery/v2` and UTF-8 JCS of the context plus `v` and `kind`
+as info. The 32-byte output is cleared when the callback settles. Never send the artifact
+or seed to the Gateway. Strings and copies made by a consumer cannot be cleared by the codec.
+
+This is not a signer or an authorization check. Recovery proof profiles and pin encoding
+remain open. The original Gateway must verify a fresh client enrollment proof against the
+registered recovery key and current trust generation, subject and role, including current
+membership and its scope at commit. Invalidate old registrations on removal even after a
+rejoin. No kit authorizes signing as root, transferring the claw, resetting or opening a session.
