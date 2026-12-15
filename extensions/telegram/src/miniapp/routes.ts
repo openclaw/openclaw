@@ -74,7 +74,7 @@ async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL): 
     renderTelegramMiniAppPage({ accountId, scriptNonce: nonce, portal }),
     "text/html",
     {
-      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}' https://telegram.org; connect-src 'self'${portal ? " https:; frame-src https:" : ""}; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}' https://telegram.org; connect-src 'self';${portal ? " frame-src https:;" : ""} style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
     },
   );
 }

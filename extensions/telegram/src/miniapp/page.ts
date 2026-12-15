@@ -86,27 +86,21 @@ export function renderTelegramMiniAppPage(params: {
           throw new Error("auth failed");
         }
         return await response.json();
-      }).then(async (payload) => {
+      }).then((payload) => {
         if (portal) {
           const target = new URL(payload.portalUrl);
-          if (target.protocol !== "https:" || target.origin === location.origin) {
+          if (target.protocol !== "https:" || target.origin === location.origin || target.username || target.password) {
             throw new Error("Portal unavailable");
           }
-          await fetch(target.origin, {
-            method: "HEAD",
-            mode: "no-cors",
-            credentials: "omit",
-            signal: authController.signal
-          });
+          const direct = document.getElementById("direct");
+          direct.querySelector("button").addEventListener("click", () => location.replace(target.href));
+          direct.hidden = false;
           const frame = document.createElement("iframe");
           frame.title = "Portal";
           frame.referrerPolicy = "no-referrer";
           frame.setAttribute("sandbox", "allow-forms allow-same-origin allow-scripts");
           frame.src = target.href;
           document.querySelector("main").replaceWith(frame);
-          const direct = document.getElementById("direct");
-          direct.querySelector("button").addEventListener("click", () => location.replace(target.href));
-          direct.hidden = false;
           setTimeout(() => {
             document.querySelector("summary").textContent = "If the Portal is blank, tap here for help";
           }, ${PORTAL_HELP_DELAY_MS});
