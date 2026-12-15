@@ -741,9 +741,9 @@ it.for([
               const delivered = (await loadTranscriptEvents(source)).map(
                 readTranscriptEventMessage,
               );
-              expect(JSON.stringify(delivered.map((message) => message?.content))).toContain(
-                `[${job.name}]`,
-              );
+              const content = JSON.stringify(delivered.map((message) => message?.content));
+              expect(content).toContain(summary);
+              expect(content).not.toContain(`[${job.name}]`);
             }
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
               "notification" in scenario || "messageTool" in scenario
