@@ -90,6 +90,7 @@ type CommandStepWithSegment = {
 };
 
 type PlanningContext = {
+  remoteExecution?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -515,7 +516,9 @@ async function applyDirectoryContext(
         isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform })
       ) {
         candidate.shellBuiltinOnly = true;
-        candidate.allowAlways = false;
+        if (head !== "cd" || !/^cd[ \t]+\.$/u.test(step.text.trim())) {
+          candidate.allowAlways = false;
+        }
       }
       // Earlier stages cannot change the parent. The final stage may run in it.
       if (candidate !== group.candidates.at(-1)) {
@@ -531,7 +534,8 @@ async function applyDirectoryContext(
           failed = null;
           continue;
         }
-        const destination = await literalCd(step);
+        // A Gateway cannot verify a paired node's filesystem with local realpath.
+        const destination = context.remoteExecution ? null : await literalCd(step);
         passed = destination !== null && destination === context.cwd ? undefined : destination;
       } else if (
         head === "cd" ||
@@ -620,6 +624,7 @@ async function planFromExplanation(params: {
 }
 
 export async function planShellAuthorization(params: {
+  remoteExecution?: boolean;
   command: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -638,6 +643,7 @@ export async function planShellAuthorization(params: {
       command: params.command,
       explanation,
       context: {
+        remoteExecution: params.remoteExecution,
         cwd: params.cwd,
         env: params.env,
         platform: normalizePlanningPlatform(params.platform),

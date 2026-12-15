@@ -378,6 +378,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       cwd,
       env: analysisEnv,
       platform: params.target.platform,
+      remoteExecution: true,
       remoteAbsolutePaths,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });

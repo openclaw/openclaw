@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { explainShellCommand } from "./command-explainer/extract.js";
+import { resolveAllowAlwaysPersistenceDecision } from "./exec-approvals-allow-always.js";
 import {
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
@@ -144,6 +145,57 @@ describe.skipIf(process.platform === "win32")(
     it("distinguishes indirect status for directory planning", async () => {
       const explanation = await explainShellCommand("! true");
       expect(explanation.topLevelCommands[0]?.indirectStatus).toBe(true);
+    });
+
+    it.each([false, true])(
+      "does not infer a remote directory from local paths (absolute mode %s)",
+      async (remoteAbsolutePaths) => {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command: "cd / && /bin/pwd",
+          cwd: "/tmp",
+          remoteExecution: true,
+          remoteAbsolutePaths,
+          safeBins: new Set(),
+          allowlist: [
+            {
+              pattern: "**/pwd",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], "/", process.platform),
+            },
+          ],
+        });
+        expect(result.analysisOk).toBe(true);
+        expect(result.allowlistSatisfied).toBe(false);
+        expect(result.authorizationPlan).toMatchObject({
+          groups: [{}, { candidates: [{ effectiveCwd: null }] }],
+        });
+      },
+    );
+
+    it.each([
+      ["cd . && /bin/pwd", "patterns"],
+      ["cd / && /bin/pwd", "one-shot"],
+    ] as const)("checks directory persistence for %s", async (command, kind) => {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/tmp",
+        safeBins: new Set(),
+        allowlist: [],
+      });
+      const decision = await resolveAllowAlwaysPersistenceDecision({
+        commandText: command,
+        cwd: "/tmp",
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+      });
+      expect(decision.kind).toBe(kind);
+      if (decision.kind === "patterns") {
+        expect(decision.patterns).toContainEqual(
+          expect.objectContaining({
+            argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], "/tmp", process.platform),
+          }),
+        );
+      }
     });
 
     it("runs the enforced builtin in the directory used for the grant", async () => {

@@ -192,6 +192,7 @@ type ExecAllowlistContext = {
   skillBins?: readonly SkillBinTrustEntry[];
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
+  remoteExecution?: boolean;
   remoteAbsolutePaths?: boolean;
 };
 
@@ -1191,7 +1192,10 @@ export async function evaluateShellAllowlistWithAuthorization(
     };
   }
   const allowlistContext = { ...params, allowShellBuiltins: true };
-  const authorizationPlan = await planShellAuthorization({ ...params });
+  const authorizationPlan = await planShellAuthorization({
+    ...params,
+    remoteExecution: params.remoteExecution || params.remoteAbsolutePaths,
+  });
   if (!authorizationPlan.ok) {
     return {
       analysisOk: false,
