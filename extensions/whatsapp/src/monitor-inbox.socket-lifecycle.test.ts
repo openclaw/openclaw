@@ -115,6 +115,38 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
+  it("marks a WhatsApp media upload failure as not dispatched so cron alerts can fire", async () => {
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage);
+    sock.sendMessage.mockRejectedValueOnce(
+      Object.assign(new Error("Media upload failed on all hosts"), { isBoom: true }),
+    );
+    try {
+      await expect(
+        listener.sendMessage("+1555", "report", Buffer.from("png"), "image/png"),
+      ).rejects.toMatchObject({
+        name: "PlatformMessageNotDispatchedError",
+        retryable: true,
+        cause: expect.objectContaining({ message: "Media upload failed on all hosts" }),
+      });
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("keeps other send failures ambiguous instead of claiming they were not dispatched", async () => {
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage);
+    sock.sendMessage.mockRejectedValueOnce(
+      Object.assign(new Error("upload stream died after relay"), { isBoom: true }),
+    );
+    try {
+      await expect(
+        listener.sendMessage("+1555", "report", Buffer.from("png"), "image/png"),
+      ).rejects.not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    } finally {
+      await listener.close();
+    }
+  });
+
   it("socket session stays unavailable on connect in self-chat mode", async () => {
     const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
       selfChatMode: true,

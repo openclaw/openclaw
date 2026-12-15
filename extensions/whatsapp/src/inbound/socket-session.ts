@@ -96,6 +96,20 @@ function formatReachoutTimelockError(state: ReachoutTimelockState): string {
   return `WhatsApp reachout timelock is active; direct messages are temporarily blocked${details.length ? ` (${details.join(", ")})` : ""}`;
 }
 
+const WHATSAPP_MEDIA_UPLOAD_NOT_DISPATCHED_MESSAGE = "Media upload failed on all hosts";
+
+// Baileys uploads media while building the message, before relayMessage sends it.
+// When every upload host rejects, this throw proves nothing reached the recipient,
+// so the send can be reported as not dispatched (cron failure alerts, retries)
+// instead of the ambiguous "unknown" delivery state.
+function isProvenWhatsAppMediaUploadNotDispatchedError(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    (error as Error & { isBoom?: unknown }).isBoom === true &&
+    error.message.trim() === WHATSAPP_MEDIA_UPLOAD_NOT_DISPATCHED_MESSAGE
+  );
+}
+
 function isRetryableSendDisconnectError(error: unknown): boolean {
   if (isWhatsAppSocketOperationTimeoutError(error)) {
     return false;
@@ -320,6 +334,9 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
           rememberOutboundMessage(jid, result);
           return result;
         } catch (error) {
+          if (isProvenWhatsAppMediaUploadNotDispatchedError(error)) {
+            throw new PlatformMessageNotDispatchedError(error.message, { cause: error });
+          }
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
             throw error;
           }
