@@ -1,32 +1,39 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
 import { resolveSuggestedProfileInstall } from "./suggested-profile-install.js";
 
-const otherPlatform = process.platform === "linux" ? "win32" : "linux";
+vi.mock("./node-bootstrap-dependencies.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./node-bootstrap-dependencies.js")>()),
+  collectNodeBootstrapDependencyTargets: async () => [{ platform: "linux", arch: "x64" }],
+}));
+
 const profile: CloudWorkerProfileConfig = {
   provider: "crabbox",
   install: "bundle",
-  settings: { provider: "hetzner", target: otherPlatform, class: "tiny" },
+  settings: { provider: "hetzner", target: "linux", class: "tiny" },
 };
 
 describe("resolveSuggestedProfileInstall", () => {
-  it("saves an npm install when the Gateway has no prepared runtime for the worker platform", async () => {
-    await expect(
-      resolveSuggestedProfileInstall(profile, { platform: otherPlatform }),
-    ).resolves.toEqual({ ...profile, install: "npm" });
+  it.each([
+    { target: { platform: "darwin", arch: "arm64" } },
+    { target: { platform: "linux", arch: "arm64" } },
+  ])("saves an npm install without a prepared runtime for $target", async ({ target }) => {
+    await expect(resolveSuggestedProfileInstall(profile, target)).resolves.toEqual({
+      ...profile,
+      install: "npm",
+    });
   });
 
-  it("keeps the bundle install when the Gateway can build the worker runtime", async () => {
-    await expect(
-      resolveSuggestedProfileInstall(profile, { platform: process.platform }),
-    ).resolves.toBe(profile);
-  });
+  it.each([{ platform: "linux", arch: "x64" }, { platform: "linux" }])(
+    "keeps the bundle install when the runtime is prepared for %j",
+    async (target) => {
+      await expect(resolveSuggestedProfileInstall(profile, target)).resolves.toBe(profile);
+    },
+  );
 
   it("leaves explicit installs and profiles without a node target unchanged", async () => {
     const npm = { ...profile, install: "npm" as const };
-    await expect(resolveSuggestedProfileInstall(npm, { platform: otherPlatform })).resolves.toBe(
-      npm,
-    );
+    await expect(resolveSuggestedProfileInstall(npm, { platform: "darwin" })).resolves.toBe(npm);
     await expect(resolveSuggestedProfileInstall(profile, undefined)).resolves.toBe(profile);
   });
 });
