@@ -362,6 +362,15 @@ export function derivePromptTokens(
 }
 
 function derivePromptTokensFromTotal(usage?: NormalizedUsage): number | undefined {
+  if (
+    usage?.usageReport?.state === "available" &&
+    usage.input === 0 &&
+    usage.output === 0 &&
+    usage.total === 0 &&
+    !hasNonzeroUsage(usage)
+  ) {
+    return 0;
+  }
   const total = asPositiveFiniteNumber(usage?.total);
   const output = asNonNegativeFiniteNumber(usage?.output);
   if (total === undefined || output === undefined) {
