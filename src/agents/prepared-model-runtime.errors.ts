@@ -8,6 +8,7 @@ import {
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeSupersededBeforeRequestError,
+  preparedModelRuntimeSupersededBeforeRequest,
 } from "./prepared-model-runtime-admission-errors.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 
@@ -19,6 +20,7 @@ export {
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeSupersededBeforeRequestError,
+  preparedModelRuntimeSupersededBeforeRequest,
 };
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();

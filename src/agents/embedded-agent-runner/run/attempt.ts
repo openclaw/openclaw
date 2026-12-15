@@ -7,7 +7,6 @@ import {
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { registerTurnObject } from "../../../infra/turn-object-census.js";
-import { PluginInventoryRetiredError } from "../../../plugins/plugin-instance-error.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
@@ -29,10 +28,7 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
-import {
-  isPreparedModelRuntimePublicationSupersededError,
-  PreparedModelRuntimeSupersededBeforeRequestError,
-} from "../../prepared-model-runtime.errors.js";
+import { preparedModelRuntimeSupersededBeforeRequest } from "../../prepared-model-runtime.errors.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
 import {
@@ -647,12 +643,11 @@ async function runEmbeddedAttemptOwned(
     if (terminalOutcome.status === "timeout") {
       throw new AgentRunTerminalOutcomeError(error, terminalOutcome);
     }
-    if (
-      !executionPhaseStarted &&
-      (isPreparedModelRuntimePublicationSupersededError(error) ||
-        error instanceof PluginInventoryRetiredError)
-    ) {
-      throw new PreparedModelRuntimeSupersededBeforeRequestError(error);
+    const supersededBeforeRequest = executionPhaseStarted
+      ? undefined
+      : preparedModelRuntimeSupersededBeforeRequest(error);
+    if (supersededBeforeRequest) {
+      throw supersededBeforeRequest;
     }
     throw error;
   } finally {

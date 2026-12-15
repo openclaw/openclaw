@@ -1,4 +1,7 @@
-import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
+import {
+  PluginInstanceUnavailableError,
+  PluginInventoryRetiredError,
+} from "../plugins/plugin-instance-error.js";
 
 export class PreparedModelRuntimeOwnerNotPublishedError extends Error {
   readonly admissionBlocked: boolean;
@@ -38,6 +41,18 @@ export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedMo
         cause instanceof PreparedModelRuntimeOwnerNotPublishedError && cause.admissionBlocked,
     });
   }
+}
+
+// An attempt that fails before its request because its runtime or plugin inventory was replaced
+// can continue on the current generation. A plugin reload retires the cache a running turn was
+// admitted under, so the turn's next attempt hits PluginInventoryRetiredError while preparing tools.
+export function preparedModelRuntimeSupersededBeforeRequest(
+  error: unknown,
+): PreparedModelRuntimeSupersededBeforeRequestError | undefined {
+  return isPreparedModelRuntimePublicationSupersededError(error) ||
+    error instanceof PluginInventoryRetiredError
+    ? new PreparedModelRuntimeSupersededBeforeRequestError(error)
+    : undefined;
 }
 
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_MESSAGE_RE =
