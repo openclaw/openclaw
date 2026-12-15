@@ -538,7 +538,7 @@ The existing session setting `retry.provider.maxRetries` overrides OpenClaw's co
 
 While waiting, the Control UI shows one transient **Retrying… n/16** indicator for rate limits. Retried failures do not become persisted assistant messages. Terminal failure retains one error. History hides recovered empty or reasoning-only errors without rewriting stored transcripts.
 
-Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, and recovery classifies it as `server_error` rather than grouping it with timeout-shaped failures. Raw provider response details stay out of that reply.
+Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, and recovery classifies it as `server_error` rather than grouping it with timeout-shaped failures. Direct chats, the Control UI and cron add the provider's own error message as an `Error details:` line, with credentials redacted. Group and channel replies keep the generic copy unless `messages.groupChat.providerErrorDetails` is `true`; then they add only the first sentence of the provider message (up to 200 characters, with emails, IDs, URLs, hosts, IP addresses and file paths removed). Raw response bodies, timeouts and transport errors stay out of the reply.
 
 Gateway transcript-validation failures are local format errors. They do not rotate or cool down healthy credentials, and both assistant errors and thrown run failures identify the rejected session transcript entry with recovery guidance. Genuine provider-session expiry keeps its existing credential-health behavior.
 

@@ -143,7 +143,7 @@ export async function generateModelProfileModules(sources = profileSources) {
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
-  const toolSearch = base.spec["openclaw.ai"].embedded.chat.defaults.tools.toolSearch;
+  const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
   outputs.set(
     baseTarget,
     await formatDefaultTable(
@@ -153,10 +153,10 @@ export async function generateModelProfileModules(sources = profileSources) {
         "export const BASE_MODEL_PROFILE_YAML =",
         "  " + JSON.stringify(yaml) + ";",
         "",
-        "// Resolved at generation time so Tool Search need not load the profile registry.",
-        "export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(",
-        "  " + JSON.stringify(toolSearch) + ",",
-        ");",
+        "// Workers and headless tools read these tables without loading the profile registry.",
+        `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
+        "",
+        `export const BASE_CODE_MODE_DEFAULTS = Object.freeze(${JSON.stringify(tools.codeMode)});`,
         "",
       ].join("\n"),
     ),

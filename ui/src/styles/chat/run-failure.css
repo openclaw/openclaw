@@ -63,7 +63,8 @@
   flex: none;
 }
 
-.chat-run-failure__description {
+.chat-run-failure__description,
+.chat-run-failure__details {
   margin: 7px 0 0;
   overflow-wrap: anywhere;
   text-wrap: pretty;
