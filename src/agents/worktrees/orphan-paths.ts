@@ -23,9 +23,13 @@ export function retiredCheckoutRecordId(name: string): string | undefined {
     : undefined;
 }
 
+export function worktreePathKey(target: string): string {
+  const resolved = path.resolve(target);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 export async function canonicalPathKey(target: string): Promise<string> {
-  const canonical = await fs.realpath(target);
-  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  return worktreePathKey(await fs.realpath(target));
 }
 
 export async function resolveManagedWorktreePathKeys(

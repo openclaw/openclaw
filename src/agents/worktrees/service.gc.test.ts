@@ -35,6 +35,7 @@ import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import * as retiredCleanup from "./removal-git.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
+import { RETIRED_CHECKOUT_IN_USE } from "./retired-worktree-cleanup-contract.js";
 import { managedWorktreeGcEntrypoint } from "./service-gc-runtime.test-support.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import {
@@ -340,6 +341,42 @@ describe("ManagedWorktreeService garbage collection", () => {
     ).toHaveLength(2);
     await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
+  });
+
+  it("resumes only verified retired checkouts in a previous custom root", async () => {
+    const worktreeRoot = path.join(root, "custom");
+    const custom = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
+    const record = await custom.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
+    const parent = path.dirname(record.path);
+    const run = commandRunner.runCommandWithTimeout;
+    {
+      using worker = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      worker.mockImplementation(async (argv, options) => {
+        const target = argv.at(-1)!;
+        if (!target.startsWith(path.join(parent, `.openclaw-removing-${record.id}.`))) {
+          return run(argv, options);
+        }
+        return {
+          code: RETIRED_CHECKOUT_IN_USE,
+          termination: "exit",
+          signal: null,
+          killed: false,
+          stdout: "",
+          stderr: "interrupted",
+        };
+      });
+      await custom.remove({ id: record.id, reason: "manual" });
+    }
+    const [retired] = await fs.readdir(parent);
+    const unrelated = path.join(
+      parent,
+      `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    await fs.mkdir(unrelated);
+    await fs.writeFile(path.join(unrelated, "keep"), "private");
+    expect((await service.gc()).orphansDeleted).toBe(1);
+    await expect(fs.stat(path.join(parent, retired!))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");
   });
 
   it("resumes a registered retirement only after removal is recorded", async () => {
