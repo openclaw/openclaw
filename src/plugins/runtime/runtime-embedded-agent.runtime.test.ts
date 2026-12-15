@@ -625,6 +625,7 @@ describe("plugin embedded-agent runtime admission", () => {
       "onRetryWait",
       "compactionCountOwner",
       "onCompactionAccounting",
+      "beforePrompt",
       "beforeRecoveryCompaction",
       "disableCompactionRecovery",
       "onContextAccountingEvent",

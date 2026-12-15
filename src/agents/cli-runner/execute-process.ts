@@ -514,24 +514,19 @@ export async function executeCliProcess(params: {
           params.initialGatewayCaptureKey,
           assertProcessCurrent,
         );
+        const { prepareCredentialUse } = context.preparedBackend;
+        const prepareSubmission = runParams.beforePrompt
+          ? async (stage?: "launcher") => {
+              await prepareCredentialUse?.();
+              if (stage !== "launcher") {
+                await runParams.beforePrompt?.("transport");
+              }
+            }
+          : prepareCredentialUse;
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
-            prepareTargetSpawn: runParams.beforePrompt
-              ? async (stage) => {
-                  await context.preparedBackend.prepareCredentialUse?.();
-                  if (!params.stdin && stage !== "launcher") {
-                    await runParams.beforePrompt?.("transport");
-                  }
-                }
-              : context.preparedBackend.prepareCredentialUse,
-            prepareInput: params.stdin
-              ? runParams.beforePrompt
-                ? async () => {
-                    await context.preparedBackend.prepareCredentialUse?.();
-                    await runParams.beforePrompt?.("transport");
-                  }
-                : context.preparedBackend.prepareCredentialUse
-              : undefined,
+            prepareTargetSpawn: params.stdin ? prepareCredentialUse : prepareSubmission,
+            prepareInput: params.stdin ? prepareSubmission : undefined,
             onInputSubmitted: onLaunch,
             assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,

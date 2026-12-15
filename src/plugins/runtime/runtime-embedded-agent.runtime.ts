@@ -33,6 +33,7 @@ export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] 
     "preparedRunAdmission" in params ||
     "compactionCountOwner" in params ||
     "onCompactionAccounting" in params ||
+    "beforePrompt" in params ||
     "beforeRecoveryCompaction" in params ||
     "disableCompactionRecovery" in params ||
     "onContextAccountingEvent" in params ||
