@@ -97,7 +97,7 @@ export type UpdateRunListInput = {
   active?: boolean;
   succeeded?: boolean;
   reason?: string;
-  excludeReason?: string;
+  excludeReasons?: readonly string[];
   includeRunId?: string;
   excludeRunIds?: readonly string[];
   completedStep?: string;
@@ -119,10 +119,10 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   if (input.reason) {
     query = query.where("reason", "=", input.reason);
   }
-  const excludeReason = input.excludeReason;
-  if (excludeReason) {
+  const excludeReasons = input.excludeReasons;
+  if (excludeReasons?.length) {
     query = query.where((eb) =>
-      eb.or([eb("reason", "is", null), eb("reason", "!=", excludeReason)]),
+      eb.or([eb("reason", "is", null), eb("reason", "not in", excludeReasons)]),
     );
   }
   if (input.excludeRunIds?.length) {
@@ -180,7 +180,7 @@ export function canReconcileUpdateRunCandidates(
 export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {
   return {
     activeRun: readActiveUpdateRun(db),
-    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run" })[0],
+    lastRun: readUpdateRuns(db, { limit: 1, excludeReasons: ["dry-run", "update-running"] })[0],
     expiredRun: readUpdateRuns(db, { limit: 1, reason: LEGACY_UPDATE_RUN_EXPIRED_REASON })[0],
   };
 }

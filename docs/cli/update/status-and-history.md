@@ -284,6 +284,9 @@ keep a finished campaign busy or clear a different active campaign.
 
 Retained dry-run previews remain available through history queries but do not
 replace `lastRun`, so a preview cannot hide the last real update failure.
+An update refused because another update is already running stays in history
+with reason `update-running` but does not replace `lastRun` either, so the
+update that actually ran remains the last recorded result.
 If history cannot be read or classified, status still shows update availability
 and runtime findings. Human output explains that run status is unavailable;
 JSON includes `runStatusError` and omits the run fields. This does not mean

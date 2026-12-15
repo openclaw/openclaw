@@ -188,7 +188,7 @@ export async function runCampaignUpdate(params: {
   }
   const recent = await listUpdateRunsAsync({
     limit: AUTOMATIC_FAILURE_HISTORY,
-    excludeReason: "dry-run",
+    excludeReasons: ["dry-run"],
   }).catch((error: unknown) => {
     params.log.info("Warning: Automatic update retry history is unavailable; continuing update.", {
       error: formatErrorMessage(error),
