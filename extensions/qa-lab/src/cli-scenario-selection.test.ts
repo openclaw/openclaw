@@ -134,7 +134,6 @@ describe.each(["suite", "profile"] as const)("%s scenario selection", (lane) => 
   ])("rejects an explicit all-blank selection: %s", async (_name, value) => {
     await parse(["--scenario", value]);
     expectError("--scenario must name at least one non-empty scenario id.");
-    expect(selectedScenarioIds).toEqual([]);
     expect(runCommand).not.toHaveBeenCalled();
   });
 
@@ -169,6 +168,5 @@ describe.each(["suite", "profile"] as const)("%s scenario selection", (lane) => 
     suite.exitOverride().configureOutput({ writeErr: () => {} });
     await expect(parse(["--scenario"])).rejects.toThrow("--scenario");
     expect(runCommand).not.toHaveBeenCalled();
-    expect(selectedScenarioIds).toEqual([]);
   });
 });

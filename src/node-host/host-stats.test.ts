@@ -2,7 +2,8 @@ import os from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { validateNodeHostStatsPayload } from "../../packages/gateway-protocol/src/index.js";
 import * as diskSpace from "../infra/disk-space.js";
-import { sampleNodeHostStats } from "./host-stats.js";
+import { persistedNodeHostStats } from "../shared/node-host-stats.js";
+import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -66,4 +67,15 @@ it.each([
   expect(stats).not.toHaveProperty("loadAverage");
   expect(stats).not.toHaveProperty("diskTotalBytes");
   expect(stats).not.toHaveProperty("diskAvailableBytes");
+});
+
+it("adds machine facts that the wire contract accepts and stored rows leave out", async () => {
+  const stats = await sampleNodeHostStatsDetails();
+  expect(validateNodeHostStatsPayload(stats)).toBe(true);
+  expect(stats.uptimeMs).toBeGreaterThan(0);
+  const persisted = persistedNodeHostStats({ ...stats, updatedAtMs: 1 });
+  for (const key of ["cpuModel", "uptimeMs", "networkRxBytes", "networkTxBytes"]) {
+    expect(persisted).not.toHaveProperty(key);
+  }
+  expect(persisted.memoryTotalBytes).toBe(stats.memoryTotalBytes);
 });
