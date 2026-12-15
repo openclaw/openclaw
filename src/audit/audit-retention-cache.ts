@@ -23,6 +23,11 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
     (config.readOldestTimestamp(db) ?? Number.POSITIVE_INFINITY) + config.retentionMs;
 
   return {
+    prepare(db: EngineConnection): void {
+      if (!isPostgresSqlConnection(db) && !db.isTransaction) {
+        readSqliteDatabaseSiblingWriteRevision(db);
+      }
+    },
     invalidate(db: EngineConnection): void {
       cache.delete(db);
     },

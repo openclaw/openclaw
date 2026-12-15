@@ -243,6 +243,7 @@ function persistExecutionIdentityAdmissionEnvelope(
   if (plannedContextBytes > EXECUTION_IDENTITY_CONTEXT_MAX_BYTES) {
     throw new Error("prepared execution identity context exceeds 16 KiB");
   }
+  executionIdentityContextRetentionPruner.prepare(opened.db);
   let transactionDatabase: EngineConnection | undefined;
   try {
     return runOpenClawStateWriteTransaction(

@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
@@ -986,6 +987,43 @@ describe("execution decision facts", () => {
       expect(
         opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
       ).toEqual({ count: 3 });
+
+      // An interleaved commit on a sibling connection invalidates A's cached bounds once,
+      // then subsequent inserts on A reuse the refreshed cache without recounting.
+      const sibling = { ...opened, db: openNodeSqliteDatabase(opened.path) };
+      try {
+        recordExecutionDecisionFactInDatabase(receipt("sibling-0", RETENTION_MS + 3000), {
+          ...database,
+          database: sibling,
+          now: RETENTION_MS + 3000,
+          limits: { maxRows: 4, pruneBatchRows: 2 },
+        });
+        recordExecutionDecisionFactInDatabase(receipt("after-sibling-0", RETENTION_MS + 3001), {
+          ...database,
+          database: opened,
+          now: RETENTION_MS + 3001,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+        recordExecutionDecisionFactInDatabase(receipt("after-sibling-1", RETENTION_MS + 3002), {
+          ...database,
+          database: opened,
+          now: RETENTION_MS + 3002,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+        expect(work.counts.count).toBe(2);
+        expect(work.counts.freshness).toBe(0);
+        expect(
+          opened.db
+            .prepare("SELECT receipt_id FROM execution_decision_facts ORDER BY occurred_at ASC")
+            .all(),
+        ).toEqual([
+          { receipt_id: "sibling-0" },
+          { receipt_id: "after-sibling-0" },
+          { receipt_id: "after-sibling-1" },
+        ]);
+      } finally {
+        sibling.db.close();
+      }
     } finally {
       work.restore();
     }

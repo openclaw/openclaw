@@ -239,6 +239,7 @@ export function recordExecutionDecisionFactInDatabase(
     throw new Error("execution decision fact exceeds 16 KiB");
   }
   ensureExecutionDecisionFactSchema(options);
+  decisionFactRetentionPruner.prepare(opened.db);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const kysely = decisionDb(db);
