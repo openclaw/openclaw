@@ -9,6 +9,7 @@ import {
   registerAgentWorkspaceAccess,
 } from "../agents/workspace-access.js";
 import { withAgentWorkspaceMemoryCopy } from "../agents/workspace-memory-copy.js";
+import { isMissingPathError } from "../infra/errors.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   readMemoryArtifactProvenance,
@@ -234,8 +235,8 @@ it("reserves a copied quarantine in every admitted physical view", async () =>
             content,
             destination: { version: 1, id, relativePath: "MEMORY.md" },
             readDestination: () =>
-              fs.readFile(target).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === "ENOENT") {
+              fs.readFile(target).catch((error: unknown) => {
+                if (isMissingPathError(error)) {
                   return undefined;
                 }
                 throw error;

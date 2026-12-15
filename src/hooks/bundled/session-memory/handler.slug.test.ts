@@ -18,7 +18,14 @@ vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
 
 vi.mock("../../../memory/memory-artifact-provenance.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../memory/memory-artifact-provenance.js")>()),
-  recordMemoryArtifactWriteProvenance: vi.fn().mockResolvedValue(undefined),
+  reserveMemoryArtifactWriteProvenance: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("../../../agents/workspace-access.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../agents/workspace-access.js")>()),
+  prepareAgentWorkspaceMemoryHostResources: vi.fn().mockResolvedValue(undefined),
+  prepareAgentWorkspaceMemoryLocalHostTargets: vi.fn().mockResolvedValue([]),
+  prepareAgentWorkspaceMemoryHostTargets: vi.fn().mockResolvedValue([]),
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);

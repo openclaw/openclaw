@@ -140,6 +140,7 @@ const ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT = [
   'target="$1"',
   'root="${2:-$1}"',
   'replace_blocking="${3:-0}"',
+  'check_only="${4:-0}"',
   'case "$target" in /*) ;; *) echo "remote directory must be absolute: $target" >&2; exit 1 ;; esac',
   'case "$root" in /*) ;; *) echo "remote root must be absolute: $root" >&2; exit 1 ;; esac',
   'target="${target%/}"',
@@ -157,7 +158,8 @@ const ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT = [
   "  done",
   "done",
   'if [ -L "$root" ]; then echo "unsafe remote root symlink: $root" >&2; exit 1; fi',
-  'mkdir -p -- "$root"',
+  'if [ "$check_only" = "1" ] && [ ! -e "$root" ]; then exit 0; fi',
+  'if [ "$check_only" != "1" ]; then mkdir -p -- "$root"; fi',
   'canonical_root="$(cd "$root" && pwd -P)"',
   'relative="${target#"$root"}"',
   'relative="${relative#/}"',
@@ -176,6 +178,8 @@ const ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT = [
   "  fi",
   '  if [ -e "$next" ]; then',
   '    [ -d "$next" ] || { echo "unsafe remote directory component: $next" >&2; exit 1; }',
+  '  elif [ "$check_only" = "1" ]; then',
+  "    exit 0",
   "  else",
   '    mkdir -- "$next"',
   "  fi",
@@ -1063,6 +1067,10 @@ class OpenShellSandboxBackendImpl {
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
       this.params.remoteWorkspaceDir,
     );
+    await this.runRemoteShellScriptInternal({
+      script: ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT,
+      args: [remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir, "0", "1"],
+    });
     const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
     const clear = () =>
       this.resetRemoteUploadRoot(remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir);
@@ -1199,8 +1207,8 @@ class OpenShellSandboxBackendImpl {
               destination,
               readDestination: async () => {
                 try {
-                  const stats = await reader.stat({ filePath: target });
-                  return stats?.type === "file"
+                  const destinationStats = await reader.stat({ filePath: target });
+                  return destinationStats?.type === "file"
                     ? await reader.readFile({ filePath: target })
                     : undefined;
                 } catch (error: unknown) {

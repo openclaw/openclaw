@@ -300,18 +300,24 @@ async function mergeResourceProvenance(params: {
           relativePath,
         });
         const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
-          ...(current?.inheritedQuarantines ?? []).map((record) => ({
-            ...record,
-            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, relativePath, true),
-          })),
-          ...(stored.inheritedQuarantines ?? []).map((record) => ({
-            ...record,
-            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-              record,
-              stored.relativePath,
-              true,
-            ),
-          })),
+          ...(current?.inheritedQuarantines ?? []).map((record) =>
+            Object.assign({}, record, {
+              quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                record,
+                relativePath,
+                true,
+              ),
+            }),
+          ),
+          ...(stored.inheritedQuarantines ?? []).map((record) =>
+            Object.assign({}, record, {
+              quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                record,
+                stored.relativePath,
+                true,
+              ),
+            }),
+          ),
           ...(stored.originClass === "untrusted"
             ? [
                 {
@@ -496,7 +502,7 @@ export function normalizeStoredProvenance(
             record.originClass === "untrusted" &&
             isMemoryArtifactProvenance(record) &&
             isQuarantineScope(record.quarantineMatchScope) &&
-            (record.matchesAnyContent === undefined || record.matchesAnyContent === true) &&
+            (record.matchesAnyContent === undefined || record.matchesAnyContent) &&
             (record.pendingBeforeHash === undefined ||
               /^[a-f0-9]{64}$/u.test(record.pendingBeforeHash)),
         ))) ||
