@@ -120,14 +120,25 @@ function startCacheDiscard(
   if (!python) {
     return undefined;
   }
-  const descriptors = [pathname, `${pathname}-wal`].flatMap((file) => {
-    try {
-      return [fs.openSync(file, "r")];
-    } catch {
-      return [];
-    }
-  });
+  const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW;
+  const descriptors: number[] = [];
   try {
+    for (const file of [pathname, `${pathname}-wal`]) {
+      let fd: number | undefined;
+      try {
+        fd = fs.openSync(file, flags);
+        if (fs.fstatSync(fd).isFile()) {
+          descriptors.push(fd);
+          continue;
+        }
+      } catch {}
+      if (fd !== undefined) {
+        fs.closeSync(fd);
+      }
+    }
+    if (descriptors.length === 0) {
+      return undefined;
+    }
     const child = spawn(
       python,
       [
