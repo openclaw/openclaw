@@ -17,6 +17,7 @@ export function createSessionDataHost(
     navigationView: "sessions",
     sidebarAgentsMode: "chip",
     sessionsShowCron: false,
+    effectiveSessionsGrouping: () => "category",
     shouldPublishSessionData: () => true,
     getRouteSessionKey: () => context?.gateway.snapshot.sessionKey.trim() ?? "",
     childSessionParents: () => new Set<string>(),

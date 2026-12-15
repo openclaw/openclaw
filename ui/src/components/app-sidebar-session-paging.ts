@@ -20,6 +20,7 @@ import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { RosterLoadMore } from "./app-sidebar-session-pagination.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
+import { isIndependentSessionRoot } from "./app-sidebar-session-tree.ts";
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { publishSidebarSessionList, type SidebarContinuation } from "./session-data-events.ts";
 import type { SessionDataOwner } from "./session-data.ts";
@@ -148,6 +149,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   }
   const refreshingPage = { hasMore: true, nextOffset: undefined };
   const projection = new SidebarProjectionMemo<SessionsListResult | null>();
+  let grouping = owner.sessionsGrouping;
   let lineageRevision = 0;
   let queue = Promise.resolve();
   type WorkerLookup = {
@@ -204,6 +206,10 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         snapshot = sessions.listSnapshot(scope);
         observe();
       }
+      if (owner.sidebarContinuation === entry && grouping !== owner.sessionsGrouping) {
+        grouping = owner.sessionsGrouping;
+        entry.publish();
+      }
     },
     publish() {
       if (canonical) {
@@ -224,7 +230,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       const continuation = retained?.result ?? snapshot.result;
       const page = retained ? refreshingPage : (snapshot.pagination ?? continuation);
       const result = projection.read(
-        () => [base, continuation, page, lineageRevision],
+        () => [base, continuation, page, lineageRevision, grouping],
         () => {
           const rows = projectWorkers(base?.sessions ?? [], continuation?.sessions ?? []);
           return base && page
@@ -355,6 +361,10 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         isSubagentSessionKey(row.key) ||
         (!owner.sessionsShowCron && isCronSessionDisplayKey(row.key))
       ) {
+        continue;
+      }
+      if (isIndependentSessionRoot(row, grouping)) {
+        stillShown.add(row.key);
         continue;
       }
       let current = row;

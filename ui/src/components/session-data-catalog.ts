@@ -16,6 +16,7 @@ import {
   buildCatalogSessionKey,
   type CatalogSessionContinuedDetail,
 } from "../lib/sessions/catalog-key.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   refreshSessionCatalogsLive,
@@ -53,6 +54,7 @@ export interface SessionDataInputs {
   readonly contextualSidebar?: ContextualSidebar;
   readonly sidebarAgentsMode: "chip" | "roster";
   readonly sessionsShowCron: boolean;
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
   shouldPublishSessionData(): boolean;
   readonly activeRouteId?: string;
   readonly sessionCatalogRowsVisible: boolean;

@@ -985,6 +985,27 @@ describe("sidebar session feedback", () => {
     expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
   });
 
+  it("looks up an owned chat's worker only when its category stops placing it", async () => {
+    const { sidebar, first, harness, connection, list, child, worker, describeWorker } =
+      await mountWorkerPage();
+    connection.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
+    setSessionsGrouping(sidebar.sessionOrganizer, "category");
+    const owned = { ...child, category: "Design" };
+    harness.publishList({
+      result: { ...sessionsResult([owned, ...first.sessions]), hasMore: true, nextOffset: 1 },
+    });
+    await settleLitElement(sidebar);
+    list.mockClear().mockResolvedValue(first);
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(owned.key);
+    expect(describeWorker).not.toHaveBeenCalled();
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledWith(worker.key));
+    expect(describeWorker).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledOnce();
+  });
+
   it("keeps independent roots visible and nests a new chat after a retry across pages", async () => {
     const { parent, child, describeWorker, sidebar, list, first } = await mountWorkerPage();
     setSessionsGrouping(sidebar.sessionOrganizer, "category");

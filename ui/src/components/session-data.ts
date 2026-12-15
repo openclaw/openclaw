@@ -86,6 +86,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionsResult: SessionsListResult | null = null;
   sidebarContinuation?: SidebarContinuation;
 
+  get sessionsGrouping() {
+    return this.inputs.effectiveSessionsGrouping();
+  }
+
   get sessionsShowCron(): boolean {
     return this.inputs.sessionsShowCron;
   }
