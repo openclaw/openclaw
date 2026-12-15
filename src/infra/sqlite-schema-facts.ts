@@ -118,6 +118,19 @@ export function invalidateSqliteSchemaFacts(database: DatabaseSync): void {
   invalidateSchemaFacts(database, true);
 }
 
+export function refreshAdmittedSqliteSchemaFacts(
+  database: DatabaseSync,
+): SqliteSchemaFacts | undefined {
+  const owner = owners.get(database);
+  if (!owner?.admitted || owner.authorizerActive) {
+    return undefined;
+  }
+  publishSqliteDatabaseSchemaChange(database);
+  owner.transactionBaseFacts = undefined;
+  invalidate(owner);
+  return getAdmittedSqliteSchemaFacts(database);
+}
+
 function invalidateSchemaFacts(
   database: DatabaseSync,
   publish: boolean,
