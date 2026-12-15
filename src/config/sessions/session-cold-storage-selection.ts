@@ -91,6 +91,112 @@ export function sessionDetachmentHasAdmission(
   return false;
 }
 
+function selectColdWindows(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  input: SessionColdBatchInput,
+  slots: number,
+  excluded: string[],
+  assertCurrent?: () => void,
+) {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  if (
+    slots <= 0 ||
+    !executeSqliteQuerySync(
+      database.db,
+      db
+        .selectFrom("session_windows")
+        .select("session_id")
+        .where("updated_at", "<", input.beforeMs)
+        .where("transcript_updated_at", "<", input.beforeMs)
+        .limit(1),
+    ).rows.length
+  ) {
+    return [];
+  }
+  const candidates: { session_id: string }[] = [];
+  const windows = db
+    .selectFrom("session_windows as window")
+    .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
+    .select(["window.session_id", "window.session_key"])
+    .where("cold.session_id", "is", null)
+    .$if(excluded.length > 0, (query) =>
+      query.where("window.session_id", "not in", sqliteStringSet(excluded)),
+    )
+    .where("window.updated_at", "<", input.beforeMs)
+    .where("window.transcript_updated_at", "<", input.beforeMs)
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom("transcript_events as event")
+          .select("event.seq")
+          .whereRef("event.session_id", "=", "window.session_id"),
+      ),
+    )
+    .orderBy("window.transcript_updated_at")
+    .orderBy("window.session_id");
+
+  const liveKeys = new Set(input.liveSessionKeys);
+  let protection: ReturnType<typeof readSessionColdNodeProtection> | undefined;
+  for (const [offset, pageSize] of [
+    [0, 128],
+    [128, 256],
+  ] as const) {
+    const rows = executeSqliteQuerySync(
+      database.db,
+      windows.limit(pageSize + 1).offset(offset),
+    ).rows;
+    const page = rows.slice(0, pageSize);
+    if (!page.length) {
+      return candidates;
+    }
+    protection = readSessionColdNodeProtection(
+      database,
+      input.beforeMs,
+      liveKeys,
+      page.map((row) => row.session_id),
+      assertCurrent,
+      protection,
+    );
+    for (const row of page) {
+      if (
+        !protection.busyKeys.has(row.session_key) &&
+        !protection.protectedIds.has(row.session_id)
+      ) {
+        candidates.push(row);
+        if (candidates.length === slots) {
+          return candidates;
+        }
+      }
+    }
+    if (rows.length <= pageSize) {
+      return candidates;
+    }
+  }
+  const { protectedIds, busyKeys } = readSessionColdNodeProtection(
+    database,
+    input.beforeMs,
+    liveKeys,
+    undefined,
+    assertCurrent,
+    protection,
+  );
+  for (const row of candidates) {
+    protectedIds.add(row.session_id);
+  }
+  const remaining = executeSqliteQuerySync(
+    database.db,
+    windows
+      .$if(protectedIds.size > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds])),
+      )
+      .$if(busyKeys.size > 0, (query) =>
+        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
+      )
+      .limit(slots - candidates.length),
+  ).rows;
+  return [...candidates, ...remaining];
+}
+
 export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurrent?: () => void) {
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -119,58 +225,13 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             const archive = readSessionColdTranscript(database.db, row.session_id);
             return archive ? [archive] : [];
           });
-          const candidateWindows = (
-            excludedIds: readonly string[] = [],
-            busyKeys: readonly string[] = [],
-          ) =>
-            db
-              .selectFrom("session_windows as window")
-              .leftJoin(
-                "session_transcript_cold_archives as cold",
-                "cold.session_id",
-                "window.session_id",
-              )
-              .select("window.session_id")
-              .where("cold.session_id", "is", null)
-              .$if(excludedIds.length > 0, (query) =>
-                query.where("window.session_id", "not in", sqliteStringSet(excludedIds)),
-              )
-              .$if(busyKeys.length > 0, (query) =>
-                query.where("window.session_key", "not in", sqliteStringSet(busyKeys)),
-              )
-              .where("window.updated_at", "<", input.beforeMs)
-              .where("window.transcript_updated_at", "<", input.beforeMs)
-              .where((eb) =>
-                eb.exists(
-                  eb
-                    .selectFrom("transcript_events as event")
-                    .select("event.seq")
-                    .whereRef("event.session_id", "=", "window.session_id"),
-                ),
-              );
-          let candidates: { session_id: string }[] = [];
-          if (
-            externalizations.length < input.maxTranscripts &&
-            executeSqliteQuerySync(database.db, candidateWindows().limit(1)).rows.length > 0
-          ) {
-            const { protectedIds: excluded, busyKeys } = readSessionColdNodeProtection(
-              database,
-              input.beforeMs,
-              new Set(input.liveSessionKeys),
-              undefined,
-              assertCurrent,
-            );
-            for (const id of [...admissions, ...cooled]) {
-              excluded.add(id);
-            }
-            candidates = executeSqliteQuerySync(
-              database.db,
-              candidateWindows([...excluded], [...busyKeys])
-                .orderBy("window.transcript_updated_at")
-                .orderBy("window.session_id")
-                .limit(input.maxTranscripts - externalizations.length),
-            ).rows;
-          }
+          const candidates = selectColdWindows(
+            database,
+            input,
+            input.maxTranscripts - externalizations.length,
+            [...cooled, ...admissions],
+            assertCurrent,
+          );
           const plans = candidates.flatMap(({ session_id: sessionId }) => {
             const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId);
             return snapshot.generation && snapshot.lastSeq !== null
