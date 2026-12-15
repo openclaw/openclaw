@@ -37,7 +37,7 @@ installation is required; it updates together with OpenClaw.
 
         OpenClaw opens Requesty's sign-in page in your browser. After you approve
         access, it creates a Requesty API key named `OpenClaw (<hostname>)` and stores it
-        in the default Requesty auth profile. If you belong to more than one Requesty
+        in an OpenClaw auth profile. If you belong to more than one Requesty
         group, OpenClaw asks which group owns the key.
       </Step>
       <Step title="Verify the model is available">
@@ -51,7 +51,7 @@ installation is required; it updates together with OpenClaw.
     that runs the Gateway. When your browser runs on another computer, that page fails
     to load: copy its address from the browser and paste it into OpenClaw to finish.
 
-    To sign in or replace the stored key on an existing install:
+    To sign in on an existing install:
 
     ```bash
     openclaw models auth login --provider requesty --method oauth
@@ -61,7 +61,22 @@ installation is required; it updates together with OpenClaw.
     Without a running Gateway, the CLI defaults to browser sign-in.
     To supply an existing key instead, use `--method api-key`.
 
-    Each browser sign-in creates a new key. Earlier keys stay active until you delete them at
+    Each browser sign-in creates a new key. The login command above writes to
+    `requesty:default` and leaves the primary model unchanged. Onboarding can bind
+    the model to a different profile. Run `openclaw models status` and check the
+    profile after `@` in the model reference, such as `requesty:setup-<id>`.
+
+    To replace that profile's key, substitute its full ID for `<profile-id>`:
+
+    ```bash
+    openclaw models auth paste-api-key --provider requesty --profile-id "<profile-id>"
+    ```
+
+    This works with a running Gateway. To use browser sign-in for a named profile,
+    stop the Gateway first and add `--profile-id "<profile-id>"` to the login command
+    above. Gateway login does not accept `--profile-id`.
+
+    Verify the model replies with the new key before deleting an earlier key at
     [app.requesty.ai/api-keys](https://app.requesty.ai/api-keys).
 
   </Tab>

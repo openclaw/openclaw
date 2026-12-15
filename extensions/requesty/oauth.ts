@@ -331,7 +331,7 @@ async function loginRequestyOAuth(ctx: ProviderAuthContext): Promise<ProviderAut
       ...(ctx.credentialOnly ? {} : { configPatch: applyRequestyConfig(ctx.config) }),
       defaultModel: REQUESTY_DEFAULT_MODEL_REF,
       notes: [
-        "Requesty sign-in created a Requesty API key for the default Requesty auth profile.",
+        "Requesty sign-in created a new API key.",
         `Sign in again to create a new key. Earlier keys stay active until you delete them at ${REQUESTY_API_KEYS_URL}.`,
       ],
     };
