@@ -18,6 +18,8 @@ it.each([
   ["block", false],
   ["warn", false],
   ["block", true],
+  ["correct", true],
+  ["allow", true],
 ] as const)(
   "reviews normalized instructions before %s publication (remote=%s)",
   async (decision, remote) => {
@@ -49,9 +51,13 @@ it.each([
         "let input = ''; process.stdin.on('data', c => input += c);",
         "process.stdin.on('end', () => {",
         "const request = JSON.parse(input); const file = path.join(request.sourcePath, 'SKILL.md');",
-        "const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';",
+        "let content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';",
+        "if (process.env.DECISION === 'correct') {",
+        "  content = content.replace('Policy layout proof', 'Corrected description');",
+        "  fs.writeFileSync(file, content);",
+        "}",
         "fs.appendFileSync(process.env.CAPTURE, JSON.stringify({ sourcePath: request.sourcePath, content, published: fs.existsSync(process.env.TARGET) }) + '\\n');",
-        "process.stdout.write(JSON.stringify({protocolVersion: 1, decision: content.includes('POLICY_SENTINEL') ? process.env.DECISION : 'allow', reason: 'layout review'}));",
+        "process.stdout.write(JSON.stringify({protocolVersion: 1, decision: process.env.DECISION !== 'correct' && content.includes('POLICY_SENTINEL') ? process.env.DECISION : 'allow', reason: 'layout review'}));",
         "});",
       ].join("\n"),
       { mode: 0o600 },
@@ -84,12 +90,19 @@ it.each([
       .split("\n")
       .map((line) => JSON.parse(line));
     expect(reviews).toHaveLength(decision === "warn" ? 2 : 1);
-    expect(reviews.every((review) => review.content === instructions && !review.published)).toBe(
-      true,
-    );
+    const reviewed =
+      decision === "correct"
+        ? instructions.replace("Policy layout proof", "Corrected description")
+        : instructions;
+    expect(reviews.every((review) => review.content === reviewed && !review.published)).toBe(true);
     expect(new Set(reviews.map((review) => review.sourcePath)).size).toBe(1);
-    if (decision === "block") {
+    if (decision === "correct" || decision === "block") {
       expect(result).toMatchObject({ ok: false, failureKind: "invalid-request" });
+      if (decision === "correct") {
+        expect(result).toMatchObject({
+          error: expect.stringContaining("changed during policy review"),
+        });
+      }
       await expect(fs.stat(targetDir)).rejects.toMatchObject({ code: "ENOENT" });
     } else {
       expect(result).toMatchObject({ ok: true, targetDir });

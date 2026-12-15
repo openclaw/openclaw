@@ -8,6 +8,7 @@ import {
   type AgentWorkspaceAccess,
 } from "../../agents/workspace-access.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import * as fsSafe from "../../infra/fs-safe.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import {
   initializeGlobalHookRunner,
@@ -269,6 +270,27 @@ describe("skill archive install", () => {
         "mydir/skill.md/resource.txt": "resource",
       }),
     ).rejects.toThrow("would conflict with SKILL.md in backups");
+  });
+
+  it("uses destination casing when a source marker aliases SKILL.md", async (context) => {
+    const { root, workspaceDir, extractedRoot, install } = await fixture(
+      skillFileContent("Parent"),
+    );
+    if (!(await isCaseSensitiveFileSystem(root))) {
+      context.skip();
+      return;
+    }
+    const canonical = path.join(extractedRoot, "SKILL.md");
+    await fs.rename(canonical, path.join(extractedRoot, "skill.md"));
+    await writeSkill(path.join(extractedRoot, "child"), skillFileContent("Child"));
+    const exists = fsSafe.pathExists;
+    const alias = vi
+      .spyOn(fsSafe, "pathExists")
+      .mockImplementation(async (file) => (file === canonical ? true : exists(file)));
+    context.onTestFinished(() => alias.mockRestore());
+    expect((await install("mixed", { rootMarkers: clawHubMarkers })).ok).toBe(true);
+    const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
+    expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
   });
 
   it("keeps grouped skills discoverable beneath a plural marker", async () => {

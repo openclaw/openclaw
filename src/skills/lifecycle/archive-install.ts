@@ -38,7 +38,7 @@ import {
   resolveCommittedSkillChangeSource,
   snapshotCommittedSkillArtifactBestEffort,
 } from "./skill-change-hook.js";
-import { checkClawHubSkillPlanAtPath } from "./skill-tree-digest.js";
+import { checkClawHubSkillPlanAtPath, digestClawHubSkillTree } from "./skill-tree-digest.js";
 import type {
   WorkspaceSkillLifecycle,
   SkillInstallCheck,
@@ -85,15 +85,33 @@ async function hasSkillArchiveRoot(
   return false;
 }
 
+async function reviewCopiedSkill(
+  copyDir: string,
+  reviewDir: string,
+  review: () => ReturnType<SkillInstallCheck>,
+): ReturnType<SkillInstallCheck> {
+  const before = await digestClawHubSkillTree(copyDir);
+  const failure = await review();
+  if (failure || (await digestClawHubSkillTree(reviewDir)) === before) {
+    return failure;
+  }
+  return {
+    error: "Skill files changed during policy review. Install the reviewed files again.",
+    failureKind: "invalid-request" as const,
+  };
+}
+
+async function hasCanonicalInstructions(sourceDir: string) {
+  const entries = await fs.readdir(sourceDir, { withFileTypes: true });
+  return entries.some((entry) => entry.isFile() && entry.name === "SKILL.md");
+}
+
 async function needsClawHubNormalization(
   sourceDir: string,
   slug: string,
   limits?: SkillsConfig["limits"],
 ) {
   const entries = await fs.readdir(sourceDir, { withFileTypes: true });
-  if (entries.some((entry) => entry.isFile() && entry.name === "SKILL.md")) {
-    return false;
-  }
   const canonical = path.join(sourceDir, "SKILL.md");
   if (entries.some((entry) => entry.isDirectory()) && !(await pathExists(canonical))) {
     const source = "openclaw-workspace";
@@ -261,11 +279,14 @@ export async function installExtractedSkillRoot(
           }
         : undefined;
     };
-    const beforeInstall: SkillInstallCheck = (mode) => review(mode, params.extractedRoot);
+    const reviewUploaded = (mode: SkillRootInstallFiles["mode"], dir: string) =>
+      params.policy?.origin.type === "clawhub"
+        ? reviewCopiedSkill(dir, dir, () => review(mode, dir))
+        : review(mode, dir);
     const result = access?.applySkillRoot
       ? await access.applySkillRoot({
           ...request,
-          beforeInstall,
+          beforeInstall: (mode) => reviewUploaded(mode, params.extractedRoot),
           beforeNormalizedInstall: (mode) =>
             withTempWorkspace(
               { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-skill-policy-" },
@@ -276,13 +297,13 @@ export async function installExtractedSkillRoot(
                   verbatimSymlinks: true,
                 });
                 await canonicalizeInstructions(stage);
-                return review(mode, stage);
+                return reviewUploaded(mode, stage);
               },
             ),
         })
       : await applyExtractedSkillRoot({
           ...request,
-          beforeInstall,
+          beforeInstall: (mode) => review(mode, params.extractedRoot),
           beforeNormalizedInstall: review,
         });
     if (!result.ok) {
@@ -404,7 +425,7 @@ export async function applyExtractedSkillRoot(
     const stageInstructions =
       isClawHub &&
       (!params.beforeInstall || params.beforeNormalizedInstall !== undefined) &&
-      (await needsClawHubNormalization(params.extractedRoot, params.slug, params.discoveryLimits));
+      !(await hasCanonicalInstructions(params.extractedRoot));
     if (!stageInstructions) {
       const failure = await params.beforeInstall?.(effectiveMode);
       if (failure) {
@@ -423,8 +444,15 @@ export async function applyExtractedSkillRoot(
       copyErrorPrefix: "failed to install skill",
       afterCopy: stageInstructions
         ? async (stageDir) => {
-            await canonicalizeInstructions(stageDir);
-            policyFailure = await params.beforeNormalizedInstall?.(effectiveMode, stageDir);
+            if (await needsClawHubNormalization(stageDir, params.slug, params.discoveryLimits)) {
+              await canonicalizeInstructions(stageDir);
+              policyFailure = await params.beforeNormalizedInstall?.(effectiveMode, stageDir);
+            } else if (params.beforeInstall) {
+              const check = params.beforeInstall;
+              policyFailure = await reviewCopiedSkill(stageDir, params.extractedRoot, () =>
+                check(effectiveMode),
+              );
+            }
             if (policyFailure) {
               throw new Error(policyFailure.error);
             }
