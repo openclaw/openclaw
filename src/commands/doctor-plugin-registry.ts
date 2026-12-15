@@ -408,6 +408,18 @@ function readPathIdentity(entry: string): string | undefined {
   }
 }
 
+// Another spelling with the same identity is the same entry only when the entry has one
+// name: a directory, or a link count of 1. Other names of a hard-linked symlink survive
+// its removal, so only its exact path matches.
+function readRemovedEntryIdentity(entry: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(entry, { bigint: true });
+    return stat.isDirectory() || stat.nlink === 1n ? readEntryIdentity(stat) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function liesWithinRemovedEntry(location: string, removed: RemovedEntries): boolean {
   for (let entry = location; ; entry = path.dirname(entry)) {
     const identity = readPathIdentity(entry);
@@ -474,7 +486,7 @@ function withoutInstallRecordsInside(
   const removedEntries = removedDirs.map((dir) => path.resolve(withoutWindowsNamespace(dir)));
   const removed: RemovedEntries = {
     paths: removedEntries.map((entry) => resolveDirectoryEntryPath(entry)),
-    identities: new Set(removedEntries.flatMap((entry) => readPathIdentity(entry) ?? [])),
+    identities: new Set(removedEntries.flatMap((entry) => readRemovedEntryIdentity(entry) ?? [])),
   };
   let remaining = records;
   for (const [pluginId, record] of Object.entries(records)) {

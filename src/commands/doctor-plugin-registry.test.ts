@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -808,6 +809,68 @@ describe("maybeRepairPluginRegistryState", () => {
     expect(fs.existsSync(path.join(targetDir, "openclaw.plugin.json"))).toBe(true);
     const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
     expect(persisted.installRecords).toEqual({ "bundled-demo": directRecord });
+  });
+
+  // Junctions are directories on Windows and cannot be hard-linked.
+  it.skipIf(process.platform === "win32")(
+    "keeps a record that reaches the install through a second hard link to the removed shadow symlink",
+    async () => {
+      const { stateDir, params, targetDir, linkPath } = createLinkedShadowFixture();
+      const secondName = path.join(stateDir, "dev", "bundled-demo-link");
+      if (process.platform === "darwin") {
+        // link(2) follows symlinks on macOS; ln -P links the symlink itself.
+        execFileSync("ln", ["-P", linkPath, secondName]);
+      } else {
+        fs.linkSync(linkPath, secondName);
+      }
+      expect(fs.lstatSync(secondName).isSymbolicLink()).toBe(true);
+      expect(fs.lstatSync(secondName).ino).toBe(fs.lstatSync(linkPath).ino);
+      const secondNameRecord: PluginInstallRecord = {
+        source: "path",
+        sourcePath: secondName,
+        installPath: secondName,
+        version: "2026.5.2",
+      };
+      await writePersistedInstalledPluginIndex(
+        createCurrentIndex({
+          "@openclaw/bundled-demo": {
+            source: "npm",
+            spec: "@openclaw/bundled-demo@2026.5.2",
+            installPath: linkPath,
+          },
+          "bundled-demo": secondNameRecord,
+        }),
+        { stateDir },
+      );
+
+      await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+      expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+      expect(fs.realpathSync(secondName)).toBe(fs.realpathSync(targetDir));
+      const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+      expect(persisted.installRecords).toEqual({ "bundled-demo": secondNameRecord });
+    },
+  );
+
+  it("retires a record that spells a single-link shadow symlink in another case", (context) => {
+    const { params, targetDir, linkPath } = createLinkedShadowFixture();
+    const respelled = path.join(path.dirname(linkPath), "BUNDLED-DEMO");
+    if (!fs.existsSync(respelled)) {
+      context.skip("the temp volume tells these spellings apart");
+    }
+    const directRecord: PluginInstallRecord = { source: "path", installPath: targetDir };
+
+    const repair = maybeRepairStaleManagedNpmBundledPlugins({
+      ...params,
+      prompter: { shouldRepair: true },
+      installRecords: {
+        "@openclaw/bundled-demo": { source: "path", installPath: respelled },
+        "bundled-demo": directRecord,
+      },
+    });
+
+    expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(repair?.installRecords).toEqual({ "bundled-demo": directRecord });
   });
 
   it("retires a record that reaches the removed shadow through its own symlink", async () => {
