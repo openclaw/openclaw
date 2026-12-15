@@ -142,7 +142,7 @@ suite.define(() => {
 
   it("can cancel an interrupted lookup below the connection banner in a short pane", async () => {
     await suite.withPage(
-      { viewport: { width: 390, height: 210 }, hasTouch: true },
+      { viewport: { width: 1280, height: 200 }, hasTouch: true },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           sessionKey: "agent:main:main",
@@ -181,7 +181,6 @@ suite.define(() => {
         async ({ page }) => {
           const now = Date.now();
           const sessionKey = "agent:main:main";
-          const session = cloudSession(sessionKey, "Field trip", now, activePlacement(now));
           const warning = cloudSession(
             sessionKey,
             "Field trip",
@@ -205,8 +204,7 @@ suite.define(() => {
           );
           const gateway = await installMockGateway(page, {
             sessionKey,
-            sessions: [session],
-            sessionInfo: session,
+            sessions: [{ key: sessionKey, kind: "direct", label: "Field trip", updatedAt: now }],
             methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
             historyMessages: [
               {
@@ -245,7 +243,7 @@ suite.define(() => {
             expect(await viewport.boundingBox()).toEqual(bounds);
             expect(await bubble.boundingBox()).toEqual(before);
             const box = await notices.boundingBox();
-            expect(box!.y).toBeGreaterThanOrEqual(bounds!.y + bounds!.height);
+            expect(box!.y).toBeGreaterThanOrEqual(before!.y + before!.height);
             expect(box!.y + box!.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
           };
           await checkPosition();

@@ -461,8 +461,7 @@ openclaw-pending-session-create {
   > .sidebar-region__header:has(.chat-pane__connection)
   ~ :where(.sidebar-region__primary)
   :is(.chat-gutter-stack, .chat-main__conversation-column > .chat-topbar-notices) {
-  --chat-connection-height: 38px;
-  padding-top: var(--chat-connection-height);
+  padding-top: 38px;
 }
 
 .chat-topbar-notices:empty {
@@ -470,31 +469,28 @@ openclaw-pending-session-create {
 }
 
 @scope (.chat-main__conversation-column) {
-  .chat-main__conversation:has(.chat-topbar-notices--reserved) {
-    --chat-composer-overlap: 0px;
-    --chat-notice-space: clamp(48px, 25cqh, 6rem);
-
-    .chat-gutter-stack {
-      position: relative;
-      inset: auto;
-      align-self: center;
-      align-items: center;
-      flex: none;
-      order: 1;
-      box-sizing: content-box;
-      height: var(--chat-notice-space);
-      margin-block: calc(-1 * var(--chat-connection-height, 0px)) 6px;
-    }
-
-    .chat-footer {
-      order: 2;
-    }
+  .chat-footer {
+    --chat-notice-space: 52px;
   }
 
-  .chat-topbar-notices {
+  .chat-footer .agent-chat__composer-shell {
+    padding-block-start: var(--chat-notice-space);
+  }
+
+  .chat-footer .chat-gutter-stack {
+    inset-block: auto calc(100% - var(--chat-notice-space));
+    align-items: center;
+    min-height: var(--chat-notice-space);
+  }
+
+  .chat-main__conversation:has(.chat-topbar-notices:not(:empty)) .chat-thread {
+    clip-path: inset(0 0 var(--chat-composer-overlap, 0px));
+  }
+
+  .chat-topbar-notices:has(> .callout) {
     width: min(60rem, 100%);
     max-width: none;
-    max-height: var(--chat-notice-space, 30cqh);
+    max-height: var(--chat-notice-space);
     align-items: safe center;
     justify-content: safe center;
     overflow: auto;
@@ -516,7 +512,11 @@ openclaw-pending-session-create {
   }
 
   @container (max-width: 760px) {
-    .chat-topbar-notices {
+    .chat-footer {
+      --chat-notice-space: clamp(48px, 12cqh, 94px);
+    }
+
+    .chat-topbar-notices:has(> .callout) {
       flex-direction: column;
       gap: 3px;
     }

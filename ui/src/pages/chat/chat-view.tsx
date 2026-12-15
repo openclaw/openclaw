@@ -670,11 +670,6 @@ function ChatContent(input: {
                         view={ChatTranscript}
                       />
                     </Show>
-                    <div class="chat-gutter-stack" onWheel={forwardWheel}>
-                      <div class="chat-gutter-header">
-                        <ChatTopbarNotices {...input.props} />
-                      </div>
-                    </div>
                     <Show when={input.props.onScrollToBottom}>
                       <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
                         <button
@@ -707,6 +702,11 @@ function ChatContent(input: {
                       ref={[bindComposerFooter, elementRef(input.props.onFooterElementRef)]}
                       onWheel={forwardWheel}
                     >
+                      <div class="chat-gutter-stack">
+                        <div class="chat-gutter-header">
+                          <ChatTopbarNotices {...input.props} />
+                        </div>
+                      </div>
                       <TemplateSetupComposer chat={input.props}>
                         <ChatSurface
                           binding={{

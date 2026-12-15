@@ -96,24 +96,6 @@ export function handleChatDraftChange(
   resetChatInputHistoryNavigation(state);
 }
 
-function isCapped(message: unknown) {
-  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated === true;
-}
-
-export function hasCappedChatInput(messages: readonly unknown[] = []) {
-  let remaining = CHAT_INPUT_HISTORY_LIMIT;
-  for (let i = messages.length - 1; i >= 0 && remaining > 0; i--) {
-    const entry = asOptionalRecord(messages[i]);
-    if (entry?.role === "user") {
-      if (isCapped(entry) && nativeHistoryMessageSourceId(entry)) {
-        return true;
-      }
-      remaining--;
-    }
-  }
-  return false;
-}
-
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
   const messages = state.chatMessages;
   const localEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
@@ -134,8 +116,10 @@ function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall[
     if (!text || !text.trim()) {
       continue;
     }
+    const truncated =
+      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated === true;
     candidates.push({
-      input: isCapped(message) ? { messageId: nativeHistoryMessageSourceId(message) } : text,
+      input: truncated ? { messageId: nativeHistoryMessageSourceId(message) } : text,
       ts: typeof entry.timestamp === "number" ? entry.timestamp : 0,
     });
     transcriptInputs += 1;
