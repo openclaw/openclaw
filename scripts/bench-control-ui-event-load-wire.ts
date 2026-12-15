@@ -14,7 +14,33 @@ import { writeOpenAiResponsesSse } from "../test/helpers/openai-responses-sse.ts
 import { runQaGatewayFixture } from "../test/helpers/qa-gateway-cleanup.ts";
 import { BASE_GATEWAY_BENCH_CONFIG } from "./lib/gateway-bench-runtime.ts";
 
-const { values } = parseArgs({ options: { output: { type: "string" } } });
+const { values } = parseArgs({
+  options: {
+    output: { type: "string" },
+    "group-move": { type: "string" },
+    pairs: { type: "string" },
+    profile: { type: "boolean" },
+  },
+});
+const mode = values["group-move"];
+const move = mode !== undefined;
+let pairs = 1;
+if (move) {
+  assert(["0", "20", "matrix"].includes(mode));
+  const { parseStrictIntegerOption } = await import("./lib/strict-integer-option.ts");
+  pairs = parseStrictIntegerOption({ raw: values.pairs, label: "pairs", min: 1, fallback: 1 });
+  const limit = mode === "matrix" ? 5 : 35;
+  assert(pairs <= limit, `Use at most ${limit} pairs for --group-move ${mode}`);
+}
+const reading = move
+  ? Array.from({ length: 60 }, (_, i) => "Paragraph " + i + " for continuous reading.\n\n").join("")
+  : "";
+const streams = {
+  running: 0,
+  finish: false,
+  grow: false,
+  moved: [] as { at: number; tick: number }[],
+};
 assert(values.output, "--output must name a new directory");
 const output = path.resolve(values.output);
 await mkdir(output);
@@ -50,7 +76,7 @@ await runQaGatewayFixture(
               (entry) => isRecord(entry) && entry.type === "function_call_output",
             ).length;
             const id = `synthetic-${modelRequests}`;
-            if (completedTools < 2) {
+            if (!move && completedTools < 2) {
               toolCalls++;
               const item = {
                 type: "function_call",
@@ -85,7 +111,7 @@ await runQaGatewayFixture(
               ]);
               return;
             }
-            const text = "Synthetic event-load result. ".repeat(8);
+            let text = move ? "" : "Synthetic event-load result. ".repeat(8);
             const item = {
               type: "message",
               id: `msg_${id}`,
@@ -103,15 +129,38 @@ await runQaGatewayFixture(
               output_index: 0,
               item: { ...item, status: "in_progress", content: [] },
             });
-            for (let index = 0; index < 8; index++) {
+            const sendDelta = (delta: string) =>
               send({
                 type: "response.output_text.delta",
                 item_id: item.id,
                 output_index: 0,
                 content_index: 0,
-                delta: "Synthetic event-load result. ",
+                delta,
               });
-              await delay(80);
+            if (move) {
+              const stream = /Reading sample (\d+)/.exec(JSON.stringify(body.input))?.[1];
+              assert(stream, "Missing synthetic stream identifier");
+              streams.running++;
+              response.once("close", () => streams.running--);
+              for (let index = 0; index < 3000; index++) {
+                if (streams.finish || response.destroyed) {
+                  break;
+                }
+                let delta = index ? "S" + stream + "Tick" + index + " " : reading;
+                if (streams.grow && stream === "0") {
+                  delta += "\n\nFollow the next line.".repeat(4) + "\n\n";
+                  streams.grow = false;
+                }
+                text += delta;
+                sendDelta(delta);
+                await delay(180);
+              }
+              item.content[0]!.text = text;
+            } else {
+              for (let index = 0; index < 8; index++) {
+                sendDelta("Synthetic event-load result. ");
+                await delay(80);
+              }
             }
             send({
               type: "response.output_text.done",
@@ -154,7 +203,7 @@ await runQaGatewayFixture(
       gateway: {
         ...BASE_GATEWAY_BENCH_CONFIG.gateway,
         port,
-        controlUi: { enabled: false, allowedOrigins: [`http://127.0.0.1:${port}`] },
+        controlUi: { enabled: move, allowedOrigins: [`http://127.0.0.1:${port}`] },
       },
       agents: {
         ownership: "explicit",
@@ -166,7 +215,7 @@ await runQaGatewayFixture(
               params: { transport: "sse", openaiWsWarmup: false },
             },
           },
-          maxConcurrent: 4,
+          maxConcurrent: move ? 21 : 4,
           skipBootstrap: true,
           skills: [],
         },
@@ -234,9 +283,10 @@ await runQaGatewayFixture(
     let started = 0;
     let capture = false;
 
-    gateway = await startGatewayServer(port, { bind: "loopback", controlUiEnabled: false });
+    gateway = await startGatewayServer(port, { bind: "loopback", controlUiEnabled: move });
     await gateway.startupSettled;
     observer = await connectGatewayClient({
+      requestTimeoutMs: move ? 120_000 : undefined,
       url: `ws://127.0.0.1:${port}`,
       origin: `http://127.0.0.1:${port}`,
       clientName: "openclaw-control-ui",
@@ -251,6 +301,21 @@ await runQaGatewayFixture(
         "roster-message-bodies-optional",
       ],
       onEvent(event) {
+        if (move && event.event === "chat" && isRecord(event.payload)) {
+          const { sessionKey, state: chatState, deltaText } = event.payload;
+          if (
+            sessionKey === "agent:main:move-1" &&
+            chatState === "delta" &&
+            typeof deltaText === "string"
+          ) {
+            const token = deltaText.match(/S1Tick\d+/g)?.at(-1);
+            const tick = Number(token?.slice(6));
+            if (tick > (streams.moved.at(-1)?.tick ?? 0)) {
+              streams.moved.push({ tick, at: performance.now() });
+            }
+          }
+          return;
+        }
         if (!capture || !isRecord(event.payload)) {
           return;
         }
@@ -314,6 +379,23 @@ await runQaGatewayFixture(
         });
       },
     });
+    if (move) {
+      const { runGroupMove } = await import("./lib/control-ui-group-move.ts");
+      try {
+        await runGroupMove(
+          observer,
+          port,
+          output,
+          { mode, pairs, profile: values.profile },
+          streams,
+        );
+      } finally {
+        streams.finish = true;
+        await Promise.all(pending);
+      }
+      assert.equal(failures.length, 0, "Synthetic provider errors");
+      return;
+    }
     await observer.request("sessions.subscribe", {});
     for (const key of keys) {
       await observer.request("sessions.create", { key, label: `Synthetic event load ${key}` });

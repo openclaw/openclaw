@@ -172,3 +172,87 @@ release half of the 200 tool results through typing, then overlap the remaining
 results with real keyboard input. End must hold the completed transcript's bottom;
 PageUp must hold its visible message anchor. Both also verify result order,
 Latest, and retained tool results after the stream settles.
+
+## Native group moves on the real wire
+
+After `pnpm ui:build`, run the wire fixture with a new output directory:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/bench-control-ui-event-load-wire.ts \
+  --group-move matrix --pairs 5 --profile --output group-move-results
+```
+
+This mode uses Chromium, the built UI, an isolated loopback Gateway and paced
+synthetic text instead of the three tool turns. Set
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to override the browser. For a single
+condition, use `--group-move 0` or `--group-move 20` (one pair by default).
+Omit `--profile` to skip the separate traced pair.
+
+Each fresh context moves Planning → Ready, verifies Ready with
+`sessions.list`, returns in the same document and checks Planning after reload.
+This isn't a cold Gateway test. The roster has two Planning, three Ready and
+twenty Other chats. Before each drag, verify the Other toggle and require a visible row when
+expanded or no mounted rows when collapsed. Virtualization can vary
+`otherMounted`. Each stream starts with 60 paragraphs, then adds numbered
+session-tagged tokens every 180 ms for up to 3,000 chunks. Later pairs have
+longer texts. Limit: 35 timed pairs (matrix: 5 rounds) plus optional profile.
+A drained workload stops the run.
+
+The matrix runs foreground-only pairs, then starts twenty more streams
+(second Planning and nineteen Other). Each loaded round runs selected, Other
+expanded, unselected, selected again, held reply, bottom-follow. Only when
+moving the unselected chat does the observer also subscribe to it. Its
+`movedTicks` (before press, before release, stop, verification) must advance
+during drag and again within two seconds after stop. Also reject any two-second
+gap between advancing S1 deliveries, from mouse down through the first
+advance after probe stop. This observer lease is separate from UI leases and
+browser counts.
+
+Read `moves.jsonl` even on failure. Times are browser milliseconds except for the observer’s separate monotonic clock (`movedGap`). Subtract
+`drop` from `dispatch`, `received`, `ack` (delivery), `first` (first correct
+visible placement) and `settled` (two matching post-ack orders). Both require
+intact neighbors in their original order in both groups. Invalid or changed
+orders reset settlement. Compare
+`running`, leases and mounted rows. Receipt counts cover press through drop
+including 600 ms dwell. Only background counts include narration and may be
+zero even with active producers.
+
+DOM tick counts at press, drop, receipt of a held reply and delivery are
+baselines, not proof of rendering. Check layout for the latest ordered S0 tick
+until visible, crediting the sample that sees it, not the first DOM change. At bottom require viewport intersection; in scrollback keep
+the reading paragraph in view instead. For each phase require a new S0
+receipt and a rendered advance reaching at least that tick within the phase:
+press to drop (`dragFresh`, `dragTick`), the 750 ms held reply from receipt
+to delivery (`holdFresh`, `heldTick`), and the two seconds after acknowledgment
+(`fresh`, `progressTick`), independent of settlement.
+
+Only increasing session ticks count as stream receipts. From press through
+stop, including the outstanding write, report the worst S0 delivery gap
+(`foregroundGap`) and rendered interval (`longestStall`). For S1, `movedGap`
+also includes the interval spanning stop.
+Reject each independently at ≥2 s. Count advances through recovery or stop.
+`buffering` indicates earlier receipts during a render gap, not just wire
+silence or one new receipt on recovery. These are JS observations, not
+server timestamps. `longestGap` measures frames, not stream updates.
+
+Bottom runs add four paragraphs after acknowledgment. Require at least 72 px
+growth for three frames. Report peak distance (`maxBottom`) and worst distance
+after two consecutive frames outside 24 px (`followError`); reject sustained
+or final deviation. Focus, native edit and persistence checks are untimed.
+
+The frame sampler reads computed styles, geometry and transcript text, so
+timings include probe work. A missing sample is a continuity warning, not
+proof of a blank paint. In profile rows, align Chrome Paint event timestamps
+to the drop mark via `(ts - traceDrop) / 1000 + drop`. Paint events can nest;
+do not sum them as exclusive CPU. Script, layout and style metrics are
+renderer thread CPU for the instrumented interval. Keep profile rows out of
+timing distributions. Do not publish the raw output directory.
+
+The separate profile pair also records local compositor frames under
+`first/` and `return/`. Subtract `timeOrigin` in each `frames.json` from
+each frame's `epochMs` to locate it relative to drop (mousedown on a miss).
+Inspect the two groups together. Screencasts may skip frames and add overhead.
+
+Exit 1 for gesture failures. If capture rejects compositor timestamps, mark
+`capture-timestamp`, keep the independent measurements and exit 2. There
+is no synchronized filmstrip or paint verdict for that direction.
