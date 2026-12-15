@@ -55,9 +55,20 @@ async function expectSendEnabled(page: Page) {
 
 async function captureEffortMenu(page: Page, name: string) {
   const control = page.locator('[data-chat-thinking-select="true"]');
-  await control.click();
+  const picker = page.locator(".chat-controls__effort-picker");
   const menu = page.locator(".chat-controls__effort-menu");
-  await menu.waitFor({ state: "visible" });
+  await expect
+    .poll(async () => {
+      if (!(await picker.evaluate((details: HTMLDetailsElement) => details.open))) {
+        await control.click();
+      }
+      return menu.isVisible();
+    })
+    .toBe(true)
+    .catch(async (error: unknown) => {
+      console.error("[effort-picker]", await picker.evaluate((node) => node.outerHTML));
+      throw error;
+    });
   if (captureUiProof) {
     const boxes = [await menu.boundingBox(), await control.boundingBox()].filter(
       (box) => box !== null,
