@@ -405,9 +405,15 @@ export async function createBackupSqliteSnapshotPlan(params: {
       sourcePath,
       archiveSourcePath,
       skippedSourcePaths: new Set(
-        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) =>
-          resolveSqliteDatabaseFilePaths(databasePath).map((pathname) => path.resolve(pathname)),
-        ),
+        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) => {
+          const paths = resolveSqliteDatabaseFilePaths(databasePath).map((pathname) =>
+            path.resolve(pathname),
+          );
+          if (canonicalSource?.role === "agent" && engine.engine === "sqlite") {
+            paths.push(path.resolve(databasePath + ".trajectories"));
+          }
+          return paths;
+        }),
       ),
     });
   }

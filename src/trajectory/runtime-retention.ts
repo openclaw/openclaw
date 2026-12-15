@@ -223,9 +223,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         archiveBackfillComplete = result.status.backfillComplete;
         headroom = policy.trajectoryArchiveGuard ? result.headroom : undefined;
         state.sweptAcknowledgedThrough = result.status.acknowledgedThrough;
-        state.retryAt = result.status.more ? Date.now() + CONFLICT_RETRY_MS : undefined;
+        state.retryAt = result.refresh ? Date.now() + CONFLICT_RETRY_MS : undefined;
         state.archiveRetryAt = undefined;
-        outcome = result.status.more ? "backfill only" : "complete";
+        outcome = result.refresh ? "snapshot changed" : "complete";
         return;
       }
       if (policy.trajectoryArchiveGuard) {

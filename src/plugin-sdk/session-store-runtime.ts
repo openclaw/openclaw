@@ -624,7 +624,7 @@ async function createSessionStoreBackup(params: {
           targetPath,
           preserveRowIds: true,
           transform: (database) =>
-            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: sqlitePath }),
         }),
       ),
     );

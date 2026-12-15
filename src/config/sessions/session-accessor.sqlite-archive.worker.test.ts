@@ -17,6 +17,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import {
   appendSqliteTrajectoryRuntimeEvents,
   createTrajectoryEvent,
@@ -261,7 +262,13 @@ describe("SQLite transcript archive worker", () => {
       fs.realpathSync.native(path.join(tempDir, "backup", "sessions")),
     );
     expectArchive(archivePath, transcript);
-    const bytes = fs.statSync(archivePath).size;
+    const log = trajectoryLogPath(
+      resolveSqliteTargetFromSessionStorePath(storePath).path,
+      "retained",
+    );
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, "retained trajectory");
+    const bytes = fs.statSync(archivePath).size + fs.statSync(log).size;
     for (const selector of [storePath, resolveSqliteTargetFromSessionStorePath(storePath).path]) {
       const usage = await measureSessionPhysicalDiskUsage(selector);
       const databaseBytes = fs.statSync(

@@ -22,6 +22,7 @@ import {
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
+import { deleteSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
@@ -48,11 +49,13 @@ afterEach(async () => {
   }
 });
 
-async function createColdFixture() {
+async function createColdFixture(custom = false) {
   const state = await createOpenClawTestState({ layout: "state-only", scenario: "minimal" });
   states.push(state);
   const { root, stateDir } = state;
-  const sourcePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+  const sourcePath = custom
+    ? path.join(stateDir, "sessions", "shared.sqlite")
+    : path.join(state.agentDir(), "openclaw-agent.sqlite");
   const transcript = await createSessionColdStorageFixture(sourcePath, sessionKey);
   const database = transcript.database();
   expect(
@@ -73,8 +76,13 @@ async function createColdFixture() {
   return { root, stateDir, sourcePath, ...transcript, archivePath };
 }
 
-type BackupKind = "full archive capture" | "SQLite snapshot" | "Git backup";
-const backupKinds: BackupKind[] = ["full archive capture", "SQLite snapshot", "Git backup"];
+const backupKinds = [
+  "full archive capture",
+  "SQLite snapshot",
+  "Git backup",
+  "SDK repair backup",
+] as const;
+type BackupKind = (typeof backupKinds)[number];
 
 async function captureFullState({ root, sourcePath }: { root: string; sourcePath: string }) {
   const runtime = createTestRuntime();
@@ -96,7 +104,19 @@ async function captureFixture(
   const { root, stateDir, sourcePath } = fixture;
   const targetPath = path.join(root, "restored.sqlite");
   if (kind === "full archive capture") {
-    await fs.copyFile(await captureFullState(fixture), targetPath);
+    return captureFullState(fixture);
+  } else if (kind === "SDK repair backup") {
+    const backupDir = path.join(root, "repair");
+    expect(
+      await deleteSessionEntry({
+        agentId: "main",
+        sessionKey,
+        storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+        backupDir,
+        archiveTranscript: true,
+      }),
+    ).toBe(true);
+    return path.join(backupDir, path.basename(sourcePath));
   } else if (kind === "SQLite snapshot") {
     const provider = createLocalSqliteSnapshotProvider({
       repositoryPath: path.join(root, "snapshots"),
@@ -128,7 +148,7 @@ async function captureFixture(
 }
 
 it.each(backupKinds)("%s restores exact events without the source archive", async (kind) => {
-  const fixture = await createColdFixture();
+  const fixture = await createColdFixture(kind === "full archive capture");
   const target = { ...fixture.scope, sessionId: currentId };
   const text = "logged context ".repeat(500);
   const legacy = createTrajectoryEvent({
@@ -138,42 +158,39 @@ it.each(backupKinds)("%s restores exact events without the source archive", asyn
     payloadSize: 4096,
     ts: new Date().toISOString(),
   });
-  if (kind !== "full archive capture") {
-    appendSqliteTrajectoryRuntimeEvents(target, [legacy]);
-    const rows = () =>
-      fixture.database().prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n;
-    expect(rows()).toBe(1);
-    const sweep = vi.spyOn(retention, "scheduleSqliteTrajectoryRuntimeRetention");
-    try {
-      const recorder = await createTrajectoryRuntimeRecorder({
-        ...target,
-        sessionTarget: target,
-        runId: "snapshot-run",
-      });
-      if (!recorder) {
-        throw new Error("Missing trajectory recorder");
-      }
-      recorder.recordEvent("context.compiled", { text });
-      recorder.recordEvent("session.ended");
-      await recorder.flush();
-      await sweep.mock.results.at(-1)?.value;
-    } finally {
-      sweep.mockRestore();
+  appendSqliteTrajectoryRuntimeEvents(target, [legacy]);
+  const rows = () =>
+    fixture.database().prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n;
+  expect(rows()).toBe(1);
+  const sweep = vi.spyOn(retention, "scheduleSqliteTrajectoryRuntimeRetention");
+  try {
+    const recorder = await createTrajectoryRuntimeRecorder({
+      ...target,
+      sessionTarget: target,
+      runId: "snapshot-run",
+    });
+    if (!recorder) {
+      throw new Error("Missing trajectory recorder");
     }
-    expect(rows()).toBe(0);
+    recorder.recordEvent("context.compiled", { text });
+    recorder.recordEvent("session.ended");
+    await recorder.flush();
+    await sweep.mock.results.at(-1)?.value;
+  } finally {
+    sweep.mockRestore();
   }
+  expect(rows()).toBe(0);
   const restoredPath = await captureFixture(kind, fixture);
-  if (kind !== "full archive capture") {
-    expect(
-      loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, storePath: restoredPath }),
-    ).toMatchObject([
-      { seq: 0, event: legacy },
-      { seq: 1, event: { type: "context.compiled", data: { text } } },
-      { seq: 2, event: { type: "session.ended" } },
-    ]);
-    expect(
-      fixture.database().prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n,
-    ).toBe(0);
+  expect(
+    loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, storePath: restoredPath }),
+  ).toMatchObject([
+    { seq: 0, event: legacy },
+    { seq: 1, event: { type: "context.compiled", data: { text } } },
+    { seq: 2, event: { type: "session.ended" } },
+  ]);
+  expect(rows()).toBe(0);
+  if (kind === "SDK repair backup") {
+    return;
   }
   const source = fixture.database();
   expect(

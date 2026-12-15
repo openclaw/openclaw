@@ -4,11 +4,12 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { readSqliteTextEncoding } from "../infra/sqlite-schema-admission.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
-import { MIGRATION_SESSION_BATCH } from "./paths.js";
 import {
   readTrajectoryArchiveStatusInDatabase,
   TRAJECTORY_SETTLE_MS,
@@ -16,6 +17,7 @@ import {
 import {
   readLogRecord,
   readTrajectoryLog,
+  MIGRATION_SESSION_BATCH,
   trajectoryLogFiles,
   type LogRecord,
   type TrajectoryLog,
@@ -41,6 +43,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
     ).rows.map((row) => row.session_id);
     return {
       kind: "inventory" as const,
+      encoding: readSqliteTextEncoding(database),
       sessions,
       ...readTrajectoryArchiveStatusInDatabase(database, Date.now()),
     };
@@ -59,42 +62,47 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
     ).rows.map((row) => [row.tail_seq, row]),
   );
   const digest = createHash("sha256");
-  const records = executeSqliteQuerySync(
-    database,
-    db
-      .selectFrom("trajectory_runtime_events")
-      .where("session_id", "=", sessionId)
-      .selectAll()
-      .orderBy("seq"),
-  ).rows.map((row): LogRecord => {
-    const archive = cursors.get(row.seq);
-    const line = readTrajectoryPayload(row);
-    digest
-      .update(JSON.stringify([row.seq, row.run_id, row.created_at]))
-      .update(line)
-      .update("\n");
-    const event: { type?: string } = JSON.parse(line);
-    const compressed = row.event_codec === "br" && row.event_payload;
-    const multiline = !compressed && line.includes("\n");
-    return {
-      seq: row.seq,
-      runId: row.run_id,
-      at: row.created_at,
-      observed:
-        archive?.ready_at == null ? row.created_at : archive.ready_at - TRAJECTORY_SETTLE_MS,
-      cursor: archive?.archive_cursor ?? undefined,
-      marker:
-        event.type === "session.started" || event.type === "session.ended" ? event.type : undefined,
-      bytes: Buffer.byteLength(line) + 1,
-      compressed: compressed ? true : undefined,
-      escaped: multiline || undefined,
-      payload: compressed
-        ? Buffer.from(compressed).toString("base64")
-        : multiline
-          ? JSON.stringify(line)
-          : line,
-    };
-  });
+  const records = Array.from(
+    iterateSqliteQuerySync(
+      database,
+      db
+        .selectFrom("trajectory_runtime_events")
+        .where("session_id", "=", sessionId)
+        .selectAll()
+        .orderBy("seq"),
+    ),
+    (row): LogRecord => {
+      const archive = cursors.get(row.seq);
+      const line = readTrajectoryPayload(row);
+      digest
+        .update(JSON.stringify([row.seq, row.run_id, row.created_at]))
+        .update(line)
+        .update("\n");
+      const event: { type?: string } = JSON.parse(line);
+      const compressed = row.event_codec === "br" && row.event_payload;
+      const multiline = !compressed && line.includes("\n");
+      return {
+        seq: row.seq,
+        runId: row.run_id,
+        at: row.created_at,
+        observed:
+          archive?.ready_at == null ? row.created_at : archive.ready_at - TRAJECTORY_SETTLE_MS,
+        cursor: archive?.archive_cursor ?? undefined,
+        marker:
+          event.type === "session.started" || event.type === "session.ended"
+            ? event.type
+            : undefined,
+        bytes: Buffer.byteLength(line) + 1,
+        compressed: compressed ? true : undefined,
+        escaped: multiline || undefined,
+        payload: compressed
+          ? Buffer.from(compressed).toString("base64")
+          : multiline
+            ? JSON.stringify(line)
+            : line,
+      };
+    },
+  );
   const log: TrajectoryLog = {
     sessionId,
     records,
@@ -130,6 +138,7 @@ export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sour
       database,
     );
   const { registeredThrough } = readTrajectoryArchiveStatusInDatabase(database, Date.now());
+  const utf8 = readSqliteTextEncoding(database) === "UTF-8";
   for (const file of files) {
     const log = await readTrajectoryLog(file);
     if (!log) {
@@ -158,10 +167,10 @@ export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sour
           seq: record.seq,
           run_id: record.runId,
           created_at: record.at,
-          event_json: record.compressed ? "" : readLogRecord(record),
-          event_payload: record.compressed ? Buffer.from(record.payload, "base64") : null,
-          event_codec: record.compressed ? "br" : null,
-          event_utf8_bytes: record.bytes - 1,
+          event_json: utf8 && record.compressed ? "" : readLogRecord(record),
+          event_payload: utf8 && record.compressed ? Buffer.from(record.payload, "base64") : null,
+          event_codec: utf8 && record.compressed ? "br" : null,
+          event_utf8_bytes: utf8 ? record.bytes - 1 : null,
         }));
         executeSqliteQuerySync(
           database,

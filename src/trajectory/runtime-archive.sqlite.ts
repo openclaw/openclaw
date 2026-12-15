@@ -3,8 +3,9 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { hasTrajectoryLog } from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export const TRAJECTORY_SETTLE_MS = 2 * 60 * 60 * 1000;
@@ -226,10 +227,16 @@ export function acknowledgeTrajectoryArchive(
     database,
     db
       .selectFrom("trajectory_archive_runs")
-      .select("archive_cursor")
+      .select("session_id")
       .where("archive_cursor", "=", cursor),
   );
-  if (!status.backfillComplete || cursor > status.registeredThrough || (!logged && !current)) {
+  const location = !logged && current && !isPostgresSqlConnection(database) && database.location();
+  if (
+    !status.backfillComplete ||
+    cursor > status.registeredThrough ||
+    (!logged && !current) ||
+    (location && current && hasTrajectoryLog(location, current.session_id))
+  ) {
     throw new Error(
       "Trajectory archive cursor is not current; relist and archive the current completed runs before acknowledging.",
     );

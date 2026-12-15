@@ -1,17 +1,18 @@
 import { hash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   closeSync,
   openSync,
   readSync,
   fstatSync,
   mkdirSync,
-  readFileSync,
+  createReadStream,
   unlinkSync,
   writeFileSync,
   linkSync,
   rmSync,
 } from "node:fs";
-import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress } from "node:zlib";
@@ -30,6 +31,7 @@ import type {
 } from "./runtime-store.contract.js";
 import type { TrajectoryEvent } from "./types.js";
 
+export const MIGRATION_SESSION_BATCH = 128;
 const compress = promisify(brotliCompress);
 export const trajectoryLogQueue = new KeyedAsyncQueue();
 
@@ -56,6 +58,10 @@ export function trajectoryLogPath(database: string, sessionId: string) {
   return path.join(database + ".trajectories", hash("sha256", sessionId) + ".log");
 }
 
+export function hasTrajectoryLog(database: string, sessionId: string) {
+  return existsSync(trajectoryLogPath(database, sessionId));
+}
+
 export async function trajectoryLogFiles(database: string) {
   const directory = database + ".trajectories";
   try {
@@ -76,20 +82,39 @@ function decodeRecord(line: string): LogRecord {
   return Object.assign(meta, { payload: line.slice(separator + 1) });
 }
 
-function decodeLog(text: string, file: string): TrajectoryLog {
-  const end = text.lastIndexOf("\n");
-  const lines = text.slice(0, end).split("\n");
-  const header: Omit<TrajectoryLog, "records"> = JSON.parse(lines.shift()!);
-  if (end < 0 || path.basename(file) !== hash("sha256", header.sessionId) + ".log") {
-    throw new Error("Incomplete or mismatched trajectory log");
-  }
-  const records = lines.flatMap((line) => line.split("\x1e")).map(decodeRecord);
-  return { ...header, records };
-}
-
-export async function readTrajectoryLog(file: string) {
+export async function readTrajectoryLog(file: string): Promise<TrajectoryLog | undefined> {
   try {
-    return decodeLog(await readFile(file, "utf8"), file);
+    let header: Omit<TrajectoryLog, "records"> | undefined;
+    const records: LogRecord[] = [];
+    let committed = -1;
+    let carry = "";
+    for await (const chunk of createReadStream(file, { encoding: "utf8" })) {
+      const text = carry + String(chunk);
+      let start = 0;
+      // oxlint-disable-next-line eslint/no-control-regex -- The on-disk record separator is ASCII 30.
+      for (const match of text.matchAll(/[\n\x1e]/gu)) {
+        const line = text.slice(start, match.index);
+        if (header) {
+          records.push(decodeRecord(line));
+        } else {
+          header = JSON.parse(line);
+        }
+        if (match[0] === "\n") {
+          committed = records.length;
+        }
+        start = match.index + 1;
+      }
+      carry = text.slice(start);
+    }
+    if (
+      committed < 0 ||
+      !header ||
+      path.basename(file) !== hash("sha256", header.sessionId) + ".log"
+    ) {
+      throw new Error("Incomplete or mismatched trajectory log");
+    }
+    records.length = committed;
+    return { ...header, records };
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -137,9 +162,7 @@ export async function encodeLogRecord(
 }
 
 function encodeRecords(records: LogRecord[]) {
-  return (
-    records.map(({ payload, ...meta }) => JSON.stringify(meta) + "\t" + payload).join("\x1e") + "\n"
-  );
+  return records.map(({ payload, ...meta }) => JSON.stringify(meta) + "\t" + payload).join("\x1e");
 }
 
 export async function appendLogBatch(
@@ -147,7 +170,7 @@ export async function appendLogBatch(
   records: LogRecord[],
   assertCurrent: () => void,
 ) {
-  const batch = encodeRecords(records);
+  const batch = encodeRecords(records) + "\n";
   const handle = await open(file, "r+");
   try {
     const { size } = await handle.stat();
@@ -168,8 +191,12 @@ export async function appendLogBatch(
   }
 }
 
-function encodeLog({ records, ...header }: TrajectoryLog) {
-  return JSON.stringify(header) + "\n" + (records.length ? encodeRecords(records) : "");
+function* encodeLog({ records, ...header }: TrajectoryLog) {
+  yield JSON.stringify(header);
+  for (let offset = 0; offset < records.length; offset += 32) {
+    yield "\x1e" + encodeRecords(records.slice(offset, offset + 32));
+  }
+  yield "\n";
 }
 
 export async function publishTrajectoryLog(
@@ -177,11 +204,10 @@ export async function publishTrajectoryLog(
   log: TrajectoryLog,
   assertCurrent: () => void,
 ) {
-  const text = encodeLog(log);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + "." + randomUUID() + ".tmp";
   try {
-    await writeFile(temp, text, { mode: 0o600, flag: "wx", flush: true });
+    await writeFile(temp, encodeLog(log), { mode: 0o600, flag: "wx", flush: true });
     assertCurrent();
     await rename(temp, file);
   } catch (error) {
@@ -203,7 +229,12 @@ export function removeTrajectoryLog(database: string, sessionId: string) {
 export function readTrajectoryLogSync(database: string, sessionId: string) {
   const file = trajectoryLogPath(database, sessionId);
   try {
-    return decodeLog(readFileSync(file, "utf8"), file);
+    const fd = openSync(file, "r");
+    try {
+      return { sessionId, records: Array.from(reverseRecords(fd, sessionId)).toReversed() };
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -219,7 +250,11 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + "." + randomUUID() + ".tmp";
   try {
-    writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: true });
+    writeFileSync(temp, Buffer.concat(Array.from(text, (chunk) => Buffer.from(chunk))), {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
     linkSync(temp, file);
   } finally {
     rmSync(temp, { force: true });

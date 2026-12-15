@@ -596,11 +596,6 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
           database,
           sourceStorePath: data.sourceStorePath,
         });
-        if (data.standaloneAgent) {
-          const { embedTrajectoryLogsInSnapshot } =
-            await import("../../trajectory/runtime-log-source.worker.js");
-          await embedTrajectoryLogsInSnapshot(database, data.sourceStorePath);
-        }
       }
       port.postMessage({ type: "done", results: [] }, []);
       port.close();

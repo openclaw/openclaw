@@ -1,11 +1,13 @@
 import {
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   sqliteStringSet,
 } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { assertSqliteJsonlReadBudget } from "../infra/sqlite-jsonl-budget.js";
+import { readSqliteTextEncoding } from "../infra/sqlite-schema-admission.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -14,7 +16,12 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import { TRAJECTORY_RUNTIME_FILE_MAX_BYTES } from "./paths.js";
 import { readTrajectoryArchiveStatusInDatabase } from "./runtime-archive.sqlite.js";
 import { scanTrajectoryLogs, trajectoryLogRuns } from "./runtime-log-store.js";
-import { readLogRecord, readTrajectoryLog, trajectoryLogPath } from "./runtime-log.js";
+import {
+  hasTrajectoryLog,
+  readLogRecord,
+  readTrajectoryLog,
+  trajectoryLogPath,
+} from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export type TrajectoryArchiveRun = {
@@ -139,15 +146,22 @@ export async function listTrajectoryArchiveRuns(
             throw new Error("Trajectory archive reads require SQLite.");
           }
           const status = readTrajectoryArchiveStatusInDatabase(db, Date.now());
-          const rows = status.backfillComplete
-            ? executeSqliteQuerySync(
-                db,
-                indexedArchiveRuns(db, Math.max(after, status.acknowledgedThrough))
-                  .orderBy("archive_cursor")
-                  .limit(limit),
-              ).rows
-            : [];
-          return { ...status, runs: rows.map((row) => readDescriptor(db, agentId, row)) };
+          const runs: TrajectoryArchiveRun[] = [];
+          if (status.backfillComplete) {
+            const query = indexedArchiveRuns(
+              db,
+              Math.max(after, status.acknowledgedThrough),
+            ).orderBy("archive_cursor");
+            for (const row of iterateSqliteQuerySync(db, query)) {
+              if (!hasTrajectoryLog(path, row.sessionId)) {
+                runs.push(readDescriptor(db, agentId, row));
+                if (runs.length === limit) {
+                  break;
+                }
+              }
+            }
+          }
+          return { status: { ...status, runs }, encoding: readSqliteTextEncoding(db) };
         },
         { databaseLabel: path, operationLabel: "trajectory archive list" },
       ),
@@ -158,11 +172,11 @@ export async function listTrajectoryArchiveRuns(
       "Trajectory archive database is unavailable; open or upgrade the agent database with its Gateway.",
     );
   }
-  const status = result.value;
+  const { status, encoding } = result.value;
   if (!status.backfillComplete) {
     return status;
   }
-  const logged = (await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input))).filter(
+  const logged = (await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input), encoding)).filter(
     (row) =>
       row.cursor !== undefined &&
       row.cursor > Math.max(after, status.acknowledgedThrough) &&
@@ -264,18 +278,22 @@ export async function readTrajectoryArchiveRun(
             if (!owner) {
               return null;
             }
+            const lines = log.records
+              .filter((record) => record.runId === row.runId)
+              .map(readLogRecord);
             const run: TrajectoryArchiveRun = {
               sessionKey: owner.session_key,
               ...row,
+              logicalBytes:
+                readSqliteTextEncoding(db) === "UTF-8"
+                  ? row.logicalBytes
+                  : lines.reduce((sum, line) => sum + line.length * 2 + 1, 0),
               agentId: input.agentId,
               runId: row.runId,
               cursor: input.cursor,
               completedAtMs: row.completedAtMs,
             };
-            return {
-              run,
-              lines: log.records.filter((record) => record.runId === run.runId).map(readLogRecord),
-            };
+            return { run, lines };
           }
           const row = executeSqliteQueryTakeFirstSync(
             db,
@@ -285,7 +303,7 @@ export async function readTrajectoryArchiveRun(
               input.cursor,
             ),
           );
-          if (!row) {
+          if (!row || hasTrajectoryLog(path, row.sessionId)) {
             return null;
           }
           const run = readDescriptor(db, agentId, row);

@@ -23,10 +23,6 @@ import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
-import {
-  prepareSqliteDatabaseScopedWriteRevisionForPath,
-  sqliteSessionIdWriteScope,
-} from "../infra/sqlite-database-admission.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -44,7 +40,7 @@ import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../state/openclaw-agent-write-admission.js";
-import { appendTrajectoryLog } from "./runtime-log-store.js";
+import { appendTrajectoryLog, retainTrajectorySession } from "./runtime-log-store.js";
 import { trajectoryLogPath, trajectoryLogQueue } from "./runtime-log.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
@@ -288,19 +284,12 @@ function buildSqliteTrajectoryRuntimeSink(
         };
         if (!postgres) {
           const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
-          const session = prepareSqliteDatabaseScopedWriteRevisionForPath(execution.path, [
-            sqliteSessionIdWriteScope(input.sessionId),
-          ]);
           try {
-            const assertCurrent = () => {
+            using session = retainTrajectorySession(execution.path, input.sessionId, () => {
               execution.assertCurrent();
-              if (session?.retired()) {
-                throw new Error("Trajectory session deleted before publication");
-              }
               params.assertCommitAllowed?.();
-            };
-            assertCurrent();
-
+            });
+            session.assertCurrent();
             const identity =
               execution.fileIdentity ??
               toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity;
@@ -311,7 +300,7 @@ function buildSqliteTrajectoryRuntimeSink(
               databaseOptions,
               { ...input, windowFacts },
               readRetentionPolicy,
-              assertCurrent,
+              session.assertCurrent,
             );
             inFlight = undefined;
             if (identity) {
@@ -326,7 +315,6 @@ function buildSqliteTrajectoryRuntimeSink(
               });
             }
           } finally {
-            session?.release();
             await execution.release();
           }
           return;

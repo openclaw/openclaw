@@ -207,12 +207,7 @@ export type SqliteArchiveOperation =
 
 export type SqliteArchiveOneShotWorkerData = (
   | Extract<SqliteArchiveOperation, { operation: "materialize" | "publish" }>
-  | {
-      operation: "cold-embed-snapshot";
-      snapshotPath: string;
-      sourceStorePath: string;
-      standaloneAgent?: boolean;
-    }
+  | { operation: "cold-embed-snapshot"; snapshotPath: string; sourceStorePath: string }
 ) & { type: "sqlite-transcript-archive-v2" };
 
 export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {

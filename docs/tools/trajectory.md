@@ -158,7 +158,8 @@ use a hash of the session ID. Logs contain unredacted data and can include
 compressed records. Use the export command to inspect or share a session.
 Stop the Gateway before copying and restoring the directory and database together.
 The [agent snapshot command](/cli/backup#sqlite-snapshots) and Git backup embed
-logged events in the private backup copy. Copying only the live database loses
+logged events in the private backup copy. Full state archives and session
+repair backups use the same snapshot worker. Copying only the live database loses
 access to events already moved to logs. Restoring
 only the database over newer logs can mix histories. If the old events conflict
 with a previous import, cleanup stops and leaves both copies intact. Restore a
@@ -178,8 +179,9 @@ Each session keeps the most recent 10 MiB of runtime events. Global cleanup runs
 on first use and hourly thereafter. It removes whole runs older than 14 days,
 then the oldest remaining runs until the total fits
 `session.maintenance.trajectoryMaxBytes` (512 MiB by default). The session
-that triggered cleanup uses its own rolling window. Limits count the original
-UTF-8 event bytes and line endings, before compression.
+that triggered cleanup uses its own rolling window. Limits count event bytes
+and line endings before compression. The rolling window uses UTF-8. Global
+cleanup uses the agent database's text encoding, including UTF-16 on older stores.
 
 Pre-July 2026 `.trajectory.jsonl` and
 `.trajectory-path.json` sidecars are no longer read or followed. Existing files

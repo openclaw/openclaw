@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanupEmbeddedAttemptSessionPhase } from "../agents/embedded-agent-runner/run/attempt-session-settle.js";
 import { createEmbeddedAttemptDeferredLifecycleOwner } from "../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
@@ -143,6 +144,100 @@ it("preserves legacy text and compressed events across two recorders and retires
     next.recordEvent("again");
     await next.flush();
     expect(await eventTypes(target)).toEqual(["old", "old", "new", "again"]);
+  });
+});
+
+it("applies the global budget even when migration takes multiple batches", async () => {
+  await withTrajectoryState("active", async ({ target }) => {
+    const db = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath }).db;
+    db.exec(`
+      WITH RECURSIVE ids(id) AS (VALUES (1) UNION ALL SELECT id+1 FROM ids WHERE id<129)
+      INSERT INTO session_windows(session_id,session_key,created_at,updated_at)
+      SELECT 'past-'||id,'agent:main:active',1,1 FROM ids;
+      INSERT INTO trajectory_runtime_events(session_id,seq,run_id,created_at,event_json)
+      SELECT session_id,0,'past',unixepoch()*1000,'{"type":"session.ended"}' FROM session_windows WHERE session_id LIKE 'past-%';
+    `);
+    setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryMaxBytes: "1kb" } } });
+    const recorder = await createRecorder(target);
+    recorder.recordEvent("current", { text: "x".repeat(1200) });
+    await recorder.flush();
+    await retention.accepted;
+    expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(0);
+    expect(await logs.trajectoryLogFiles(target.storePath)).toEqual([
+      logs.trajectoryLogPath(target.storePath, target.sessionId),
+    ]);
+  });
+});
+
+it("keeps the native global budget when migrating a UTF-16 session", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = state.statePath("utf16.sqlite");
+    {
+      using seed = new DatabaseSync(storePath);
+      seed.exec("PRAGMA encoding = 'UTF-16le'; CREATE TABLE seed(id); DROP TABLE seed;");
+    }
+    const target = {
+      agentId: "main",
+      sessionId: "current",
+      sessionKey: "agent:main:current",
+      storePath,
+    };
+    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+    for (const entry of [history, target]) {
+      await replaceSessionEntry(entry, { sessionId: entry.sessionId, updatedAt: 1 });
+    }
+    const event = createTrajectoryEvent({ ...history, type: "old", ts: new Date().toISOString() });
+    appendSqliteTrajectoryRuntimeEvents(history, [{ ...event, data: { text: "日".repeat(4400) } }]);
+    setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryMaxBytes: "12kb" } } });
+    const recorder = await createRecorder(target);
+    recorder.recordEvent("current");
+    await recorder.flush();
+    await retention.accepted;
+    expect(await eventTypes(history)).toEqual(["old"]);
+    expect(logs.hasTrajectoryLog(storePath, history.sessionId)).toBe(true);
+  });
+});
+
+it("retries a budget sweep when a selected run receives another event", async () => {
+  await withTrajectoryState("current", async ({ target }) => {
+    const sessionId = "growing";
+    await replaceSessionEntry(
+      { ...target, sessionKey: "agent:main:growing", sessionId },
+      { sessionId, updatedAt: 1 },
+    );
+    const file = logs.trajectoryLogPath(target.storePath, sessionId);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const event = createTrajectoryEvent({
+      sessionId,
+      type: "tool.call",
+      ts: new Date(now).toISOString(),
+      payloadSize: 2048,
+    });
+    const record = await logs.encodeLogRecord({ ...event, line: JSON.stringify(event) }, 0, now);
+    await logs.publishTrajectoryLog(file, { sessionId, records: [record] }, () => {});
+    const read = logs.readTrajectoryLog;
+    let changed = false;
+    vi.spyOn(logs, "readTrajectoryLog").mockImplementation(async (path) => {
+      const log = await read(path);
+      if (path === file && !changed) {
+        changed = true;
+        await logs.appendLogBatch(file, [{ ...record, seq: 1 }], () => {});
+      }
+      return log;
+    });
+    setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryMaxBytes: "1kb" } } });
+    const recorder = await createRecorder(target);
+    const append = async () => {
+      recorder.recordEvent("current");
+      await recorder.flush();
+      await retention.accepted;
+    };
+    await append();
+    expect((await read(file))?.records).toHaveLength(2);
+    clock.mockReturnValue(now + 60001);
+    await append();
+    expect(await read(file)).toBeUndefined();
   });
 });
 
@@ -346,6 +441,7 @@ it("reads only the end of a guarded log for tail and stops at the export budget"
       payload,
     }));
     await logs.publishTrajectoryLog(file, { sessionId: target.sessionId, records }, () => {});
+    expect((await logs.readTrajectoryLog(file))?.records).toEqual(records);
     const full = vi.spyOn(fs, "readFileSync");
     const read = vi.spyOn(fs, "readSync");
     syncBuiltinESMExports();

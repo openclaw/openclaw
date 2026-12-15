@@ -1,9 +1,13 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, truncate, stat } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { zstdDecompressSync } from "node:zlib";
 import { afterAll, assert, expect, it, vi } from "vitest";
 import { exportTrajectoriesCommand } from "../commands/export-trajectories.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
@@ -17,6 +21,7 @@ import {
   acknowledgeTrajectoryArchive,
   advanceTrajectoryArchive,
 } from "./runtime-archive.sqlite.js";
+import { appendTrajectoryLog } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import {
   beginTrajectoryRuntimeRetention,
@@ -35,13 +40,18 @@ const dirs = useSessionStoreTempDirs(afterAll, "openclaw-trajectory-archive-");
 const now = Date.parse("2026-07-26T00:00:00Z");
 const delay = 2 * 60 * 60 * 1000;
 
-async function setup() {
+async function setup(encoding = "UTF-8") {
   const root = dirs.make();
   const storePath = path.join(root, "agents", "main", "sessions", "sessions.json");
   const options = {
     agentId: "main",
     path: path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
   };
+  if (encoding === "UTF-16le") {
+    await mkdir(path.dirname(options.path), { recursive: true });
+    using seed = new DatabaseSync(options.path);
+    seed.exec("PRAGMA encoding = 'UTF-16le'; CREATE TABLE seed(id); DROP TABLE seed;");
+  }
   for (const sessionId of ["a", "b"]) {
     await replaceSessionEntry(
       { sessionKey: "agent:main:" + sessionId, storePath },
@@ -223,6 +233,114 @@ function archiveGateway(storePath: string) {
   };
   return { config, call };
 }
+
+it("keeps UTF-16 archive bytes and guarded run trimming across migration", async () => {
+  const { options, storePath, db, write } = await setup("UTF-16le");
+  const { call } = archiveGateway(storePath);
+  const scope = { storePath, sessionId: "a" };
+  const ended = {
+    ...event("a", "guarded", "session.ended", Date.now() - delay - 1000),
+    data: { text: "日".repeat(1200) },
+  };
+  const line = JSON.stringify(ended);
+  appendSqliteTrajectoryRuntimeEvents(scope, [ended]);
+  write(() => advanceTrajectoryArchive(db, Date.now()));
+  const before = (await listTrajectoryArchiveRuns(options)).runs[0];
+  assert(before);
+  expect(before.logicalBytes).toBe(line.length * 2 + 1);
+  expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+  expect
+    .soft((await listTrajectoryArchiveRuns(options)).runs[0]?.logicalBytes)
+    .toBe(before.logicalBytes);
+  expect
+    .soft((await readTrajectoryArchiveRun({ ...options, cursor: 1 }))?.run.logicalBytes)
+    .toBe(before.logicalBytes);
+  await appendTrajectoryLog(
+    options,
+    { sessionId: "a", maxRuntimeBytes: 2 * before.logicalBytes, events: [{ ...ended, line }] },
+    () => ({ trajectoryArchiveGuard: true }),
+    () => {},
+  );
+  expect(loadSqliteTrajectoryRuntimeEventRowsSync(scope)).toHaveLength(2);
+});
+
+it("rejects a reopened run's SQL cursor before the first log has retired the old rows", async () => {
+  const { options, storePath, write, db } = await setup();
+  const { call } = archiveGateway(storePath);
+  const ended = event("a", "reopened", "session.ended", Date.now() - delay - 1000);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [ended]);
+  write(() => advanceTrajectoryArchive(db, Date.now()));
+  expect((await listTrajectoryArchiveRuns(options)).runs).toHaveLength(1);
+  const late = event("a", "reopened", "tool.result", Date.now());
+  await appendTrajectoryLog(
+    options,
+    { sessionId: "a", maxRuntimeBytes: 65536, events: [{ ...late, line: JSON.stringify(late) }] },
+    () => ({ trajectoryArchiveGuard: true }),
+    () => {},
+  );
+  expect.soft((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
+  expect.soft(await readTrajectoryArchiveRun({ ...options, cursor: 1 })).toBeNull();
+  expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(false);
+});
+
+it("does not republish a deleted session during archive migration", async () => {
+  const { storePath, options } = await setup();
+  const { call } = archiveGateway(storePath);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "import", "session.ended"),
+  ]);
+  const publish = logs.publishTrajectoryLog;
+  const interrupted = vi
+    .spyOn(logs, "publishTrajectoryLog")
+    .mockImplementationOnce(async (...args) => {
+      const sessionKey = "agent:main:a";
+      const result = await deleteSessionEntryLifecycle({
+        storePath,
+        agentId: "main",
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      expect(result.deleted).toBe(true);
+      await replaceSessionEntry({ storePath, sessionKey }, { sessionId: "a", updatedAt: 20 });
+      return publish(...args);
+    });
+  try {
+    const response = await call("status", { agentId: "main" });
+    expect(logs.hasTrajectoryLog(options.path, "a")).toBe(false);
+    expect(response).toMatchObject([
+      false,
+      undefined,
+      { message: expect.stringContaining("Trajectory session deleted before publication") },
+    ]);
+    expect(loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" })).toEqual([]);
+  } finally {
+    interrupted.mockRestore();
+  }
+});
+
+it("retains the source rows if a restored log lost the end of its first batch", async () => {
+  const { storePath, db } = await setup();
+  const { call } = archiveGateway(storePath);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "import", "session.ended"),
+  ]);
+  const publish = logs.publishTrajectoryLog;
+  const interrupted = vi
+    .spyOn(logs, "publishTrajectoryLog")
+    .mockImplementationOnce(async (...args) => {
+      await publish(...args);
+      await truncate(args[0], (await stat(args[0])).size - 2);
+      throw new Error("interrupted import");
+    });
+  try {
+    expect((await call("status", { agentId: "main" }))?.[0]).toBe(false);
+  } finally {
+    interrupted.mockRestore();
+  }
+  await call("status", { agentId: "main" });
+  expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(1);
+});
 
 it("hides partially published archive cursors and resumes without reusing a cursor", async () => {
   const { storePath, options, db, write } = await setup();
