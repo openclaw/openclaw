@@ -533,7 +533,7 @@ describe("provider failures in configured shared rooms", () => {
         ],
       });
       const { text } = await replyTo(chain);
-      expect(text).toMatch(/context|too (?:large|long)/iu);
+      expect(text).toBe("⚠️ This chat has more information than the model can accept at once.");
       expect(text).not.toMatch(/billing|sign in|credit/iu);
     },
   );

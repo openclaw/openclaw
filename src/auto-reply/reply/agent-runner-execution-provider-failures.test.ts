@@ -726,7 +726,9 @@ describe("executeAgentTurn: provider failures", () => {
         expect(payload.text).toContain("openclaw logs --follow");
         expect(payload.text).not.toContain("diagnostic-canary");
       } else {
-        expect(payload.text).toContain("Agent failed before reply:");
+        expect(payload.text).toContain(
+          "⚠️ OpenClaw couldn’t finish this reply.\n\nError details: ",
+        );
         expect(payload.text).toContain("reconnect before continuing");
         expect(payload.text!.length).toBeLessThanOrEqual(1020);
       }

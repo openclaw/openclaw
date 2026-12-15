@@ -1,10 +1,8 @@
 import { assert, expect, it } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
-import type { TemplateContext } from "../templating.js";
 import {
   setupAgentRunnerExecutionTestState,
-  GENERIC_RUN_FAILURE_TEXT,
   makeTestModel,
   getExecuteAgentTurnForTest,
   createFollowupRun,
@@ -66,34 +64,41 @@ it.each([
   expect(state.updateSessionStoreMock).not.toHaveBeenCalled();
 });
 
-it("uses structured FailoverError context_overflow over non-overflow message text", async () => {
-  state.isLikelyContextOverflowErrorMock.mockReturnValue(false);
-  state.runEmbeddedAgentMock.mockRejectedValueOnce(
-    new FailoverError("provider rejected the request payload", {
+it.each(["direct", "group"] as const)(
+  "explains structured context overflow without exposing provider details in a %s chat",
+  async (chatType) => {
+    state.isLikelyContextOverflowErrorMock.mockReturnValue(false);
+    const error = new FailoverError("provider rejected the request payload", {
       reason: "context_overflow",
       provider: "anthropic",
       model: "claude",
-    }),
-  );
+    });
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+    const { replyOperation, failMock } = createMockReplyOperation();
+    const followupRun = createFollowupRun();
+    followupRun.providerFailureAudience = "member";
 
-  const result = await executeAgentTurn(
-    createMinimalRunAgentTurnParams({
-      sessionCtx: {
-        Provider: "telegram",
-        Surface: "telegram",
-        ChatType: "direct",
-        MessageSid: "msg",
-      } as unknown as TemplateContext,
-    }),
-  );
+    const result = await executeAgentTurn(
+      createMinimalRunAgentTurnParams({
+        followupRun,
+        replyOperation,
+        sessionCtx: {
+          Provider: "matrix",
+          Surface: "matrix",
+          ChatType: chatType,
+          MessageSid: "msg",
+        },
+      }),
+    );
 
-  assert(result.kind === "final");
-  expect(result.payload.text).toBe(
-    "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.",
-  );
-  expect(result.payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
-  expect(result.payload.text).not.toContain("provider rejected the request payload");
-});
+    assert(result.kind === "final");
+    expect(result.payload).toMatchObject({
+      isError: true,
+      text: "⚠️ This chat has more information than the model can accept at once.",
+    });
+    expect(failMock).toHaveBeenCalledWith("run_failed", error);
+  },
+);
 
 it("uses the built-in compaction failure hint when the fallback candidate throws", async () => {
   state.isCompactionFailureErrorMock.mockReturnValue(true);

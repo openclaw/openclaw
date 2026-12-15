@@ -90,7 +90,7 @@ export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
   "I couldn't start your request because the conversation changed. Please send your message again.";
 
 export const CONTEXT_OVERFLOW_REPLY_CAUSE =
-  "Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.";
+  "This chat has more information than the model can accept at once.";
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
