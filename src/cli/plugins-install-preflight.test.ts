@@ -56,13 +56,12 @@ describe("plugin install mutation-free preflight", () => {
   });
 
   it.each([
-    { packageName: "@scope/demo", version: undefined },
-    { packageName: "@scope/demo", version: "1.2.4" },
-    { packageName: "@Scope/Demo", version: "Beta" },
+    { raw: "@scope/demo", packageName: "@scope/demo", version: undefined },
+    { raw: "@scope/demo@ 1.2.4", packageName: "@scope/demo", version: "1.2.4" },
+    { raw: "@Scope/Demo@Beta+signed", packageName: "@Scope/Demo", version: "Beta+signed" },
   ])(
-    "prefers the scoped registry spec $packageName with selector $version over a matching path",
-    ({ packageName, version }) => {
-      const raw = version ? `${packageName}@${version}` : packageName;
+    "prefers the scoped registry spec $raw over a matching path",
+    ({ raw, packageName, version }) => {
       const root = tempDirs.make("plugin-scoped-install-");
       fs.mkdirSync(path.join(root, raw), { recursive: true });
       withUserPathBaseDirectory(root, () => {

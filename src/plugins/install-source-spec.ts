@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
 import { shortenHomePath } from "../utils.js";
 import type { BundledPluginSource } from "./bundled-sources.js";
@@ -48,13 +48,21 @@ export function parseNpmPackPrefixPath(raw: string): string | null {
   return trimmed.slice("npm-pack:".length).trim();
 }
 
+export function parseDefaultClawHubPluginSpec(raw: string) {
+  return raw.includes(":") ? null : parseClawHubPluginSpec(`clawhub:${raw}`);
+}
+
 export function shouldCheckLocalPluginInstallPath(raw: string): boolean {
   const spec = raw.trim();
   if (/^(?:npm|npm-pack|git|clawhub):/i.test(spec)) {
     return false;
   }
-  const scoped = spec.startsWith("@") ? parseRegistryNpmSpec(spec.toLowerCase()) : null;
-  return !scoped || !isCanonicalClawHubPackageName(scoped.name);
+  const scoped = spec.startsWith("@") ? parseDefaultClawHubPluginSpec(spec) : null;
+  return (
+    !scoped ||
+    !isCanonicalClawHubPackageName(scoped.name.toLowerCase()) ||
+    /[\\/]/.test(scoped.version ?? "")
+  );
 }
 
 export type BundledLookup = (params: {

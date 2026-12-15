@@ -19,6 +19,7 @@ import {
   type NonClawHubInstallSourceClass,
 } from "./install-provenance.js";
 import {
+  parseDefaultClawHubPluginSpec,
   shouldCheckLocalPluginInstallPath,
   isBareNpmPackageName,
   resolveBundledInstallPlanBeforeNpm,
@@ -229,10 +230,7 @@ export function resolvePluginInstallSourcePlan(params: {
     );
   }
   if (explicitNpm === null) {
-    const defaultClawHub = params.raw.includes(":")
-      ? null
-      : parseClawHubPluginSpec(`clawhub:${params.raw}`);
-    return planClawHub(defaultClawHub);
+    return planClawHub(parseDefaultClawHubPluginSpec(params.raw));
   }
   const trusted = resolveOpenClawTrustedNpmPackageInstall(explicitNpm);
   return sourcePlan(

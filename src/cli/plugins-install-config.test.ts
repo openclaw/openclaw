@@ -120,7 +120,7 @@ describe("loadConfigForInstall", () => {
 
   it("does not read the local plugin identity for a scoped package argument", () => {
     const root = tempDirs.make("plugin-package-context-");
-    const rawSpec = "@Scope/Demo";
+    const rawSpec = "@Scope/Demo@ Beta+signed";
     const localPath = path.join(root, rawSpec);
     fs.mkdirSync(localPath, { recursive: true });
     writeFixtureJsonSync(path.join(localPath, "package.json"), { name: rawSpec });
