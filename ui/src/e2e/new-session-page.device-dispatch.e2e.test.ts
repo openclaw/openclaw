@@ -255,7 +255,7 @@ suite.define(() => {
       ).toEqual(["Your devices", "Hosted workspaces", "Cloud"]);
       const auto = destinations.locator('[data-value="auto-device"]');
       expect(await auto.getAttribute("aria-pressed")).toBe("false");
-      expect(await destinations.getByRole("button", { name: /^aws(?: · .+)?$/ }).count()).toBe(1);
+      expect(await destinations.getByRole("button", { name: /^AWS(?: · .+)?$/ }).count()).toBe(1);
       await auto.click();
 
       await pollAttribute(trigger, "data-auto-device").toBe("true");

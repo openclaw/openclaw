@@ -109,7 +109,9 @@ function isOk(report: unknown) {
 }
 
 function doctorCalls(runCommand: ReturnType<typeof fixture>["runCommand"]) {
-  return runCommand.mock.calls.flatMap(([argv]) => (argv[1] === "doctor" ? [argv[3]] : []));
+  return runCommand.mock.calls.flatMap(([argv]) =>
+    argv[1] === "doctor" && argv[3] !== undefined ? [argv[3]] : [],
+  );
 }
 
 it("suggests every brokered backend with readiness and machine choices", async () => {

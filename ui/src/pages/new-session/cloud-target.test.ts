@@ -133,15 +133,15 @@ describe("cloud target menu", () => {
     expect(find("machine:small")?.getAttribute("aria-pressed")).toBe("true");
     suggested.click();
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("aws", true);
-    expect(onSelectOs).toHaveBeenCalledExactlyOnceWith("linux");
+    expect(onSelectOs).toHaveBeenCalledExactlyOnceWith("linux", "aws");
     update({ selectedId: "aws" });
     expect(find("os:linux")?.getAttribute("data-suggested")).toBeNull();
     expect(find("os:linux")?.getAttribute("aria-pressed")).toBe("true");
     onSelectOs.mockClear();
     find("machine:standard")!.click();
     find("os:windows")!.click();
-    expect(onSelectMachine).toHaveBeenCalledExactlyOnceWith("standard");
-    expect(onSelectOs).toHaveBeenCalledExactlyOnceWith("windows");
+    expect(onSelectMachine).toHaveBeenCalledExactlyOnceWith("standard", "aws");
+    expect(onSelectOs).toHaveBeenCalledExactlyOnceWith("windows", "aws");
     update({ selectedId: "aws", submitting: true });
     expect([...container.querySelectorAll("button")].every((button) => button.disabled)).toBe(true);
   });
