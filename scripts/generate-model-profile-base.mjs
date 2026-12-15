@@ -37,6 +37,11 @@ const profileSources = /** @type {const} */ ([
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  [
+    "XIAOMI_SPEECH",
+    "extensions/xiaomi/model-profiles/speech.yml",
+    { provider: "xiaomi", task: "speech-synthesis" },
+  ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
 ]);
