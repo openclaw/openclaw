@@ -133,7 +133,6 @@ it("surfaces held unproven claims, held fold cohorts, and refused completions wi
     task: "SECRET-REFUSED-TASK-7711",
     cleanup: "keep",
     createdAt: Date.now() - 1000,
-    endedAt: Date.now() - 500,
     execution: { status: "terminal", startedAt: Date.now() - 1000, endedAt: Date.now() - 500 },
     delivery: { status: "discarded" },
     suppressCompletionDelivery: true,
