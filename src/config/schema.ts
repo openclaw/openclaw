@@ -60,6 +60,7 @@ export type PluginUiMetadata = {
   id: string;
   name?: string;
   description?: string;
+  configArgvPaths?: readonly string[];
   configSecretInputPaths?: readonly string[];
   configGroups?: ConfigUiHint["groups"];
   configUiHints?: Record<string, PluginConfigUiHint>;

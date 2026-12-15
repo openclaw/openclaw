@@ -155,6 +155,102 @@ describe("configuration approval evidence", () => {
   });
 
   it.each([
+    ["acpx", "mcpServers.docs"],
+    ["acpx", "agents.custom"],
+    ["codex", "appServer"],
+    ["codex", "supervision.endpoints.review"],
+  ])("reviews bundled %s executable arguments at %s", (id, relativePath) => {
+    const path = `plugins.entries.${id}.config.${relativePath}`;
+    const executable = {
+      command: "/usr/bin/true",
+      args: ["--token", "synthetic-plugin-secret", "visible-argument"],
+    };
+    expect(configSet(path, executable)).toEqual({
+      description: `set config ${path} to ${JSON.stringify({
+        ...executable,
+        args: ["--token", "<redacted>", "visible-argument"],
+      })}`,
+    });
+    expect(configSet(`${path}.args[1]`, "synthetic-plugin-secret")).toEqual({
+      unavailable: true,
+      retry: "arguments",
+    });
+    expect(
+      describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.args[0]` }),
+    ).toEqual({
+      unavailable: true,
+      retry: "arguments",
+    });
+    expect(isSystemAgentSensitiveConfigValueImpl(path, executable)).toBe(true);
+  });
+
+  it("uses only the selected plugin owner's argv contract", () => {
+    const executableSchema = {
+      type: "object",
+      properties: {
+        command: { type: "string" },
+        args: { type: "array", items: { type: "string" } },
+      },
+    };
+    const configSchema = {
+      type: "object",
+      properties: {
+        workers: { type: "object", additionalProperties: executableSchema },
+        ordinary: executableSchema,
+      },
+    };
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "argv.proof",
+          origin: "bundled",
+          configSchema,
+          configContracts: { argvPaths: ["ordinary.args"] },
+        },
+        {
+          id: "argv.proof",
+          origin: "config",
+          configSchema,
+          configContracts: { argvPaths: ["workers.*.args"] },
+        },
+      ],
+    });
+    const executable = {
+      command: "/usr/bin/true",
+      args: ["--token", "synthetic-plugin-secret", "visible-argument"],
+    };
+    const config: OpenClawConfig = {
+      plugins: { entries: { "argv.proof": { config: { workers: { "with.dots": executable } } } } },
+    };
+    withPluginMetadataSnapshotScope(
+      snapshot,
+      () => {
+        setRuntimeConfigSnapshot(config, config);
+        const path = 'plugins.entries["argv.proof"].config.workers["with.dots"].args';
+        expect(configSet(path, executable.args)).toEqual({
+          description: `set config ${path} to ["--token","<redacted>","visible-argument"]\nCurrent command: "/usr/bin/true"`,
+        });
+        const ordinary = 'plugins.entries["argv.proof"].config.ordinary';
+        expect(configSet(ordinary, executable)).toEqual({
+          description: `set config ${ordinary} to ${JSON.stringify(executable)}`,
+        });
+      },
+      { config },
+    );
+  });
+
+  it("requires a complete string array for the Codex argument-string form", () => {
+    const path = "plugins.entries.codex.config.appServer";
+    for (const args of ["--token synthetic-plugin-secret", ["--token", null]]) {
+      expect(configSet(`${path}.args`, args)).toEqual({ unavailable: true, retry: "arguments" });
+      expect(configSet(path, { command: "/usr/bin/true", args })).toEqual({
+        unavailable: true,
+        retry: "arguments",
+      });
+    }
+  });
+
+  it.each([
     "mcp.servers.docs",
     "nodeHost.mcp.servers.docs",
     "security.installPolicy.exec",

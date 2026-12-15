@@ -279,6 +279,7 @@ export type PluginManifestSecretInputContracts = {
 };
 
 export type PluginManifestConfigContracts = {
+  argvPaths?: string[];
   compatibilityMigrationPaths?: string[];
   compatibilityRuntimePaths?: string[];
   dangerousFlags?: PluginManifestDangerousConfigFlag[];

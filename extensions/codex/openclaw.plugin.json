@@ -570,6 +570,7 @@
     }
   },
   "configContracts": {
+    "argvPaths": ["appServer.args", "supervision.endpoints.*.args"],
     "secretInputs": {
       "paths": [
         { "path": "appServer.authToken", "expected": "string" },

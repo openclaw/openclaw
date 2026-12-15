@@ -33,6 +33,19 @@ function deepSchema() {
 }
 
 describe("collectPluginSchemaMetadataCore", () => {
+  it.each([false, true])("keeps argv contracts on the selected owner (reverse=%s)", (reverse) => {
+    const registry = manifestRegistry(
+      { id: "runner", origin: "bundled", configContracts: { argvPaths: ["old.args"] } },
+      { id: "runner", origin: "config", configContracts: { argvPaths: ["workers.*.args"] } },
+    );
+    if (reverse) {
+      registry.plugins.reverse();
+    }
+    expect(collectPluginSchemaMetadataCore(registry)).toMatchObject([
+      { id: "runner", configArgvPaths: ["workers.*.args"] },
+    ]);
+  });
+
   it("preserves provider ownership and order independently of plugin origin selection", () => {
     const shared = { family: "shared" };
     const later = { family: "later" };

@@ -65,11 +65,20 @@ type SystemAgentConfigRedactionMetadata = {
   uiHints: ConfigUiHints;
   sensitiveHintPaths: readonly (readonly string[])[];
   wildcardHintPaths: readonly (readonly string[])[];
+  argvPaths: readonly (readonly string[])[];
   pluginIds: ReadonlySet<string>;
   channelIds: ReadonlySet<string>;
 };
 
 const SENSITIVE_CONFIG_CONTAINER_KEYS = new Set(["env", "headers"]);
+const CORE_ARGV_PATHS = [
+  ["mcp", "servers", "*", "args"],
+  ["nodeHost", "mcp", "servers", "*", "args"],
+  ["security", "installPolicy", "exec", "args"],
+  ["models", "providers", "*", "localService", "args"],
+  ["tools", "media", "models", "*", "args"],
+  ["tools", "links", "models", "*", "args"],
+] as const;
 function collectUiHintPaths(
   uiHints: ConfigUiHints,
   accept: (hint: ConfigUiHint, parts: readonly string[]) => boolean,
@@ -99,6 +108,7 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
       (hint) => hint.sensitive === true || hasSensitiveUrlHintTag(hint),
     ),
     wildcardHintPaths: collectUiHintPaths(schema.uiHints, (_hint, parts) => parts.includes("*")),
+    argvPaths: CORE_ARGV_PATHS,
     pluginIds: new Set(),
     channelIds: new Set(CHANNEL_IDS),
   };
@@ -135,6 +145,18 @@ function resolveMetadataConfigRedaction(
       (hint) => hint.sensitive === true || hasSensitiveUrlHintTag(hint),
     ),
     wildcardHintPaths: collectUiHintPaths(uiHints, (_hint, parts) => parts.includes("*")),
+    argvPaths: [
+      ...CORE_ARGV_PATHS,
+      ...plugins.flatMap((plugin) =>
+        (plugin.configArgvPaths ?? []).map((path) => [
+          "plugins",
+          "entries",
+          normalizePluginPolicyId(plugin.id),
+          "config",
+          ...path.split("."),
+        ]),
+      ),
+    ],
     pluginIds: new Set(
       plugins
         .filter((plugin) => plugin.configSchema !== undefined)
@@ -279,15 +301,11 @@ function matchesHintPath(pattern: readonly string[], path: readonly string[]): b
   );
 }
 
-function contextualArgsConfigPathKind(path: readonly string[]): "array" | "entry" | undefined {
-  for (const pattern of [
-    ["mcp", "servers", "*", "args"],
-    ["nodeHost", "mcp", "servers", "*", "args"],
-    ["security", "installPolicy", "exec", "args"],
-    ["models", "providers", "*", "localService", "args"],
-    ["tools", "media", "models", "*", "args"],
-    ["tools", "links", "models", "*", "args"],
-  ]) {
+function contextualArgsConfigPathKind(
+  path: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): "array" | "entry" | undefined {
+  for (const pattern of metadata.argvPaths) {
     if (matchesHintPath(pattern, path.slice(0, pattern.length))) {
       return path.length === pattern.length ? "array" : "entry";
     }
@@ -360,7 +378,7 @@ function hasSensitiveConfigValue(
   value: unknown,
   metadata: SystemAgentConfigRedactionMetadata,
 ): boolean {
-  const argvPath = contextualArgsConfigPathKind(path);
+  const argvPath = contextualArgsConfigPathKind(path, metadata);
   if (argvPath === "entry") {
     return true;
   }
@@ -526,7 +544,7 @@ export function describeSystemAgentConfigApproval(
       if (hasSensitiveConfigPathData(parts, metadata)) {
         return { unavailable: true };
       }
-      return contextualArgsConfigPathKind(parts) === "entry"
+      return contextualArgsConfigPathKind(parts, metadata) === "entry"
         ? { unavailable: true, retry: "arguments" }
         : { description: `remove config ${formatSystemAgentConfigReviewPath(operation.path)}` };
     } catch {
@@ -538,6 +556,7 @@ export function describeSystemAgentConfigApproval(
   }
   const metadata = resolveSystemAgentConfigRedactionMetadata();
   let unavailable = false;
+  let argumentsRequired = false;
   const project = (
     tokens: ConcreteConfigPathSegment[],
     value: unknown,
@@ -557,8 +576,11 @@ export function describeSystemAgentConfigApproval(
     const canonicalPath = configReviewHintPath(parts, metadata);
     const sensitive =
       inheritedSensitive || hint?.sensitive === true || isSensitiveConfigPath(canonicalPath);
-    if (contextualArgsConfigPathKind(parts) === "array") {
+    if (contextualArgsConfigPathKind(parts, metadata) === "array") {
       if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
+        if (parts[0] === "plugins" && parts[1] === "entries") {
+          argumentsRequired = true;
+        }
         return "<redacted>";
       }
       return redactConfigArgv(value).map((entry, index) => {
@@ -642,7 +664,7 @@ export function describeSystemAgentConfigApproval(
     return { unavailable: true };
   }
   const parts = tokens.map(String);
-  if (contextualArgsConfigPathKind(parts) === "entry") {
+  if (contextualArgsConfigPathKind(parts, metadata) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
   if (isPartialConfigSecretRefPath(tokens)) {
@@ -662,7 +684,7 @@ export function describeSystemAgentConfigApproval(
   const projected = project(tokens, value);
   const currentCommandPath = [...tokens.slice(0, -1), "command"];
   const currentCommand =
-    contextualArgsConfigPathKind(parts) === "array"
+    contextualArgsConfigPathKind(parts, metadata) === "array"
       ? getAtPath(
           getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(),
           currentCommandPath.map(String),
@@ -674,6 +696,9 @@ export function describeSystemAgentConfigApproval(
       : "";
   if (unavailable) {
     return { unavailable: true };
+  }
+  if (argumentsRequired) {
+    return { unavailable: true, retry: "arguments" };
   }
   if (operation.kind === "config-set-ref" && operation.secret !== undefined) {
     const provider = operation.provider

@@ -10,6 +10,7 @@ import { normalizeOptionalString } from "../../packages/normalization-core/src/s
 import {
   normalizeOptionalTrimmedStringList,
   normalizeTrimmedStringList,
+  normalizeUniqueTrimmedStringList,
 } from "../../packages/normalization-core/src/string-normalization.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import {
@@ -479,6 +480,13 @@ export function normalizeManifestConfigContracts(
   if (!isRecord(value)) {
     return undefined;
   }
+  const argvPaths = normalizeUniqueTrimmedStringList(value.argvPaths).filter((path) => {
+    const parts = path.split(".");
+    return (
+      parts.at(-1) === "args" &&
+      parts.every((part) => part.length > 0 && part.trim() === part && !isBlockedObjectKey(part))
+    );
+  });
   const compatibilityMigrationPaths = normalizeTrimmedStringList(value.compatibilityMigrationPaths);
   const compatibilityRuntimePaths = normalizeTrimmedStringList(value.compatibilityRuntimePaths);
   const rawSecretInputs = isRecord(value.secretInputs) ? value.secretInputs : undefined;
@@ -518,6 +526,7 @@ export function normalizeManifestConfigContracts(
       } satisfies PluginManifestSecretInputContracts)
     : undefined;
   const configContracts = {
+    ...(argvPaths.length > 0 ? { argvPaths } : {}),
     ...(compatibilityMigrationPaths.length > 0 ? { compatibilityMigrationPaths } : {}),
     ...(compatibilityRuntimePaths.length > 0 ? { compatibilityRuntimePaths } : {}),
     ...(dangerousFlags ? { dangerousFlags } : {}),

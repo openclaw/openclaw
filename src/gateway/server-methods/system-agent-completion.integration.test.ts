@@ -257,6 +257,39 @@ const cases: ConfigApprovalCase[] = [
       );
     },
   ),
+  ...(["apply", "deny", "replace-args", "partial-set", "string-args"] as const).map((kind) => {
+    const path = "plugins.entries.codex.config.appServer";
+    const server = { command: "/usr/bin/true", args: ["--token", "synthetic-plugin-original"] };
+    const initial: OpenClawConfig = {
+      plugins: { entries: { codex: { enabled: false, config: { appServer: server } } } },
+    };
+    const next = { ...server, args: ["--token", "synthetic-plugin-secret", "COMPLETE_PLUGIN_END"] };
+    const refused = kind === "partial-set" || kind === "string-args";
+    return fixedCase(
+      `Codex arguments: ${kind}`,
+      configSet(
+        kind === "partial-set"
+          ? `${path}.args[1]`
+          : kind === "replace-args" || kind === "string-args"
+            ? `${path}.args`
+            : path,
+        kind === "partial-set"
+          ? "synthetic-plugin-secret"
+          : kind === "string-args"
+            ? "--token synthetic-plugin-secret"
+            : kind === "replace-args"
+              ? next.args
+              : next,
+        initial,
+        {
+          outcome: refused ? "refuse" : kind === "deny" ? "deny" : "apply",
+          guidance: refused ? "complete updated args list" : undefined,
+          visible: refused ? undefined : ["/usr/bin/true", "COMPLETE_PLUGIN_END"],
+          hidden: ["synthetic-plugin-secret"],
+        },
+      ),
+    );
+  }),
   fixedCase("malformed structured input reaches the writer", {
     ...configSet(
       "mcp.servers.docs",
