@@ -615,7 +615,7 @@ it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
   },
 );
 
-it.for(["preflight", "started"] as const)(
+it.for(["preflight", "launch", "submitted", "started"] as const)(
   "settles rejected CLI chat work without metering preflight: %s",
   { timeout: 120_000 },
   async (failure, { signal }) => {
@@ -631,7 +631,9 @@ it.for(["preflight", "started"] as const)(
         let firstTurn = true;
         await fs.writeFile(
           script,
-          'require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Working."})+"\\n", () => process.exit(17)); });',
+          failure === "submitted"
+            ? 'require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => process.exit(17));'
+            : 'require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Working."})+"\\n", () => process.exit(17)); });',
         );
         cliBackends.setDepsForTest({
           resolvePluginSetupCliBackend: () => undefined,
@@ -652,7 +654,20 @@ it.for(["preflight", "started"] as const)(
                 if (firstTurn && failure === "preflight") {
                   throw new Error("Synthetic preflight refusal");
                 }
-                return { toolAvailabilityEnforced: true };
+                return {
+                  toolAvailabilityEnforced: true,
+                  ...(failure === "launch"
+                    ? {
+                        async *execute() {
+                          if (firstTurn) {
+                            throw new Error("Synthetic plugin refusal before launching");
+                          }
+                          yield { type: "message", role: "assistant", content: "Done." };
+                          yield { type: "result", status: "success", stats: { total_tokens: 0 } };
+                        },
+                      }
+                    : {}),
+                };
               },
               toolAvailabilityEnforcement: "prepare-execution",
             },
@@ -721,10 +736,10 @@ it.for(["preflight", "started"] as const)(
               () => true,
               () => false,
             ),
-          ).toBe(failure === "started");
+          ).toBe(failure === "started" || failure === "submitted");
           expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
             id: goal.id,
-            status: failure === "started" ? "usage_limited" : "active",
+            status: failure === "started" || failure === "submitted" ? "usage_limited" : "active",
             tokensUsed: 0,
           });
           firstTurn = false;
@@ -735,7 +750,7 @@ it.for(["preflight", "started"] as const)(
           await chat();
           expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
             id: goal.id,
-            status: failure === "started" ? "usage_limited" : "active",
+            status: failure === "started" || failure === "submitted" ? "usage_limited" : "active",
             tokensUsed: 0,
           });
         } finally {

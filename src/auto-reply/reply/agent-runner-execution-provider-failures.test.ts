@@ -142,6 +142,105 @@ function createOpenAiServiceUnavailableError() {
 
 describe("executeAgentTurn: provider failures", () => {
   it.each([false, true])(
+    "retains missing usage from a discarded returned failure: %s",
+    async (started) => {
+      const followupRun = createFollowupRun();
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "Synthetic returned failure", isError: true }],
+        meta: {
+          durationMs: 1,
+          providerStarted: started,
+          error: {
+            kind: "context_overflow",
+            message: "prompt is too long: 250000 tokens > 200000 maximum",
+          },
+          agentMeta: {
+            sessionId: followupRun.run.sessionId,
+            provider: followupRun.run.provider,
+            model: followupRun.run.model,
+            agentHarnessId: "openclaw",
+          },
+        },
+      });
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "Recovered reply" }],
+        meta: {
+          durationMs: 1,
+          providerStarted: true,
+          agentMeta: {
+            sessionId: followupRun.run.sessionId,
+            provider: followupRun.run.provider,
+            model: followupRun.run.model,
+            agentHarnessId: "openclaw",
+            usage: { input: 10, output: 2 },
+          },
+        },
+      });
+      state.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: FallbackRunnerParams) => {
+          const options = initialFallbackAttemptOptions(params);
+          const failed = await params.run(followupRun.run.provider, followupRun.run.model, options);
+          expect(failed).toMatchObject({
+            result: { meta: { error: { kind: "context_overflow" } } },
+          });
+          return runFallbackCandidate(
+            params,
+            followupRun.run.provider,
+            followupRun.run.model,
+            options,
+          );
+        },
+      );
+      const execute = await getRawExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(result.outcome.kind).toBe("settled");
+      expect(
+        "goalUsageUnavailable" in result.outcome ? result.outcome.goalUsageUnavailable : undefined,
+      ).toBe(started ? true : undefined);
+    },
+  );
+
+  it.each(["context_overflow", "role_ordering"] as const)(
+    "retains missing usage when returned %s becomes a rejected turn",
+    async (kind) => {
+      state.isContextOverflowErrorMock.mockReturnValue(kind === "context_overflow");
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "Synthetic returned failure", isError: true }],
+        meta: {
+          durationMs: 1,
+          providerStarted: true,
+          error: {
+            kind,
+            message:
+              kind === "context_overflow"
+                ? "prompt is too long: 250000 tokens > 200000 maximum"
+                : "invalid message role order",
+          },
+        },
+      });
+      const execute = await getRawExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams());
+      expect(result.outcome.kind).toBe("rejected");
+      expect(
+        "goalUsageUnavailable" in result.outcome ? result.outcome.goalUsageUnavailable : undefined,
+      ).toBe(true);
+    },
+  );
+
+  it("does not treat a CLI launch-attempt marker as confirmed work", async () => {
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "process_spawned" });
+      throw new Error("Synthetic launch refused before process creation");
+    });
+    const execute = await getRawExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams());
+    expect(result.outcome.kind).toBe("rejected");
+    expect(
+      "goalUsageUnavailable" in result.outcome ? result.outcome.goalUsageUnavailable : undefined,
+    ).toBeUndefined();
+  });
+
+  it.each([false, true])(
     "carries only started-work gaps across a successful retry: %s",
     async (started) => {
       const followupRun = createFollowupRun();
@@ -208,7 +307,9 @@ describe("executeAgentTurn: provider failures", () => {
       expect(result.outcome.kind).toBe("rejected");
       expect(
         "goalUsageUnavailable" in result.outcome ? result.outcome.goalUsageUnavailable : undefined,
-      ).toBe(phase && phase !== "before_agent_reply" ? true : undefined);
+      ).toBe(
+        phase && phase !== "before_agent_reply" && phase !== "process_spawned" ? true : undefined,
+      );
     },
   );
 

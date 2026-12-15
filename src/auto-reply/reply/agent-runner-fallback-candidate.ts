@@ -4,6 +4,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -283,12 +284,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           (info) => {
             if (
               (useCliExecution || candidateAgentRuntime === "openclaw") &&
-              [
-                "process_spawned",
-                "model_call_started",
-                "tool_execution_started",
-                "assistant_output_started",
-              ].includes(info.phase)
+              ["model_call_started", "tool_execution_started", "assistant_output_started"].includes(
+                info.phase,
+              )
             ) {
               meteredWorkStarted = true;
             }
@@ -433,6 +431,18 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             });
             params.state.maintenanceAuthProfile = candidate.maintenanceAuthProfile;
             result = candidate.result;
+          }
+          if (
+            (useCliExecution || candidateAgentRuntime === "openclaw") &&
+            result.meta.providerStarted !== false &&
+            (meteredWorkStarted || result.meta.providerStarted === true) &&
+            resolveSettledSessionGoalTokens(
+              useCliExecution
+                ? result.meta.agentMeta?.diagnosticUsage
+                : result.meta.agentMeta?.usage,
+            ) === undefined
+          ) {
+            params.state.goalUsageUnavailable = true;
           }
           if (
             result.meta.agentMeta &&

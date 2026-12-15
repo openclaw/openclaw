@@ -513,7 +513,15 @@ export async function executeCliProcess(params: {
           supervisor.spawn({
             prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
             prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
-            onInputSubmitted: onLaunch,
+            onInputSubmitted: () => {
+              onLaunch?.();
+              runParams.onExecutionPhase?.({
+                phase: "model_call_started",
+                provider: runParams.provider,
+                model: context.modelId,
+                backend: context.backendResolved.id,
+              });
+            },
             assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,
             scopeKey,
