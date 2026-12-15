@@ -621,34 +621,38 @@ it("publishes a recovered assessment and commits done without retrying a superse
     const sessionId = "watched-session";
     const realNow = Date.now.bind(Date);
     let elapsed = 0;
-    using clockOverride = vi.spyOn(Date, "now").mockImplementation(() => realNow() + elapsed);
+    await using resources = new AsyncDisposableStack();
+    resources.use(vi.spyOn(Date, "now").mockImplementation(() => realNow() + elapsed));
     const callModel = model.defaultCompleteModel;
-    using complete = vi.spyOn(model, "defaultCompleteModel").mockImplementation(async (input) => {
-      try {
-        return await callModel(input);
-      } catch (error) {
-        // Expire only the observer interval, after the real admission attempt settles.
-        if (error instanceof PreparedModelRuntimePublicationSupersededError) {
-          elapsed += 12_000;
+    const complete = resources.use(
+      vi.spyOn(model, "defaultCompleteModel").mockImplementation(async (input) => {
+        try {
+          return await callModel(input);
+        } catch (error) {
+          // Expire only the observer interval, after the real admission attempt settles.
+          if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+            elapsed += 12_000;
+          }
+          throw error;
         }
-        throw error;
-      }
-    });
-    using sequenceCleanup = { [Symbol.dispose]: resetSessionObserverEventSequence };
+      }),
+    );
+    resources.defer(resetSessionObserverEventSequence);
     const requests: { route: string; assessment: number }[] = [];
-    await using provider = await observerProvider(state, signal, (route) => {
-      requests.push({ route, assessment: complete.mock.calls.length });
-    });
-    await using runtimeCleanup = { [Symbol.asyncDispose]: closePreparedModelRuntimeSnapshots };
+    const provider = resources.use(
+      await observerProvider(state, signal, (route) => {
+        requests.push({ route, assessment: complete.mock.calls.length });
+      }),
+    );
+    resources.defer(closePreparedModelRuntimeSnapshots);
     const { config, digest } = provider;
     await state.writeConfig(config);
     await captureRuntimeConfigAsyncReader()();
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: Date.now() });
 
     const publish = publication.publishModelRuntimeSnapshot;
-    using publicationSpy = vi
-      .spyOn(publication, "publishModelRuntimeSnapshot")
-      .mockImplementation((...args) => {
+    resources.use(
+      vi.spyOn(publication, "publishModelRuntimeSnapshot").mockImplementation((...args) => {
         const pending = publish(...args);
         const assessment = complete.mock.calls.length;
         if (
@@ -660,10 +664,11 @@ it("publishes a recovered assessment and commits done without retrying a superse
           });
         }
         return pending;
-      });
+      }),
+    );
     const outcome = createDeferred<"committed" | "stopped">();
-    using commitSubscription = {
-      [Symbol.dispose]: sessionChanges.subscribe((change) => {
+    resources.defer(
+      sessionChanges.subscribe((change) => {
         if (
           "sessionKey" in change &&
           change.agentId === scope.agentId &&
@@ -673,11 +678,11 @@ it("publishes a recovered assessment and commits done without retrying a superse
           outcome.resolve("committed");
         }
       }),
-    };
+    );
     setLoggerOverride({ level: "warn", consoleLevel: "silent", file: state.path("observer.log") });
-    using loggingCleanup = { [Symbol.dispose]: () => setLoggerOverride(null) };
-    using warningSubscription = {
-      [Symbol.dispose]: onInternalDiagnosticEvent(
+    resources.defer(() => setLoggerOverride(null));
+    resources.defer(
+      onInternalDiagnosticEvent(
         (record) => {
           if (
             record.type === "log.record" &&
@@ -689,7 +694,7 @@ it("publishes a recovered assessment and commits done without retrying a superse
         },
         { include: ["log.record"] },
       ),
-    };
+    );
     const subscribers = createSessionMessageSubscriberRegistry();
     subscribers.subscribe("viewer", scope.sessionKey)?.commit();
     const broadcast = vi.fn();
@@ -698,7 +703,7 @@ it("publishes a recovered assessment and commits done without retrying a superse
       subscribers,
       broadcastToConnIds: broadcast,
     });
-    await using observerCleanup = { [Symbol.asyncDispose]: observer.disposeAsync };
+    resources.defer(observer.disposeAsync);
     observer.setConnectionVisibility("viewer", true);
     const emit = (stream: string, data: Record<string, unknown>) =>
       observer.handleEventAsync(event({ ...scope, runId, stream, data }));
@@ -721,8 +726,11 @@ it("publishes a recovered assessment and commits done without retrying a superse
       new Set(["viewer"]),
       expect.anything(),
     );
-    const { path } = openOpenClawAgentDatabase({ agentId: scope.agentId, env: state.env });
-    using peer = new DatabaseSync(path, { readOnly: true });
+    const { path: databasePath } = openOpenClawAgentDatabase({
+      agentId: scope.agentId,
+      env: state.env,
+    });
+    const peer = resources.use(new DatabaseSync(databasePath, { readOnly: true }));
     const readDigest = peer.prepare(
       "SELECT json_extract(entry_json, '$.observerDigest') AS digest FROM session_nodes WHERE session_key = ?",
     );
@@ -766,8 +774,9 @@ it("stops assessing a watched run after the first real owner-role refusal", asyn
     const scope = { agentId: "main", sessionKey: "agent:main:owner-denied" };
     const runId = "owner-denied-run";
     const requests = vi.fn();
-    await using provider = await observerProvider(state, signal, requests);
-    await using runtimeCleanup = { [Symbol.asyncDispose]: closePreparedModelRuntimeSnapshots };
+    await using resources = new AsyncDisposableStack();
+    const provider = resources.use(await observerProvider(state, signal, requests));
+    resources.defer(closePreparedModelRuntimeSnapshots);
     const config: OpenClawConfig = {
       ...provider.config,
       gateway: {
@@ -794,15 +803,16 @@ it("stops assessing a watched run after the first real owner-role refusal", asyn
 
     const makeAssessment = completion.createSessionObserverCompletion;
     const assess = vi.fn<ReturnType<typeof makeAssessment>>();
-    using assessmentSpy = vi
-      .spyOn(completion, "createSessionObserverCompletion")
-      .mockImplementation((params) => assess.mockImplementation(makeAssessment(params)));
-    using modelCalls = vi.spyOn(model, "defaultCompleteModel");
+    resources.use(
+      vi
+        .spyOn(completion, "createSessionObserverCompletion")
+        .mockImplementation((params) => assess.mockImplementation(makeAssessment(params))),
+    );
+    const modelCalls = resources.use(vi.spyOn(model, "defaultCompleteModel"));
     const makeWork = observerWork.createSessionObserverWork;
     const pending: Promise<unknown>[] = [];
-    using workSpy = vi
-      .spyOn(observerWork, "createSessionObserverWork")
-      .mockImplementation((params) => {
+    resources.use(
+      vi.spyOn(observerWork, "createSessionObserverWork").mockImplementation((params) => {
         const work = makeWork(params);
         const background = work.background;
         work.background = (run) =>
@@ -812,7 +822,8 @@ it("stops assessing a watched run after the first real owner-role refusal", asyn
             return result;
           });
         return work;
-      });
+      }),
+    );
     const settle = async () => {
       while (pending.length) {
         await withinTest(Promise.all(pending.splice(0)), signal);
@@ -825,8 +836,8 @@ it("stops assessing a watched run after the first real owner-role refusal", asyn
       subscribers,
       broadcastToConnIds: vi.fn(),
     });
-    await using observerCleanup = { [Symbol.asyncDispose]: observer.disposeAsync };
-    using sequenceCleanup = { [Symbol.dispose]: resetSessionObserverEventSequence };
+    resources.defer(observer.disposeAsync);
+    resources.defer(resetSessionObserverEventSequence);
     observer.setConnectionVisibility("viewer", true);
     const emit = (stream: string, data: Record<string, unknown>) =>
       observer.handleEventAsync(event({ ...scope, runId, stream, data }));
@@ -841,7 +852,9 @@ it("stops assessing a watched run after the first real owner-role refusal", asyn
     };
     await emit("lifecycle", { phase: "start", startedAt: Date.now() - 60_000 });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    using timerCleanup = { [Symbol.dispose]: () => vi.useRealTimers() };
+    resources.defer(() => {
+      vi.useRealTimers();
+    });
     await notes(0);
     await settle();
     expect(assess.mock.settledResults).toEqual([
