@@ -92,10 +92,10 @@ describe("chat composer steering queue", () => {
     );
     expect(preview.textContent).toBe("@Alex check PR Review, not `$review-pr`, $unknown, or @Alex");
 
-    const slashQueue = renderQueue({
+    const { container: slashContainer } = renderQueue({
       queue: [waiting("b", 2, { text: "  /review-pr fix $review-pr  " })],
     });
-    const slashPreview = find(slashQueue, "text")!;
+    const slashPreview = find(slashContainer, "text")!;
     expect(slashPreview.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
     expect(slashPreview.textContent).toBe("PR Review fix $review-pr");
   });
