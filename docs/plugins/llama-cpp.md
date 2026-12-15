@@ -291,8 +291,9 @@ Native OpenClaw clients need no change.
 
 If you already use a trusted browser app, set `LLAMA_ARG_CORS_ORIGINS` in the
 environment of the Gateway that launches the server to the app's exact origin,
-for example `http://localhost:4000`. Restart the managed server so it inherits
-the setting. If you already set `--cors-origins` in the launch arguments,
+for example `http://localhost:4000`. Restart the Gateway so it picks up the new service
+environment. Then restart any still-running managed server so the new child
+inherits the setting. If you already set `--cors-origins` in the launch arguments,
 edit that option instead: it takes precedence over the environment. Allow only
 origins you trust with the local server. Avoid the wildcard `*`.
 

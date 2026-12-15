@@ -95,6 +95,8 @@ describe("saved managed server launch policy", () => {
       for (const policy of [
         "[*]\ncors-origins = http://localhost:4000",
         "[default]\nhost = 0.0.0.0",
+        "[default]\nhost = 0.0.0.0\nLLAMA_ARG_HOST = 127.0.0.1",
+        "[default]\nLLAMA_ARG_HOST = 127.0.0.1\nhost = 0.0.0.0",
         "LLAMA_ARG_CORS_ORIGINS = http://localhost:4000",
       ]) {
         writeFileSync(file, policy);
@@ -102,6 +104,7 @@ describe("saved managed server launch policy", () => {
       }
       for (const policy of [
         "[model]\nhost = 0.0.0.0",
+        "[*]\nhost = 127.0.0.1\nLLAMA_ARG_HOST = 0.0.0.0",
         "[default]\ncors-origins = http://localhost:4000\n[default]\nport = 19432",
         "[*]\nhost = 0.0.0.0\n[*]\nport = 19432",
       ]) {

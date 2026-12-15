@@ -86,6 +86,7 @@ export type BundledProviderPolicySurface = ProviderPolicySurface & {
     command: string;
     args: string[];
     getEnv: (name: string) => string | undefined;
+    useLoopbackHealth?: (listeners: string[]) => void;
     cwd?: string;
   }) => string[];
   projectRealtimeVoicePublicProjection?: (

@@ -43,6 +43,7 @@ type LaunchContext = {
   command: string;
   args: string[];
   cwd?: string;
+  useLoopbackHealth?: (listeners: string[]) => void;
   getEnv: (name: string) => string | undefined;
 };
 
@@ -71,7 +72,7 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       continue;
     }
     let section = "default";
-    type Policy = { host?: string; explicit?: boolean };
+    type Policy = { envHost?: string; host?: string; explicit?: boolean };
     const sections: Record<"default" | "*", Policy> = { default: {}, "*": {} };
     for (const raw of readFileSync(file, "utf8").split(/[\r\n]/u)) {
       const line = raw.split(/[;#]/u, 1)[0]?.trim() ?? "";
@@ -93,13 +94,19 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       if (key === "cors-origins" || key === "LLAMA_ARG_CORS_ORIGINS") {
         sections[section].explicit = true;
       } else if (key === "host" || key === "LLAMA_ARG_HOST") {
-        sections[section].host = line.slice(index + 1).trim();
+        // b12774 iterates sorted keys, so host wins over LLAMA_ARG_HOST in either file order.
+        sections[section][key === "host" ? "host" : "envHost"] = line.slice(index + 1).trim();
       }
     }
     if (sections.default.explicit || sections["*"].explicit) {
       return { explicit: true };
     }
-    host = sections.default.host ?? sections["*"].host ?? host;
+    host =
+      sections.default.host ??
+      sections.default.envHost ??
+      sections["*"].host ??
+      sections["*"].envHost ??
+      host;
   }
   return { explicit: false, host };
 }
@@ -151,7 +158,9 @@ export function resolveLocalServiceArgs(ctx: LaunchContext): string[] {
     }
   }
   const hosts = listeners(host);
-  return hosts.length > 0 && hosts.every((listener) => isLoopbackHost(listener))
-    ? [...args, "--cors-origins", "localhost"]
-    : args;
+  if (!hosts.length || !hosts.every((listener) => isLoopbackHost(listener))) {
+    return args;
+  }
+  ctx.useLoopbackHealth?.(hosts);
+  return [...args, "--cors-origins", "localhost"];
 }
