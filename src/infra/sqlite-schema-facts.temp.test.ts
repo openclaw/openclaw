@@ -28,6 +28,11 @@ const temporaryObjects = {
         /* END; */ SELECT 1;
         END;`,
   view: "CREATE TEMP VIEW IF NOT EXISTS local_observer AS SELECT id FROM original;",
+  "qualified view": "CREATE VIEW temp.local_observer AS SELECT id FROM original;",
+  "quoted qualified view":
+    'CREATE VIEW IF NOT EXISTS "TeMp"."local_observer" AS SELECT id FROM original;',
+  "view batch": `CREATE TEMP VIEW local_observer AS SELECT id FROM original;
+    CREATE TEMP VIEW second_observer AS SELECT id FROM original;`,
 };
 
 it.each([
@@ -35,6 +40,12 @@ it.each([
   ["trigger", true],
   ["view", false],
   ["view", true],
+  ["qualified view", false],
+  ["qualified view", true],
+  ["quoted qualified view", false],
+  ["quoted qualified view", true],
+  ["view batch", false],
+  ["view batch", true],
 ] as const)(
   "keeps TEMP %s admission local without hiding subsequent main DDL: %s",
   (kind, mainDdl) => {
@@ -52,8 +63,14 @@ it.each([
     expect(mainDdl ? nextRevision > revision : nextRevision === revision).toBe(true);
     expect(after === before).toBe(!mainDdl);
     expect(tableExists(sibling, "published_after_trigger")).toBe(mainDdl);
-    const objects = writer.prepare("SELECT name FROM temp.sqlite_schema WHERE type=?");
-    expect(objects.all(kind)).toEqual([{ name: "local_observer" }]);
+    const objects = writer.prepare(
+      "SELECT name FROM temp.sqlite_schema WHERE type=? ORDER BY name",
+    );
+    const names =
+      kind === "view batch" ? ["local_observer", "second_observer"] : ["local_observer"];
+    expect(objects.all(kind === "trigger" ? "trigger" : "view")).toEqual(
+      names.map((name) => ({ name })),
+    );
   },
 );
 

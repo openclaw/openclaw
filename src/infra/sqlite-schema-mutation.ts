@@ -55,26 +55,40 @@ function changesSchema(sql: string): boolean {
 
 function createsOnlyTemporaryObject(sql: string): boolean {
   let remaining = normalizeSqlWhitespace(sql);
-  const kind = /^\s*CREATE\s+(?:TEMP|TEMPORARY)\s+(TABLE|TRIGGER|VIEW)\b/iu
-    .exec(remaining)?.[1]
-    ?.toUpperCase();
-  if (!kind) {
-    return false;
-  }
-  let end = findSqlCharacter(remaining, ";");
-  if (kind !== "TRIGGER") {
-    return end < 0 || remaining.slice(end + 1).trim() === "";
-  }
-  // Trigger steps end with semicolons; CASE END stays within its statement.
-  while (end >= 0) {
-    remaining = remaining.slice(end + 1).trim();
-    end = findSqlCharacter(remaining, ";");
-    const step = (end < 0 ? remaining : remaining.slice(0, end)).trim();
-    if (/^END$/iu.test(step)) {
-      return end < 0 || remaining.slice(end + 1).trim() === "";
+  while (remaining) {
+    const kind = /^\s*CREATE\s+(?:TEMP|TEMPORARY)\s+(TABLE|TRIGGER|VIEW)\b/iu
+      .exec(remaining)?.[1]
+      ?.toUpperCase();
+    if (
+      !kind &&
+      !/^\s*CREATE\s+VIEW(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:temp|"temp"|`temp`|\[temp\])\s*\./iu.test(
+        remaining,
+      )
+    ) {
+      return false;
     }
+    let end = findSqlCharacter(remaining, ";");
+    if (kind === "TRIGGER") {
+      let closed = false;
+      while (end >= 0) {
+        remaining = remaining.slice(end + 1).trim();
+        end = findSqlCharacter(remaining, ";");
+        const step = (end < 0 ? remaining : remaining.slice(0, end)).trim();
+        if (/^END$/iu.test(step)) {
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) {
+        return false;
+      }
+    }
+    if (end < 0) {
+      return true;
+    }
+    remaining = remaining.slice(end + 1).trim();
   }
-  return false;
+  return true;
 }
 
 function changesOnlyTemporaryTable(sql: string): boolean {
