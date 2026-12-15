@@ -28,6 +28,11 @@ const profileSources = /** @type {const} */ ([
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
+  [
+    "MICROSOFT_SPEECH",
+    "extensions/microsoft/model-profiles/speech.yml",
+    { provider: "microsoft", task: "speech-synthesis" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
