@@ -102,7 +102,16 @@ it(
       idempotencyKey: randomUUID(),
     });
     await withinTest(receivedThird.promise, signal);
-    expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+    const activeWork = await waitForGatewayActiveWork(30_000);
+    expect(
+      activeWork.drained,
+      JSON.stringify({
+        activeWork,
+        samples,
+        errors: errors.map(String),
+        goal: loadSessionEntry(scope)?.goal,
+      }),
+    ).toBe(true);
     expect(errors).toEqual([]);
     expect(samples).toEqual([0, 45_000, 90_000]);
     expect(loadSessionEntry(scope)).toMatchObject({

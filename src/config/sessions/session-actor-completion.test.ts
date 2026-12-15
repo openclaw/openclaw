@@ -290,32 +290,50 @@ it("keeps committed Goal usage across actor restart without recharging a replay"
   });
 });
 
-it("does not recharge a resumed Goal budget when an old settlement is replayed", async () => {
-  await withActor(async (f) => {
-    const entry = f.nativeEntry()!;
-    const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 100 }, 1);
-    f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
-    const admitted = captureSessionGoalBudget(goal)!;
-    const reducers: SessionActorReducer[] = [
-      { kind: "goal-usage", admitted, tokens: 100, updatedAt: 2 },
-    ];
-    const command = completion(f, "first-budget-settlement", { reducers });
-    await f.prepare(command);
-    expect(f.mutate(command)).toMatchObject({ kind: "committed" });
-    expect(f.read().entry?.goal).toMatchObject({ status: "budget_limited", tokensUsed: 100 });
-    const resumed = buildUpdatedSessionGoalStatus(f.nativeEntry()!, { status: "active" }, 3);
-    f.patchEntry({
-      selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
-      sessionKey: f.target.sessionKey,
-      operation: { kind: "fields", patch: { goal: resumed } },
-      operationLabel: "session-entry.patch",
-      validateCanonicalKeys: false,
-      preserveActivity: true,
+it.each([
+  { tokens: 100, intervening: undefined, limited: "budget_limited" },
+  { tokens: undefined, intervening: "paused", limited: "usage_limited" },
+  { tokens: undefined, intervening: "complete", limited: "usage_limited" },
+] as const)(
+  "does not replay a limited budget after Resume ($limited, $intervening)",
+  async ({ tokens, intervening, limited }) => {
+    await withActor(async (f) => {
+      const entry = f.nativeEntry()!;
+      const goal = buildCreatedSessionGoal(
+        entry,
+        { objective: "Index poems", tokenBudget: 100 },
+        1,
+      );
+      f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
+      const admitted = captureSessionGoalBudget(goal)!;
+      const reducers: SessionActorReducer[] = [
+        { kind: "goal-usage", admitted, tokens, updatedAt: 2 },
+      ];
+      const command = completion(f, "first-budget-settlement", { reducers });
+      await f.prepare(command);
+      expect(f.mutate(command)).toMatchObject({ kind: "committed" });
+      expect(f.read().entry?.goal).toMatchObject({ status: limited, tokensUsed: tokens ?? 0 });
+      const limitedEntry = f.nativeEntry()!;
+      const resumable = intervening
+        ? {
+            ...limitedEntry,
+            goal: buildUpdatedSessionGoalStatus(limitedEntry, { status: intervening }, 3),
+          }
+        : limitedEntry;
+      const resumed = buildUpdatedSessionGoalStatus(resumable, { status: "active" }, 4);
+      f.patchEntry({
+        selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
+        sessionKey: f.target.sessionKey,
+        operation: { kind: "fields", patch: { goal: resumed } },
+        operationLabel: "session-entry.patch",
+        validateCanonicalKeys: false,
+        preserveActivity: true,
+      });
+      f.restartActor();
+      const replay = completion(f, "old-budget-settlement-retry", { reducers });
+      await f.prepare(replay);
+      expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
+      expect(f.read().entry?.goal).toMatchObject({ id: goal.id, status: "active", tokensUsed: 0 });
     });
-    f.restartActor();
-    const replay = completion(f, "old-budget-settlement-retry", { reducers });
-    await f.prepare(replay);
-    expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
-    expect(f.read().entry?.goal).toMatchObject({ id: goal.id, status: "active", tokensUsed: 0 });
-  });
-});
+  },
+);

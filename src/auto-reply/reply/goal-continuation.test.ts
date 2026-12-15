@@ -231,10 +231,11 @@ describe("Goal continuation eligibility", () => {
     expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
     expect(current.goal!.status).toBe("active");
   });
-  it("does not start an unmetered CLI successor for a budgeted Goal", async () => {
+  it("does not start a CLI successor after settlement limits the Goal", async () => {
     const f = fixture();
     const current = entry();
     current.goal!.tokenBudget = 50;
+    current.goal!.status = "usage_limited";
     vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
     f.params.result = {
       ...normal,
@@ -242,6 +243,18 @@ describe("Goal continuation eligibility", () => {
     };
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+  it("starts the first continuation for a Goal created during an unmetered CLI fallback", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: true } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
   });
   it("continues a budgeted Goal after a CLI turn that reports usage", async () => {
     const f = fixture();

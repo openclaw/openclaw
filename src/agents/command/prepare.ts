@@ -457,13 +457,10 @@ export async function prepareAgentCommandExecution(
         guard: { assertHost: assertAcpPreparationCurrent },
       });
       const runId = opts.runId?.trim() || sessionId;
-      const goalBudget = captureSessionGoalBudget(sessionEntryRaw?.goal);
       const admittedGoalBudget =
-        goalBudget && sessionKey
-          ? (
-              await import("../../auto-reply/reply/goal-continuation.js")
-            ).readAdmittedGoalCommandBudget(runId, sessionKey, goalBudget)
-          : undefined;
+        opts.sessionEffects === "internal" || opts.bootstrapContextRunKind === "cron"
+          ? undefined
+          : captureSessionGoalBudget(sessionEntryRaw?.goal);
       let promptMessage = message;
       if (!isRawModelRun && (message.includes("$") || message.trimStart().startsWith("/"))) {
         const {

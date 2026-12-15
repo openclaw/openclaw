@@ -2,11 +2,7 @@ import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import {
-  accountSessionGoalUsage,
-  resolveSettledSessionGoalTokens,
-  type SessionGoalBudgetAdmission,
-} from "../../config/sessions/goals-transitions.js";
+import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
@@ -397,13 +393,6 @@ async function maybeContinueGoal(
   if (!goal || (parkedGoalId && goal.id !== parkedGoalId) || !isSourceCurrent(params)) {
     return false;
   }
-  if (
-    goal.tokenBudget !== undefined &&
-    result.meta.executionTrace?.runner === "cli" &&
-    resolveSettledSessionGoalTokens(result.meta.agentMeta?.usage) === undefined
-  ) {
-    return false;
-  }
   if (!endedWithNothingPending(result) || (await hasPendingWork(params))) {
     if (isSourceCurrent(params)) {
       parkGoal(params, goal.id);
@@ -444,18 +433,6 @@ async function maybeContinueGoal(
     },
     drain,
   );
-}
-
-export function readAdmittedGoalCommandBudget(
-  runId: string,
-  sessionKey: string,
-  admitted: SessionGoalBudgetAdmission | undefined,
-): SessionGoalBudgetAdmission | undefined {
-  return admitted &&
-    parkedGoals.get(sessionKey)?.goalId === admitted.id &&
-    resultRuns.has(JSON.stringify([sessionKey, runId]))
-    ? admitted
-    : undefined;
 }
 
 export function recordGoalCommandSettlement(

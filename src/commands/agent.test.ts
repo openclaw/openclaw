@@ -35,12 +35,14 @@ import {
   readAgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import * as runtimeSnapshotModule from "../config/runtime-snapshot.js";
+import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js";
 import {
   listSessionEntriesCore,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import {
   addSessionMember,
@@ -411,6 +413,49 @@ beforeEach(() => {
 });
 
 describe("agentCommand", () => {
+  it.for(["openclaw", "cli", "internal"] as const)(
+    "meters an existing Goal for a visible direct %s command",
+    async (kind, { store, cfg: _cfg }) => {
+      await useRealCommandSessionPersistence();
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "direct-goal", updatedAt: Date.now() };
+      const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
+      await seedSession(store, sessionKey, { ...entry, goal });
+      const runId = "direct-goal-writer";
+      // Model execution is mocked; retain its real writer-claim contract for settlement.
+      await applySessionEntryOperation(
+        { storePath: store, sessionKey },
+        { kind: "writer-claim", expected: { sessionId: entry.sessionId }, runId },
+        { skipMaintenance: true, preserveActivity: true },
+      );
+      const result = createDefaultAgentResult({ sessionId: entry.sessionId });
+      vi.mocked(runEmbeddedAgent).mockResolvedValueOnce({
+        ...result,
+        meta: {
+          ...result.meta,
+          agentMeta: {
+            ...result.meta.agentMeta,
+            agentHarnessId: kind === "cli" ? undefined : "openclaw",
+            usage: { input: 40, output: 5 },
+          },
+          ...(kind === "cli"
+            ? { executionTrace: { runner: "cli" as const, fallbackUsed: false } }
+            : {}),
+        },
+      });
+      await runCommand({
+        sessionKey,
+        runId,
+        ...(kind === "internal" ? { sessionEffects: "internal" as const } : {}),
+      });
+      expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
+        id: goal.id,
+        tokensUsed: kind === "internal" ? 0 : 45,
+        status: kind === "internal" ? "active" : "budget_limited",
+      });
+    },
+  );
+
   it("delivers a real local Gateway tool result through the normal CLI admission", async ({
     cfg: _cfg,
   }) => {

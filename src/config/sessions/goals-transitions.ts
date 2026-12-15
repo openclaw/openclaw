@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { toDiagnosticUsage, type NormalizedUsage } from "../../agents/usage.js";
+import type { NormalizedUsage } from "../../agents/usage.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
 
@@ -85,8 +85,19 @@ export function resolveSettledSessionGoalTokens(
   if (!usage || usage.usageReport?.state === "unavailable") {
     return undefined;
   }
-  const total = toDiagnosticUsage(usage).total;
-  return total > 0 || usage.usageReport?.state === "available" ? total : undefined;
+  const components = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].map(
+    normalizeTokenCount,
+  );
+  const reportedTotal = normalizeTokenCount(usage.total);
+  const total = Math.max(
+    reportedTotal ?? 0,
+    components.reduce<number>((sum, value) => sum + (value ?? 0), 0),
+  );
+  const reportedTokens =
+    reportedTotal !== undefined || components.some((value) => value !== undefined);
+  return total > 0 || (usage.usageReport?.state === "available" && reportedTokens)
+    ? total
+    : undefined;
 }
 
 export function captureSessionGoalBudget(
@@ -180,6 +191,8 @@ export function buildUpdatedSessionGoalStatus(
     options.status === "active" &&
     (accounted.status === "budget_limited" ||
       accounted.status === "usage_limited" ||
+      accounted.budgetLimitedAt !== undefined ||
+      accounted.usageLimitedAt !== undefined ||
       (accounted.tokenBudget !== undefined && accounted.tokensUsed >= accounted.tokenBudget));
   const freshTokenStart = resetsBudgetWindow ? resolveEntryFreshTotalTokens(entry) : undefined;
   const next: SessionGoal = {
@@ -201,7 +214,7 @@ export function buildUpdatedSessionGoalStatus(
     next.budgetWindow = (accounted.budgetWindow ?? 0) + 1;
     delete next.budgetLimitedAt;
     delete next.usageLimitedAt;
-    if (accounted.status === "usage_limited" && options.note === undefined) {
+    if (accounted.usageLimitedAt !== undefined && options.note === undefined) {
       delete next.lastStatusNote;
     }
   }

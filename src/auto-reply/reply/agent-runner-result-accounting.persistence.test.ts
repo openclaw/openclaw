@@ -137,6 +137,14 @@ it("charges a budgeted Goal once per settled turn even when context stays flat",
 
 it.each([
   [undefined, "usage_limited"],
+  [{ cost: { total: 0.1 }, usageReport: { state: "available" } }, "usage_limited"],
+  [
+    {
+      contextUsage: { state: "available", promptTokens: 20, totalTokens: 20 },
+      usageReport: { state: "available" },
+    },
+    "usage_limited",
+  ],
   [{ total: 0, usageReport: { state: "available" } }, "active"],
 ] as const)("distinguishes unavailable usage from measured zero (%s)", async (usage, status) => {
   const fixture = await createFixture();
@@ -229,7 +237,7 @@ it("meters a budgeted Goal from usage a CLI backend reports", async () => {
     objective: "Index poems",
     tokenBudget: 100_000,
   });
-  fixture.setMeta({ usage: { input: 40_000, output: 5_000 } });
+  fixture.setMeta({ usage: { input: 40_000, output: 5_000, total: 0 } });
   context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
   setRuntimeConfigSnapshot(context.cfg);
   try {
