@@ -3543,7 +3543,7 @@ CLI
       cp service-env.json correct-service-env.json
       node -e 'const s=require("./service-env.json");s.OPENCLAW_STATE_DIR=process.env.HOME+"/.openclaw";require("fs").writeFileSync("service-env.json",JSON.stringify(s))'
       set +e
-      (set -e; main) > wrong-owner.log 2>&1
+      (set -e; export MISSING_INITIAL_STATUS=1; main) > wrong-owner.log 2>&1
       rc=$?; set -e
       test "$rc" != 0
       grep -Fq 'Could not match the saved Gateway' wrong-owner.log || { cat wrong-owner.log; exit 1; }
@@ -3559,7 +3559,9 @@ CLI
       git -C linked add src/update/launcher.ts
       git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
       OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
-      LEGACY_CHECKOUT=1 MISSING_INITIAL_STATUS=1 main
+      rm "$wrapper"
+      LEGACY_CHECKOUT=1 main > missing-wrapper.log || { cat missing-wrapper.log; exit 1; }
+      grep -Fq "[4/4] Verifying installation" missing-wrapper.log || { cat missing-wrapper.log; exit 1; }
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
       grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
       grep -Fxq "$prefix/openclaw-launcher.mjs update" runtime-calls
@@ -3807,11 +3809,29 @@ WRITER
     expect(result.stdout).not.toContain("lost service allowed publication");
   });
 
+  it("prints a runnable status command when the missing wrapper cannot be rebuilt", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      git_gateway_release_seen=true
+      mkdir -p "my checkout/dist"
+      ln -s "$(type -P node)" "my node"
+      echo 'if (process.argv.slice(2).join(" ") !== "gateway status --deep") process.exit(1)' > "my checkout/dist/entry.js"
+      if prepare_stopped_git_gateway "$PWD/my node" "$PWD/my checkout" > failure.log 2>&1; then exit 1; fi
+      command="$(sed -n 's/^Run: //p' failure.log)"
+      [[ "$command" == OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1* ]] || { cat failure.log; exit 1; }
+      bash -c "$command"
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
+      project="$PWD"
       cd -P "$HOME"
       git init -q checkout
+      ln -s "$project/src" checkout/src
       mkdir -p checkout/dist
       touch checkout/dist/index.js
       git -C checkout add dist/index.js
@@ -3819,13 +3839,20 @@ WRITER
       release="$PWD/git-install/releases/selected/openclaw"
       git -C checkout worktree add -q --detach "$release"
       git init -q other
-      gateway_install_root="$PWD/checkout"
+      gateway_install_root="" gateway_before_install="" git_gateway_release_seen=true
       status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
       state=stopped; root="$release"
-      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      status > stopped.json
+      echo 'process.stdout.write(require("fs").readFileSync(process.env.HOME + "/stopped.json"))' > checkout/dist/entry.js
+      prepare_stopped_git_gateway node "$PWD/checkout" >&2
       gateway_service_refresh_plan status
-      root="$gateway_install_root"
+      root="$PWD/checkout"
       gateway_service_refresh_plan status
+      gateway_before_install="" gateway_status_before="$PWD/empty"
+      : > "$gateway_status_before"
+      status > stopped.json
+      prepare_stopped_git_gateway node "$PWD/checkout" >&2
+      test "$gateway_before_install" = stopped
       root="$release"
       status | macos_gateway_runtime_from_status node "$PWD/other" git
       state=running
