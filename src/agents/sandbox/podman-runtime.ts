@@ -196,7 +196,7 @@ async function isPodmanMachineConnection(params: {
     return undefined;
   }
   const selectedIdentity = params.identity ? path.resolve(params.identity) : "";
-  const machine = parsed.some((entry) => {
+  const matchesMachine = parsed.some((entry) => {
     if (typeof entry !== "object" || entry === null) {
       return false;
     }
@@ -224,7 +224,7 @@ async function isPodmanMachineConnection(params: {
       !selectedIdentity || !machineIdentity || selectedIdentity === machineIdentity;
     return machine.Running === true && nameMatches && portMatches && userMatches && identityMatches;
   });
-  return machine ? true : undefined;
+  return matchesMachine ? true : undefined;
 }
 
 async function assertSupportedPodmanConnection(remoteSocketPath: string): Promise<{
