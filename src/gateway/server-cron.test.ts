@@ -1909,7 +1909,7 @@ describe("buildGatewayCronService", () => {
             expect.objectContaining({
               jobId: job.id,
               payload: [{ text: expected }],
-              inspectionUrl: `https://gateway.example/control/automations?job=${job.id}&run=cron%3A${job.id}%3A${state.cron.getJob(job.id)?.state.lastRunAtMs}`,
+              recordedRunAtMs: state.cron.getJob(job.id)?.state.lastRunAtMs,
               target: expect.objectContaining({ threadId: 456 }),
             }),
           );
@@ -2113,9 +2113,7 @@ describe("buildGatewayCronService", () => {
             Array.isArray(announce.payload) ? announce.payload[0] : undefined,
             "cron reply",
           ).text;
-          expect(announce.inspectionUrl).toBe(
-            `https://gateway.example/control/automations?job=${job.id}&run=cron%3A${job.id}%3A${state.cron.getJob(job.id)?.state.lastRunAtMs}`,
-          );
+          expect(announce.recordedRunAtMs).toBe(state.cron.getJob(job.id)?.state.lastRunAtMs);
           expect(state.cron.getJob(job.id)?.state).toMatchObject({
             lastRunStatus: "ok",
             lastDeliveryStatus: "delivered",

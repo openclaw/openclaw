@@ -28,6 +28,9 @@ function parseForumTargetForTest(raw: string) {
 
 export const telegramMessagingForTest: ChannelMessagingAdapter = {
   targetPrefixes: ["telegram", "tg"],
+  normalizeTarget: (to) => to.trim().replace(/^telegram:/i, ""),
+  resolveDirectTarget: ({ senderId }) =>
+    /^\d+$/.test(senderId) ? { kind: "direct", to: senderId } : undefined,
   inferTargetChatType: ({ to }) => {
     const target = parseTelegramTargetForTest(to);
     return target.chatType === "unknown" ? undefined : target.chatType;

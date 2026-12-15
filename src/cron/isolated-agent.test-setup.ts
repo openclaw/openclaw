@@ -9,6 +9,7 @@ import type {
 } from "../channels/plugins/types.adapters.js";
 import { callGateway } from "../gateway/call.js";
 import { resolveOutboundSendDep } from "../infra/outbound/send-deps.js";
+import { telegramMessagingForTest } from "../infra/outbound/targets.test-helpers.js";
 import { buildChannelOutboundSessionRoute } from "../plugin-sdk/core.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -79,7 +80,7 @@ function parseTelegramTargetForTest(raw: string): {
   }
   return {
     chatId: trimmed,
-    chatType: trimmed.startsWith("-") ? "group" : "unknown",
+    chatType: trimmed.startsWith("-") ? "group" : /^\d+$/.test(trimmed) ? "direct" : "unknown",
   };
 }
 
@@ -177,6 +178,8 @@ export function setupIsolatedAgentTurnMocks(params?: { fast?: boolean }): void {
           id: "telegram",
           outbound: telegramOutboundForTest,
           messaging: {
+            normalizeTarget: telegramMessagingForTest.normalizeTarget,
+            resolveDirectTarget: telegramMessagingForTest.resolveDirectTarget,
             inferTargetChatType: ({ to }) => {
               const target = parseTelegramTargetForTest(to);
               return target.chatType === "unknown" ? undefined : target.chatType;
