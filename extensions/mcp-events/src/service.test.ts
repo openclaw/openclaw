@@ -25,7 +25,6 @@ import { McpEventsService } from "./service.js";
 import type { QueuedEvent, SubscriptionBinding } from "./state.js";
 import type { EventCron, EventSourceSnapshot, McpEventsDependencies } from "./types.js";
 
-// Network resolution is the external prerequisite; production still always enforces public HTTPS.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   resolvePinnedHostnameWithPolicy: vi.fn(async () => ({
@@ -87,7 +86,6 @@ function signed(secret: string, body: string, id: string, signedAt = epoch) {
   };
 }
 
-// One HTTP fixture exercises the real bounded-body/auth/admission path; state and queue are real SQLite.
 describe("MCP Events callback and subscription lifecycle", () => {
   let server: Server;
   let origin: string;
@@ -101,6 +99,8 @@ describe("MCP Events callback and subscription lifecycle", () => {
   let bindingId: string;
   let schedules: Map<string, { atMs: number; run: () => void | Promise<unknown> }>;
   let deps: McpEventsDependencies;
+  let payloadSchema: typeof definition.payloadSchema;
+  const listEvents = vi.fn(() => [{ ...definition, payloadSchema }]);
   let subscribed: Array<Record<string, unknown>>;
   let unsubscribed: Array<Record<string, unknown>>;
   let rejectedWrites: number;
@@ -171,6 +171,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
       },
     ];
     schedules = new Map();
+    payloadSchema = definition.payloadSchema;
     subscribed = [];
     unsubscribed = [];
     const assertCurrent = () => {
@@ -246,7 +247,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
           principalId: "native-principal-" + capturedId,
           assertCurrent: assertAuthority,
           revalidate: async () => {
-            // Foreign-process changes become visible only through the canonical owner read.
             observedId = authorizationId;
             assertAuthority();
           },
@@ -257,7 +257,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
               return { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
             }
             if (method === "events/list") {
-              return { events: [definition] };
+              return { events: listEvents() };
             }
             subscribed.push(params);
             subscription = {
@@ -269,7 +269,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
             assert(typeof delivery?.secret === "string" && typeof delivery.url === "string");
             secret = delivery.secret;
             bindingId = new URL(delivery.url).pathname.split("/").at(-1)!;
-            // A separate real-store read proves pre-network persistence, not a fixture-supplied receipt.
             const stored = await bindings().lookup(bindingId);
             expect([stored?.secret, stored?.pendingSecret]).toContain(secret);
             const verification = JSON.stringify({
@@ -478,10 +477,9 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect(diagnostics()).toContainEqual(expect.objectContaining({ status: "active" }));
     expect(unsubscribed).toHaveLength(0);
     authorityUnavailable = false;
-    now += 1; // Distinct receipt times exercise FIFO rather than the event-ID tie breaker.
+    now += 1;
     await expectEvent(200, "evt-2");
     await runSchedule("drain");
-    // One lane admits its oldest event first; the busy result keeps both accepted events pending.
     expect(vi.mocked(deps.cron.runEvent).mock.calls).toEqual([
       ["authored-job", expect.objectContaining({ eventId: "evt-1" })],
     ]);
@@ -500,7 +498,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
       const oldBinding = bindingId;
       const oldSecret = secret;
       await expectEvent(200);
-      // The credential owner records a new lifetime even if no callback observed the disconnected interval.
       authorizationId++;
       if (trigger === "callback") {
         await expectEvent(410, "evt-2");
@@ -511,7 +508,6 @@ describe("MCP Events callback and subscription lifecycle", () => {
       expect(deps.cron.runEvent).not.toHaveBeenCalled();
       expect(await pending()).toHaveLength(0);
       expect(subscribed).toHaveLength(1);
-      // Run only the owner-scheduled recovery, not an external edit or explicit reconciliation.
       await runSchedule("reconcile");
       expect(bindingId).not.toBe(oldBinding);
       expect(secret).not.toBe(oldSecret);
@@ -617,6 +613,38 @@ describe("MCP Events callback and subscription lifecycle", () => {
     await expectEvent(200, "evt-2", oldSecret);
     now += 301_000;
     await expectEvent(401, "evt-3", oldSecret);
+  });
+
+  it("keeps expired deliveries retryable while catalog renewal is being retried", async () => {
+    await current!.start();
+    const key = "refresh:" + bindingId;
+    const expiry = (await bindings().lookup(bindingId))!.refreshBefore!;
+    now = expiry - 1;
+    listEvents.mockImplementationOnce(() => {
+      throw new Error("Catalog unavailable");
+    });
+    await runSchedule(key);
+    now = expiry;
+    expectBoundedRetry(key);
+    await expectEvent(503);
+    await runSchedule(key, true);
+    await expectEvent(200);
+    now = (await bindings().lookup(bindingId))!.refreshBefore!;
+    await expectEvent(410);
+  });
+
+  it("accepts a new optional field after renewal without relaxing its schema", async () => {
+    await current!.start();
+    payloadSchema = {
+      ...payloadSchema,
+      properties: { ...payloadSchema.properties, url: { type: "string" } },
+    };
+    await runSchedule("refresh:" + bindingId, true);
+    const withUrl = (url: unknown) =>
+      JSON.stringify({ ...event(), data: { text: "comment", url } });
+    expect((await post(withUrl(123))).status).toBe(400);
+    expect((await post(withUrl("https://example.org/comment"))).status).toBe(200);
+    expect(await pending()).toMatchObject([{ payload: { eventId: "evt-1" } }]);
   });
 
   it("rejects authentication, schema, envelope, control, and size failures without queue writes", async () => {

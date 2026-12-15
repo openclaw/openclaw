@@ -111,7 +111,6 @@ export async function prepareStores(ctx: Context, config: OpenClawConfig, restor
     const actual = await captureDatabaseArtifact(ctx.target);
     const receipt = ctx.stateReceipt?.path === ctx.target ? ctx.stateReceipt : undefined;
     if (restoring && receipt) {
-      // SQLite WAL and PostgreSQL rows can change without changing the anchor file.
       await verify(
         ctx,
         index,
@@ -209,7 +208,6 @@ export async function publishStores(ctx: Context) {
   }
 }
 
-/** Config writes can change shared state after its immutable port capture. */
 export async function withDatabasePortConfigStateReceipt<T>(
   ctx: Context,
   config: OpenClawConfig,
@@ -222,7 +220,6 @@ export async function withDatabasePortConfigStateReceipt<T>(
   try {
     return await run();
   } finally {
-    // The enclosing offline owner excludes other writers through the effect and receipt.
     ctx.assertCurrent();
     await closeDatabasePortState(ctx);
     const { engine } = readBackupEngine(file);

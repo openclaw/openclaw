@@ -125,7 +125,6 @@ suite.define(() => {
         await page.reload();
         await gateway.waitForRequest("connect");
         await page.getByText(text, { exact: true }).waitFor();
-        // A final DOM assertion misses an earlier normal composer before cached rows.
         const paints = await page.evaluate(async () => {
           await new Promise(requestAnimationFrame);
           return Reflect.get(window, "cachedSessionStatePaints")() as SessionStatePaint[];

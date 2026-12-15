@@ -13,7 +13,6 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { projectPresencePayload } from "../../lib/presence-users.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
-import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import {
   activityRunInspectorSearch,
   mergeDecisionPage,
@@ -123,24 +122,20 @@ export function createActivityPageState(context: ApplicationContext) {
       presencePayload = presence ? { presence } : undefined;
     }
     syncRunInspector(gateway, snapshot, identityChanged);
-    syncSessionActivity(authorityChanged ? "authority" : "query");
+    syncSessionActivity(authorityChanged ? "reconnect" : "query");
     reconcileSessions();
   }
 
-  function syncSessionActivity(reason: "query" | "retry" | "authority" = "query") {
+  function syncSessionActivity(reason: "query" | "retry" | "reconnect" = "query") {
     const snapshot = context.gateway.snapshot;
-    // Session-scoped operators may read sessions.list, matching the roster activity store.
     const accessLost =
       snapshot.phase === "connected" &&
       snapshot.hello !== null &&
       !hasOperatorSelfReadAccess(snapshot.hello.auth ?? null);
+    const route = routeData ?? presentedRoute?.data;
     void sessionActivity.load(
       accessLost ? null : snapshot.client,
-      routeData?.mode === "sessions"
-        ? routeData.filters
-        : routeData?.mode === "live"
-          ? "current"
-          : null,
+      route?.mode === "sessions" ? route.filters : null,
       reason,
       canCallGatewayMethod(snapshot, ACTIVITY_SUMMARY_ENSURE_METHOD, "operator.write", {
         requireAdvertisement: false,
@@ -231,7 +226,6 @@ export function createActivityPageState(context: ApplicationContext) {
     inspectorAbort = abort;
     const read = { kind: pageKind, completion: createDeferredCore() };
     inspectorRead = read;
-    // Inspection may settle after its route retires; preserve its error for an active reader.
     void read.completion.promise.catch(() => undefined);
     inspectorClient = client;
     const pageStatus = pageKind === "decisions" ? "decisionPageStatus" : "executionPageStatus";
@@ -346,13 +340,7 @@ export function createActivityPageState(context: ApplicationContext) {
     if (context.gateway !== gateway) {
       return;
     }
-    const change =
-      event.event === "session.message" ? readSessionChangedEvent(event.payload) : null;
-    const terminalMessage =
-      change &&
-      (change.hasActiveRun === false ||
-        (change.status !== null && change.status !== "running" && change.status !== "queued"));
-    if (event.event === "sessions.changed" || (routeData?.mode === "live" && terminalMessage)) {
+    if (event.event === "sessions.changed") {
       sessionActivity.invalidate(event.payload);
     }
     if (event.event === "presence") {
@@ -365,7 +353,6 @@ export function createActivityPageState(context: ApplicationContext) {
   const gateway = context.gateway;
   applyGatewaySnapshot(gateway, gateway.snapshot, true);
   const stopEvents = gateway.subscribeEvents((event) => applyGatewayEvent(gateway, event));
-  // Gateway receipts retire inspector requests and session presentation before replacement reads start.
   const stopGateway = gateway.subscribe((snapshot) =>
     applyGatewaySnapshot(gateway, snapshot, false),
   );
@@ -392,7 +379,6 @@ export function createActivityPageState(context: ApplicationContext) {
       if (location && routeData) {
         presentedRoute = { location, data: routeData };
       }
-      // Receipt focus must not retry a failed inspection of the same evidence page.
       if (inspectorRequestKey(routeData) !== inspectorSelectorKey) {
         syncRunInspector(context.gateway, context.gateway.snapshot);
       }

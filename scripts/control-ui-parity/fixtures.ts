@@ -156,7 +156,6 @@ export const settingsControlsScenario: NativeControlUiMockGatewayScenario = {
 export const parityBaseScenario: NativeControlUiMockGatewayScenario = {
   sessionKey,
   sessions: [session],
-  // Bootstrap reads must retain the same principal when users.self resolves.
   presenceUsers: [
     {
       self: true,

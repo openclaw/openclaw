@@ -1,11 +1,3 @@
-/**
- * Owner microbenchmark for sibling/relocated absolute transcript paths (40 agents).
- * Run on each revision, alternating order, with:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-transcript-path-measure.ts
- *   --iterations 5000 --rounds 5
- * Fixtures and warmup are excluded. CPU/wall timing is untraced; sampled allocation
- * is a separate pass. This measures legacy artifact resolution, not sessions.list.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

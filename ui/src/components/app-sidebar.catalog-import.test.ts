@@ -165,7 +165,6 @@ describe("AppSidebar catalog authority", () => {
         gateway.publish({
           hello: { ...hello, auth: { role: "operator", scopes: ["operator.sessions.write"] } },
         });
-        // No Lit render or promise turn separates authority loss from these events.
         const stalePage = catalogPage([{ threadId: "stale", name: "Late catalog session" }]);
         gateway.publishEvent("sessions.catalog.host", {
           progressId,

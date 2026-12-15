@@ -8,17 +8,13 @@ import {
   latest,
   untrack,
 } from "@solidjs/signals";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, onTestFinished, describe, expect, it, vi } from "vitest";
 import { ValueSignal } from "../board/provider-signals.ts";
 import { projectCallbackOwner } from "./callback-owner.ts";
 import { projectMutableSource, projectSource } from "./projection.ts";
 
-const disposals: Array<() => void> = [];
-afterEach(() => {
-  for (const dispose of disposals.splice(0).toReversed()) {
-    dispose();
-  }
-  flush();
+beforeEach(() => {
+  onTestFinished(() => flush());
 });
 
 function observe<T>(read: () => T) {
@@ -29,7 +25,7 @@ function observe<T>(read: () => T) {
     });
     return stop;
   });
-  disposals.push(dispose);
+  onTestFinished(dispose);
   flush();
   return {
     values,
@@ -56,7 +52,7 @@ function source<T>(value: T, equality: "revision" | ((a: T, b: T) => boolean) = 
     },
     equality,
   });
-  disposals.push(projection.dispose);
+  onTestFinished(projection.dispose);
   return { owner, projection, subscribe, stops };
 }
 
@@ -83,7 +79,7 @@ describe("owner projections", () => {
         notify();
       }
     };
-    disposals.push(view.dispose);
+    onTestFinished(view.dispose);
     set(2);
     expect([view.read(), view.revision()]).toEqual([2, 0]);
     const first = observe(view.read);
@@ -143,7 +139,7 @@ describe("owner projections", () => {
       subscribe: (current, notify) => current.subscribe(notify),
       equality: "revision",
     });
-    disposals.push(projection.dispose);
+    onTestFinished(projection.dispose);
     const view = observe(projection.read);
     setValue(2);
     view.check(1);
@@ -154,7 +150,7 @@ describe("owner projections", () => {
   it("honors value equality without suppressing revision-only snapshots", () => {
     const { owner, projection } = source<string>("same", Object.is);
     const listener = vi.fn();
-    disposals.push(projection.subscribe(listener));
+    onTestFinished(projection.subscribe(listener));
     owner.set("same");
     expect(listener).not.toHaveBeenCalled();
     owner.set("changed");

@@ -13,11 +13,6 @@ import type { ChatModelControlsProps } from "./components/chat-model-controls.ty
 
 const sideChatCatalogs = new WeakMap<ModelCatalogEntry[], ModelCatalogEntry[]>();
 
-/**
- * Side chat reuses the main composer's model and effort pickers for its own
- * per-question controls. Choices stay in the pane's companion store and travel
- * with each question; they never patch the observed session.
- */
 export function createSideChatModelControlProps(params: {
   state: ChatPageHost;
   companion: ChatSessionCompanionThread;
@@ -26,7 +21,6 @@ export function createSideChatModelControlProps(params: {
   const { state, companion } = params;
   const selection = companion.modelSelection ?? {};
   const sessionKey = `side-chat:${state.sessionKey}`;
-  // Side chat always answers on the OpenClaw runtime, so runtime variants are not choices.
   const sourceCatalog = state.chatModelCatalog;
   let catalog = sideChatCatalogs.get(sourceCatalog);
   if (!catalog) {

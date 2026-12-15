@@ -1,4 +1,3 @@
-// Keep host service effects isolated while exercising the real Doctor repair flow.
 import "../flows/doctor-health.test-support.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -82,7 +81,6 @@ function seedSchema19Agent(stateDir: string, unsafe = false): string {
   );
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
-  // The released installation has shared history before this immutable agent snapshot.
   openOpenClawStateDatabase({ env });
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
@@ -167,13 +165,11 @@ describe("container image replacement Doctor repair and startup readiness", () =
       ).toBe(true);
       const legacyBackup = `${databasePath}.pre-startup-migration-legacy.bak`;
       fs.writeFileSync(legacyBackup, "older unrecorded backup");
-      // Session archives and schema backups share a destination and the cleanup verifier.
       const store = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
       fs.mkdirSync(path.dirname(store), { recursive: true });
       fs.writeFileSync(store, "{}");
       await runDoctorSessionSqlite({ env, cfg: {}, agent: "main", store, mode: "import" });
       await cleanupSessionStateForTest({ stateDir });
-      // A later update counts once its external supervisor accepts it, not at migration.
       const now = Date.now;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1000);
       vi.spyOn(doctorHealth, "runDoctorHealthFlow").mockResolvedValue();
@@ -240,7 +236,6 @@ describe("container image replacement Doctor repair and startup readiness", () =
       const fullBackups = backups.filter((name) => !name.endsWith(".scoped.bak"));
       const credentialBackups = backups.filter((name) => name.endsWith(".scoped.bak"));
       expect(fullBackups).toHaveLength(1);
-      // The original full image already covers credential retirement.
       expect(credentialBackups).toEqual([]);
       const before = new DatabaseSync(path.join(path.dirname(databasePath), fullBackups[0]!), {
         readOnly: true,
@@ -356,7 +351,6 @@ describe("container image replacement Doctor repair and startup readiness", () =
             refusal: { code: "step-refused", message: expect.any(String) },
             warnings: expect.arrayContaining([
               expect.stringMatching(
-                // The cause precedes the location so path redaction cannot swallow it.
                 /metadata schema version 18 does not match 19\. Database: .*openclaw-agent\.sqlite$/u,
               ),
             ]),

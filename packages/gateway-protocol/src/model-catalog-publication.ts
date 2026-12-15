@@ -4,7 +4,6 @@ import type { ModelsListParams, ModelsListResult } from "./schema/model-catalog.
 export type ModelCatalogScope = Pick<ModelsListParams, "agentId" | "sessionKey">;
 export type ModelCatalogTarget = NonNullable<ConnectParams["modelCatalog"]>;
 
-/** Published configured projection for one authenticated connection's initial scope. */
 export type ModelsSnapshotEvent = {
   target: ModelCatalogTarget;
   scope: ModelCatalogScope;

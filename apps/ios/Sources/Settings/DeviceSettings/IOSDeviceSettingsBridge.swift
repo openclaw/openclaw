@@ -26,11 +26,12 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var observedAuthorityGeneration: UInt64 = 0
     private var notificationStatus: UNAuthorizationStatus?
     private var locationServicesEnabled: Bool?
+    private var eventKitStatus: IOSDeviceSettingsPermissions.EventKitStatus?
     private var locationAvailabilityTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var observationID = UUID()
     private var refreshTask: Task<Void, Never>?
-    private var updateUserScripts: (() -> Void)?
+    private var updateUserScripts: ((String?) -> Void)?
 
     init(
         appModel: NodeAppModel,
@@ -47,7 +48,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.producer = IOSDeviceSettingsSnapshotProducer(appModel: appModel, appearanceModel: appearanceModel)
     }
 
-    func attach(to webView: WKWebView, updateUserScripts: @escaping () -> Void) {
+    func attach(to webView: WKWebView, updateUserScripts: @escaping (String?) -> Void) {
         self.detach()
         self.webView = webView
         self.connection = self.appModel.activeGatewayConnectConfig
@@ -77,6 +78,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.locationAvailabilityTask?.cancel()
         self.locationAvailabilityTask = nil
         self.locationServicesEnabled = nil
+        self.eventKitStatus = nil
         for observer in self.observers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -128,17 +130,18 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.refresh()
     }
 
-    func seedScript(for url: URL) -> String? {
+    func seedScript(for url: URL, preparedBody: String? = nil) -> String? {
         guard self.appModel.isOperatorGatewayConnected, self.appModel.hasOperatorAdminScope,
               !self.appModel.isAppleReviewDemoModeEnabled, !self.appModel.isScreenshotFixtureModeEnabled,
-              self.webView == nil || self.hasCurrentOperator(),
-              let script = try? self.producer.snapshot(
-                  notificationStatus: self.notificationStatus,
-                  locationServicesEnabled: self.locationServicesEnabled).javaScript()
-        else {
-            return nil
-        }
-        return Self.originGatedScript(script, url: url)
+              self.webView == nil || self.hasCurrentOperator()
+        else { return nil }
+
+        guard let body = preparedBody ?? (try? self.producer.snapshot(
+            notificationStatus: self.notificationStatus,
+            locationServicesEnabled: self.locationServicesEnabled,
+            eventKitStatus: self.eventKitStatus).javaScript())
+        else { return nil }
+        return Self.originGatedScript(body, url: url)
     }
 
     static func originGatedScript(_ script: String, url: URL) -> String? {
@@ -200,11 +203,11 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return
             }
             do {
-                let registrationChanged = try await self.apply(request, sourceID: sourceID)
+                let result = try await self.apply(request, sourceID: sourceID)
                 defer {
                     // Committed settings belong to the device; permission results retain their document's authority.
                     // Reply first because registration can reconnect the operator.
-                    var needsRegistrationRefresh = registrationChanged
+                    var needsRegistrationRefresh = result.registrationChanged
                     if case .requestPermission = request {
                         needsRegistrationRefresh = needsRegistrationRefresh && self.isCurrent(sourceID)
                     }
@@ -212,7 +215,9 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
                         self.gatewayController.refreshActiveGatewayRegistrationFromSettings()
                     }
                 }
-                guard let snapshot = await self.readSnapshot(sourceID: sourceID) else {
+                guard let snapshot = await self.readSnapshot(
+                    sourceID: sourceID, notificationStatus: result.notificationStatus)
+                else {
                     reply.retire()
                     return
                 }
@@ -260,7 +265,10 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         return connection.hasSameControlUIInputs(as: current)
     }
 
-    private func apply(_ request: DeviceSettingsRequest, sourceID: RequestIdentity) async throws -> Bool {
+    private func apply(
+        _ request: DeviceSettingsRequest,
+        sourceID: RequestIdentity) async throws -> IOSDeviceSettingsActions.Result
+    {
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in self?.isCurrent(sourceID) == true }
         switch request {
         case .status:
@@ -291,26 +299,36 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
             default: break
             }
         }
-        return false
+        return IOSDeviceSettingsActions.Result()
     }
 
     private func confirm(_ request: IOSDeviceSettingsConsent) async -> Bool {
         await self.consent.confirm(request, from: self.webView)
     }
 
-    private func readSnapshot(sourceID: RequestIdentity) async -> DeviceSettingsSnapshot? {
+    private func readSnapshot(
+        sourceID: RequestIdentity,
+        notificationStatus: UNAuthorizationStatus? = nil) async -> DeviceSettingsSnapshot?
+    {
         guard self.isCurrent(sourceID) else { return nil }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let status: UNAuthorizationStatus = if let notificationStatus {
+            notificationStatus
+        } else {
+            await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        }
+        let eventKitStatus = await IOSDeviceSettingsPermissions.eventKitStatus()
         guard self.isCurrent(sourceID) else { return nil }
-        self.notificationStatus = settings.authorizationStatus
+        self.notificationStatus = status
+        self.eventKitStatus = eventKitStatus
         return self.producer.snapshot(
             notificationStatus: self.notificationStatus,
-            locationServicesEnabled: self.locationServicesEnabled)
+            locationServicesEnabled: self.locationServicesEnabled,
+            eventKitStatus: self.eventKitStatus)
     }
 
     private func publish(_ snapshot: DeviceSettingsSnapshot, sourceID: RequestIdentity) async {
         guard self.isCurrent(sourceID), let script = try? snapshot.javaScript(), let webView else { return }
-        self.updateUserScripts?()
+        self.updateUserScripts?(script)
         _ = try? await webView.evaluateJavaScript(script)
     }
 
@@ -338,7 +356,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private func refresh() {
         self.synchronizeRequestAuthority()
         guard self.hasCurrentOperator() else {
-            self.updateUserScripts?()
+            self.updateUserScripts?(nil)
             return
         }
         self.refreshTask?.cancel()
@@ -357,6 +375,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
             _ = self.appModel.locationAuthorizationSnapshot
             _ = self.appModel.voiceWake.isEnabled
             _ = self.appModel.talkMode.isEnabled
+            _ = self.appModel.talkMode.talkReplyChimeAvailable
             _ = self.appModel.isOperatorGatewayConnected
             _ = self.appModel.hasOperatorAdminScope
             _ = self.appModel.activeGatewayConnectConfig

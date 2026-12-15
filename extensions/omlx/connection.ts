@@ -101,13 +101,11 @@ export async function resolveOmlxHeaders(
             value: (await resolve(auth.value, "models.providers.omlx.request.auth.value")) ?? "",
           }
         : auth;
-  // Replaced request auth still suppresses lower-priority Authorization headers.
   const authHeaderNames = new Set<string>();
   if (auth && auth.mode !== "provider-default") {
     authHeaderNames.add("authorization");
     authHeaderNames.add(authHeaderName);
   }
-  // Resolve only effective headers so obsolete secrets cannot block an override.
   const requestHeaders = await resolveHeaders(
     configured?.request?.headers,
     "models.providers.omlx.request.headers",

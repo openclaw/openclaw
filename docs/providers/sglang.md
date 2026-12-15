@@ -121,8 +121,13 @@ Use explicit config when:
     |----------|--------|
     | OpenAI-only request shaping | Not applied |
     | `service_tier`, Responses `store`, prompt-cache hints | Not sent |
-    | Reasoning-compat payload shaping | Not applied |
+    | Reasoning controls | Not sent by default |
     | Hidden attribution headers (`originator`, `version`, `User-Agent`) | Not injected on custom SGLang base URLs |
+
+    If your Qwen chat template supports `enable_thinking`, set `reasoning: true` and
+    `compat: { thinkingFormat: "qwen-chat-template" }` on its `models.providers.sglang.models[]`
+    entry. The session observer then sends `chat_template_kwargs.enable_thinking: false`
+    so the model can use its output budget for the digest instead of reasoning.
 
   </Accordion>
 

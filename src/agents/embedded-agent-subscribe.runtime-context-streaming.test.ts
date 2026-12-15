@@ -4,7 +4,6 @@ import * as updates from "./embedded-agent-subscribe.handlers.messages.test-help
 import { createOpenAiResponsesTextEvent } from "./embedded-agent-subscribe.openai-responses.test-helpers.js";
 import * as runtimeContext from "./internal-runtime-context.js";
 
-// Projections cache their filters, so keep both spies installed across deltas.
 const scrub = vi.spyOn(runtimeContext, "stripInternalRuntimeContext");
 const parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
 beforeEach(vi.clearAllMocks);

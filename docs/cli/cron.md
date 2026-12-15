@@ -176,8 +176,11 @@ An isolated agent-turn job created from a conversation also captures that conver
 ### Binding older jobs to their conversation
 
 Jobs created before OpenClaw recorded the creating conversation's incarnation name
-their conversation only by session key. They keep their existing behavior, with
-the run session's board, memory, and workspace, until someone binds them. To bind
+their conversation only by session key. Detached runs of these jobs read that
+conversation's current memory. They keep the run session's board and workspace,
+and a removed or archived conversation leaves them running without that memory,
+until someone binds them. This includes the oldest jobs, which record the
+conversation only as the job's top-level `sessionKey`. Binding is not needed for memory. To bind
 one, ask the agent in that conversation to bind it (the automations tool's `bind`
 action) from an authenticated owner turn: a Control UI administrator or the
 configured channel owner. The binding records the
@@ -222,6 +225,8 @@ Use `automations add|create --webhook <url>` or `automations edit <job-id> --web
 
 `automations edit <job-id>` can unset individual delivery routing fields with `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` (each is rejected when combined with its matching set flag). Unlike `--no-deliver`, which disables automatic results and notifications, these remove the stored field so the job resolves that part of its route from defaults again.
 
+Changing `--to` to another chat or a different explicitly encoded Telegram topic drops the previously stored topic. Setting `--to` on a job that previously used a remembered recipient also drops its stored topic. Equivalent spellings of the same Telegram destination, or a same-chat target without an encoded topic, keep its stored topic. To choose or keep an explicit topic, pass `--thread-id` in the same edit.
+
 `--announce` enables the conversation result and notification flow. `--no-deliver` disables that automatic flow but does not remove the agent's `message` tool when a chat route is available.
 
 Reminders created from an active chat preserve the live chat delivery target for announce delivery. Internal session keys may be lowercase. Do not use them as a source of truth for case-sensitive provider IDs such as Matrix room IDs.
@@ -241,6 +246,8 @@ including `main`, and non-main command or script jobs with chat delivery.
 They cannot be set and cleared in the same command.
 
 ### Failure delivery
+
+Changing the failure-alert recipient with `--failure-alert-to` clears the previous recipient's topic. To select a topic in the new chat, pass `--failure-alert-thread-id` in the same edit. The same rule applies to `cron.update` edits of `delivery.failureDestination.to`: include `threadId` in that failure destination patch to select a topic in the new chat.
 
 Failure notifications resolve in this order:
 
@@ -298,7 +305,7 @@ For provider network failures, request timeouts, overloads, rate limits, and ser
 
 Skipped runs are tracked separately from execution errors. They do not affect retry backoff, but `openclaw automations edit <job-id> --failure-alert-include-skipped` can opt failure alerts into repeated skipped-run notifications.
 
-A local configured model provider has a base URL on loopback, on a private network, or on `.local`. For isolated jobs that target such a provider, the scheduler runs a lightweight provider preflight before it starts the agent turn. The scheduler checks `api: "ollama"` providers at `/api/tags`. It checks other local OpenAI-compatible providers (`api: "openai-completions"`, for example vLLM, SGLang, and LM Studio) at `/models`. If the endpoint is unreachable, the scheduler records the run as `skipped` and retries it on a later schedule. It caches the reachability result per endpoint for 5 minutes, so many jobs against the same local server do not send repeated checks.
+A local configured model provider has a base URL on loopback, on a private network, or on `.local`. For isolated jobs that target such a provider, the scheduler runs a lightweight provider preflight before it starts the agent turn. For `api: "ollama"` and `api: "openai-completions"` providers, the scheduler checks whether it can connect to the configured endpoint without sending a model request. If the endpoint is unreachable, the scheduler records the run as `skipped` and retries it on a later schedule. Scheduled runs share the result for 5 minutes. After starting the server, use **Run Now** (`openclaw automations run <job-id>`) to check a previously unreachable endpoint again immediately.
 
 Automation jobs, pending runtime state, and run history live in the shared SQLite state database. The file store it replaced in 2026.6.1 is retired. If `jobs.json`, `<name>-state.json`, or `runs/*.jsonl` files remain, install OpenClaw `2026.9.7` and run `openclaw doctor --fix` before upgrading to the latest version. Current Doctor preserves these files and reports the intermediate upgrade requirement. Supported `jobs-quarantine.json` sidecars are still imported and archived with a `.migrated` suffix. Edit schedules with `openclaw automations add|edit|remove` instead of editing JSON files.
 
@@ -323,6 +330,8 @@ openclaw automations run <job-id> --wait --wait-timeout 10m --poll-interval 2s
 
 With `--wait`, the CLI calls `cron.run` first, then polls the durable `cron.runs` row for the returned `runId`. It does not reread mutable job delivery settings. JSON reports payload execution as `status` and whole-run completion as `completionStatus`. The command exits `0` only for `completionStatus: "succeeded"`. `failed`, `unknown`, execution errors or skips, a missing `runId`, and timeout expiry exit non-zero (default `10m`, polled every `2s` by default). `--poll-interval` must be greater than zero. Completed JSON output, including the run summary, is flushed before the command exits, so it can be piped to a JSON reader.
 
+If a one-shot is outside its active hours, `--wait` reports the manual run as `skipped` and exits non-zero. You can look up that run by its ID. The scheduled one-shot stays pending.
+
 Interrupting the CLI stops waiting for the result. The queued run continues in the Gateway.
 
 <Note>
@@ -345,7 +354,7 @@ The automation `--model` is a **job primary**, not a chat-session `/model` overr
 - When a job has `--model` but no fallback list is configured, OpenClaw passes an explicit empty fallback override. The agent primary is therefore not appended as a hidden retry target.
 - Local-provider preflight checks walk configured fallbacks before marking a run `skipped`.
 
-When every local provider is unreachable, `automations runs` and `automations show` retain the skipped status and preflight reason. Start the provider or correct its configured endpoint. Repeated preflight skips use the existing failure-alert route and threshold without requiring `failureAlert.includeSkipped`, while explicit alert opt-outs still apply. Recurring jobs stay enabled and resume on a later scheduled run once reachability is checked again; endpoint results are cached for up to five minutes.
+When every local provider is unreachable, `automations runs` and `automations show` retain the skipped status and preflight reason. Start the provider or correct its configured endpoint. Repeated preflight skips use the existing failure-alert route and threshold without requiring `failureAlert.includeSkipped`, while explicit alert opt-outs still apply. Recurring jobs stay enabled and resume on a later scheduled run once the endpoint is reachable again.
 
 `openclaw doctor` reports jobs that already have `payload.model` set, including provider namespace counts and mismatches against `agents.defaults.model`. Use that check when auth, provider, or billing behavior looks different between live chat and scheduled jobs.
 
@@ -537,6 +546,8 @@ An unresolved owner does not stop the scheduler: that job is skipped with an exp
 
 `list` and `show` use human-readable output by default and switch to JSON with `--json`. `scratch` reads raw scratch content by default. With `--json` it prints the scratch plus revision metadata. Scratch writes return the revision result as JSON by default, and accept `--json` as the explicit machine-output spelling.
 
+When a timed automation has a recorded admission retry, `list` and `show` display `waiting` and the reason. `Next` shows when the scheduler will try again, not a guaranteed run time. `Schedule` still shows the configured time.
+
 If a returned job has no runtime state, human-readable `show` still displays the
 available job details, using `-` for unavailable run fields and `idle` for an
 enabled job with no recorded status.
@@ -579,6 +590,8 @@ openclaw automations edit <job-id> --clear-agent
 openclaw automations edit <job-id> --session current
 openclaw automations edit <job-id> --session "session:daily-brief"
 ```
+
+Changing the agent on an already-linked isolated job changes who runs it, not which conversation created it. If that conversation is archived or removed, the job still pauses.
 
 `openclaw automations add` warns when `--agent` is omitted on agent-turn or script jobs. Ownership resolves from an explicit `--agent`, then an agent-qualified `--session-key`, then the configured default agent. The default follows `agents.defaults.systemAgent.agentId` or the applicable legacy/sole-agent fallback; omitting `--agent` does not pin the job to `main`. Pass `--agent <id>` at create time to pin a specific agent. If no owner can be resolved, creation fails with an error asking you to select an agent or configure the system agent.
 

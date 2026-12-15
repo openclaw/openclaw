@@ -1,4 +1,3 @@
-// Target-aware runtime recovery; startup discovery retains its inherited-environment guards.
 import { randomUUID } from "node:crypto";
 import { withNodeRuntimePath } from "../../../node-runtime-env.mjs";
 import { formatNodeSecurityWarning } from "../../../node-version.mjs";
@@ -18,7 +17,6 @@ import type { PackageRuntimeRecovery } from "./update-command-node-runtime-resol
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
 import type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 
-/** Only a live updater may provision; discovery never reads dotenv-selected paths. */
 export function createPackageRuntimeRecovery(params: {
   root: string;
   opts: Pick<UpdateCommandOptions, "run" | "runtimeRecoveryEnv">;
@@ -62,8 +60,6 @@ export function createPackageRuntimeRecovery(params: {
                   throw new CommandProcessCleanupError();
                 }
                 authority.assertRequesterCurrent();
-                // A fulfilled runner result can still be a failed/unsettled child.
-                // Fail inside its owner interval, before handoff eligibility can be used.
                 if (
                   result.code !== 0 ||
                   result.termination !== "exit" ||
@@ -89,7 +85,6 @@ export function createPackageRuntimeRecovery(params: {
   };
 }
 
-/** The same target-runtime owner serves admitted updates and target-owned initialization. */
 export async function preparePackageUpdateRuntime(params: {
   root: string;
   managedServiceRoot?: string;
@@ -109,8 +104,6 @@ export async function preparePackageUpdateRuntime(params: {
   channel?: import("../../infra/update-channels.js").UpdateChannel;
   requestedChannel?: import("../../infra/update-channels.js").UpdateChannel | null;
 }) {
-  // Discovery can retain the service runner before schema inspection has a service context.
-  // Its absence there must not turn a no-restart or foreign service into a provisionable runtime.
   const managedServiceNodeRunner =
     params.managedService?.serviceNodeRunner ?? params.managedServiceNodeRunner;
   const canRefreshManagedServiceNode =

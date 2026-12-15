@@ -1,8 +1,12 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
-import { projectUpdateRun, updateRunStepOwner } from "../app/update-run-projection.ts";
+import {
+  formatUpdateRunDuration,
+  projectUpdateRun,
+  updateRunStepOwner,
+} from "../app/update-run-projection.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { useStreamAutoFollow } from "../lib/reactive/stream-auto-follow.ts";
@@ -19,8 +23,12 @@ const STEP_LABELS: Record<string, string> = {
   "git fetch target tag": "fetch",
   "global update": "update",
   "global update (omit optional)": "update",
+  fetch: "fetch",
+  worktree: "checkout",
+  pack: "download",
   install: "install",
   build: "build",
+  "build:iroh": "buildIroh",
   "ui:build": "buildUi",
   doctor: "doctor",
 };
@@ -30,11 +38,17 @@ function formatUpdateRunStepLabel(step: string): string {
   if (UPDATE_RUN_PHASES.some((phase) => phase === owner)) {
     return t(`updates.run.phase.${owner}`);
   }
-  const key = STEP_LABELS[owner];
+  const key = STEP_LABELS[owner.replace(/^prepare:/u, "")];
   const label = key
     ? t(`updates.run.stepLabel.${key}`)
     : owner.replace(/[-_:]+/gu, " ").replace(/^./u, (letter) => letter.toUpperCase());
   return step.startsWith("warning:") ? t("updates.run.stepWarning", { step: label }) : label;
+}
+
+function formatSilentStep(startedAtMs: number | undefined, nowMs: number): string {
+  return startedAtMs !== undefined && nowMs >= startedAtMs
+    ? t("updates.run.runningNoOutputFor", { time: formatUpdateRunDuration(nowMs - startedAtMs) })
+    : t("updates.run.runningNoOutput");
 }
 
 const STEP_MARKS = {
@@ -47,7 +61,6 @@ const STEP_MARKS = {
 const ORACLE_MARKS = { pass: "✓", warn: "!", fail: "×", pending: "○" } as const;
 
 function ReportHeadline(props: { headline: string }) {
-  // Keep the terminal status symbol clear of the text in emoji fonts.
   const separator = () => props.headline.indexOf(" ");
   return (
     <>
@@ -57,9 +70,16 @@ function ReportHeadline(props: { headline: string }) {
   );
 }
 
-function RunStep(props: { step: UpdateRunStep; label?: string }) {
+function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number }) {
   const label = () => props.label ?? formatUpdateRunStepLabel(props.step.step);
   const status = () => t(`updates.run.step.${props.step.status}`);
+  const elapsed = () =>
+    props.step.status === "in_progress" &&
+    props.step.startedAtMs !== undefined &&
+    props.nowMs !== undefined &&
+    props.nowMs >= props.step.startedAtMs
+      ? formatUpdateRunDuration(props.nowMs - props.step.startedAtMs)
+      : null;
   return (
     <li
       class={["update-run-view__step", `update-run-view__step--${props.step.status}`]}
@@ -79,7 +99,10 @@ function RunStep(props: { step: UpdateRunStep; label?: string }) {
           </pre>
         </details>
       </Show>
-      <span class="update-run-view__step-status">{status()}</span>
+      <span class="update-run-view__step-status">
+        {status()}
+        <Show when={elapsed()}>{(value) => <> · {value()}</>}</Show>
+      </span>
     </li>
   );
 }
@@ -87,8 +110,18 @@ function RunStep(props: { step: UpdateRunStep; label?: string }) {
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
+  restartScheduled?: boolean;
+  live?: boolean;
   serving?: UpdateRunServingIdentity;
 }) {
+  const [clock, setClock] = createSignal(Date.now());
+  onSettled(() => {
+    const timer = setInterval(() => props.run?.status === "running" && setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const live = () => props.connected && props.live === true;
+  const nowMs = () => (live() ? clock() : undefined);
+  const waitingToRestart = () => props.restartScheduled === true;
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
   const identity = () => props.run?.runId;
@@ -120,7 +153,12 @@ export function UpdateRunView(props: {
           >
             <header class="update-run-view__heading">
               <h3 role="status" aria-live="polite">
-                <Show when={current().terminal} fallback={current().headline}>
+                <Show
+                  when={current().terminal}
+                  fallback={
+                    waitingToRestart() ? t("updates.run.restartScheduled") : current().headline
+                  }
+                >
                   <ReportHeadline headline={current().headline} />
                 </Show>
               </h3>
@@ -134,7 +172,17 @@ export function UpdateRunView(props: {
             <Show when={current().phases.length}>
               <ol class="update-run-view__phases" aria-label={t("updates.run.phases")}>
                 <For each={current().phases} keyed={false}>
-                  {(phase) => <RunStep step={phase()} label={phase().label} />}
+                  {(phase) => (
+                    <RunStep
+                      step={phase()}
+                      label={
+                        phase().step === "restarting" && waitingToRestart()
+                          ? t("updates.run.waitingToRestart")
+                          : phase().label
+                      }
+                      nowMs={nowMs()}
+                    />
+                  )}
                 </For>
               </ol>
             </Show>
@@ -152,7 +200,7 @@ export function UpdateRunView(props: {
                   onScroll={stepsFollow.handleScroll}
                 >
                   <For each={current().steps} keyed={false}>
-                    {(step) => <RunStep step={step()} />}
+                    {(step) => <RunStep step={step()} nowMs={nowMs()} />}
                   </For>
                 </ol>
               </details>
@@ -176,11 +224,11 @@ export function UpdateRunView(props: {
                 onScroll={logFollow.handleScroll}
               >
                 {current().details ||
-                  t(
-                    current().detailStep === "updater-runtime-retention"
-                      ? "updates.run.prepareUpdaterDetails"
-                      : "updates.run.noDetails",
-                  )}
+                  (current().detailStep === "updater-runtime-retention"
+                    ? t("updates.run.prepareUpdaterDetails")
+                    : current().detailRunning && live()
+                      ? formatSilentStep(current().detailRunning?.startedAtMs, clock())
+                      : t("updates.run.noDetails"))}
               </pre>
             </details>
             <Show when={current().oracles.length}>

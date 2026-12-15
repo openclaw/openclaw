@@ -11,7 +11,6 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-/** The proxy stays local; only persistence crosses the selected state-owner boundary. */
 export function withProxyCaptureOwner<T>(
   action: (store: DebugProxyCliStore, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {

@@ -99,7 +99,6 @@ async function setup(
     currentSessionId: sessionId,
     requestHandlers: {
       "chat.pendingInputs.dismiss": dismiss,
-      // An overlapping refresh may still return the pre-dismissal page.
       "chat.history": () => ({ sessionId, pendingInputs: initial }),
     },
   });
@@ -184,8 +183,13 @@ describe("cancelled pending input dismissal", () => {
     expect(writer.text()).toContain("Keep my stopped request");
     expect(writer.named(firstLabel)).not.toBeNull();
     expect(writer.text()).not.toContain("Dismiss all");
-    const viewer = await setup(() => dismissed([]), { canDismissPendingInputs: false });
+    const viewer = await setup(() => dismissed([]), {
+      canSend: false,
+      canDismissPendingInputs: false,
+    });
     expect(viewer.dismissButtons()).toHaveLength(0);
+    expect(viewer.text()).toContain("Canceled");
+    expect(viewer.text()).not.toMatch(/send it again/i);
   });
 
   it("hides a dismissed row at once and keeps it hidden after the Gateway confirms", async () => {
@@ -199,7 +203,6 @@ describe("cancelled pending input dismissal", () => {
     view.rerender();
     expect(view.hasRow("first-input")).toBe(false);
     expect(view.hasRow("cancelled-input")).toBe(true);
-    // Wait for RPC admission after the cold action import, independently of its load time.
     await requested.promise;
     view.expectDismiss(["first-input"]);
     reply.resolve(dismissed(["first-input"]));

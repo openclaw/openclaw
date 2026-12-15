@@ -17,8 +17,6 @@ const browserSurface = vi.hoisted(() => ({
   >(async () => 1),
 }));
 
-// The plugin registry is private; keep the core cleanup/facade real and replace
-// only the activated plugin's public maintenance surface, with no browser I/O.
 vi.mock("../../plugin-sdk/facade-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugin-sdk/facade-runtime.js")>()),
   tryLoadActivatedBundledPluginPublicSurfaceModule: async () => browserSurface,

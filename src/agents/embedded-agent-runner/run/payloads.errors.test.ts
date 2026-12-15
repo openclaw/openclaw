@@ -1,10 +1,4 @@
-// Error payload tests ensure embedded runs convert provider/tool failures into
-// concise user-facing replies without leaking raw provider bodies or secrets.
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-// Classification fixtures here exercise message/status tables. Provider-attributed
-// structured signals otherwise cross the plugin-consult gate and cold-materialize
-// the full bundled provider runtime, timing the unit test out under CI load
-// (src/agents/CLAUDE.md: no full-runtime cold loads for table coverage).
 vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../plugins/provider-hook-runtime.js")>();
   return {
@@ -52,7 +46,6 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
         lastToolError: {
           toolName: "bash",
           error: "rg: src/optional-panel: No such file or directory",
-          // Native command execution conservatively marks even searches as mutating.
           mutatingAction: true,
         },
       }),
@@ -106,6 +99,74 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
 });
 
 describe("buildEmbeddedRunPayloads", () => {
+  it.each([
+    { message: "429 Too Many Requests", retryAfterMs: 30_000, reason: "rate_limit", wait: 30_000 },
+    { message: "429 Too Many Requests", reason: "rate_limit" },
+    { message: "429 Too Many Requests; retry after 2s", retryAfterMs: null, reason: "rate_limit" },
+    { message: "429 Too Many Requests", retryAfterMs: 9e15, reason: "rate_limit" },
+    { message: "402 account balance exhausted", retryAfterMs: 30_000, reason: "billing" },
+    { message: "401 invalid token", reason: "auth" },
+    { message: "403 account has been deactivated", reason: "auth_permanent" },
+  ])(
+    "opts the selected terminal assistant into provider failure: $message ($retryAfterMs)",
+    ({ message, retryAfterMs, reason, wait }) => {
+      const nowMs = Date.parse("2026-12-03T12:00:00Z");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(nowMs);
+      onTestFinished(() => clock.mockRestore());
+      const payloads = buildPayloads({
+        lastAssistant: makeAssistant({ content: [], errorMessage: message, retryAfterMs }),
+        provider: "fixture",
+        model: "requested-model",
+      });
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]?.isError).toBe(true);
+      expect(payloads[0]?.failure).toStrictEqual({
+        provider: "fixture",
+        model: "requested-model",
+        failoverReason: reason,
+        ...(wait === undefined ? {} : { rateLimitResetAt: nowMs + wait }),
+      });
+    },
+  );
+
+  it.each([
+    { message: "401 Unauthorized", errorCode: "api_key_expired", text: "Your API key has expired" },
+    { message: '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}' },
+    {
+      message: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',
+      text: "free tier only in the model provider’s own app",
+    },
+    { message: "529 Overloaded" },
+  ])(
+    "keeps an ineligible provider error on the existing path: $message",
+    ({ message, errorCode, text }) => {
+      const payloads = buildPayloads({
+        lastAssistant: makeAssistant({ content: [], errorMessage: message, errorCode }),
+        provider: "fixture",
+      });
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]?.failure).toBeUndefined();
+      if (text) {
+        expect(payloads[0]?.text).toContain(text);
+      }
+    },
+  );
+
+  it("does not activate an aborted, unselected or delivery-suppressed provider error", () => {
+    const lastAssistant = makeAssistant({ content: [], errorMessage: "429 Too Many Requests" });
+    for (const input of [
+      { runAborted: true },
+      { currentAssistant: null },
+      { sourceReplyDeliveryState: "delivered" as const },
+      { sourceReplyDeliveryState: "pending" as const },
+      { didSendDeterministicApprovalPrompt: true },
+    ]) {
+      expect(buildPayloads({ lastAssistant, ...input }).every((payload) => !payload.failure)).toBe(
+        true,
+      );
+    }
+  });
+
   it.each(["selected", "earlier", "aborted"] as const)(
     "binds provider-error observations only to the selected assistant (%s)",
     (source) => {
@@ -149,8 +210,6 @@ describe("buildEmbeddedRunPayloads", () => {
   "request_id": "req_011CX7DwS7tSvggaNHmefwWg"
 }`;
   const expectOverloadedFallback = (payloads: ReturnType<typeof buildPayloads>) => {
-    // Overloaded JSON is normalized into stable copy rather than replayed as a
-    // raw provider object.
     expect(payloads).toHaveLength(1);
     expect(payloads[0]?.text).toBe(OVERLOADED_FALLBACK_TEXT);
   };
@@ -651,8 +710,6 @@ describe("buildEmbeddedRunPayloads", () => {
   });
 
   it("does not emit a synthetic billing error for successful turns with stale errorMessage", () => {
-    // Some providers leave stale errorMessage fields on otherwise successful
-    // assistant messages; stopReason/content decide user-facing output.
     const payloads = buildPayloads({
       lastAssistant: makeAssistant({
         stopReason: "stop",

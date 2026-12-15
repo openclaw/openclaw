@@ -161,11 +161,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
     {
         var link = try OpenClawIDNodeEnrollmentLink(joinLink)
         try Task.checkCancellation()
-        let previous = try await trustStore.load(hostname: link.hostname)
-        try Task.checkCancellation()
-        if let previous, previous.clawID != link.clawID || previous.rootFingerprint != link.rootFingerprint {
-            throw OpenClawIDNodeEnrollmentError.rootMismatch
-        }
         let redemption = try Self.redemption(link: &link, identity: identity, description: description, now: self.now())
         await onVerificationCode(Self.verificationCode(link: link, peerKey: identity.peerKey, description: description))
         let body = OpenClawIDCanonicalJSON.object([
@@ -181,6 +176,14 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             guard self.now() - started < 3600 else { throw OpenClawIDNodeEnrollmentError.timeout }
             let response = try await call(origin: origin, clawID: link.clawID, identity: identity, mail: nil)
             if (200...299).contains(response.status) {
+                try await self.trustStore.prepareEnrollment(.init(
+                    hostname: link.hostname,
+                    clawID: link.clawID,
+                    rootFingerprint: link.rootFingerprint,
+                    discoveryOrigin: origin,
+                    response: response.body,
+                    now: self.now()))
+                let previous = try await self.trustStore.load(hostname: link.hostname)
                 let assessment = try OpenClawIDNodeTrust.assess(
                     response: response.body,
                     link: link,

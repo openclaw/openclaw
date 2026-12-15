@@ -82,8 +82,6 @@ export class CodexProjectionDiagnostics {
       return;
     }
     const error = result.lastToolError;
-    // A live qualification capture, not a new terminal classifier. Exclude all
-    // content, free-form errors and model/auth data before crossing the Gateway.
     this.emitLiveDiagnostic({
       phase: "no_answer",
       runId,
