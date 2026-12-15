@@ -195,6 +195,13 @@ Backend adapters retain protocol validation and special-mode handling.
     });
     ```
 
+    In a write-authorized session action, pass the action's selected `agentId`
+    to use that session agent without enabling general agent overrides. Start
+    the completion before the session-action handler returns, even when no
+    `agentId` is specified. An admitted completion may finish afterward, but a
+    new call from a completed action is refused. Independently admitted tool
+    and recovery work keep their own targets and lifetimes.
+
     Set `useUtilityModel: true` to follow the target agent's utility-model
     routing in either execution mode. This uses the configured utility model
     or, when unset, the provider's automatic utility model if available. If
