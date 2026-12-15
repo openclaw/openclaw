@@ -279,6 +279,17 @@ final class ChatInterruptedReplyTests: XCTestCase {
         await model.handleTransportEvent(.chat(withdrawn))?.value
         XCTAssertTrue(model.transcriptMessages.filter(\.isInterruptedReply).isEmpty)
         XCTAssertEqual(model.streamingAssistantText, "Working")
+        model.activeSessionRunIDs = ["active", "advertised"]
+        let advertised = OpenClawChatEventPayload(
+            runId: "advertised", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
+        await model.handleTransportEvent(.chat(advertised))?.value
+        XCTAssertTrue(model.transcriptMessages.filter(\.isInterruptedReply).isEmpty)
+        model.pendingRuns.insert("lifecycle")
+        let notStarted = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"lifecycle","seq":1,"stream":"lifecycle","data":{"phase":"end","aborted":true,"executionStarted":false}}
+        """#.utf8))
+        await model.handleTransportEvent(.agent(notStarted))?.value
+        XCTAssertTrue(model.transcriptMessages.filter(\.isInterruptedReply).isEmpty)
     }
 
     func testLegacySessionStreamKeepsTheStopNotice() async throws {

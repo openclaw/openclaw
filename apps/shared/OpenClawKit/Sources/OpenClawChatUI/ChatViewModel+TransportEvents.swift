@@ -821,9 +821,10 @@ extension OpenClawChatViewModel {
         self.appendTerminalReply(message, runId: run)
     }
 
+    /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
     private func runStarted(_ run: String) -> Bool {
         self.liveRunStateStorage[run] != nil || self.streamingAssistantRunID == run ||
-            self.activeSessionRunIDs.contains(run) || self.turnToolCallsById.values.contains { $0.runID == run } ||
+            self.turnToolCallsById.values.contains { $0.runID == run } ||
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
@@ -1119,6 +1120,10 @@ extension OpenClawChatViewModel {
             return nil
         }
         guard isTerminalPhase || isFailure || aborted || isSuccessfulStatus else { return nil }
+        #if os(iOS)
+        // Accepting this stop creates live run state, so check what started before it.
+        let startedBeforeStop = self.runStarted(evt.runId) && evt.data["executionStarted"]?.boolValue != false
+        #endif
         let acceptedLifecycle = if isLegacySessionStream {
             true
         } else if let sequence = evt.seq {
@@ -1130,7 +1135,7 @@ extension OpenClawChatViewModel {
 
         #if os(iOS)
         // A legacy stream carries the session ID, not a run ID, so it keeps the stop notice instead of a row.
-        let interrupted = !isLegacySessionStream &&
+        let interrupted = !isLegacySessionStream && startedBeforeStop &&
             (aborted || [phase, status].contains("aborted") || status == "cancelled" || status == "canceled") &&
             !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
         if interrupted { self.appendInterruptedReply(run: evt.runId) }
