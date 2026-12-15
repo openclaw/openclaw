@@ -681,13 +681,13 @@ async function commitGatewayConfigWriteOrRespond(
     }
     // Non-retryable conflicts (e.g. path ownership) will fail the retry too;
     // only advise it when a fresh base hash can actually resolve the conflict.
+    const message = error.retryable
+      ? `${error.message}; re-run config.get and retry`
+      : error.message;
     params.respond(
       false,
       undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
-      ),
+      errorShape(ErrorCodes.INVALID_REQUEST, redactToolDetail(message)),
     );
     return null;
   }
