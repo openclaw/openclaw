@@ -2205,6 +2205,7 @@ export async function runAcpHarnessAttempt(params: {
       finalizeHookRunner &&
       !cancelled &&
       answer.trim() &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool &&
       prepareAgentRunTerminalReply({ rawText: answer }).terminalReply.disposition !== "silent"
     ) {
       const seenInputEntryIds = new Set(entries.map((entry) => entry.id));
@@ -2279,19 +2280,17 @@ export async function runAcpHarnessAttempt(params: {
         }
         return run < 0;
       });
-      if (!toolFacts?.didDeliverSourceReplyViaMessageTool) {
-        if (finalizeOutcome.action !== "revise") {
-          finalPresentation = finalizeOutcome.finalPresentation;
-        } else if (
-          // A new pass could repeat a committed effect, so keep this reply instead.
-          !toolFacts?.didSendViaMessagingTool &&
-          !toolFacts?.acceptedSessionSpawns.length &&
-          !toolFacts?.successfulCronAdds &&
-          !toolFacts?.hadPotentialSideEffects &&
-          !ranOutsideHost
-        ) {
-          beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
-        }
+      if (finalizeOutcome.action !== "revise") {
+        finalPresentation = finalizeOutcome.finalPresentation;
+      } else if (
+        // A new pass could repeat a committed effect, so keep this reply instead.
+        !toolFacts?.didSendViaMessagingTool &&
+        !toolFacts?.acceptedSessionSpawns.length &&
+        !toolFacts?.successfulCronAdds &&
+        !toolFacts?.hadPotentialSideEffects &&
+        !ranOutsideHost
+      ) {
+        beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
       }
     }
     if (!beforeAgentFinalizeRevisionReason) {

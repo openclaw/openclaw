@@ -5673,10 +5673,14 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
   it("keeps a reply the message tool already delivered", async () => {
     replyStream("Already sent.");
     toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
-    const { agentEnd } = installFinalizeHook({ action: "revise", reason: "Revise." });
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Revise.",
+    });
 
     const result = await runToolsTurn();
 
+    expect(beforeFinalize).not.toHaveBeenCalled();
     expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
     expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
     expect(agentEnd).toHaveBeenCalledOnce();
