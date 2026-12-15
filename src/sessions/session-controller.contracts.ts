@@ -748,12 +748,6 @@ export type EmbeddedAgentQueueMessageOptions = ReplyBackendQueueMessageOptions;
 
 export type EmbeddedAgentQueueMessageResult = ReplyBackendQueueMessageResult;
 
-export type ActiveEmbeddedRunSnapshot = {
-  transcriptLeafId: string | null;
-  messages?: unknown[];
-  inFlightPrompt?: string;
-};
-
 export type EmbeddedRunToolAuthorityBinding = (registration: {
   sessionId: string;
   sessionKey?: string;

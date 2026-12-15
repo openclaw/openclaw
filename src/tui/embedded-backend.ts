@@ -673,8 +673,21 @@ export class EmbeddedTuiBackend implements TuiBackend {
       throw new Error(resolvedModel ? BTW_NO_CONTEXT_MESSAGE : NO_MODEL_CONFIGURED_MESSAGE);
     }
     const timeoutSeconds = timeoutSecondsFromMs(params.timeoutMs);
-    const { runBtwSideQuestion } = await import("../agents/btw.js");
-    const reply = await runBtwSideQuestion({
+    const [{ runSessionSideFork }, { listReadOnlyCoreToolIds }] = await Promise.all([
+      import("../agents/session-side-fork.js"),
+      import("../agents/core-tool-facts.js"),
+    ]);
+    const reply = await runSessionSideFork({
+      owner: "btw",
+      concurrentOwner: true,
+      prompt: { sideQuestion: params.question },
+      tools: [],
+      optionalTools: listReadOnlyCoreToolIds(),
+      requester: {
+        messageChannel: INTERNAL_MESSAGE_CHANNEL,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        senderId: this.localSenderId,
+      },
       cfg,
       agentId: sessionAgentId,
       agentDir: resolveAgentDir(cfg, sessionAgentId),
@@ -697,15 +710,11 @@ export class EmbeddedTuiBackend implements TuiBackend {
       currentChannelId: INTERNAL_MESSAGE_CHANNEL,
       senderId: this.localSenderId,
     });
-    const text = reply?.text?.trim() ?? "";
+    const text = reply.text.trim();
     if (!text) {
       throw new Error("/btw produced no answer.");
     }
-    return {
-      sessionKey: canonicalKey,
-      text,
-      isError: reply?.isError === true,
-    };
+    return { sessionKey: canonicalKey, text };
   }
 
   async getGatewayStatus() {
@@ -1151,7 +1160,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
           agentId: run.agentId,
           question: run.question,
           text: result.text,
-          ...(result.isError ? { isError: true } : {}),
         });
         this.emitChatTerminal(runId, run, "final");
         return;
