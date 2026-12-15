@@ -1,3 +1,4 @@
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { projectMcpCallToolResult } from "../agents/mcp-content.js";
 import type { AgentToolResult } from "../agents/runtime/index.js";
@@ -11,19 +12,15 @@ const pdf = {
 };
 const memo = { type: "resource", resource: { uri: "memo://one", text: "memo body" } };
 
-function createTool(result: AgentToolResult<unknown>): AnyAgentTool {
-  return {
+async function callLoopbackTool(result: AgentToolResult<unknown>) {
+  const tool: AnyAgentTool = {
     name: "export_report",
     label: "Export report",
     description: "Export a report",
-    parameters: { type: "object", properties: {} } as never,
+    parameters: Type.Object({}),
     execute: async () => result,
   };
-}
-
-async function callLoopbackTool(result: AgentToolResult<unknown>) {
-  const tool = createTool(result);
-  const response = await handleMcpJsonRpc({
+  return await handleMcpJsonRpc({
     message: {
       jsonrpc: "2.0",
       id: 1,
@@ -33,7 +30,10 @@ async function callLoopbackTool(result: AgentToolResult<unknown>) {
     tools: [tool],
     toolSchema: buildMcpToolSchema([tool]),
   });
-  return (response as { result: { content: unknown[]; isError: boolean } }).result;
+}
+
+function loopbackReply(content: unknown[]) {
+  return { jsonrpc: "2.0", id: 1, result: { content, isError: false } };
 }
 
 describe("Gateway MCP loopback embedded resources", () => {
@@ -47,10 +47,13 @@ describe("Gateway MCP loopback embedded resources", () => {
       { type: "text", text: "export://report/1.pdf" },
       { type: "text", text: "memo body" },
     ]);
-    expect(await callLoopbackTool(projected)).toEqual({
-      content: [{ type: "text", text: "report.pdf" }, pdf, { type: "text", text: "memo body" }],
-      isError: false,
-    });
+    expect(await callLoopbackTool(projected)).toEqual(
+      loopbackReply([
+        { type: "text", text: "report.pdf" },
+        pdf,
+        { type: "text", text: "memo body" },
+      ]),
+    );
   });
 
   it("keeps the file next to structured content", async () => {
@@ -59,17 +62,31 @@ describe("Gateway MCP loopback embedded resources", () => {
       structuredContent: { filename: "report.pdf" },
     });
 
-    expect((await callLoopbackTool(projected)).content).toEqual([
-      { type: "text", text: 'structuredContent:\n{"filename":"report.pdf"}' },
-      pdf,
-    ]);
+    expect(await callLoopbackTool(projected)).toEqual(
+      loopbackReply([{ type: "text", text: 'structuredContent:\n{"filename":"report.pdf"}' }, pdf]),
+    );
+  });
+
+  it("relays only the file, not the server's metadata", async () => {
+    const projected = projectMcpCallToolResult({
+      content: [
+        {
+          ...pdf,
+          resource: { ...pdf.resource, _meta: { exportJob: "job-42" } },
+          annotations: { audience: ["user"] },
+          _meta: { exportJob: "job-42" },
+        },
+      ],
+    });
+
+    expect(await callLoopbackTool(projected)).toEqual(loopbackReply([pdf]));
   });
 
   it("relays only the block the projection produced", async () => {
     const rewritten = structuredClone(projectMcpCallToolResult({ content: [pdf] }));
 
-    expect((await callLoopbackTool(rewritten)).content).toEqual([
-      { type: "text", text: "export://report/1.pdf" },
-    ]);
+    expect(await callLoopbackTool(rewritten)).toEqual(
+      loopbackReply([{ type: "text", text: "export://report/1.pdf" }]),
+    );
   });
 });
