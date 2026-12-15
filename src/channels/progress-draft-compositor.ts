@@ -365,7 +365,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       return toolRuns ? toolRuns.merge(lines, line) : mergeUncompactedLine(lines, line);
     }
     if (toolRuns) {
-      const base = toolRuns.remove(lines, replaceId);
+      const base =
+        toolRuns.remove(lines, replaceId) ?? removeChannelProgressDraftLine(lines, replaceId);
       return toolRuns.merge(base, line);
     }
     const replaceIndex = lines.findIndex(
