@@ -259,6 +259,7 @@ export async function sendMessageMatrix(
                   wireEventType: dispatch.eventType,
                   events: plannedEvents,
                   dispatch,
+                  partialDelivery: storedPlan?.partialDelivery,
                 });
                 await opts.onPlatformSendDispatch?.();
               }
