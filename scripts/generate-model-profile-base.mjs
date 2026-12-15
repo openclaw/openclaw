@@ -103,6 +103,10 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
+  [
+    "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
+    "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
+  ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   [
