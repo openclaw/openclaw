@@ -684,7 +684,7 @@ it.each(["off", "on", "full", "control-ui"] as const)(
         ? "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal."
         : surface === "off"
           ? GENERIC_RUN_FAILURE_TEXT
-          : "⚠️ OpenClaw couldn’t finish this reply.\n\nError details: INVALID_ARGUMENT: synthetic model failure with more detail",
+          : "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.\n\nError details: INVALID_ARGUMENT: synthetic model failure with more detail",
     );
   },
 );

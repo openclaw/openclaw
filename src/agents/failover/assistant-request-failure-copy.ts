@@ -91,6 +91,8 @@ export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
 
 export const CONTEXT_OVERFLOW_REPLY_CAUSE =
   "This chat has more information than the model can accept at once.";
+export const CONTEXT_OVERFLOW_SHORTER_MESSAGE_TIP =
+  "If your message is long, try a shorter version.";
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
@@ -196,6 +198,7 @@ export function renderSharedProviderFailureCopy(params: {
       break;
     case "context_overflow":
       cause = CONTEXT_OVERFLOW_REPLY_CAUSE;
+      action = checkWork ? undefined : CONTEXT_OVERFLOW_SHORTER_MESSAGE_TIP;
       break;
     case "timeout":
       if (!checkWork) {

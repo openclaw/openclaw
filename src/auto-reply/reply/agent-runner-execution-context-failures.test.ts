@@ -64,16 +64,32 @@ it.each([
   expect(state.updateSessionStoreMock).not.toHaveBeenCalled();
 });
 
-it.each(["direct", "group"] as const)(
-  "explains structured context overflow without exposing provider details in a %s chat",
-  async (chatType) => {
+const shorterMessage = " If your message is long, try a shorter version.";
+
+it.each([
+  { chatType: "direct", toolStarted: false, suffix: shorterMessage },
+  { chatType: "group", toolStarted: false, suffix: shorterMessage },
+  { chatType: "direct", toolStarted: true, suffix: "" },
+  {
+    chatType: "group",
+    toolStarted: true,
+    suffix: " Check the conversation for completed work before trying again.",
+  },
+] as const)(
+  "explains structured overflow in a $chatType chat (tool started: $toolStarted)",
+  async ({ chatType, toolStarted, suffix }) => {
     state.isLikelyContextOverflowErrorMock.mockReturnValue(false);
     const error = new FailoverError("provider rejected the request payload", {
       reason: "context_overflow",
       provider: "anthropic",
       model: "claude",
     });
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+      if (toolStarted) {
+        params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+      }
+      throw error;
+    });
     const { replyOperation, failMock } = createMockReplyOperation();
     const followupRun = createFollowupRun();
     followupRun.providerFailureAudience = "member";
@@ -94,7 +110,7 @@ it.each(["direct", "group"] as const)(
     assert(result.kind === "final");
     expect(result.payload).toMatchObject({
       isError: true,
-      text: "⚠️ This chat has more information than the model can accept at once.",
+      text: `⚠️ This chat has more information than the model can accept at once.${suffix}`,
     });
     expect(failMock).toHaveBeenCalledWith("run_failed", error);
   },

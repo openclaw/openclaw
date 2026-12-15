@@ -221,7 +221,8 @@ function formatVerboseExternalRunFailureText(message: string): string {
     sanitized.length > EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS
       ? `${truncateUtf16Safe(sanitized, EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS - 1).trimEnd()}…`
       : sanitized || undefined;
-  const summary = "⚠️ OpenClaw couldn’t finish this reply.";
+  const summary =
+    "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.";
   return detail ? `${summary}\n\nError details: ${detail}` : summary;
 }
 
