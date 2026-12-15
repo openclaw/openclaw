@@ -309,13 +309,13 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-send-delivery.runtime.ts":
     case "ui/src/pages/chat/chat-send-queue-runtime.ts":
     case "ui/src/pages/chat/chat-model-recovery.runtime.ts":
+    case "ui/src/pages/chat/components/chat-details-environment-body.tsx":
       return "chat-interaction-runtime";
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
     case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
-    case "ui/src/pages/chat/components/chat-details-environment-body.tsx":
     case "ui/src/lib/session-context-report.ts":
-      return "chat-interaction-runtime";
+      return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
