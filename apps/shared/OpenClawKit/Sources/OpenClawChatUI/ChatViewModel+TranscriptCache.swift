@@ -89,6 +89,9 @@ extension OpenClawChatViewModel {
     func replaceMessages(
         _ messages: [OpenClawChatMessage], narrationSettled: Bool = false, restoringCache: Bool = false)
     {
+        #if os(iOS)
+        let messages = self.projectingStoppedReplies(messages)
+        #endif
         // Do not publish a narration mutation for an unchanged history response.
         var narration = self.narration
         let reconciled = narration.reconcile(messages, settled: narrationSettled)

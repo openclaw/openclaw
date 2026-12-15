@@ -431,13 +431,9 @@ extension OpenClawChatViewModel {
             }()
             guard let matchingIndex else { continue }
             claimedIncomingIndices.insert(matchingIndex)
-            let incomingRow = reconciled[matchingIndex]
-            var adopted = Self.adoptingCanonicalMessage(incomingRow, over: existing)
-            #if os(iOS)
-            adopted = Self.adoptingSavedInterruption(
-                adopted, over: existing, among: reconciled, incomingID: incomingRow.id)
-            #endif
-            reconciled[matchingIndex] = adopted
+            reconciled[matchingIndex] = Self.adoptingCanonicalMessage(
+                reconciled[matchingIndex],
+                over: existing)
         }
         return reconciled
     }
@@ -587,11 +583,7 @@ extension OpenClawChatViewModel {
         // The durable session.message arrives at its transcript position. A
         // steering row may have been delivered after chat.final, so append the
         // adopted row here while retaining the provisional UUID.
-        var adopted = Self.adoptingCanonicalMessage(incoming, over: existing)
-        #if os(iOS)
-        adopted = Self.adoptingSavedInterruption(adopted, over: existing, among: updated, incomingID: incoming.id)
-        #endif
-        updated.append(adopted)
+        updated.append(Self.adoptingCanonicalMessage(incoming, over: existing))
         self.provisionalFinalMessagesByID.removeValue(forKey: existing.id)
         if let runId = provisional?.runId {
             self.runMessageScopesByRunID.removeValue(forKey: runId)
@@ -621,12 +613,7 @@ extension OpenClawChatViewModel {
                 return message
             }
             guard existing.id != message.id else { return message }
-            let adopted = Self.adoptingCanonicalMessage(message, over: existing)
-            #if os(iOS)
-            return Self.adoptingSavedInterruption(adopted, over: existing, among: incoming, incomingID: message.id)
-            #else
-            return adopted
-            #endif
+            return Self.adoptingCanonicalMessage(message, over: existing)
         }
     }
 
@@ -1004,6 +991,9 @@ extension OpenClawChatViewModel {
             request.id >= self.latestAppliedRunSnapshotRequestID &&
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
+        #if os(iOS)
+        nextMessages = self.projectingStoppedReplies(nextMessages)
+        #endif
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
         confirmOutboxCommands(
             in: incoming,

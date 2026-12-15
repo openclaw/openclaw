@@ -821,8 +821,26 @@ extension OpenClawChatViewModel {
         self.appendTerminalReply(message, runId: run)
     }
 
-    /// A saved stop repeats text earlier rows of its run already show and may lack blocks the live stop carried.
-    static func adoptingSavedInterruption(
+    /// A stopped reply shows only text no earlier row of its run records. A saved stop repeats that text and
+    /// lacks the blocks only the live stop carried.
+    func projectingStoppedReplies(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        guard messages.contains(where: \.isOwnerAborted) else { return messages }
+        var previous: [UUID: OpenClawChatMessage] = [:]
+        for message in self.messages where message.isInterruptedReply {
+            previous[message.id] = message
+        }
+        var result = messages
+        for index in result.indices where result[index].isInterruptedReply {
+            result[index] = Self.adoptingSavedInterruption(
+                result[index],
+                over: previous[result[index].id] ?? result[index],
+                among: Array(result[..<index]),
+                incomingID: result[index].id)
+        }
+        return result
+    }
+
+    private static func adoptingSavedInterruption(
         _ adopted: OpenClawChatMessage,
         over existing: OpenClawChatMessage,
         among messages: [OpenClawChatMessage],
