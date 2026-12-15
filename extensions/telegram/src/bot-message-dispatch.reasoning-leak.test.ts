@@ -174,6 +174,38 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     },
   );
 
+  it.each([
+    { model: "leaky", caption: undefined },
+    { model: "well-behaved", caption: "Let me reason through this privately first." },
+  ] as const)(
+    "keeps a flagged model's block text off its attachment caption ($model)",
+    async ({ model, caption }) => {
+      const untagged = "Let me reason through this privately first.";
+      const attachment = path.join(http.state.stateDir, "media", "notes.txt");
+      await fs.mkdir(path.dirname(attachment), { recursive: true });
+      await fs.writeFile(attachment, "attachment bytes");
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          selectModel(replyOptions, model);
+          dispatcher.sendBlockReply({
+            text: untagged,
+            mediaUrl: attachment,
+            trustedLocalMedia: true,
+          });
+          await dispatcher.waitForIdle();
+          dispatcher.sendFinalReply({ text: "The actual reply." });
+          const counts = dispatcher.getQueuedCounts();
+          return { queuedFinal: counts.final > 0, counts };
+        },
+        { telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
+      );
+      const documents = http.acceptedFor("sendDocument");
+      expect(documents).toHaveLength(1);
+      expect(documents[0]?.fields.caption || undefined).toBe(caption);
+      expect(sentAnyContaining("The actual reply.")).toBe(true);
+    },
+  );
+
   // Alice and Bob answer one turn in parallel; the dispatcher labels each reply with its name.
   function createParticipantTurn() {
     const context = http.createContext();

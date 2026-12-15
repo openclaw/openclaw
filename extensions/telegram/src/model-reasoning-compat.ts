@@ -81,6 +81,17 @@ function withoutTtsSupplementMedia(payload: ReplyPayload): ReplyPayload {
   );
 }
 
+function hasModelCaptionedAttachment(payload: ReplyPayload): boolean {
+  return (
+    Boolean(payload.mediaUrl || payload.mediaUrls?.length) &&
+    payload.isReasoning !== true &&
+    payload.isStatusNotice !== true &&
+    payload.isCompactionNotice !== true &&
+    payload.presentation === undefined &&
+    payload.channelData?.execApproval === undefined
+  );
+}
+
 /**
  * Strips a flagged model's tagged reasoning from delivered text. Core synthesizes
  * automatic speech before this gate, from text it cannot tell from reasoning, so the
@@ -118,6 +129,9 @@ export function stripFlaggedModelReasoning(
       !modelText?.trim() ||
       speech.visibleTextAlreadyDelivered === true);
   next = dropSpeech ? withoutTtsSupplementMedia(next) : next;
+  if (kind === "block" && modelText?.trim() && hasModelCaptionedAttachment(next)) {
+    next = applyTextToPayload(next, prefix.trimEnd());
+  }
   return {
     payload: next,
     strippedFinalToEmpty:
