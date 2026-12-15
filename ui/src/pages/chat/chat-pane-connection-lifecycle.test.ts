@@ -407,7 +407,7 @@ describe("chat pane connection lifecycle", () => {
       const press = (key: "ArrowUp" | "ArrowDown") =>
         state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
       const lookup = press("ArrowUp");
-      expect(load).toHaveBeenCalledTimes(1);
+      await waitForSolid(() => expect(load).toHaveBeenCalledTimes(1));
       if (action !== "interrupted") {
         first.resolve({ ok: false });
         expect(await lookup).toBe(false);

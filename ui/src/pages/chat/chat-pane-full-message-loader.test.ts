@@ -169,6 +169,7 @@ describe("explicit full-message reads", () => {
         vi.fn().mockReturnValueOnce(response.promise),
       );
       const pending = load()(messageRequest);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
       if (change === "connection") {
         state.connectionEpoch += 1;
       } else if (change === "authorization") {

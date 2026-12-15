@@ -86,7 +86,8 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
         }
       >
         <ChatLazyBoundary
-          importFallback={
+          hideError={Boolean(props.error)}
+          errorContent={
             props.error ? (
               <InlineAlert
                 tone="danger"
