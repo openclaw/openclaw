@@ -79,7 +79,9 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
           return complete(params.signal);
         }
         const identity = {
-          ...("prepare" in stopTarget ? selected : stopTarget),
+          ...("prepare" in stopTarget
+            ? { ...selected, preparingSession: true as const }
+            : stopTarget),
           initiatingPersonalOperator: operator.authority,
         };
         const result = createDeferredCore<Awaited<ReturnType<typeof complete>>>();

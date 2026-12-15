@@ -86,6 +86,8 @@ export function prepareChatSessionAbort(
     {
       sessionKey: params.sessionKey,
       sessionId: params.requiredSessionId ?? params.sessionId,
+      includeSessionPreparation:
+        params.stopSource === "client-session" && params.requiredSessionId === undefined,
       agentId: params.agentId,
     },
     acceptsRequest,
@@ -392,6 +394,7 @@ export function prepareChatSessionAbort(
           cancelWorker();
         }
         if (commands.cancel()) {
+          result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
       }

@@ -10,6 +10,8 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { ZERO_USAGE_FIXTURE } from "../../agents/test-helpers/usage-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -23,6 +25,8 @@ import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
+import { invokeAbort } from "../../gateway/server-methods/chat.abort-authorization.test-helpers.js";
+import { createChatAbortContext } from "../../gateway/server-methods/chat.abort.test-helpers.js";
 import { readGatewayRequestMutationAuthority } from "../../gateway/server-methods/session-mutation-guards.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -31,7 +35,12 @@ import {
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { SessionMutationFactsUnavailableError } from "../../gateway/session-sharing-incognito.js";
-import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
+import { captureExecRequestOwners, withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  AsyncWorkScope,
+  getAsyncWorkSignal,
+  trackAsyncWork,
+} from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as lazyRuntime from "../../shared/lazy-runtime.js";
 import * as profileReader from "../../state/user-profile-list.js";
@@ -858,9 +867,9 @@ it.each([
 ] as const)(
   "stops selected-session model work during %s in %s mode by its admitted requester and physical session",
   async (phase, mode) => {
+    const selected = { agentId: "work", sessionKey: "agent:work:main" };
     const target = {
-      agentId: "work",
-      sessionKey: "agent:work:main",
+      ...selected,
       storePath: "selected-model-work/sessions.json",
       sessionId: "selected-incarnation",
     };
@@ -906,12 +915,15 @@ it.each([
         withSessionActionModelScope(
           {
             pluginId: "knowledge",
-            target,
+            target: selected,
             captureOperator: async () => ({
               authority,
               stopTarget: prepares
                 ? {
                     prepare: async () => {
+                      getAsyncWorkSignal()?.addEventListener("abort", () => resume.resolve(), {
+                        once: true,
+                      });
                       loaded.resolve();
                       await resume.promise;
                       if (phase === "rejected-preparation") {
@@ -945,10 +957,38 @@ it.each([
       ).cancel();
       captureExecRequestCancellation(target, () => false).cancel();
       expect(signal?.aborted ?? false).toBe(false);
-      const stop = captureExecRequestCancellation(prepares ? {} : target, matchesRequester);
-      expect(stop.cancel()).toBe(true);
-      resume.resolve();
-      await stop.settle();
+      if (mode === "direct" && (phase === "preparation" || phase === "provider")) {
+        const fixture = { scenario: "minimal", prepareProfileCatalog: true } as const;
+        await withOpenClawTestState(fixture, async () => {
+          const config = { agents: { entries: { main: {}, work: {} } } };
+          setRuntimeConfigSnapshot(config);
+          await upsertSessionEntryCore(selected, { sessionId: target.sessionId, updatedAt: 1 });
+          const previous = { ...target, sessionId: "previous" };
+          await withExecRequestTurn({ identity: previous }, async () => {
+            const other = captureExecRequestOwners(previous)?.[0];
+            const respond = await invokeAbort({
+              sessionKey: selected.sessionKey,
+              connId: "admin",
+              deviceId: "admin-device",
+              scopes: ["operator.admin"],
+              context: createChatAbortContext({ getRuntimeConfig: () => config }),
+            });
+            expect(other?.signal.aborted).toBe(false);
+            if (signal) {
+              expect(signal.aborted).toBe(true);
+            }
+            expect(respond.mock.calls[0], `${phase} Stop receipt`).toEqual([
+              true,
+              { ok: true, aborted: true, runIds: [] },
+            ]);
+          });
+        });
+      } else {
+        const stop = captureExecRequestCancellation(prepares ? {} : target, matchesRequester);
+        expect(stop.cancel()).toBe(true);
+        resume.resolve();
+        await stop.settle();
+      }
       if (mode === "isolated") {
         await expect(pending).rejects.toMatchObject({
           code: "LLM_COMPLETION_ABORTED",

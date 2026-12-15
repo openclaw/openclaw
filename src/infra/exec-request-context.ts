@@ -44,6 +44,7 @@ export type ExecRequestIdentity = {
   sessionId?: string;
   agentId?: string;
   storePath?: string;
+  preparingSession?: true;
   ownerConnId?: string;
   ownerDeviceId?: string;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
@@ -171,14 +172,20 @@ export function cancelExecRequestOwners(
   }
 }
 
+function matchesExecRequestSession(identity: ExecRequestIdentity, target: ExecRequestIdentity) {
+  return (
+    (target.sessionKey === undefined || identity.sessionKey === target.sessionKey) &&
+    (target.sessionId === undefined || identity.sessionId === target.sessionId) &&
+    (target.storePath === undefined ||
+      sameSessionTranscriptStorePath(identity.storePath, target.storePath)) &&
+    (target.agentId === undefined || identity.agentId === target.agentId)
+  );
+}
+
 export function execRequestMatches(owner: ExecRequestOwner, target: ExecRequestIdentity): boolean {
   return (
     (target.runId === undefined || owner.turnRunIds.has(target.runId)) &&
-    (target.sessionKey === undefined || owner.identity.sessionKey === target.sessionKey) &&
-    (target.sessionId === undefined || owner.identity.sessionId === target.sessionId) &&
-    (target.storePath === undefined ||
-      sameSessionTranscriptStorePath(owner.identity.storePath, target.storePath)) &&
-    (target.agentId === undefined || owner.identity.agentId === target.agentId)
+    matchesExecRequestSession(owner.identity, target)
   );
 }
 
@@ -216,8 +223,10 @@ export function captureExecRequestCustodySelection(
     ) === true;
 }
 
+export type ExecRequestSelection = ExecRequestIdentity & { includeSessionPreparation?: boolean };
+
 export function activeExecRequestOwners(
-  target: ExecRequestIdentity,
+  target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean,
 ): ExecRequestOwner[] {
   return Array.from(
@@ -225,11 +234,12 @@ export function activeExecRequestOwners(
       [...state.turns].flatMap(({ identity, owners }) => {
         const active =
           (target.runId === undefined || identity.runId === target.runId) &&
-          (target.sessionKey === undefined || identity.sessionKey === target.sessionKey) &&
-          (target.sessionId === undefined || identity.sessionId === target.sessionId) &&
-          (target.storePath === undefined ||
-            sameSessionTranscriptStorePath(identity.storePath, target.storePath)) &&
-          (target.agentId === undefined || identity.agentId === target.agentId);
+          matchesExecRequestSession(
+            identity,
+            target.includeSessionPreparation && identity.preparingSession
+              ? { ...target, sessionId: undefined }
+              : target,
+          );
         const hasBoundActor = Boolean(
           identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim(),
         );
@@ -282,22 +292,20 @@ export function bindExecRequestSessionTarget(target: {
   const active = state.context.getStore();
   if (
     !active ||
-    active.identity.agentId !== target.agentId ||
-    active.identity.sessionKey !== target.sessionKey ||
-    (active.identity.storePath !== undefined &&
-      !sameSessionTranscriptStorePath(active.identity.storePath, target.storePath)) ||
-    (active.identity.sessionId !== undefined && active.identity.sessionId !== target.sessionId)
+    !active.identity.agentId ||
+    !active.identity.sessionKey ||
+    !matchesExecRequestSession(target, active.identity)
   ) {
     throw new Error("Exec request physical session changed");
   }
   const previous = active.identity;
   for (const turn of state.turns) {
     if (turn.owners === active.owners && matchesExecRequestTurn(turn.identity, previous)) {
-      turn.identity = { ...turn.identity, ...target };
+      turn.identity = { ...turn.identity, ...target, preparingSession: undefined };
     }
   }
   for (const owner of active.owners) {
-    owner.identity = Object.freeze({ ...owner.identity, ...target });
+    owner.identity = Object.freeze({ ...owner.identity, ...target, preparingSession: undefined });
   }
 }
 
