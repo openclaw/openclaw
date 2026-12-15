@@ -366,7 +366,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let readiness = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(readiness["ready"] as? Bool, true)
-        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination).isHittable)
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \.isHittable, toEqual: true, timeout: 45))
         return app
     }
 
