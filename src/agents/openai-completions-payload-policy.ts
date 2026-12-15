@@ -1,4 +1,5 @@
 import type { TransportStream } from "@openclaw/ai/transports";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -100,8 +101,9 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       }
     });
   };
-  const format = resolveAliasedParamValue(sources, ["response_format", "responseFormat"]);
-  const structured = format !== null && typeof format === "object";
+  const format = asOptionalRecord(
+    resolveAliasedParamValue(sources, ["response_format", "responseFormat"]),
+  );
   const replacesInput =
     extraBody &&
     ["model", "messages", "tools", "functions", "response_format"].some((key) =>
@@ -109,7 +111,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     );
   const overridesLimit =
     extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody);
-  if (structured || replacesInput || overridesLimit || extraBody?.options !== undefined) {
+  if (format || replacesInput || overridesLimit || extraBody?.options !== undefined) {
     const override = extraBody?.max_tokens ?? extraBody?.max_completion_tokens;
     const bounded =
       !replacesInput &&
@@ -122,10 +124,16 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       const applies = appliesToModel(model);
       const base = await resolveOutputTokens?.(
         model,
-        applies && extraBody ? { ...options, extraBody } : options,
+        applies
+          ? {
+              ...options,
+              ...(extraBody ? { extraBody } : {}),
+              ...(format && !options.responseFormat ? { responseFormat: format } : {}),
+            }
+          : options,
       );
       const omitsFormat = base && typeof base === "object" && base.omitsResponseFormat;
-      const unpricedFormat = structured && !omitsFormat;
+      const unpricedFormat = format && !omitsFormat;
       if (!unpricedFormat && (!applies || (!replacesInput && !overridesLimit))) {
         return base;
       }

@@ -63,7 +63,10 @@ function createProviderOwnedGoogleTransportStreamFn(
   return wrapped;
 }
 
-type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets"> & {
+type OutputOptions = Pick<
+  SimpleStreamOptions,
+  "maxTokens" | "reasoning" | "thinkingBudgets" | "responseFormat"
+> & {
   hasTools?: boolean;
   extraBody?: Readonly<Record<string, unknown>>;
 };
@@ -138,6 +141,7 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
           options.maxTokens,
           options.extraBody,
           options.hasTools,
+          options.responseFormat,
         ),
     },
   ],

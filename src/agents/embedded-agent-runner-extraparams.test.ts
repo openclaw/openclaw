@@ -538,17 +538,27 @@ describe("applyExtraParamsToAgent", () => {
       contextWindow: 32_000,
       maxTokens: 1_200,
     };
-    const formatBudget = async (hasTools: boolean, extraBody?: Record<string, unknown>) => {
+    const formatBudget = async (
+      hasTools: boolean,
+      extraBody?: Record<string, unknown>,
+      selected: typeof model = local,
+      format: Record<string, unknown> = response_format,
+    ) => {
       const limit = await createOpenAICompletionsPayloadPolicyWrapper(
         () => createAssistantMessageEventStream(),
-        [{ response_format, extraBody }],
-        createBoundaryAwareStreamFnForModel(local)?.resolveOutputTokens,
-      ).resolveOutputTokens?.(local, { hasTools });
+        [{ response_format: format, extraBody }],
+        createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens,
+      ).resolveOutputTokens?.(selected, { hasTools, maxTokens: 1200 });
       return limit && typeof limit === "object" ? limit.maxTokens : limit;
     };
     expect(await formatBudget(true)).toBe(1_200);
     expect(await formatBudget(false)).toBeNull();
     expect(await formatBudget(true, { response_format })).toBeNull();
+    const unsupported = { ...model, compat: { supportsJsonSchemaResponseFormat: false } };
+    expect(
+      await formatBudget(true, undefined, unsupported, response_format.json_schema.schema),
+    ).toBe(1200);
+    expect(await formatBudget(true, undefined, unsupported)).toBeNull();
     expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
     const options = { num_ctx: 28_000 };
     const resolveLimit = vi.fn(() => 1_200);

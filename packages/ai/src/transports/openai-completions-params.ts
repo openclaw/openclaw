@@ -290,12 +290,23 @@ function resolveProxyContextBudget(
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 
-function omitsResponseFormat(model: OpenAIModeModel, hasTools: () => boolean) {
-  return shouldOmitOllamaCompatResponseFormat({
-    provider: model.provider,
-    baseUrl: model.baseUrl,
-    hasTools,
-  });
+function resolveRequestFormat(
+  model: OpenAIModeModel,
+  format: OpenAICompletionsOptions["responseFormat"],
+  supportsSchema: boolean,
+  hasTools: () => boolean,
+) {
+  if (
+    !format ||
+    shouldOmitOllamaCompatResponseFormat({
+      provider: model.provider,
+      baseUrl: model.baseUrl,
+      hasTools,
+    })
+  ) {
+    return undefined;
+  }
+  return resolveOpenAICompletionsResponseFormat(format, supportsSchema);
 }
 
 export function resolveManagedCompletionsOutput(
@@ -303,12 +314,21 @@ export function resolveManagedCompletionsOutput(
   requested?: number,
   extraBody?: Readonly<Record<string, unknown>>,
   hasTools = false,
+  responseFormat?: OpenAICompletionsOptions["responseFormat"],
 ) {
   const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
   const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
   const limit = typeof override === "number" ? override : maxTokens;
-  if (omitsResponseFormat(model, () => hasTools)) {
+  if (
+    responseFormat &&
+    !resolveRequestFormat(
+      model,
+      responseFormat,
+      getCompat(model).supportsJsonSchemaResponseFormat,
+      () => hasTools,
+    )
+  ) {
     return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat: true };
   }
   return budget && limit !== undefined ? { maxTokens: limit, contextWindow: budget.usable } : limit;
@@ -433,16 +453,12 @@ export function buildOpenAICompletionsRequest(
   if (policy.mode === "managed" && options?.topP !== undefined && !isOpenAIGpt6Model(model)) {
     params.top_p = options.topP;
   }
-  const requestedResponseFormat = options?.responseFormat;
-  const responseFormat =
-    policy.mode === "direct" && requestedResponseFormat === undefined
-      ? undefined
-      : resolveOpenAICompletionsResponseFormat(
-          omitsResponseFormat(model, () => Boolean(context.tools?.length))
-            ? undefined
-            : requestedResponseFormat,
-          compat.supportsJsonSchemaResponseFormat,
-        );
+  const responseFormat = resolveRequestFormat(
+    model,
+    options?.responseFormat,
+    compat.supportsJsonSchemaResponseFormat,
+    () => Boolean(context.tools?.length),
+  );
   if (responseFormat !== undefined) {
     params.response_format = responseFormat;
   }
