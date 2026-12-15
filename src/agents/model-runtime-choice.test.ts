@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./cli-backends.test-support.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import {
+  apiKey,
   authStore as makeAuthStore,
   harnessRegistry,
   oauth,
@@ -675,6 +677,58 @@ describe("prepared model support admission", () => {
     return { state, reload };
   }
   const implicitNative = runtimeConfig("fixture/native");
+
+  it.each([
+    ["linked", { authProfileOverrideSource: "user-link" as const }, "unavailable"],
+    ["legacy", {}, "unavailable"],
+    ["automatic", { authProfileOverrideCompactionCount: 0 }, "ready"],
+  ])("applies a %s account pin to a shared native runtime", async (_name, provenance, kind) => {
+    vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-responses",
+          baseUrl: "https://native.invalid/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+        },
+      ],
+    });
+    const registry = harnessRegistry("native-test", {
+      label: "Native test",
+      authBootstrap: "harness",
+      modelCatalogProviderIds: ["native-test", "fixture"],
+      autoSelection: { providerIds: ["native-test"] },
+      supports: ({ modelProvider }) => ({
+        supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
+      }),
+      readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
+    });
+    const owner = publish(() => true, cfg, {
+      pluginRegistry: registry,
+      modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
+      configuredRuntimeModels: runtimeModel(
+        responseModel("fixture", "native", "https://native.invalid/v1"),
+      ),
+    });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: makeAuthStore({ "fixture:account": apiKey("fixture") }),
+    });
+    const choice = await preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: "fixture",
+      model: "native",
+      runtimeId: "native-test",
+      sessionEntry: {
+        providerOverride: "fixture",
+        authProfileOverride: "fixture:account",
+        ...provenance,
+      },
+    });
+    expect(choice.kind).toBe(kind);
+  });
 
   it.each(["anthropic", "claude-cli"])(
     "rechecks recovered native auth before admitting %s without a catalog refresh",

@@ -93,6 +93,7 @@ export async function prepareModelSelectionRuntime(params: {
     | "agentRuntimeOverride"
     | "authProfileOverride"
     | "authProfileOverrideSource"
+    | "authProfileOverrideCompactionCount"
     | "modelProvider"
     | "providerOverride"
   >;

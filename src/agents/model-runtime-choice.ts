@@ -1,3 +1,4 @@
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -345,7 +346,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   sessionEntry?: Pick<
     SessionEntry,
-    "authProfileOverride" | "authProfileOverrideSource" | "providerOverride" | "modelProvider"
+    | "authProfileOverride"
+    | "authProfileOverrideSource"
+    | "authProfileOverrideCompactionCount"
+    | "providerOverride"
+    | "modelProvider"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string }
@@ -439,8 +444,8 @@ export async function preparePublishedModelRuntimeChoice(params: {
     isCurrent: candidate.isCurrent,
     preferredProfileId: params.sessionEntry?.authProfileOverride,
     pinnedProfileId:
-      params.sessionEntry?.authProfileOverrideSource === "user"
-        ? params.sessionEntry.authProfileOverride
+      resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
+        ? params.sessionEntry?.authProfileOverride
         : undefined,
     profileProvider: params.sessionEntry?.providerOverride ?? params.sessionEntry?.modelProvider,
   });
