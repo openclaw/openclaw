@@ -717,6 +717,7 @@ async function executeAgentTurnOutcome(
         ? {
             kind: "rejected",
             ...(internal.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+            ...(internal.goalTokens !== undefined ? { goalTokens: internal.goalTokens } : {}),
             sessionWriter: internal.sessionWriter,
             payload: internal.payload,
             resolved: internal.resolved,

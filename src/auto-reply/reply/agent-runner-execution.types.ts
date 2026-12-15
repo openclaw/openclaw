@@ -51,6 +51,7 @@ export type AgentTurnInternalResult =
   | {
       kind: "final";
       goalUsageUnavailable?: true;
+      goalTokens?: number;
       sessionWriter?: CompactionAccountingTarget;
       payload: ReplyPayload;
       resolved?: { provider: string; model: string };
@@ -91,6 +92,7 @@ export type AgentTurnExecutionResult = {
     | {
         kind: "rejected";
         goalUsageUnavailable?: true;
+        goalTokens?: number;
         sessionWriter?: CompactionAccountingTarget;
         compaction?: AgentTurnCompaction;
         payload: ReplyPayload;

@@ -355,9 +355,15 @@ it.each(["before-accounting", "during-payload-preparation"] as const)(
   },
 );
 
-it.each([false, true])(
-  "settles rejected queued Goal work before error delivery: started=%s",
-  async (started) => {
+it.each([
+  { started: false, tokens: undefined },
+  { started: true, tokens: undefined },
+  { started: false, tokens: 120 },
+  { started: true, tokens: 120 },
+  { started: false, tokens: 0 },
+])(
+  "settles rejected queued Goal work before error delivery: started=$started tokens=$tokens",
+  async ({ started, tokens }) => {
     const fixture = await createFixture();
     const { context, turn } = fixture;
     const goal = await createSessionGoal({
@@ -386,6 +392,7 @@ it.each([false, true])(
           kind: "rejected",
           payload: { text: "CLI failed", isError: true },
           ...(started ? { goalUsageUnavailable: true as const } : {}),
+          ...(tokens !== undefined ? { goalTokens: tokens } : {}),
         },
       },
       runStartedAt: context.runStartedAt,
@@ -399,8 +406,8 @@ it.each([false, true])(
       );
       expect(deliveredGoal).toMatchObject({
         id: goal.id,
-        status: started ? "usage_limited" : "active",
-        tokensUsed: 0,
+        status: started ? "usage_limited" : (tokens ?? 0) >= 100 ? "budget_limited" : "active",
+        tokensUsed: started ? 0 : (tokens ?? 0),
       });
     } finally {
       admission.mockRestore();

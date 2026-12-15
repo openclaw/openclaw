@@ -227,6 +227,43 @@ describe("executeAgentTurn: provider failures", () => {
     },
   );
 
+  it.each([
+    { kind: "context_overflow", providerStarted: true },
+    { kind: "role_ordering", providerStarted: true },
+    { kind: "role_ordering", providerStarted: false },
+  ] as const)(
+    "preserves measured usage when returned $kind becomes a rejection (last attempt started=$providerStarted)",
+    async ({ kind, providerStarted }) => {
+      const followupRun = createFollowupRun();
+      state.isContextOverflowErrorMock.mockReturnValue(kind === "context_overflow");
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "Synthetic measured failure", isError: true }],
+        meta: {
+          durationMs: 1,
+          providerStarted,
+          error: {
+            kind,
+            message:
+              kind === "context_overflow"
+                ? "prompt is too long: 250000 tokens > 200000 maximum"
+                : "invalid message role order",
+          },
+          agentMeta: {
+            sessionId: followupRun.run.sessionId,
+            provider: followupRun.run.provider,
+            model: followupRun.run.model,
+            agentHarnessId: "openclaw",
+            usage: { input: 10, output: 2 },
+          },
+        },
+      });
+      const execute = await getRawExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(result.outcome).toMatchObject({ kind: "rejected", goalTokens: 12 });
+      expect(result.outcome).not.toHaveProperty("goalUsageUnavailable");
+    },
+  );
+
   it("does not treat a CLI launch-attempt marker as confirmed work", async () => {
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       params.onExecutionPhase?.({ phase: "process_spawned" });

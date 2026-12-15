@@ -953,8 +953,14 @@ it("streams native thinking snapshots and text with supervisor capture disabled"
     { stream: "assistant", text: "Hello", delta: "Hello" },
     { stream: "assistant", text: "Hello world", delta: " world" },
   ]);
-  expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(2);
+  expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(3);
   expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(2, {
+    phase: "model_call_started",
+    provider: "claude-cli",
+    model: "model",
+    backend: "claude-cli",
+  });
+  expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(3, {
     phase: "assistant_output_started",
     provider: "claude-cli",
     model: "model",

@@ -10,6 +10,7 @@ import {
   isHostMissingReplyNoticeText,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
+import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
@@ -37,6 +38,13 @@ export async function settleAgentFallbackCycle(params: {
   const fallbackExhausted = fallbackResult.outcome === "exhausted";
   const terminalMetadata = fallbackResult.terminal.metadata;
   const terminalOutcome = fallbackResult.terminal.outcome;
+  const cliRun = runResult.meta.executionTrace?.runner === "cli";
+  const goalTokens =
+    cliRun || runResult.meta.agentMeta?.agentHarnessId === "openclaw"
+      ? resolveSettledSessionGoalTokens(
+          cliRun ? runResult.meta.agentMeta?.diagnosticUsage : runResult.meta.agentMeta?.usage,
+        )
+      : undefined;
   const settledLifecycleTerminal =
     cycle.state.pendingLifecycleTerminal?.provider === fallbackProvider &&
     cycle.state.pendingLifecycleTerminal.model === fallbackModel
@@ -111,6 +119,7 @@ export async function settleAgentFallbackCycle(params: {
     turn.replyOperation?.fail("run_failed", embeddedError);
     return {
       kind: "final",
+      ...(goalTokens !== undefined ? { goalTokens } : {}),
       payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -134,6 +143,7 @@ export async function settleAgentFallbackCycle(params: {
         : PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE;
     return {
       kind: "final",
+      ...(goalTokens !== undefined ? { goalTokens } : {}),
       payload: markAgentRunFailureReplyPayload({ text }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };

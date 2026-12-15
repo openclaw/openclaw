@@ -106,7 +106,7 @@ export function prepareRejectedGoalUsage(params: {
 }): SessionActorReducer | undefined {
   if (
     params.outcome.kind !== "rejected" ||
-    !params.outcome.goalUsageUnavailable ||
+    (!params.outcome.goalUsageUnavailable && params.outcome.goalTokens === undefined) ||
     !params.admittedGoalBudget ||
     params.followupRun.run.scheduledAutomation ||
     shouldPreserveUserFacingSessionStateForInputProvenance(params.followupRun.run.inputProvenance)
@@ -116,7 +116,7 @@ export function prepareRejectedGoalUsage(params: {
   return {
     kind: "goal-usage",
     admitted: params.admittedGoalBudget,
-    tokens: undefined,
+    tokens: params.outcome.goalUsageUnavailable ? undefined : params.outcome.goalTokens,
     updatedAt: Date.now(),
   };
 }

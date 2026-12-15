@@ -615,7 +615,7 @@ it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
   },
 );
 
-it.for(["preflight", "launch", "submitted", "started"] as const)(
+it.for(["preflight", "launch", "submitted", "started", "reasoning", "reasoning-tokens"] as const)(
   "settles rejected CLI chat work without metering preflight: %s",
   { timeout: 120_000 },
   async (failure, { signal }) => {
@@ -629,6 +629,8 @@ it.for(["preflight", "launch", "submitted", "started"] as const)(
         const script = state.path("rejected-cli.cjs");
         const marker = state.path("provider-started");
         let firstTurn = true;
+        const reasoning = failure === "reasoning" || failure === "reasoning-tokens";
+        const metered = reasoning || failure === "submitted" || failure === "started";
         await fs.writeFile(
           script,
           failure === "submitted"
@@ -648,7 +650,7 @@ it.for(["preflight", "launch", "submitted", "started"] as const)(
                 input: "stdin",
                 sessionMode: "none",
                 output: "jsonl",
-                jsonlDialect: "gemini-stream-json",
+                jsonlDialect: reasoning ? "claude-stream-json" : "gemini-stream-json",
               },
               prepareExecution: () => {
                 if (firstTurn && failure === "preflight") {
@@ -656,14 +658,47 @@ it.for(["preflight", "launch", "submitted", "started"] as const)(
                 }
                 return {
                   toolAvailabilityEnforced: true,
-                  ...(failure === "launch"
+                  ...(failure === "launch" || reasoning
                     ? {
                         async *execute() {
                           if (firstTurn) {
-                            throw new Error("Synthetic plugin refusal before launching");
+                            if (reasoning) {
+                              yield {
+                                type: "stream_event",
+                                event: {
+                                  type: "content_block_start",
+                                  index: 0,
+                                  content_block: { type: "thinking", thinking: "" },
+                                },
+                              };
+                              yield {
+                                type: "stream_event",
+                                event: {
+                                  type: "content_block_delta",
+                                  index: 0,
+                                  delta: {
+                                    type: "thinking_delta",
+                                    thinking: failure === "reasoning" ? "Checking." : "",
+                                    ...(failure === "reasoning-tokens"
+                                      ? { estimated_tokens: 5 }
+                                      : {}),
+                                  },
+                                },
+                              };
+                            }
+                            throw new Error("Synthetic plugin failure");
                           }
-                          yield { type: "message", role: "assistant", content: "Done." };
-                          yield { type: "result", status: "success", stats: { total_tokens: 0 } };
+                          if (reasoning) {
+                            yield {
+                              type: "result",
+                              subtype: "success",
+                              result: "Done.",
+                              usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+                            };
+                          } else {
+                            yield { type: "message", role: "assistant", content: "Done." };
+                            yield { type: "result", status: "success", stats: { total_tokens: 0 } };
+                          }
                         },
                       }
                     : {}),
@@ -739,7 +774,7 @@ it.for(["preflight", "launch", "submitted", "started"] as const)(
           ).toBe(failure === "started" || failure === "submitted");
           expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
             id: goal.id,
-            status: failure === "started" || failure === "submitted" ? "usage_limited" : "active",
+            status: metered ? "usage_limited" : "active",
             tokensUsed: 0,
           });
           firstTurn = false;
@@ -750,7 +785,7 @@ it.for(["preflight", "launch", "submitted", "started"] as const)(
           await chat();
           expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
             id: goal.id,
-            status: failure === "started" || failure === "submitted" ? "usage_limited" : "active",
+            status: metered ? "usage_limited" : "active",
             tokensUsed: 0,
           });
         } finally {
