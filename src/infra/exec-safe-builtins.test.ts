@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { resolveSystemRunExecArgv } from "../node-host/invoke-system-run-allowlist.js";
@@ -552,6 +552,54 @@ describe.skipIf(process.platform === "win32")(
         "Team Files",
       );
     });
+
+    it.each(["same", "different", "remote"] as const)(
+      "checks physical directory aliases: %s",
+      async (mode) => {
+        const root = makeExecApprovalsTempDir();
+        const cwd = root + "/project";
+        mkdirSync(cwd);
+        const alias = root + "/project alias";
+        const destination = mode === "different" ? root : cwd;
+        symlinkSync(destination, alias, "dir");
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command: `cd '${alias}' && /bin/pwd`,
+          cwd,
+          safeBins: new Set(),
+          enforceDirectoryAtLaunch: mode !== "remote",
+          remoteExecution: mode === "remote",
+          nodeDirectory: mode === "remote" ? "prepared" : undefined,
+          allowlist: [
+            {
+              pattern: "**/pwd",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern(
+                ["/bin/pwd"],
+                destination,
+                process.platform,
+              ),
+            },
+          ],
+        });
+        expect(result.analysisOk).toBe(true);
+        expect(result.allowlistSatisfied).toBe(mode === "same");
+        if (mode !== "same") {
+          return;
+        }
+        const rendered = buildAuthorizedShellCommandFromPlan({
+          plan: expectDefined(result.authorizationPlan, "expected plan"),
+          mode: "enforced",
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+        });
+        if (!rendered.ok) {
+          throw new Error(rendered.reason);
+        }
+        expect(rendered.command).toContain("command pwd -P");
+        expect(
+          execFileSync("/bin/sh", ["-c", rendered.command], { cwd, encoding: "utf8" }).trim(),
+        ).toBe(cwd);
+      },
+    );
 
     it("runs the enforced builtin in the directory used for the grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({

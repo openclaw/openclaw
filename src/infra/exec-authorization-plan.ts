@@ -500,7 +500,10 @@ async function literalCd(step: CommandStep, context: PlanningContext): Promise<D
   if (context.remoteExecution) {
     return context.nodeDirectory === "prepared" ? normalized : null;
   }
-  return (await realpath(normalized).catch(() => null)) === normalized ? normalized : null;
+  const physical = await realpath(normalized).catch(() => null);
+  // Preserve an alias of the request directory as an explicit destination:
+  // the renderer still verifies the physical path before using the grant.
+  return physical === normalized || physical === context.cwd ? physical : null;
 }
 
 type DirectoryEffect = "unchanged" | "change" | "unknown";
