@@ -374,7 +374,7 @@ const catalog = {
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
       titleMany: "{count} cloud workspace conflicts",
-      summary: "Local versions kept. Review them or use the cloud version.",
+      summary: "Expand to see affected paths.",
       showCommands: "Show commands",
       copyStagedResult: "Copy staged result reference",
       inspectCloud: "Review the first cloud version",

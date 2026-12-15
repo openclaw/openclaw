@@ -538,6 +538,9 @@ describe("chat view notice integration", () => {
       const notice = await waitForElement(container, ".chat-workspace-conflict-notice");
       expect(notice.closest(".agent-chat__composer-notices")).not.toBeNull();
       expect(notice.textContent).toContain("9 cloud workspace conflicts");
+      expect(notice.querySelector(".chat-composer-neighbor-card__copy > span")?.textContent).toBe(
+        "Expand to see affected paths.",
+      );
       expect(notice.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(5);
       expect(notice.textContent).toContain("+4 more paths");
       expect(notice.textContent).toContain(conflict.stagedResultRef);
