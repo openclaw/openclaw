@@ -1071,11 +1071,8 @@ it.each([
       const matchesRequester = (identity: {
         initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
       }) => identity.initiatingPersonalOperator?.profileId === authority.profileId;
-      captureExecRequestCancellation(
-        { ...target, sessionId: "other-incarnation" },
-        matchesRequester,
-      ).cancel();
-      captureExecRequestCancellation(target, () => false).cancel();
+      captureExecRequestCancellation({ ...selected, sessionId: "other-incarnation" }).cancel();
+      captureExecRequestCancellation(selected, () => false).cancel();
       expect(signal?.aborted ?? false).toBe(false);
       if (mode === "direct" && phase !== "loading" && phase !== "rejected-preparation") {
         const fixture = { scenario: "minimal", prepareProfileCatalog: true } as const;

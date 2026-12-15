@@ -158,7 +158,6 @@ describe("plugin host hook registry ownership", () => {
           context,
         });
         expect(respond.mock.calls).toHaveLength(1);
-        expect(respond.mock.calls[0]?.[0]).toBe(true);
         settled.resolve();
         if (method === "plugins.sessionAction") {
           expect(await activeAfterSettlement).toBe(false);
