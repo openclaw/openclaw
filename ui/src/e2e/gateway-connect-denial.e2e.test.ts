@@ -10,6 +10,49 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Gateway connect denial" });
 
 suite.define(() => {
+  it.each(["grant-revoked", "plugin-lifetime-retired"])(
+    "shows a post-connect %s cause and permits only paced transient recovery",
+    async (cause) => {
+      await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+        const gateway = await installMockGateway(page);
+        await page.goto(suite.server.baseUrl);
+        await waitForControlUiGatewayReady(page);
+        await page.clock.install();
+        await pauseVirtualClock(page);
+        const attempts = (await gateway.getRequests("connect")).length;
+        const transient = cause === "plugin-lifetime-retired";
+        const message = `Gateway access stopped [access-cause=${cause}]; ${transient ? "retry after policy refresh." : "ask an administrator to restore access."}`;
+        await gateway.closeLatest(4001, message);
+        await page.clock.runFor(1);
+        const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [], {
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, `post-connect-${cause}.png`), frame.png);
+        await page.clock.runFor(29_000);
+        expect(await gateway.getRequests("connect")).toHaveLength(attempts);
+        if (transient) {
+          await page.getByText("Reconnecting", { exact: true }).first().waitFor();
+          await page.clock.runFor(7_000);
+        } else {
+          const gate = page.locator(".login-gate");
+          await gate.getByText("No access to this Gateway", { exact: true }).waitFor();
+          await gate.getByText("Show details", { exact: true }).click();
+          await gate.getByText(message, { exact: true }).waitFor();
+          await page.evaluate(() => {
+            window.dispatchEvent(new Event("online"));
+            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+          });
+          await page.clock.runFor(60_000);
+          expect(await gateway.getRequests("connect")).toHaveLength(attempts);
+          await gate.getByRole("button", { name: "Connect", exact: true }).click();
+        }
+        await page.clock.resume();
+        await waitForControlUiGatewayReady(page);
+        expect(await gateway.getRequests("connect")).toHaveLength(attempts + 1);
+      });
+    },
+  );
+
   it.each(["denied", "unavailable"])(
     "paces %s handshakes at a reachable Gateway",
     async (failure) => {
@@ -23,7 +66,6 @@ suite.define(() => {
               input instanceof Request ? input.url : String(input),
               location.href,
             );
-            // Keep continuously live health out of real HTTP while retries use the virtual clock.
             return url.origin === location.origin && url.pathname === "/healthz"
               ? Promise.resolve(Response.json({ ok: true, status: "live" }))
               : fetch(input, init);
@@ -46,7 +88,6 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl);
         const gate = page.locator(".login-gate");
         const recovery = denied ? gate : page.locator(".gateway-connection-view");
-        // Request receipt precedes the queued response and recovery-surface rendering.
         await expect
           .poll(async () => {
             await page.clock.runFor(1);
@@ -58,11 +99,11 @@ suite.define(() => {
           .toEqual({ attempts: 1, visible: true });
         const initialAttempts = (await gateway.getRequests("connect")).length;
         for (let second = 0; second < 60; second++) {
+          const attemptsBeforeTick = (await gateway.getRequests("connect")).length;
           await page.clock.runFor(1_000);
-          // WebCrypto and fetch use real threads; settle the handshake before advancing again.
           await expect
             .poll(async () => {
-              const handshake = await page.evaluate(() => {
+              const handshake = await page.evaluate((previousAttempts) => {
                 const mockGateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
                 const sockets = mockGateway.socketStates();
                 const requests = mockGateway.requests.filter(
@@ -70,15 +111,12 @@ suite.define(() => {
                 ).length;
                 return {
                   preparing:
-                    requests < sockets.length &&
+                    requests === previousAttempts &&
                     sockets.some((socket) => socket.readyState === WebSocket.OPEN),
-                  settled:
-                    requests === sockets.length &&
-                    sockets.every((socket) => socket.readyState === WebSocket.CLOSED),
+                  settled: sockets.every((socket) => socket.readyState === WebSocket.CLOSED),
                 };
-              });
-              // Let real-thread signing finish before spending the socket's virtual deadline.
-              if (!handshake.preparing) {
+              }, attemptsBeforeTick);
+              if (!handshake.preparing && !handshake.settled) {
                 await page.clock.runFor(1);
               }
               return handshake.settled;
@@ -100,7 +138,6 @@ suite.define(() => {
           expect(await gate.getByRole("button", { name: "Connect", exact: true }).isEnabled()).toBe(
             true,
           );
-          // Returning to the tab or regaining network connectivity is not new authorization.
           await page.evaluate(() => {
             window.dispatchEvent(new Event("online"));
             window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));

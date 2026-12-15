@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
@@ -131,7 +130,7 @@ function expectPreparingAgentSource(
   identity: { sessionKey: string; sessionId: string; agentId: string },
 ): RpcSourceRef {
   const source = requireValue(rpcSourceTesting.get(runId), "preparing agent source missing");
-  expect(getRpcSourceIdentity(source)).toEqual(identity);
+  expect(getRpcSourceIdentity(source)).toEqual({ ...identity, storePath: getAgentTestStorePath() });
   expect(source.input.target?.storeScope).toBe(getAgentTestStorePath());
   expect(source.input.phase).toBe("preparing");
   expect(source.input.claim).toBeUndefined();
@@ -326,7 +325,6 @@ describe("gateway agent handler chat.abort integration", () => {
 
   it("preserves stop-command reason when /stop lands during the accepted ack yield", async () => {
     prime();
-    // Keep the ACK yield pending while Stop reads durable retry state.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.agentCommand.mockResolvedValueOnce({
       payloads: [{ text: "unexpected dispatch" }],
@@ -792,7 +790,20 @@ describe("gateway agent handler chat.abort integration", () => {
     }
   });
 
-  it("does not recreate a session deleted during slow attachment setup", async () => {
+  it.each([
+    {
+      name: "does not recreate a session deleted during slow attachment setup",
+      runId: "idem-delete-during-attachment-setup",
+      reset: false,
+      expectedMessage: 'Session "agent:main:main" was deleted while starting work. Retry.',
+    },
+    {
+      name: "does not dispatch into a session reset during slow attachment setup",
+      runId: "idem-reset-during-attachment-setup",
+      reset: true,
+      expectedMessage: 'Session "agent:main:main" changed while starting work. Retry.',
+    },
+  ])("$name", async ({ runId, reset, expectedMessage }) => {
     const sessionKey = "agent:main:main";
     const persistedEntry = {
       sessionId: "existing-session-id",
@@ -802,53 +813,7 @@ describe("gateway agent handler chat.abort integration", () => {
       providerOverride: "test",
       modelOverride: "vision-model",
     };
-    let deleted = false;
-    mocks.loadSessionEntry.mockImplementation(() => ({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: deleted ? undefined : persistedEntry,
-      canonicalKey: sessionKey,
-    }));
-    mocks.updateSessionStore.mockClear();
-    mocks.agentCommand.mockClear();
-
-    const { context, releaseCatalog } = createHeldVisionCatalog();
-    const respond = vi.fn();
-    const runId = "idem-delete-during-attachment-setup";
-    const pending = invokeAgent(
-      {
-        message: "inspect this",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: runId,
-        attachments: pixelAttachments(),
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
-
-    await waitForAssertion(() => expect(context.loadGatewayModelCatalog).toHaveBeenCalled());
-    deleted = true;
-    releaseCatalog();
-    await pending;
-
-    expectRespondError(respond, {
-      message: `Session "${sessionKey}" was deleted while starting work. Retry.`,
-    });
-    expect(mocks.updateSessionStore).not.toHaveBeenCalled();
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-  });
-
-  it("does not dispatch into a session reset during slow attachment setup", async () => {
-    const sessionKey = "agent:main:main";
-    const persistedEntry = {
-      sessionId: "existing-session-id",
-      updatedAt: Date.now(),
-      model: "vision-model",
-      modelProvider: "test",
-      providerOverride: "test",
-      modelOverride: "vision-model",
-    };
-    let currentEntry = persistedEntry;
+    let currentEntry: typeof persistedEntry | undefined = persistedEntry;
     mocks.loadSessionEntry.mockImplementation(() => ({
       cfg: {},
       storePath: getAgentTestStorePath(),
@@ -860,7 +825,6 @@ describe("gateway agent handler chat.abort integration", () => {
 
     const { context, releaseCatalog } = createHeldVisionCatalog();
     const respond = vi.fn();
-    const runId = "idem-reset-during-attachment-setup";
     const pending = invokeAgent(
       {
         message: "inspect this",
@@ -873,12 +837,12 @@ describe("gateway agent handler chat.abort integration", () => {
     );
 
     await waitForAssertion(() => expect(context.loadGatewayModelCatalog).toHaveBeenCalled());
-    currentEntry = { ...persistedEntry, sessionId: "reset-session-id" };
+    currentEntry = reset ? { ...persistedEntry, sessionId: "reset-session-id" } : undefined;
     releaseCatalog();
     await pending;
 
     expectRespondError(respond, {
-      message: `Session "${sessionKey}" changed while starting work. Retry.`,
+      message: expectedMessage,
     });
     expect(mocks.updateSessionStore).not.toHaveBeenCalled();
     expect(mocks.agentCommand).not.toHaveBeenCalled();
@@ -1454,7 +1418,7 @@ describe("gateway agent handler chat.abort integration", () => {
           timeout: 120,
           idempotencyKey: runId,
         },
-        cfg: {},
+        cfg: { agents: { defaults: { model: "openai/gpt-6-astra" } } },
         sessionEntry: { sessionId, updatedAt: nowMs },
         resolvedSessionKey: "agent:main:main",
         activeSessionAgentId: "main",
@@ -1671,10 +1635,6 @@ describe("gateway agent handler chat.abort integration", () => {
 
       const entry = rpcSourceTesting.get(runId);
       const abortEntry = requireValue(entry, "chat abort entry missing");
-      // 48h configured timeout must not be silently truncated to the 24h
-      // chat.send default cap baked into resolveChatRunExpiresAtMs. Assert
-      // at least 25h to leave headroom above the 24h cap; the expected
-      // value is ~48h.
       const TWENTY_FIVE_HOURS_MS = 25 * 60 * 60 * 1_000;
       expect(sourceExpiry(abortEntry) - before).toBeGreaterThan(TWENTY_FIVE_HOURS_MS);
     } finally {
@@ -2097,4 +2057,3 @@ describe("gateway agent handler chat.abort integration", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

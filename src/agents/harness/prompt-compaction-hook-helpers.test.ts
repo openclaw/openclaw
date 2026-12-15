@@ -13,9 +13,10 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { enqueuePluginNextTurnInjection } from "../../plugins/host-hook-state.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
+import { withAgentPromptProjects } from "../prompt-projects.js";
 import { awaitAgentHarnessAgentEndHook } from "./lifecycle-hook-helpers.js";
 import { resolveAgentHarnessBeforePromptBuildResult as buildBase } from "./prompt-compaction-hook-helpers.js";
 
@@ -75,7 +76,6 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         });
       const first = await build();
       expect(first.prompt.match(/queued workflow context/g)).toHaveLength(1);
-      // A failed attempt ends before its retry; the retry must still see the drained note.
       await awaitAgentHarnessAgentEndHook({
         event: { runId: "harness-injection-run", messages: [], success: false },
         ctx: { runId: "harness-injection-run", sessionKey, agentId: "main" },
@@ -182,6 +182,44 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     expect((await build()).prompt).toBe("contribution\n\nhello");
     expect(retained[0]).not.toBe(retained[1]);
     expect(messages[0]!.content[0]!.arguments.nested.value).toBe("original");
+  });
+  it("re-runs authorized enrichment for each fallback candidate of one turn", async () => {
+    const eligibleModels = new Set(["primary", "fallback"]);
+    const seen: unknown[] = [];
+    installHooks(
+      promptHook(
+        (event, ctx) => {
+          const { modelId } = ctx as PluginHookAgentContext;
+          seen.push([modelId, (event as { continuity?: unknown }).continuity]);
+          return eligibleModels.has(modelId ?? "")
+            ? { prependContext: `private recall for ${modelId}` }
+            : undefined;
+        },
+        { requiresToolAuthority: true },
+      ),
+    );
+    const build = (modelId: string, state: "resumed" | "invalidated") =>
+      buildPrompt({
+        ctx: { sessionKey: "agent:main:main", sessionId: "session-1", modelId },
+        toolAuthority: toolAuthority(),
+        continuity: { state, history: "none" },
+      });
+    const prompts = await withAgentPromptProjects(async () => {
+      const primary = (await build("primary", "resumed")).prompt;
+      const fallback = (await build("fallback", "invalidated")).prompt;
+      eligibleModels.clear();
+      return [primary, fallback, (await build("fallback", "invalidated")).prompt];
+    });
+    expect(prompts).toEqual([
+      "private recall for primary\n\nhello",
+      "private recall for fallback\n\nhello",
+      "hello",
+    ]);
+    expect(seen).toEqual([
+      ["primary", { state: "resumed", history: "none" }],
+      ["fallback", { state: "invalidated", history: "none" }],
+      ["fallback", { state: "invalidated", history: "none" }],
+    ]);
   });
   it("preserves registration chaining while isolating prepare and authorized dispatches", async () => {
     const messages = [{ role: "user", content: [{ type: "text", text: "original" }] }];

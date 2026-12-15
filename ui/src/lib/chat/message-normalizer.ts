@@ -20,14 +20,18 @@ import {
   resolveToolBlockArgs,
 } from "../../../../src/chat/tool-content.js";
 import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
-import { splitMediaFromOutput } from "../../../../src/media/parse.js";
+import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
+import { readTemplatePluginInstallNotice } from "../../../../src/shared/template-install-notice.js";
+import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import { getMediaFileExtension, labelForMediaPath } from "../media-file-extension.ts";
+import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
 import type { NormalizedMessage, MessageContentItem, MessageImageSource } from "./chat-types.ts";
 import { getMessageDerivations, readMessageDerivations } from "./message-derivations.ts";
 import { normalizeAttachmentContentBlock } from "./message-normalizer-attachments.ts";
 import {
+  normalizeSenderIdentity,
   resolveMessageSender,
   resolveMessageSenderLabel,
   type SenderIdentity,
@@ -136,9 +140,6 @@ function readMessageDelivery(value: unknown): MessageDelivery | undefined {
   };
 }
 
-// Session creation records its agent-written opening as inter-session
-// provenance; the transcript sender stays an opaque id without an identity.
-/** Identifies the agent that wrote a session's opening message. */
 function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
   const provenance = asOptionalRecord(message.provenance);
   const sourceTool = provenance?.sourceTool;
@@ -208,12 +209,25 @@ export function resolveMessageRole(message: unknown): string {
     : (readStringField(m, "role") ?? "unknown");
 }
 
+export function isRealUserInput(value: unknown): boolean {
+  const message = asOptionalRecord(value);
+  const role = message?.role;
+  if (message?.display === false || typeof role !== "string" || role.toLowerCase() !== "user") {
+    return false;
+  }
+  const kind = asOptionalRecord(message?.provenance)?.kind;
+  return (
+    kind !== "inter_session" &&
+    kind !== "internal_system" &&
+    normalizeRoleForGrouping(resolveMessageRole(message)) === "user"
+  );
+}
+
 export function isToolResultMessage(message: unknown): boolean {
   return isToolResultContentType(asOptionalRecord(message)?.role);
 }
 
 export function isStandaloneToolMessageForDisplay(message: unknown): boolean {
-  // Tool classification needs envelope fields, not parsed content or media.
   const m = asOptionalRecord(message);
   const role = typeof m?.role === "string" ? normalizeRoleForGrouping(m.role) : "unknown";
   return role === "tool" || hasToolMessageEnvelope(m);
@@ -222,12 +236,24 @@ export function isStandaloneToolMessageForDisplay(message: unknown): boolean {
 export function readCanvasContentPreview(content: unknown): CanvasPreview | null {
   const item = asOptionalRecord(content);
   const preview = item?.type === "canvas" ? asOptionalRecord(item.preview) : undefined;
-  if (
-    !preview ||
-    preview.kind !== "canvas" ||
-    preview.surface === "tool_card" ||
-    preview.render !== "url"
-  ) {
+  if (!preview || preview.kind !== "canvas" || preview.surface === "tool_card") {
+    return null;
+  }
+  if (preview.render === "input") {
+    const input = readWidgetInputPreview(preview.input);
+    const viewId = readStringField(preview, "viewId");
+    return input && viewId?.startsWith("input:")
+      ? {
+          kind: "canvas",
+          surface: "assistant_message",
+          render: "input",
+          viewId,
+          title: input.title,
+          input,
+        }
+      : null;
+  }
+  if (preview.render !== "url") {
     return null;
   }
   const result: CanvasPreview = { kind: "canvas", surface: "assistant_message", render: "url" };
@@ -236,6 +262,10 @@ export function readCanvasContentPreview(content: unknown): CanvasPreview | null
     if (value !== undefined) {
       result[key] = value;
     }
+  }
+  const inputViewId = readStringField(preview, "inputViewId");
+  if (inputViewId?.startsWith("input:")) {
+    result.inputViewId = inputViewId;
   }
   const preferredHeight = asFiniteNumber(preview.preferredHeight);
   if (preferredHeight !== undefined) {
@@ -416,8 +446,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const contentItems = Array.isArray(contentRaw) ? contentRaw : null;
   const isAssistantMessage = role === "assistant";
   const delivery = isAssistantMessage ? readMessageDelivery(m.openclawDelivery) : undefined;
-  // History's structured blocks retain sandbox and dashboard metadata that
-  // an assistant shortcode cannot carry. Keep that representation when both exist.
   const projectedCanvasPreviews = (contentItems ?? []).flatMap((value) => {
     const preview = readCanvasContentPreview(value);
     return preview ? [preview] : [];
@@ -432,7 +460,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     }
     audioAsVoice = delivery?.audioAsVoice === true;
     const extracted = extractCanvasShortcodes(text);
-    const parsed = splitMediaFromOutput(extracted.text, { extractAudioDirectives: false });
+    const parsed = splitMediaOutput(extracted.text, { extractAudioDirectives: false });
     const parts: MessageContentItem[] = [];
     const segments = parsed.segments ?? [{ type: "text" as const, text: parsed.text }];
 
@@ -517,9 +545,16 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
         return [image];
       }
       const type = item.type;
+      if (type === "automation_creation_card") {
+        return isAssistantMessage && value instanceof AutomationCreationCardBlock ? [value] : [];
+      }
       if (type === "plugin_view") {
         const inline = isAssistantMessage ? readPluginInlineViewBlock(item) : undefined;
         return inline ? [inline] : [];
+      }
+      if (type === "template_plugin_install") {
+        const receipt = isAssistantMessage ? readTemplatePluginInstallNotice(item) : undefined;
+        return receipt ? [receipt] : [];
       }
       if (type === "clawhub") {
         const recommendation = isAssistantMessage ? readClawHubRecommendation(item) : null;
@@ -593,6 +628,8 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const senderLabel = resolveMessageSenderLabel(m, metaSender);
   const sender = metaSender ?? (senderLabel ? { name: senderLabel } : null);
   const sourceClients = role === "user" ? readMessageClientSources(m) : [];
+  const suggestedBy =
+    role === "user" ? normalizeSenderIdentity(asOptionalRecord(openClawMeta?.suggestedBy)) : null;
 
   content = stripMessageDisplayMetadata(content, role);
   const senderSession = readMessageSenderSession(m.senderSession);
@@ -605,6 +642,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     senderLabel,
     ...(senderSession ? { senderSession } : {}),
     ...(sender ? { sender } : {}),
+    ...(suggestedBy ? { suggestedBy } : {}),
     ...(sourceClients.length ? { sourceClients } : {}),
     ...(audioAsVoice ? { audioAsVoice: true } : {}),
     ...(replyPreviewText || replyPreviewSender
@@ -617,8 +655,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
       : {}),
     ...(replyTarget ? { replyTarget } : {}),
   };
-  // Retained and live messages are immutable snapshots. Missing timestamps
-  // still resolve against the current clock on each call.
   if (original && asFiniteNumber(m.timestamp) !== undefined) {
     getMessageDerivations(original).normalized = normalized;
   }

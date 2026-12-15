@@ -6,9 +6,9 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { readOpenClawStateLease } from "../state/openclaw-state-lease-store.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
-import type { TranscriptSessionDescriptor } from "../transcripts/provider-types.js";
 import { readTranscriptExportOwnership } from "../transcripts/store-sqlite-read.js";
 import { transcriptSessionExportKey, TranscriptsStore } from "../transcripts/store.js";
+import type { TranscriptSessionDescriptor } from "../transcripts/types.js";
 import { observeSettlement } from "./sqlite-readonly.test-support.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
 import * as workerStore from "./sqlite-worker-store.js";
@@ -53,7 +53,6 @@ it("retains the export lease while accepted bookkeeping has an unknown settlemen
             createAdmission(
               exporting
                 ? {
-                    // Keep the real write and lease owner; replace only its settlement evidence.
                     settled: retained.settled.then(() => settlement.promise),
                   }
                 : retained,

@@ -12,7 +12,6 @@ import { createLayoutMeasurement } from "../../../lib/reactive/layout-measuremen
 
 export type ModelPickerRowRenderer = (key: string, render: () => JSX.Element) => JSX.Element;
 
-/** One scroll owner for grouped models, search results, targets, and accounts. */
 export function createModelPickerWindow(
   rows: () => readonly string[],
   highlighted: () => string | undefined,
@@ -23,6 +22,10 @@ export function createModelPickerWindow(
     items: [],
     height: 0,
   });
+  const stickyHeading = () => {
+    const first = rows()[0];
+    return first?.startsWith("heading:") ? first : undefined;
+  };
   const itemKey = createMemo(() => {
     const source = rows();
     return (index: number) => source[index]!;
@@ -37,12 +40,10 @@ export function createModelPickerWindow(
     observeElementOffset,
     scrollToFn: elementScroll,
     overscan: 5,
-    // Row measurement changes the list height; apply it outside resize delivery.
     useAnimationFrameWithResizeObserver: true,
     onChange: publish,
   });
   onSettled(() => {
-    // Virtual-core exposes its adapter lifecycle as bound arrow functions.
     const { _didMount: mountVirtualizer } = virtualizer;
     return mountVirtualizer();
   });
@@ -52,18 +53,18 @@ export function createModelPickerWindow(
       highlighted: highlighted(),
       shortcuts: shortcuts(),
       itemKey: itemKey(),
+      stickyHeading: stickyHeading(),
     }),
     (next) => {
       if (!next) {
         return;
       }
-      const pinned = new Set([...next.shortcuts, next.highlighted]);
+      const pinned = new Set([...next.shortcuts, next.highlighted, next.stickyHeading]);
       const pinnedIndexes = next.rows.flatMap((key, index) => (pinned.has(key) ? [index] : []));
       virtualizer.setOptions({
         ...virtualizer.options,
         count: next.rows.length,
         getItemKey: next.itemKey,
-        // Keep the active descendant and digit shortcuts addressable offscreen.
         rangeExtractor: (range) =>
           [...new Set([...defaultRangeExtractor(range), ...pinnedIndexes])].toSorted(
             (a, b) => a - b,
@@ -93,7 +94,13 @@ export function createModelPickerWindow(
         ref={(node) => (element = node)}
         class="chat-controls__model-virtual-row"
         data-index={items[props.rowKey]?.index}
-        style={{ transform: `translateY(${items[props.rowKey]?.start ?? 0}px)` }}
+        data-chat-model-heading={props.rowKey === stickyHeading() ? "" : undefined}
+        style={{
+          transform:
+            props.rowKey === stickyHeading()
+              ? undefined
+              : `translateY(${items[props.rowKey]?.start ?? 0}px)`,
+        }}
       >
         {props.render()}
       </div>
@@ -116,7 +123,6 @@ export function createModelPickerWindow(
         const row = virtualizer.measurementsCache[index];
         const top = virtualizer.scrollOffset ?? 0;
         const height = virtualizer.scrollRect?.height ?? 0;
-        // Leave any pending reveal to settle; an in-view key needs no new scroll.
         if (row && row.start >= top && row.end <= top + height) {
           return;
         }

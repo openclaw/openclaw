@@ -37,7 +37,7 @@ class TestPackageSkillSecurity(TestCase):
 
     def package_names(self, skill_dir, out_dir):
         result = package_skill(str(skill_dir), str(out_dir))
-        self.assertEqual(result, out_dir / f"{skill_dir.name}.skill")
+        self.assertEqual(result, out_dir.resolve() / f"{skill_dir.name}.skill")
         with zipfile.ZipFile(result) as archive:
             return archive.namelist()
 
@@ -91,7 +91,7 @@ class TestPackageSkillSecurity(TestCase):
                 self.assertIsNotNone(package_skill(str(skill_dir), str(out_dir)))
                 original = archive.read_bytes()
 
-            for operation in ("zipfile.ZipFile.write", "os.walk"):
+            for operation in ("pathlib.Path.mkdir", "zipfile.ZipFile.write", "os.walk"):
                 with self.subTest(existing=existing, operation=operation):
                     with patch(operation, side_effect=OSError("fixture I/O failure")):
                         self.assertIsNone(package_skill(str(skill_dir), str(out_dir)))

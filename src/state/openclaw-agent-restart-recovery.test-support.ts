@@ -1,19 +1,18 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
-import { addSession } from "../agents/bash-process-registry.js";
-import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
-import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "../gateway/session-restart-resume.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -76,7 +75,8 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         sessionId: "ready-restart-admission",
       };
       const targets = [scope, readyScope];
-      const marker = { queuedInputIds: [], hadBackgroundExec: true };
+      const marker = {};
+      const claims: Array<[string, string | undefined]> = [];
       try {
         for (const target of targets) {
           replaceSessionEntrySync(target, {
@@ -84,18 +84,17 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             updatedAt: 1,
             createdActor: { type: "human", source: "profile", id: profile.id },
           });
-          const processSession = createProcessSessionFixture({
-            id: `${target.agentId}-restart-work`,
-            backgrounded: true,
-          });
-          processSession.agentId = target.agentId;
-          processSession.sessionKey = target.sessionKey;
-          processSession.scopeKey = target.sessionKey;
-          addSession(processSession);
+          const runId = `${target.agentId}-restart-work`;
+          claims.push([
+            runId,
+            claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true }),
+          ]);
         }
         await persistRunningSessionsForRestart({ cfg: config });
       } finally {
-        resetProcessRegistryForTests();
+        for (const [runId, claim] of claims) {
+          releaseAgentRunContext(runId, claim);
+        }
       }
       for (const target of targets) {
         expect((await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart).toEqual(
@@ -112,7 +111,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           : undefined;
       const database = openAgent({ ...scope, ...(sharedStore ? { path: sharedStore } : {}) });
       if (legacyScope) {
-        // Persisted upgrade input from the retired producer; admission and recovery remain real.
         const legacy = {
           sessionId: legacyScope.sessionId,
           updatedAt: Math.floor(performance.timeOrigin) - 1000,
@@ -140,7 +138,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         using db = openNodeSqliteDatabase(pathname);
         db.exec("UPDATE session_key_contract SET canonical_ready=NULL");
       }
-      invalidateValidation(pathname);
+      invalidateValidation(pathname, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(pathname);
 
       await withAgentDatabaseStartupAdmission(async (admission) => {
@@ -170,8 +168,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         let resuming: Promise<void> | undefined;
         try {
           const activate = admission.activate.bind(admission);
-          // Keep native opening and the production migration/recovery adapter. This fixture
-          // reaches a revoked principal before inference; model publication is independent.
           vi.spyOn(admission, "activate").mockImplementation((activation) =>
             activate({
               ...activation,
@@ -190,7 +186,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
                 const migrated = await activation.migrateAgent(input);
                 const recoverInputs = migrated ? migrated.recoverInputs : undefined;
                 return {
-                  // Advisory transcript maintenance is not part of recovery admission.
                   recoverInputs: recoverInputs && {
                     ...recoverInputs,
                     run: async () => {
@@ -207,6 +202,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           const startup = {
             admission,
             context,
+            defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
             preparationReady: preparationReady.promise,
             waitForPostReadyWork: async () => {},
             getConfig: () => config,
@@ -230,7 +226,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
 
           resuming = resumeMarkedSessions({ context, signal: recoverySignal, log: { warn } });
           void resuming.catch(() => {});
-          // Initial discovery must finish even while another store is unreadable or write-pending.
           await withinTest(resuming, signal);
           if (!sharedStore) {
             await withinTest(readyRecovered.promise, signal);
@@ -261,7 +256,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               signal,
             );
             expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
-            // Physical reads/writes are ready, but a fresh input cannot overtake retained work.
             const { waitForAgentInputAdmission } =
               await import("./agent-database-preparation-context.js");
             const input = waitForAgentInputAdmission(sharedStore ? "ready" : "main", {
@@ -307,6 +301,18 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             }
           }
           await withinTest(Promise.all([resuming, pendingPreparation]), signal);
+          const expectMissingRequester = (sessionKey: string) => {
+            const refusal = operatorRefusalText(
+              "requester-source-unavailable",
+              "run your saved work",
+            );
+            expect(warn).toHaveBeenCalledWith(
+              expect.stringContaining(
+                `Skipped restart resume for ${sessionKey}: OperatorRefusalError: ${refusal}`,
+              ),
+            );
+          };
+          expectMissingRequester(readyScope.sessionKey);
           if (outcome === "refused") {
             expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
               code: "agent-database-inspection-failed",
@@ -326,21 +332,13 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               (await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart,
             ).toBeUndefined();
             expect(warn).toHaveBeenCalledTimes(legacyScope ? 4 : 3);
+            expectMissingRequester(scope.sessionKey);
             if (legacyScope) {
               expect(
                 (await readSessionEntryReadOnlyInWorker(legacyScope))?.mainRestartRecovery,
               ).toBeUndefined();
-              expect(warn).toHaveBeenCalledWith(
-                expect.stringContaining(
-                  `Skipped restart resume for ${legacyScope.sessionKey}: Error: Session principal has no current run authority.`,
-                ),
-              );
+              expectMissingRequester(legacyScope.sessionKey);
             }
-            expect(warn).toHaveBeenCalledWith(
-              expect.stringContaining(
-                `Skipped restart resume for ${scope.sessionKey}: Error: Session principal has no current run authority.`,
-              ),
-            );
           }
           await withinTest(resumeMarkedSessions({ context, signal, log: { warn } }), signal);
           expect(warn).toHaveBeenCalledTimes(outcome === "refused" ? 3 : legacyScope ? 4 : 3);

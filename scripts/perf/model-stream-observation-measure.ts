@@ -1,11 +1,3 @@
-/**
- * Exercise diagnostic stream consumption, optionally through real plugin bindings.
- * node --import ./scripts/tsx.mjs scripts/perf/model-stream-observation-measure.ts
- *   --plugin-bound --listeners metrics --turns 10000 --chunks 100
- *   --mode timing --output /path/to/result.json
- * Alternate --owner source snapshots; use mode allocation separately from timing,
- * and --trace-gc-nvp in a separate pass for promotion. Timings require A/A controls.
- */
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -27,6 +19,7 @@ import { getModelTransportContext } from "../../src/llm/model-transport-context.
 import type { AssistantMessage, AssistantMessageEvent } from "../../src/llm/types.js";
 import { getPluginExecutionFrame } from "../../src/plugins/plugin-instance-invocation.js";
 import { PluginInstance } from "../../src/plugins/plugin-instance.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -191,8 +184,6 @@ const unsubscribe =
           includePromptStats: values.listeners === "full",
         },
       );
-// Probe consecutive resumptions from interleaved callers; creating a generator in a
-// transport context alone does not establish the identity on its later next().
 identityProbe = [];
 const probes = await Promise.all([wrapped(model, context), wrapped(model, context)]);
 const iterators = probes.map((stream) => stream[Symbol.asyncIterator]());
@@ -264,12 +255,7 @@ if (values.mode === "timing") {
   gc.observe({ entryTypes: ["gc"] });
   loop.enable();
 } else if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 } else {
   const nativeStringify = JSON.stringify;
   const instrument = mock.method(JSON, "stringify", (...args: unknown[]) => {

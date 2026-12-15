@@ -168,8 +168,6 @@ export async function readSystemdServiceRuntime(
           : `Unit ${unitName} has an unverified systemd load state.`),
     };
   }
-  // Restart and shutdown transitions can still own or respawn the process.
-  // Only terminal native states establish that offline maintenance is safe.
   const status =
     activeState === "active"
       ? "running"
@@ -183,8 +181,9 @@ export async function readSystemdServiceRuntime(
     state: entries.activestate || undefined,
     subState: entries.substate || undefined,
     pid: parseStrictPositiveInteger(entries.mainpid),
-    lastExitStatus: parseStrictInteger(entries.execmainstatus),
-    lastExitReason: entries.execmaincode || undefined,
+    lastExitStatus:
+      entries.execmaincode === "0" ? undefined : parseStrictInteger(entries.execmainstatus),
+    lastExitReason: entries.execmaincode === "0" ? undefined : entries.execmaincode || undefined,
     systemd: {
       scope: installed?.scope ?? "user",
       transport: installed?.scope === "system" ? undefined : await readSystemdUserTransport(env),

@@ -74,6 +74,11 @@ scaffold’s native browser UI is available by default once the plugin is enable
 there is no Labs opt-in. Existing advanced opt-outs remain honored. See
 [Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui).
 
+`plugins validate` and `plugins pack` accept tool and feature entries, and native
+entries whose `openclaw.plugin.json` is authored by hand (`definePluginEntry`,
+`defineChannelPluginEntry`, or a `register(api)` function). Native entries are
+checked without running `register`.
+
 `plugins pack` validates a built project, bundles its backend dependencies, and
 writes an archive containing compiled code and UI with no install scripts or
 runtime package dependencies. `--json` returns its absolute path, SHA-256 digest,
@@ -111,6 +116,11 @@ dispatched GitHub Actions workflow for future trusted publishing via GitHub
 OIDC. Provider scaffolds do not generate skills and do not use
 `openclaw plugins build`/`validate`; those commands are for the tool
 scaffold's generated-metadata path.
+
+For scoped IDs such as `@acme/demo`, the plugin keeps its scoped ID and package
+name, while the generated provider ID is `acme-demo` and its default model is
+`acme-demo/example-chat`. Model references reserve `/` to separate the provider
+from the model.
 
 Before publishing, replace the placeholder API base URL, model catalog, docs
 route, credential text, and README copy with real provider details. Use the

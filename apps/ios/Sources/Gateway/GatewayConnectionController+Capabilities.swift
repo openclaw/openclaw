@@ -1,4 +1,3 @@
-import AVFoundation
 import Contacts
 import CoreLocation
 import CoreMotion
@@ -6,7 +5,6 @@ import EventKit
 import Foundation
 import OpenClawKit
 import ReplayKit
-import Speech
 import UIKit
 
 struct GatewayManualTransportPresentation: Equatable {
@@ -34,7 +32,7 @@ extension GatewayConnectionController {
         }
         // A failed switch keeps the previous route paused until its retry, trust, or cancel decision.
         guard let cfg = appModel.activeGatewayConnectConfig,
-              appModel.gatewayAutoReconnectEnabled,
+              appModel.canAutoReconnect,
               appModel.unresolvedGatewayPreconnectStableID == nil
         else { return }
         let generation = appModel.gatewayConnectGeneration
@@ -47,7 +45,7 @@ extension GatewayConnectionController {
         guard !Task.isCancelled,
               !self.hasPendingForgetCleanup(stableID: cfg.stableID),
               cfg.ingressAuthorization?.isCurrent() != false,
-              appModel.gatewayAutoReconnectEnabled,
+              appModel.canAutoReconnect,
               appModel.unresolvedGatewayPreconnectStableID == nil,
               appModel.activeGatewayConnectConfig?.hasSameConnectionInputs(as: cfg) == true
         else { return }
@@ -59,6 +57,8 @@ extension GatewayConnectionController {
     func observeGatewayRegistration() {
         withObservationTracking {
             _ = self.appModel?.locationAuthorizationSnapshot
+            // Camera, microphone and speech grants from in-app prompts must reach registration too.
+            _ = self.appModel?.mediaAuthorizationSnapshot
             // An attempt can invalidate a sampled refresh without replacing the route (for example, cancellation).
             _ = self.appModel?.gatewayConnectGeneration
             // Startup and target-review resume may install options captured before authorization changed.
@@ -245,9 +245,8 @@ extension GatewayConnectionController {
 
     private func currentPermissions() async -> [String: Bool] {
         var permissions: [String: Bool] = [:]
-        permissions["camera"] = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-        permissions["microphone"] = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        permissions["speechRecognition"] = SFSpeechRecognizer.authorizationStatus() == .authorized
+        let media = self.appModel?.mediaAuthorizationSnapshot ?? .current()
+        permissions.merge(media.permissions) { _, sampled in sampled }
         let locationStatus = self.locationAuthorizationSnapshot.authorizationStatus
         let locationAvailable = await Self.isLocationAvailable(
             status: locationStatus,
@@ -261,10 +260,9 @@ extension GatewayConnectionController {
         let contactsStatus = CNContactStore.authorizationStatus(for: .contacts)
         permissions["contacts"] = contactsStatus == .authorized || contactsStatus == .limited
 
-        let calendarStatus = EKEventStore.authorizationStatus(for: .event)
-        permissions["calendar"] = Self.hasEventKitReadAccess(calendarStatus)
-        let remindersStatus = EKEventStore.authorizationStatus(for: .reminder)
-        permissions["reminders"] = Self.hasEventKitReadAccess(remindersStatus)
+        let eventKit = await Self.eventKitReadPermissions()
+        permissions["calendar"] = eventKit.calendar
+        permissions["reminders"] = eventKit.reminders
 
         let motionStatus = CMMotionActivityManager.authorizationStatus()
         let pedometerStatus = CMPedometer.authorizationStatus()
@@ -288,7 +286,15 @@ extension GatewayConnectionController {
         }
     }
 
-    private static func hasEventKitReadAccess(_ status: EKAuthorizationStatus) -> Bool {
+    /// EventKit can synchronously wait for the calendar daemon, even for a status query.
+    @concurrent
+    private nonisolated static func eventKitReadPermissions() async -> (calendar: Bool, reminders: Bool) {
+        (
+            self.hasEventKitReadAccess(EKEventStore.authorizationStatus(for: .event)),
+            self.hasEventKitReadAccess(EKEventStore.authorizationStatus(for: .reminder)))
+    }
+
+    private nonisolated static func hasEventKitReadAccess(_ status: EKAuthorizationStatus) -> Bool {
         status == .fullAccess
     }
 

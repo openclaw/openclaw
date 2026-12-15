@@ -11,6 +11,7 @@ import {
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
 import { createStoredChatOutboxReader } from "./outbox-store-projection.ts";
 import {
+  readStoredOutboxStore,
   storedChatOutboxScopeKey,
   storageTargetForComposer,
   subscribeStoredChatOutboxChanges,
@@ -120,6 +121,60 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("scrubs old private failure markers without removing submitted or ordinary recovery", () => {
+  const target = storageTargetForComposer(state());
+  const privateKey = key("dashboard:incognito-storage-fixture");
+  const privateScope = storedChatOutboxScopeKey({ sessionKey: privateKey });
+  const ordinaryScope = storedKey("ordinary");
+  const submitted = { id: "queued-fixture", text: "submitted fixture", createdAt: 1 };
+  const ordinaryMarkers = ["ordinary-hidden", { runId: "ordinary-inline", inline: true }];
+  sessionStorage.setItem(
+    target.key,
+    JSON.stringify({
+      version: 4,
+      gatewayOwner: gatewayUrl,
+      sessions: {
+        [privateScope]: {
+          updatedAt: 1,
+          queue: [{ ...submitted, supersededFailureRunId: "old-private-queue-marker" }],
+        },
+      },
+      recovery: {
+        held: {
+          sourceVersion: 4,
+          sourceScopeKey: ordinaryScope,
+          session: {
+            updatedAt: 1,
+            queue: [
+              {
+                ...submitted,
+                sessionKey: privateKey,
+                supersededFailureRunId: "old-private-held-marker",
+              },
+            ],
+          },
+        },
+      },
+      retiredFailureRuns: {
+        [privateScope]: ["old-private-hidden", { runId: "old-private-inline", inline: true }],
+        [ordinaryScope]: ordinaryMarkers,
+      },
+    }),
+  );
+  const store = readStoredOutboxStore(sessionStorage, target);
+  expect(store.sessions[privateScope]?.queue).toMatchObject([submitted]);
+  expect(store.sessions[privateScope]?.queue?.[0]).not.toHaveProperty("supersededFailureRunId");
+  expect(store.retiredFailureRuns).toEqual({ [ordinaryScope]: ordinaryMarkers });
+  writeStoredOutboxStore(sessionStorage, target, store);
+  const raw = sessionStorage.getItem(target.key);
+  expect(raw).not.toContain("old-private-");
+  expect(JSON.parse(raw ?? "{}")).toMatchObject({
+    sessions: { [privateScope]: { queue: [submitted] } },
+    recovery: { held: { session: { queue: [submitted] } } },
+    retiredFailureRuns: { [ordinaryScope]: ordinaryMarkers },
+  });
+});
+
 it("retires a cached tab summary when the same offline client loses local admission", () => {
   seedTab({ a: { draft: "offline input", draftRevision: 10 } });
   const host = {
@@ -153,7 +208,6 @@ it.each(["read", "sweep"])("expires attachment-only badges via %s", async (path)
     });
   } else {
     await vi.runOnlyPendingTimersAsync();
-    // Queue a read behind the sweep transaction before checking its invalidation.
     await drafts.listDurableChatDraftPresence(owner);
   }
   await Promise.all(p.list.mock.results.map(({ value }) => value));

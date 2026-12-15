@@ -91,7 +91,6 @@ function sendPreamble(
 }
 
 function interceptNextEntryRead(storePath: string, afterRead: () => void | Promise<void>) {
-  // Exercise the worker's in-flight read, even when the preceding observation warmed the key.
   sessionChanges.invalidate({
     agentId: "main",
     storePath,
@@ -127,6 +126,7 @@ function observerFixture(
   const subscribers = createSessionMessageSubscriberRegistry();
   subscribers.subscribe("viewer", key)?.commit();
   const broadcast = vi.fn();
+  const onChanged = vi.fn();
   const persisted = vi.fn<NonNullable<SessionObserverDeps["persistDigest"]>>(async () => true);
   let now = 1_000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -138,12 +138,14 @@ function observerFixture(
     getConfig: () => cfg,
     subscribers,
     broadcastToConnIds: broadcast,
+    onChanged,
     ...(persistDigests ? {} : { persistDigest: persisted }),
   });
   observer.setConnectionVisibility("viewer", true);
   return {
     observer,
     broadcast,
+    onChanged,
     persisted,
     peer,
     storePath: database.path,
@@ -207,7 +209,6 @@ it("does not discover physical stores for unwatched assistant deltas", async () 
 it("moves observer admission, publication, terminal and companion reads off the caller and observes foreign resets", async () => {
   await withObserver(
     async ({ observer, broadcast, peer, resetLifecycle, advanceClock }) => {
-      // Keep entry reads cold while target discovery retains its admitted inventory.
       vi.spyOn(entryFacts, "readRetainedSessionEntryFacts").mockReturnValue(undefined);
       const start = event({ stream: "lifecycle", data: { phase: "start" } });
       {
@@ -384,6 +385,19 @@ it("does not write a dormant predecessor digest into a replacement store", async
   });
 });
 
+it("notifies Activity of the committed preamble in its original store", async () => {
+  await withObserver(async ({ observer, onChanged, storePath }) => {
+    await send(observer, "item", { kind: "preamble", phase: "update", progressText: "The" });
+    await send(observer, "item", {
+      kind: "preamble",
+      phase: "end",
+      progressText: "The build passed.",
+    });
+    await observer.disposeAsync();
+    expect(onChanged.mock.calls).toEqual([[{ key, agentId: "main", storePath }]]);
+  }, true);
+});
+
 it("joins the worker-backed persistence of a legacy event adapter", async () => {
   await withObserver(async ({ observer, peer }) => {
     expect(observer.handleEvent(preambleEvent("Legacy admission"))).toBeUndefined();
@@ -501,6 +515,7 @@ it.for(["model", "failed model", "synthesized terminal"] as const)(
           config,
           readSession: vi.fn(() => ({ ...initialEntry, lifecycleRevision: "owned" })),
           completeModel: vi.fn(async () => {
+            changeSourceOnRead = true;
             if (kind === "failed model") {
               throw new Error("model request failed");
             }
@@ -520,8 +535,8 @@ it.for(["model", "failed model", "synthesized terminal"] as const)(
           expect(harness.persistDigest).toHaveBeenCalledOnce();
           harness.broadcastToConnIds.mockClear();
           harness.persistDigest.mockClear();
+          changeSourceOnRead = true;
         }
-        changeSourceOnRead = true;
         await deliver("lifecycle", { phase: "end", startedAt: 0, endedAt: 31_000 });
         await settle();
 

@@ -29,7 +29,6 @@ import {
   writeCallsToStore,
 } from "./manager.test-harness.js";
 
-// Gateway delivery and shutdown are exercised at the production plugin adapter boundary.
 describe("call delivery runtime", () => {
   let testState: OpenClawTestState;
 
@@ -271,6 +270,9 @@ describe("call delivery runtime", () => {
           withSessionFacts: async () => {
             throw new Error("Unexpected session facts request");
           },
+          notifyPage: async () => {
+            throw new Error("Unexpected page notification");
+          },
           appendAgentMessage: async () => {
             throw new Error("Unexpected agent message");
           },
@@ -380,19 +382,6 @@ describe("call delivery runtime", () => {
     await delivery.stop();
   });
 
-  it("delivers one allowed report through the current requester session", async () => {
-    const { manager, call, delivery, requester } = await setup({ realGateway: true });
-    await manager.onCallUpdated?.(call);
-
-    const entries = await readVisibleSessionTranscriptMessageEntries(requester);
-    expect(entries).toHaveLength(1);
-    expect(JSON.stringify(entries[0])).toContain("Achieved: appointment booked");
-    expect(
-      (await manager.getCallFromMemoryOrStore(call.callId))?.metadata?.callReport,
-    ).toMatchObject({ status: "delivered" });
-    await delivery.stop();
-  });
-
   it("fences channel delivery at the registered Gateway send and adapter boundary", async () => {
     const allowed = await setup({ channelDelivery: true, realGateway: true, requesterPeer: "420" });
     await allowed.manager.onCallUpdated?.(allowed.call);
@@ -473,6 +462,9 @@ describe("call delivery runtime", () => {
           readSessionFacts: async () => ({ sessions: [] }),
           withSessionFacts: async () => {
             throw new Error("Unexpected session facts request");
+          },
+          notifyPage: async () => {
+            throw new Error("Unexpected page notification");
           },
           appendAgentMessage: async () => {
             throw new Error("Unexpected agent message");

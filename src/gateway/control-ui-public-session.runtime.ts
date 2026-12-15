@@ -27,6 +27,7 @@ import {
 } from "./control-ui-public-session-token.js";
 import {
   buildControlUiSessionEntryUrl,
+  isControlUiSessionReturnPathQueryKey,
   parseControlUiSessionReturnPath,
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
@@ -38,7 +39,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 
 export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY };
 
-/** Both public routes recheck publication in the synchronous response frame, including 304s. */
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -74,7 +74,6 @@ export async function servePublicSessionRepresentation(params: {
         return null;
       }
       const widgetUrls = new Map<string, string>();
-      // Disabled hosting serves no widget documents; omit their frames rather than link 404s.
       const items = isCoreCanvasHostEnabled(config)
         ? projectPublicSessionItems(session.messages)
         : [];
@@ -157,6 +156,22 @@ export async function serveControlUiPublicChat(params: {
 }): Promise<true> {
   const { req, res, basePath, config, projection, gate } = params;
   const url = new URL(req.url ?? "/", "http://localhost");
+  const knownQuery = new URLSearchParams(
+    [...url.searchParams].filter(
+      ([key]) => key === "offset" || isControlUiSessionReturnPathQueryKey(key),
+    ),
+  );
+  if (
+    knownQuery.size !== url.searchParams.size &&
+    (req.method === "GET" || req.method === "HEAD") &&
+    parseControlUiSessionReturnPath(url.pathname, basePath)
+  ) {
+    res.statusCode = 302;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Location", url.pathname + (knownQuery.size ? `?${knownQuery}` : ""));
+    res.end();
+    return true;
+  }
   const entryQuery = new URLSearchParams(url.searchParams);
   entryQuery.delete("offset");
   const entryPath = url.pathname + (entryQuery.size ? `?${entryQuery}` : "");
@@ -192,7 +207,6 @@ export async function serveControlUiPublicChat(params: {
     params.auth.mode === "token" || params.auth.mode === "password" ? basePath : undefined;
   const secureIngress = isSecurePublicSessionIngress(req, params.ingress, publicOrigin);
   if (!secureIngress && clientAuthBasePath !== undefined) {
-    // The shell contains no session data; token/password auth remains with the app.
     await params.serveApp(entryPath);
     return true;
   }
@@ -232,7 +246,6 @@ export async function serveControlUiPublicChat(params: {
     return unavailable(503);
   }
   try {
-    // No authentication happens on this path: all candidates are publication-filtered.
     const selected = await resolveControlUiSessionPath({
       target,
       projection,

@@ -72,7 +72,12 @@ async function idTarget(
     discoveryUrl: "https://discovery.example",
     freshness: {
       claw_id: world.binding.body.claw_id,
-      snapshot: { seq: snapshotSeq, issued_at: WORLD_NOW, binding_seq: bindingSeq },
+      snapshot: {
+        seq: snapshotSeq,
+        issued_at: WORLD_NOW,
+        binding_seq: bindingSeq,
+        k_gw: world.gateway.pub,
+      },
     },
   };
 }
@@ -130,7 +135,6 @@ async function runConcurrentImplicitConfigures(
   });
 
   try {
-    // Both real processes must finish imports before either can choose its implicit id.
     const children = await withinTest(Promise.all(workers.map(({ ready }) => ready)), signal);
     for (const child of children) {
       child.send("start");
@@ -229,12 +233,11 @@ describe("node-host SQLite config", () => {
     await expect(
       refresh(advanced, { ...initial, discoveryUrl: "https://other.example" }),
     ).rejects.toThrow("configuration changed");
-    // A verified snapshot can announce binding 3 while Discovery still serves binding 2.
     const staleBinding = {
       ...advanced,
       freshness: {
         claw_id: advanced.pin.claw_id,
-        snapshot: { seq: 4, issued_at: WORLD_NOW, binding_seq: 3 },
+        snapshot: { seq: 4, issued_at: WORLD_NOW, binding_seq: 3, k_gw: advanced.pin.k_gw! },
       },
     };
     await expect(refresh(staleBinding)).resolves.toEqual(staleBinding);
@@ -252,13 +255,13 @@ describe("node-host SQLite config", () => {
     const initial = await idTarget(2, 5);
     initial.freshness = {
       claw_id: initial.pin.claw_id,
-      snapshot: { seq: 5, issued_at: WORLD_NOW, binding_seq: 4 },
+      snapshot: { seq: 5, issued_at: WORLD_NOW, binding_seq: 4, k_gw: initial.pin.k_gw! },
     };
     const config = await configure({ gateway: { kind: "openclaw-id", openclawId: initial } });
     const candidate = await idTarget(3, 6);
     candidate.freshness = {
       claw_id: candidate.pin.claw_id,
-      snapshot: { seq: 6, issued_at: WORLD_NOW, binding_seq: 1 },
+      snapshot: { seq: 6, issued_at: WORLD_NOW, binding_seq: 1, k_gw: initial.pin.k_gw! },
     };
     await expect(
       refreshNodeHostOpenClawIdTarget({
@@ -274,7 +277,9 @@ describe("node-host SQLite config", () => {
         openclawId: {
           pin: { binding_seq: 3 },
           evidence: candidate.evidence,
-          freshness: { snapshot: { seq: 6, issued_at: WORLD_NOW, binding_seq: 4 } },
+          freshness: {
+            snapshot: { seq: 6, issued_at: WORLD_NOW, binding_seq: 4, k_gw: initial.pin.k_gw! },
+          },
         },
       },
     });
@@ -387,7 +392,6 @@ describe("node-host SQLite config", () => {
 
   it("keeps the first committed implicit node id across processes", async ({ signal }) => {
     const { env, stateDir } = makeTestEnv();
-    // Finish exclusive schema initialization before racing the first node-config writes.
     openOpenClawStateDatabase({ env });
     expect(readConfigMachineState(NODE_HOST_CONFIG_KEY, { env })).toBeUndefined();
     await closeOpenClawStateDatabaseAsync();
@@ -415,7 +419,6 @@ describe("node-host SQLite config", () => {
     expect(() => dialableNodeHostOpenClawIdTarget(saved!)).toThrow(
       "re-join this node with a new link and --discovery-url",
     );
-    // A refused rejoin retains stronger trust without inventing routing.
     const stronger = { ...(await idTarget(3, 4)), discoveryUrl: undefined };
     await expect(
       refreshNodeHostOpenClawIdTarget({
@@ -425,7 +428,6 @@ describe("node-host SQLite config", () => {
         target: stronger,
       }),
     ).resolves.toMatchObject({ pin: { binding_seq: 3 } });
-    // An admitted rejoin saves the explicit origin and keeps the retained trust.
     await configure({ gateway: { kind: "openclaw-id", openclawId: await idTarget() } });
     await closeOpenClawStateDatabaseAsync();
     const rejoined = (await load())?.gateway?.openclawId;

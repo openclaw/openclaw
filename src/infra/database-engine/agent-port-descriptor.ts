@@ -43,15 +43,34 @@ import {
 import { ensureOpenClawAgentDatabaseSchema } from "../../state/openclaw-agent-db-schema.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { withLegacyAgentPostgresIndexes } from "../../state/openclaw-agent-index-retirement-migration.js";
+import {
+  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  withoutAgentPostgresMemberAccess,
+} from "../../state/openclaw-agent-member-access-schema.js";
 import { withLegacyAgentPostgresMemoryPaths } from "../../state/openclaw-agent-memory-path-migration.js";
 import {
   LEGACY_MEMORY_REVISION_SQLITE_TRIGGERS,
   withLegacyAgentPostgresMemoryRevisionTriggers,
 } from "../../state/openclaw-agent-memory-revision-migration.js";
+import {
+  AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+  withoutAgentPostgresPendingInputEndings,
+} from "../../state/openclaw-agent-pending-input-endings-schema.js";
+import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
+import {
+  AGENT_TOOL_USAGE_SCHEMA_VERSION,
+  withoutAgentPostgresToolUsage,
+} from "../../state/openclaw-agent-tool-usage-schema.js";
+import { withoutAgentPostgresTrajectoryArchive } from "../../state/openclaw-agent-trajectory-archive-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
@@ -70,6 +89,7 @@ import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schem
 import { normalizeSchemaSql, normalizeSqlWhitespace, readSqlToken } from "../sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { readAgentPortMinReader, writeAgentSqliteMinReader } from "./agent-port-floor.js";
 import {
   AGENT_PORT_PROJECTION_TABLES,
   rebuildAgentPortProjections,
@@ -80,11 +100,20 @@ import {
   DatabasePortDataError,
   pendingSqliteColumns,
   type PortDescriptor,
+  type PortEndpoint,
   type PortTable,
 } from "./port-descriptor.js";
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
 import { pgSearchName, postgresSearchSql } from "./postgres-search-schema.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
+
+function postgresTextSearchVersion(version: number) {
+  return version >= AGENT_SEARCH_CASE_SCHEMA_VERSION
+    ? 3
+    : version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION
+      ? 2
+      : 1;
+}
 
 function hasRetiredRecoveryColumn(db: DatabaseSync): boolean {
   admitSqliteSchema(db);
@@ -111,9 +140,9 @@ function hasRetiredRecoveryColumn(db: DatabaseSync): boolean {
   });
 }
 
-const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostData"]> = async (
-  source,
-) => {
+async function admitAgentSourceSearchSchemas(
+  source: Extract<PortEndpoint, { engine: "postgres" }>,
+): Promise<{ version: number; schemas: SearchSchema[] } | undefined> {
   const row = (
     await source.db.query<{ metadata: { version: number; search_extensions?: string | null } }>(
       `SELECT to_jsonb(meta) AS metadata
@@ -162,6 +191,28 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
   if (!schemas.length) {
     return undefined;
   }
+  return { version: row!.metadata.version, schemas };
+}
+
+const agentRebuildableRelations: NonNullable<
+  PortDescriptor["postgresRebuildableRelations"]
+> = async (source) => {
+  const admitted = await admitAgentSourceSearchSchemas(source);
+  return (
+    admitted?.schemas.flatMap((schema) =>
+      Object.values(schema.vector ?? {}).map((index) => index.table),
+    ) ?? []
+  );
+};
+
+const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostData"]> = async (
+  source,
+) => {
+  const admitted = await admitAgentSourceSearchSchemas(source);
+  if (!admitted) {
+    return undefined;
+  }
+  const { version, schemas } = admitted;
   return (namespace) => {
     const shared = { text: true, vector: false };
     return schemas
@@ -170,9 +221,9 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
           schema,
           namespace,
           shared,
-          row!.metadata.version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
-          row!.metadata.version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
-          row!.metadata.version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+          version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
+          version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
+          postgresTextSearchVersion(version),
         );
         shared.vector ||= Object.keys(schema.vector ?? {}).length > 0;
         return sql;
@@ -191,15 +242,12 @@ export async function loadAgentPortDescriptor(
     if (backup?.version === sourceVersion && backup.id === "agent") {
       return backup;
     }
-    // Schema 30 appends columns; 31–36 and 38 change only PostgreSQL search, triggers, or indexes.
-    // Schema 37 adds a cold archive companion table; 39 relaxes the transcript payload CHECK.
-    // Schema 40 adds creation receipts; predecessors retain their receipt-free catalog.
-    // Schema 41 adds active event facts; predecessors retain their unknown-row fallback.
-    // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 41 ||
-      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40].includes(sourceVersion)
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 48 ||
+      ![
+        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+      ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
         `Missing agent PostgreSQL backup descriptor for version ${sourceVersion}`,
@@ -213,17 +261,53 @@ export async function loadAgentPortDescriptor(
   const legacyColdArchive = sourceVersion < AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION;
   const legacyCreation = sourceVersion < AGENT_CREATION_OPERATIONS_SCHEMA_VERSION;
   const legacyActiveFacts = sourceVersion < AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION;
+  const legacyToolUsage = sourceVersion < AGENT_TOOL_USAGE_SCHEMA_VERSION;
+  const legacyArchiveUndo = sourceVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION;
+  const legacyMemberAccess = sourceVersion < AGENT_MEMBER_ACCESS_SCHEMA_VERSION;
+  const legacyPendingEndings = sourceVersion < AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION;
   const legacyTrajectory = sourceVersion < 30;
-  const catalog = agentPostgresRuntime.expectedCatalog.filter(
-    (fact) =>
-      !(legacyColdArchive && fact.table === "session_transcript_cold_archive_chunks") &&
-      !(legacyCreation && fact.table === "session_creation_operations") &&
-      !(legacyActiveFacts && fact.table === "session_transcript_active_event_facts") &&
-      (!legacyTrajectory ||
-        fact.table !== "trajectory_runtime_events" ||
-        !isColumn(fact) ||
-        !["event_utf8_bytes", "event_payload", "event_codec"].includes(fact.value.name)),
-  );
+  const laterArchiveTable = (name: string) =>
+    historical && (name === "trajectory_archive_runs" || name === "trajectory_archive_state");
+  const catalog = agentPostgresRuntime.expectedCatalog
+    .map((fact) => ({ ...fact }))
+    .filter(
+      (fact) =>
+        !laterArchiveTable(fact.table) &&
+        !(
+          legacyArchiveUndo &&
+          fact.table === "session_nodes" &&
+          isColumn(fact) &&
+          fact.value.name === "archive_undo_marker"
+        ) &&
+        !(
+          legacyMemberAccess &&
+          fact.table === "session_members" &&
+          isColumn(fact) &&
+          fact.value.name === "access"
+        ) &&
+        !(
+          legacyPendingEndings &&
+          fact.table === "session_pending_inputs" &&
+          isColumn(fact) &&
+          ["end_cause", "origin_source_json"].includes(fact.value.name)
+        ) &&
+        !(legacyToolUsage && fact.table === "agent_tool_usage") &&
+        !(legacyColdArchive && fact.table === "session_transcript_cold_archive_chunks") &&
+        !(legacyCreation && fact.table === "session_creation_operations") &&
+        !(legacyActiveFacts && fact.table === "session_transcript_active_event_facts") &&
+        (!legacyTrajectory ||
+          fact.table !== "trajectory_runtime_events" ||
+          !isColumn(fact) ||
+          !["event_utf8_bytes", "event_payload", "event_codec"].includes(fact.value.name)),
+    );
+  if (legacyMemberAccess) {
+    const checks = catalog.find(
+      (fact) => fact.table === "session_members" && fact.kind === "checks",
+    );
+    if (checks) {
+      checks.value = 0;
+    }
+  }
   const columns = catalog.filter(isColumn);
   const keys = catalog.filter(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
@@ -237,6 +321,8 @@ export async function loadAgentPortDescriptor(
       ...metadata.tables
         .filter(
           ({ name }) =>
+            !laterArchiveTable(name) &&
+            !(legacyToolUsage && name === "agent_tool_usage") &&
             !(legacyColdArchive && name === "session_transcript_cold_archive_chunks") &&
             !(legacyCreation && name === "session_creation_operations") &&
             !(legacyActiveFacts && name === "session_transcript_active_event_facts"),
@@ -259,6 +345,9 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
+    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    readMinReader: readAgentPortMinReader,
+    writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>
         group.triggers.map((trigger) => ({
@@ -267,7 +356,6 @@ export async function loadAgentPortDescriptor(
           sql: normalizeSchemaSql(trigger.sql.replace("main.", ""))!,
         })),
     ),
-    // Validate at the destination before indexes can give duplicate JSON members new semantics.
     postData:
       `DO $voice$ DECLARE cache_key text; BEGIN
       SELECT key INTO cache_key FROM cache_entries WHERE scope = 'talk-client-voice-sessions'
@@ -283,18 +371,22 @@ export async function loadAgentPortDescriptor(
         {},
         1,
         1,
-        sourceVersion >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+        postgresTextSearchVersion(sourceVersion),
+        sourceVersion,
       ),
     postgresSourcePostData: agentSourceSearchPostData,
     postgresDerivedTables: ["session_transcript_fts"],
+    postgresRebuildableRelations: agentRebuildableRelations,
+    postgresDerivedViews:
+      sourceVersion >= AGENT_SEARCH_CASE_SCHEMA_VERSION ? ["openclaw_search_case_map"] : [],
     expectedCatalog: catalog,
     projections: [
       {
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
+          SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
           ...metadata.sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
-            // FTS5 and the single-column sqlite-vec accelerator own these auxiliary tables.
             [
               "_data",
               "_idx",
@@ -347,8 +439,6 @@ export async function loadAgentPortDescriptor(
             event_zstd: null,
           };
         }
-        // SQLite upgrades leave old predicates lazy; PostgreSQL reads stored facts.
-        // The port already holds this canonical payload, so no extra read is needed.
         return decoded.navigation_type == null &&
           decoded.navigation_valid !== 0 &&
           decoded.navigation_valid !== 0n &&
@@ -367,7 +457,7 @@ export async function loadAgentPortDescriptor(
       const version = assertSupportedAgentSchemaVersion(db, "agent port source");
       if (owner.schemaVersion !== version) {
         throw new DatabasePortDataError(
-          "Agent schema markers disagree; run openclaw doctor --fix before porting",
+          "Agent schema markers disagree; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.",
         );
       }
       const needsIndexRepair = assertOpenClawAgentSchemaContains(
@@ -428,10 +518,8 @@ export async function loadAgentPortDescriptor(
               } of FIRST_USE_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
                 ensureColumn(db, tableName, `${columnName} ${dataType}`);
               }
-              // PostgreSQL needs the complete canonical layout, unlike first-use SQLite.
               runSqliteImmediateTransactionSync(db, () => {
                 assertCurrent();
-                // Preserve envelopes in original.sqlite; v24 migration must see them first.
                 if (hasRetiredRecoveryColumn(db)) {
                   // sqlite-allow-raw -- Retired-column migration on the private copy after canonical admission.
                   db.exec("ALTER TABLE session_pending_inputs DROP COLUMN recovery_intent_json");
@@ -439,7 +527,6 @@ export async function loadAgentPortDescriptor(
                 // sqlite-allow-raw -- Complete canonical first-use schema DDL for port verification.
                 db.exec(descriptor.sqlite);
               });
-              // Retired partitions are rebuilt from retained transcripts; their NUL keys cannot port.
               executeSqliteQuerySync(
                 db,
                 getNodeSqliteKysely<Pick<DB, "cache_entries">>(db)
@@ -484,7 +571,18 @@ export async function loadAgentPortDescriptor(
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
-    const activeFacts = legacyActiveFacts ? withoutAgentPostgresActiveEventFacts(sql) : sql;
+    const archive = withoutAgentPostgresTrajectoryArchive(sql);
+    const nodes = legacyArchiveUndo ? withoutAgentPostgresArchiveUndo(archive) : archive;
+    const members = legacyMemberAccess ? withoutAgentPostgresMemberAccess(nodes) : nodes;
+    const pendingInputs = legacyPendingEndings
+      ? withoutAgentPostgresPendingInputEndings(members)
+      : members;
+    const toolUsage = legacyToolUsage
+      ? withoutAgentPostgresToolUsage(pendingInputs)
+      : pendingInputs;
+    const activeFacts = legacyActiveFacts
+      ? withoutAgentPostgresActiveEventFacts(toolUsage)
+      : toolUsage;
     const creation = legacyCreation
       ? withoutAgentPostgresCreationOperations(activeFacts)
       : activeFacts;

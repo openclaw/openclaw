@@ -1,19 +1,16 @@
-/**
- * Resolves sandbox tool policies for agents, providers, sub-agents, and group
- * sessions. Keeps runtime tool filtering tied to canonical config, session
- * provenance, and inherited sub-agent capabilities.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
 import { logWarn } from "../logger.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import {
@@ -32,6 +29,7 @@ import {
   resolveAgentConfig,
   resolveSessionAgentIds,
 } from "./agent-scope.js";
+import { canDelegateToolAllowlist } from "./delegated-tool-policy.js";
 import {
   resolveProviderToolPolicy,
   resolveProviderToolPolicyEntry,
@@ -54,20 +52,12 @@ import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 export { resolveProviderToolPolicy };
 
-/**
- * Default hard denies for hidden sub-agents regardless of depth. Visible spawned
- * sessions are interactive and skip these defaults.
- */
 const SUBAGENT_TOOL_DENY_ALWAYS = [
-  // System admin - dangerous from subagent
   "gateway",
   "agents_list",
   "openclaw",
-  // Status/scheduling - main agent coordinates
   "session_status",
   "progress_card",
-  AUTOMATIONS_TOOL_NAME,
-  // Direct user/session sends - subagents communicate through announce chain
   "message",
   "sessions_send",
   "conversations_list",
@@ -75,10 +65,6 @@ const SUBAGENT_TOOL_DENY_ALWAYS = [
   "conversations_turn",
 ];
 
-/**
- * Tools that only make sense for orchestrator sub-agents that can spawn children.
- * Visible spawned sessions keep them; spawn admission still enforces depth and child caps.
- */
 const SUBAGENT_TOOL_DENY_LEAF = [
   "subagents",
   "sessions_list",
@@ -92,6 +78,7 @@ export function resolveSubagentToolPolicyForSession(
   sessionKey: string,
   opts?: {
     store?: SessionCapabilityStore;
+    personalAutomations?: boolean;
   },
 ): SandboxToolPolicy {
   const configured = cfg?.tools?.subagents?.tools;
@@ -101,13 +88,12 @@ export function resolveSubagentToolPolicyForSession(
   });
   const allow = configured?.allow;
   const alsoAllow = configured?.alsoAllow;
-  // Operator-configured sub-agent policy applies to every spawned session; the
-  // built-in defaults only constrain hidden delegated workers.
   const visibleSpawn = isVisibleSpawnedSession(sessionKey, { cfg, store });
   const leaf =
     !visibleSpawn && resolveStoredSubagentCapabilities(sessionKey, { cfg, store }).role === "leaf";
   const deny = [
     ...(visibleSpawn ? [] : SUBAGENT_TOOL_DENY_ALWAYS),
+    ...(!visibleSpawn && !opts?.personalAutomations ? [AUTOMATIONS_TOOL_NAME] : []),
     ...(leaf ? SUBAGENT_TOOL_DENY_LEAF : []),
     ...(configured?.deny ?? []),
   ];
@@ -163,28 +149,14 @@ export function resolveConfiguredToolPolicies(params: {
   return policies;
 }
 
-function buildScopedGroupIdCandidates(groupId?: string | null): string[] {
-  const raw = groupId?.trim();
-  if (!raw) {
-    return [];
-  }
-  const topicSenderMatch = raw.match(/^(.+):topic:([^:]+):sender:([^:]+)$/i);
-  if (topicSenderMatch) {
-    const [, chatId, topicId] = topicSenderMatch;
-    // Sender-scoped sessions still inherit topic/base group tool policies.
-    return normalizeUniqueSingleOrTrimmedStringList([raw, `${chatId}:topic:${topicId}`, chatId]);
-  }
-  const topicMatch = raw.match(/^(.+):topic:([^:]+)$/i);
-  if (topicMatch) {
-    const [, chatId, topicId] = topicMatch;
-    return normalizeUniqueSingleOrTrimmedStringList([`${chatId}:topic:${topicId}`, chatId]);
-  }
-  const senderMatch = raw.match(/^(.+):sender:([^:]+)$/i);
-  if (senderMatch) {
-    const [, chatId] = senderMatch;
-    return normalizeUniqueSingleOrTrimmedStringList([raw, chatId]);
-  }
-  return [raw];
+function resolveScopedGroupIds(channel: string, kind: "group" | "channel", rawId: string) {
+  const resolved = resolveSessionConversation({ channel, kind, rawId });
+  return normalizeUniqueSingleOrTrimmedStringList([
+    rawId,
+    resolved?.id,
+    ...(resolved?.parentConversationCandidates ?? []),
+    resolved?.baseConversationId,
+  ]);
 }
 
 function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
@@ -199,19 +171,9 @@ function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
   const conversationKey = threadId ? baseSessionKey : raw;
   const conversation = parseRawSessionConversationRef(conversationKey);
   if (conversation) {
-    const resolvedConversation = resolveSessionConversation({
-      channel: conversation.channel,
-      kind: conversation.kind,
-      rawId: conversation.rawId,
-    });
     return {
       channel: conversation.channel,
-      groupIds: normalizeUniqueSingleOrTrimmedStringList([
-        ...buildScopedGroupIdCandidates(conversation.rawId),
-        resolvedConversation?.id,
-        resolvedConversation?.baseConversationId,
-        ...(resolvedConversation?.parentConversationCandidates ?? []),
-      ]),
+      groupIds: resolveScopedGroupIds(conversation.channel, conversation.kind, conversation.rawId),
     };
   }
   const parts = (conversationKey ?? raw).split(":").filter(Boolean);
@@ -230,40 +192,13 @@ function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
   if (!groupId) {
     return {};
   }
+  const normalizedChannel = normalizeLowercaseStringOrEmpty(channel);
   return {
-    channel: normalizeLowercaseStringOrEmpty(channel),
-    groupIds: buildScopedGroupIdCandidates(groupId),
+    channel: normalizedChannel,
+    groupIds: resolveScopedGroupIds(normalizedChannel, kind, groupId),
   };
 }
 
-type GroupToolPolicyContext = ReturnType<typeof resolveGroupContextFromSessionKey>;
-
-function resolveTrustedGroupIdFromContexts(params: {
-  groupId?: string | null;
-  sessionContext: GroupToolPolicyContext;
-  spawnedContext: GroupToolPolicyContext;
-}): {
-  groupId: string | null | undefined;
-  dropped: boolean;
-} {
-  const callerGroupId = (params.groupId ?? "").trim();
-  if (!callerGroupId) {
-    return { groupId: params.groupId, dropped: false };
-  }
-  const trustedGroupIds = normalizeUniqueSingleOrTrimmedStringList([
-    ...(params.sessionContext.groupIds ?? []),
-    ...(params.spawnedContext.groupIds ?? []),
-  ]);
-  // Fail closed when no server-derived session/spawn context can vouch for the
-  // caller group id. Non-group sessions must not opt into group-scoped tool
-  // policy by supplying an arbitrary groupId.
-  if (trustedGroupIds.includes(callerGroupId)) {
-    return { groupId: params.groupId, dropped: false };
-  }
-  return { groupId: null, dropped: true };
-}
-
-/** Validate caller-supplied group ids against server-derived session context. */
 export function resolveTrustedGroupId(params: {
   groupId?: string | null;
   sessionKey?: string | null;
@@ -272,24 +207,28 @@ export function resolveTrustedGroupId(params: {
   groupId: string | null | undefined;
   dropped: boolean;
 } {
-  return resolveTrustedGroupIdFromContexts({
-    groupId: params.groupId,
-    sessionContext: resolveGroupContextFromSessionKey(params.sessionKey),
-    spawnedContext: resolveGroupContextFromSessionKey(params.spawnedBy),
-  });
+  const callerGroupId = (params.groupId ?? "").trim();
+  if (!callerGroupId) {
+    return { groupId: params.groupId, dropped: false };
+  }
+  const trustedGroupIds = [
+    ...(resolveGroupContextFromSessionKey(params.sessionKey).groupIds ?? []),
+    ...(resolveGroupContextFromSessionKey(params.spawnedBy).groupIds ?? []),
+  ];
+  return trustedGroupIds.includes(callerGroupId)
+    ? { groupId: params.groupId, dropped: false }
+    : { groupId: null, dropped: true };
 }
 
-function profileAllowsGatewayConfigReads(profile?: string, alsoAllow?: string[]): boolean {
+function profileAllowsGatewayManagementActions(profile?: string, alsoAllow?: string[]): boolean {
   const policy = resolveToolProfilePolicy(profile);
   if (!policy?.allow || policy.allow.includes("*")) {
     return true;
   }
-  // Limited profiles expose updates; configuration reads still require an explicit grant.
   const allow = normalizeUniqueSingleOrTrimmedStringList(alsoAllow);
   return allow.length > 0 && createToolPolicyMatcher({ allow })("gateway");
 }
 
-/** Detect removed implicit grants for migration warnings only (#47487). */
 function detectImplicitProfileGrants(params: {
   globalTools?: OpenClawConfig["tools"];
   agentTools?: AgentToolsConfig;
@@ -327,8 +266,6 @@ export function resolveEffectiveToolPolicy(params: {
     : (explicitAgentId ?? parseAgentSessionKey(params.sessionKey)?.agentId);
   const agentConfig =
     params.config && agentId ? resolveAgentConfig(params.config, agentId) : undefined;
-  // Shipped pre-roster SDK inputs allowed this raw defaults shape. Runtime-loaded
-  // configs materialize main, but direct SDK callers still need its deny policy.
   const implicitDefaultTools = params.config
     ? (params.config.agents?.defaults as { tools?: AgentToolsConfig } | undefined)?.tools
     : undefined;
@@ -374,8 +311,6 @@ export function resolveEffectiveToolPolicy(params: {
     ? `${agentToolsPath}.byProvider[${JSON.stringify(agentProviderEntry.key)}]`
     : undefined;
   const providerProfilePath = agentProviderPolicy?.profile ? agentProviderPath : providerPath;
-  // A new agent list shadows the inherited list. Omit the append recipe when
-  // it would silently discard inherited grants, or conflict with tools.allow.
   const profileAlsoAllowPath =
     !agentTools?.allow && (agentTools?.alsoAllow || !globalTools?.alsoAllow?.length)
       ? `${agentToolsPath}.alsoAllow`
@@ -391,8 +326,6 @@ export function resolveEffectiveToolPolicy(params: {
       kind: "profile",
       path: providerProfilePath ? `${providerProfilePath}.profile` : undefined,
       profile: agentProviderPolicy?.profile ?? providerPolicy?.profile,
-      // Provider-specific repairs need to preserve both inherited provider
-      // settings and the base profile; leave those to the detailed sources.
     },
     global: { kind: "config", path: "tools" },
     globalProvider: { kind: "config", path: providerPath },
@@ -424,6 +357,7 @@ export function resolveEffectiveToolPolicy(params: {
 
   const effectivePolicy = {
     agentId,
+    delegateToolAllowlist: canDelegateToolAllowlist(agentConfig?.subagents),
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),
@@ -432,22 +366,19 @@ export function resolveEffectiveToolPolicy(params: {
     agentProviderPolicy: pickSandboxToolPolicy(agentProviderPolicy),
     profile,
     providerProfile: agentProviderPolicy?.profile ?? providerPolicy?.profile,
-    // alsoAllow is applied at the profile stage to avoid early filtering.
     profileAlsoAllow: explicitProfileAlsoAllow
       ? uniqueStrings(explicitProfileAlsoAllow)
       : undefined,
     providerProfileAlsoAllow: agentProviderPolicy?.alsoAllow ?? providerPolicy?.alsoAllow,
   };
 
-  const gatewayConfigReadAllowed =
-    profileAllowsGatewayConfigReads(profile, effectivePolicy.profileAlsoAllow) &&
-    profileAllowsGatewayConfigReads(
+  const gatewayManagementActionsAllowed =
+    profileAllowsGatewayManagementActions(profile, effectivePolicy.profileAlsoAllow) &&
+    profileAllowsGatewayManagementActions(
       effectivePolicy.providerProfile,
       effectivePolicy.providerProfileAlsoAllow,
     );
 
-  // Recommend removed implicit grants only when adding them to the profile
-  // can work: every other static policy layer must permit the tool.
   if (profile) {
     const implicitGrants = detectImplicitProfileGrants({
       globalTools,
@@ -492,16 +423,28 @@ export function resolveEffectiveToolPolicy(params: {
     }
   }
 
-  return { ...effectivePolicy, gatewayConfigReadAllowed };
+  return { ...effectivePolicy, gatewayManagementActionsAllowed };
 }
 
-function throwUnavailableScheduledAccount(accountId: string): never {
-  throw new Error(
-    `Scheduled account "${accountId}" is unavailable. Re-add it to the channel configuration, or recreate this automation from the intended account.`,
-  );
+function scheduledAccountStatus(
+  plugin: ReturnType<typeof getLoadedChannelPlugin> | null,
+  config: OpenClawConfig,
+  accountId: string,
+) {
+  if (plugin === null) {
+    return "lookup failed";
+  }
+  try {
+    const matchesAccount = (id: string) => normalizeAccountId(id) === accountId;
+    if (plugin?.config.listAccountIds(config).some(matchesAccount) === true) {
+      return "account listed";
+    }
+    return plugin ? "account not listed" : "plugin not loaded";
+  } catch {
+    return "account list unreadable";
+  }
 }
 
-/** Tool-building callers must stop before exposing a surface with unavailable authority. */
 export function resolveGroupToolPolicy(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -511,7 +454,6 @@ export function resolveGroupToolPolicy(params: {
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
-  /** Scheduled authority must not fall back from a removed named account. */
   requireConfiguredAccount?: boolean;
   senderPolicyMode?: "always" | "never";
   senderId?: string | null;
@@ -524,46 +466,49 @@ export function resolveGroupToolPolicy(params: {
   }
   const sessionContext = resolveGroupContextFromSessionKey(params.sessionKey);
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
-  const trustedGroup = resolveTrustedGroupIdFromContexts({
-    groupId: params.groupId,
-    sessionContext,
-    spawnedContext,
-  });
-  // Keep server-derived ids first so a caller cannot use a trusted parent
-  // candidate to skip a more-specific session group policy.
+  const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
+  const channel = normalizeMessageChannel(channelRaw);
+  const admittedGroupId = params.groupId?.trim();
   const groupIds = normalizeUniqueSingleOrTrimmedStringList([
     ...(sessionContext.groupIds ?? []),
     ...(spawnedContext.groupIds ?? []),
-    ...buildScopedGroupIdCandidates(trustedGroup.groupId),
+    ...(admittedGroupId && channel ? resolveScopedGroupIds(channel, "group", admittedGroupId) : []),
+    admittedGroupId,
   ]);
-  const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
-  const channel = normalizeMessageChannel(channelRaw);
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
-    return params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID
-      ? throwUnavailableScheduledAccount(accountId)
-      : undefined;
+    if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
+      throw new Error(
+        `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel, so its scheduled authority cannot be resolved. Re-save the job's tool cap from the creator's authenticated turn to record it, or recreate the automation from the intended account.`,
+      );
+    }
+    return undefined;
   }
   let plugin;
   try {
     plugin = getLoadedChannelPlugin(channel);
   } catch {
-    // Plugin lookup failure leaves the canonical config policy fallback in charge.
-    plugin = undefined;
+    plugin = null;
   }
   if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
-    let configured: boolean;
-    try {
-      configured =
-        plugin?.config
-          .listAccountIds(params.config)
-          .some((candidate) => normalizeAccountId(candidate) === accountId) === true;
-    } catch {
-      // An unreadable account roster cannot authorize a scheduled named account.
-      configured = false;
-    }
-    if (!configured) {
-      throwUnavailableScheduledAccount(accountId);
+    const processStatus = scheduledAccountStatus(plugin, params.config, accountId);
+    if (processStatus !== "account listed") {
+      let scopedStatus = "no scope";
+      try {
+        const scope = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+        if (scope) {
+          const scopedPlugin = getLoadedChannelPluginEntryById(channel, scope)?.plugin;
+          scopedStatus =
+            scopedPlugin === plugin
+              ? processStatus
+              : scheduledAccountStatus(scopedPlugin, params.config, accountId);
+        }
+      } catch {
+        scopedStatus = "lookup failed";
+      }
+      throw new Error(
+        `Scheduled account "${accountId}" is unavailable on channel "${channel}". Process registry: ${processStatus}; scoped registry: ${scopedStatus}. Check that the channel plugin is loaded and the account is configured on that channel.`,
+      );
     }
   }
   if (groupIds.length === 0) {
@@ -573,8 +518,8 @@ export function resolveGroupToolPolicy(params: {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
-      groupChannel: trustedGroup.dropped ? null : params.groupChannel,
-      groupSpace: trustedGroup.dropped ? null : params.groupSpace,
+      groupChannel: params.groupChannel,
+      groupSpace: params.groupSpace,
       accountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,

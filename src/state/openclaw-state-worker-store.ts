@@ -27,7 +27,6 @@ import type { DomainScope } from "./openclaw-state-worker-store.types.js";
 
 export type { OpenClawStateWorkerLease } from "./openclaw-state-worker-lease.js";
 
-/** Retired cleanup uses the retained owner's backend without renewing read admission. */
 export function openOpenClawStateWorkerCleanupStore(
   databasePath: string,
   context: SqliteWorkerStateContext,
@@ -47,22 +46,22 @@ export async function executeOpenClawStateWorker<Key extends keyof OpenClawState
   return result;
 }
 
-/** Retain the canonical actor for capture callbacks and their terminal writes. */
 export function createOpenClawStateWorkerLease(
   context: OpenClawStateWorkerContext,
   finalize?: (scope: DomainScope) => Promise<void>,
+  onNativeLost?: () => void,
 ): OpenClawStateWorkerLease {
   return retainOpenClawStateWorkerLease(
     context,
     {
       open: (captured) => owner().open(captured),
-      retainOperation: (store, onNativeLost) => owner().retainOperation(store, onNativeLost),
+      retainOperation: (store, listener) => owner().retainOperation(store, listener),
     },
     finalize,
+    onNativeLost,
   );
 }
 
-/** Retain the actor through its durable result and main-process reconciliation. */
 export function runOpenClawStateWorkerOperation<T>(
   context: OpenClawStateWorkerContext,
   operation: (scope: DomainScope) => Promise<T>,
@@ -116,7 +115,6 @@ export async function runOpenClawStateWorkerOperation<T>(
             options?.signal,
           );
         } finally {
-          // The owner observes retirement; other clients may await this operation's result.
           void releaseOperation();
         }
       } catch (error) {
@@ -131,7 +129,6 @@ export async function runOpenClawStateWorkerOperation<T>(
           try {
             context.admission.assertCurrent();
           } catch {
-            // A retired generation cannot publish a refusal against its replacement.
             throw hydrated;
           }
           recordOpenClawStateDatabaseOpenFailure(context.admission.databasePath, failure);

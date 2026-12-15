@@ -1,27 +1,38 @@
-/** Gateway reads that find each scribe's conversation and automation, and the state derived from them. */
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { Page } from "./page-context.js";
 import {
-  REPAIR_HEADING,
+  checkRunMessage,
+  SCRIBE_SESSION_TARGET,
   SCRIBES,
   scribeDeclarationKey,
   scribeLabel,
+  setupIdempotencyKey,
+  type RunMessageCheck,
   type ScribeDefinition,
+  type ScribePlugin,
 } from "./scribes-catalog.js";
 
 export type ScribeStatus =
   | "available"
   | "starting"
+  | "importing"
+  | "waiting"
+  | "stopped"
   | "on"
+  | "attention"
   | "paused"
   | "failing"
   | "done"
   | "missing";
 
-/** The session row fields the Scribes view reads. */
 type ScribeSession = {
   key: string;
   sessionId?: string;
+  activeRunIds?: string[];
+  lastRunId?: string;
+  startedAt?: number;
   displayName?: string;
   agentId?: string;
   archived?: boolean;
@@ -30,17 +41,23 @@ type ScribeSession = {
   status?: string;
 };
 
-/** The cron job fields the Scribes view reads and patches. */
 export type ScribeJob = {
   id: string;
   declarationKey?: string;
+  agentId?: string;
   enabled: boolean;
   configRevision?: string;
   sessionTarget?: string;
+  sessionKey?: string;
   schedule: { kind: string; expr?: string; tz?: string; everyMs?: number; at?: string };
   failureAlert?: false | { after?: number };
-  /** The run message is the prompt each scheduled run receives. */
-  payload?: { kind: string; message?: string };
+  scheduledToolPolicy?: { mode?: string };
+  payload?: { kind: string; message?: string } & Record<string, unknown>;
+  activeHours?: unknown;
+  pacing?: unknown;
+  idleOnly?: boolean;
+  trigger?: unknown;
+  delivery?: unknown;
   createdAtMs?: number;
   state: {
     nextRunAtMs?: number;
@@ -54,8 +71,9 @@ export type ScribeJob = {
   };
 };
 
-/** One cron run history entry, as cron.runs returns it. */
 export type ScribeRun = {
+  report?: ScribeResult;
+  result?: { outcome: string };
   ts: number;
   runAtMs?: number;
   status?: "ok" | "error" | "skipped";
@@ -65,54 +83,49 @@ export type ScribeRun = {
   durationMs?: number;
   model?: string;
   usage?: { total_tokens?: number };
+  runId?: string;
+  sessionKey?: string;
+  sessionId?: string;
 };
 
-/** The `Scribe status: <state> — <sentence>` line every scribe turn ends with. */
 type ScribeResult = {
-  state: "on" | "done" | "failed";
+  state: "on" | "done" | "failed" | "needs-attention";
   summary: string;
 };
 
-/** Everything the list and detail show for one scribe. */
 export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
+  importRunId?: string;
+  runs?: ScribeRun[];
+  lastRun?: ScribeRun;
   session?: ScribeSession;
   job?: ScribeJob;
+  jobs: ScribeJob[];
   result?: ScribeResult;
-  /**
-   * The page owes this ongoing scribe its first run: the latest turn answered `on` and its job
-   * has never run. Setup turns never run their own job, so the page forces it once.
-   */
-  firstRunDue?: boolean;
+  savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
+  runMessage?: RunMessageCheck;
 };
 
-/**
- * Whether a plugin a scribe needs can be used: not installed, turned off, installed but not
- * signed in to its service, or ready.
- */
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
 
-/** Readiness of the plugin `scribe` needs; undefined when it needs none or it was not read. */
 export const neededPluginState = (
   scribe: ScribeDefinition,
   detection: ScribeDetection,
 ): PluginReadiness | undefined => scribe.plugin && detection.plugins?.[scribe.plugin.id];
 
-/** Cheap facts for the Available rows. Absent fields could not be read. */
 export type ScribeDetection = {
   activeConversations?: number;
   archivedConversations?: number;
-  /** MEMORY.md in the agent workspace: null when it does not exist. */
   memoryFile?: { size?: number } | null;
-  /** Readiness of the plugins scribes need, by plugin id. */
   plugins?: Record<string, PluginReadiness>;
+  tokens?: Record<string, AccountTokens>;
 };
 
-/** The Gateway access scribe reads need: the page host's authenticated request. */
+type AccountTokens = { bot?: boolean; user?: boolean };
+
 type ScribeReader = Pick<ControlUiHost, "request">;
 
-/** Plain text of one transcript message: string content or its text parts. */
 function messageText(message: unknown): string {
   if (!isRecord(message)) {
     return "";
@@ -129,15 +142,11 @@ function messageText(message: unknown): string {
   return "";
 }
 
-// One status line: optional Markdown emphasis, the state, then an optional dash and sentence.
-const STATUS_LINE = /^scribe status\s*:\s*(on|done|failed)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
+const STATUS_LINE =
+  /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
-/**
- * The last `Scribe status:` line in one reply or run summary. Bold, code and quote marks are
- * ignored; underscores only at the line's ends, so names like `America/Los_Angeles` survive.
- */
-export function statusFromText(text: string): ScribeResult | undefined {
-  for (const line of text.split("\n").toReversed()) {
+function statusFromText(text: string): ScribeResult | undefined {
+  for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
         .replace(/[*`>]/g, "")
@@ -145,64 +154,143 @@ export function statusFromText(text: string): ScribeResult | undefined {
         .replace(/^_+|_+$/g, ""),
     );
     if (match) {
-      // SAFETY: the pattern only matches the three states.
-      const state = match[1]!.toLowerCase() as ScribeResult["state"];
+      // SAFETY: the pattern only matches the four states.
+      const state = match[1]!.toLowerCase().replace(" ", "-") as ScribeResult["state"];
       return { state, summary: match[2]!.trim() };
     }
   }
   return undefined;
 }
 
-// The newest assistant message that carries a status line, with its position.
-function parseScribeResult(messages: readonly unknown[]) {
+function parseScribeResult(
+  messages: readonly unknown[],
+  options: {
+    answers?: (sent: unknown, reply: unknown) => boolean;
+    run?: { start: number; end: number; sharedJobId?: string };
+  } = {},
+) {
+  const { answers, run } = options;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    const result =
-      isRecord(message) && message.role === "assistant"
-        ? statusFromText(messageText(message))
-        : undefined;
-    if (result) {
-      return { result, index };
+    if (!isRecord(message) || message.role !== "assistant") {
+      continue;
+    }
+    const until = messageTime(message);
+    if (run && until !== undefined && (until < run.start || until > run.end)) {
+      continue;
+    }
+    const result = statusFromText(messageText(message));
+    const source = message.openclawAutomation;
+    if (run?.sharedJobId) {
+      if (
+        !isRecord(source) ||
+        source.kind !== "cron" ||
+        source.jobId !== run.sharedJobId ||
+        until === undefined
+      ) {
+        continue;
+      }
+      const turn = source.turn;
+      if (
+        isRecord(turn) &&
+        typeof turn.startedAtMs === "number" &&
+        typeof turn.endedAtMs === "number" &&
+        run.start <= turn.startedAtMs &&
+        turn.startedAtMs <= turn.endedAtMs &&
+        turn.endedAtMs <= until
+      ) {
+        return { result, index, since: turn.startedAtMs, until: turn.endedAtMs };
+      }
+    }
+    if (run) {
+      return { result, index, until };
+    }
+    if (result && !source) {
+      const prompt = messages[lastSent(messages.slice(0, index))];
+      if (!answers || answers(prompt, message)) {
+        return { result, index, prompt, reply: message };
+      }
     }
   }
   return { result: undefined, index: -1 };
 }
 
-// Position of the newest message sent to the scribe: a start, a repair or a scheduled run.
-const lastSent = (messages: readonly unknown[]) =>
-  messages.findLastIndex((message) => isRecord(message) && message.role === "user");
+const isUser = (message: unknown) => isRecord(message) && message.role === "user";
+const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
 
-/**
- * Whether the page should force this scribe's first run: the latest message was a start, not a
- * repair, its turn answered `on`, and the job is enabled and has never run or started.
- */
-const isFirstRunDue = (job: ScribeJob, result: ScribeResult, sent: unknown) =>
-  !messageText(sent).trimStart().startsWith(REPAIR_HEADING) &&
-  result.state === "on" &&
-  job.enabled &&
-  !job.state.lastRunAtMs &&
-  !job.state.runningAtMs;
+type ScribeHistory = {
+  olderCursor?: string;
+  messages?: unknown[];
+  pendingInputs?: {
+    items: { runId?: string; state: string; endCause?: string; acceptedAt: number }[];
+  };
+  inFlightRun?: { runId: string; startedAt?: number };
+};
 
-/** Session run states that mean its last turn stopped before it could answer. */
+export const isOn = (status: ScribeStatus) => status !== "available" && status !== "done";
+
+function memoryImportState(
+  session: ScribeSession,
+  history: ScribeHistory,
+  result?: ScribeResult,
+  fromThisTurn = false,
+): Pick<ScribeSnapshot, "status" | "importRunId"> {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
+  const live = history.inFlightRun;
+  const running = live && runs?.includes(live.runId) ? live : undefined;
+  const importRunId = running?.runId ?? (runs?.length === 1 ? runs[0] : undefined);
+  if (importRunId) {
+    const lastMessage = history.messages?.at(-1);
+    const at = messageTime(lastMessage);
+    const timedOut =
+      running?.startedAt !== undefined &&
+      at !== undefined &&
+      at >= running.startedAt &&
+      isRecord(lastMessage) &&
+      lastMessage.role === "assistant" &&
+      lastMessage.stopReason === "aborted" &&
+      typeof lastMessage.errorMessage === "string" &&
+      lastMessage.errorMessage.includes("(first-event timeout)");
+    return { status: timedOut ? "waiting" : "importing", importRunId };
+  }
+  if (runs?.length) {
+    return { status: "importing" };
+  }
+  const lastWasImport = session.lastRunId?.startsWith(key);
+  const setupSent = lastSent(history.messages ?? []) >= 0;
+  if (
+    lastWasImport &&
+    (!result || !fromThisTurn) &&
+    session.status &&
+    ENDED_WITHOUT_RESULT.has(session.status)
+  ) {
+    return { status: session.status === "killed" ? "stopped" : "failing" };
+  }
+  if (!result && (session.activeRunIds?.length || lastWasImport === false)) {
+    return { status: "available" };
+  }
+  return { status: deriveStatus({ session, result, setupSent }) };
+}
+
+export const expectsReport = (run: ScribeRun) =>
+  run.status !== "skipped" && !(run.status === "ok" && run.result?.outcome === "no_change");
+
+export const schedulerFailed = (run: ScribeRun) =>
+  run.status === "error" || run.completionStatus === "failed";
+
+export const runFailed = (run: ScribeRun) => schedulerFailed(run) || run.report?.state === "failed";
+
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
-/**
- * Derive one scribe's state.
- * - No live conversation: Available, or Missing when its automation still exists.
- * - With an automation: Paused, Failing or On from the scheduler state.
- * - Without one: Done / Failing from the last result line, Available when an ongoing scribe was
- *   turned off or the setup never reached the conversation, Starting until the conversation
- *   answers its setup, and Failing when that turn stopped without an answer.
- */
 function deriveStatus(input: {
-  scribe: ScribeDefinition;
+  latest?: ScribeRun;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
-  /** The conversation received a message: the page's start prompt at least. */
   setupSent: boolean;
 }): ScribeStatus {
-  const { session, job, result, setupSent } = input;
+  const { session, job, result, setupSent, latest } = input;
   if (!session || session.archived) {
     return job ? "missing" : "available";
   }
@@ -213,26 +301,27 @@ function deriveStatus(input: {
     if (!job.enabled) {
       return "paused";
     }
-    // A current failed answer (setup, repair or a run) outranks a healthy-looking job.
     if (result?.state === "failed") {
       return "failing";
     }
-    return (job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error"
-      ? "failing"
-      : "on";
+    if (
+      latest
+        ? schedulerFailed(latest)
+        : (job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error"
+    ) {
+      return "failing";
+    }
+    return result?.state === "needs-attention" ? "attention" : "on";
   }
   if (!result) {
-    // No message: the start never reached the conversation (its send failed), so it can be
-    // started again there. A start turn that ended without a status line needs a new start.
     if (!setupSent) {
       return "available";
     }
     return session.status && ENDED_WITHOUT_RESULT.has(session.status) ? "failing" : "starting";
   }
-  return result.state === "done" ? "done" : result.state === "failed" ? "failing" : "available";
+  return result.state === "done" ? "done" : result.state === "on" ? "available" : "failing";
 }
 
-/** Sessions shown as this scribe's conversation (by display name), archived ones included. */
 async function findSessions(host: ScribeReader, agentId: string, scribe: ScribeDefinition) {
   const title = scribeLabel(scribe);
   const result = await host.request<{ sessions?: unknown[] }>("sessions.list", {
@@ -249,14 +338,19 @@ async function findSessions(host: ScribeReader, agentId: string, scribe: ScribeD
 
 const SESSION_TARGET = "session:";
 
-/** The sessions the scribe's automations target, by exact key; deleted ones are left out. */
+export function jobConversationKey(job: ScribeJob) {
+  if (job.sessionTarget?.startsWith(SESSION_TARGET)) {
+    return job.sessionTarget.slice(SESSION_TARGET.length);
+  }
+  return job.sessionTarget === SCRIBE_SESSION_TARGET ? job.sessionKey : undefined;
+}
+
 async function describeTargets(host: ScribeReader, keyed: ScribeJob[]) {
   const keys = new Set(
-    keyed.flatMap((job) =>
-      job.sessionTarget?.startsWith(SESSION_TARGET)
-        ? [job.sessionTarget.slice(SESSION_TARGET.length)]
-        : [],
-    ),
+    keyed.flatMap((job) => {
+      const key = jobConversationKey(job);
+      return key ? [key] : [];
+    }),
   );
   const rows = await Promise.all(
     [...keys].map((key) =>
@@ -266,13 +360,6 @@ async function describeTargets(host: ScribeReader, keyed: ScribeJob[]) {
   return rows.filter((row): row is ScribeSession => isRecord(row) && typeof row.key === "string");
 }
 
-/**
- * Pair a scribe with its conversation and automation.
- * - With automations: the conversation is the one a job targets, read by its session key, so a
- *   renamed conversation stays paired. None left means it was deleted; the job stays (Missing).
- * - Without: no key is recorded, so the conversation is the newest unarchived session with the
- *   scribe's title, or an archived one.
- */
 async function pairScribe(
   host: ScribeReader,
   agentId: string,
@@ -284,15 +371,12 @@ async function pairScribe(
     : await findSessions(host, agentId, scribe);
   const session = sessions.find((row) => !row.archived) ?? sessions[0];
   const job =
-    keyed.find((entry) => session && entry.sessionTarget === `${SESSION_TARGET}${session.key}`) ??
-    keyed[0];
+    keyed.find((entry) => session && jobConversationKey(entry) === session.key) ?? keyed[0];
   return { session, job };
 }
 
-/** All of this agent's scribe automations, grouped by declarationKey. */
 async function findJobs(host: ScribeReader, agentId: string) {
   const jobs = new Map<string, ScribeJob[]>();
-  // A bounded walk: scribe jobs are a handful among the agent's automations.
   for (let offset: number | null = 0, page = 0; offset !== null && page < 10; page++) {
     const result: { jobs?: unknown[]; nextOffset?: number | null; hasMore?: boolean } =
       await host.request("cron.list", { agentId, includeDisabled: true, limit: 200, offset });
@@ -312,49 +396,287 @@ async function findJobs(host: ScribeReader, agentId: string) {
   return jobs;
 }
 
-/** Recent messages of a scribe conversation; empty when the transcript can't be read. */
-async function readMessages(host: ScribeReader, session: ScribeSession, agentId: string) {
-  const history = await host
-    .request<{ messages?: unknown[] }>("chat.history", {
+function readHistory(host: ScribeReader, session: ScribeSession, agentId: string, cursor?: string) {
+  return host
+    .request<ScribeHistory>("chat.history", {
       sessionKey: session.key,
       agentId,
       limit: 100,
+      ...(cursor ? { cursor } : {}),
     })
     .catch(() => undefined);
-  return history?.messages ?? [];
 }
 
-/** Load every scribe's conversation, automation and last status line for one agent. */
-export async function loadScribes(host: ScribeReader, agentId: string): Promise<ScribeSnapshot[]> {
+const verifiesSaves = (result?: ScribeResult) => result?.state === "done" || result?.state === "on";
+
+async function memoryReport(
+  host: ScribeReader,
+  session: ScribeSession,
+  agentId: string,
+  history: ScribeHistory,
+  visible: boolean,
+) {
+  const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor));
+  if (!first.needsOlder || !history.olderCursor) {
+    return first;
+  }
+  const older = await readHistory(host, session, agentId, history.olderCursor);
+  if (!older) {
+    return selectMemoryReport(session, history, visible, false);
+  }
+  return selectMemoryReport(
+    session,
+    {
+      ...history,
+      olderCursor: older.olderCursor,
+      messages: [...(older.messages ?? []), ...(history.messages ?? [])],
+    },
+    visible,
+    false,
+  );
+}
+
+function selectMemoryReport(
+  session: ScribeSession,
+  history: ScribeHistory,
+  visible: boolean,
+  canReadOlder: boolean,
+) {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const messages = history.messages ?? [];
+  const turnKey = (message: unknown) => {
+    if (!isRecord(message)) {
+      return undefined;
+    }
+    const meta = message["__openclaw"];
+    const id = isRecord(meta)
+      ? (meta.runId ?? meta.idempotencyKey ?? message.idempotencyKey)
+      : message.idempotencyKey;
+    return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
+  };
+  const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
+  const lastPrompt = messages[lastSent(messages)];
+  const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
+  const inLastRun = (at?: number) =>
+    at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
+  const isPrompt = (sent: unknown, at?: number) => {
+    const tagged = isImport(sent);
+    if (tagged !== undefined || sent === undefined) {
+      return tagged;
+    }
+    if (lastRun && sent === lastPrompt && inLastRun(at) !== false) {
+      return lastRun.startsWith(key);
+    }
+    const text = messageText(sent).trim();
+    if (
+      /^Run the Knowledge scribe "Learn from Memory" once, in this conversation\. [^\n]+\n\n/.test(
+        text,
+      )
+    ) {
+      return true;
+    }
+    return !history.olderCursor && sent === messages.find(isUser) && text === "Import from Memory"
+      ? true
+      : undefined;
+  };
+  const reportOwner = (reply: unknown) =>
+    turnKey(reply) ??
+    (!canReadOlder && lastPrompt === undefined && inLastRun(messageTime(reply)) === true
+      ? lastRun
+      : undefined);
+  let unconfirmed = false;
+  const answers = (sent: unknown, reply: unknown) => {
+    const belongs =
+      reportOwner(reply)?.startsWith(key) ??
+      (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
+    unconfirmed ||= belongs === undefined;
+    return belongs === true;
+  };
+  const answer = parseScribeResult(messages, { answers });
+  const { index, result } = answer;
+  if (!result) {
+    return {
+      ...answer,
+      state: memoryImportState(session, history),
+      needsOlder: canReadOlder && (visible || !unconfirmed),
+    };
+  }
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
+  const at = messageTime(messages[index]);
+  const stoppedRetry = history.pendingInputs?.items.some(
+    (item) =>
+      item.state === "cancelled" &&
+      (!item.endCause || item.endCause === "user-stop") &&
+      item.runId?.startsWith(key) &&
+      at !== undefined &&
+      item.acceptedAt > at,
+  );
+  const current = index > latest && !stoppedRetry && !unconfirmed ? result : undefined;
+  const inWindow = inLastRun(at);
+  const owner = reportOwner(answer.reply);
+  const prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
+  if (!owner && !prompt) {
+    const state = memoryImportState(session, history);
+    const matched = memoryImportState(session, history, current, inWindow ?? true);
+    const mayHideReport = state.status === "available" && !lastRun?.startsWith(key);
+    const needsOlder =
+      canReadOlder && (visible || mayHideReport || isOn(matched.status) !== isOn(state.status));
+    return { ...answer, result: undefined, state, needsOlder };
+  }
+  const needsOlder =
+    canReadOlder &&
+    answer.prompt === undefined &&
+    visible &&
+    Boolean(session.sessionId) &&
+    at !== undefined &&
+    verifiesSaves(result);
+  const sent = turnKey(prompt);
+  const source = owner ?? sent;
+  const fromThisTurn = inWindow ?? (source ? source === lastRun : prompt !== undefined);
+  const state = memoryImportState(session, history, current, fromThisTurn);
+  return {
+    ...answer,
+    prompt: owner && sent && owner !== sent ? undefined : prompt,
+    state,
+    needsOlder,
+  };
+}
+
+const messageTime = (message: unknown) =>
+  isRecord(message) && typeof message.timestamp === "number" ? message.timestamp : undefined;
+
+async function findSavedRecords(
+  feature: Page["feature"],
+  sessionKey: string | undefined,
+  sessionId: string | undefined,
+  since: number | undefined,
+  until: number | undefined,
+): Promise<ScribeSnapshot["savedRecords"]> {
+  if (!sessionKey || !sessionId || since === undefined || until === undefined || since > until) {
+    return undefined;
+  }
+  const writes = await feature
+    .invoke("session_activity", { sessionKey, sessionId, filter: "write", limit: 50 })
+    .catch(() => undefined);
+  if (!writes) {
+    return undefined;
+  }
+  const inRun = writes.items.filter(({ at }) => {
+    const time = Date.parse(at);
+    return time >= since && time <= until;
+  });
+  if (!inRun.length && writes.nextBefore !== null) {
+    return undefined;
+  }
+  return {
+    count: new Set(inRun.map((item) => item.id)).size,
+    kind: inRun.every((item) => item.kind === "claim") ? "claims" : "records",
+    morePossible: writes.nextBefore !== null,
+  };
+}
+
+export async function loadScribes(
+  host: ScribeReader,
+  agentId: string,
+  target?: Pick<Page, "s" | "feature"> | "count",
+  previous?: readonly ScribeSnapshot[],
+): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
+  const view = target === "count" ? undefined : target;
   return Promise.all(
     SCRIBES.map(async (scribe) => {
-      const { session, job } = await pairScribe(
-        host,
-        agentId,
-        scribe,
-        jobs.get(scribeDeclarationKey(scribe.id)) ?? [],
-      );
-      const messages = session ? await readMessages(host, session, agentId) : [];
-      const { result, index: resultIndex } = parseScribeResult(messages);
+      const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
+      const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
+      if (unchanged) {
+        return unchanged;
+      }
+      const { session, job } = await pairScribe(host, agentId, scribe, keyed);
+      const detail = view?.s.scribe === scribe.id;
+      const needsOutcome = target !== "count" && (!view?.s.scribe || detail);
+      const chat =
+        session && (!job || needsOutcome) ? await readHistory(host, session, agentId) : undefined;
+      const messages = chat?.messages ?? [];
+      const feature = needsOutcome ? view?.feature : undefined;
+      const imported =
+        scribe.id === "memory" && session && !session.archived && !job
+          ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
+          : undefined;
+      const answer = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
-      // A status line older than the latest message sent answers an earlier turn.
-      const current = resultIndex > sentIndex ? result : undefined;
+      let current = answer.index > sentIndex ? answer.result : undefined;
+      const settledAt = needsOutcome ? job?.state.lastRunAtMs : undefined;
+      const loaded =
+        job && (detail || (session && settledAt !== undefined))
+          ? await loadRuns(host, job, agentId, detail, session, messages).catch(() => undefined)
+          : undefined;
+      const { latest, runs } = loaded ?? {};
+      const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
+      const duration = job?.state.lastDurationMs;
+      const fallback =
+        job && !latest && !skipped && settledAt !== undefined && duration !== undefined
+          ? parseScribeResult(messages, {
+              run: { start: settledAt, end: settledAt + duration, sharedJobId: job.id },
+            })
+          : undefined;
+      const result = job ? (latest?.report ?? fallback?.result) : answer.result;
+      const turn = loaded?.latestTurn ?? fallback;
+      const dedicated = isCronRunSessionKey(latest?.sessionKey);
+      if (settledAt !== undefined) {
+        const replyAt = messageTime(answer.reply);
+        const manualAt = replyAt ?? messageTime(answer.prompt);
+        const outcomeAt =
+          turn?.until ??
+          (replyAt === undefined && dedicated
+            ? settledAt
+            : (latest?.ts ?? settledAt + (duration ?? 0)));
+        const superseded =
+          manualAt === undefined
+            ? Boolean(skipped || latest || fallback?.result)
+            : manualAt <= outcomeAt;
+        current = superseded ? result : answer.result;
+      }
       const snapshot: ScribeSnapshot = {
         scribe,
-        status: deriveStatus({ scribe, session, job, result: current, setupSent: sentIndex >= 0 }),
+        ...(imported?.state ?? {
+          status: deriveStatus({
+            latest,
+            session,
+            job,
+            result: current,
+            setupSent: sentIndex >= 0,
+          }),
+        }),
+        runs,
+        lastRun: latest,
+        jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
-      if (job && current && snapshot.status === "on") {
-        snapshot.firstRunDue = isFirstRunDue(job, current, messages[sentIndex]);
+      if (feature && verifiesSaves(result)) {
+        const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
+        snapshot.savedRecords = await findSavedRecords(
+          feature,
+          latest ? latest.sessionKey : session?.key,
+          latest ? latest.sessionId : session?.sessionId,
+          job ? bounds?.since : messageTime(answer.prompt),
+          job ? bounds?.until : messageTime(answer.reply),
+        );
+      }
+      if (job?.payload?.message !== undefined) {
+        snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
       }
       return snapshot;
     }),
   );
 }
 
-/** Recent runs of a scribe's automation, newest first. */
-export async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string) {
+async function loadRuns(
+  host: ScribeReader,
+  job: ScribeJob,
+  agentId: string,
+  detail: boolean,
+  session: ScribeSession | undefined,
+  messages: readonly unknown[],
+) {
   const result = await host.request<{ entries?: ScribeRun[] }>("cron.runs", {
     agentId,
     scope: "job",
@@ -363,10 +685,65 @@ export async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: stri
     sortDir: "desc",
     view: "summary",
   });
-  return result?.entries ?? [];
+  const runs = result?.entries ?? [];
+  const at = job.state.lastRunAtMs;
+  const latest = at === undefined ? undefined : runs.find((run) => run.runAtMs === at);
+  if (latest && !latest.status) {
+    latest.status =
+      job.state.lastRunStatus ?? ((job.state.consecutiveErrors ?? 0) > 0 ? "error" : undefined);
+  }
+  let latestTurn: ReturnType<typeof parseScribeResult> | undefined;
+  await Promise.all(
+    (detail ? runs : latest ? [latest] : []).map(async (run) => {
+      if (!expectsReport(run)) {
+        return;
+      }
+      run.report = statusFromText(run.summary ?? "");
+      if (!run.sessionKey || run.runAtMs === undefined) {
+        return;
+      }
+      const execution = {
+        start: run.runAtMs,
+        end: run.ts,
+        sharedJobId: isCronRunSessionKey(run.sessionKey) ? undefined : job.id,
+      };
+      let turn =
+        run.sessionKey === session?.key
+          ? parseScribeResult(messages, { run: execution })
+          : undefined;
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      while (!turn || turn.index < 0) {
+        const page = await host
+          .request<{ messages?: unknown[]; nextCursor?: string }>("cron.history", {
+            id: job.id,
+            runId: run.runId,
+            runAtMs: run.runAtMs,
+            limit: 100,
+            ...(cursor && { cursor }),
+          })
+          .catch(() => undefined);
+        const retained = page?.messages ?? [];
+        turn = parseScribeResult(retained, { run: execution });
+        cursor = page?.nextCursor;
+        if (
+          !cursor ||
+          seen.has(cursor) ||
+          (messageTime(retained[0]) ?? Infinity) < execution.start
+        ) {
+          break;
+        }
+        seen.add(cursor);
+      }
+      run.report = turn.result ?? run.report;
+      if (run === latest) {
+        latestTurn = turn;
+      }
+    }),
+  );
+  return { runs, latest, latestTurn };
 }
 
-// Total rows of one sessions.list query; undefined when the Gateway did not count them.
 async function conversationCount(host: ScribeReader, agentId: string, archived: boolean) {
   const result = await host.request<{ totalCount?: number; count?: number; nextOffset?: unknown }>(
     "sessions.list",
@@ -386,52 +763,97 @@ async function conversationCount(host: ScribeReader, agentId: string, archived: 
   return result?.count === 0 ? 0 : undefined;
 }
 
-/**
- * Readiness of one plugin from plugins.inspect. A plugin the Gateway does not know is rejected
- * as an invalid request; any other failure is left unknown (undefined).
- */
+async function channelAccount(host: ScribeReader, channel: string) {
+  const result = await host
+    .request<{
+      channelAccounts?: Record<string, unknown[]>;
+      channelDefaultAccountId?: Record<string, string>;
+    }>("channels.status", { channel })
+    .catch(() => undefined);
+  if (!result) {
+    return undefined;
+  }
+  const defaultId = result.channelDefaultAccountId?.[channel];
+  const account = (result.channelAccounts?.[channel] ?? []).find(
+    (row) => isRecord(row) && row.accountId === defaultId,
+  );
+  if (!isRecord(account)) {
+    return { ready: false };
+  }
+  const tokens: AccountTokens = {};
+  for (const [key, status] of [
+    ["bot", account.botTokenStatus],
+    ["user", account.userTokenStatus],
+  ] as const) {
+    if (typeof status === "string") {
+      tokens[key] = status === "available";
+    }
+  }
+  return {
+    ready: account.enabled !== false && account.configured === true && account.running === true,
+    tokens,
+  };
+}
+
 async function pluginReadiness(
   host: ScribeReader,
-  pluginId: string,
-): Promise<PluginReadiness | undefined> {
+  plugin: ScribePlugin,
+): Promise<{ readiness?: PluginReadiness; tokens?: AccountTokens }> {
   const result = await host
     .request<{
       plugin?: { installed?: boolean; enabled?: boolean };
       mcpAuth?: { state?: string }[];
-    }>("plugins.inspect", { pluginId })
+    }>("plugins.inspect", { pluginId: plugin.id })
     .catch((error: unknown) =>
       isRecord(error) && error.gatewayCode === "INVALID_REQUEST" ? null : undefined,
     );
   if (result === undefined) {
-    return undefined;
+    return {};
   }
   if (!result?.plugin?.installed) {
-    return "missing";
+    return { readiness: "missing" };
   }
   if (!result.plugin.enabled) {
-    return "disabled";
+    return { readiness: "disabled" };
   }
-  // Every MCP server the plugin declares must be signed in; one without sign-in has no entries.
-  return (result.mcpAuth ?? []).every((server) => server.state === "authorized")
-    ? "ready"
-    : "needs-sign-in";
+  if (!(result.mcpAuth ?? []).every((server) => server.state === "authorized")) {
+    return { readiness: "needs-sign-in" };
+  }
+  if (!plugin.channel) {
+    return { readiness: "ready" };
+  }
+  const account = await channelAccount(host, plugin.channel.id);
+  if (!account) {
+    return {};
+  }
+  return {
+    readiness: account.ready ? "ready" : "needs-sign-in",
+    ...(account.tokens && Object.keys(account.tokens).length && { tokens: account.tokens }),
+  };
 }
 
-// The plugins scribes need, once each.
-const scribePluginIds = () => [
-  ...new Set(SCRIBES.flatMap((scribe) => (scribe.plugin ? [scribe.plugin.id] : []))),
-];
-
-// Readiness by plugin id, leaving out plugins that could not be read.
-async function detectPlugins(host: ScribeReader) {
-  const ids = scribePluginIds();
-  const states = await Promise.all(ids.map((id) => pluginReadiness(host, id)));
-  return Object.fromEntries(
-    ids.flatMap((id, i) => (states[i] === undefined ? [] : [[id, states[i]] as const])),
+const scribePlugins = () =>
+  SCRIBES.flatMap((scribe) => scribe.plugin ?? []).filter(
+    (plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i,
   );
+
+async function detectPlugins(host: ScribeReader) {
+  const plugins = scribePlugins();
+  const states = await Promise.all(plugins.map((plugin) => pluginReadiness(host, plugin)));
+  const readiness: Record<string, PluginReadiness> = {};
+  const tokens: Record<string, AccountTokens> = {};
+  plugins.forEach((plugin, i) => {
+    const state = states[i]!;
+    if (state.readiness !== undefined) {
+      readiness[plugin.id] = state.readiness;
+    }
+    if (state.tokens) {
+      tokens[plugin.id] = state.tokens;
+    }
+  });
+  return { readiness, tokens };
 }
 
-/** Facts the Available rows can show honestly. Failed reads leave their fields out. */
 export async function detectSources(host: ScribeReader, agentId: string): Promise<ScribeDetection> {
   const [active, archived, files, plugins] = await Promise.allSettled([
     conversationCount(host, agentId, false),
@@ -459,8 +881,14 @@ export async function detectSources(host: ScribeReader, agentId: string): Promis
             : {};
     }
   }
-  if (plugins.status === "fulfilled" && Object.keys(plugins.value).length) {
-    detection.plugins = plugins.value;
+  if (plugins.status === "fulfilled") {
+    const { readiness, tokens } = plugins.value;
+    if (Object.keys(readiness).length) {
+      detection.plugins = readiness;
+    }
+    if (Object.keys(tokens).length) {
+      detection.tokens = tokens;
+    }
   }
   return detection;
 }

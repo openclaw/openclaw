@@ -23,15 +23,12 @@ let releaseFixture: (() => void) | undefined;
 const receipts = useStateReceipts();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Vitest cancellation can finish the test before its async body reaches finally.
-    // Join the body and the existing process owner before removing their files.
     try {
       await fixtureCompletion;
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
         throw error;
       }
-      // The test already reports ordinary failures; only uncertain cleanup retains state.
     }
     cleanup();
     releaseFixture?.();
@@ -51,7 +48,6 @@ async function fixtureEventBeforeSettlement(
       }
       throw error;
     });
-  // The first-commit record precedes replies and exit; receipt delivery uses a separate pipe.
   const requireReady = async (error: unknown) => {
     if (!(await readReady())) {
       throw error;
@@ -65,7 +61,6 @@ async function fixtureEventBeforeSettlement(
 }
 
 async function readWriterGeneration(file: string): Promise<number> {
-  // Ignore an in-flight final record; only newline-terminated commits are observable.
   const generations = (await fs.readFile(file, "utf8")).split("\n");
   return Number(generations.at(-2) ?? -1);
 }
@@ -87,7 +82,6 @@ it.for(["snapshot", "discover"] as const)(
     if (fixtureCompletion) {
       throw new Error("Previous online-backup fixture did not finish cleanup");
     }
-    // A retained fixture must survive the enclosing runner's namespace cleanup too.
     releaseFixture = findVitestResourceOwner()?.claim();
     await (fixtureCompletion = withCommandProcessScope(async () => {
       const root = await fs.realpath(tempDirs.make("rehearsal-online-backup-"));
@@ -162,7 +156,6 @@ it.for(["snapshot", "discover"] as const)(
       );
       const preload = path.join(root, "slow-source-copy.cjs");
       const backups = path.join(root, "backups.jsonl");
-      // Reproduce a busy family changing during raw copy without replacing SQLite or its worker.
       await fs.writeFile(
         preload,
         `
@@ -205,6 +198,8 @@ it.for(["snapshot", "discover"] as const)(
         candidateRoot,
         additionalPaths: [supplemental],
         config: {},
+        includeLocalStoreVersions: true,
+        includeClientCredentialStoreVersion: true,
         env: {
           OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
         },
@@ -256,13 +251,11 @@ it.for(["snapshot", "discover"] as const)(
           expect(snapshot.copiedPages).toBe(snapshot.totalPages);
           expect(snapshot.elapsedMs).toBeGreaterThanOrEqual(0);
         }
-        // One fresh materialization per source; verification consumes that private image.
         expect((await fs.readFile(backups, "utf8")).split("\n").filter(Boolean)).toHaveLength(
           mode === "snapshot" ? 3 : 1,
         );
         const observedAfter = await readWriterGeneration(progress);
         expect(observedAfter).toBeGreaterThan(before);
-        // A committed generation can precede its watermark; join the writer before bounding copies.
         await fs.writeFile(stop, "stop");
         await writing;
         const after = await readWriterGeneration(progress);

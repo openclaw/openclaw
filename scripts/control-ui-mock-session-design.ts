@@ -79,7 +79,7 @@ import type {
   ControlUiMockGateway,
   ControlUiMockGatewayScenario,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
-import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-session-fixtures.ts";
+import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 import { cronListResponseFixture } from "../ui/src/test-helpers/cron.ts";
 
 type SessionGitHubStatusParams = Static<typeof SessionGitHubStatusParamsSchema>;
@@ -126,7 +126,6 @@ const sessionDesignPortalHtml = `<!doctype html>
 </body>
 </html>`;
 
-/** Passive local document: no app bootstrap, remote service, or authentication claim. */
 export function createSessionDesignPortalFixturePlugin(): Plugin {
   return {
     name: "openclaw-session-design-portal-fixture",
@@ -156,7 +155,6 @@ export type SessionDesignSandbox = {
   sandboxOrigin: string;
 };
 
-/** The native sandbox owns document policy; the mock only owns this listener's lifetime. */
 export async function startSessionDesignSandbox() {
   const server = createSandboxHostHttpServer();
   await new Promise<void>((resolve, reject) => {
@@ -187,12 +185,10 @@ export async function startSessionDesignSandbox() {
   };
 }
 
-/** Session-design-only RFB endpoint. No host capture, credentials, or remote sockets. */
 export function createSessionDesignDesktopFixturePlugin(): Plugin {
   const endpoint = "/__fixtures/session-design/desktop";
   const leases = new Map<string, { control: boolean; expiresAtMs: number; socket?: WebSocket }>();
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
-  // Reuse the canonical Desktop harness's Raw rectangle and mark its pixels as synthetic.
   const stamp = Buffer.from(createRfbRawFrame());
   const glyphs = ["110101101101110", "111100110100111", "101111111101101", "111101101101111"];
   for (const [letter, glyph] of glyphs.entries()) {
@@ -327,7 +323,6 @@ export function createSessionDesignDesktopFixturePlugin(): Plugin {
             } else if (Buffer.isBuffer(data) && data[0] === 3 && data[1] === 0) {
               peer.send(frame);
             }
-            // Input is intentionally inert: this endpoint cannot control any host.
           });
           peer.on("close", () => leases.delete(request.url!));
         });
@@ -487,7 +482,6 @@ function sessionDesignFileSamples(): SessionDesignFileSample[] {
   return samples;
 }
 
-/** Download metadata belongs to a session/file version, even when bytes match. */
 function sessionDesignFileDownloadUrl(
   sessionKey: string,
   file: Pick<SessionFileEntry, "path" | "hash">,
@@ -498,7 +492,6 @@ function sessionDesignFileDownloadUrl(
   return `/api/artifacts/download/session-design/${id}`;
 }
 
-/** Serve only bytes already declared by the synthetic Files catalog. */
 export function createSessionDesignFileFixturePlugin(
   scenario: ControlUiMockGatewayScenario,
 ): Plugin {
@@ -582,7 +575,6 @@ export function createSessionDesignFileFixturePlugin(
     let response = entry.response;
     if ("file" in response) {
       const id = key(entry.match.sessionKey, response.file.path);
-      // Aliases share one record; different sessions never share writable content.
       let record = records.get(id);
       if (!record) {
         record = structuredClone(response);
@@ -638,7 +630,6 @@ export function createSessionDesignFileFixturePlugin(
     if (input.agentId && input.agentId !== "main") {
       return missing;
     }
-    // Exact closed aliases only: no path normalization, filesystem lookup or traversal.
     const record = aliases.get(key(input.sessionKey, input.path));
     if (!record || !("file" in record)) {
       return record ?? missing;
@@ -687,7 +678,6 @@ export function createSessionDesignFileFixturePlugin(
         input.path,
       );
     }
-    // Synchronous CAS and memory update. This never writes a workspace file.
     record.file = {
       ...file,
       content: input.content,
@@ -790,7 +780,6 @@ const missing = {
   __mockError: { code: "INVALID_REQUEST", message: "Unknown session design fixture target." },
 };
 
-/** Keep the existing file/artifact examples, but never fall through into another session. */
 function scopedCases(
   value: unknown,
   emptyCases: { match?: Record<string, unknown>; response: unknown }[],
@@ -821,7 +810,6 @@ export function createSessionDesignScenario(
       totalTokensFresh: true,
       ...options,
     });
-  // Different branch/PR snapshots require different checkouts, even within one project.
   const project = (checkout: string) => ({
     projectId: "session-design",
     spawnedCwd: checkout === "main" ? ROOT : `${ROOT}-${checkout}`,
@@ -947,7 +935,6 @@ export function createSessionDesignScenario(
     }),
     row("agent:main:production-export", "Review the release export", 4, {
       ...project("export"),
-      // Observed synthetic placement only; no dispatch, reclaim, or remote execution.
       placement: {
         state: "active",
         generation: 1,
@@ -1100,11 +1087,8 @@ export function createSessionDesignScenario(
     (session) => session.key === MAIN || session.key === HANDOFF,
   );
   delete responses["sessions.list"];
-  // The local file-byte plugin supplies the memory-only CAS writer.
   delete responses["sessions.files.set"];
-  // Empty response delegates the receipt to the existing canonical mock session writer.
   responses["sessions.patch"] = {};
-  // Sharing writes are installed with document-local native state below.
   responses["sessions.diff"] = {
     cases: [
       { match: { scope: "commit" }, response: missing },
@@ -1205,8 +1189,6 @@ export function createSessionDesignScenario(
   responses["sessions.catalog.list"] = { catalogs: [] };
   responses["sessions.catalog.read"] = missing;
   responses["sessions.search"] = unavailable;
-  // Keep IDs stable while giving each session its own native automation state.
-  // No delivery or scheduler execution is performed by this read-only snapshot.
   const automation = (
     id: string,
     name: string,
@@ -1298,7 +1280,6 @@ export function createSessionDesignScenario(
       { response: missing },
     ],
   };
-  // The request handler below delegates filtering, ordering and pagination to the native owner.
   responses["cron.runs"] = {
     entries: [],
     total: 0,
@@ -1672,6 +1653,7 @@ export function createSessionDesignScenario(
             cacheReadCost: 0,
             cacheWriteCost: 0,
             missingCostEntries: 1,
+            cacheUnmeasuredInput: 0,
           },
           aggregates: {
             messages: { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 },
@@ -1688,7 +1670,6 @@ export function createSessionDesignScenario(
       { response: missing },
     ],
   };
-  // Passive plugin content is synthetic; no external GitHub request is made.
   const reviewUrl = "https://github.com/synthetic/session-design/pull/42";
   const readers: ControlUiLinkReaderDescriptor[] = [
     {
@@ -1770,8 +1751,6 @@ export function createSessionDesignScenario(
       { response: missing },
     ],
   };
-  // Only the Gateway desktop has a local synthetic RFB transport. The worker is metadata-only.
-  // The browser initializer supplies the current public origin, including forwarded ports.
   responses["portal.list"] = { portals: [] } satisfies PortalListResult;
   responses["session.discussion.info"] = {
     cases: [
@@ -1783,7 +1762,6 @@ export function createSessionDesignScenario(
       { response: missing },
     ],
   };
-  // This HTML is a local, passive document; no grant or remote application is impersonated.
   const boardDocument = `<!doctype html><meta charset="utf-8"><style>
     :root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:24px;line-height:1.5}
     h1{font-size:20px}li{margin-block:8px}small{opacity:.65}
@@ -1988,7 +1966,6 @@ function installSessionDesign(
       }
     })();
   });
-  // Handoff only: exercise native publication and recovery without any external effect.
   const publications = new Map<string, SessionGitHubStatusResult>();
   let latestPublication: SessionGitHubStatusResult | null = null;
   const publisher = { source: "system-configured" as const, accountId: 1, login: "synthetic-demo" };
@@ -2079,7 +2056,6 @@ function installSessionDesign(
       });
       return;
     }
-    // Current HTML fixtures are self-contained. Never fetch unknown relative/external assets.
     respond({
       assets: input.refs.map((ref) => ({ ref, error: "not_found" })),
     } satisfies SessionsFilesAssetsResult);
@@ -2125,8 +2101,6 @@ function installSessionDesign(
     });
   }
 
-  // Document-local grants model the native read/write contract, not a public web service.
-  // Reload resets the demo; repeated enable retains a grant, revoke + enable creates a new one.
   let shareSequence = 0;
   for (const method of [
     "session.members.listEvidence",
@@ -2385,7 +2359,6 @@ function installSessionDesign(
   );
 }
 
-/** Seed the client-owned outbox once per mock tab; edits/removals survive reload. */
 async function seedSessionDesignMobileQueue(sessionKey: string): Promise<void> {
   const storeModulePath = "/src/lib/chat/outbox-store.ts";
   const payloadModulePath = "/src/lib/chat/outbox-payload-store.runtime.ts";
@@ -2404,7 +2377,6 @@ async function seedSessionDesignMobileQueue(sessionKey: string): Promise<void> {
   if (!auth) {
     throw new Error("Session design queue requires the same-origin mock Gateway");
   }
-  // This is the recovery scope emitted by the existing mock connect handshake.
   const host = {
     settings: { gatewayUrl: auth.gatewayUrl },
     connected: true,
@@ -2485,8 +2457,6 @@ export function sessionDesignInitScript(
       ];
     }),
   );
-  // These cases are produced above; the reader projects the same immutable data and
-  // adds honest errors for unknown directories instead of using the root fallback.
   const fileCases = scenario.methodResponses?.["sessions.files.list"] as {
     cases: {
       match?: { sessionKey?: string; path?: string };

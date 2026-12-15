@@ -21,6 +21,11 @@ import {
   markDiagnosticEmbeddedRunStarted,
   resetDiagnosticRunActivityForTest,
 } from "../../../logging/diagnostic-run-activity.js";
+import { SESSION_WATCHDOG_WARNING_MS } from "../../../sessions/session-controller.watchdog-state.js";
+import {
+  createSessionControllerWatchdog,
+  type SessionControllerWatchdogAttempt,
+} from "../../../sessions/session-controller.watchdog.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import {
   clearToolActivityRun,
@@ -31,6 +36,7 @@ import type { StreamFn } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { wrapStreamFnRepairMalformedToolCallArguments } from "./attempt.tool-call-argument-repair.js";
 import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
+import { withEmbeddedAttemptToolActivity } from "./tool-activity-heartbeat.js";
 
 function openStream(
   baseFn: StreamFn,
@@ -83,6 +89,39 @@ afterEach(() => {
 });
 
 describe("streamWithIdleTimeout", () => {
+  it("bounds recovery after a long request ends even if cleanup repeats", async () => {
+    const stop = vi.fn(() => "settled" as const);
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: Date.now(),
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: stop,
+      expireCleanup: stop,
+    });
+    const source = createAssistantMessageEventStream();
+    const stream = await streamWithIdleTimeout(() => source, 600_000, undefined, {
+      watchdogAttempt: watchdog.attachAttempt({ assertCurrent() {} }),
+    })({} as Parameters<StreamFn>[0], { messages: [] });
+    const iterator = stream[Symbol.asyncIterator]();
+    try {
+      await vi.advanceTimersByTimeAsync(510_000);
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "length" }));
+      await vi.advanceTimersByTimeAsync(0);
+      await watchdog.tick();
+      expect(stop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_WARNING_MS - 1);
+      await iterator.return?.();
+      await watchdog.tick();
+      expect(stop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await watchdog.tick()).toMatchObject({ action: "stop", reason: "semantic_stall" });
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      await iterator.return?.();
+      watchdog.close();
+    }
+  });
+
   it("keeps watchdog allocations and abort subscriptions bounded across streamed deltas", async () => {
     const timers = vi.spyOn(globalThis, "setTimeout");
     const caller = new AbortController();
@@ -293,17 +332,60 @@ describe("streamWithIdleTimeout", () => {
     const baseFn: StreamFn = vi.fn((_model, _context, options) => {
       const stream = createAssistantMessageEventStream();
       notifyLlmRequestActivity(options?.signal, false);
-      setTimeout(() => stream.push(textDelta("done")), 120);
+      setTimeout(() => stream.push(textDelta("done")), 90);
       return stream;
     });
     const stream = await openStream(baseFn, undefined, { runId: TEST_RUN });
     const iterator = stream[Symbol.asyncIterator]();
     const next = iterator.next();
 
-    setTimeout(() => notifyToolActivity(TEST_RUN), 40);
-    setTimeout(() => notifyToolActivity(TEST_RUN), 80);
-    await expectDelta(next, 120, "done");
+    setTimeout(() => notifyToolActivity(TEST_RUN), 30);
+    setTimeout(() => notifyToolActivity(TEST_RUN), 60);
+    await expectDelta(next, 90, "done");
     await iterator.return?.();
+  });
+
+  it("bounds a silent model stream while an unresolved tool keeps sending heartbeats", async () => {
+    const source = createAssistantMessageEventStream();
+    const operation = createDeferred();
+    const onTimeout = vi.fn();
+    const beginRequest = vi.fn<SessionControllerWatchdogAttempt["beginRequest"]>(() => () => {});
+    let requestSignal: AbortSignal | undefined;
+    const startedAt = Date.now();
+    const stream = await streamWithIdleTimeout(
+      (_model, _context, options) => {
+        requestSignal = options?.signal;
+        notifyLlmRequestActivity(requestSignal, false);
+        return source;
+      },
+      120_000,
+      onTimeout,
+      { runId: TEST_RUN, watchdogAttempt: { beginRequest } },
+    )({} as Parameters<StreamFn>[0], { messages: [] });
+    const iterator = stream[Symbol.asyncIterator]();
+    const next = iterator.next().catch((error: unknown) => error);
+    const tool = withEmbeddedAttemptToolActivity(TEST_RUN, () => operation.promise);
+    try {
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(onTimeout).not.toHaveBeenCalled();
+      const watchdogDeadline = beginRequest.mock.calls[0]?.[0].deadlineAtMs;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onTimeout).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: "LlmNoProgressError",
+          message: "LLM idle timeout (240s): no model progress",
+        }),
+      );
+      expect(watchdogDeadline).toBe(startedAt + 240_000 + SESSION_WATCHDOG_WARNING_MS);
+      expect(requestSignal?.aborted).toBe(true);
+      expect(await next).toBe(onTimeout.mock.calls[0]?.[0]);
+    } finally {
+      operation.resolve();
+      await tool;
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await next;
+      await iterator.return?.();
+    }
   });
 
   it.each(["structural", "notified", "skew"] as const)(
@@ -318,7 +400,6 @@ describe("streamWithIdleTimeout", () => {
               [145, "fourth"],
             ] as const)
           : ([[80, "late"]] as const);
-      // The stale timestamp must be consumed once, not shorten later budgets.
       vi.advanceTimersByTime(1);
       notifyToolActivity(TEST_RUN);
       vi.advanceTimersByTime(20);
@@ -338,7 +419,6 @@ describe("streamWithIdleTimeout", () => {
         await expectDelta(next, 80, "late");
       } else {
         await expectDelta(iterator.next(), 10, "first");
-        // Structural yields remain progress beyond the original two idle windows.
         for (const delta of ["second", "third", "fourth"]) {
           await expectDelta(iterator.next(), 45, delta);
         }
@@ -462,7 +542,6 @@ describe("streamWithIdleTimeout parked consumer", () => {
       api: "openai-chatgpt-responses",
       stopReason: "toolUse",
     });
-    // Match attempt-stream's production order: repair inside the watchdog.
     const watched = sourceFixture(
       source,
       undefined,
@@ -479,7 +558,6 @@ describe("streamWithIdleTimeout parked consumer", () => {
     });
     await expect(iterator.next()).resolves.toMatchObject({ value: { type: "toolcall_delta" } });
 
-    // Finish the producer between fragments, while the consumer handles the prefix.
     source.push({ type: "toolcall_delta", contentIndex: 0, delta: 'safe.txt"}', partial: message });
     source.push({
       type: "toolcall_end",
@@ -526,7 +604,6 @@ describe("streamWithIdleTimeout parked consumer", () => {
     const iterator = (await watched.stream)[Symbol.asyncIterator]();
     await expect(iterator.next()).resolves.toMatchObject({ done: false });
 
-    // Producer finishes while the consumer has not drained the terminal event.
     await vi.advanceTimersByTimeAsync(500);
     expect(watched.onTimeout).not.toHaveBeenCalled();
     expect(watched.signal()?.aborted).toBe(false);
@@ -573,7 +650,6 @@ it.each([
           stopReason: "aborted",
         });
         source.push({ type: "error", reason: "aborted", error });
-        // The producer finished in budget; a parked consumer may read it later.
         await vi.advanceTimersByTimeAsync(250);
         await expect(iterator.next()).resolves.toMatchObject({ value: { error } });
         return;
@@ -586,7 +662,6 @@ it.each([
       await vi.advanceTimersByTimeAsync(1);
       expect(outcome).toMatchObject({ name: "AbortError", cause: reason });
       expect(timedOut).not.toHaveBeenCalled();
-      // Caller preemption cannot release possibly write-capable producer cleanup.
       expect(work.hasPendingWork).toBe(true);
     } finally {
       source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));

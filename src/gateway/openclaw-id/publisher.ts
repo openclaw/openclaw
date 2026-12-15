@@ -1,24 +1,24 @@
-// Publishes the claw descriptor and K_gw-signed membership snapshots to the
-// Discovery mirror. Discovery stores them; clients verify them against their
-// own pins, so a failed or withheld publication never changes who has access.
 import {
+  fingerprint,
+  parseStatement,
   signStatement,
   snapshotBody,
+  verifyBindingForPin,
   type ClawDescriptor,
+  type IrohEndpointKey,
+  type Ed25519PublicKey,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
-import type { DiscoveryClient } from "./discovery-client.js";
+import { DiscoveryRequestError, type DiscoveryClient } from "./discovery-client.js";
+import { canonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 
-/** Outcome of one publication attempt, shown in status. */
 export type PublishOutcome =
   | {
       state: "published";
       ownerAccountId: string | null;
       snapshotSeq: number;
-      /** issued_at of the snapshot Discovery accepted. */
       snapshotIssuedAt: number;
-      /** When the Gateway re-signs next (epoch ms), if a re-sign is scheduled. */
       refreshAt?: number;
     }
   | { state: "needs_enrollment_code" }
@@ -26,25 +26,19 @@ export type PublishOutcome =
       state: "failed";
       code: string;
       message: string;
-      /** True when the same publication may succeed later (network, 5xx, 409, 429). */
       retryable: boolean;
-      /** When the Gateway retries on its own (epoch ms), if a retry is scheduled. */
       retryAt?: number;
-      /**
-       * Set when this attempt registered the claw before failing: the one-time enrollment
-       * code is spent, so the caller must record the account to publish again without it.
-       */
       ownerAccountId?: string;
+      superseded?: {
+        bindingSeq: number;
+        publishedBindingSeq: number;
+        kSrv: IrohEndpointKey;
+        kGw: Ed25519PublicKey;
+      };
     };
 
-// Discovery statuses worth retrying unchanged: concurrent updates, rate limits, outages.
 const RETRYABLE_STATUSES = new Set([408, 409, 425, 429]);
 
-/**
- * Classifies a failed Discovery call: no HTTP status (network) or 5xx is transient.
- * `stale_snapshot` skips immediate retries: Discovery already holds a snapshot at
- * least as new. The publication owner still schedules the next regular re-sign.
- */
 export function isRetryableDiscoveryError(error: unknown): boolean {
   // SAFETY: error is a thrown value; reading an optional code property of an object is checked by ===.
   if ((error as { code?: unknown }).code === "stale_snapshot") {
@@ -58,7 +52,15 @@ export function isRetryableDiscoveryError(error: unknown): boolean {
   return status >= 500 || RETRYABLE_STATUSES.has(status);
 }
 
-// The failed outcome for an error thrown by a Discovery call.
+function needsLinkCode(): Extract<PublishOutcome, { state: "failed" }> {
+  return {
+    state: "failed",
+    code: "needs_link_code",
+    message: "publishing the new keys needs a link code from your OpenClaw ID account",
+    retryable: false,
+  };
+}
+
 function failure(error: unknown): Extract<PublishOutcome, { state: "failed" }> {
   return {
     state: "failed",
@@ -69,7 +71,60 @@ function failure(error: unknown): Extract<PublishOutcome, { state: "failed" }> {
   };
 }
 
-/** Builds the descriptor for a linked claw. */
+async function supersededBy(
+  error: unknown,
+  record: StoredClaw,
+  now: number,
+): Promise<Extract<PublishOutcome, { state: "failed" }> | undefined> {
+  if (
+    !(error instanceof DiscoveryRequestError) ||
+    (error.code !== "stale_binding" && error.code !== "conflict") ||
+    error.binding === undefined ||
+    !record.authority ||
+    !record.binding
+  ) {
+    return undefined;
+  }
+  const ours = record.binding.body;
+  const root_pub = record.authority.anchor.root_pub;
+  const parsed = parseStatement(error.binding, "ServerBinding");
+  const checked = parsed.ok
+    ? await verifyBindingForPin(
+        { root_pub, binding: parsed.statement },
+        {
+          claw_id: record.claw_id,
+          root_fp: await fingerprint(root_pub),
+          binding_seq: ours.binding_seq,
+        },
+        { now, host: ours.hostname },
+      )
+    : undefined;
+  if (!checked?.ok) {
+    return {
+      state: "failed",
+      code: "discovery_integrity",
+      message: `Discovery refused this claw's binding (${error.code}) but the binding it publishes does not verify under the claw's root${checked ? ` (${checked.code})` : ""}`,
+      retryable: false,
+    };
+  }
+  const theirs = checked.binding;
+  if (theirs.k_gw === ours.k_gw && theirs.k_srv === ours.k_srv) {
+    return undefined;
+  }
+  return {
+    state: "failed",
+    code: "binding_superseded",
+    message: `Discovery lists newer keys for this claw (binding ${theirs.binding_seq}) that this computer doesn't have`,
+    retryable: false,
+    superseded: {
+      bindingSeq: ours.binding_seq,
+      publishedBindingSeq: theirs.binding_seq,
+      kSrv: theirs.k_srv,
+      kGw: theirs.k_gw,
+    },
+  };
+}
+
 function buildDescriptor(
   record: StoredClaw,
   relayUrl: string,
@@ -89,17 +144,9 @@ function buildDescriptor(
   };
 }
 
-/**
- * Registers the claw on first publication (with the owner's one-time enrollment
- * code), otherwise republishes the descriptor, then publishes a fresh snapshot.
- * A failed descriptor republish does not hold back the snapshot when Discovery
- * already has this binding: the snapshot only depends on the published binding,
- * and a stale snapshot is what blocks enrollment. The outcome still reports the
- * descriptor failure, so the caller retries both. Every call signs a new snapshot
- * (same seq, new issued_at: freshness/v1).
- */
 export async function publishClaw(params: {
   record: StoredClaw;
+  readMemberProfiles?: OpenClawIdMemberProfiles["read"];
   relayUrl: string;
   client: DiscoveryClient;
   signer: StatementSigner;
@@ -120,6 +167,17 @@ export async function publishClaw(params: {
   let ownerAccountId = params.record.discovery.owner_account_id;
   const registeredBefore = ownerAccountId !== null;
   let descriptorFailure: Extract<PublishOutcome, { state: "failed" }> | undefined;
+  const profiles = await (params.readMemberProfiles ?? canonicalMemberProfiles.read)(
+    Object.keys(state.members),
+  );
+  const body = snapshotBody(state, bindingSeq, now);
+  body.members = body.members.map((member) => ({
+    ...member,
+    role: profiles[member.account_id]?.effectiveRole ?? "unassigned",
+  }));
+  const snapshot = await signStatement("MembershipSnapshot", body, params.signer);
+  const rebindPending =
+    bindingSeq > 1 && params.record.discovery.published_binding_seq < bindingSeq;
   try {
     if (!ownerAccountId) {
       if (!params.enrollmentCode) {
@@ -127,25 +185,36 @@ export async function publishClaw(params: {
       }
       ownerAccountId = (await params.client.registerClaw(params.enrollmentCode, descriptor))
         .owner_account_id;
+    } else if (rebindPending) {
+      if (!params.enrollmentCode) {
+        return needsLinkCode();
+      }
+      await params.client.publishDescriptor(descriptor, { snapshot, code: params.enrollmentCode });
+      return { state: "published", ownerAccountId, snapshotSeq: state.seq, snapshotIssuedAt: now };
     } else {
       await params.client.publishDescriptor(descriptor);
     }
   } catch (error) {
+    // SAFETY: error is a thrown value; an optional code property is compared with ===.
+    if (rebindPending && (error as { code?: unknown }).code === "code_invalid") {
+      return needsLinkCode();
+    }
+    const superseded = await supersededBy(error, params.record, now);
+    if (superseded) {
+      return superseded;
+    }
     descriptorFailure = failure(error);
-    // Without this binding at Discovery, a snapshot signed for it would be refused.
     if (!ownerAccountId || params.record.discovery.published_binding_seq !== bindingSeq) {
       return descriptorFailure;
     }
   }
   try {
-    const snapshot = await signStatement(
-      "MembershipSnapshot",
-      snapshotBody(state, bindingSeq, now),
-      params.signer,
-    );
     await params.client.publishSnapshot(descriptor.claw_id, snapshot);
   } catch (error) {
     const failed = descriptorFailure ?? failure(error);
+    if (failed.code === "stale_snapshot" && params.record.discovery.publish_pending) {
+      failed.retryable = true;
+    }
     return !registeredBefore && ownerAccountId ? { ...failed, ownerAccountId } : failed;
   }
   return (

@@ -29,8 +29,6 @@ const SLACK_SOCKET_PONG_TIMEOUT_WARNING_PREFIX = "A pong wasn't received from th
 const SLACK_SOCKET_PING_TIMEOUT_WARNING_PREFIX = "A ping wasn't received from the server";
 const SLACK_SOCKET_LOG_LEVEL_IGNORED_WARNING_RE =
   /^The logLevel given to .+ was ignored as you also gave logger$/;
-// Socket Mode subscribes to undici's process-wide ping/pong diagnostics channels and warns on
-// every frame from a WebSocket built by another undici copy, such as core's.
 const SLACK_SOCKET_FOREIGN_DIAGNOSTICS_WARNING_RE =
   /^Received unexpected (?:ping|pong) diagnostics message format$/;
 
@@ -66,12 +64,35 @@ function installSlackNativeReconnectFailureObserver(
   receiver: InstanceType<SlackSocketModeReceiverConstructor>,
 ) {
   const client = receiver.client;
+  const start: typeof client.start = Reflect.get(client, "start");
+  const receiverStart: typeof receiver.start = Reflect.get(receiver, "start");
+  let receiverStarting = false;
+  Reflect.set(receiver, "start", function startReceiver(this: typeof receiver) {
+    receiverStarting = true;
+    try {
+      return receiverStart.call(this);
+    } finally {
+      receiverStarting = false;
+    }
+  });
+  Reflect.set(client, "start", function startSocket(this: typeof client) {
+    const attempt = start.call(this);
+    if (receiverStarting) {
+      return attempt;
+    }
+    return attempt.catch((error: unknown) => {
+      if (!Reflect.get(this, "shuttingDown")) {
+        this.emit(OPENCLAW_SLACK_SOCKET_START_FAILED_EVENT, error);
+      }
+    });
+  });
   Reflect.set(
     client,
     "delayReconnectAttempt",
     function patchedDelayReconnectAttempt(
       this: typeof client,
       callback: (this: typeof client) => Promise<unknown>,
+      signal?: AbortSignal,
     ) {
       const failureCount = Number(Reflect.get(this, "numOfConsecutiveReconnectionFailures") ?? 0);
       const nextFailureCount = failureCount + 1;
@@ -83,7 +104,8 @@ function installSlackNativeReconnectFailureObserver(
           : OPENCLAW_SLACK_CLIENT_PING_TIMEOUT_MS) * nextFailureCount;
       return new Promise((resolve, reject) => {
         const cancel = () => {
-          if (callback === Reflect.get(this, "start")) {
+          clearTimeout(Reflect.get(this, "reconnectionTimer"));
+          if (signal || callback === Reflect.get(this, "start")) {
             resolve(undefined);
           } else {
             reject(new Error("Slack Socket Mode stopped during reconnect"));
@@ -93,24 +115,15 @@ function installSlackNativeReconnectFailureObserver(
           cancel();
           return;
         }
-        // disconnect() clears the SDK timer before emitting disconnecting.
-        // Settle its waiter too, or startup retains the channel's plugin custody.
         this.once("disconnecting", cancel);
         const reconnectTimer = setTimeout(() => {
           this.off("disconnecting", cancel);
           Reflect.set(this, "reconnectionTimer", undefined);
           this.emit("reconnecting");
           callback.call(this).then(resolve, (error: unknown) => {
-            if (callback === Reflect.get(this, "start")) {
-              this.emit(OPENCLAW_SLACK_SOCKET_START_FAILED_EVENT, error);
-              resolve(undefined);
-              return;
-            }
             reject(toErrorObject(error, "Non-Error rejection"));
           });
         }, delayMs);
-        // SocketModeClient.disconnect() clears this field. Keep the patched
-        // scheduler on the SDK's lifecycle so a stopped app cannot reconnect.
         Reflect.set(this, "reconnectionTimer", reconnectTimer);
       });
     },
@@ -359,8 +372,6 @@ export function createSlackBoltApp(params: {
     const socketReceiver = new params.interop.SocketModeReceiver(socketModeReceiverOptions);
     const client = socketReceiver.client;
     socketClient = client;
-    // Slack's declarations hide the private acknowledgement sender's signature.
-    // Validate and bind the SDK method before constructing the receive guard.
     const send: unknown = Reflect.get(client, "send");
     if (typeof send !== "function") {
       throw new Error("Slack Socket Mode client requires the SDK acknowledgement sender.");
@@ -368,12 +379,6 @@ export function createSlackBoltApp(params: {
     const acknowledge = async (envelopeId: string) => {
       await send.call(client, envelopeId);
     };
-    // socket-mode 3.0.1 dereferences payload.event.type before Bolt sees an
-    // envelope. Slack's app_rate_limited control payload has no event, so that
-    // valid notification otherwise becomes a fatal unhandled rejection. Guard
-    // the SDK's receive listeners at construction; leave all ordinary dispatch,
-    // durable ingress, acknowledgements, and reconnect ownership with the SDK.
-    // Remove this adapter when the SDK handles event-less Events API envelopes.
     const dispatchers = client.listeners("ws_message");
     for (const dispatch of dispatchers) {
       client.off("ws_message", dispatch);
@@ -385,9 +390,7 @@ export function createSlackBoltApp(params: {
           envelope = asRecord(
             JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)),
           );
-        } catch {
-          // The SDK already ignores malformed JSON.
-        }
+        } catch {}
         const payload = asRecord(envelope?.payload);
         const event = asRecord(payload?.event);
         if (envelope?.type === "events_api" && !normalizeOptionalString(event?.type)) {
@@ -399,8 +402,6 @@ export function createSlackBoltApp(params: {
           const envelopeId = normalizeOptionalString(envelope.envelope_id);
           if (envelopeId) {
             void acknowledge(envelopeId).catch(() => {
-              // A disconnected socket must not turn acknowledgement failure into
-              // another unhandled rejection. Slack can retry on the next socket.
               socketModeLogger.warn(
                 "Could not acknowledge the event-less Slack envelope; Slack may retry.",
               );
@@ -429,9 +430,6 @@ export function createSlackBoltApp(params: {
     token: params.token,
     clientOptions: params.clientOptions,
     ignoreSelf: false,
-    // Bolt eagerly starts an auth.test promise in the constructor when token
-    // verification is enabled. Invalid tokens can reject before any listener
-    // consumes that promise, tripping OpenClaw's fatal unhandled-rejection path.
     tokenVerificationEnabled: false,
     receiver: appReceiver,
   });
@@ -498,7 +496,6 @@ function isMissingSocketStartErrorDetail(err: unknown): boolean {
 
 export async function gracefulStopSlackApp(app: { stop: () => unknown }, socketClient?: object) {
   if (socketClient) {
-    // Fence ping-timeout reconnects before Bolt begins asynchronous shutdown (#56508).
     Reflect.set(socketClient, "shuttingDown", true);
   }
   await Promise.resolve(app.stop()).catch(() => undefined);
@@ -513,12 +510,8 @@ function formatSlackResolvedLabel(params: {
   const extras = params.extra?.filter(Boolean) ?? [];
   const display = params.name ?? params.id;
   if (params.input === params.id && !params.name && extras.length === 0) {
-    // An id that resolved to itself with no display name says nothing; omit it
-    // so startup summaries only list lookups that translated something. Bare
-    // names that resolved to an id stay logged even when name === input.
     return null;
   }
-  // Show the raw id only when neither the input nor the display already is it.
   const details = [
     ...(params.input === params.id || display === params.id ? [] : [`id:${params.id}`]),
     ...extras,

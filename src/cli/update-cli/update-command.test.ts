@@ -1,4 +1,3 @@
-// Update command tests cover update command orchestration and filesystem effects.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -237,7 +236,11 @@ describe("recoverInstalledLaunchAgentAfterUpdate", () => {
             },
       );
       expect(readState).toHaveBeenCalledWith(service, { env: serviceEnv });
-      expect(recover).toHaveBeenCalledWith({ result: "restarted", env: recoveredEnv });
+      expect(recover).toHaveBeenCalledWith({
+        result: "restarted",
+        repairMissingNode: false,
+        env: recoveredEnv,
+      });
     },
   );
 });
@@ -384,7 +387,6 @@ describe("recoverLaunchAgentAndRecheckGatewayHealth", () => {
           expectedBuildId: "new-build",
           env,
           supervisorKeepsAlive: true,
-          requirePluginHealth: false,
           requireChannelHealth: false,
         });
       } else {

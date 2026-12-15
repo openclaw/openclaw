@@ -31,8 +31,10 @@ import {
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   historyLane,
-  targetDiscoveryLane,
+  sessionStoreLane,
 } from "../../config/sessions/session-transcript-worker-resources.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../../config/sessions/session-transcript-worker.types.js";
+import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import {
   getOwnedSessionTranscriptReader,
@@ -144,7 +146,7 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
         transcriptHydration.prepareSessionTranscriptHydration(target, limits);
       const cohort = { sessionKey: target.sessionKey, entryIds: [entryId] };
       const replies: number[] = [];
-      const spies = [historyLane, targetDiscoveryLane].map(({ pool }) => {
+      const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
         const run = pool.run.bind(pool);
         return vi.spyOn(pool, "run").mockImplementation((input, options) => {
           let hydration = false;
@@ -173,7 +175,6 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
           await admitted.promise;
         });
       try {
-        // Join the same pending worker read, before any receiver can seed the retained actor path.
         const [expected, ...joined] = await withinTest(
           runWithoutOwnedSessionTranscriptWrites(() =>
             Promise.all(Array.from({ length: 4 }, () => prepareHydration().read())),
@@ -231,7 +232,10 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
           const reader = prepareHydration();
           for (const selection of [
             { sessionKey: "other-session", entryIds: [entryId] },
-            { sessionKey: target.sessionKey, entryIds: Array<string>(65).fill(entryId) },
+            {
+              sessionKey: target.sessionKey,
+              entryIds: Array<string>(MAX_SESSION_ROW_FACTS_KEYS + 1).fill(entryId),
+            },
           ]) {
             await expect(reader.readCohort!(selection, () => {})).rejects.toThrow(
               "Transcript hydration cohort must select its own bounded session",
@@ -743,6 +747,15 @@ it.each([
           expect(JSON.stringify(context)).not.toMatch(/private-durable-context|unpersisted/);
           expect(context.messages).toMatchObject(expectedMessages);
           expect(readModel).toHaveBeenCalledTimes(expectedReads);
+          if (change === "truncated") {
+            const read: Awaited<
+              ReturnType<typeof contextWorker.readSessionTranscriptModelContextInWorker>
+            > = await readModel.mock.results[0]!.value;
+            const received = read.events.find((event) => asOptionalRecord(event)?.id === replyId);
+            const content = assistantMessage(context.messages[0]).content;
+            expect(content).toBe(asOptionalRecord(asOptionalRecord(received)?.message)?.content);
+            expect(() => content.push({ type: "text", text: "shared edit" })).toThrow(TypeError);
+          }
           if (change === "unchanged") {
             const branch = manager[sessionManagerReadTranscriptBranch]();
             const question = branch.find((entry) => entry.id === questionId);
@@ -756,6 +769,7 @@ it.each([
             const questionPayload = question.message;
             const replyPayload = reply.message;
             expect(context.messages[0]).toBe(questionPayload);
+            expect(isOwnedTranscriptPayload(questionPayload)).toBe(true);
             expect(assistantMessage(context.messages[1]).content).toBe(replyPayload.content);
             expect(Object.isFrozen(questionPayload)).toBe(true);
             const writable = manager.getEntry(questionId!);
@@ -868,7 +882,6 @@ it.each(["append", "rewrite"] as const)(
             expect(source.removeTrailingEntries((entry) => entry.type === "message")).toBe(1);
           }
           await source.appendMessageAsync(userMessage("changed", 2));
-          // Finish the rewrite's derived writes before measuring its single retry.
           await waitForSessionTranscriptIndexReconcile({
             agentId: scope.agentId,
             path: scope.storePath,

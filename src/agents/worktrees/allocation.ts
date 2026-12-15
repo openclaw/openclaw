@@ -1,3 +1,7 @@
+import {
+  composeSessionSourceAssertion,
+  prepareSessionSourceEffect,
+} from "../../config/sessions/session-source-authority.js";
 import { withOpenClawStateLeasesWorkerAdmission } from "../../state/openclaw-state-lease-worker-owner.js";
 import {
   OpenClawStateLeaseError,
@@ -26,7 +30,6 @@ import type {
 } from "./types.js";
 
 const WORKTREE_CREATE_LEASE_MS = 60_000;
-// A dependency install can take 15 minutes; contenders also wait for checkout and cleanup.
 export const WORKTREE_CREATE_LEASE_WAIT_MS = 30 * 60_000;
 
 export type WorktreeAllocationGuard = WorktreeFilesystemOptions & {
@@ -37,6 +40,7 @@ export type WorktreeAllocationGuard = WorktreeFilesystemOptions & {
 };
 
 type WorktreeLeaseParams = {
+  idleIoPriority?: boolean;
   env: NodeJS.ProcessEnv;
   id?: string;
   waitBudget?: WorktreeWaitBudget;
@@ -46,22 +50,23 @@ type WorktreeLeaseParams = {
   workerAuthority?: WorktreeWorkerAuthority;
 };
 
-/** Serialize slot admission and count-changing maintenance across repositories and processes. */
 export async function withWorktreeAllocationLease<T>(
   params: WorktreeLeaseParams,
   run: (guard: WorktreeAllocationGuard) => Promise<T>,
 ): Promise<T> {
+  if (params.id && !params.workerAuthority?.leaseSet?.mutationWorktreeIds?.includes(params.id)) {
+    return withWorktreeMutationLease({ ...params, id: params.id }, (checkout) =>
+      withWorktreeAllocationLease({ ...params, ...checkout, id: undefined }, run),
+    );
+  }
   return await withWorktreeLease(params, WORKTREE_CREATE_LEASE_SCOPE, "capacity", (guard) =>
     timeWorktreePreparationPhase("reservation", async () => {
       await recoverPendingWorktrees(params.env, guard.workerAuthority);
-      return params.id
-        ? withWorktreeMutationLease({ ...params, ...guard, id: params.id }, run)
-        : run(guard);
+      return run(guard);
     }),
   );
 }
 
-/** Registered retirement owns only its checkout; disk admission accounts for concurrent writes. */
 export async function withWorktreeMutationLease<T>(
   params: WorktreeLeaseParams & { id: string },
   run: (guard: WorktreeAllocationGuard) => Promise<T>,
@@ -130,7 +135,6 @@ export function startWorktreeWait(budget?: WorktreeWaitBudget) {
   };
 }
 
-/** Charge source acquisition once, ending before any protected work starts. */
 export async function withWorktreeSourceWait<T>(
   withSource: WorktreeSourceStage,
   budget: WorktreeWaitBudget | undefined,
@@ -138,7 +142,6 @@ export async function withWorktreeSourceWait<T>(
   acquisition?: { waitMs?: number },
 ): Promise<T> {
   if (!budget || acquisition?.waitMs !== undefined) {
-    // Immediate reservation refusal must retain its typed busy outcome for safe re-entry.
     return await withSource(run, acquisition);
   }
   const waiting = startWorktreeWait(budget);
@@ -177,6 +180,10 @@ async function withWorktreeLease<T>(
   let finishRelease: (() => void) | undefined;
   try {
     params.commitGuard?.();
+    const source = params.commitGuard
+      ? await prepareSessionSourceEffect(params.commitGuard)
+      : undefined;
+    await using _ = { [Symbol.asyncDispose]: async () => await source?.release?.() };
     const captured = captureWorktreeRunEndContext(params.env);
     const inherited = params.workerAuthority?.leaseSet;
     const context = inherited?.context ?? captured;
@@ -210,24 +217,33 @@ async function withWorktreeLease<T>(
           context,
           async (authority) => {
             finishWait();
-            // Caller cancellation stops new work; ownership survives through native settlement.
             params.signal?.removeEventListener("abort", abortAcquisition);
             const signal = params.signal
               ? AbortSignal.any([params.signal, lease.signal])
               : lease.signal;
             const assertOwned = () => {
-              // The lease owner checks its live phase, token custody, and shared heartbeat expiry.
               authority.assertCurrent();
             };
-            const commitGuard = () => {
-              assertOwned();
-              signal.throwIfAborted();
-              params.commitGuard?.();
-            };
+            const commitGuard = composeSessionSourceAssertion(
+              params.commitGuard ? [params.commitGuard] : [],
+              (assertSource) => {
+                assertOwned();
+                signal.throwIfAborted();
+                assertSource();
+              },
+            );
             const workerAuthority = {
+              ...params.workerAuthority,
               leaseSet,
               predicates: params.workerAuthority?.predicates,
+              workspaceEvidence: [
+                ...new Set([
+                  ...(params.workerAuthority?.workspaceEvidence ?? []),
+                  ...(source?.workspaceEvidence ?? []),
+                ]),
+              ],
               assertCurrent: () => {
+                assertOwned();
                 captured.admission.assertCurrent();
                 signal.throwIfAborted();
                 (params.workerAuthority
@@ -243,6 +259,7 @@ async function withWorktreeLease<T>(
             let releaseCapacity = true;
             try {
               const result = await run({
+                idleIoPriority: params.idleIoPriority,
                 signal,
                 waitBudget: params.waitBudget,
                 commitGuard,

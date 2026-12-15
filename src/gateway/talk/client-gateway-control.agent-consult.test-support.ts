@@ -1,4 +1,3 @@
-// Shared fixtures for the Talk client agent consult admission suites.
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
@@ -24,7 +23,7 @@ export const mocks = {
   })),
   prepareAgentRunAdmission: vi.fn(),
   runEmbeddedAgentCore: vi.fn(),
-  controlRealtimeVoiceAgentRun: vi.fn(),
+  controlTalkAgentRun: vi.fn(),
 };
 
 export const config = {} as OpenClawConfig;

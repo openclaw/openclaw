@@ -49,8 +49,6 @@ function streamTransportOptions(
   return options as Record<string, unknown>;
 }
 
-// Mirrors the shared anthropic-messages transport output: cache boundary already
-// split (uncached dynamic suffix) and all four cache_control markers allocated.
 function buildBudgetedTransportPayload() {
   return {
     system: [

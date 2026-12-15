@@ -8,6 +8,7 @@ import {
   PackageLifecycleOwnershipError,
   type PackageLifecycleScript,
 } from "./package-lifecycle.js";
+import { createPackageReleaseStage, type PackageReleaseTarget } from "./package-release-slot.js";
 import { classifyPackageUpdatePermissionFailure } from "./package-update-manager-preflight.js";
 import type { StagedPackageInstall } from "./package-update-swap-contract.js";
 import { mergePathPrepend } from "./path-prepend.js";
@@ -37,13 +38,11 @@ type PackageUpdateLifecycleResult =
   | { status: "complete" }
   | { status: "failed"; step: UpdateStepResult; preserveStage: boolean };
 
-/** Adapt lifecycle ownership refusal without flattening it into removable stage failure. */
 export async function runPackageUpdateLifecycle(params: {
   packageRoot: string;
   nodeRunner?: string;
   manager: ResolvedGlobalInstallTarget["manager"];
   timeoutMs: number;
-  /** Null leaves script work unbounded; omission retains the caller's timeout. */
   workTimeoutMs?: number | null;
   env?: NodeJS.ProcessEnv;
   runStep: PackageUpdateStepRunner;
@@ -84,7 +83,6 @@ export async function runPackageUpdateLifecycle(params: {
         }
       },
     });
-    // Another owner may have completed the work after the caller first verified it.
     await params.verifyCompleted();
     return { status: "complete" };
   } catch (error) {
@@ -112,6 +110,7 @@ export async function prepareStagedPackageInstall(
   packageName: string,
   nativeOptions?: { env: NodeJS.ProcessEnv; globalBinDir?: string; installSpec: string },
   env?: NodeJS.ProcessEnv,
+  release?: PackageReleaseTarget & { label: string },
 ): Promise<
   | { stagedInstall: StagedPackageInstall; failedStep: null }
   | { stagedInstall: null; failedStep: UpdateStepResult }
@@ -121,6 +120,7 @@ export async function prepareStagedPackageInstall(
     let native: StagedPackageInstall["native"];
     let prefix: string;
     let layout: StagedPackageInstall["layout"];
+    let releaseUnavailable: string | undefined;
     if (nativeOptions) {
       const prepared = await prepareNativePackageStage({
         installTarget,
@@ -143,13 +143,21 @@ export async function prepareStagedPackageInstall(
         );
       }
       await fs.mkdir(targetLayout.globalRoot, { recursive: true });
-      // Active stages must stay outside cleanupGlobalRenameDirs' disposable ".openclaw-" namespace.
-      prefix = await fs.mkdtemp(path.join(targetLayout.globalRoot, ".openclaw.update-stage-"));
+      const releaseStage = release
+        ? await createPackageReleaseStage(release, targetLayout.globalRoot)
+        : undefined;
+      if (releaseStage && "unavailable" in releaseStage) {
+        releaseUnavailable = releaseStage.unavailable;
+      }
+      prefix =
+        releaseStage && "prefix" in releaseStage
+          ? releaseStage.prefix
+          : await fs.mkdtemp(path.join(targetLayout.globalRoot, ".openclaw.update-stage-"));
       layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
     }
-    // Isolated pnpm resolves its newly created owner after installation.
     const packageRoot = path.join(layout.globalRoot, packageName);
-    if (!native) {
+    const releaseStaged = release !== undefined && !releaseUnavailable;
+    if (!native && !releaseStaged) {
       await recordManagedUpdatePackageStage({ prefix, packageRoot }, env).catch(
         (error: unknown) => {
           console.warn(
@@ -169,6 +177,10 @@ export async function prepareStagedPackageInstall(
           packageRoot,
         },
         ...(native ? { native } : {}),
+        ...(releaseStaged && release && !native
+          ? { release: { slot: release.slot, prefix: release.prefix } }
+          : {}),
+        ...(releaseUnavailable ? { releaseUnavailable } : {}),
       },
       failedStep: null,
     };
@@ -199,7 +211,6 @@ export async function prepareStagedPackageInstall(
   }
 }
 
-/** A retained or discarded stage cannot establish the prior runtime's safety. */
 export async function verifyUnchangedPackageUpdateRecovery(
   packageRoot: string | null,
   initialRecovery: UpdateRecovery,

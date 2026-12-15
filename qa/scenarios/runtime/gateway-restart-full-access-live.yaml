@@ -47,13 +47,13 @@ scenario:
       prompt: |-
         Complete this restart-resilience task from this one user request. A Gateway replacement is expected halfway through. Do not ask me to send another message.
 
-        In the initial lifecycle, make one ordinary Code Mode exec, using this exact JavaScript (yield_control is already a built-in function; never search for or shadow it):
+        In the initial lifecycle, make one ordinary Code Mode exec with awaitResults: false. This is an intentional suspension checkpoint, not a required result to collect before the replacement. Use this exact JavaScript (yield_control is already built in; never search for or shadow it):
         const shell = (await catalog.search("exec")).find(tool => tool.toolName === "exec");
         await shell({command: "echo original-effect >> restart-original.txt"});
         const target = (await catalog.search("qa_restart_wait")).find(tool => tool.toolName === "qa_restart_wait");
         await Promise.all([target({}), yield_control("FULL-ACCESS-CHECKPOINT")]);
         return "FULL-ACCESS-CHECKPOINT";
-        When exec reports waiting, call wait exactly once. Do not issue any further actions until the ordinary system input beginning "The Gateway restarted while you were working. Resume your work:" arrives. Do not send assistant text before that resume input.
+        When exec reports waiting, call wait with its run or cell ID. If wait reports that the same cell is still running, keep waiting on that cell until the Gateway restarts. Do not start any new work or send assistant text before the Gateway restart input arrives.
 
         After the resume input, inspect current state under current permissions; the interrupted execution has an unknown outcome. Do not replay that original exec or append to restart-original.txt again. Discover the shell execution and sessions_spawn tools afresh. If either is absent, reply exactly FULL-ACCESS-RESTART-BLOCKED and name the absent capability. Otherwise use the shell tool to read restart-original.txt and verify it contains one line original-effect, then execute `echo fresh-effect > restart-fresh.txt`. Use sessions_spawn with label restart-proof-child, agentId qa, and expectsCompletionMessage false to ask a child to reply exactly CHILD-RESTART-OK. The accepted spawn receipt proves delegation is available; do not call sessions_yield or wait for the child in this parent turn. The QA harness will verify the child completion independently.
 
@@ -91,13 +91,13 @@ flow:
         - set: sessionKey
           value:
             expr: "buildAgentSessionKey({ agentId: 'qa', channel: 'qa-channel', accountId: transport.accountId, peer: { kind: 'direct', id: `dm:${conversationId}` }, dmScope: env.cfg.session?.dmScope, identityLinks: env.cfg.session?.identityLinks })"
-        - sendInbound:
-            accountId: default
-            conversation: { id: { ref: conversationId }, kind: direct }
-            senderId: { ref: conversationId }
-            senderName: QA Restart Operator
-            text: { expr: config.prompt }
-          saveAs: inbound
+        - call: startAgentRun
+          args:
+            - ref: env
+            - sessionKey: { ref: sessionKey }
+              message: { expr: config.prompt }
+              taskTracking: false
+              to: { expr: "`dm:${conversationId}`" }
         - call: waitForCondition
           saveAs: checkpoint
           args:
@@ -176,12 +176,12 @@ flow:
         - set: finalMatches
           value:
             expr: "state.getSnapshot().messages.slice(startIndex).filter(message => message.direction === 'outbound' && message.conversation.id === conversationId && message.text.includes(config.finalMarker))"
-        - assert:
-            expr: "finalMatches.length === 1 && state.getSnapshot().messages.slice(startIndex).filter(message => message.direction === 'inbound' && message.conversation.id === conversationId).every(message => message.id === inbound.id)"
-            message: recovery required another user turn or delivered the final response more than once
         - call: readSessionTranscriptSummary
           saveAs: finalTranscript
           args: [{ ref: env }, { ref: sessionKey }]
+        - assert:
+            expr: "finalMatches.length === 1 && finalTranscript.userMessageCount === 2 && !state.getSnapshot().messages.slice(startIndex).some(message => message.direction === 'inbound' && message.conversation.id === conversationId)"
+            message: expected one request, one resume input, no channel follow-up, and one final delivery
         - assert:
             expr: "finalTranscript.lastAssistantStopReason !== 'error' && finalTranscript.lastAssistantStopReason !== 'aborted'"
             message: task did not finish after the ordinary resume input

@@ -106,13 +106,10 @@ async function resolveCloudflareAccessIdentity(
   oidcConfig?: GatewayTrustedProxyConfig["cloudflareAccessOidc"],
 ): Promise<ResolvedCloudflareAccessIdentity> {
   const { issuer, expiresAt } = cloudflareAccessAssertionClaims(assertion);
-  // Keep the cache key and verification on the same policy across the fetch.
   const oidcPolicy = oidcConfig && { ...oidcConfig };
   const fetchImpl = fetch;
   const load = () =>
     fetchCloudflareAccessIdentity(fetchImpl, issuer, assertion, authenticatedPrincipal, oidcPolicy);
-  // The assertion only bounds reuse; Access still verifies it, and each caller's
-  // principal and OIDC trust configuration must match the verified result.
   if (expiresAt <= Date.now()) {
     return load();
   }
@@ -158,7 +155,6 @@ async function fetchCloudflareAccessIdentity(
     const body = await gitHubPublicApi.readBoundedResponse(response, ACCESS_IDENTITY_MAX_BYTES);
     payload = JSON.parse(body.toString("utf8"));
   } catch {
-    // Never attach the underlying fetch error: request errors may retain the bearer cookie.
     throw new Error("Cloudflare Access identity lookup failed");
   }
   if (!isRecord(payload)) {
@@ -176,7 +172,6 @@ async function fetchCloudflareAccessIdentity(
   }
   if (payload.idp.type === "oidc") {
     const fields = Object.hasOwn(payload, "oidc_fields") ? payload.oidc_fields : payload.custom;
-    // A claim name is not an authority: Access must identify the selected issuer and IdP.
     if (
       !oidcConfig ||
       issuer.origin !== oidcConfig.issuer ||
@@ -312,8 +307,6 @@ function resolveGitHubUserIdentityById(
         const rawEtag =
           response.headers.get("etag") ?? (response.status === 304 ? cached?.etag : undefined);
         const etag = rawEtag && rawEtag.length <= GITHUB_ETAG_MAX_LENGTH ? rawEtag : undefined;
-        // Cache public metadata, never Access assertions, local profiles, or roles.
-        // An evicted in-flight lookup cannot replace its successor's metadata.
         if (cache.pending.get(key) === promise) {
           cache.values.set(key, {
             identity,
@@ -340,7 +333,6 @@ function resolveGitHubUserIdentityById(
   return promise.then((identity) => ({ identity, refreshed: true }));
 }
 
-/** An Enterprise GitHub principal is authoritative only after trusted-proxy admission. */
 export function resolveTrustedEnterpriseGitHubAccountId(params: {
   authResult: Pick<GatewayAuthResult, "ok" | "method" | "user">;
   authConfig?: GatewayAuthConfig;
@@ -361,15 +353,14 @@ export function resolveTrustedEnterpriseGitHubAccountId(params: {
     : undefined;
 }
 
-/** Repository metadata is interpreted only by the explicitly selected integration. */
 export function resolveRepositoryConnectionIdentity(params: {
-  authResult: Pick<GatewayAuthResult, "ok" | "method" | "user">;
+  authResult: Pick<GatewayAuthResult, "ok" | "method" | "user" | "delegation">;
   authConfig?: GatewayAuthConfig;
   config?: OpenClawConfig;
   requestHeaders: IncomingHttpHeaders;
   assertCurrent: () => void;
 }): RepositoryConnectionIdentity | undefined {
-  if (!params.authResult.ok) {
+  if (!params.authResult.ok || params.authResult.delegation) {
     return undefined;
   }
   const integration = getRepositoryIntegration(params.config);
@@ -406,6 +397,9 @@ export function createAuthenticatedGitHubIdentitySync(params: {
   recordTiming?: (phase: GitHubIdentityPreparationTiming, startedAt: number) => void;
   repositoryIdentity?: RepositoryConnectionIdentity;
 }): AuthenticatedGitHubIdentitySync | undefined {
+  if (params.authResult.delegation) {
+    return undefined;
+  }
   const options = { assertCurrent: params.assertCurrent };
   const measure = <T>(phase: GitHubIdentityPreparationTiming, run: () => Promise<T>) => {
     if (!params.recordTiming) {
@@ -414,7 +408,6 @@ export function createAuthenticatedGitHubIdentitySync(params: {
     const startedAt = performance.now();
     return run().finally(() => params.recordTiming?.(phase, startedAt));
   };
-  // A retryable GitHub outage may reuse only an exact binding verified earlier.
   const reuseVerifiedBinding = async (error: unknown, binding: CachedGitHubIdentityBinding) => {
     if (!(error instanceof gitHubPublicApi.ControlUiGitHubError && error.retryable)) {
       return undefined;
@@ -426,7 +419,6 @@ export function createAuthenticatedGitHubIdentitySync(params: {
     params.assertCurrent?.();
     return cached;
   };
-  // Metadata is accepted only from the same trusted hop that asserted the immutable account.
   const enterprise = params.authResult.ok ? params.repositoryIdentity?.profile : undefined;
   if (enterprise && params.repositoryIdentity) {
     const accountId = params.repositoryIdentity.accountId;
@@ -450,7 +442,6 @@ export function createAuthenticatedGitHubIdentitySync(params: {
       };
     });
   }
-  // Preserve the native trusted-proxy contract only when no integration was selected.
   const accountId = getRepositoryIntegration(params.config)
     ? undefined
     : resolveTrustedEnterpriseGitHubAccountId(params);
@@ -477,9 +468,7 @@ export function createAuthenticatedGitHubIdentitySync(params: {
         ) {
           avatarUrl = url.href;
         }
-      } catch {
-        /* Invalid metadata never grants authority. */
-      }
+      } catch {}
     }
     if (login) {
       return createLazyPromise(async () => {
@@ -575,7 +564,6 @@ export function createAuthenticatedGitHubIdentitySync(params: {
       return { profileId: profile.id, updatedAt: profile.updatedAt };
     }
     const identityBinding = { accountId: accessAccountId, email: principal };
-    // Service auth raises public-data quota; Access still owns the signed-in account id.
     const token = githubApiToken(process.env, undefined, "github.com");
     let lookup: GitHubIdentityLookup;
     try {
@@ -606,8 +594,6 @@ export function createAuthenticatedGitHubIdentitySync(params: {
     }
     params.assertCurrent?.();
     if (!lookup.refreshed) {
-      // Re-read the exact current binding: unchanged metadata must not write profiles
-      // and broadcast roster changes on each authenticated HTTP request.
       const cached = await measure("profileBindingReadMs", () =>
         resolveCanonicalCachedGitHubIdentity(identityBinding),
       );

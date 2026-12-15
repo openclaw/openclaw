@@ -4,7 +4,6 @@ import {
   formatNormalizedAllowFromEntries,
   resolveAllowlistMatchByCandidates,
 } from "openclaw/plugin-sdk/allow-from";
-import type { StableChannelIngressIdentityParams } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   buildMentionRegexes,
   normalizeMentionText,
@@ -18,34 +17,21 @@ import {
   type ResolvedAgentRoute,
   type RoutePeer,
 } from "openclaw/plugin-sdk/routing";
-import { isClickClackAccountCurrent, resolveClickClackAccountConfig } from "./accounts.js";
+import {
+  isClickClackAccountCurrent,
+  resolveClickClackAccountConfig,
+  resolveClickClackAllowFrom,
+} from "./accounts.js";
 import { resolveClickClackDiscussionRoute } from "./discussions/routing.js";
 import { resolveClickClackGroupPolicy } from "./group-policy.js";
 import { createClickClackClient } from "./http-client.js";
+import { clickClackIngressIdentity, normalizeClickClackUserId } from "./ingress-identity.js";
 import { getClickClackRuntime } from "./runtime.js";
 import { buildClickClackTarget } from "./target.js";
 import type { ClickClackMessage, CoreConfig, ResolvedClickClackAccount } from "./types.js";
 
 const CHANNEL_ID = "clickclack" as const;
 const CLICKCLACK_MENTION_PATTERN = /(?:^|[^a-z0-9_@-])@([a-z0-9][a-z0-9_-]{1,31})(?![a-z0-9_-])/giu;
-
-function normalizeClickClackUserId(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const withoutProvider = trimmed.replace(/^(clickclack|cc):/i, "").trim();
-  const directTarget = withoutProvider.match(/^dm:(.+)$/i);
-  return directTarget?.[1]?.trim() || withoutProvider || null;
-}
-
-const clickClackIngressIdentity = {
-  key: "user-id",
-  normalizeEntry: normalizeClickClackUserId,
-  normalizeSubject: normalizeClickClackUserId,
-  isWildcardEntry: (entry) => normalizeClickClackUserId(entry) === "*",
-  entryIdPrefix: "clickclack-user",
-} satisfies StableChannelIngressIdentityParams;
 
 async function isClickClackBotOwnedThread(params: {
   account: ResolvedClickClackAccount;
@@ -78,7 +64,6 @@ async function isClickClackBotOwnedThread(params: {
       root.author_id === account.botUserId
     );
   } catch {
-    // Unreadable roots cannot establish ownership; keep the normal mention policy.
     return false;
   }
 }
@@ -133,8 +118,6 @@ export async function resolveClickClackInboundAccess(params: {
   const agentId = normalizeAgentId(routingAccount.agentId ?? accountRoute.agentId);
   if (agentId !== accountRoute.agentId) {
     const dmScope = routingConfig.session?.dmScope ?? "main";
-    // Account-level agent ownership changes only the agent prefix. Preserve the
-    // resolved session policy so outbound recipient routing reaches this key.
     const sessionKey = routeRuntime.channel.routing.buildAgentSessionKey({
       agentId,
       mainKey: routingConfig.session?.mainKey,
@@ -225,8 +208,6 @@ export async function resolveClickClackInboundAccess(params: {
       hasAnyMention: mentionHandles.length > 0 || hasConfiguredMention,
     };
   };
-  // Root lookup can outlive policy changes. Refresh through the config owner without
-  // replacing the running transport's identity or rereading its credentials.
   // SAFETY: The host validates ClickClack settings; the downstream readers remain read-only.
   const cfg = rootPolicyConfigured ? (runtime.config.current() as CoreConfig) : params.config;
   const accountPolicy = rootPolicyConfigured
@@ -247,9 +228,6 @@ export async function resolveClickClackInboundAccess(params: {
   );
 
   const mentionFacts = resolveMentionFacts(cfg, effectiveGroupPolicy.mentionPatterns);
-  // Older ClickClack servers may omit author classification. Preserve the
-  // legacy ingress path for those responses and apply bot-only policy only to
-  // messages positively classified as bot-authored.
   const isBotAuthor = params.message.author?.kind === "bot";
   const botMentionAllowed =
     !isBotAuthor ||
@@ -270,10 +248,7 @@ export async function resolveClickClackInboundAccess(params: {
       preparedRoute,
     };
   }
-  // The account's default allowFrom is wildcarded for human traffic. Bot
-  // admission is a separate opt-in boundary, so wildcard authorization must
-  // not implicitly trust every bot in the workspace.
-  const allowFrom = accountPolicy.allowFrom ?? ["*"];
+  const allowFrom = resolveClickClackAllowFrom(accountPolicy);
   const ingressAllowFrom = isBotAuthor
     ? allowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
     : allowFrom;
@@ -281,9 +256,6 @@ export async function resolveClickClackInboundAccess(params: {
   const botLoopProtection =
     isBotAuthor && params.message.author_id !== params.account.botUserId && params.account.botUserId
       ? {
-          // Keep reciprocal ClickClack accounts in one loop-guard namespace.
-          // The workspace is the shared boundary; account IDs would let the
-          // same conversation evade the budget by alternating receivers.
           scopeId: params.account.workspace,
           conversationId:
             params.message.parent_message_id && params.message.thread_root_id
@@ -352,8 +324,6 @@ export async function resolveClickClackInboundAccess(params: {
     if (!isCurrent()) {
       return false;
     }
-    // Config publishes before the old channel monitor is aborted during reload.
-    // Recheck sender and activation policy after ingress awaits and again at dispatch.
     // SAFETY: The policy resolvers only read the host-validated current config.
     const currentCfg = runtime.config.current() as CoreConfig;
     const currentAccountPolicy = resolveClickClackAccountConfig(
@@ -364,7 +334,7 @@ export async function resolveClickClackInboundAccess(params: {
       account: currentAccountPolicy,
       channelId: params.message.channel_id,
     });
-    const currentAllowFrom = currentAccountPolicy.allowFrom ?? ["*"];
+    const currentAllowFrom = resolveClickClackAllowFrom(currentAccountPolicy);
     const currentIngressAllowFrom = isBotAuthor
       ? currentAllowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
       : currentAllowFrom;
@@ -379,8 +349,6 @@ export async function resolveClickClackInboundAccess(params: {
         { value: normalizeClickClackUserId(params.message.author_id) ?? undefined, source: "id" },
       ],
     }).allowed;
-    // Reuse only static membership already proved by ingress. A changed definition
-    // or removed reference invalidates it; dynamic membership needs its live owner.
     const staticGroupAllowed = currentIngressAllowFrom.some((entry) => {
       const name = parseAccessGroupAllowFromEntry(entry);
       if (!name) {

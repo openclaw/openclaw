@@ -1,7 +1,10 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gateway.normalizeGatewayContextPath
+import ai.openclaw.app.gateway.normalizeGatewayTlsFingerprintInput
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
@@ -38,6 +41,7 @@ internal data class GatewaySetupCode(
   val bootstrapToken: String?,
   val token: String?,
   val password: String?,
+  val tlsFingerprintSha256: String?,
 )
 
 /** Final gateway connection fields selected from setup-code or manual UI input. */
@@ -49,6 +53,7 @@ internal data class GatewayConnectConfig(
   val token: String,
   val password: String,
   val contextPath: String = "",
+  val tlsFingerprintSha256: String? = null,
 )
 
 /** How a connection attempt may update credentials already owned by the runtime. */
@@ -59,10 +64,21 @@ internal enum class GatewaySavedAuthAction {
   REPLACE_SETUP,
 }
 
+internal sealed interface GatewayProxyAuthAction {
+  data object Keep : GatewayProxyAuthAction
+
+  data object Remove : GatewayProxyAuthAction
+
+  class Save(
+    val credentials: GatewayProxyCredentials,
+  ) : GatewayProxyAuthAction
+}
+
 /** Endpoint plus the credential ownership decision applied by MainViewModel. */
 internal data class GatewayConnectPlan(
   val config: GatewayConnectConfig,
   val savedAuthAction: GatewaySavedAuthAction,
+  val proxyAuthAction: GatewayProxyAuthAction = GatewayProxyAuthAction.Keep,
 )
 
 /** Validation reason used by setup, QR, and manual endpoint copy. */
@@ -181,6 +197,7 @@ internal fun resolveGatewayConnectConfig(
     bootstrapToken = bootstrapToken,
     token = token,
     password = password,
+    tlsFingerprintSha256 = setup?.tlsFingerprintSha256,
   )
 }
 
@@ -313,7 +330,13 @@ internal fun decodeGatewaySetupCode(rawInput: String): GatewaySetupCode? {
     val bootstrapToken = obj.nonBlankString("bootstrapToken")
     val token = obj.nonBlankString("token")
     val password = obj.nonBlankString("password")
-    GatewaySetupCode(url = url, bootstrapToken = bootstrapToken, token = token, password = password)
+    val tlsFingerprintSha256 =
+      obj["tlsFingerprint"]?.let {
+        val fingerprint = it.asJsonStringOrNull()?.let(::normalizeGatewayTlsFingerprintInput) ?: return null
+        if (url.substringBefore(':').lowercase(Locale.US) !in setOf("wss", "https")) return null
+        fingerprint
+      }
+    GatewaySetupCode(url = url, bootstrapToken = bootstrapToken, token = token, password = password, tlsFingerprintSha256 = tlsFingerprintSha256)
   } catch (_: IllegalArgumentException) {
     null
   }

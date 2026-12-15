@@ -9,7 +9,7 @@ import {
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerEnvironmentRecord as Environment } from "./store.js";
 import { boundedWorkerError } from "./worker-error.js";
-/** Environment rows own inventory; activation, explicit builds, and standing policy establish demand. */
+import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
 export function createPreparedWorkerPool(options: pool.PoolOptions) {
   const { store, signal, now } = options;
   let inFlight: Promise<void> | undefined;
@@ -17,8 +17,13 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
   let presenceInFlight: Promise<void> | undefined;
   let presenceAdmitted = false;
   const preparations = new Map<string, AbortController>();
+  const refillProjects = new Map<string, WorkerProjectSnapshot>();
   let previousDiagnostics = new Set<string>();
-  const presence = createPreparedPoolPresence({ ...options, schedule: () => schedule() });
+  const maintenanceFailures = new Set<string>();
+  const presence = createPreparedPoolPresence(
+    { ...options, schedule: () => schedule() },
+    refillProjects,
+  );
   const runPass = async () => {
     const diagnostics = new Set<string>();
     try {
@@ -33,9 +38,9 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
           }
           diagnostics.add(message);
         },
+        refillProjects,
       );
     } finally {
-      // Repeat only after recovery or a changed reason; retain at most one pass's diagnostics.
       previousDiagnostics = diagnostics;
     }
   };
@@ -55,15 +60,13 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       }
     })());
   };
-  const schedule = async () => {
+  const schedulePass = async () => {
     if (signal.aborted) {
       return;
     }
     await store.ready();
     await presence.ready();
     signal.throwIfAborted();
-    // Repository admission has one owner and one in-flight operation, but cannot
-    // hold inventory cleanup or independently authorized project refill hostage.
     const admission = (presenceInFlight ??= (async () => {
       presenceAdmitted = false;
       const previousDemand = presence.current();
@@ -81,6 +84,20 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     for (const result of results) {
       if (result.status === "rejected") {
         throw result.reason;
+      }
+    }
+  };
+  const schedule = async () => {
+    try {
+      await schedulePass();
+      maintenanceFailures.clear();
+    } catch (error) {
+      if (!signal.aborted) {
+        const failure = boundedWorkerError(error);
+        if (!maintenanceFailures.has(failure)) {
+          options.warn(`Prepared worker maintenance will retry: ${failure}`);
+        }
+        maintenanceFailures.add(failure);
       }
     }
   };
@@ -120,7 +137,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
                 intent.profileSnapshot.project?.baseCommit ||
                 options.resolveProvider(record.providerId)?.refreshPreparedProject !== undefined) &&
               record.preparation.consumedAtMs === null &&
-              // Standing demand replenishes capacity; it cannot extend a restored finite deadline.
               record.preparation.expiresAtMs > now() &&
               record.destroyRequestedAtMs === null &&
               record.sharedHost === false &&
@@ -137,22 +153,34 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
           })
       : [];
   };
-  const maintain = async (environmentId?: string) => {
+  const maintain = async (environmentId?: string, intent?: WorkerProviderPreparedIntent) => {
     if (signal.aborted) {
       return;
     }
-    if (environmentId) {
-      await noteDemand(environmentId).catch(() => {
-        if (!signal.aborted) {
-          options.warn("Prepared snapshot demand could not be recorded");
-        }
-      });
+    const preparation = environmentId ? store.get(environmentId)?.preparation : undefined;
+    const project = intent && readWorkerProjectSnapshot(intent.profileSnapshot.project);
+    const key =
+      preparation?.consumedAtMs != null &&
+      preparation.key === intent?.profileSnapshot.project?.preparation?.key
+        ? preparation.key
+        : undefined;
+    if (key && project) {
+      refillProjects.set(key, project);
     }
-    await schedule().catch((error: unknown) => {
-      if (!signal.aborted) {
-        options.warn(`Prepared worker maintenance will retry: ${boundedWorkerError(error)}`);
+    try {
+      if (environmentId) {
+        await noteDemand(environmentId).catch(() => {
+          if (!signal.aborted) {
+            options.warn("Prepared snapshot demand could not be recorded");
+          }
+        });
       }
-    });
+      await schedule();
+    } finally {
+      if (key && refillProjects.get(key) === project) {
+        refillProjects.delete(key);
+      }
+    }
   };
   const canPruneDemand = (record: Environment, nowMs: number): boolean => {
     const demandAtMs = pool.demandAt(record);
@@ -163,8 +191,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     if (presenceDemand) {
       return presenceDemand.retireAtMs !== null && presenceDemand.retireAtMs <= nowMs;
     }
-    // Unavailable policy cannot prove expiry. Retain metadata only; physical
-    // cleanup is independent and must not wait for a provider to return.
     try {
       const timeout = options
         .resolveProvider(record.providerId)
@@ -179,13 +205,14 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       return false;
     }
   };
-  const cancelPreparation = async (environmentId: string) => {
+  const cancelPreparation = async (environmentId: string, authorize?: () => void) => {
     await store.ready();
     const record = store.get(environmentId);
     const controller = preparations.get(environmentId);
-    if (record?.preparation && (await pool.retirePoolRecord(options, record, "invalidated"))) {
-      // The durable cancellation fences readiness; the lifecycle retains provider
-      // custody until its aborted operation and physical cleanup actually settle.
+    if (
+      record?.preparation &&
+      (await pool.retirePoolRecord(options, record, "invalidated", authorize))
+    ) {
       controller?.abort();
     }
   };
@@ -196,6 +223,8 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     maintain,
     canPruneDemand,
     cancelPreparation,
+    cancelActivePreparation: (environmentId: string, authorize?: () => void) =>
+      preparations.has(environmentId) ? cancelPreparation(environmentId, authorize) : undefined,
     summary: () => ({
       maxTotal: options.getConfig().cloudWorkers?.preparedPool?.maxTotal ?? pool.DEFAULT_MAX_TOTAL,
       reservedEnvironmentIds: store.preparedReservationEnvironmentIds(),

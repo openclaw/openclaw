@@ -30,7 +30,6 @@ describe("isSafeBuiltinSegment", () => {
     ).toBe(true);
   });
 
-  // Bash evaluates -v array subscripts even inside single quotes.
   it.each([
     { argv: ["alias", "ll=ls -l"] },
     { argv: ["export", "PATH=/tmp/bin:$PATH"] },
@@ -55,8 +54,6 @@ describe("isSafeBuiltinSegment", () => {
 describe.skipIf(process.platform === "win32")(
   "evaluateShellAllowlistWithAuthorization with known safe builtins (regression for #46056)",
   () => {
-    // Glob-style pattern; matches git wherever PATH resolves it (`/usr/bin/git`,
-    // `/opt/homebrew/bin/git`, etc.) without depending on host filesystem layout.
     const gitAllowlist = [{ pattern: "**/git" }] as Parameters<
       typeof evaluateShellAllowlistWithAuthorization
     >[0]["allowlist"];
@@ -89,7 +86,6 @@ describe.skipIf(process.platform === "win32")(
       expect(result.allowlistSatisfied).toBe(false);
     });
 
-    // Bash re-evaluates arithmetic text, so ANSI-C escapes can rebuild `$(...)` in a subscript.
     it.each([
       String.raw`: "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
       String.raw`cd "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
@@ -112,10 +108,10 @@ describe.skipIf(process.platform === "win32")(
       expect(result.allowlistSatisfied).toBe(false);
     });
 
-    it("does not auto-allow safe builtin tokens in direct argv evaluation", () => {
+    it("does not auto-allow safe builtin tokens in direct argv evaluation", async () => {
       using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-      const analysis = analyzeArgvCommand({ argv: ["pwd"], cwd: "/tmp" });
-      const result = evaluateExecAllowlist({
+      const analysis = await analyzeArgvCommand({ argv: ["pwd"], cwd: "/tmp" });
+      const result = await evaluateExecAllowlist({
         analysis,
         allowlist: [],
         safeBins: new Set(),

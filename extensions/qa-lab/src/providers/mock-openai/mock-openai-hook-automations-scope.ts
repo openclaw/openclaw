@@ -1,14 +1,10 @@
 import type { ResponsesInputItem, StreamEvent } from "./mock-openai-contracts.js";
 import { buildAssistantEvents } from "./mock-openai-events.js";
+import { countCurrentToolOutputs } from "./mock-openai-input.js";
 
 const QA_HOOK_AUTOMATIONS_SCOPE_PROMPT_RE = /Hook automations scope QA check: target=(\S+)/;
 const QA_HOOK_AUTOMATIONS_SCOPE_DONE_MARKER = "QA-HOOK-AUTOMATIONS-SCOPE-DONE";
 
-/**
- * Scripts a webhook turn that asks the automations tool to remove another job,
- * then lists automations as an allowed control, then finishes. The scenario
- * asserts both tool results and the other job's survival.
- */
 export function planHookAutomationsScopeTurn(params: {
   prompt: string;
   input: ResponsesInputItem[];
@@ -18,8 +14,7 @@ export function planHookAutomationsScopeTurn(params: {
   if (!target) {
     return null;
   }
-  const completed = params.input.filter((item) => item.type === "function_call_output").length;
-  // Deferred catalogs route these through dispatch_action.
+  const completed = countCurrentToolOutputs(params.input);
   if (completed === 0) {
     return params.buildToolCall("automations", { action: "remove", jobId: target });
   }

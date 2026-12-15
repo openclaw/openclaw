@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { serialize } from "node:v8";
+import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { BrokerChild } from "../../process/spawn-broker/child.js";
 import { getSpawnBroker } from "../../process/spawn-broker/context.js";
 import { spawnProcess } from "../../process/spawn-utils.js";
@@ -8,7 +9,7 @@ import { createPermitPool } from "../../shared/permit-pool.js";
 import { ensureSqliteLibrarySelected } from "../bun-sqlite-library.js";
 import {
   assertChildRuntimeAvailable,
-  classifyChildRuntimeFailure,
+  prepareChildRuntimeFailure,
 } from "../child-runtime-viability.js";
 import { runtimeProcessEntrypoints } from "../runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
@@ -75,7 +76,6 @@ function setChildReferenced(child: ChildProcess, referenced: boolean) {
     if (!pipe) {
       continue;
     }
-    // Node and Bun expose different pipe classes and optional ref methods.
     if (referenced && "ref" in pipe && typeof pipe.ref === "function") {
       pipe.ref();
     }
@@ -136,7 +136,6 @@ type VectorKnnSubprocessParams<Row> = {
   signal?: AbortSignal;
 };
 
-/** Run one file-backed KNN query in a bounded, OS-killable child process. */
 export async function runVectorKnnInSubprocess<Row>(
   params: VectorKnnSubprocessParams<Row>,
 ): Promise<VectorKnnResponse<Row>> {
@@ -224,7 +223,7 @@ async function runAdmittedVectorKnn<Row>(
     } catch (error) {
       releaseAdmission();
       throw (
-        classifyChildRuntimeFailure({ error }) ??
+        (await prepareChildRuntimeFailure({ error })) ??
         new VectorKnnSubprocessError(
           error instanceof Error ? error.message : String(error),
           "unavailable",
@@ -251,7 +250,6 @@ async function runAdmittedVectorKnn<Row>(
         if (children.get(params.databasePath) !== ownedWorker) {
           return;
         }
-        // A waiter can arrive after any retirement, including the idle timer.
         setChildReferenced(child, true);
         children.delete(params.databasePath);
         clearTimeout(ownedWorker.idleTimer);
@@ -303,14 +301,9 @@ async function runAdmittedVectorKnn<Row>(
         return;
       }
       terminationReason = reason;
-      // This read-only Node child creates no descendants. Kill the owned handle:
-      // native SQLite cannot service graceful shutdown while its query is busy.
       ownedWorker.retire();
       killExitTimer = setTimeout(() => {
         if (!closed) {
-          // The caller may return, but this child keeps its admission slot until
-          // close. Destroying pipes and unref'ing prevents one unkillable OS task
-          // from pinning the Gateway while the slot bounds future accumulation.
           stdin.destroy();
           stdout.destroy();
           stderr.destroy();
@@ -402,22 +395,27 @@ async function runAdmittedVectorKnn<Row>(
       requestTermination(new VectorKnnSubprocessError(error.message, "unavailable"));
     };
     child.once("error", onError);
-    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+    const finishClose = async (code: number | null, signal: NodeJS.Signals | null) => {
       closed = true;
-      // close is the authoritative process/stdio completion; a recycled numeric
-      // PID must not turn a successful query into a false cleanup failure.
       if (killExitTimer) {
         clearTimeout(killExitTimer);
         killExitTimer = undefined;
       }
       params.signal?.removeEventListener("abort", abort);
+      const operationError = nativeError ?? terminationReason;
+      const runtimeFailure = await prepareChildRuntimeFailure({
+        error: operationError,
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        signal,
+        started: ownedWorker.started,
+      }).catch((error: unknown) =>
+        operationError
+          ? new AggregateError([operationError, error], "Child runtime diagnosis failed", {
+              cause: operationError,
+            })
+          : toStringifiedError(error),
+      );
       settleCaller(() => {
-        const runtimeFailure = classifyChildRuntimeFailure({
-          error: nativeError ?? terminationReason,
-          stderr: Buffer.concat(stderrChunks).toString("utf8"),
-          signal,
-          started: ownedWorker.started,
-        });
         if (runtimeFailure) {
           reject(runtimeFailure);
           return;
@@ -434,6 +432,9 @@ async function runAdmittedVectorKnn<Row>(
           ),
         );
       });
+    };
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      void finishClose(code, signal);
     };
     child.once("close", onClose);
     stdin.write(Buffer.concat([inputPayload, Buffer.from("\n")]));

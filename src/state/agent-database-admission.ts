@@ -25,7 +25,9 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { AgentDatabaseStartupPublicationError } from "./agent-database-admission-error.js";
+import { isSameOpenClawAgentDatabasePath } from "./openclaw-agent-db.paths.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
@@ -40,6 +42,7 @@ export type AgentDatabaseAdmissionRefusal = {
       code:
         | "agent-database-inspection-pending"
         | "agent-database-inspection-failed"
+        | "agent-database-held"
         | "agent-deletion";
       embeddedOwnerId?: undefined;
     }
@@ -60,7 +63,6 @@ export function createAgentDatabaseAdmissionErrorShape(
   };
 }
 
-// Refusals are public protocol objects. Keep inspection causes private to the admission owner.
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
@@ -71,11 +73,10 @@ const refusalsByState = new Map<
   string,
   {
     source: "startup" | "diagnostic";
-    refusals: ReadonlyMap<string, AgentDatabaseAdmissionRefusal>;
+    refusals: Map<string, AgentDatabaseAdmissionRefusal>;
   }
 >();
 
-// Attempts outlive native worker generations; failures use the existing admission refusal.
 const startupFtsRepairs = new Map<string, { statePath: string; message?: string }>();
 
 export function recordAgentDatabaseStartupFtsRepair(
@@ -109,7 +110,10 @@ const preparation = new AsyncLocalStorage<{
   workers: AsyncDisposableStack;
 }>();
 
-/** Startup owns isolated native workers until preparation settles, including failed admission. */
+export function runOutsideAgentDatabasePreparation<T>(run: () => T): T {
+  return preparation.exit(run);
+}
+
 export function retainAgentDatabaseStartupWorker(
   agentId: string,
   options: AdmissionOptions,
@@ -124,12 +128,10 @@ export function retainAgentDatabaseStartupWorker(
     return false;
   }
   scope.assertCurrent();
-  // Native owners retain closing generations; shutdown only stops this admission's wait.
   scope.workers.defer(() => racePromiseWithAbortSignal(close(), scope.signal));
   return true;
 }
 
-/** Only rejected work or known contention can replay; mixed cleanup failures stay terminal. */
 export function isAgentDatabasePreparationRetryable(error: unknown): boolean {
   return (
     !hasSqliteWorkerOutcomeUnknown(error) &&
@@ -146,7 +148,6 @@ export function createAgentDatabaseInspectionRefusal(params: {
   pending?: boolean;
   cause?: unknown;
 }): AgentDatabaseAdmissionRefusal {
-  // The worker retains these native codes when flattening its snapshot error.
   const candidateSnapshotCapacity =
     resolveUpdateRehearsalRoot(process.env) &&
     params.reason.includes("creating its private snapshot:") &&
@@ -204,7 +205,57 @@ export function createAgentDatabaseDeletionRefusal(
   };
 }
 
-/** Capture existing pending decisions; a later commit must never revoke their successors. */
+export function createAgentDatabaseHeldRefusal(
+  agentId: string,
+  paths: string[],
+): AgentDatabaseAdmissionRefusal {
+  return {
+    agentId,
+    paths,
+    code: "agent-database-held",
+    reason: `Agent ${agentId} database is held for explicit restoration.`,
+    repairHint:
+      "Run openclaw doctor --fix for restoration guidance, then restore the preserved store with agents add. Held databases are not live agents.",
+  };
+}
+
+export function releaseAgentDatabaseHeldAdmission(
+  paths: readonly string[],
+  options: AdmissionOptions = {},
+): void {
+  const owner = refusalsByState.get(stateKey(options));
+  if (!owner) {
+    return;
+  }
+  for (const [id, refusal] of owner.refusals) {
+    let changed = false;
+    const remaining = admissionRefusalParts(refusal).flatMap((part) => {
+      if (part.code !== "agent-database-held") {
+        return [part];
+      }
+      const kept = part.paths.filter(
+        (pathname) =>
+          !paths.some((released) => isSameOpenClawAgentDatabasePath(pathname, released)),
+      );
+      if (kept.length === part.paths.length) {
+        return [part];
+      }
+      changed = true;
+      return kept.length ? [{ ...part, paths: kept }] : [];
+    });
+    if (!changed) {
+      continue;
+    }
+    const merged = mergeAdmissionRefusals(remaining);
+    if (merged) {
+      owner.refusals.set(id, merged);
+    } else {
+      owner.refusals.delete(id);
+    }
+    sessionChanges.emit({ all: true, scope: { agentId: id, topology: true } });
+  }
+}
+
 export function captureAgentDatabasePreparationDeletionForIdentity(
   agentId: string,
   { identityKey, databasePath }: { identityKey: string; databasePath: string },
@@ -240,7 +291,6 @@ export function captureAgentDatabasePreparationDeletionForIdentity(
   };
 }
 
-/** Capture only the live preparation whose native command must report fresh journal facts. */
 export function captureAgentDatabasePreparationJournal(
   agentId: string,
   options: AdmissionOptions = {},
@@ -268,7 +318,6 @@ export function captureAgentDatabasePreparationJournal(
   };
 }
 
-/** Ownership is derived from the inspected file; missing or corrupt metadata keeps normal refusal. */
 export function inspectAgentDatabaseAdmission(params: {
   agentId: string;
   path: string;
@@ -298,7 +347,49 @@ export function canIsolateAgentDatabase(config: OpenClawConfig, agentId: string)
   );
 }
 
-/** Only a new admission pass replaces this boot's decisions; file edits never clear a live refusal. */
+function admissionRefusalParts(
+  refusal: AgentDatabaseAdmissionRefusal,
+): AgentDatabaseAdmissionRefusal[] {
+  const cause = refusalCauses.get(refusal);
+  return cause instanceof AggregateError &&
+    cause.errors.length > 0 &&
+    cause.errors.every(
+      (error) =>
+        error instanceof AgentDatabaseAdmissionError && error.refusal.agentId === refusal.agentId,
+    )
+    ? cause.errors.flatMap((error: AgentDatabaseAdmissionError) =>
+        admissionRefusalParts(error.refusal),
+      )
+    : [refusal];
+}
+
+function mergeAdmissionRefusals(
+  parts: readonly AgentDatabaseAdmissionRefusal[],
+): AgentDatabaseAdmissionRefusal | undefined {
+  if (parts.length < 2) {
+    return parts[0];
+  }
+  const primary =
+    parts.find((part) => part.code === "agent-database-ownership-mismatch") ??
+    parts.find(
+      (part) =>
+        part.code !== "agent-database-held" && part.code !== "agent-database-inspection-pending",
+    ) ??
+    parts.find((part) => part.code === "agent-database-held") ??
+    parts[0]!;
+  const merged = {
+    ...primary,
+    paths: [...new Set(parts.flatMap((part) => part.paths))],
+    reason: parts.map((part) => part.reason).join("\n"),
+    repairHint: parts.map((part) => part.repairHint).join("\n"),
+  };
+  refusalCauses.set(
+    merged,
+    new AggregateError(parts.map((part) => new AgentDatabaseAdmissionError(part))),
+  );
+  return merged;
+}
+
 export function recordAgentDatabaseAdmissions(
   refusals: readonly AgentDatabaseAdmissionRefusal[],
   options: AdmissionOptions & { source?: "startup" | "diagnostic" } = {},
@@ -315,22 +406,11 @@ export function recordAgentDatabaseAdmissions(
       continue;
     }
     const merged = previous
-      ? {
-          ...previous,
-          paths: [...new Set([...previous.paths, ...refusal.paths])],
-          reason: `${previous.reason}\n${refusal.reason}`,
-          repairHint: `${previous.repairHint}\n${refusal.repairHint}`,
-        }
+      ? mergeAdmissionRefusals([
+          ...admissionRefusalParts(previous),
+          ...admissionRefusalParts(refusal),
+        ])!
       : refusal;
-    if (previous) {
-      refusalCauses.set(
-        merged,
-        new AggregateError([
-          new AgentDatabaseAdmissionError(previous),
-          new AgentDatabaseAdmissionError(refusal),
-        ]),
-      );
-    }
     byAgent.set(refusal.agentId, merged);
   }
   refusalsByState.set(key, { source, refusals: byAgent });
@@ -344,14 +424,18 @@ export function readAgentDatabaseAdmissionRefusal(
   agentId: string,
   options: AdmissionOptions = {},
 ): AgentDatabaseAdmissionRefusal | undefined {
-  return readSelectedAgentDatabaseAdmissionRefusal(
-    stateKey(options),
-    normalizeAgentId(agentId),
-    agentId,
-  );
+  return readAgentDatabaseAdmissionRefusalForState(stateKey(options), agentId);
 }
 
-/** Read readiness never releases writable admission or certifies unchecked database pages. */
+export function bindAgentDatabaseAdmissionRefusalReader(options: AdmissionOptions) {
+  const key = stateKey(options);
+  return (agentId: string) => readAgentDatabaseAdmissionRefusalForState(key, agentId);
+}
+
+function readAgentDatabaseAdmissionRefusalForState(key: string, agentId: string) {
+  return readSelectedAgentDatabaseAdmissionRefusal(key, normalizeAgentId(agentId), agentId);
+}
+
 export function readAgentDatabaseReadAdmissionRefusal(
   agentId: string,
   options: AdmissionOptions = {},
@@ -379,14 +463,11 @@ function readSelectedAgentDatabaseReadAdmissionRefusal(
     try {
       admitted.assertCurrent();
       return undefined;
-    } catch {
-      // A retired owner or changed configuration must not retain read access.
-    }
+    } catch {}
   }
   return refusal;
 }
 
-/** The startup owner publishes only inspected schemas, and revokes them when its work settles. */
 export function publishPendingAgentDatabaseReadAdmission(
   refusal: AgentDatabaseAdmissionRefusal,
   options: AdmissionOptions & { paths: readonly string[]; assertCurrent: () => void },
@@ -420,7 +501,6 @@ export function publishPendingAgentDatabaseReadAdmission(
   };
 }
 
-/** Only an exact inspected physical path may bypass its pending writable preparation. */
 const noStartupReadAdmission = () => false;
 export let isAgentDatabaseStartupReadReady: typeof inspectAgentDatabaseStartupReadReady =
   noStartupReadAdmission;
@@ -440,7 +520,6 @@ function inspectAgentDatabaseStartupReadReady(
   return false;
 }
 
-/** Inspected files can serve snapshots while their writable integrity scan holds its turn. */
 export let runWithAgentDatabaseReadAdmissionTurn: typeof runWithInspectionReadAdmissionTurn =
   runWithSqliteDatabaseAdmissionTurn;
 
@@ -452,7 +531,6 @@ function runWithInspectionReadAdmissionTurn<T>(
   options: AdmissionOptions &
     import("../infra/sqlite-database-admission-turn.js").PreparedSqliteReadAdmission = {},
 ): Promise<T> {
-  // Unknown siblings and first creation retain their family ordering and native checks.
   const pendingPaths = refusalsByState.get(stateKey(options))?.refusals.size
     ? paths.filter((pathname) => !isAgentDatabaseStartupReadReady(pathname, options))
     : paths;
@@ -476,9 +554,15 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   access: "read" | "write" = "write",
 ): AgentDatabaseAdmissionRefusal | undefined {
   const refusal = refusalsByState.get(key)?.refusals.get(agentId);
+  if (
+    refusal?.code === "agent-database-held" &&
+    admissionRefusalParts(refusal).every((part) => part.code === "agent-database-held") &&
+    resolveAgentCreationClaimAgentId(agentId, key) === agentId
+  ) {
+    return undefined;
+  }
   const scope = preparation.getStore();
   if (scope && scope.key === key && scope.refusal.agentId === agentId) {
-    // Publication listeners inherit this scope; none may borrow writable admission.
     if (scope.access === "read" && (access === "write" || !scope.active)) {
       return refusal;
     }
@@ -493,7 +577,6 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   return refusal;
 }
 
-/** Preparation borrows only its own pending admission; public callers remain refused. */
 export async function preparePendingAgentDatabase(
   refusal: AgentDatabaseAdmissionRefusal,
   options: AdmissionOptions & { assertCurrent: () => void; signal?: AbortSignal },
@@ -503,7 +586,6 @@ export async function preparePendingAgentDatabase(
   sessionChanges.emit({ all: true, scope: { agentId: refusal.agentId, topology: true } });
 }
 
-/** Early publication and its descendants can inspect secrets/models, never write the database. */
 export async function preparePendingAgentDatabaseRead(
   refusal: AgentDatabaseAdmissionRefusal,
   options: AdmissionOptions & { assertCurrent: () => void },
@@ -597,7 +679,6 @@ export class AgentDatabaseAdmissionError extends Error {
   }
 }
 
-/** A proven owner mismatch needs operator action; unavailable inspections prove no mismatch. */
 export function isAgentDatabaseOwnershipMismatchError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(
     (candidate) =>
@@ -613,7 +694,6 @@ export function assertAgentDatabaseAdmitted(agentId: string, options: AdmissionO
   }
 }
 
-/** Capture only the selector; refusal decisions and the caller's preparation remain live. */
 export function captureAgentDatabaseAdmission(
   agentId: string,
   options: AdmissionOptions & { access?: "read" | "write" } = {},
@@ -631,7 +711,6 @@ export function captureAgentDatabaseAdmission(
   };
 }
 
-/** Standalone diagnostics derive the same facts without borrowing another process's decision. */
 export async function evaluateAgentDatabaseAdmissions(
   config: OpenClawConfig,
   options: AdmissionOptions = {},

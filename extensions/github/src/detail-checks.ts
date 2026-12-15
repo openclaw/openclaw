@@ -90,9 +90,6 @@ function parsePage(page: JsonPage, commit: string, kind: "runs" | "statuses"): C
     }
     const id = count(entry.id);
     const name = requiredString(entry, kind === "runs" ? "name" : "context");
-    // GitHub's latest filter owns run selection. Different workflows can share
-    // an app/name, so only repeated run IDs denote the same check. Legacy
-    // statuses instead have explicitly case-insensitive context identities.
     const key = kind === "runs" ? String(id) : name.toLowerCase();
     if ((latest.get(key)?.id ?? -1) >= id) {
       continue;
@@ -134,8 +131,6 @@ export async function fetchPullChecks(
   const items: Check[] = [];
   let total = 0;
   let truncated = false;
-  // Two bounded pages, no per-job reads or pagination. Sequential
-  // dispatch lets the existing API cooldown stop a second request on exhaustion.
   for (const kind of ["runs", "statuses"] as const) {
     try {
       const suffix = kind === "runs" ? "/check-runs?filter=latest&per_page=" : "/status?per_page=";
@@ -144,7 +139,6 @@ export async function fetchPullChecks(
       total += page.total;
       truncated ||= page.truncated;
     } catch {
-      // Optional CI must not hide the PR body or disclose transport diagnostics.
       truncated = true;
     }
   }
@@ -154,8 +148,6 @@ export async function fetchPullChecks(
   for (const item of items) {
     counts[item.state] += 1;
   }
-  // Known failures outrank pending work; incomplete data can never imply success.
-  // Empty complete responses are neutral, not GitHub's legacy empty "pending".
   const state = counts.failure
     ? "failure"
     : counts.pending
@@ -169,7 +161,7 @@ export async function fetchPullChecks(
     [
       truncated ? (items.length ? "Checks incomplete" : "Checks unavailable") : undefined,
       counts.failure ? counts.failure + " failed" : undefined,
-      counts.pending ? counts.pending + " pending" : undefined,
+      counts.pending ? counts.pending + " in progress" : undefined,
       counts.success ? counts.success + " passed" : undefined,
       counts.neutral ? counts.neutral + " skipped or neutral" : undefined,
     ]

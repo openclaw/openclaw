@@ -10,10 +10,6 @@ import type {
 import type { SessionsListParams } from "../../../packages/gateway-protocol/src/schema/sessions.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import {
-  connectGatewayClient,
-  disconnectGatewayClient,
-} from "../../../src/gateway/test-helpers.e2e.ts";
-import {
   ensureGatewayOwnerProfile,
   ensureProfileForEmail,
 } from "../../../src/state/user-profiles.ts";
@@ -27,6 +23,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { chooseSidebarOwner } from "./sidebar-session-menu.test-support.ts";
 
@@ -118,17 +115,12 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("applies real row events in the page and sidebar without periodic list reads", async () => {
+  it("applies real row events in the page and sidebar without periodic list reads", async (ctx) => {
     if (!instance) {
       throw new Error("Gateway fixture is not running");
     }
     const owner = instance;
-    const emitter = await connectGatewayClient({
-      url: owner.url,
-      token: owner.gatewayToken,
-      role: "operator",
-      scopes: ["operator.admin", "operator.read", "operator.write"],
-    });
+    const emitter = await connectChatGateway(owner, ctx.signal);
     const key = "agent:main:rate-proof";
     const otherKey = "agent:research:rate-proof";
     const foreignKey = "agent:main:foreign-owner-rate-proof";
@@ -137,7 +129,6 @@ suite.define(() => {
         ["main", key],
         ["research", otherKey],
       ] as const) {
-        // Missing parents prevent snapshot certification and force authoritative reads.
         await emitter.request("sessions.create", { agentId, key: `agent:${agentId}:main` });
         await emitter.request("sessions.create", {
           agentId,
@@ -181,20 +172,35 @@ suite.define(() => {
         const sidebar = page.locator("openclaw-app-sidebar");
         const selected = sidebar.locator(`[data-session-key="${key}"]`);
         await roster.getByText("Initial rate proof", { exact: true }).first().waitFor();
-        // Rows can render before the owner-filtered and child startup reads finish.
+        const readStatus = (request: (typeof lists)[number] | undefined) => ({
+          present: request !== undefined,
+          acknowledged: request !== undefined && responses.has(request.id),
+        });
+        await expect
+          .poll(() => ({
+            allOwners: readStatus(
+              lists.find(
+                ({ params }) =>
+                  params.source === "sidebar" &&
+                  params.ownerId === undefined &&
+                  params.involvingMe === undefined &&
+                  params.spawnedBy === undefined,
+              ),
+            ),
+          }))
+          .toEqual({
+            allOwners: { present: true, acknowledged: true },
+          });
+        await chooseSidebarOwner(page, "owner:" + viewerId);
         await expect
           .poll(() =>
-            [
+            readStatus(
               lists.find(
                 ({ params }) => params.source === "sidebar" && params.ownerId === viewerId,
               ),
-              lists.find(
-                ({ params }) =>
-                  params.source === "sidebar" && params.spawnedBy === "agent:main:main",
-              ),
-            ].every((request) => request !== undefined && responses.has(request.id)),
+            ),
           )
-          .toBe(true);
+          .toEqual({ present: true, acknowledged: true });
         await selected.waitFor();
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
         expect(
@@ -206,7 +212,6 @@ suite.define(() => {
           labels.add(label);
         });
         await evaluateControlUiContext(page, (context) => {
-          // Register after app consumers so receipt also proves their debounce was armed.
           context.gateway.subscribeEvents((event) => {
             const payload = event.payload as { session?: { label?: string } } | undefined;
             if (event.event === "sessions.changed" && typeof payload?.session?.label === "string") {
@@ -220,7 +225,6 @@ suite.define(() => {
           Math.random = () => 0;
         });
         const eventRenderMs = 20;
-        // Await real delivery, not patch's ACK; only the browser clock is virtual.
         const patch = async (sessionKey: string, label: string) => {
           await emitter.request("sessions.patch", { key: sessionKey, label });
           await expect.poll(() => labels.has(label)).toBe(true);
@@ -246,7 +250,6 @@ suite.define(() => {
         expect(lists).toEqual(before);
         await roster.getByText("Trailing rate update 2", { exact: true }).waitFor();
         await expect.poll(() => selected.textContent()).toContain("Trailing rate update 2");
-        // Counts belong to Online; opening it must still fetch them on demand.
         await page.clock.resume();
         await sidebar.locator('[data-navigation-view="online"]').click();
         await expect
@@ -257,17 +260,15 @@ suite.define(() => {
           )
           .toBe(true);
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
-        await sidebar.locator('[data-navigation-view="sessions"]').click();
+        await page.goBack();
         await selected.waitFor();
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
         await pauseVirtualClock(page);
         const beforeOther = lists.length;
         await patch(otherKey, "Unrelated rate update");
         await page.clock.runFor(15_000);
-        // A changed row in another agent cannot invalidate this page's window.
         const afterOther = lists.slice(beforeOther);
         expect(afterOther).toEqual([]);
-        // A relevant successor proves the quiet interval did not retire the subscription.
         await patch(key, "Relevant after unrelated");
         await page.clock.runFor(5_000);
         expect(lists.slice(beforeOther)).toEqual([]);
@@ -362,7 +363,7 @@ suite.define(() => {
         );
       });
     } finally {
-      await disconnectGatewayClient(emitter);
+      await emitter.stopAndWait();
     }
   });
 });

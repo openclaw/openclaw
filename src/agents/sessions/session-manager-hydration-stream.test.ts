@@ -6,12 +6,13 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/pro
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { readPreparedSessionCompactionInWorker } from "../../config/sessions/session-compaction-prepared.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import {
   historyLane,
-  targetDiscoveryLane,
+  sessionStoreLane,
 } from "../../config/sessions/session-transcript-worker-resources.js";
 import * as sqliteAdmission from "../../infra/sqlite-database-admission.js";
 import { snapshotSqliteReaderMetrics } from "../../infra/sqlite-reader-metrics.js";
@@ -31,9 +32,65 @@ import {
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager, type SessionMessageEntry } from "./session-manager.js";
 
+it("preflights captured rows through the worker without hydrating history on the host", () =>
+  withOpenClawTestState({ label: "prepared-compaction-worker" }, async (state) => {
+    const target = makeTarget(state, "prepared-compaction");
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const source = await SessionManager.openAsync(target);
+    for (let index = 0; index < 20; index += 1) {
+      await source.appendMessageAsync(
+        makeUserMessage(index === 1 ? "漢字 source ".repeat(15_000) : "Request " + index, index),
+      );
+    }
+    const before = source.getPersistedEntries();
+    const operations: string[] = [];
+    const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
+      const run = pool.run.bind(pool);
+      return vi.spyOn(pool, "run").mockImplementation((input, options) =>
+        run(async () => {
+          const request = typeof input === "function" ? await input() : input;
+          if (request.kind === "compaction-preparation") {
+            operations.push(request.operation.kind);
+          }
+          return request;
+        }, options),
+      );
+    });
+    try {
+      const preflight = await readPreparedSessionCompactionInWorker(target, { kind: "preflight" });
+      if (preflight.status !== "preflight") {
+        throw new Error("Expected native preflight");
+      }
+      expect(preflight.reads.extractedRows).toBe(before.length);
+      expect(operations).toEqual(["preflight"]);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  }));
+
 function makeTarget(state: OpenClawTestState, sessionId: string) {
   return sessionScope(path.join(state.agentDir("main"), "openclaw-agent.sqlite"), sessionId);
 }
+
+it("gives concurrent compaction readers independent transcript payloads", () =>
+  withOpenClawTestState({ label: "compaction-hydration-ownership" }, async (state) => {
+    const target = makeTarget(state, "compaction-hydration");
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const source = await SessionManager.openAsync(target);
+    await source.appendMessageAsync(makeUserMessage("original", 1));
+    const reader = prepareSessionTranscriptHydration(target, { compaction: true });
+    const [left, right] = await Promise.all([reader.read(), reader.read()]);
+    const original = source.getPersistedEntries();
+    expect(left.snapshot.events).toEqual(original);
+    expect(right.snapshot.events).toEqual(original);
+    const event = left.snapshot.events.find((entry) => isRecord(entry) && entry.type === "message");
+    if (!isRecord(event) || !isRecord(event.message)) {
+      throw new Error("Expected a decoded message");
+    }
+    expect(Reflect.set(event.message, "content", "private edit")).toBe(true);
+    expect(right.snapshot.events).toEqual(original);
+    expect((await reader.read()).snapshot.events).toEqual(original);
+  }));
 
 it("preserves deferred and interleaved hydration callers through real worker reads", () =>
   withOpenClawTestState({ label: "hydration-callers" }, async (state) => {
@@ -45,7 +102,7 @@ it("preserves deferred and interleaved hydration callers through real worker rea
       new Map(snapshotSqliteReaderMetrics().map(({ operation, count }) => [operation, count]));
     const before = counts();
     const callers: Array<string | undefined> = [];
-    const spies = [historyLane, targetDiscoveryLane].map(({ pool }) => {
+    const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
       const run = pool.run.bind(pool);
       return vi.spyOn(pool, "run").mockImplementation((input, options) =>
         run(async () => {
@@ -81,7 +138,6 @@ it("preserves deferred and interleaved hydration callers through real worker rea
       "preview",
       "session-manager",
     ]);
-    // Physical reader counters are available only through Linux procfs.
     if (process.platform === "linux") {
       await expect
         .poll(() => {
@@ -156,7 +212,6 @@ for (const cancelled of ["leader", "follower"] as const) {
           expect(dispatches).toBe(1);
           const refused = expect(pending[index]).rejects.toBe(reason);
           controllers[index]!.abort(reason);
-          // Cancellation must settle while the shared transport remains held.
           await withinTest(refused, signal);
           release.resolve();
           const survivor = await withinTest(pending[1 - index]!, signal);
@@ -192,7 +247,6 @@ async function seedTranscript(state: OpenClawTestState) {
   const target = makeTarget(state, "streamed-hydration");
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
   const source = SessionManager.open(target, "/stored");
-  // Three-byte characters cross the transport's binary frame boundaries.
   const text = "漢".repeat(400_000);
   ["first complete message", text, text, "last complete message"].forEach((content, index) =>
     source.appendMessage(makeUserMessage(content, index + 1)),
@@ -268,8 +322,7 @@ it("rejects a persisted quarantine through the history worker without retargetin
       reason,
     });
     const { manager, before } = retainedManager(2);
-    // The closed database makes this a cold read, which runs on the target-discovery lane.
-    const dispatch = vi.spyOn(targetDiscoveryLane.pool, "run");
+    const dispatch = vi.spyOn(sessionStoreLane.pool, "run");
     try {
       const failure = await manager.setSessionTargetAsync(target).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
@@ -283,7 +336,7 @@ it("rejects a persisted quarantine through the history worker without retargetin
         error: { kind: "read-error" },
       });
       expect(managerView(manager)).toEqual(before);
-      expect(targetDiscoveryLane.pool.getSnapshot()).toMatchObject({
+      expect(sessionStoreLane.pool.getSnapshot()).toMatchObject({
         activeTasks: 0,
         pendingTasks: 0,
       });
@@ -370,8 +423,6 @@ it("hydrates one complete UTF-8 snapshot while a writer replaces rows between ch
             ? Object.assign(entry, { id: target.sessionId })
             : entry,
         );
-      // The hot fixture writer must not queue cold preflight on the history worker
-      // whose snapshot this test deliberately holds until the write completes.
       expect(replaceTranscriptEventsSync(target, replacementEntries)).toBe(true);
       gate.release();
       const hydrated = await pending;
@@ -398,7 +449,6 @@ it.each([
     const { target, entries } = await seedTranscript(state);
     if (corrupt !== undefined) {
       const database = openOpenClawAgentDatabase({ agentId: "main", path: target.storePath });
-      // Corrupt only the final fixture row after its canonical write has settled.
       database.db
         .prepare(
           `UPDATE transcript_events SET event_json = ?, event_zstd = NULL,

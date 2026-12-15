@@ -5,9 +5,18 @@ import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
+import { sessionAccessRowForBatch } from "../lib/session-method-access.ts";
 import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import { customSnoozeStorageKey, rememberCustomSnooze } from "../lib/sessions/custom-snooze.ts";
-import { resolveUiSessionRowAgentId, isSubagentSessionKey } from "../lib/sessions/session-key.ts";
+import { fetchPagedSessionRows } from "../lib/sessions/paged-session-rows.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiSessionNavigationParentKey,
+  resolveUiSessionRowAgentId,
+  isSubagentSessionKey,
+} from "../lib/sessions/session-key.ts";
+import { isRejectedSessionMutation } from "../lib/sessions/session-mutation-operations.runtime.ts";
+import { requestSessionListParams } from "../lib/sessions/session-requests.ts";
 import { formatSessionSnoozeWakeTime } from "../lib/sessions/session-snooze.ts";
 import { showToast } from "../lib/toast.ts";
 import { startSidebarArchiveExit } from "./app-sidebar-archive-exit.ts";
@@ -17,10 +26,11 @@ import { holdArchive } from "./session-archive-hold.ts";
 import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
-} from "./session-automation-confirm.ts";
+} from "./session-automation-confirm.tsx";
 import { isSessionMutationScopeCurrent } from "./session-mutation-scope.ts";
 import {
   patchSessionRows,
+  requireSessionMutationAccess,
   type SessionActionHost,
   type SessionActionRow,
 } from "./session-organizer-batch-mutations.ts";
@@ -60,16 +70,192 @@ export async function promoteSession(
   host: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
+  previewSidebarRoot?: boolean,
+  onRefused?: () => void,
 ) {
   const result = await patchSession(host, session, { sidebarRoot: true }, scope, {
     sessionScope: true,
+    previewSidebarRoot,
+    handleError(error) {
+      if (previewSidebarRoot && isRejectedSessionMutation(error)) {
+        onRefused?.();
+      }
+      return false;
+    },
   });
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({ severity: "success", message: t("sessionsView.sessionMovedToTopLevel") });
   }
 }
 
-/** Discover descendants only for hinted parents; leaf archives keep their existing fast path. */
+type ArchiveTreeRow = {
+  row: GatewaySessionRow;
+  ancestors: readonly GatewaySessionRow[];
+};
+
+async function collectArchiveTree(
+  roots: readonly GatewaySessionRow[],
+  scope: SidebarSessionMutationScope,
+  isCurrent: () => boolean,
+): Promise<ArchiveTreeRow[] | null> {
+  const rows: ArchiveTreeRow[] = [];
+  const visited = new Set<string>();
+  const pending: ArchiveTreeRow[] = roots.map((row) => ({ row, ancestors: [] }));
+  for (const entry of pending) {
+    const { row, ancestors } = entry;
+    if (visited.has(row.key)) {
+      continue;
+    }
+    const persistent = !isSubagentSessionKey(row.key);
+    if (
+      row.archived ||
+      (persistent && ancestors.length > 0 && (row.sidebarRoot || row.category?.trim()))
+    ) {
+      continue;
+    }
+    visited.add(row.key);
+    if (persistent) {
+      rows.push(entry);
+    }
+    if (!row.childSessions?.length) {
+      continue;
+    }
+    const children = await fetchChildSessionRows({
+      sessions: scope.sessions,
+      parentKey: row.key,
+      isCurrent,
+    });
+    if (!children || !isCurrent()) {
+      return null;
+    }
+    const nextAncestors = persistent ? [row, ...ancestors] : ancestors;
+    for (const child of children) {
+      if (
+        areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(child) ?? row.key, row.key)
+      ) {
+        pending.push({ row: child, ancestors: nextAncestors });
+      }
+    }
+  }
+  if (!isCurrent()) {
+    return null;
+  }
+  if (rows.some(({ row }) => !row.sessionId)) {
+    throw new Error(t("sessionsView.archiveTreeChanged"));
+  }
+  return rows;
+}
+
+function archiveTreeTargets(
+  tree: readonly ArchiveTreeRow[],
+  scope: SidebarSessionMutationScope,
+): SessionActionRow[] {
+  return tree.toReversed().map(({ row, ancestors }) => ({
+    key: row.key,
+    agentId: row.agentId,
+    sessionId: row.sessionId,
+    sharingRole: row.sharingRole,
+    label: resolveSessionDisplayName(row.key, row),
+    pinned: row.pinned === true,
+    archived: row.archived,
+    category: row.category,
+    active: hasActiveArchiveWork(row),
+    hasAutomation: row.hasAutomation,
+    archiveGuard: {
+      expectedSidebarRoot: row.sidebarRoot === true,
+      expectedCategory: row.category ?? null,
+      expectedArchived: false,
+      ...(ancestors.length > 0
+        ? {
+            expectedSidebarAncestors: ancestors.map((ancestor) => ({
+              key: ancestor.key,
+              agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
+              expectedSessionId: ancestor.sessionId!,
+              expectedSidebarRoot: ancestor.sidebarRoot === true,
+              expectedCategory: ancestor.category ?? null,
+            })),
+          }
+        : {}),
+    },
+  }));
+}
+
+export async function archiveSessionGroupWithUndo(
+  host: SessionActionHost,
+  group: string,
+  scope: SidebarSessionMutationScope,
+): Promise<void> {
+  const isCurrent = () => host.sessionData.isSessionMutationScopeCurrent(scope);
+  if (!isCurrent()) {
+    return;
+  }
+  const listError = t("sessionsView.archiveGroupListFailed");
+  const roots = await fetchPagedSessionRows({
+    list: (offset) =>
+      requestSessionListParams(
+        scope.client,
+        { source: "sidebar", group, archived: false, excludeSubagents: true, limit: 100, offset },
+        isCurrent,
+        { signal: scope.signal },
+      ),
+    isCurrent,
+    missingResultError: listError,
+    stalledPaginationError: listError,
+    incompletePaginationError: listError,
+  });
+  if (!roots) {
+    return;
+  }
+  const tree = await collectArchiveTree(
+    roots.filter((row) => row.category === group),
+    scope,
+    isCurrent,
+  );
+  if (!tree) {
+    return;
+  }
+  const rows = archiveTreeTargets(tree, scope).filter(
+    (row) => !scope.sessions.archiveVisibility(row.key),
+  );
+  if (rows.length === 0) {
+    showToast({ severity: "info", message: t("sessionsView.archiveGroupEmpty") });
+    return;
+  }
+  if (
+    !requireSessionMutationAccess(host, scope, {
+      method: "sessions.patchMany",
+      params: { patch: { archived: true } },
+      sessionScope: true,
+      session: sessionAccessRowForBatch(rows),
+    })
+  ) {
+    return;
+  }
+  const count = String(rows.length);
+  const confirmLabel = t("sessionsView.archiveAllSessions", { count });
+  const options = {
+    title: t("sessionsView.archiveGroupPrompt"),
+    message:
+      (rows.length === 1
+        ? t("sessionsView.archiveGroupSessionOne")
+        : t("sessionsView.archiveGroupSessionOther", { count })) +
+      (rows.some((row) => row.active) ? "\n\n" + t("sessionsView.archiveRunningSessions") : ""),
+    confirmLabel,
+    signal: scope.signal,
+  };
+  const confirmed = await confirmWithBoundAutomations(
+    archiveAutomationRequest(rows, scope),
+    (notice) =>
+      showConfirmDialog(
+        notice ? { ...withBoundAutomationNotice(options, notice), confirmLabel } : options,
+      ),
+    Boolean,
+  );
+  if (confirmed) {
+    archiveConfirmedSessionsWithUndo(host, rows, scope);
+  }
+}
+
 export async function confirmSessionArchive(
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
@@ -79,8 +265,6 @@ export async function confirmSessionArchive(
     return null;
   }
   if (session.hasArchiveDescendants && scope.gateway.snapshot.phase !== "connected") {
-    // Complete subtree discovery requires live reads. Offline intent targets
-    // only the selected row, with the same explicit nested-session warning.
     const options = {
       title: t("sessionsView.archiveSessionTitle"),
       message:
@@ -113,81 +297,13 @@ export async function confirmSessionArchive(
     if (isSubagentSessionKey(root.key)) {
       throw new Error(t("sessionsView.archiveTreeRootRequired"));
     }
-    // A tree action snapshots complete child windows, never just expanded sidebar rows.
-    const rows: GatewaySessionRow[] = [];
-    const ancestorsByKey = new Map<string, readonly GatewaySessionRow[]>();
-    const visited = new Set<string>();
-    const pending: Array<{ row: GatewaySessionRow; ancestors: readonly GatewaySessionRow[] }> = [
-      { row: root, ancestors: [] },
-    ];
-    while (pending.length > 0) {
-      const { row, ancestors } = pending.shift()!;
-      if (visited.has(row.key)) {
-        continue;
-      }
-      visited.add(row.key);
-      const persistent = !isSubagentSessionKey(row.key);
-      if (
-        row.archived ||
-        (persistent && row !== root && (row.sidebarRoot || row.category?.trim()))
-      ) {
-        continue;
-      }
-      if (persistent) {
-        rows.push(row);
-        ancestorsByKey.set(row.key, ancestors);
-      }
-      const children = await fetchChildSessionRows({
-        sessions: scope.sessions,
-        parentKey: row.key,
-        isCurrent,
-      });
-      if (!isCurrent() || children === null) {
-        return null;
-      }
-      const nextAncestors = persistent ? [row, ...ancestors] : ancestors;
-      pending.push(...children.map((child) => ({ row: child, ancestors: nextAncestors })));
-    }
-    if (!isCurrent()) {
+    const tree = await collectArchiveTree([root], scope, isCurrent);
+    if (!tree) {
       return null;
     }
-    if (rows.some((row) => !row.sessionId)) {
-      throw new Error(t("sessionsView.archiveTreeChanged"));
-    }
-    if (rows.length > 1) {
-      // Descendants settle before their ancestors, which must remain unarchived.
-      const guardedRows: SessionActionRow[] = rows.toReversed().map((row) => ({
-        key: row.key,
-        agentId: row.agentId,
-        sessionId: row.sessionId,
-        sharingRole: row.sharingRole,
-        label: resolveSessionDisplayName(row.key, row),
-        pinned: row.pinned === true,
-        archived: row.archived,
-        category: row.category,
-        active: row.key === session.key && session.active,
-        archiveGuard: {
-          expectedSidebarRoot: row.sidebarRoot === true,
-          expectedCategory: row.category ?? null,
-          expectedArchived: false,
-          expectedSidebarAncestors: (ancestorsByKey.get(row.key) ?? []).map((ancestor) => {
-            if (!ancestor.sessionId) {
-              throw new Error(t("sessionsView.archiveTreeChanged"));
-            }
-            return {
-              key: ancestor.key,
-              agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
-              expectedSessionId: ancestor.sessionId,
-              expectedSidebarRoot: ancestor.sidebarRoot === true,
-              expectedCategory: ancestor.category ?? null,
-            };
-          }),
-        },
-      }));
-      // Only direct children move to the top level; deeper sessions stay under them.
-      const directChildCount = rows.filter(
-        (row) => ancestorsByKey.get(row.key)?.length === 1,
-      ).length;
+    if (tree.length > 1) {
+      const guardedRows = archiveTreeTargets(tree, scope);
+      const directChildCount = tree.filter(({ ancestors }) => ancestors.length === 1).length;
       const options = {
         title: t("sessionsView.archiveSessionTitle"),
         message:
@@ -197,23 +313,16 @@ export async function confirmSessionArchive(
               : "sessionsView.archiveSessionNestedOther",
             { count: String(directChildCount), session: session.label },
           ) +
-          (rows.some(hasActiveArchiveWork)
+          (guardedRows.some((row) => row.active)
             ? "\n\n" + t("sessionsView.archiveRunningSessions")
             : ""),
-        confirmLabel: t("sessionsView.archiveAllSessions", { count: String(rows.length) }),
+        confirmLabel: t("sessionsView.archiveAllSessions", { count: String(guardedRows.length) }),
         alternativeLabel: t("sessionsView.archiveThisSession"),
         groupChoicesOnMobile: true,
         signal: scope.signal,
       };
-      // The tree choice keeps its own labels; only bound conversations that end up archived pause.
-      const automationTargets = rows.map((row) => ({
-        key: row.key,
-        agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
-        label: resolveSessionDisplayName(row.key, row),
-        hasAutomation: row.hasAutomation,
-      }));
       const choice = await confirmWithBoundAutomations(
-        archiveAutomationRequest(automationTargets, scope),
+        archiveAutomationRequest(guardedRows, scope),
         (notice) =>
           showConfirmChoiceDialog(
             notice
@@ -286,7 +395,6 @@ export async function confirmRunningSessionsArchive(
       : t("sessionsView.archiveSessionCount", { count: String(sessions.length) }),
     signal: scope.signal,
   };
-  // Leaf and batch archives confirm only for active work or bound automations.
   return confirmWithBoundAutomations(
     archiveAutomationRequest(sessions, scope),
     (notice) =>
@@ -339,11 +447,10 @@ export async function archiveSessionsWithUndo(
     return;
   }
   if (await confirmRunningSessionsArchive(rows, scope)) {
-    archiveConfirmedSessionsWithUndo(host, rows, scope);
+    return archiveConfirmedSessionsWithUndo(host, rows, scope);
   }
 }
 
-/** Hides confirmed rows now and archives them when their Undo window closes. */
 export function archiveConfirmedSessionsWithUndo(
   host: SessionActionHost,
   rows: readonly SessionActionRow[],
@@ -353,15 +460,13 @@ export function archiveConfirmedSessionsWithUndo(
   if (rows.length === 0 || !host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
   }
-  // The commit outlives the initiating pane; online work stays connection-scoped and
-  // offline work follows its recovery owner.
   const outcomeHost = sessionUndoHost(host, scope);
-  const stopExit = exitFrom ? startSidebarArchiveExit(exitFrom) : undefined;
+  const exit = exitFrom ? startSidebarArchiveExit(exitFrom) : undefined;
   const pending = rows.flatMap((row) => {
     const finish = scope.sessions.beginArchive(row.key, row.sessionId);
     return finish ? [{ row, finish }] : [];
   });
-  stopExit?.();
+  exit?.finishObserving();
   if (pending.length === 0) {
     return;
   }
@@ -377,6 +482,7 @@ export function archiveConfirmedSessionsWithUndo(
           }),
     publishError: (error) => outcomeHost.sessionData.publishSessionMutationError(scope, error),
     release: () => {
+      exit?.cancel();
       for (const { finish } of pending) {
         finish();
       }
@@ -385,14 +491,6 @@ export function archiveConfirmedSessionsWithUndo(
   return "completed";
 }
 
-/**
- * Archive is a deferred commit. The rows are already hidden; the toast holds the
- * request until its Undo window closes, so Undo only releases local state and the
- * rows return instantly. Every other toast ending (timeout, close, replacement)
- * commits, and so does leaving the page. Accepted edge: a reconnect inside the
- * window, or a page close that loses the final request, leaves the session
- * unarchived and it simply reappears.
- */
 function holdArchiveForUndo(archive: {
   keys: readonly string[];
   commit: () => Promise<unknown>;
@@ -410,12 +508,10 @@ function holdArchiveForUndo(archive: {
       settled = true;
       unhold();
       if (!commit) {
-        // Undo can come from the session's own banner; retire the notice too.
         toast.abort();
         archive.release();
         return;
       }
-      // Keep the rows hidden until the archive confirms or fails.
       void archive.commit().catch(archive.publishError).finally(archive.release);
     },
   };
@@ -442,8 +538,6 @@ function captureSessionUndoCurrent(scope: SidebarSessionMutationScope): () => bo
   if (connection) {
     return () => scope.sessions.isConnectionScopeCurrent(connection);
   }
-  // Offline Undo follows the admitted recovery owner across reconnect, not the pane's
-  // retired confirmation epoch. The session owner still authorizes each write.
   const owner = gatewayPresentationScope(scope.gateway).key;
   return () =>
     scope.allowDeferred === true &&
@@ -455,8 +549,6 @@ function sessionUndoHost(
   host: SessionActionHost,
   scope: SidebarSessionMutationScope,
 ): SessionActionHost {
-  // The toast outlives its originating pane; captured row IDs still fence
-  // replacement conversations when its write runs.
   const isCurrent = captureSessionUndoCurrent(scope);
   return {
     pruneSidebarSessionEntry: (key) => host.pruneSidebarSessionEntry(key),

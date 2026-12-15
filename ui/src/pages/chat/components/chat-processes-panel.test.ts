@@ -32,6 +32,19 @@ function process(overrides: Partial<SessionsProcessesListResult["processes"][num
   };
 }
 
+function processDetails(sessionKey: string) {
+  const details = document.createElement("openclaw-chat-details-session");
+  details.props = {
+    sessionKey,
+    currentAgentId: "main",
+    selectedSession: undefined,
+    messages: [],
+    onOpenProcesses: () => {},
+  };
+  details.presented = true;
+  return details;
+}
+
 function mountProcesses(
   request: Parameters<typeof createTestGatewayClient>[0],
   methods = ["sessions.processes.list", "sessions.processes.stop"],
@@ -51,17 +64,12 @@ function mountProcesses(
     provider.append(element);
     document.body.append(provider);
   };
-  function mountDetails(panel: HTMLElementTagNameMap["openclaw-chat-processes-panel"]) {
-    const details = document.createElement("openclaw-chat-details-session");
-    details.props = {
-      sessionKey: panel.sessionKey,
-      currentAgentId: "main",
-      selectedSession: undefined,
-      messages: [],
-      onOpenProcesses: () => {},
-    };
-    details.presented = true;
-    details.desktop = true;
+  function mountDetails(
+    panel: HTMLElementTagNameMap["openclaw-chat-processes-panel"],
+    desktop = true,
+  ) {
+    const details = processDetails(panel.sessionKey);
+    details.desktop = desktop;
     const surfaces = document.createElement("div");
     surfaces.append(panel, details);
     mount(surfaces);
@@ -81,7 +89,10 @@ async function settle(element: { updateComplete: Promise<unknown> }, ms: number)
 
 it.each([false, true])("distinguishes retired vs unlisted (truncated: %s)", async (truncated) => {
   let result: SessionsProcessesListResult = { ...completeList, processes: [process()] };
-  const { connection, mount } = mountProcesses(() => result);
+  const refresh = createDeferred<SessionsProcessesListResult>();
+  let holdRefresh = false;
+  const { connection, mount } = mountProcesses(() => (holdRefresh ? refresh.promise : result));
+  onTestFinished(() => refresh.resolve(result));
   const panel = document.createElement("openclaw-chat-processes-panel");
   panel.sessionKey = "agent:main:parent";
   mount(panel);
@@ -115,11 +126,70 @@ it.each([false, true])("distinguishes retired vs unlisted (truncated: %s)", asyn
   if (truncated) {
     expect(panel.textContent).not.toContain("no longer retained");
   }
+  const empty = panel.querySelector(".chat-processes__detail .chat-processes__empty");
+  holdRefresh = true;
+  connection.publishEvent("sessions.processes.changed", {
+    sessionKey: panel.sessionKey,
+    agentId: "main",
+  });
+  await settle(panel, 0);
+  expect(panel.querySelector(".chat-processes__detail .chat-processes__empty")).toBe(empty);
+  expect(panel.querySelector('[aria-label="Loading…"]')).toBeNull();
+  refresh.resolve(result);
+  await settle(panel, 0);
   panel.querySelector<HTMLButtonElement>('button[aria-label="Back to processes"]')!.click();
   await panel.updateComplete;
   expect(panel.querySelector(".chat-processes__list")?.textContent).toContain("No processes");
   expect(panel.querySelector(".chat-processes__list .empty-state__icon svg")).not.toBeNull();
 });
+
+it.each([false, true])(
+  "retains an accepted empty process list during event refresh (mobile: %s)",
+  async (mobile) => {
+    const initial = createDeferred<SessionsProcessesListResult>();
+    const refreshed = createDeferred<SessionsProcessesListResult>();
+    const replacement = createDeferred<SessionsProcessesListResult>();
+    const result = { ...completeList, processes: [] };
+    const request = vi
+      .fn()
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(refreshed.promise)
+      .mockReturnValueOnce(replacement.promise);
+    const { connection, mount } = mountProcesses(request);
+    const panel = document.createElement("openclaw-chat-processes-panel");
+    panel.sessionKey = "agent:main:parent";
+    panel.mobile = mobile;
+    onTestFinished(() => {
+      initial.resolve(result);
+      refreshed.resolve(result);
+      replacement.resolve(result);
+    });
+    mount(panel);
+    await settle(panel, 0);
+    expect(panel.querySelector('[aria-label="Loading…"]')).not.toBeNull();
+    expect(panel.querySelector(".empty-state")).toBeNull();
+    initial.resolve(result);
+    await settle(panel, 0);
+    const empty = panel.querySelector(".empty-state");
+    expect(empty).not.toBeNull();
+    connection.publishEvent("sessions.processes.changed", {
+      sessionKey: panel.sessionKey,
+      agentId: "main",
+    });
+    await settle(panel, 0);
+    expect(request.mock.calls).toEqual([mainRead, mainRead]);
+    expect(panel.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(panel.querySelector(".empty-state")).toBe(empty);
+    expect(panel.querySelector('[aria-label="Loading…"]')).toBeNull();
+    refreshed.resolve(result);
+    await settle(panel, 0);
+    expect(panel.querySelector(".empty-state")).toBe(empty);
+    panel.sessionKey = "agent:main:replacement";
+    await settle(panel, 0);
+    expect(panel.querySelector(".empty-state")).toBeNull();
+    expect(panel.querySelector('[aria-label="Loading…"]')).not.toBeNull();
+  },
+);
 
 it("keeps Stop separate from opening output and restores list focus after returning", async () => {
   const stopped = createDeferred<{ requested: boolean }>();
@@ -167,7 +237,6 @@ it("keeps Stop separate from opening output and restores list focus after return
   stopped.resolve({ requested: true });
   await vi.advanceTimersByTimeAsync(0);
   await panel.updateComplete;
-  // Acknowledgment alone does not prove the process has exited.
   expect(detailStop.disabled).toBe(true);
   result = {
     ...result,
@@ -232,15 +301,7 @@ it("keeps details process observation through refreshes and follows its presente
     } satisfies SessionsProcessesListResult;
   });
   const { mount } = mountProcesses(request, ["sessions.processes.list"]);
-  const details = document.createElement("openclaw-chat-details-session");
-  details.props = {
-    sessionKey: "agent:main:parent",
-    currentAgentId: "main",
-    selectedSession: undefined,
-    messages: [],
-    onOpenProcesses: () => {},
-  };
-  details.presented = true;
+  const details = processDetails("agent:main:parent");
   mount(details);
   await settle(details, 0);
   const row = details.querySelector(".chat-details__process");
@@ -267,6 +328,52 @@ it("keeps details process observation through refreshes and follows its presente
   expect(request.mock.calls).toEqual([mainRead, workerRead, mainRead]);
   expect(details.querySelector(".chat-details__process")?.textContent).toContain("Main build");
 });
+
+it.each(["empty", "populated", "focus moved"] as const)(
+  "keeps keyboard focus through repeated list reads (%s)",
+  async (outcome) => {
+    const rejected = createDeferred<SessionsProcessesListResult>();
+    const recovered = createDeferred<SessionsProcessesListResult>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Initial read failed"))
+      .mockReturnValueOnce(rejected.promise)
+      .mockReturnValueOnce(recovered.promise);
+    const { mount } = mountProcesses(request);
+    const panel = document.createElement("openclaw-chat-processes-panel");
+    panel.sessionKey = "agent:main:parent";
+    const elsewhere = document.createElement("button");
+    mount(panel);
+    mount(elsewhere);
+
+    await settle(panel, 0);
+    const retry = () => panel.querySelector<HTMLButtonElement>(".chat-processes__error button")!;
+    retry().focus();
+    retry().click();
+    await settle(panel, 0);
+    expect(panel.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(panel.contains(document.activeElement)).toBe(true);
+
+    rejected.reject(new Error("Retry failed"));
+    await settle(panel, 0);
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Retry failed");
+    expect(document.activeElement).toBe(retry());
+
+    retry().click();
+    await settle(panel, 0);
+    if (outcome === "focus moved") {
+      elsewhere.focus();
+    }
+    recovered.resolve({ ...completeList, processes: outcome === "empty" ? [] : [process()] });
+    await settle(panel, 0);
+    expect(retry()).toBeNull();
+    expect(panel.textContent).toContain(outcome === "empty" ? "No processes" : "Build app");
+    expect(document.activeElement).toBe(
+      outcome === "focus moved" ? elsewhere : panel.querySelector(".chat-processes__list"),
+    );
+    expect(request.mock.calls).toEqual([mainRead, mainRead, mainRead]);
+  },
+);
 
 it("keeps the full panel read-error flow while compact Details retains its shared rows", async () => {
   const result = { ...completeList, processes: [process()] };
@@ -430,7 +537,7 @@ it("keeps history in the panel and recovers legacy Details after access denial",
     ],
   };
   let denied = false;
-  const { connection, mount } = mountProcesses(() => {
+  const { connection, mountDetails } = mountProcesses(() => {
     if (denied) {
       throw new GatewayProtocolRequestError({
         code: "FORBIDDEN",
@@ -441,19 +548,7 @@ it("keeps history in the panel and recovers legacy Details after access denial",
   });
   const panel = document.createElement("openclaw-chat-processes-panel");
   panel.sessionKey = "agent:main:preview";
-  const details = document.createElement("openclaw-chat-details-session");
-  details.props = {
-    sessionKey: panel.sessionKey,
-    currentAgentId: "main",
-    selectedSession: undefined,
-    messages: [],
-    onOpenProcesses: () => {},
-  };
-  details.presented = true;
-  details.desktop = false;
-  const surfaces = document.createElement("div");
-  surfaces.append(panel, details);
-  mount(surfaces);
+  const details = mountDetails(panel, false);
   await settle(details, 0);
   expect(details.querySelector('[data-process-id="build"]')).toBeNull();
   expect(details.textContent).toContain("Live watch");
@@ -473,4 +568,43 @@ it("keeps history in the panel and recovers legacy Details after access denial",
   await settle(details, 0);
   expect(details.querySelector('[role="alert"]')).toBeNull();
   expect(details.textContent).toContain("Live watch");
+});
+
+it("recovers Details when a session change arrives before an access denial settles", async () => {
+  const denied = createDeferred<SessionsProcessesListResult>();
+  const current = createDeferred<SessionsProcessesListResult>();
+  const message = "Session process access changed; refresh the conversation.";
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ ...completeList, processes: [process()] })
+    .mockReturnValueOnce(denied.promise)
+    .mockReturnValueOnce(current.promise);
+  const { connection, mountDetails } = mountProcesses(request);
+  const panel = document.createElement("openclaw-chat-processes-panel");
+  panel.sessionKey = "agent:main:parent";
+  const details = mountDetails(panel);
+  await settle(details, 0);
+  expect(details.textContent).toContain("Build app");
+
+  const sharingChanged = () =>
+    connection.publishEvent("sessions.changed", {
+      reason: "sharing",
+      sessionKey: panel.sessionKey,
+      agentId: "main",
+    });
+  sharingChanged();
+  expect(request).toHaveBeenCalledTimes(2);
+  sharingChanged();
+  sharingChanged();
+  denied.reject(new GatewayProtocolRequestError({ code: "FORBIDDEN", message }));
+  await settle(details, 0);
+  expect(details.textContent).toContain(message);
+  expect(details.textContent).not.toContain("Build app");
+  expect(request.mock.calls).toEqual([mainRead, mainRead, mainRead]);
+
+  current.resolve({ ...completeList, processes: [process({ name: "Current build" })] });
+  await settle(details, 0);
+  expect(details.querySelector('[role="alert"]')).toBeNull();
+  expect(details.textContent).toContain("Current build");
+  expect(panel.textContent).toContain("Current build");
 });

@@ -25,8 +25,6 @@ import {
   markPluginSourceAcquisitionError,
 } from "./plugin-instance-error.js";
 
-// Git rollback trees retain links relative to their final location. Only explicit
-// dependency selection may own them; incidental plugin walks must leave them alone.
 export const isPluginSourceEntry = (name: string): boolean =>
   name !== "node_modules" && name !== ".git" && !isGitRuntimeStagingName(name);
 
@@ -34,7 +32,6 @@ export function readPluginCapturedCode(filename: string, capturedDirectory = fal
   try {
     return fs.readFileSync(filename, "utf8");
   } catch (error) {
-    // Only a recorded directory selection is source validation; changed private type loses custody.
     throw capturedDirectory && hasErrnoCode(error, "EISDIR")
       ? markPluginSourceAcquisitionError(error)
       : clearPluginSourceAcquisitionError(error);
@@ -66,16 +63,16 @@ export function inspectPluginCaptureSource(
 }
 
 export function createPluginSourceDirectoryCapture(
-  captureFile: (source: string, ancestors: Set<string>) => void,
+  captureFile: (source: string, ancestors: Set<string>) => Generator<void, void, void>,
 ) {
   const scannedDirectories = new Set<string>();
-  return (
+  return function* (
     source: string,
     real: string,
     target: string,
     directoryAncestors: Set<string> | undefined,
     originalSource: boolean,
-  ) => {
+  ): Generator<void, void, void> {
     if (directoryAncestors?.has(real)) {
       throw createPluginSourceValidationError(
         "Standalone plugin input contains a directory cycle",
@@ -91,7 +88,7 @@ export function createPluginSourceDirectoryCapture(
         originalSource,
       ).toSorted()) {
         if (isPluginSourceEntry(name)) {
-          captureFile(path.join(source, name), ancestors);
+          yield* captureFile(path.join(source, name), ancestors);
         }
       }
       ancestors.delete(real);
@@ -100,7 +97,6 @@ export function createPluginSourceDirectoryCapture(
   };
 }
 
-// Capture and native module hooks are synchronous; no read retains this scratch buffer.
 const scratch = Buffer.allocUnsafe(64 * 1024);
 const SMALL_SOURCE_COPY_BYTES = 64 * 1024;
 
@@ -140,7 +136,7 @@ function withPluginSourceFile<T>(
   try {
     return acquirePluginSource(() => read(opened.fd), false);
   } finally {
-    acquirePluginSource(() => fs.closeSync(opened.fd), false);
+    acquirePluginSource(() => (opened.close ? opened.close() : fs.closeSync(opened.fd)), false);
   }
 }
 
@@ -169,11 +165,6 @@ function isPluginNativeDescriptor(fd: number): boolean {
   );
 }
 
-/**
- * fs-safe copy admission compares an ordinary and a native realpath of its root, so a
- * Windows 8.3 alias such as `C:\Users\RUNNER~1` always reads as a moved root.
- * Rebase the admitted source onto the root's native spelling before handing it over.
- */
 function resolveNativeCopySource(boundary: string, source: string) {
   if (process.platform !== "win32") {
     return { rootPath: boundary, absolutePath: source };
@@ -195,6 +186,7 @@ export function copyPluginSourceFile(
     preserveSourceMode?: boolean;
     copyFile?: typeof copyRootFileSync;
     openFile?: typeof openRootFileSync;
+    expectedSourceIdentity?: Pick<fs.BigIntStats, "dev" | "ino">;
   } = {},
 ) {
   return withPluginSourceFile(
@@ -202,13 +194,15 @@ export function copyPluginSourceFile(
     boundary,
     (fd) => {
       const admitted = fs.fstatSync(fd, { bigint: true });
+      const expected = options.expectedSourceIdentity;
+      if (expected && (admitted.dev !== expected.dev || admitted.ino !== expected.ino)) {
+        throw new Error("Native plugin artifact changed during admission");
+      }
       try {
         const metrics = getPluginGenerationMetrics();
         const mode = options.preserveSourceMode
           ? Number(admitted.mode & 0o777n)
           : 0o600 | Number(admitted.mode & 0o100n);
-        // Windows needs this path most: fs-safe skips native copies and path-admission
-        // caching on win32, so guarded clones of every small file stall Gateway startup.
         if (
           admitted.size <= BigInt(SMALL_SOURCE_COPY_BYTES) &&
           !/\.(?:node|so|dylib|dll)$/iu.test(source) &&
@@ -218,8 +212,6 @@ export function copyPluginSourceFile(
           const hashCopiedContent = options.hashCopiedContent;
           using copied = createFileSync(target, { mode: 0o600 });
           const identity = fs.fstatSync(copied.fd, { bigint: true });
-          // The pinned source and exclusive output own this synchronous transfer.
-          // Source edits after opening are best effort; validate the completed destination once.
           const bytes = copyFileDescriptorSync(fd, copied.fd, {
             maxBytes: Number(admitted.size),
           });
@@ -254,7 +246,6 @@ export function copyPluginSourceFile(
               }
             : undefined;
         }
-        // Keep our pin alive; fs-safe binds its own admitted open to this exact inode.
         using copied = (options.copyFile ?? copyRootFileSync)({
           source: resolveNativeCopySource(boundary, source),
           destination: { rootPath: path.dirname(target), absolutePath: target },
@@ -267,7 +258,6 @@ export function copyPluginSourceFile(
         if (metrics) {
           metrics.copiedBytes += copied.bytes;
         }
-        // The initial hash belongs to the copied descriptor; receipts still recheck its path.
         return options.hashCopiedContent
           ? {
               ...hashPluginSourceDescriptor(copied.fd),
@@ -275,8 +265,6 @@ export function copyPluginSourceFile(
             }
           : undefined;
       } catch (error) {
-        // fs-safe wraps native failures; retain the disk-full code and detail that
-        // plugin-load diagnostics use to explain how to recover.
         if (
           error instanceof FsSafeError &&
           collectErrorGraphCandidates(error, readErrorCauses).some(
@@ -297,19 +285,21 @@ export function copyPluginSourceFile(
       }
     },
     options.openFile,
-    // Retained copies and receipt reads validate private custody, rather than new source input.
     options.preserveSourceMode !== true,
   );
 }
 
-export function linkPluginSourceFile(source: string, boundary: string, target: string): void {
-  withPluginSourceFile(source, boundary, (fd) => {
+export function linkPluginSourceFile(source: string, boundary: string, target: string): boolean {
+  return withPluginSourceFile(source, boundary, (fd) => {
     const admitted = fs.fstatSync(fd, { bigint: true });
     fs.linkSync(source, target);
     const linked = fs.statSync(target, { bigint: true });
     if (linked.dev !== admitted.dev || linked.ino !== admitted.ino) {
-      throw new Error("Native plugin artifact changed during admission");
+      fs.unlinkSync(target);
+      copyPluginSourceFile(source, boundary, target, { expectedSourceIdentity: admitted });
+      return false;
     }
+    return true;
   });
 }
 
@@ -319,11 +309,12 @@ export function hashPluginSourceFile(
   receipt?: Hash,
   prepared?: { contentHash: string; sizeBytes: number },
   openFile = openRootFileSync,
+  onChunk?: (chunk: Buffer) => void,
 ) {
   return withPluginSourceFile(
     source,
     boundary,
-    (fd) => hashPluginSourceDescriptor(fd, receipt, prepared),
+    (fd) => hashPluginSourceDescriptor(fd, receipt, prepared, onChunk),
     openFile,
   );
 }
@@ -332,6 +323,7 @@ function hashPluginSourceDescriptor(
   fd: number,
   receipt?: Hash,
   prepared?: { contentHash: string; sizeBytes: number },
+  onChunk?: (chunk: Buffer) => void,
 ) {
   const content = prepared ? undefined : createHash("sha256");
   const sizeBytes = prepared?.sizeBytes ?? fs.fstatSync(fd).size;
@@ -352,6 +344,7 @@ function hashPluginSourceDescriptor(
     const chunk = scratch.subarray(0, length);
     content?.update(chunk);
     receipt?.update(chunk);
+    onChunk?.(chunk);
   }
   const metrics = getPluginGenerationMetrics();
   if (metrics) {

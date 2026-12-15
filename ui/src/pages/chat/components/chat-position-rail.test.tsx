@@ -3,7 +3,8 @@
 import { createMemo, createSignal } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createTestTranscript, stubSettledAnimationFrames } from "../chat-view.test-helpers.ts";
 import {
   mountChatThread as mountThread,
@@ -181,7 +182,6 @@ describe("conversation position rail", () => {
       expect(current()).toBe(marker("message-79"));
       expect(tabStops()).toEqual([current()]);
 
-      // Consume the initial reveal's trailing frame before testing an offset-only update.
       if (scenario === "offset-only") {
         flushFrame();
       }
@@ -232,7 +232,6 @@ describe("conversation position rail", () => {
       expect(marks.querySelectorAll(".chat-position-rail__marker").length).toBeLessThan(50);
       if (scenario === "focused") {
         expect(marks.scrollTop).toBe(offset);
-        // Leaving exploration restores the retained, off-window reader entry immediately.
         root.focus();
         expect(tabStops()).toEqual([current()]);
       }
@@ -248,7 +247,6 @@ describe("conversation position rail", () => {
         ] as const) {
           const focusedMarker = document.activeElement;
           assert(focusedMarker instanceof HTMLButtonElement);
-          // The marker commits in Solid's microtask; no animation frame is required.
           pressKey(focusedMarker, key);
           expect(document.activeElement).toBe(marker(`message-${index}`));
           expect(tabStops()).toEqual([document.activeElement]);
@@ -275,7 +273,6 @@ describe("conversation position rail", () => {
     const resize = (clientHeight: number, scrollHeight: number) => {
       viewportHeight = clientHeight;
       transcriptHeight = scrollHeight;
-      // Shrinking the transcript can publish this notification during rendering.
       const publish = createMemo(() =>
         publishTranscriptScroll(root, {
           type: "resize",
@@ -333,8 +330,6 @@ describe("conversation position rail", () => {
       });
       root.scrollTop = startsAtTop ? 0 : 8315;
       const flushRailFrames = () => {
-        // Native layout observation publishes dimensions and the reader; a
-        // scroll on the rail itself only publishes its own offset.
         emitTranscriptResize(marks, 44, marksHeight);
         marks.dispatchEvent(new Event("scroll"));
         flushFrame();
@@ -363,7 +358,6 @@ describe("conversation position rail", () => {
         expect([...marks.querySelectorAll(".chat-position-rail__marker")]).toEqual(mounted);
         expect(marks.style.getPropertyValue("--chat-position-scroll-top")).toBe("517px");
 
-        // Reader navigation while hidden must be reflected once the rail returns.
         root.scrollTop = 0;
         activeMessage.mockReturnValue("message-0");
         if (scenario === "skipped") {
@@ -376,7 +370,6 @@ describe("conversation position rail", () => {
         expect(marks.style.getPropertyValue("--chat-position-scroll-top")).toBe("0px");
       } else if (scenario === "boot-resize") {
         resize(554, 240);
-        // The initial observer result can arrive after the composer claims its space.
         publishVisibility(root.querySelector(".chat-bubble")!);
         resize(543, 229);
         expect(marker(79).hasAttribute("data-visible")).toBe(true);
@@ -385,7 +378,6 @@ describe("conversation position rail", () => {
         resize(512, 198);
         expect(marks.scrollTop).toBe(initialOffset);
       } else if (scenario === "resize-jump") {
-        // Initial end navigation can share the frame that reveals the composer.
         height = 554;
         marksHeight = 240;
         root.scrollTop = 8358;
@@ -417,7 +409,6 @@ describe("conversation position rail", () => {
         measure(textarea, {
           clientHeight: 32,
           scrollHeight: () => {
-            // Measuring the replacement draft commits the expanded transcript.
             height = 597;
             marksHeight = 283;
             return 32;
@@ -429,7 +420,6 @@ describe("conversation position rail", () => {
         }
         adjustTextareaHeight(textarea, { getTranscriptElement: () => root });
         expect(root.scrollTop).toBe(navigatesBeforeResize ? 0 : 8315);
-        // The goal header regrows the composer before any observer or frame runs.
         height = 576;
         marksHeight = 262;
         if (scenario === "composer-resize-reversal-current") {
@@ -454,7 +444,6 @@ describe("conversation position rail", () => {
         root.scrollTop = 8319;
         flushRailFrames();
         expect(marks.scrollTop).toBe(517);
-        // A second resize retargets the same smooth compensation, including its last 6px.
         resize(512, 198);
         for (const offset of [8323, 8394, 8400]) {
           root.scrollTop = offset;
@@ -507,7 +496,6 @@ describe("conversation position rail", () => {
         new Map(ids.map((id) => [id, id])),
       );
       renderRows(rows);
-      // No scroll event or render between these queries: mounted rows are stale.
       container.scrollTop = 100;
       expect(session.activeMessageId(ids)).toBe("row-2");
       container.scrollTop = 3000;
@@ -543,7 +531,6 @@ describe("conversation position rail", () => {
     emitTranscriptResize(marks, 44, 600);
     flushFrame();
     expect(markers()).toHaveLength(40);
-    // Rail wheel input belongs to its scrollport, never transcript history.
     for (const type of ["wheel", "touchstart", "touchmove"]) {
       part(container, "marks")!.dispatchEvent(new Event(type, { bubbles: true }));
     }
@@ -563,8 +550,7 @@ describe("conversation position rail", () => {
     expect(historyIntent).toHaveBeenCalledTimes(2);
     expect(preview()).toBeUndefined();
     markers()[4]!.focus();
-    flush();
-    expect(preview()).toContain("Checkpoint 4");
+    await waitForSolid(() => expect(preview()).toContain("Checkpoint 4"));
     markers()[2]!.dispatchEvent(new Event("pointerenter"));
     flush();
     expect(preview()).toContain("Checkpoint 2");
@@ -609,10 +595,10 @@ describe("conversation position rail", () => {
     expect(preview()).toBeUndefined();
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("Checkpoint 5");
+    state.search.setQuery(compileTranscriptSearch("Checkpoint 5"));
     rerender();
     expect(markers()).toHaveLength(1);
-    state.search.setQuery("not present");
+    state.search.setQuery(compileTranscriptSearch("not present"));
     rerender();
     expect(markers()).toHaveLength(0);
   });
@@ -622,9 +608,15 @@ describe("conversation position rail", () => {
     { role: "assistant", senderName: "Alice Example", label: "Molty" },
   ])(
     "renders safe Markdown and attribution in $role previews ($label)",
-    ({ role, senderName, label }) => {
+    async ({ role, senderName, label }) => {
       const messages = [
-        message("formatted", role, "**Important**\n<script>alert(1)</script>", 1),
+        message(
+          "formatted",
+          role,
+          "**Important** #178969\n<script>alert(1)</script>".padEnd(140) +
+            (role === "user" ? "\n\n#aabbcc" : "\n\n`#aabbcc`"),
+          1,
+        ),
         message("next", role === "user" ? "assistant" : "user", "Next turn", 2),
       ];
       Object.assign(messages[0]!["__openclaw"], { senderName });
@@ -637,9 +629,8 @@ describe("conversation position rail", () => {
       rerender();
       transcript.start();
       markers()[0]!.focus();
-      flush();
+      await waitForSolid(() => expect(part(container, "preview-label")?.textContent).toBe(label));
       const preview = part(container, "preview-copy")!;
-      expect(part(container, "preview-label")?.textContent).toBe(label);
       const avatar = () => query(".chat-position-rail__preview .chat-author-avatar");
       expect(avatar()?.getAttribute("aria-label") ?? null).toBe(
         role === "user" ? (senderName ?? null) : "Molty",
@@ -655,6 +646,10 @@ describe("conversation position rail", () => {
         expect(avatar()?.getAttribute("aria-label")).toBe("Roboclaw");
       }
       expect(preview.querySelector("strong")?.textContent).toBe("Important");
+      expect(preview.querySelector(".markdown-hex-color")?.textContent).toBe(
+        role === "user" ? "#178969" : undefined,
+      );
+      expect(preview.textContent).not.toContain("#aabbcc");
       expect(preview.querySelector("script")).toBeNull();
       expect(preview.closest("[inert]")).not.toBeNull();
     },
@@ -681,17 +676,20 @@ describe("conversation position rail", () => {
     rerender();
     const provisional = marker();
     provisional.focus();
-    flush();
-    expect(preview()).toContain("Draft response");
-    const streamBubble = [...container.querySelectorAll<HTMLElement>(".chat-bubble")].find(
-      (bubble) => bubble.textContent?.includes("Draft response"),
-    )!;
+    await waitForSolid(() => expect(preview()).toContain("Draft response"));
     const root = query(".chat-thread")!;
     const marks = part(container, "marks")!;
     measure(marks, { clientHeight: 600 });
     emitTranscriptResize(marks, 44, 600);
-    await settleFrames();
-    expect(observed.has(streamBubble)).toBe(true);
+    const waitForObservedBubble = (selector: string) =>
+      waitForSolid(() => {
+        const bubble = query(selector);
+        assert(bubble);
+        expect(observed.has(bubble)).toBe(true);
+        return bubble;
+      });
+    const streamBubble = await waitForObservedBubble(".chat-bubble.streaming");
+    expect(streamBubble.textContent).toContain("Draft response");
     const queryBubbles = vi.spyOn(root, "querySelectorAll");
     props.stream = "Draft **updated** response";
     rerender();
@@ -702,7 +700,6 @@ describe("conversation position rail", () => {
       queryBubbles.mock.calls.filter(([selector]) => selector.includes(".chat-bubble")),
     ).toEqual([]);
     provisional.click();
-    // Reveal settles the committed target's geometry on the render lifecycle's layout phase.
     await settleFrames();
     expect(streamBubble.classList.contains("chat-bubble--reply-target")).toBe(true);
     props.messages = [
@@ -714,11 +711,8 @@ describe("conversation position rail", () => {
     expect(marker()).toBe(provisional);
     expect(document.activeElement).toBe(provisional);
     expect(preview()).toContain("Final response");
-    const persistedBubble = query('[data-entry-id="persisted-answer"]')!;
-    // Ref retirement releases the old target before queued additions and layout.
     expect(observed.has(streamBubble)).toBe(false);
-    await settleFrames();
-    expect(observed.has(persistedBubble)).toBe(true);
+    const persistedBubble = await waitForObservedBubble('[data-entry-id="persisted-answer"]');
     marker().click();
     await settleFrames();
     expect(persistedBubble.classList.contains("chat-bubble--reply-target")).toBe(true);

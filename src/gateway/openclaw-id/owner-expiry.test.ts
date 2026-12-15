@@ -1,7 +1,3 @@
-// Owner certificate expiry (OCF-278) and the inactivity drop: an owner device whose
-// certificate has expired is not the Gateway owner, is not admitted to the tunnel, and
-// loses the sessions it already had open at the expiry boundary. A device unused past
-// the inactivity window is dropped from the allowlist; the devices it approved stay.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   formatEd25519PublicKey,
@@ -10,9 +6,15 @@ import {
   OWNER_CAPABILITIES,
   randomBytes,
   signStatement,
+  type OwnerDeviceNode,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   linkedClaw,
   nowSeconds,
@@ -43,7 +45,6 @@ vi.mock("./tunnel-runtime.js", () => ({
 
 const START = Date.UTC(2026, 9, 31, 12, 0, 0);
 
-// An owner device certificate signed by `issuer`, valid from `issuedAt`.
 async function ownerCert(
   issuer: StatementSigner,
   window: { issued_at?: number; expires_at: number | null },
@@ -67,11 +68,11 @@ async function ownerCert(
   return { device, peerKey, cert };
 }
 
-// Enrolls a device certified by `issuer` through `claw.authority`, signed by that issuer.
 async function enroll(
   claw: LinkedClaw,
   issuer: { signer: StatementSigner },
   window: { issued_at?: number; expires_at: number | null },
+  node?: OwnerDeviceNode,
 ) {
   const added = await ownerCert(issuer.signer, window);
   const seq = ((await claw.authority.load())?.authority?.seq ?? 0) + 1;
@@ -80,7 +81,7 @@ async function enroll(
     {
       claw_id: claw.clawId,
       seq,
-      target: { op: "add_owner_device", cert: added.cert },
+      target: { op: "add_owner_device", cert: added.cert, ...(node ? { node } : {}) },
       issued_at: nowSeconds(),
     },
     issuer.signer,
@@ -88,7 +89,6 @@ async function enroll(
   return { ...added, change };
 }
 
-// Lets WebCrypto and file-free async work settle while timers are faked.
 async function settle(check: () => boolean) {
   for (let i = 0; i < 500 && !check(); i += 1) {
     await new Promise<void>((resolve) => {
@@ -105,6 +105,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  clearRuntimeConfigSnapshot();
 });
 
 describe("owner certificate expiry at the Gateway", () => {
@@ -152,17 +153,18 @@ describe("owner certificate expiry at the Gateway", () => {
     expect(await claw.authority.resolvePeer(added.peerKey)).toBeUndefined();
   });
 
-  it("closes an already-connected owner device's sessions when its certificate expires", async () => {
+  it("expires an owner device and its bound node, including connections, pairings and listings", async () => {
     const claw = await linkedClaw();
     const effects: OpenClawIdEffects = {
       captureConnections: vi.fn((keys: readonly string[]) => keys.map((key) => `conn-${key}`)),
       cancelRuns: vi.fn(async () => 0),
       closeConnections: vi.fn(),
+      removeNodePairings: vi.fn(async () => {}),
       revokeDeviceTokens: vi.fn(async (tokens) => [...tokens]),
     };
     const service = createOpenClawIdService({
       getConfig: () => ({ enabled: true, relayUrl: "https://relay.example.test" }),
-      getStateDir: () => "/nonexistent/openclaw-id-test",
+      getStateDir: () => claw.stateDir,
       getGatewayServer: () => undefined,
       log: { info: vi.fn(), warn: vi.fn() },
       createAuthority: async () => claw.authority,
@@ -172,25 +174,54 @@ describe("owner certificate expiry at the Gateway", () => {
     const peopleChanged = vi.fn();
     const stopPeopleChanges = service.onPeopleChanged(peopleChanged);
     try {
+      const nodePeerKey = formatIrohEndpointKey(randomBytes(32));
       const d2 = await enroll(
         claw,
         { signer: claw.device },
         {
           expires_at: nowSeconds() + 60,
         },
+        {
+          peer_key: nodePeerKey,
+          label: "Laptop node",
+          description: {
+            display_name: "Laptop node",
+            platform: "macos",
+            commands: ["system.run"],
+            caps: ["system"],
+          },
+        },
       );
       expect(await service.submitStatement("tunnel", d2.change)).toMatchObject({ ok: true });
-      expect(runtime.push).toHaveBeenLastCalledWith(2, [claw.w1, d2.peerKey].toSorted());
+      const principal = (await claw.authority.resolvePeer(nodePeerKey))!;
+      const listing = { peerKey: nodePeerKey, authority: principal.authority! };
+      expect(principal.kind).toBe("node");
+      expect(claw.authority.isCurrentNodeListing(listing)).toBe(true);
+      await claw.authority.bindToken("laptop-node", "node", nodePeerKey);
+      expect(runtime.push).toHaveBeenLastCalledWith(
+        2,
+        [claw.w1, d2.peerKey, nodePeerKey].toSorted(),
+      );
       expect(effects.closeConnections).not.toHaveBeenCalled();
       peopleChanged.mockClear();
 
       await vi.advanceTimersByTimeAsync(59_000);
       expect(effects.closeConnections).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1_000);
-      await settle(() => vi.mocked(effects.closeConnections).mock.calls.length > 0);
+      await settle(() => vi.mocked(effects.removeNodePairings!).mock.calls.length > 0);
 
-      expect(effects.captureConnections).toHaveBeenCalledWith([d2.peerKey]);
-      expect(effects.closeConnections).toHaveBeenCalledWith([`conn-${d2.peerKey}`]);
+      const expired = [d2.peerKey, nodePeerKey].toSorted();
+      expect(effects.captureConnections).toHaveBeenCalledWith(expired);
+      expect(effects.closeConnections).toHaveBeenCalledWith(expired.map((key) => `conn-${key}`));
+      expect(effects.removeNodePairings).toHaveBeenCalledWith(expired);
+      expect(effects.revokeDeviceTokens).toHaveBeenCalledWith([
+        { deviceId: "laptop-node", role: "node", peerKey: nodePeerKey },
+      ]);
+      expect(await claw.authority.resolvePeer(nodePeerKey)).toBeUndefined();
+      expect(claw.authority.isCurrentNodeListing(listing)).toBe(false);
+      expect((await claw.authority.ownerView(claw.w1))?.nodes).toEqual([]);
+      expect((await service.linkStatus()).nodes).toEqual([]);
+      expect(await createOpenClawIdAuthority(claw.store).resolvePeer(nodePeerKey)).toBeUndefined();
       expect(runtime.push).toHaveBeenLastCalledWith(2, [claw.w1]);
       expect(peopleChanged).toHaveBeenCalledOnce();
     } finally {
@@ -215,7 +246,7 @@ describe("owner certificate expiry at the Gateway", () => {
         relayUrl: "https://relay.example.test",
         ownerDeviceInactivityDays: 1,
       }),
-      getStateDir: () => "/nonexistent/openclaw-id-test",
+      getStateDir: () => claw.stateDir,
       getGatewayServer: () => undefined,
       log: { info: vi.fn(), warn: vi.fn() },
       createAuthority: async () => claw.authority,
@@ -223,7 +254,6 @@ describe("owner certificate expiry at the Gateway", () => {
     service.bindEffects(async () => effects);
     await service.reconcileRuntimePolicy();
     try {
-      // d2 reaches the claw after 12 hours; D1 (which approved it) never does again.
       await vi.advanceTimersByTimeAsync(12 * 3600_000);
       await claw.authority.recordSeen(d2.peerKey);
       await vi.advanceTimersByTimeAsync(12 * 3600_000 + 2_000);
@@ -240,6 +270,11 @@ describe("owner certificate expiry at the Gateway", () => {
   it.each(["unconfigured", "failed"] as const)(
     "expires recovered owner and member sources once while remote access is %s",
     async (remoteState) => {
+      setRuntimeConfigSnapshot({
+        gateway: {
+          roles: { definitions: { operator: structuredClone(MEMBER_ROLE_PRESETS.operator) } },
+        },
+      });
       const claw = await linkedClaw();
       const memberKey = formatIrohEndpointKey(randomBytes(32));
       const add = await claw.sign({
@@ -252,12 +287,16 @@ describe("owner certificate expiry at the Gateway", () => {
       expect(await claw.authority.submit(add, "tunnel")).toMatchObject({ ok: true });
       const ownerSource = (await claw.authority.resolvePeer(claw.w1))!;
       const memberSource = (await claw.authority.resolvePeer(memberKey))!;
-      const { service, effects } = serviceFor(createOpenClawIdAuthority(claw.store), {
-        enabled: true,
-        ownerDeviceInactivityDays: 1,
-        memberDeviceInactivityDays: 2,
-        ...(remoteState === "failed" ? { relayUrl: "https://relay.example.test" } : {}),
-      });
+      const { service, effects } = serviceFor(
+        createOpenClawIdAuthority(claw.store),
+        {
+          enabled: true,
+          ownerDeviceInactivityDays: 1,
+          memberDeviceInactivityDays: 2,
+          ...(remoteState === "failed" ? { relayUrl: "https://relay.example.test" } : {}),
+        },
+        claw.stateDir,
+      );
       runtime.start.mockImplementation(() => {
         throw new Error("relay unavailable");
       });
@@ -266,7 +305,6 @@ describe("owner certificate expiry at the Gateway", () => {
       let stopSources = () => {};
       const stopPeople = service.onPeopleChanged(peopleChanged);
       try {
-        // Recovery hydrates local authority without recording a fresh tunnel admission.
         await prepareOpenClawIdTunnelPrincipal(ownerSource);
         await prepareOpenClawIdTunnelPrincipal(memberSource);
         await service.reconcileRuntimePolicy();
@@ -276,7 +314,6 @@ describe("owner certificate expiry at the Gateway", () => {
         expect(isOpenClawIdTunnelPrincipalCurrent(memberSource)).toBe(true);
         stopSources = onOpenClawIdTunnelPrincipalsChanged(sourceChanged);
 
-        // The protocol drops only after the whole inactivity window has elapsed.
         await vi.advanceTimersByTimeAsync(86_400_000);
         expect(effects.closeConnections).not.toHaveBeenCalled();
         expect(isOpenClawIdTunnelPrincipalCurrent(ownerSource)).toBe(true);
@@ -288,7 +325,6 @@ describe("owner certificate expiry at the Gateway", () => {
         expect(peopleChanged).toHaveBeenCalledOnce();
         expect(sourceChanged).toHaveBeenCalledOnce();
 
-        // Upkeep must rearm without a runtime for the member's later, distinct deadline.
         await vi.advanceTimersByTimeAsync(86_400_000);
         await settle(() => vi.mocked(effects.closeConnections).mock.calls.length === 2);
         expect(effects.captureConnections).toHaveBeenNthCalledWith(2, [memberKey]);

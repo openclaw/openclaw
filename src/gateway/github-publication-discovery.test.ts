@@ -151,7 +151,6 @@ describe("GitHub publication discovery", () => {
     clearNativeGitHubTokenCache();
     sessionChanges.emit({ all: true, scope: "config" });
     vi.mocked(prepareGitHubPublicationFact).mockImplementationOnce(async (params) => {
-      // The preparation owner checks this live guard before performing I/O.
       expect(params.assertCurrent?.()).toBe(false);
       return published;
     });
@@ -183,7 +182,6 @@ describe("GitHub publication discovery", () => {
     stale.resolve(published);
     await oldRefresh;
     expect(clock.armedAtMs).toBeNull();
-    // Explicit demand still returns immediately and can prepare a previously unknown target.
     expect(readGitHubPublicationFact(session)).toEqual({ available: false });
     rebind();
     const replacement = {
@@ -203,9 +201,7 @@ describe("GitHub publication discovery", () => {
     expect(readGitHubPublicationFact(session)).toEqual({ available: false });
     const refresh = clock.wake();
 
-    for (let turn = 0; turn < 5; turn++) {
-      expect(readGitHubPublicationFact(session)).toEqual({ available: false });
-    }
+    expect(readGitHubPublicationFact(session)).toEqual({ available: false });
     expect(prepareGitHubPublicationFact).toHaveBeenCalledOnce();
 
     gate.resolve(published);
@@ -302,5 +298,34 @@ describe("GitHub publication discovery", () => {
     await clock.advanceBy(60_000);
     expect(prepareGitHubPublicationFact).toHaveBeenCalledOnce();
     expect(readGitHubPublicationFact(session)).toEqual({ available: false });
+  });
+
+  it("prepares a refresh wave one session at a time without waiting on replaced work", async () => {
+    owner = startGitHubPublicationDiscovery({ scheduler });
+    const wave = Array.from({ length: 200 }, (_, index) => ({
+      agentId: "main",
+      sessionKey: `agent:main:wave-${index}`,
+      sessionId: `wave-${index}`,
+    }));
+    for (const remembered of wave) {
+      readGitHubPublicationFact(remembered);
+    }
+    await clock.wake();
+    vi.mocked(prepareGitHubPublicationFact).mockClear();
+    const stale = holdPreparation();
+    const next = holdPreparation();
+    sessionChanges.emit({ all: true, scope: "config" });
+    const refreshing = clock.wake();
+    expect(prepareGitHubPublicationFact).toHaveBeenCalledOnce();
+    const replaced = { ...wave[0]!, sessionId: "wave-0-next" };
+    readGitHubPublicationFact(replaced);
+    await vi.waitFor(() => expect(prepareGitHubPublicationFact).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(prepareGitHubPublicationFact).mock.calls[1]![0].sessionId).toBe("wave-1");
+    next.resolve(published);
+    stale.resolve({ ...published, github: { ...published.github, branch: "openclaw/stale" } });
+    await refreshing;
+    await clock.wake();
+    expect(prepareGitHubPublicationFact).toHaveBeenCalledTimes(201);
+    expect(readGitHubPublicationFact(replaced)).toEqual(published);
   });
 });

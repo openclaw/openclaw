@@ -136,7 +136,6 @@ function makeStore(profileId: string, key: string) {
 }
 
 afterEach(async () => {
-  // Timeouts leave the callback running; join it before resetting env or deleting its stores.
   await ownerFixtureRun?.catch(() => {});
   ownerFixtureRun = undefined;
   vi.restoreAllMocks();
@@ -308,7 +307,6 @@ describe("shared auth relocation lifecycle", () => {
         database
           .prepare("INSERT INTO auth_profile_state VALUES ('primary', ?, 1)")
           .run(JSON.stringify(rotation));
-        // An unrelated index defect distinguishes QUICK from whole-database FULL.
         database.enableDefensive?.(false);
         database.exec(`
           DROP INDEX idx_agent_cache_updated;
@@ -377,7 +375,7 @@ describe("shared auth relocation lifecycle", () => {
     await stateDb.closeOpenClawStateDatabaseAsync();
     const syncPreparation = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
     const { sourcePath } = state;
-    const reader = prepareAgentAuthProfileRowsRead({
+    const reader = await prepareAgentAuthProfileRowsRead({
       databasePath: sourcePath,
       agentId: "main",
       env: state.env,
@@ -750,7 +748,6 @@ it.each([
     );
     expect(warning).toContain(STATE_CONFLICT);
     expect(warning).not.toContain("\n");
-    // Follow the diagnostic: retain target-only profiles and reconcile both conflicting rows.
     const reconciled = {
       ...targetStore,
       profiles: { ...targetStore.profiles, ...sourceStore.profiles },
@@ -779,7 +776,6 @@ it.each(["absolute", "tilde"] as const)(
             OPENCLAW_AGENT_DIR: undefined,
             PI_CODING_AGENT_DIR: undefined,
             OPENCLAW_OAUTH_DIR: undefined,
-            // These auth owners have no plugin inventory; keep discovery inside the fixture.
             OPENCLAW_BUNDLED_PLUGINS_DIR: tempDirs.make("openclaw-shared-auth-bundled-"),
           },
         });

@@ -13,7 +13,10 @@ import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type { OpenClawStateLeaseIdentity } from "../../state/openclaw-state-lease.types.js";
 import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
 import { WORKTREE_CREATE_LEASE_SCOPE, WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
-import { listRegistryWorktreesInDatabase } from "./registry-read.kernel.js";
+import {
+  getRegistryWorktreeInDatabase,
+  listRegistryWorktreesInDatabase,
+} from "./registry-read.kernel.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const PENDING_SCOPE = "core:managed-worktrees:pending-slots";
@@ -60,7 +63,6 @@ function isPendingRecord(value: unknown): value is ManagedWorktreeRecord {
   return Value.Check(WorktreeRecordSchema, value);
 }
 
-/** One statement observes publication as either pending or live, never neither or both. */
 function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
   const k = query(db);
   const rows = executeSqliteQuerySync(
@@ -92,7 +94,6 @@ function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
 }
 
 function readPendingWorktreesInDatabase(db: EngineConnection): PendingWorktreeSlot[] {
-  // Backup discovery precedes schema validation; an absent lease table has no pending paths.
   if (!tableExists(db, "state_leases")) {
     return [];
   }
@@ -127,13 +128,15 @@ export function reservePendingWorktreeInDatabase(
       state: "pending",
     })),
   ];
+  const restoring = getRegistryWorktreeInDatabase(db, record.id)?.removedAt !== undefined;
   if (
     slots.some(
       ({ record: current, state }) =>
         current.id === record.id ||
         current.path === record.path ||
         (current.repoFingerprint === record.repoFingerprint && current.name === record.name) ||
-        (state !== "recovering" &&
+        (!restoring &&
+          state !== "recovering" &&
           record.ownerId !== undefined &&
           current.ownerKind === record.ownerKind &&
           current.ownerId === record.ownerId),
@@ -158,6 +161,24 @@ export function reservePendingWorktreeInDatabase(
   );
 }
 
+function retainCheckoutForRecovery(
+  db: EngineConnection,
+  slot: ReturnType<typeof decodeSlot>,
+): void {
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .updateTable("state_leases")
+      .set({
+        payload_json: JSON.stringify({ ...slot, state: "recovering" }),
+        updated_at: Date.now(),
+      })
+      .where("scope", "=", PENDING_SCOPE)
+      .where("lease_key", "=", slot.record.id)
+      .where("owner", "=", slot.record.id),
+  );
+}
+
 export function recoverPendingWorktreesInDatabase(
   db: EngineConnection,
   _input: undefined,
@@ -172,28 +193,23 @@ export function recoverPendingWorktreesInDatabase(
     if (slot.state !== "pending" || readStateLeaseProcessOwnerStatus(slot.owner) !== "dead") {
       continue;
     }
-    // Reclaim admission only: native children may still write the retained checkout.
-    executeSqliteQuerySync(
-      db,
-      query(db)
-        .updateTable("state_leases")
-        .set({
-          payload_json: JSON.stringify({ ...slot, state: "recovering" }),
-          updated_at: Date.now(),
-        })
-        .where("scope", "=", PENDING_SCOPE)
-        .where("lease_key", "=", slot.record.id)
-        .where("owner", "=", slot.record.id),
-    );
+    retainCheckoutForRecovery(db, slot);
   }
 }
 
 export function releasePendingWorktreeInDatabase(
   db: EngineConnection,
-  { id }: { id: string },
+  { id, retainCheckout }: { id: string; retainCheckout?: boolean },
   leases: readonly OpenClawStateLeaseIdentity[] = [],
 ): void {
   assertPendingWorktreeMutationLease(id, leases);
+  if (retainCheckout) {
+    const slot = readSlots(db).find((candidate) => candidate.record.id === id);
+    if (slot?.state === "pending") {
+      retainCheckoutForRecovery(db, slot);
+    }
+    return;
+  }
   executeSqliteQuerySync(
     db,
     query(db)
@@ -211,7 +227,6 @@ export function publishPendingWorktreeInDatabase(
   leases: readonly OpenClawStateLeaseIdentity[] = [],
 ): void {
   const slot = readSlots(db).find((candidate) => candidate.record.id === id);
-  // Remote base-ref resolution can finish after reservation; checkout identity stays fixed.
   if (
     !slot ||
     slot.state !== "pending" ||

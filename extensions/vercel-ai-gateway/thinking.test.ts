@@ -24,6 +24,13 @@ describe("vercel ai gateway thinking profile", () => {
     });
   });
 
+  it("reads OpenAI upstream efforts from the vendor row", async () => {
+    expect(await resolveThinkingProfile("openai/gpt-6.2-sol")).toStrictEqual({
+      levels: ["off", "low", "medium", "high", "xhigh"].map((id) => ({ id })),
+      defaultLevel: "medium",
+    });
+  });
+
   it("reuses Claude thinking defaults for trusted Anthropic upstream refs", async () => {
     expect(await resolveThinkingProfile("anthropic/claude-opus-4.6")).toStrictEqual({
       levels: ["off", "minimal", "low", "medium", "high", "adaptive"].map((id) => ({ id })),

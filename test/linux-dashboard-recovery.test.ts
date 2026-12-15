@@ -8,7 +8,6 @@ import { createDeferred } from "./helpers/promise.js";
 const dashboardSource = readFileSync(new URL("../apps/linux/ui/main.js", import.meta.url), "utf8");
 const manualUpdateMessage = "Install the latest system package from the release page.";
 type Payload = Record<string, unknown>;
-// Let cross-realm promise continuations finish rendering after settlement.
 const settle = (pending: Promise<unknown>) => pending.then(yieldToDashboard);
 
 function fakeElement() {
@@ -230,7 +229,7 @@ test.each([
               : { phase: "remoteError" };
         }
         if (command === "close_connection_settings" && failure) {
-          throw new Error("The previous dashboard is unavailable. Try again.");
+          throw new Error("The previous page is unavailable. Try again.");
         }
         return [];
       },
@@ -245,7 +244,6 @@ test.each([
         h.click("#primary-action");
       }
       h.click("#edit-connection");
-      // Drain the actual click's promise continuations, without changing the handler.
       await yieldToDashboard();
       if (lateRetry) {
         retry.resolve({ phase: "remoteError" });
@@ -265,7 +263,7 @@ test.each([
     if (failure) {
       assert.equal(h.text("#title"), "Connection Settings");
       assert.equal(h.hidden(".setup-navigation"), false);
-      assert.match(h.text("#remote-feedback") ?? "", /previous dashboard is unavailable/);
+      assert.match(h.text("#remote-feedback") ?? "", /previous page is unavailable/);
     }
   },
 );

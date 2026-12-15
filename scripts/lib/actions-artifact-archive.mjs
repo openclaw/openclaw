@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
+import { accountGithubRequest } from "./plain-gh.mjs";
 
 const ACTIONS_ARTIFACT_API_VERSION = "2026-03-10";
 const DEFAULT_MAX_ACTIONS_ARTIFACT_BYTES = 256 * 1024 * 1024;
@@ -20,6 +21,7 @@ const DEFAULT_MAX_ACTIONS_ARTIFACT_EXPANDED_BYTES = 512 * 1024 * 1024;
 const DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_TRANSFER_TIMEOUT_MS = 4 * 60_000;
+const MAX_DIGEST_ARCHIVE_TIMEOUT_MS = 10 * 60_000;
 const TRANSIENT_NETWORK_CODES = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
@@ -737,7 +739,7 @@ function requireExpectedBinding(params) {
   };
 }
 
-function validateArtifactMetadata(artifact, expected) {
+export function validateArtifactMetadata(artifact, expected) {
   if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) {
     throw new Error("Actions artifact metadata must be an object.");
   }
@@ -780,14 +782,10 @@ export function validateActionsArtifactBinding(params) {
       throw new Error("Actions workflow run does not match the immutable publication tuple.");
     }
   } else if (expected.runStatePolicy === "completed-success-or-failure") {
-    // Observation artifacts retain per-file completeness. An unrelated failed
-    // job must not discard those results; cancelled/in-progress runs stay out.
     if (run.status !== "completed" || !["success", "failure"].includes(run.conclusion)) {
       throw new Error("Observation workflow attempt must be completed successfully or failed.");
     }
   } else if (expected.runStatePolicy === "completed-producer-success") {
-    // Protected recovery runs after the original workflow is terminal. Exact
-    // producer-step success preserves its artifacts even after cancellation.
     if (
       run.status !== "completed" ||
       typeof run.conclusion !== "string" ||
@@ -796,8 +794,6 @@ export function validateActionsArtifactBinding(params) {
       throw new Error("Producer workflow attempt must be completed.");
     }
   } else if (expected.runAttempt === expected.consumerRunAttempt) {
-    // Environment protection can expose any nonterminal Actions transition
-    // while approval propagates. Exact producer-job success remains mandatory.
     const active = ACTIVE_SAME_RUN_STATUSES.has(run.status) && run.conclusion === null;
     const sealedTerminal =
       run.status === "completed" && ["success", "failure"].includes(run.conclusion);
@@ -843,18 +839,23 @@ export function validateActionsArtifactProducerJob(params) {
     producerJob.status === "completed" &&
     typeof producerJob.conclusion === "string" &&
     producerJob.conclusion.length > 0;
+  const activeUpload =
+    params.allowActiveJob === true &&
+    expected.runStatePolicy === "same-run-producer-success" &&
+    expected.runAttempt === expected.consumerRunAttempt &&
+    Boolean(expected.producerStepName) &&
+    producerJob.status === "in_progress" &&
+    producerJob.conclusion === null;
   if (
     producerJob.run_id !== expected.runId ||
     producerJob.run_attempt !== expected.runAttempt ||
     producerJob.head_sha !== expected.workflowSha ||
-    !producerCompleted ||
+    (!producerCompleted && !activeUpload) ||
     (!expected.producerStepName && producerJob.conclusion !== "success")
   ) {
     throw new Error("Actions artifact producer job did not complete successfully.");
   }
   if (expected.producerStepName) {
-    // A later publication/readback failure does not erase a completed immutable
-    // artifact upload. Require its exact successful step, not inferred progress.
     const steps = producerJob.steps?.filter((step) => step.name === expected.producerStepName);
     if (
       !Array.isArray(steps) ||
@@ -904,8 +905,11 @@ async function consumeBoundedResponseBody(response, params, consume) {
       (response.status === 403 &&
         (retryAfterMs !== undefined || response.headers.get("x-ratelimit-remaining") === "0"));
     const message = `${params.label} returned HTTP ${response.status}.`;
-    if (rateLimited || [408, 500, 502, 503, 504].includes(response.status)) {
-      // GitHub requires a minute for rate limits without a retry/reset header.
+    if (
+      rateLimited ||
+      [408, 500, 502, 503, 504].includes(response.status) ||
+      (params.retryNotFound === true && response.status === 404)
+    ) {
       throw new RetryableArtifactTransferError(message, retryAfterMs ?? (rateLimited ? 60_000 : 0));
     }
     throw new Error(message);
@@ -1027,6 +1031,7 @@ function remainingTransferMs(deadlineMs, label) {
 }
 
 async function fetchBoundedJson(url, request, params) {
+  accountGithubRequest();
   const response = await request.fetchImpl(url, {
     headers: request.headers,
     redirect: "follow",
@@ -1035,6 +1040,7 @@ async function fetchBoundedJson(url, request, params) {
   const bytes = await readBoundedResponseBody(response, {
     label: params.label,
     maxBytes: params.maxBytes,
+    retryNotFound: params.retryNotFound,
   });
   let value;
   try {
@@ -1080,8 +1086,6 @@ function retainVerifiedArchive(archivePath, bytes, expected, maxBytes) {
   try {
     writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
     try {
-      // A create-only link exposes complete verified bytes without replacing a
-      // concurrent writer's file or allowing an interrupted download to look ready.
       linkSync(temporary, archivePath);
     } catch (error) {
       if (error?.code !== "EEXIST") {
@@ -1101,6 +1105,14 @@ function retainVerifiedArchive(archivePath, bytes, expected, maxBytes) {
 function createArtifactTransfer(params, expected, digestOnly = false) {
   const token = assertTrimmedString(params.token, "GitHub token");
   const timeoutMs = boundedLimit(params.timeoutMs, DEFAULT_TIMEOUT_MS, "GitHub request timeout");
+  const archiveTimeoutMs =
+    params.archiveTimeoutMs === undefined
+      ? timeoutMs
+      : boundedLimit(
+          params.archiveTimeoutMs,
+          digestOnly ? MAX_DIGEST_ARCHIVE_TIMEOUT_MS : DEFAULT_TRANSFER_TIMEOUT_MS,
+          "GitHub archive request timeout",
+        );
   const explicitDeadlineMs =
     params.deadlineMs === undefined
       ? undefined
@@ -1113,8 +1125,6 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
     params.retryDelayMs === undefined
       ? 250
       : boundedLimit(params.retryDelayMs, 5_000, "GitHub retry delay");
-  // Digest-only verification never retains or expands a payload. Its exact
-  // authenticated byte count is the transfer bound, including large OCI images.
   const maxArchiveBytes = digestOnly
     ? expected.artifactSizeBytes
     : boundedLimit(
@@ -1139,9 +1149,14 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
   const apiRoot = `https://api.github.com/repos/${expected.repository}`;
   const request = { fetchImpl, headers, timeoutMs };
   const retry = { attempts: retryAttempts, delayMs: retryDelayMs };
-  const phaseDeadlineMs = () => explicitDeadlineMs ?? Date.now() + DEFAULT_TRANSFER_TIMEOUT_MS;
+  const outerDeadlineMs =
+    params.outerDeadlineMs === undefined
+      ? Infinity
+      : assertPositiveInteger(params.outerDeadlineMs, "Outer artifact acquisition deadline");
+  const phaseDeadlineMs = (budgetMs = DEFAULT_TRANSFER_TIMEOUT_MS) =>
+    Math.min(outerDeadlineMs, explicitDeadlineMs ?? Date.now() + budgetMs);
   return {
-    json(endpoint, label) {
+    json(endpoint, label, retryNotFound = false) {
       const deadlineMs = phaseDeadlineMs();
       return runBoundedRetry(
         label,
@@ -1149,17 +1164,15 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
           fetchBoundedJson(
             `${apiRoot}/${endpoint}`,
             { ...request, timeoutMs: Math.min(timeoutMs, remainingMs) },
-            { label, maxBytes: DEFAULT_MAX_JSON_BYTES },
+            { label, maxBytes: DEFAULT_MAX_JSON_BYTES, retryNotFound },
           ),
         { ...retry, deadlineMs },
       );
     },
     async archive() {
       const label = "GitHub Actions artifact download";
-      const deadlineMs = phaseDeadlineMs();
+      const deadlineMs = phaseDeadlineMs(Math.max(DEFAULT_TRANSFER_TIMEOUT_MS, archiveTimeoutMs));
       remainingTransferMs(deadlineMs, label);
-      // Callers validate fresh remote identity and producer state before this
-      // content-only reuse; possession of a local archive never grants authority.
       if (archivePath) {
         const retained = readRetainedArchive(archivePath, expected, maxArchiveBytes);
         if (retained) {
@@ -1170,14 +1183,13 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
       const archiveBytes = await runBoundedRetry(
         label,
         async (remainingMs) => {
-          // Always resolve the immutable API endpoint again: signed redirect URLs
-          // may expire between attempts, but the artifact identity cannot change.
+          accountGithubRequest();
           const response = await fetchImpl(
             `${apiRoot}/actions/artifacts/${expected.artifactId}/zip`,
             {
               headers,
               redirect: "follow",
-              signal: AbortSignal.timeout(Math.min(timeoutMs, remainingMs)),
+              signal: AbortSignal.timeout(Math.min(archiveTimeoutMs, remainingMs)),
             },
           );
           const bodyPolicy = {
@@ -1210,8 +1222,6 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
   };
 }
 
-// Content verification only: callers still authenticate producer authority.
-// No file, ZIP parse, expanded payload, or whole-archive allocation is created.
 export async function verifyExactActionsArtifactDigest(params) {
   if (params.archivePath !== undefined || params.maxArchiveBytes !== undefined) {
     throw new Error("Digest-only verification does not accept archive storage or size overrides.");
@@ -1242,12 +1252,27 @@ export async function downloadExactActionsArtifactArchive(params) {
     ),
   };
   const transfer = createArtifactTransfer(params, expected);
-  const artifactMetadata = await transfer.json(
-    `actions/artifacts/${expected.artifactId}`,
-    "GitHub Actions artifact metadata",
+  const replay = params.immutableReads;
+  const metadataRoute = `actions/artifacts/${expected.artifactId}`;
+  const readMetadata = async () =>
+    JSON.stringify(
+      await transfer.json(
+        metadataRoute,
+        "GitHub Actions artifact metadata",
+        params.retryMetadataNotFound === true,
+      ),
+    );
+  const artifactMetadata = JSON.parse(
+    await (replay ? replay.text(metadataRoute, readMetadata) : readMetadata()),
   );
   validateArtifactMetadata(artifactMetadata, expected);
-  const archiveBytes = await transfer.archive();
+  replay?.observeArchive(expected.artifactId, artifactMetadata);
+  const archiveBytes = replay
+    ? await replay.bytes(`actions/artifacts/${expected.artifactId}/zip`, () => transfer.archive())
+    : await transfer.archive();
+  if (replay) {
+    verifyArchiveBytes(archiveBytes, expected, "GitHub Actions artifact download");
+  }
   return { archiveBytes, artifactMetadata };
 }
 

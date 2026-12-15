@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { hasPendingGatewayRestart } from "../infra/restart.js";
+import { hasPendingGatewayRestart } from "../infra/restart-pending.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentRosterFactsBatch } from "./agent-scope-config.js";
@@ -41,6 +41,13 @@ export function refreshCommittedProviderCatalogs(
     if (owner.provenance !== "configured" || owner.pending || owner.needsRefresh) {
       continue;
     }
+    if (
+      !owner.catalogInventory &&
+      !owner.catalogAttempt &&
+      owner.input.config.gateway?.controlUi?.enabled === false
+    ) {
+      continue;
+    }
     owner.catalogRecovery = undefined;
     void owner.snapshot?.loadFullModelCatalog?.({ changedOnly: true }).catch((error: unknown) => {
       if (
@@ -53,7 +60,6 @@ export function refreshCommittedProviderCatalogs(
   }
 }
 
-/** Retains provider inventory across runtime selection; rebuilds check its source and auth. */
 export function collectPreparedModelRuntimeInventories(
   owners: Iterable<PreparedModelRuntimeOwner>,
 ): Map<string, PreparedModelCatalogInventory> {
@@ -69,7 +75,6 @@ export function collectPreparedModelRuntimeInventories(
   return inventories;
 }
 
-/** Whether a refresh scope must replace this owner rather than retain it. */
 export function isPreparedModelRuntimeOwnerInRefreshScope(
   owner: PreparedModelRuntimeOwner,
   agentIds: ReadonlySet<string> | undefined,
@@ -77,15 +82,12 @@ export function isPreparedModelRuntimeOwnerInRefreshScope(
   if (!agentIds) {
     return true;
   }
-  // Standalone and read-only owners keep independent config identities, so only configured and
-  // leased run owners participate in agent-scoped retention.
   if (owner.input.readOnly || (owner.provenance !== "configured" && owner.provenance !== "run")) {
     return true;
   }
   return !owner.input.agentId || agentIds.has(owner.input.agentId);
 }
 
-/** Builds configured inputs while preserving the startup-selected default workspace. */
 export function listConfiguredRefreshInputs(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
@@ -122,7 +124,6 @@ export function listConfiguredRefreshInputs(
   );
 }
 
-/** Invalidates scoped owners and optionally advances retained owners to a new config stamp. */
 export function updateOwnersForScopedRefresh(
   owners: Map<string, PreparedModelRuntimeOwner>,
   agentIds: ReadonlySet<string> | undefined,
@@ -161,12 +162,9 @@ export function updateOwnersForScopedRefresh(
       retiredPublications.push(owner);
     }
   }
-  // Fence the whole scope before disposal can reenter plugin code. Idle publications
-  // must not hold the replacement drain; admitted leases retain their own generation.
   retiredPublications.forEach(releasePreparedPluginPublication);
 }
 
-/** Includes unfinished or changed owners without replacing unrelated prepared generations. */
 export function resolveSafeRefreshAgentIds(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
@@ -205,7 +203,6 @@ export function resolveSafeRefreshAgentIds(
   return agentIds;
 }
 
-/** Recovery operations share configured owners and the lifecycle's existing publication barrier. */
 export function createPreparedModelRuntimeRecovery(host: {
   owners: Map<string, PreparedModelRuntimeOwner>;
   canRecover: () => boolean;
@@ -228,8 +225,6 @@ export function createPreparedModelRuntimeRecovery(host: {
     ) {
       return;
     }
-    // The publication queue owns recovery, not the closing caller or its retired
-    // cache. Install its barrier synchronously; serialized builds join prior cleanup.
     void runInDetachedAsyncContext(async () => {
       try {
         await publish(() => owner.input.config, {
@@ -265,8 +260,6 @@ export function createPreparedModelRuntimeRecovery(host: {
     if (!first?.snapshot) {
       return;
     }
-    // Owner inputs include config-only advances that the failed catalog's captured plan does not.
-    // The existing publication queue fences old snapshots and retains live service registrations.
     try {
       await publish(first.input.config, {
         catalogMode: "static",
@@ -293,7 +286,6 @@ export function createPreparedModelRuntimeRecovery(host: {
     }
   }
 
-  /** Rechecks failed publications using the existing publication barrier. */
   async function ensureGatewayPreparedModelRuntimeReady({
     agentId,
     demand = "interactive",
@@ -330,7 +322,6 @@ export function createPreparedModelRuntimeRecovery(host: {
     if (replacement && !replacement.degraded) {
       assertPreparedModelRuntimeAdmissionCanWait();
       const joinsRecovery = recovery.replacementGateId === replacement.gateId;
-      // A publication for another scope must not spend this failure's scheduled opportunity.
       if (demand === "scheduled" && joinsRecovery) {
         recovery.scheduledAttempted = true;
       }
@@ -348,7 +339,6 @@ export function createPreparedModelRuntimeRecovery(host: {
     ) {
       return;
     }
-    // Restart owns recovery while its live preparation still leaves inbound admission open.
     const now = Date.now();
     const retryAfter = hasPendingGatewayRestart()
       ? now + CATALOG_RECOVERY_DEMAND_COOLDOWN_MS

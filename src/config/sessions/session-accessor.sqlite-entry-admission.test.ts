@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
 import * as integrity from "../../infra/sqlite-integrity-worker.js";
 import * as writerQueue from "../../shared/store-writer-queue.js";
@@ -75,7 +76,6 @@ afterEach(async () => {
     release();
   }
   await Promise.allSettled(pending.splice(0));
-  // Join the actual default-budget kicks too; this suite does not disable retention.
   let joined = -1;
   while (joined !== queued.mock.results.length) {
     joined = queued.mock.results.length;
@@ -140,8 +140,13 @@ function evictHandle(databasePath: string) {
 
 function closeCold(f: ReturnType<typeof fixture>) {
   evictHandle(f.databasePath);
-  invalidateOpenClawAgentDatabaseValidation(f.databasePath);
+  invalidateOpenClawAgentDatabaseValidation(f.databasePath, "a maintenance write");
   revokeSqliteDatabaseAdmissionsForPath(f.databasePath);
+}
+
+function requireSchemaRepair(databasePath: string) {
+  using database = openNodeSqliteDatabase(databasePath);
+  database.exec("DROP INDEX idx_agent_transcript_message_idempotency");
 }
 
 function nativeChecks(databasePath: string) {
@@ -282,52 +287,45 @@ it("returns an accepted unchanged patch receipt without publishing a new source"
   expect(loadSessionEntry(f.scope)).toEqual(committed);
 });
 
-it.each([true])(
-  "captures the queued state owner before admission (ambient=%s)",
-  async (ambient) => {
-    const f = fixture();
-    const original = { ...f.scope, env: { ...f.env } };
-    const successor = roots.make("session-patch-successor-");
-    const release = createDeferred();
-    releases.push(() => release.resolve());
-    const blocker = own(
-      runExclusiveSqliteSessionWrite(
-        resolveSqliteScope(original),
-        async () => {
-          await release.promise;
-        },
-        "session.transcript.batch",
-      ),
-    );
-    const scope = ambient ? { agentId: "main", sessionKey: original.sessionKey } : f.scope;
-    const operation = own(
-      patchSessionEntryCore(
-        scope,
-        () => {
-          expect(
-            getOpenClawAgentDatabaseIfOpen({ agentId: "main", path: f.databasePath }),
-          ).toBeUndefined();
-          return { label: "original owner" };
-        },
-        { skipMaintenance: true },
-      ),
-    );
-    if (ambient) {
-      vi.stubEnv("OPENCLAW_STATE_DIR", successor);
-    } else {
-      f.env.OPENCLAW_STATE_DIR = successor;
-    }
-    evictHandle(f.databasePath);
-    release.resolve();
-    await blocker;
-    await expect(operation).resolves.toMatchObject({
-      sessionId: "original",
-      label: "original owner",
-    });
-    expect(loadSessionEntry(original)).toMatchObject({ label: "original owner" });
-    expect(fs.readdirSync(successor)).toEqual([]);
-  },
-);
+it.each([true])("captures the queued state owner before admission (ambient=%s)", async () => {
+  const f = fixture();
+  const original = { ...f.scope, env: { ...f.env } };
+  const successor = roots.make("session-patch-successor-");
+  const release = createDeferred();
+  releases.push(() => release.resolve());
+  const blocker = own(
+    runExclusiveSqliteSessionWrite(
+      resolveSqliteScope(original),
+      async () => {
+        await release.promise;
+      },
+      "session.transcript.batch",
+    ),
+  );
+  const scope = { agentId: "main", sessionKey: original.sessionKey };
+  const operation = own(
+    patchSessionEntryCore(
+      scope,
+      () => {
+        expect(
+          getOpenClawAgentDatabaseIfOpen({ agentId: "main", path: f.databasePath }),
+        ).toBeUndefined();
+        return { label: "original owner" };
+      },
+      { skipMaintenance: true },
+    ),
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", successor);
+  evictHandle(f.databasePath);
+  release.resolve();
+  await blocker;
+  await expect(operation).resolves.toMatchObject({
+    sessionId: "original",
+    label: "original owner",
+  });
+  expect(loadSessionEntry(original)).toMatchObject({ label: "original owner" });
+  expect(fs.readdirSync(successor)).toEqual([]);
+});
 
 it("keeps the physical database owner for logical rows in a shared store", async () => {
   const f = fixture();
@@ -366,8 +364,9 @@ it("keeps the physical database owner for logical rows in a shared store", async
 it("retains FIFO, caller context and publication across cold admission", async () => {
   const f = fixture();
   closeOpenClawAgentDatabaseByPath(f.databasePath);
-  invalidateOpenClawAgentDatabaseValidation(f.databasePath);
+  invalidateOpenClawAgentDatabaseValidation(f.databasePath, "a maintenance write");
   revokeSqliteDatabaseAdmissionsForPath(f.databasePath);
+  requireSchemaRepair(f.databasePath);
   const gate = holdWorkerValidation(f.databasePath);
   const contexts = new AsyncLocalStorage<string>();
   const order: string[] = [];
@@ -438,6 +437,7 @@ it.each(["dispose", "physical replacement"] as const)(
   async (mode) => {
     const f = fixture();
     closeCold(f);
+    requireSchemaRepair(f.databasePath);
     const gate = holdWorkerValidation(f.databasePath);
     const update = vi.fn(() => ({ label: "must not commit" }));
     const committed = vi.fn();
@@ -455,7 +455,6 @@ it.each(["dispose", "physical replacement"] as const)(
         fs.renameSync(replacementPath, f.databasePath);
       }
       gate.release.resolve();
-      // Native retirement can wrap the typed admission refusal before returning its result.
       await expect(operation).rejects.toSatisfy(
         (error: unknown) =>
           error instanceof Error &&
@@ -494,6 +493,7 @@ it.each(["cancel", "revoke"] as const)(
         f.scope,
         () => {
           closeCold(f);
+          requireSchemaRepair(f.databasePath);
           return { sessionId: "uncommitted" };
         },
         {
@@ -574,8 +574,6 @@ it.each(["relative native reopen"] as const)(
       operation,
       "Patch settled before its root-selection updater",
     );
-    // Control: unchanged caller inputs now resolve elsewhere; the operation must use
-    // its private resolved root, not repeat ambient selection after its await.
     expect(resolveStateDir(env)).toBe(path.join(successor, "state"));
     await expect(operation).resolves.toMatchObject({
       sessionId: "original",

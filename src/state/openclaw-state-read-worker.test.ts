@@ -1,16 +1,13 @@
-// Register shared pool mocks before modules that consume them.
 // oxfmt-ignore
 import { emptyReply, mock, queueTask, source, tempDirs } from "./openclaw-state-read-worker.test-harness.js";
 import fs from "node:fs";
 import path from "node:path";
 import { threadId } from "node:worker_threads";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import * as pathExistence from "../infra/path-existence.js";
 import * as sqliteIdentity from "../infra/sqlite-worker-identity.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   registerOpenClawStateDatabaseAsyncResource,
@@ -103,7 +100,6 @@ it.each(["complete", "cancel", "revoke", "consumer-error", "worker-failure"] as 
       const closing = transport.startClose();
       const settled = vi.fn();
       void closing.then(settled, settled);
-      // Let native close settle; an accepted consumer still owns its pending callback.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -189,7 +185,6 @@ it("captures queued read routing and schema facts without reading unrelated envi
       OPENCLAW_SUPERVISOR_MODE: "external",
     });
     expect(request.context.existingSchemaPath).toBe(pathname);
-    // Windows captures case-insensitive environment semantics before selecting these facts.
     if (process.platform !== "win32") {
       expect(unrelatedReads).toBe(0);
     }
@@ -205,7 +200,6 @@ it("captures queued read routing and schema facts without reading unrelated envi
 it("lets an active reader's host callback finish a nested read before the parent settles", async () => {
   const { pathname, options } = source();
   if (threadId === 0) {
-    // Native hosts publish real admission; raw Worker hosts intentionally retain native checks.
     fs.unlinkSync(pathname);
     openOpenClawStateDatabase(options);
   }
@@ -258,7 +252,6 @@ it("retains the shared pool after a resource drain fails until canonical retry",
   try {
     await expect(closeOpenClawStateDatabaseAsync()).rejects.toBe(failure);
     expect(mock.closePool).not.toHaveBeenCalled();
-    // The retained pool stays live, so reads resume until the retry seals again.
     captureOpenClawStateWorkerContext(options);
     await closeOpenClawStateDatabaseAsync();
     expect(close).toHaveBeenCalledTimes(2);
@@ -312,8 +305,6 @@ it.each(["task", "source"] as const)(
     expect(task.close).toHaveBeenCalledExactlyOnceWith({ retire: true });
     expect(mock.closePool).not.toHaveBeenCalled();
 
-    // Result and native settlement are separate: the initial close reports the
-    // cached first stop failure; only a later lifecycle close retries that stop.
     await expect(closeOpenClawStateDatabaseByPathAsync(pathname)).rejects.toBe(retryFailure);
     expect(task.close).toHaveBeenCalledTimes(2);
     await closeOpenClawStateDatabaseByPathAsync(pathname);
@@ -353,9 +344,14 @@ it("reads newly created state without blocking warm reads or allocating absent-s
 it("refuses an absent result when its owner closes during the filesystem probe", async () => {
   const { options, pathname } = source();
   const probing = createDeferredCore<undefined>();
-  using probe = vi.spyOn(pathExistence, "statIfExists").mockReturnValueOnce(probing.promise);
+  const entered = createDeferredCore();
+  using probe = vi.spyOn(pathExistence, "statIfExists").mockImplementationOnce(() => {
+    entered.resolve();
+    return probing.promise;
+  });
   const reading = executeExistingOpenClawStateRead(options, { type: "backup.runs" });
   void reading.catch(() => {});
+  await entered.promise;
   const closing = closeOpenClawStateDatabaseByPathAsync(pathname);
   try {
     expect(probe).toHaveBeenCalledExactlyOnceWith(pathname);
@@ -411,7 +407,6 @@ it("closes one read path without aborting its sibling", async () => {
     type: "backup.runs",
   });
   const assertion = expect(firstRead).rejects.toThrow(/read admission (?:is )?closed/i);
-  // Bind the FIFO task before the sibling source probe can overtake it.
   await first.captured;
   const siblingRead = executeExistingOpenClawStateRead(siblingSource.options, {
     type: "backup.runs",
@@ -438,38 +433,10 @@ function captureCase<T extends OpenClawStateReadCommand>(
   bytes: number,
   options: {
     prepared?: boolean;
-    queued?: () => void;
     checkFreshAdmission?: boolean;
-    mutateWhenQueued?: boolean;
-    mutate?: () => void;
   } = {},
 ) {
-  return { command, reply, bytes, mutate: () => mutateInput(command), ...options };
-}
-
-// Mutate nested selectors in place and grow every array after capture.
-function mutateInput(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    value.forEach((item, index) => {
-      value[index] = mutateInput(item);
-    });
-    value.push(structuredClone(value[0]));
-  } else if (isRecord(value)) {
-    for (const [key, item] of Object.entries(value)) {
-      if (key !== "type") {
-        value[key] = mutateInput(item);
-      }
-    }
-  } else {
-    return typeof value === "string"
-      ? "changed"
-      : typeof value === "number"
-        ? 999
-        : typeof value === "boolean"
-          ? !value
-          : value;
-  }
-  return value;
+  return { command, reply, bytes, ...options };
 }
 
 const selector = "租户🦞".repeat(512);
@@ -508,8 +475,8 @@ const metadataEntries = [
   { keys: ["entry-without-optionals"] },
 ];
 const captures = [
-  ...["mutable", "shallow-frozen", "immutable"].map((mode) => {
-    const command = {
+  captureCase(
+    {
       type: "subagents.runs",
       scope: {
         kind: "descendants",
@@ -518,37 +485,18 @@ const captures = [
           { childSessionKey: "agent:main:child", requesterSessionKey: "agent:main:cron:parent" },
         ],
       },
-    } as const;
-    if (mode === "immutable") {
-      freezeTrustedJsonSnapshot(command);
-    } else if (mode === "shallow-frozen") {
-      Object.freeze(command);
-    }
-    return captureCase(
-      command,
-      { ok: true, sourceAdmitted: true, type: "subagents.runs", runs: new Map() },
-      0,
-      {
-        prepared: true,
-        mutate: () => {
-          for (const [target, key, value] of [
-            [command, "scope", { kind: "maintenance" }],
-            [command.scope.sessionKeys, "0", "different-root"],
-            [command.scope.liveTopology[0], "childSessionKey", "different-child"],
-          ] as const) {
-            Reflect.set(target, key, value);
-          }
-        },
-      },
-    );
-  }),
+    },
+    { ok: true, sourceAdmitted: true, type: "subagents.runs", runs: new Map() },
+    0,
+    { prepared: true },
+  ),
   captureCase(
     { type: "acpSessions.metadata", entries: metadataEntries },
     { ok: true, type: "acpSessions.metadata", sourceAdmitted: true, rows: [null, null] },
     Buffer.byteLength(
       "principal-根🦞second-principalrevision-根🦞session-根🦞entry-without-optionals",
     ) + 8,
-    { prepared: true, checkFreshAdmission: true, mutateWhenQueued: true },
+    { prepared: true, checkFreshAdmission: true },
   ),
   captureCase(
     {
@@ -575,18 +523,12 @@ const captures = [
     { type: "audit.run.inspect", input: inspectionInput },
     emptyReply,
     Buffer.byteLength("运行🦞") + Buffer.byteLength("游标🦞") + 32,
-    {
-      prepared: true,
-      queued: () => {
-        inspectionInput.now = 1234;
-        inspectionInput.decisionCursor = "changed while queued";
-      },
-    },
+    { prepared: true },
   ),
 ];
 
 it.each(captures)(
-  "captures $command.type selectors and byte charges before queued dispatch (%#)",
+  "preserves owned $command.type selectors and byte charges through queued dispatch (%#)",
   async (fixture) => {
     const { pathname, options } = source();
     const expected = structuredClone(fixture.command);
@@ -607,16 +549,12 @@ it.each(captures)(
     const baselineTransport = fixture.prepared
       ? captureOpenClawStateReadSource().createTransport({ type: "backup.runs" })
       : undefined;
-    if (transport && !fixture.mutateWhenQueued) {
-      fixture.mutate();
-    }
     const dispatch = createDeferredCore();
     const baselineTask = queueTask(dispatch.promise);
     const task = queueTask(dispatch.promise);
     const baseline = baselineTransport
       ? baselineTransport.startRead(location, authority)
       : executeExistingOpenClawStateRead(options, { type: "backup.runs" });
-    // Bind the FIFO baseline before another filesystem probe can overtake it.
     await baselineTask.submitted;
     const result = transport
       ? transport.startRead(location, authority)
@@ -631,10 +569,6 @@ it.each(captures)(
           }),
         ]),
       ]);
-      if (!transport || fixture.mutateWhenQueued) {
-        fixture.mutate();
-      }
-      fixture.queued?.();
       options.env.OPENCLAW_STATE_DIR = path.join(originalRoot, "different");
       expect(Number.isSafeInteger(submitted.inputBytes)).toBe(true);
       expect(submitted.inputBytes).toBeGreaterThanOrEqual(

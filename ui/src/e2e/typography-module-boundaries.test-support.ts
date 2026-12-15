@@ -97,7 +97,6 @@ export function defineTypographyModuleBoundaryTests(
               const style = getComputedStyle(letter);
               context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
               const ink = context.measureText(letter.textContent ?? "");
-              // A zero-height inline box exposes the text baseline without replacing the glyph.
               const baseline = document.createElement("span");
               baseline.style.cssText = "display:inline-block;width:0;height:0";
               letter.append(baseline);
@@ -114,7 +113,6 @@ export function defineTypographyModuleBoundaryTests(
             }),
           ),
         );
-        // Font hinting rounds cap ink to device pixels; do not center the whole line box instead.
         expect(shortcuts.map(({ text, font }) => ({ text, font }))).toEqual(
           labels.map((text) => ({ text, font: expect.stringMatching(/^system-ui,/u) })),
         );
@@ -132,7 +130,7 @@ export function defineTypographyModuleBoundaryTests(
 
         const genericFonts = await page.evaluate(() => {
           const fixture = document.createElement("div");
-          fixture.innerHTML = `<span class="chat-controls__model-option-action"><kbd class="shortcut-kbd">C</kbd></span>
+          fixture.innerHTML = `<kbd class="shortcut-kbd">C</kbd>
           <span class="session-menu__shortcut">C</span>`;
           document.body.append(fixture);
           const fonts = Array.from(

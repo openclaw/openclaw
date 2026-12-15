@@ -17,18 +17,22 @@ import {
   validateSessionsFilesDownloadParams,
   validateSessionsFilesListParams,
   validateSessionsFilesSetParams,
+  validateSessionsFilesStatParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { DEFAULT_IDENTITY_FILENAME } from "../../agents/workspace-bootstrap-policy.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
 } from "../artifact-download-grants.js";
+import {
+  deviceFolderAbsolutePath,
+  deviceFolderRelativePath,
+  liveWorkspaceAssetPath,
+} from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
@@ -44,47 +48,38 @@ import {
   sessionFileWorkspaceMatches,
 } from "./session-file-read-authority.js";
 import {
-  rejectDeviceFolderFiles,
+  rejectDeviceFolderFileChanges,
   respondSessionFileNotFound,
   respondSessionFileTooLarge,
   sessionFilesError,
 } from "./session-files-errors.js";
-import { loadSessionFiles, withSessionFileRoot } from "./session-files-root.js";
+import {
+  loadSessionFiles,
+  requireSessionFilesAgentId,
+  withSessionFileRoot,
+} from "./session-files-root.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
   getRepositoryArtifact,
   listRepositoryArtifacts,
   resolveRepositoryArtifactPath,
 } from "./session-repository-artifacts.js";
-import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
+import {
+  deviceFolderFileUrlPath,
+  resolveRepositoryWorkspaceAccess,
+  type SessionWorkspaceAccess,
+} from "./session-repository-workspace-access.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { getSessionWorkspaceAssets } from "./sessions-file-assets.js";
 import { respondSessionFileDownload } from "./sessions-file-download.js";
-import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
+import { handleSessionFilesStat } from "./sessions-files-stat.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 import {
   getSessionWorkspaceFile,
   listSessionWorkspaceFiles,
   setSessionWorkspaceFile,
 } from "./workspace-files.js";
-
-function requireSessionFilesAgentId(params: {
-  cfg: OpenClawConfig;
-  sessionKey: string;
-  agentId?: string;
-  respond: RespondFn;
-}): string | undefined {
-  const requestedAgent = resolveRequestedSessionAgentId(
-    params.cfg,
-    params.sessionKey,
-    params.agentId,
-  );
-  if (!requestedAgent.ok) {
-    params.respond(false, undefined, requestedAgent.error);
-    return undefined;
-  }
-  return requestedAgent.agentId;
-}
 
 async function handleSessionFilesRead(
   options: GatewayRequestHandlerOptions,
@@ -127,19 +122,15 @@ async function handleSessionFilesRead(
     },
     context.getRuntimeConfig(),
     async (source, assertSourceCurrent, readEntry) => {
-      if (rejectDeviceFolderFiles(source.entry, respond)) {
-        return;
-      }
-      // HTTP delivery borrows the download grant's retained row, not this shorter callback.
       const hostRead = createSessionFileReadAuthority(options, {
         ...source,
         agentId,
         readEntry: read?.prepared.readRetainedEntry ?? readEntry,
         assertSourceCurrent: read?.assertCurrent ?? assertSourceCurrent,
+        isInvitedWorkspaceTarget: read?.isInvitedWorkspaceTarget,
       });
       readAuthority = hostRead;
       const authority = readGatewayRequestMutationAuthority(options);
-      // Namespace inspection must retain the reader without capturing its own returned guard.
       const assertReaderCurrent = () => {
         authority.assertCurrent();
         read?.assertCurrent();
@@ -152,22 +143,71 @@ async function handleSessionFilesRead(
         hostRead.assertCurrent();
         assertReadCurrent?.();
       };
-      let retainedRepository: Awaited<ReturnType<typeof resolveRepositoryWorkspaceAccess>>;
+      const documentPath = (value: string) => {
+        const folder = source.entry?.deviceFolder;
+        if (!folder) {
+          return value;
+        }
+        const decoded = deviceFolderFileUrlPath(value, folder) ?? value;
+        return deviceFolderAbsolutePath(decoded, folder)
+          ? (deviceFolderRelativePath(decoded, folder) ?? value)
+          : value;
+      };
+      const deviceFolder = source.entry?.deviceFolder;
+      let retainedRepository: SessionWorkspaceAccess;
       try {
         assertCurrent();
-        // A download grant outlives this request's planning-row borrow, including
-        // memory-backed repositories. Its retained read owns all later assertions.
         const loaded = await loadSessionFiles(
           source,
           context,
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
+          { deviceActivity: request.kind === "list" },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
         const repository = loaded.repository;
         retainedRepository = repository;
         assertCurrent();
+        const repositoryAssetPath =
+          repository?.kind === "active"
+            ? (document: string, relative: string) =>
+                liveWorkspaceAssetPath(document, relative, { path: repository.workspaceDir })
+            : undefined;
+        // HTML assets: device folders read original bytes in download windows; repositories stay inline.
+        const repositoryAssets = (assertAssetCurrent: () => void) =>
+          repository?.kind === "active" && deviceFolder
+            ? {
+                repositoryAssetPath,
+                repositoryWindow: (
+                  path: string,
+                  offset?: number,
+                  identity?: string,
+                  signal?: AbortSignal,
+                ) =>
+                  repository.inspect(
+                    "download",
+                    { files: loaded.files, path, offset, identity },
+                    assertAssetCurrent,
+                    signal,
+                  ),
+              }
+            : repository
+              ? {
+                  repositoryAssetPath,
+                  repositoryFile: async (assetPath: string) => {
+                    const result =
+                      repository.kind === "stored"
+                        ? await getRepositoryArtifact(repository, assetPath)
+                        : await repository.inspect("get", {
+                            path: assetPath,
+                            files: loaded.files,
+                          });
+                    assertAssetCurrent();
+                    return result.file;
+                  },
+                }
+              : {};
         if (request.kind !== "list" && loaded.readPath?.path === null) {
           respondSessionFileNotFound(respond, request.params.path, "outside_session_boundary");
           return;
@@ -211,34 +251,21 @@ async function handleSessionFilesRead(
             repository?.assertCurrent();
             hostRead.assertCurrent();
           };
-          const path = loaded.readPath?.path ?? request.params.path;
+          const path = loaded.readPath?.path ?? documentPath(request.params.path);
           await respondSessionFilePreview({
             options,
             params: request.params,
             assertCurrent: assertPreviewCurrent,
-            readAssets: async (refs) => {
+            readAssets: async (refs, signal) => {
               assertPreviewCurrent();
               const assets = await getSessionWorkspaceAssets({
                 ...loaded,
                 path,
                 refs,
+                signal,
                 authorizeHostRead: hostRead.authorizeHostRead,
                 assertCurrent: assertPreviewCurrent,
-                ...(repository
-                  ? {
-                      repositoryFile: async (assetPath: string) => {
-                        const result =
-                          repository.kind === "stored"
-                            ? await getRepositoryArtifact(repository, assetPath)
-                            : await repository.inspect("get", {
-                                path: assetPath,
-                                files: loaded.files,
-                              });
-                        assertPreviewCurrent();
-                        return result.file;
-                      },
-                    }
-                  : {}),
+                ...repositoryAssets(assertPreviewCurrent),
               });
               assertPreviewCurrent();
               return hostRead.hasHostRead() ? hostRead.withCurrent(() => assets) : assets;
@@ -280,21 +307,11 @@ async function handleSessionFilesRead(
         } else if (request.kind === "assets") {
           result = await getSessionWorkspaceAssets({
             ...loaded,
-            path: loaded.readPath?.path ?? request.params.path,
+            path: loaded.readPath?.path ?? documentPath(request.params.path),
             refs: request.params.refs,
             authorizeHostRead: hostRead.authorizeHostRead,
             assertCurrent,
-            ...(repository
-              ? {
-                  repositoryFile: async (path: string) => {
-                    const repositoryResult =
-                      repository.kind === "stored"
-                        ? await getRepositoryArtifact(repository, path)
-                        : await repository.inspect("get", { path, files: loaded.files });
-                    return repositoryResult.file;
-                  },
-                }
-              : {}),
+            ...repositoryAssets(assertCurrent),
           });
           assertCurrent();
         } else {
@@ -433,6 +450,11 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
     validateSessionsFilesGetParams,
     (options) => handleSessionFilesRead(options, { kind: "get", params: options.params }),
   ),
+  "sessions.files.stat": defineValidatedGatewayHandler(
+    "sessions.files.stat",
+    validateSessionsFilesStatParams,
+    handleSessionFilesStat,
+  ),
   "sessions.files.set": async ({ params, respond, context, sessionMutationAuthorization }) => {
     if (!assertValidParams(params, validateSessionsFilesSetParams, "sessions.files.set", respond)) {
       return;
@@ -451,7 +473,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
       { ...params, agentId, getRuntimeConfig: context.getRuntimeConfig },
       context.getRuntimeConfig(),
       async (loaded, assertSourceCurrent) => {
-        if (rejectDeviceFolderFiles(loaded.entry, respond)) {
+        if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
           return;
         }
         if (!loaded.agentId || !loaded.entry?.sessionId) {
@@ -550,7 +572,6 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           resolvePath(update.root, update.file.workspacePath) ===
             resolvePath(workspaceDir, DEFAULT_IDENTITY_FILENAME)
         ) {
-          // A pre-write worker reply must settle before the event admits a new identity read.
           await loadAgentIdentityFromWorkspaceAsync(workspaceDir);
           authorize();
           context.broadcast("agent.identity.changed", { agentId });
@@ -581,7 +602,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
         { sessionKey: params.key, agentId, getRuntimeConfig: context.getRuntimeConfig },
         context.getRuntimeConfig(),
         async (loaded, assertCurrent) => {
-          if (rejectDeviceFolderFiles(loaded.entry, respond)) {
+          if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
             return;
           }
           if (loaded.entry?.repositoryWorkspaceId) {

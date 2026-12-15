@@ -10,7 +10,7 @@ import Testing
 struct QuickChatControllerTests {
     @Test func `plain accepted send stays open and binds reply view model`() async throws {
         var createdRoutes: [OpenClawChatSessionTarget] = []
-        let model = Self.makeModel()
+        let model = Self.makeModel(rosterAvailable: false)
         let controller = QuickChatController(
             enableUI: false,
             model: model,
@@ -28,8 +28,10 @@ struct QuickChatControllerTests {
         controller.handleSendAcceptedForTesting(openChat: false)
 
         #expect(controller.isVisible)
-        #expect(createdRoutes == [OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: nil)])
+        #expect(createdRoutes == [OpenClawChatSessionTarget(sessionKey: "main", agentID: nil)])
         #expect(controller.replyBinding.route == createdRoutes.first)
+        model.selectSessionOverride(.init(key: "global", displayName: "Global"))
+        #expect(controller.replyBinding.viewModel?.sessionKey == "global")
         controller.stop()
     }
 
@@ -288,11 +290,12 @@ struct QuickChatControllerTests {
         }
     }
 
-    private static func makeModel() -> QuickChatModel {
+    private static func makeModel(rosterAvailable: Bool = true) -> QuickChatModel {
         QuickChatModel(
             sessionKeyProvider: { "main" },
             agentsProvider: {
-                AgentsListResult(
+                guard rosterAvailable else { throw URLError(.notConnectedToInternet) }
+                return AgentsListResult(
                     defaultid: "main",
                     mainkey: "main",
                     scope: AnyCodable("per-agent"),

@@ -128,7 +128,6 @@ await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
         }, options),
       /rollback repair/u,
     );
-    // A rollback may expire facts; runtime lookup stays SQL-free until the admission owner reloads.
     const readsBeforeMiss = receiptReads;
     hasReceipt(reader);
     assert.equal(receiptReads, readsBeforeMiss);

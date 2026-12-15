@@ -19,7 +19,15 @@ function readRegular(path) {
   return readFileSync(path, "utf8");
 }
 
-function candidateMetadata(prMeta, incoming, head, jsonOid, anchor, bindingOid, localPreflight) {
+async function candidateMetadata(
+  prMeta,
+  incoming,
+  head,
+  jsonOid,
+  anchor,
+  bindingOid,
+  localPreflight,
+) {
   if (lstatSync(".local/review-transition.json", { throwIfNoEntry: false })) {
     throw new Error(
       "Complete the retained native transition before correction review or publication.",
@@ -35,7 +43,7 @@ function candidateMetadata(prMeta, incoming, head, jsonOid, anchor, bindingOid, 
   }
   // Include both the incoming scope and every fixup path. Candidate metadata is
   // derived in memory; the live incoming-head metadata is never rewritten.
-  const baseline = baselineRefreshCandidate({
+  const baseline = await baselineRefreshCandidate({
     pr: prMeta.number,
     incoming,
     incomingReviewOid: jsonOid,
@@ -49,10 +57,11 @@ function candidateMetadata(prMeta, incoming, head, jsonOid, anchor, bindingOid, 
   return {
     metadata: { ...prMeta, headRefOid: head, files: [...paths].map((path) => ({ path })) },
     baselineHead: baseline.baselineHead,
+    pendingFindings: baseline.pendingFindings ?? [],
   };
 }
 
-function runCorrectionReview(
+async function runCorrectionReview(
   command,
   pr,
   incoming,
@@ -62,6 +71,8 @@ function runCorrectionReview(
   bindingOid,
   source,
   workflowBinding,
+  publishedReviewOid,
+  publishedFindings,
 ) {
   const forProof = command === "proof-publication" || command === "proof-publication-baseline";
   if (
@@ -80,7 +91,7 @@ function runCorrectionReview(
     throw new Error("Invalid correction-review command or PR number.");
   }
   const { prMeta, findings } = incomingReview(pr, incoming, jsonOid);
-  const candidate = candidateMetadata(
+  const candidate = await candidateMetadata(
     prMeta,
     incoming,
     head,
@@ -105,6 +116,7 @@ function runCorrectionReview(
       }
     }
     const review = createReviewArtifactTemplate({ number: pr, headSha: head });
+    review.findings = candidate.pendingFindings;
     review.correction = {
       incomingHeadSha: incoming,
       incomingReviewJsonOid: jsonOid,
@@ -116,6 +128,13 @@ function runCorrectionReview(
   }
   const review = JSON.parse(readRegular(jsonPath));
   readRegular(incomingJsonPath);
+  const pendingProofAcceptance = publishedReviewOid
+    ? {
+        record: JSON.parse(readRegular(".local/pending-proof-acceptance.json")),
+        publishedReviewOid,
+        publishedFindings,
+      }
+    : undefined;
   const proof = validateCorrectionReview({
     review,
     prMeta: candidate.metadata,
@@ -128,6 +147,7 @@ function runCorrectionReview(
     source,
     workflowBinding,
     reviewOid: git("hash-object", "--no-filters", jsonPath),
+    pendingProofAcceptance,
   });
   process.stdout.write(
     command.endsWith("publication-baseline")
@@ -143,12 +163,25 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     const [command, pr, incoming, head, jsonOid, anchor, bindingOid, ...extra] =
       process.argv.slice(2);
     const forProof = command === "proof-publication" || command === "proof-publication-baseline";
-    if (extra.length !== (forProof ? 2 : 0) || !jsonOid) {
+    const acceptingProof = command === "validate" || command === "validate-preflight";
+    if (
+      (extra.length !== (forProof ? 2 : 0) && !(acceptingProof && extra.length === 4)) ||
+      !jsonOid
+    ) {
       throw new Error(
         "Expected command, PR, incoming/candidate heads and incoming review JSON object ID.",
       );
     }
-    runCorrectionReview(command, Number(pr), incoming, head, jsonOid, anchor, bindingOid, ...extra);
+    await runCorrectionReview(
+      command,
+      Number(pr),
+      incoming,
+      head,
+      jsonOid,
+      anchor,
+      bindingOid,
+      ...extra,
+    );
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

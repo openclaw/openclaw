@@ -55,7 +55,6 @@ export async function verifyOverlapPublishesDuringAdmittedCall(
     generationOverlap: true,
     abortOnCandidateStart: false,
     registerFirst(api, record) {
-      // Keep the same declaration when this regression is replayed with main's fixture.
       Object.assign(record, { generationOverlap: true });
       const generation = ++registrations;
       let serviceRunning = false;
@@ -214,8 +213,6 @@ export async function verifySharedResourceReplacement(
         }
         respond(true, { mode: resource.mode });
       });
-      // Published Lossless similarly borrows the owner's engine and returns before
-      // registering lifecycle hooks when the same database path is already open.
       if (borrowed) {
         return;
       }
@@ -329,7 +326,6 @@ async function verifySelfConsumerReload(
         ? consumer.run(() => fixture.reload())
         : fixture.reload(undefined, pluginIds)
     ).catch((error: unknown) => error);
-    // Observe the original bounded failure without releasing the work reload depends on.
     await Promise.race([observation.entered, reloading]);
     await vi.advanceTimersByTimeAsync(70_000);
     expect(await reloading).toMatchObject(
@@ -341,7 +337,6 @@ async function verifySelfConsumerReload(
     await closing;
     assert(consumer);
     consumer.release();
-    // A refusal leaves each previous instance available for ordinary work.
     for (const previous of fixture.previousRegistry.plugins) {
       getPluginInstance(previous)?.retainWork()();
     }
@@ -387,7 +382,6 @@ async function verifyOverlappingRetainedWork(createRecoveryFixture: RecoveryFixt
   const reloading = fixture.reload();
   void reloading.catch(() => {});
   try {
-    // A refusal is observed immediately instead of waiting for a fixture timeout.
     await Promise.race([reserved.promise, reloading]);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     first();
@@ -489,8 +483,48 @@ async function verifyExplicitDrainWait(
 export function registerPluginRetainedWorkReloadTests(
   createRecoveryFixture: RecoveryFixtureFactory,
 ) {
+  it("defers automatic config replacement before fencing ready traffic while plugin work is busy", async () => {
+    const prepareConfigEffects = vi.fn(() => ({ retire() {}, rollback: async () => {} }));
+    const fixture = await createRecoveryFixture({
+      automatic: true,
+      abortOnCandidateStart: false,
+      prepareConfigEffects,
+    });
+    const instance = fixture.instance();
+    const release = instance.retainWork();
+    const statuses = vi.spyOn(fixture.owner, "setReloadStatus");
+    const nextConfig: OpenClawConfig = {
+      plugins: { allow: ["first", "sibling"], entries: { first: { config: { mode: "new" } } } },
+    };
+    vi.useFakeTimers();
+    const operation = observeSettlement(
+      fixture.reload(nextConfig, ["first"], ["plugins.entries.first.config.mode"]),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      expect(operation.state.settled).toBe(true);
+      expect(await operation.result).toMatchObject({
+        details: { committed: false },
+        cause: { message: expect.stringContaining("retained work") },
+      });
+      expect(prepareConfigEffects).not.toHaveBeenCalled();
+      expect(statuses).not.toHaveBeenCalled();
+      expect(fixture.owner.getReloadStatus()).toBeUndefined();
+      expect(instance.replacementPending).toBe(false);
+      expect(instance.run(() => "serving previous config")).toBe("serving previous config");
+      expect(fixture.firstStop).not.toHaveBeenCalled();
+      release();
+      await expect(
+        fixture.reload(nextConfig, ["first"], ["plugins.entries.first.config.mode"]),
+      ).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
+    } finally {
+      release();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await operation.result;
+      vi.useRealTimers();
+    }
+  });
   it("refuses a live borrowed turn before effects and permits its closed context to reload", async () => {
-    // #151706: the requesting turn holds the plugin even between its callbacks.
     let allowEffects = false;
     const prepareConfigEffects = vi.fn(() => {
       if (!allowEffects) {
@@ -518,6 +552,7 @@ export function registerPluginRetainedWorkReloadTests(
     );
     const runInTurn = lease.run(() => AsyncLocalStorage.snapshot());
     try {
+      runInTurn(() => instance.wrap(() => "plugin used by this turn")());
       expect(runInTurn(() => instance.hasActiveCall)).toBe(false);
       await expect(runInTurn(() => fixture.reload())).rejects.toThrow("own active turn");
       expect(prepareConfigEffects).not.toHaveBeenCalled();

@@ -55,7 +55,6 @@ const imageReference = (value: string) => ({
   contentType: "image/png",
 });
 
-/** Hold external results while native detached tasks reach terminal publication. */
 export async function withHeldMediaGenerationResult(
   generate: MockInstance,
   tasks: TaskMocks,
@@ -77,25 +76,6 @@ export async function withHeldMediaGenerationResult(
   } finally {
     released.resolve();
     await settlement.wait(tasks.createOperation.mock.calls.length);
-  }
-}
-
-/** Join the exact cron cleanup tail before this fixture restores module mocks. */
-export async function withHeldCronMediaGenerationResult(
-  ...args: Parameters<typeof withHeldMediaGenerationResult>
-) {
-  const cleanup = vi.spyOn(
-    await import("../../cron/run-continuation-cleanup.js"),
-    "removeCronRunContinuationSessionIfIdle",
-  );
-  try {
-    await withHeldMediaGenerationResult(...args);
-  } finally {
-    try {
-      await Promise.all(cleanup.mock.results.map(({ value }) => value));
-    } finally {
-      cleanup.mockRestore();
-    }
   }
 }
 
@@ -209,6 +189,9 @@ export function defineMediaGenerationDuplicateTests(
     });
     await withHeldMediaGenerationResult(generate, tasks, async (complete) => {
       await tool.execute("call-model-only-start", testCase.request);
+      const activeRetry = await tool.execute("call-active-retry", testCase.request);
+      expect(activeRetry.details).toMatchObject({ duplicateGuard: true, active: true });
+      expect(tasks.createOperation).toHaveBeenCalledTimes(1);
       await complete();
       const createdTask = tasks.createOperation.mock.calls[0]?.[0];
       params.listTasks.mockReturnValue([

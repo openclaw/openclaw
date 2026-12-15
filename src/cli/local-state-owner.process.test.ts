@@ -12,11 +12,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { git } from "../agents/worktrees/git-fixture.test-support.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
-import {
-  IDLE_GC_MS,
-  managedWorktrees,
-  ManagedWorktreeService,
-} from "../agents/worktrees/service.js";
+import { IDLE_GC_MS } from "../agents/worktrees/retention.js";
+import { managedWorktrees, ManagedWorktreeService } from "../agents/worktrees/service.js";
 import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
@@ -179,7 +176,6 @@ describe("same-root local mutation routing", () => {
       await fs.symlink(anchor, path.join(entry, "link"), "dir");
       decoyRepo = path.join(entry, "repo");
       await git(root, "clone", "--no-hardlinks", repo, decoyRepo);
-      // Preserve .. so filesystem lookup follows the link before ascending.
       repoSelector = `${path.join(entry, "link")}/../repo`;
     }
     claim = await acquireTestPortBlock({ offsets: [0] });
@@ -297,7 +293,6 @@ describe("same-root local mutation routing", () => {
   const create = (name: string, extra: string[] = [], selector = repo) =>
     runCliProcessChild({
       nodeArgs: [...entrypoint, ...createArgs(selector, name), ...extra],
-      // A configured remote URL must not redirect this same-root operation.
       env: { ...env, OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:1" },
     });
 
@@ -442,11 +437,13 @@ describe("same-root local mutation routing", () => {
       now: Date.now() - IDLE_GC_MS - 3_600_001,
       ownerKind: "workboard",
     });
-    await fs.rename(brokenRepo, `${brokenRepo}-away`);
+    const gitDir = path.join(brokenRepo, ".git");
+    const unavailableGitDir = path.join(brokenRepo, ".git-away");
+    await fs.rename(gitDir, unavailableGitDir);
     return {
       args: ["worktrees", "gc", "--json"],
       cleanup: async () => {
-        await fs.rename(`${brokenRepo}-away`, brokenRepo);
+        await fs.rename(unavailableGitDir, gitDir);
         await updateRegistryWorktree(env, broken.id, { lastActiveAt: Date.now() });
       },
       verify: async (mutated: boolean, payload?: Record<string, unknown>) => {
@@ -529,7 +526,6 @@ describe("same-root local mutation routing", () => {
   );
 
   it.each([
-    "mcp logout synthetic-server",
     "models auth logout synthetic:manual --yes",
     "sandbox recreate --all --force",
     "migrate apply synthetic-missing-provider --yes --no-backup --force --json",

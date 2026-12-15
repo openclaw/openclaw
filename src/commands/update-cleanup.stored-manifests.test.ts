@@ -8,42 +8,23 @@ import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-mi
 import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
+import {
+  cleanupUpdateCleanupTestState,
+  prepareUpdateCleanupTestState,
+} from "./update-cleanup.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 let env: NodeJS.ProcessEnv;
 let stateDir: string;
 beforeEach(() => {
-  const home = fs.realpathSync(dirs.make("stored-manifests-"));
-  stateDir = path.join(home, "state");
-  fs.mkdirSync(stateDir);
-  for (const [key, value] of Object.entries({
-    HOME: home,
-    OPENCLAW_HOME: "",
-    OPENCLAW_PROFILE: "",
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-  })) {
-    vi.stubEnv(key, value);
-  }
-  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{}\n");
-  env = { ...process.env };
+  ({ stateDir, env } = prepareUpdateCleanupTestState(dirs.make("stored-manifests-")));
 });
-afterEach(async () => {
-  await cleanupSessionStateForTest();
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(cleanupUpdateCleanupTestState);
 
 type Disposal = { state: string; claimPath?: string; intendedAt?: string; phase?: string };
 
-/**
- * A manifest exactly as a 2026.10.x startup migration stored it. `devOffset` records an older
- * device number; `intendedAt` adds the consent receipt an interrupted cleanup leaves behind.
- */
 function storedManifest(
   destinations: string[],
   completedAt: string,
@@ -110,7 +91,6 @@ function storedManifest(
   return { manifestPath, manifest };
 }
 
-/** Two agent databases and the shared state database, with a later succeeded update. */
 async function storedInstall(record: (destinations: string[], completedAt: string) => void) {
   const now = Date.now();
   let later: string;
@@ -130,7 +110,6 @@ async function storedInstall(record: (destinations: string[], completedAt: strin
   }
   destinations.push(resolveOpenClawStateSqlitePath(env));
   record(destinations, new Date(now).toISOString());
-  // The Gateway keeps writing the destinations after the migration.
   for (const file of destinations.slice(0, 2)) {
     using database = new DatabaseSync(file);
     database.exec("CREATE TABLE later(value TEXT); INSERT INTO later VALUES ('x')");
@@ -145,7 +124,6 @@ async function storedInstall(record: (destinations: string[], completedAt: strin
   });
 }
 
-/** Only the given identity fields and the disposal receipts may differ from what was stored. */
 function expectOnlyReceiptsChanged(
   { manifestPath, manifest }: ReturnType<typeof storedManifest>,
   restampDevice = false,
@@ -183,7 +161,6 @@ it("retires originals from stored pre-reboot manifests after later destination w
     archives.map(() => ["removed", "rollback-original-retired", undefined]),
   );
   expect(archives.filter((file) => fs.existsSync(file))).toEqual([]);
-  // The remounted device is restamped; every other stored field stays.
   expectOnlyReceiptsChanged(stored, true);
 });
 
@@ -192,12 +169,9 @@ it("settles stored disposal receipts whose original is already gone", async () =
   let untouched!: ReturnType<typeof storedManifest>;
   let untouchedBytes = "";
   const report = await storedInstall((destinations, completedAt) => {
-    // An earlier cleanup recorded consent for this group, then stopped before claiming it.
     interrupted = storedManifest(destinations, completedAt, { intendedAt: completedAt });
-    // A run that was never selected for cleanup.
     untouched = storedManifest(destinations.slice(0, 1), completedAt);
     untouchedBytes = fs.readFileSync(untouched.manifestPath, "utf8");
-    // Both originals of the main destination were then removed outside cleanup.
     fs.unlinkSync(interrupted.manifest.targets[0]!.completedMoves[0]!.archivePath);
     fs.unlinkSync(untouched.manifest.targets[0]!.completedMoves[0]!.archivePath);
   });
@@ -210,7 +184,6 @@ it("settles stored disposal receipts whose original is already gone", async () =
     ["removed", "rollback-original-retired", undefined],
   ]);
   expect(archives.filter((file) => fs.existsSync(file))).toEqual([]);
-  // The never-selected missing original stays a missing original with its receipt untouched.
   expect(report.missingOriginals).toBe(1);
   expect(fs.readFileSync(untouched.manifestPath, "utf8")).toBe(untouchedBytes);
   expectOnlyReceiptsChanged(interrupted);

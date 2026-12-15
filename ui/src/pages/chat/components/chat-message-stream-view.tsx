@@ -25,14 +25,12 @@ const ChatQuestionSummary = lazy(() => import("./chat-question-summary.tsx"), {
   export: "ChatQuestionSummary",
 });
 
-/** A contiguous run of in-flight streaming items rendered under one assistant group. */
 export type StreamGroupPart = Extract<
   ChatItem,
   { kind: "stream" } | { kind: "reading-indicator" } | { kind: "question" }
 >;
 
 export type StreamGroupOptions = MessageRenderOptions & {
-  /** Only the mounted streaming bubble observes text-only publications. */
   resolveLiveStream?: (
     part: Extract<ChatItem, { kind: "stream" }>,
   ) => Extract<ChatItem, { kind: "stream" }>;
@@ -184,9 +182,6 @@ function StreamingMessage(props: {
   );
 }
 
-// One assistant group per contiguous run of streaming items: a reply that
-// arrives as several stream segments renders under a single avatar/footer
-// instead of flashing a separate avatar+bubble per segment (#63956).
 export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGroupOptions }) {
   const replyElements: ReplyConnectorElements = {};
   const starts = () =>

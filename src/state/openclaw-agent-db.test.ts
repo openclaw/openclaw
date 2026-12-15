@@ -84,13 +84,13 @@ import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import {
   createCacheExpiryIndexPhysicalDrift,
   createCanonicalAgentIndexDrift,
+  createCurrentAgentSqliteSchemaShape,
   createTranscriptIdempotencyIndexDrift,
   createUnsafeIndexDrift,
   expectCanonicalAgentIndexRepair,
 } from "./sqlite-index-drift.test-support.js";
 import {
   collectSqliteSchemaShape,
-  createSqliteSchemaShapeFromSql,
   normalizeSqliteSchemaShapeSql,
 } from "./sqlite-schema-shape.test-support.js";
 
@@ -250,8 +250,6 @@ function ensureSharedStateDatabaseTemplate(): string {
 function materializeSharedStateDatabase(env: NodeJS.ProcessEnv | undefined): void {
   const stateDatabasePath = resolveOpenClawStateSqlitePath(env);
   if (!fs.existsSync(stateDatabasePath)) {
-    // Agent schema tests own the per-agent database. Seed the shared registry
-    // from one real closed database instead of rebuilding its full schema per case.
     fs.mkdirSync(path.dirname(stateDatabasePath), { recursive: true });
     fs.copyFileSync(ensureSharedStateDatabaseTemplate(), stateDatabasePath);
   }
@@ -284,8 +282,6 @@ function ensureV13WorkerAgentDatabaseTemplate(): string {
   if (v13WorkerAgentDatabaseTemplatePath) {
     return v13WorkerAgentDatabaseTemplatePath;
   }
-  // Legacy migration cases mutate independent clones; keep one closed, verified v13
-  // baseline so the test-only reverse migration is not repeated for every case.
   const dbPath = materializeV21WorkerAgentDatabase(createTempStateDir());
   downgradeV21AgentDatabaseToV13(dbPath);
   editDatabase(dbPath, "PRAGMA wal_checkpoint(TRUNCATE);");
@@ -306,7 +302,6 @@ function cloneAgentTemplate(stateDir: string, templatePath: string) {
 }
 
 async function migrateAgentDb(options: Parameters<typeof openAgentDb>[0]) {
-  // Prepare the unrelated registry before the real maintenance lease's acquisition budget.
   materializeSharedStateDatabase(options.env);
   const pathname = agentDbPath(options);
   {
@@ -333,7 +328,6 @@ function legacyTableDefinition(
   omittedColumns: string[] = [],
   parent?: string,
 ) {
-  // Derive only from the frozen historical fixture, never the current runtime schema.
   const definition = OPENCLAW_AGENT_SCHEMA_V21_SQL.match(
     new RegExp(`^CREATE TABLE IF NOT EXISTS ${source} \\([\\s\\S]*?^\\) STRICT;`, "m"),
   )?.[0];
@@ -709,7 +703,6 @@ it("opens the agent and its shared registry under the default HOME state owner",
   const options = { agentId: "main", env };
   const stateDir = path.join(home, ".openclaw");
   const agentPath = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
-  // Fail before opening if path resolution escapes the test-owned home.
   expect(agentDbPath(options)).toBe(agentPath);
   const agent = openAgentDbRuntime(options);
   const shared = openState({ env });
@@ -1197,7 +1190,6 @@ it("retains a failed-open handle and lease when initialization cleanup also fail
   const close = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
     this: DatabaseSync,
   ) {
-    // Fail the agent handle's cleanup, not a shared-state coordinator close.
     if (!failedClose && this.location() === database.path) {
       failedClose = true;
       throw new Error("initialization close failed");
@@ -1543,12 +1535,10 @@ it("lets only the creating identity lease over its own completed tombstone", asy
   const { env, options, dbPath, deletion, claimLease, releaseLease, registerDb, unregisterDb } =
     deletedFixture(false);
   const claimAsWorker = () => claimLease("worker-1", dbPath);
-  // Creation never bypasses a deletion whose cleanup is still pending.
   await withCreation(options, async () => {
     expect(claimAsWorker).toThrow("agent worker-1 is deleted");
   });
   completeDeletion(deletion, env);
-  // A completed tombstone still fences everything outside the creation lifecycle.
   expect(claimAsWorker).toThrow("agent worker-1 is deleted");
   await withCreation({ agentId: "other", env }, async () => {
     expect(claimAsWorker).toThrow("agent worker-1 is deleted");
@@ -1579,7 +1569,6 @@ it("keeps creation-claimed handles private and closes them when the claim settle
       );
     }, options);
   const claimAsWorker = () => claimAgentLease(options);
-  // Ordinary writers run outside the creation scope even while it is live.
   const outsideCreation = AsyncLocalStorage.snapshot();
   const aliasStateEnv = { OPENCLAW_STATE_DIR: createTempStateDir() };
   const aliasDir = path.join(aliasStateEnv.OPENCLAW_STATE_DIR, "agent-alias");
@@ -1601,7 +1590,6 @@ it("keeps creation-claimed handles private and closes them when the claim settle
     );
     fs.symlinkSync(agentDir, aliasDir, "junction");
     expect(openAliasOutside).toThrow("active agent creation claim");
-    // A continuation retained past settlement keeps this store but no authority.
     retainedClaim = settled.promise.then(claimAsWorker);
   });
   expect(isAgentDbOpen(dbPath)).toBe(false);
@@ -1609,7 +1597,6 @@ it("keeps creation-claimed handles private and closes them when the claim settle
   expect(() => writeMarker("after")).toThrow("agent worker-1 is deleted");
   settled.resolve();
   await expect(retainedClaim).rejects.toThrow("agent worker-1 is deleted");
-  // Coalesced callers must keep their own authority after a shared async open.
   await withCreation({ agentId: "worker-1", env }, async () => {
     const admitted = withAgentDb(options, () => "inside");
     const outside = outsideCreation(() => withAgentDb(options, () => "outside"));
@@ -1619,12 +1606,11 @@ it("keeps creation-claimed handles private and closes them when the claim settle
     ]);
   });
   expect(isAgentDbOpen(dbPath)).toBe(false);
-  // Retiring a claim during a real integrity read must precede index repair, not only exposure.
-  invalidateValidation(dbPath);
+  invalidateValidation(dbPath, "a maintenance write");
   revokeAdmissions(dbPath);
   {
     using editor = nodeSqlite.openNodeSqliteDatabase(dbPath);
-    editor.exec("DROP INDEX idx_agent_cache_expiry");
+    editor.exec("DROP INDEX idx_agent_conversations_identity");
   }
   const checked = createDeferred();
   const resume = createDeferred();
@@ -1682,12 +1668,14 @@ it("keeps creation-claimed handles private and closes them when the claim settle
   {
     using reader = nodeSqlite.openNodeSqliteDatabase(dbPath, { readOnly: true });
     expect(
-      queryOne(reader, "SELECT name FROM sqlite_schema WHERE name='idx_agent_cache_expiry'"),
+      queryOne(
+        reader,
+        "SELECT name FROM sqlite_schema WHERE name='idx_agent_conversations_identity'",
+      ),
     ).toBeUndefined();
   }
   expect(operationCalled).toBe(false);
   expect(() => assertNoAgentLeases("worker-1", { env })).not.toThrow();
-  // A fresh claim can repair the index and write, then still close if its body fails.
   await expect(
     withCreation({ agentId: "worker-1", env }, async () => {
       writeMarker("failed");
@@ -1789,7 +1777,6 @@ it("preserves ownership when another initializer wins before the schema transact
     }
     if (preparingSchema && sql.trimStart().startsWith("BEGIN IMMEDIATE")) {
       preparingSchema = false;
-      // Commit a real competing initialization after preparation, before the writer lock.
       ensureSchema(winner, {
         agentId: "worker-b",
         env,
@@ -1943,11 +1930,8 @@ it("repairs every missing or drifted canonical agent-state named index", () => {
 
 it("repairs schema-19 additive session-key surfaces before upgrading schema validation", async () => {
   const { options, dbPath } = createDatabaseFixture(materializeV21WorkerAgentDatabase);
-  const expectedShape = createSqliteSchemaShapeFromSql(
-    new URL("./openclaw-agent-schema.sql", import.meta.url),
-  );
+  const expectedShape = createCurrentAgentSqliteSchemaShape();
   const shippedSchema = openRawDatabase(dbPath);
-  // Agent migration retains this optional historical index until memory initialization.
   const historicalChunks = collectSqliteSchemaShape(shippedSchema).memory_index_chunks;
   const expectedChunks = expectedShape.memory_index_chunks;
   assert(historicalChunks && expectedChunks, "Both fixtures must contain memory chunks");
@@ -2334,18 +2318,8 @@ it.each([
       );
       writer.exec("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;");
       const startedAt = performance.now();
-      let failure: unknown;
-      try {
-        openAgentDb(options);
-      } catch (error) {
-        failure = error;
-      }
+      expect(() => openAgentDb(options)).toThrow(expectedError);
       const elapsedMs = performance.now() - startedAt;
-      expect(failure).toBeInstanceOf(Error);
-      if (!(failure instanceof Error)) {
-        throw new Error("validated owner replacement reopen unexpectedly succeeded");
-      }
-      expect(failure.message).toMatch(expectedError);
       expect(elapsedMs).toBeLessThan(1_000);
     } finally {
       writer.exec("ROLLBACK;");
@@ -2371,9 +2345,14 @@ it.each([
     replaceDatabase(dbPath);
     nowSpy.mockReturnValue(2_000);
     try {
-      expect(() => openAgentDb(options)).toThrow(
-        /integrity_check failed.*idx_agent_cache_expiry.*openclaw doctor --fix/,
-      );
+      const verification = createMaintenanceScope({ sqliteIntegrityCheck: "full" });
+      try {
+        expect(() => verification.run(() => openAgentDb(options))).toThrow(
+          /integrity_check failed.*idx_agent_cache_expiry.*openclaw doctor --fix/,
+        );
+      } finally {
+        await verification.close();
+      }
       const repair = await migrateLegacyMediaPersistence({
         env,
         configuredAgentDatabaseTargets: [{ agentId: "worker-1", path: dbPath }],
@@ -2475,13 +2454,9 @@ it("closes cached handles on normal process exit so no stale WAL remains", () =>
     agentWalBytesBeforeExit: number;
   };
   if (result.agentWalBytesBeforeExit === 0) {
-    // Rollback-journal filesystems (NFS/SMB tmp dirs) never produce a WAL.
     return;
   }
-  // The child never closes explicitly; only the exit hook can retire the WAL.
   const walPath = `${result.agentDatabasePath}-wal`;
   const walBytesAfterExit = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
   expect(walBytesAfterExit).toBe(0);
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

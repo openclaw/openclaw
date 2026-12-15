@@ -1,6 +1,9 @@
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { PluginHookPromptContinuity } from "../../plugins/hook-before-agent-start.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { joinPresentTextSegments } from "../../shared/text/join-segments.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CurrentInboundPromptContext } from "../embedded-agent-runner/run/params.js";
@@ -9,6 +12,7 @@ import { wrapPluginSystemContextSection } from "../hook-system-context-boundary.
 import { resolvePluginTurnContext } from "../plugin-turn-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./hook-context.js";
+import { settlePromptToolNarrowing } from "./prompt-tool-narrowing.js";
 
 const log = createSubsystemLogger("agents/harness");
 
@@ -20,14 +24,10 @@ const warnHookFailure = (hook: string) => (error: unknown) => {
 type AgentHarnessPromptBuildResult = {
   prompt: string;
   developerInstructions: string;
-  /** A before_prompt_build `systemPrompt`, including "", replaced the harness's own policy. */
   systemPromptReplaced?: true;
-  /** Stable policy and per-turn context for harnesses with separate instruction carriers. */
   threadDeveloperInstructions?: string;
   turnDeveloperInstructions?: string;
-  /** Optional per-turn tool restriction requested by before_prompt_build hooks. */
   toolsAllow?: string[];
-  /** Span within prompt containing the original prompt input. */
   promptInputRange?: { start: number; end: number };
 };
 
@@ -49,6 +49,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     activeToolNames: () => readonly string[];
     assertActive: () => void;
   };
+  continuity?: PluginHookPromptContinuity;
 }): Promise<AgentHarnessPromptBuildResult> {
   const inputPrompt = buildCurrentInboundPrompt({
     context: params.currentInboundContext,
@@ -57,6 +58,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const hookRunner = getGlobalHookRunner();
   const hasPromptBuildHooks = Boolean(hookRunner?.hasHooks("before_prompt_build"));
   const hookCtx = buildAgentHookContext(params.ctx);
+  const projectMemoryBudget = projectMemoryBudgetForRun(
+    hookCtx.runId ? getAgentRunContext(hookCtx.runId) : undefined,
+  );
   const currentUserMessage = params.currentUserMessage;
   const currentUserMessageText =
     typeof currentUserMessage === "string"
@@ -93,9 +97,10 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const promptBuildResult =
     hookRunner && hasPromptBuildHooks
       ? await hookRunner
-          .runBeforePromptBuild(promptEvent, hookCtx)
+          .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
           .catch(warnHookFailure("before_prompt_build"))
       : undefined;
+  settlePromptToolNarrowing(promptBuildResult?.toolsAllow);
   const developerInstructions = resolveDeveloperInstructions(
     params.developerInstructions,
     promptBuildResult?.toolsAllow,
@@ -105,11 +110,16 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const authorizedPromptBuildResult =
     hookRunner && toolAuthorityFingerprint && toolAuthority
       ? await hookRunner
-          .runAuthorizedPromptBuild(promptEvent, hookCtx, {
-            toolAuthorityFingerprint,
-            activeToolNames: toolAuthority.activeToolNames(),
-            assertHostActive: toolAuthority.assertActive,
-          })
+          .runAuthorizedPromptBuild(
+            { ...promptEvent, ...(params.continuity ? { continuity: params.continuity } : {}) },
+            hookCtx,
+            {
+              toolAuthorityFingerprint,
+              activeToolNames: toolAuthority.activeToolNames(),
+              assertHostActive: toolAuthority.assertActive,
+              projectMemoryBudget,
+            },
+          )
           .catch(warnHookFailure("authorized before_prompt_build"))
       : undefined;
   const replacementSystemPrompt = promptBuildResult?.systemPrompt;
@@ -174,7 +184,6 @@ function resolveDeveloperInstructions(
       }) ?? "");
 }
 
-/** Runs best-effort before-compaction hooks for a harness session. */
 export async function runAgentHarnessBeforeCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];
@@ -198,7 +207,6 @@ export async function runAgentHarnessBeforeCompactionHook(params: {
   }
 }
 
-/** Runs best-effort after-compaction hooks for a harness session. */
 export async function runAgentHarnessAfterCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];

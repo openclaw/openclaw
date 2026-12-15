@@ -22,7 +22,6 @@ import { normalizeAgentId } from "../../../lib/sessions/session-key.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** One review's changes, with Workshop links and one whole-review Undo operation. */
 export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNotice }) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
@@ -30,9 +29,8 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
     <openclaw-chat-skill-learned-notice>
       <Show when={props.notice} keyed>
         {(notice) => {
-          const [undone, setUndone] = createSignal(false);
+          const [undoStatus, setUndoStatus] = createSignal<SkillsWorkshopUndoResult["status"]>();
           const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
-          // A pending outcome must not hold the co-written Undoing affordance.
           const outcome = createMemo(() => attempt()?.result.then(() => null), {
             loadingValue: undefined,
           });
@@ -49,7 +47,7 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
               !context ||
               !client ||
               inFlight ||
-              undone() ||
+              undoStatus() ||
               !canCallGatewayMethod(snapshot, "skills.workshop.undo", "operator.admin")
             ) {
               return;
@@ -57,13 +55,15 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
             inFlight = true;
             setPending(true);
             try {
-              // "already-undone" also means the review's changes were successfully reverted.
-              yield client.request<SkillsWorkshopUndoResult>("skills.workshop.undo", {
-                agentId: notice.agentId,
-                runId: notice.runId,
-              });
-              if (!disposed) {
-                setUndone(context.gateway.snapshot.client === client);
+              const result: SkillsWorkshopUndoResult = yield client.request(
+                "skills.workshop.undo",
+                {
+                  agentId: notice.agentId,
+                  runId: notice.runId,
+                },
+              );
+              if (!disposed && context.gateway.snapshot.client === client) {
+                setUndoStatus(result.status);
               }
             } catch (error) {
               if (!disposed && context.gateway.snapshot.client === client) {
@@ -78,7 +78,6 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
               return;
             }
             const result = runUndo();
-            // The keyed notice may retire before its error slot observes this attempt.
             void result.catch(() => {});
             setAttempt({ result });
           };
@@ -88,7 +87,7 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
           };
           return (
             <div
-              class={["chat-skill-notice", { "chat-skill-notice--undone": undone() }]}
+              class={["chat-skill-notice", { "chat-skill-notice--undone": Boolean(undoStatus()) }]}
               role="group"
               aria-label={t("chat.skillLearned.label")}
             >
@@ -121,7 +120,7 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
                   }}
                 </For>
                 <Show
-                  when={undone()}
+                  when={undoStatus()}
                   fallback={
                     <Show
                       when={canCallGatewayMethod(
@@ -147,7 +146,9 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
                 >
                   <span class="chat-skill-notice__done" role="status">
                     <Icon name="check" />
-                    {t("chat.skillLearned.undone")}
+                    {undoStatus() === "already-undone"
+                      ? t("chat.skillLearned.alreadyUndone")
+                      : t("chat.skillLearned.undone")}
                   </span>
                 </Show>
               </div>

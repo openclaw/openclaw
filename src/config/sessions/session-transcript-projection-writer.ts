@@ -13,7 +13,7 @@ import {
   type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import {
-  captureOpenClawAgentDatabaseExecution,
+  captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
 import {
@@ -59,11 +59,10 @@ export type ActivePreparedProjection = {
   claimId: number;
   plan: PreparedSessionTranscriptProjectionMetadata;
 };
-type ProjectionStatus = TranscriptProjectionPublicationOperations["preflight"]["output"];
+type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSessions"]["output"];
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
-/** Enumerate the admission backlog without waiting for a quiet revision. */
 export async function readTranscriptIndexBacklog(
   client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>,
   assertCurrent: () => void,
@@ -74,7 +73,7 @@ export async function readTranscriptIndexBacklog(
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
       const receipt = await client.executeExisting(
-        { type: "preflight", input: undefined },
+        { type: "listPendingSessions", input: undefined },
         assertCurrent,
         { signal },
       );
@@ -131,6 +130,7 @@ export async function claimPreparedSessionTranscriptProjection(
   let deleteResult = { hasMore: true };
   while (deleteResult.hasMore) {
     const input = {
+      claimId,
       maxRowsPerTable: PROJECTION_WRITE_CHUNK_ROWS,
       sessionId: plan.sessionId,
     };
@@ -166,6 +166,7 @@ export async function appendPreparedProjectionChunk(
   publication?: ProjectionPublisher,
 ): Promise<void> {
   const input = {
+    claimId: active.claimId,
     ...("activeRows" in rows ? rows : { ftsRows: decodeFtsChunk(rows.ftsChunk) }),
     sessionId: active.plan.sessionId,
   };
@@ -236,7 +237,6 @@ export async function finalizePreparedProjection(
   );
 }
 
-/** Consume the projection writer's committed readiness before borrowing a native writer. */
 export async function readSessionTranscriptIndexStatus(
   params: OpenClawAgentDatabaseOptions,
   assertCurrent?: () => void,
@@ -250,7 +250,6 @@ export async function readSessionTranscriptIndexStatus(
       { assertCurrent() {}, authorize() {} },
     )
   ) {
-    // Memory history is derived from the committed actor, without an asynchronous index.
     return false;
   }
   const options: ReconcileDatabaseOptions = {
@@ -263,10 +262,12 @@ export async function readSessionTranscriptIndexStatus(
     return false;
   }
   const execution = supportsOpenClawAgentDatabaseExecution(options)
-    ? captureOpenClawAgentDatabaseExecution(options)
+    ? await captureOpenClawAgentDatabaseExecutionAsync(options)
     : undefined;
   let client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations> | undefined;
   try {
+    signal?.throwIfAborted();
+    assertCurrent?.();
     if (execution) {
       client = await openOpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>(
         options,
@@ -289,7 +290,7 @@ export async function readSessionTranscriptIndexStatus(
             },
             { signal },
           );
-          return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
+          return receipt?.value ?? { hasPending: false, hasMore: false, traversalComplete: true };
         })
       : await runProjectionWrite(
           options,
@@ -297,14 +298,14 @@ export async function readSessionTranscriptIndexStatus(
           (database) => {
             deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
             return {
-              sessionIds: listSessionsNeedingTranscriptIndexReconcile(database.db),
+              hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
               hasMore: false,
             };
           },
           signal,
         );
     assertCurrent?.();
-    return status.hasMore || status.sessionIds.length > 0;
+    return status.hasMore || status.hasPending;
   } finally {
     try {
       await client?.close();

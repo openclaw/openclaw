@@ -35,14 +35,16 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   bindApprovalRequesterMetadata,
   bindApprovalReviewerDeviceIds,
   handleApprovalResolve,
-  handleApprovalWaitDecision,
-  listVisiblePendingApprovalRequests,
+  createApprovalReadHandlers,
   resolveApprovalDecisionParams,
 } from "./approval-shared.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
@@ -58,20 +60,9 @@ export function createPluginApprovalHandlers(
   manager: ExecApprovalManager<PluginApprovalRequestPayload>,
   opts?: { forwarder?: ExecApprovalForwarder; iosPushDelivery?: PluginApprovalIosPushDelivery },
 ): GatewayRequestHandlers {
+  const read = createApprovalReadHandlers("plugin", manager);
   return {
-    "plugin.approval.list": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { respond, client, context } = options;
-      const approvals = await listVisiblePendingApprovalRequests({
-        authority,
-        manager,
-        client,
-        approvalKind: "plugin",
-        ...(client?.authenticatedUserProfile ? { getCfg: context.getRuntimeConfig } : {}),
-      });
-      authority.assertCurrent();
-      respond(true, approvals, undefined);
-    },
+    "plugin.approval.list": read.list,
     "plugin.approval.request": defineValidatedGatewayHandler(
       "plugin.approval.request",
       validatePluginApprovalRequestParams,
@@ -99,11 +90,12 @@ export function createPluginApprovalHandlers(
           trustedAgentRuntime &&
           context.validateAgentRuntimeApprovalAuthority?.(trustedAgentRuntime) !== true
         ) {
-          reject("agent runtime approval authority is no longer active");
+          reject("The approval run ended. Start a new turn to request approval again.");
           return;
         }
 
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         if (trustedAgentRuntime && !trustedAgentRuntime.approvalOwnerPluginId) {
           reject("signed plugin approval owner is unavailable");
           return;
@@ -137,11 +129,6 @@ export function createPluginApprovalHandlers(
               })
             : null;
 
-        // Sanitize once at the creation boundary, like exec command text: the
-        // raw record otherwise reaches channel messages, iOS push, and the web
-        // modal unescaped (bidi/invisible spoofing). Escaping expands invisible
-        // chars to \u{...}, so re-check the protocol caps: a spoof-heavy title
-        // must fail loud here, not as a misleading registration throw later.
         const sanitizedTitle = sanitizeExecApprovalDisplayText(p.title);
         const sanitizedDescription = sanitizeExecApprovalWarningText(p.description);
         if (
@@ -152,9 +139,6 @@ export function createPluginApprovalHandlers(
           return;
         }
         const rawDetail = normalizeNullableString(p.detail);
-        // Untrusted display metadata gets the same escape as title/description:
-        // pluginId/toolName/agentId are interpolated into channel approval text.
-        // Host-minted runtime identity values stay authoritative and unescaped.
         const sanitizeMeta = (value?: string | null): string | null => {
           const normalized = normalizeNullableString(value);
           return normalized === null ? null : sanitizeExecApprovalDisplayText(normalized);
@@ -196,12 +180,22 @@ export function createPluginApprovalHandlers(
           turnSourceAccountId: normalizeNullableString(turnSource.turnSourceAccountId),
           turnSourceThreadId: turnSource.turnSourceThreadId ?? null,
         };
+        if (request.mcpTool && request.agentId === "default") {
+          request.allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(
+            request,
+          ).filter((decision) => decision !== "allow-always");
+        }
 
-        // Always server-generate the ID — never accept plugin-provided IDs.
-        // Kind-prefix so /approve routing can distinguish plugin vs exec IDs deterministically.
         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
+        record.pluginReviewEvidence = p.reviewEvidence;
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "plugin",
+            pluginId: request.pluginId,
+            toolName: request.toolName,
+            toolCallId: request.toolCallId,
+          });
           if (request.mcpTool && request.toolCallId) {
             record.mcpToolApprovalActive = takeMcpToolApprovalBinding({
               authority: trustedAgentRuntime.delegatedAuthority,
@@ -252,18 +246,7 @@ export function createPluginApprovalHandlers(
       },
     ),
 
-    "plugin.approval.waitDecision": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { params, respond, client, context } = options;
-      await handleApprovalWaitDecision({
-        authority,
-        manager,
-        inputId: params.id,
-        client,
-        ...(client?.authenticatedUserProfile ? { getCfg: context.getRuntimeConfig } : {}),
-        respond,
-      });
-    },
+    "plugin.approval.waitDecision": read.waitDecision,
 
     "plugin.approval.resolve": async (options) => {
       using authority = createApprovalRequestAuthority(options);

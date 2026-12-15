@@ -7,6 +7,8 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
+import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -22,9 +24,17 @@ import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-even
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { materializeProjectClone, refreshProjectClone } from "../../projects/project-clone.js";
+import {
+  materializeProjectClone,
+  prepareProjectCloneDefaultBase,
+  refreshProjectClone,
+} from "../../projects/project-clone.js";
 import { parseConfiguredProjectGitUrl } from "../../projects/project-git-url.runtime.js";
-import { resolveProjectDirectory } from "../../projects/project-registry.js";
+import {
+  resolveProjectDirectory,
+  resolveProjectRegistry,
+  resolveRecordedProjectByRoot,
+} from "../../projects/project-registry.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
@@ -36,7 +46,7 @@ import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.
 import { createDeferredCore } from "../../shared/deferred.js";
 import { githubApiToken } from "../github-public-api.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
-import { projectRequesterForClient, resolveRequesterProject } from "../project-access.js";
+import { projectRequesterForClient, resolveProjectAccess } from "../project-access.js";
 import { prepareGatewayProjectGitHubIdentity } from "../project-github-identity.js";
 import { commitPreparedSessionWorkspace } from "../session-lifecycle-preparation.js";
 import { resolveSessionProjectRootForRecord } from "../session-project-source.js";
@@ -46,7 +56,6 @@ import {
   prepareSessionWorktree,
   resolveSessionWorktreeBase,
 } from "../session-worktree-preparation.js";
-import { hasActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { GatewayClient } from "./client-types.js";
@@ -59,25 +68,42 @@ const workspacePreparations = new KeyedAsyncQueue();
 
 type RepositorySource = NonNullable<SessionsCreateParams["repository"]>;
 
-/** A hidden registry project reads as an unknown id to restricted requesters. */
 export async function resolveRequestedSessionProject(
   cfg: OpenClawConfig,
   params: Pick<SessionsCreateParams, "projectId" | "worktree">,
   client: GatewayClient | null,
-): Promise<Result<{ root?: string; worktree: boolean }, ErrorShape>> {
+  {
+    cwd,
+    existingTargetEntry,
+  }: {
+    cwd?: string;
+    existingTargetEntry?: Pick<InternalSessionEntry, "projectId">;
+  } = {},
+): Promise<Result<{ projectId?: string; root?: string; worktree: boolean }, ErrorShape>> {
   const projectId = normalizeOptionalString(params.projectId);
-  if (!projectId) {
-    return ok({ worktree: params.worktree === true });
-  }
-  const requester = projectRequesterForClient(client);
-  const project = await resolveRequesterProject(cfg, projectId, requester, { fresh: true });
-  if (!project) {
+  const requester = projectRequesterForClient(client, cfg);
+  const clone =
+    !projectId &&
+    cwd &&
+    (!existingTargetEntry || existingTargetEntry.projectId || params.worktree === true)
+      ? await resolveRecordedProjectByRoot(cwd, { source: "cloned" })
+      : undefined;
+  const project = projectId ? await resolveProjectRegistry(cfg, projectId) : clone;
+  const access = project
+    ? await resolveProjectAccess(cfg, project, requester, { fresh: true })
+    : undefined;
+  if (projectId && !access) {
     return invalidSessionRequest(`unknown project id: ${projectId}`);
   }
-  // Product-owned clones are maintenance sources, never session checkouts.
-  const worktree = project.source === "cloned" || params.worktree === true;
+  if (!project) {
+    return ok({ worktree: params.worktree === true });
+  }
+  if (!access) {
+    return invalidSessionRequest("requested working directory is unavailable");
+  }
+  const worktree = project.source === "cloned" || access === "granted" || params.worktree === true;
   const root = await resolveSessionProjectRootForRecord(project, worktree);
-  return root.ok ? ok({ root: root.value, worktree }) : root;
+  return root.ok ? ok({ projectId: project.id, root: root.value, worktree }) : root;
 }
 
 export function resolveSessionRepositoryCreation(
@@ -195,7 +221,6 @@ export function validateSessionProjectPreparation(params: {
       );
 }
 
-/** Bind persisted workspace intent only while its exact admitted run remains authoritative. */
 export function prepareSessionWorkspace(params: {
   admission: AdmittedChatSend;
   client: GatewayRequestHandlerOptions["client"];
@@ -221,8 +246,7 @@ export function prepareSessionWorkspace(params: {
       getRpcSourceLifecycleGeneration(activeRun) !== admission.lifecycleGeneration ||
       getRpcSourceProjectSessionActive(activeRun) === false ||
       activeRun.adapter.projectSessionTerminalPending === true ||
-      activeRun.adapter.projectSessionTerminalPersisted === true ||
-      !hasActiveAgentRuntimeAuthority(client, context)
+      activeRun.adapter.projectSessionTerminalPersisted === true
     ) {
       throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
     }
@@ -239,7 +263,6 @@ export function prepareSessionWorkspace(params: {
     signal,
     assertCurrent: assertRunOwnership,
     runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
-    // Worker placement transfers a complete checkout before admitting inference.
     onPromptReady: session.cfg.cloudWorkers?.requiredProfile
       ? undefined
       : () => promptReady.resolve(),
@@ -247,8 +270,6 @@ export function prepareSessionWorkspace(params: {
   const ready = preparation
     .then(async () => {
       assertRunOwnership();
-      // Attribution still precedes the first workspace effect, but no longer
-      // precedes inference for a newly allocated checkout.
       await ensureSessionDiffBaseline({
         agentId: session.agentId,
         cwd: entry.spawnedCwd!,
@@ -262,10 +283,7 @@ export function prepareSessionWorkspace(params: {
       promptReady.resolve();
     })
     .catch((error: unknown) => {
-      // One failed preparation cancels the admitted turn. Concurrent tool calls
-      // observe that same failure rather than each starting a new preparation.
       if (!signal.aborted) {
-        // Preserve typed causes and actionable text in the bounded error displays.
         preparationFailure = toErrorObject(
           error,
           "Workspace preparation failed; check the repository and retry.",
@@ -288,7 +306,6 @@ export function prepareSessionWorkspace(params: {
   };
 }
 
-/** The admitted turn supplies authority; this owner prepares and binds its saved workspace. */
 export async function prepareSessionWorkspaceForRun(params: {
   entry: InternalSessionEntry;
   cfg: OpenClawConfig;
@@ -330,8 +347,6 @@ export async function prepareSessionWorkspaceForRun(params: {
     agentId,
     phase: "preparing_workspace",
   });
-  // Serialize through binding/rollback, not just Git allocation. A second send
-  // must never roll back a checkout already adopted by the first admitted run.
   const prepare = () =>
     workspacePreparations.enqueue(`${storePath}\0${sessionKey}`, async () => {
       assertRunOwnership();
@@ -398,7 +413,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         startRun: projectIdentity?.start,
       };
       const project = gitUrl
-        ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions)
+        ? await materializeProjectClone(
+            { cfg, gitUrl },
+            { ...cloneOptions, leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+          )
         : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();
@@ -413,10 +431,28 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertRunOwnership();
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
-      // A pending repository URL also owns a managed checkout, including retries
-      // saved before project sessions stopped binding directly to the shared clone.
       pending ??= { titleSource: "" };
-      if (pending.baseRef && !pending.baseCommit) {
+      let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
+      if (!pending.baseCommit && project?.source === "cloned") {
+        const prepareDefault = async () => {
+          const base = await prepareProjectCloneDefaultBase(project, cloneOptions);
+          return { commit: base.baseCommit, gitOperand: base.baseRef, recordRef: base.baseRef };
+        };
+        const base = pending.baseRef
+          ? await resolveDefaultBranchBase(
+              directory,
+              pending.baseRef,
+              prepareDefault,
+              signal,
+              assertProjectCurrent,
+            )
+          : await prepareDefault();
+        acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
+      }
+      if (pending.baseRef && !pending.baseCommit && !acceptedBase) {
+        if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
+          status("preparing_worktree_base");
+        }
         let resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
         if (
           !resolved.ok &&
@@ -431,9 +467,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         if (!resolved.ok) {
           throw new Error(resolved.error.message);
         }
-        // Accept once, before setup can fail: retries keep the commit while the
-        // original ref remains publication metadata, never a fallback selection.
-        const next = { ...pending, baseCommit: resolved.value };
+        acceptedBase = { baseCommit: resolved.value };
+      }
+      if (acceptedBase) {
+        const next = { ...pending, ...acceptedBase };
         const updated = await patchSessionEntryCore(
           target,
           (current) => {
@@ -452,7 +489,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         saved = { ...saved, ...updated };
         pending = next;
       }
-      // Retries inherit workspace intent, not a previous caller's setup authority.
       const result = await prepareSessionWorktree({
         cfg,
         target: {
@@ -466,8 +502,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
-        // An existing title can name the checkout; otherwise allocation owns
-        // its short generated name while the chat title is prepared separately.
         label: resolveExplicitSessionName(saved),
         runSetupScript: !cfg.cloudWorkers?.requiredProfile && params.runSetupScript,
         signal,
@@ -483,9 +517,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         acceptedSource: pending.source,
         onPromptReady: params.onPromptReady
           ? async (promptWorkspace) => {
-              // Keep pending intent authoritative until the complete checkout
-              // is published. These path facts let only this admitted turn
-              // initialize its prompt in the final execution directory.
               const bound = await commitPreparedSessionWorkspace({
                 prepared: promptWorkspace,
                 signal,
@@ -496,8 +527,6 @@ export async function prepareSessionWorkspaceForRun(params: {
                 missingSessionMessage:
                   "Session disappeared while preparing its workspace; start a new session.",
               });
-              // Subsequent Git effects must accept the project binding this
-              // preparation just published, while retaining its pending intent.
               saved = { ...saved, ...bound };
               Object.assign(entry, bound);
               params.onPromptReady?.();
@@ -518,8 +547,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         missingSessionMessage:
           "Session disappeared while preparing its workspace; start a new session.",
       });
-      // Once committed the session, not this run, owns the checkout; abort must
-      // retain it for retry and must not roll it back after publication.
       Object.assign(entry, bound);
       delete entry.pendingProjectGitUrl;
       delete entry.pendingWorktree;

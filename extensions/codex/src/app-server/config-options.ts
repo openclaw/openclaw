@@ -59,13 +59,6 @@ import {
 import { readCodexAppServerConfigOptions } from "./launch-args.js";
 import type { CodexSandboxMode, CodexSandboxPolicy } from "./protocol.js";
 
-/**
- * Sole owner of the app-server home-scope decision. Ordinary harness connections
- * default to the isolated agent home; the supervision connection owns the operator's
- * native Codex home on local transports. Auth handoffs must read the scope from here
- * (or from resolved start options) because a prepared login on a native home rewrites
- * the account Codex CLI and Desktop share.
- */
 export function resolveCodexAppServerHomeScope(params: {
   appServer: CodexPluginConfig["appServer"];
   connectionScope?: "harness" | "supervision";
@@ -83,8 +76,6 @@ export function resolveCodexAppServerRequestTimeoutMs(pluginConfig?: CodexPlugin
   return resolvePositiveTimerTimeoutMs(pluginConfig?.appServer?.requestTimeoutMs, 60_000);
 }
 
-// Registration binds the host's canonical resolver; cold callers use config-runtime.ts.
-// Keep option resolution synchronous so endpoint admission cannot yield before revalidation.
 export function createCodexAppServerConfig({
   resolveProviderIdForAuth,
 }: Pick<PluginRuntime["modelAuth"], "resolveProviderIdForAuth">) {
@@ -140,7 +131,6 @@ export function createCodexAppServerConfig({
     const connectionClass = inferCodexAppServerConnectionClass({ transport, url });
     const remoteWorkspaceRoot = readNonEmptyString(config.remoteWorkspaceRoot);
     const execMode = resolveEffectiveOpenClawExecModeForCodexAppServer(params);
-    // Session permission tuples delegate containment to Codex; only legacy exec policy preflights.
     if (!params.sessionPermissionMode) {
       assertCodexAppServerAllowedForOpenClawExecMode(execMode);
     }
@@ -214,8 +204,6 @@ export function createCodexAppServerConfig({
     const preserveExplicitAutoSandbox = forceGuardianReviewer && configuredSandbox === "read-only";
     const forcedPolicy = forceRuntimePolicy
       ? {
-          // `on-request` lets ordinary commands run without prompting. The native-only
-          // untrusted policy is valid on thread requests and prompts for each command.
           approvalPolicy: forcePerCommandApprovals
             ? ("untrusted" as const)
             : (defaultPolicy?.approvalPolicy ?? "on-request"),
@@ -264,6 +252,12 @@ export function createCodexAppServerConfig({
         "plugins.entries.codex.config.appServer.url must use unix:// when appServer.transport is unix",
       );
     }
+    if (
+      config.tlsPeerCertificate !== undefined &&
+      (transport !== "websocket" || !url?.startsWith("wss://"))
+    ) {
+      throw new Error("appServer.tlsPeerCertificate requires a WSS transport");
+    }
     assertCodexAppServerConnectionSecurity({
       transport,
       url,
@@ -303,6 +297,9 @@ export function createCodexAppServerConfig({
         args: args.length > 0 ? args : ["app-server", "--listen", "stdio://"],
         ...(url ? { url } : {}),
         ...(authToken ? { authToken } : {}),
+        ...(config.tlsPeerCertificate !== undefined && {
+          tlsPeerCertificate: config.tlsPeerCertificate,
+        }),
         headers,
         ...(transport === "stdio" && clearEnv.length > 0 ? { clearEnv } : {}),
       },
@@ -310,7 +307,6 @@ export function createCodexAppServerConfig({
       ...(remoteWorkspaceRoot ? { remoteWorkspaceRoot } : {}),
       ...(config.nativeHookRelay ? { nativeHookRelay: config.nativeHookRelay } : {}),
       codeModeOnly: config.codeModeOnly === true,
-      loopDetectionPreToolUseRelay: config.loopDetectionPreToolUseRelay !== false,
       requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(pluginConfig),
       approvalPolicy: forcedPolicy?.approvalPolicy ?? approvalPolicy,
       sandbox: resolvedSandbox,
@@ -335,10 +331,6 @@ export function createCodexAppServerConfig({
   };
 }
 
-/**
- * Rechecks Codex-owned plugin state at the final spawn boundary, where the
- * effective agent home is known, so Computer Use keeps the desktop app's TCC ownership.
- */
 export function resolveCodexAppServerStartOptionsForAgent(params: {
   startOptions: CodexAppServerStartOptions;
   agentDir?: string;
@@ -488,6 +480,9 @@ export function codexAppServerStartOptionsKey(
     cwd: options.cwd ?? null,
     url: options.url ?? null,
     authToken: hashSecretForKey(options.authToken, "authToken"),
+    ...(options.tlsPeerCertificate !== undefined && {
+      tlsPeerCertificate: options.tlsPeerCertificate,
+    }),
     headers: Object.entries(options.headers)
       .toSorted(([left], [right]) => left.localeCompare(right))
       .map(([key, value]) => [key, hashSecretForKey(value, `header:${key}`)]),
@@ -537,10 +532,8 @@ export function codexSandboxPolicyForTurn(
     }
     let value: unknown;
     try {
-      // Match Codex's TOML value wrapper, including comments after booleans.
       value = parseToml(`_x_ = ${override.slice(separator + 1).trim()}`)["_x_"];
     } catch {
-      // Native parse failures become strings, never boolean exclusions.
       continue;
     }
     if (typeof value !== "boolean") {
@@ -552,8 +545,6 @@ export function codexSandboxPolicyForTurn(
       excludeSlashTmp = value;
     }
   }
-  // Native turn/start overrides replace the thread's sandbox. Carry explicit
-  // Codex CLI root exclusions forward or /tmp silently becomes writable again.
   return {
     type: "workspaceWrite",
     writableRoots: [cwd],

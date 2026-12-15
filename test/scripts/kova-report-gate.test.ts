@@ -1,4 +1,3 @@
-// Kova report gate tests use trimmed values from a real deep-profile release report.
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

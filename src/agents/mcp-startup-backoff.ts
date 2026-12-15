@@ -12,12 +12,14 @@ import {
   remainingMonotonicMs,
 } from "../shared/monotonic-time.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
+import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 
 type StartupState = {
   owner: AbortSignal;
   delayMs: number;
   retryAfterMs: number;
   message: string;
+  promptMessage?: string;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error };
 };
@@ -28,7 +30,6 @@ const authorizationCapture = resolveGlobalSingleton(
   () => new AsyncLocalStorage<(error: Error, observe: () => AuthorizationObservation) => void>(),
 );
 
-/** Capture denial at its credential owner, before asynchronous cleanup can yield. */
 export function recordMcpStartupAuthorizationRequired(
   error: Error,
   observe: () => AuthorizationObservation,
@@ -36,7 +37,6 @@ export function recordMcpStartupAuthorizationRequired(
   authorizationCapture.getStore()?.(error, observe);
 }
 
-// Survives session retirement; config publication and explicit MCP reload reset it.
 const startups = resolveGlobalSingleton(
   Symbol.for("openclaw.mcpStartupBackoff"),
   () => new Map<string, StartupState>(),
@@ -47,6 +47,7 @@ let errorModule: Promise<typeof import("./mcp-error.js")> | undefined;
 export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
+  readonly promptMessage?: string;
 
   constructor(
     state: StartupState,
@@ -54,7 +55,6 @@ export class McpStartupBackoffError extends Error {
     signal: AbortSignal,
     recoveryRetryMs: number,
   ) {
-    // Only the first failing runtime gets one early retry on its catalog schedule.
     const retryAfterMs = state.authorization
       ? Infinity
       : state.owner === signal && state.delayMs === 30_000
@@ -67,6 +67,7 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
+    this.promptMessage = state.promptMessage;
   }
 }
 
@@ -108,7 +109,6 @@ async function connectWithMcpStartupBackoff(
   authorizationKey = key,
 ): Promise<void> {
   const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
-  // Serialize startup, not transport ownership: healthy sessions still connect independently.
   while (startups.get(key)?.pending) {
     await racePromiseWithAbortSignal(
       startups.get(key)!.pending!.catch(() => undefined),
@@ -158,6 +158,11 @@ async function connectWithMcpStartupBackoff(
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
     state.message = redactMcpDiagnosticError(error);
+    const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
+      (candidate) => candidate instanceof McpOAuthDiagnosticError,
+    );
+    state.promptMessage =
+      oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
     const reportFailure =
       !state.authorization ||
       !startups.has(authorizationKey) ||
@@ -175,7 +180,6 @@ async function connectWithMcpStartupBackoff(
     if (startups.get(stateKey) !== state) {
       state.authorization?.dispose();
     }
-    // Bound retired configurations without evicting an active startup admission.
     for (const [oldKey, oldState] of startups) {
       if (startups.size <= 1_024) {
         break;
@@ -187,7 +191,6 @@ async function connectWithMcpStartupBackoff(
   }
 }
 
-/** A runtime owns transient failures; credential denials outlive native capability contexts. */
 export function createMcpStartupBackoff(params: {
   identity: readonly [
     workspaceDir: string,
@@ -201,7 +204,6 @@ export function createMcpStartupBackoff(params: {
   runScoped: boolean;
 }) {
   const key = JSON.stringify([...params.identity, ...(params.runScoped ? [randomUUID()] : [])]);
-  // Native OAuth credentials belong to the server/principal, not an agent workspace.
   const authorizationKey = JSON.stringify([...params.identity.slice(2), "oauth-authorization"]);
   return {
     get: () => getMcpStartupBackoff(key, params.signal, params.recoveryRetryMs, authorizationKey),

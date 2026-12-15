@@ -3,10 +3,19 @@ import { isHostScopedAgentToolActive } from "openclaw/plugin-sdk/agent-harness-r
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
-import { deniesCodexNativeDelegation } from "../../native-tool-policy.js";
+import {
+  buildCodexSafeDenyThreadConfigPatch,
+  deniesCodexNativeWebSearch,
+} from "../../native-tool-policy.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
+  buildCodexDefaultCollaborationPolicy,
+  usesManagedCollaboration,
+} from "./collaboration-policy.js";
+import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
+  describeCodexDeniedFeatureRecovery,
+  joinCodexRecoverySteps,
   readCodexAuthoredConfigValue,
   readCodexConfigValue,
   readCodexEffectiveConfig,
@@ -16,7 +25,6 @@ import { joinPresentSections } from "./developer-instruction-sections.js";
 import {
   isMessageOnlyCodexSourceReply,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
-  shouldDisableCodexToolSearchForModel,
 } from "./dynamic-tool-profile.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
@@ -49,18 +57,16 @@ import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./w
 
 export const CODEX_RING_ZERO_BASE_INSTRUCTIONS = "";
 
-// Stream structured patch snapshots so large generated edits keep the turn active.
-// OpenClaw opts into these under-development features deliberately, so silence
-// Codex's chat warning that tells operators to edit the managed codex-home config.
 const CODEX_CODE_MODE_THREAD_CONFIG: JsonObject = {
   "features.code_mode": true,
   "features.code_mode_only": false,
-  // Native code mode replaces OpenClaw's own exec/read/write/edit tools with the
-  // Codex shell, and cron creator caps project read/exec on the same premise, so
-  // request the shell explicitly instead of relying on the codex-home default.
   "features.shell_tool": true,
   "features.apply_patch_streaming_events": true,
   suppress_unstable_features_warning: true,
+};
+
+export const CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG: JsonObject = {
+  "features.code_mode": { enabled: false },
 };
 
 const CODEX_NO_PROJECT_DOCS_CONFIG: JsonObject = {
@@ -73,9 +79,7 @@ const CODEX_DELEGATION_DISABLED_THREAD_CONFIG: JsonObject = {
   "features.multi_agent_v2": false,
 };
 
-// Registry features can expose tools directly or re-enable their owning feature.
-// One list owns both the thread deny patch and requirement pin rejection.
-const CODEX_RING_ZERO_RESTRICTED_FEATURES = new Set([
+export const CODEX_RING_ZERO_RESTRICTED_FEATURES: ReadonlySet<string> = new Set([
   "apps",
   "artifact",
   "browser_use",
@@ -152,17 +156,36 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
     | "bootstrapContextMode"
     | "scheduledRuntimeAuthority"
     | "requireWorkspaceOnly"
+    | "trigger"
   >;
 
-/** Common deterministic start/resume/fork fields; no run resources or unsupported setters. */
 export function buildCodexThreadConfiguration(
   params: CodexThreadConfigurationContext,
   options: CodexThreadConfigurationOptions,
 ) {
-  const config = buildCodexRuntimeThreadConfigForRun(params, options.config, {
+  const verbosity =
+    options.preparedRuntimePrompt?.modelProfile?.resolved.common?.behavior?.chat?.defaults
+      ?.generation?.verbosity;
+  const defaultVerbosity =
+    verbosity !== undefined &&
+    !Object.hasOwn(options.config ?? {}, "model_verbosity") &&
+    !Object.hasOwn(options.nativeConfig?.origins ?? {}, "model_verbosity") &&
+    options.nativeConfig?.config.model_verbosity == null;
+  const requestConfig = defaultVerbosity
+    ? { ...options.config, model_verbosity: verbosity }
+    : options.config;
+  const runtimeConfig = buildCodexRuntimeThreadConfigForRun(params, requestConfig, {
     ...options,
     directOnlyToolNamespaces: resolveDirectOnlyToolNamespaces(options.dynamicTools),
   });
+  const config = usesManagedCollaboration(params, options)
+    ? { ...runtimeConfig, include_collaboration_mode_instructions: false }
+    : runtimeConfig;
+  const developerInstructions = joinPresentSections(
+    buildCodexThreadGenericInstructions(params, { ...options, config }),
+    options.refreshableInstructions,
+  );
+  options.onDeveloperInstructions?.(developerInstructions);
   return {
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options.appServer.sessionRoot
@@ -175,26 +198,36 @@ export function buildCodexThreadConfiguration(
       ? { serviceTier: options.appServer.serviceTier }
       : {}),
     config,
-    // Catalog-owned collaboration messages replace caller collaboration instructions
-    // (codex-rs/core/src/context/world_state/collaboration_mode.rs), so refreshable
-    // workspace instructions ride the thread developer carrier after the immutable generic policy.
-    developerInstructions: joinPresentSections(
-      options.developerInstructions ??
-        buildDeveloperInstructions(params, {
-          dynamicTools: options.dynamicTools,
-          nativeCodeModeEnabled: options.nativeCodeModeEnabled !== false,
-          nativeCodeModeOnlyEnabled: config["features.code_mode_only"] === true,
-          hostSystemAgentActive: options.hostSystemAgentActive,
-        }),
-      options.refreshableInstructions,
-    ),
+    developerInstructions,
   };
+}
+
+export function buildCodexThreadGenericInstructions(
+  params: CodexThreadConfigurationContext,
+  options: CodexThreadConfigurationOptions,
+): string {
+  return joinPresentSections(
+    options.developerInstructions ??
+      buildDeveloperInstructions(params, {
+        dynamicTools: options.dynamicTools,
+        nativeCodeModeEnabled: options.nativeCodeModeEnabled !== false,
+        nativeCodeModeOnlyEnabled: options.config?.["features.code_mode_only"] === true,
+        hostSystemAgentActive: options.hostSystemAgentActive,
+      }),
+    usesManagedCollaboration(params, options)
+      ? buildCodexDefaultCollaborationPolicy(options.config ?? {}, options.nativeConfig)
+      : undefined,
+  );
 }
 
 export async function buildThreadStartParams(
   params: AgentHarnessSessionRuntimeParamsV1,
-  options: CodexThreadConfigurationOptions & { cwd: string; dynamicTools: CodexDynamicToolSpec[] },
-): Promise<CodexThreadStartParams> {
+  options: CodexThreadConfigurationOptions & {
+    cwd: string;
+    dynamicTools: CodexDynamicToolSpec[];
+    ephemeral?: true;
+  },
+): Promise<CodexThreadStartParams & { developerInstructions: string }> {
   const resolvedModelProvider = await resolveCodexAppServerModelProvider({
     ...params,
     homeScope: options.appServer.start.homeScope,
@@ -220,13 +253,9 @@ export async function buildThreadStartParams(
       : options.environmentSelection
         ? { environments: options.environmentSelection }
         : {}),
-    // Codex 0.146 accepts canonical typed function and namespace specs natively.
     dynamicTools: [...options.dynamicTools],
     experimentalRawEvents: true,
-    // Codex `ephemeral` skips rollout/state DB writes while loaded threads remain reusable
-    // (`codex-rs/app-server-protocol/src/protocol/v2/thread.rs:108`;
-    // `codex-rs/core/src/session/session.rs:599-683`, `thread_manager.rs:1157-1163`).
-    ...(isIncognitoSessionKey(params.sessionKey) ? { ephemeral: true } : {}),
+    ...(options.ephemeral || isIncognitoSessionKey(params.sessionKey) ? { ephemeral: true } : {}),
   };
 }
 
@@ -256,8 +285,6 @@ export async function buildThreadResumeParams(
   const configuration = buildCodexThreadConfiguration(params, options);
   return {
     threadId: options.threadId,
-    // Only the latest turn id/status is needed to preserve active-turn conflict
-    // handling; avoid rebuilding and validating the full persisted history.
     excludeTurns: true,
     initialTurnsPage: {
       limit: 1,
@@ -266,7 +293,6 @@ export async function buildThreadResumeParams(
     },
     ...modelSelection,
     ...configuration,
-    // Ring-zero resumes omit the empty base pinned at creation.
     ...placeCodexBaseInstructions(params, options, configuration.developerInstructions, {}),
     personality: CODEX_NATIVE_PERSONALITY_NONE,
   };
@@ -284,21 +310,14 @@ export function buildCodexRuntimeThreadConfig(
   const codeModeOnly = options.nativeCodeModeOnlyEnabled === true;
   const merged = expectDefined(
     mergeCodexThreadConfigs(
-      // Codex owns model eligibility, history replay, and the pinned request effort.
-      // Cleanup review (2026-11-07): Remove once the minimum supported Codex release
-      // defaults this on and native tests still prove opt-out and unsupported-model
-      // compatibility. This is a review date, not a runtime expiry.
       { "features.reasoning_effort_override": true },
       enabled
         ? { ...CODEX_CODE_MODE_THREAD_CONFIG, "features.code_mode_only": codeModeOnly }
         : undefined,
       buildCodexProjectDocThreadConfig(config),
       {
-        // OpenClaw owns plugin discovery and installation. Keep Codex's recommendation
-        // catalog and install-suggestion tools out of managed prompts without disabling plugins.
         "features.tool_suggest": false,
         "features.recommended_plugins": false,
-        // Native goals start autonomous turns; OpenClaw owns both continuation and progress cards.
         "features.goals": false,
         "tools.update_plan.enabled": false,
         ...(!enabled
@@ -320,7 +339,6 @@ export function buildCodexRuntimeThreadConfig(
         : "Codex code mode config",
   );
   if (!enabled) {
-    // Native patch streaming belongs to the code-mode tool surface.
     delete merged["features.apply_patch_streaming_events"];
     return merged;
   }
@@ -359,8 +377,6 @@ function ensureDirectOnlyToolNamespaces(
     : [];
   return {
     ...config,
-    // Codex reads this feature table, not a root code_mode table. One override
-    // also avoids a boolean/child-path collision in its unordered request map.
     "features.code_mode": {
       ...configured,
       direct_only_tool_namespaces: [...new Set([...namespaces, ...requiredNamespaces])],
@@ -382,15 +398,15 @@ function resolveDirectOnlyToolNamespaces(
 export function isCodexNativeDelegationDisabledForRun(
   params: CodexThreadConfigurationContext,
   hostSystemAgentActive = isHostScopedAgentToolActive("openclaw"),
+  nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"],
 ): boolean {
-  // Disabling only multi_agent still permits Codex's model-selected or explicit V2 tools.
   return (
     isCodexResponsesOAuthRun(params) ||
     params.delegationCapability === "report_only" ||
     params.delegationCapability === "host_only" ||
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
-    deniesCodexNativeDelegation(params.pluginHarnessToolPolicySafeDeniedTools) ||
+    nativeExecutionPolicy?.subagentControlScope === "none" ||
     isMessageOnlyCodexSourceReply(params) ||
     (hostSystemAgentActive && isSystemAgentOnlyCodexDynamicToolAllowlist(params.toolsAllow))
   );
@@ -401,6 +417,7 @@ export function buildCodexRuntimeThreadConfigForRun(
   config: JsonObject | undefined,
   options: {
     nativeCodeModeEnabled?: boolean;
+    nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"];
     nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
     nativeCodeModeOnlyEnabled?: boolean;
     directOnlyToolNamespaces?: readonly string[];
@@ -437,14 +454,13 @@ export function buildCodexRuntimeThreadConfigForRun(
     ...(options.restrictedToolSurfaceInheritedMcpServerNames ?? []),
     ...(isJsonObject(configMcpServers) ? Object.keys(configMcpServers) : []),
   ];
-  // Codex validates each transport before it applies `enabled`. Preserve the
-  // transport here; the deny patch below disables it and attestation proves it stayed inactive.
+  const webSearchDenied = deniesCodexNativeWebSearch(params.pluginHarnessToolPolicySafeDeniedTools);
   const webSearchConfig = resolveCodexWebSearchPlan({
     config: params.config,
     disableTools: params.disableTools,
     nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled,
     nativeProviderWebSearchSupport: options.nativeProviderWebSearchSupport,
-    webSearchAllowed: options.webSearchAllowed,
+    webSearchAllowed: webSearchDenied ? false : options.webSearchAllowed,
   }).threadConfig;
   const baseConfig = buildCodexRuntimeThreadConfig(
     mergeCodexThreadConfigs(config, webSearchConfig),
@@ -454,11 +470,14 @@ export function buildCodexRuntimeThreadConfigForRun(
     mergeCodexThreadConfigs(
       baseConfig,
       options.appServer?.networkProxy?.configPatch,
-      // Prefer the callable OpenClaw tool unless native questions were explicitly enabled.
       options.askUserAvailable && !hasNativeQuestionOptIn(baseConfig, options.nativeConfig)
         ? { "tools.experimental_request_user_input.enabled": false }
         : undefined,
-      isCodexNativeDelegationDisabledForRun(params, options.hostSystemAgentActive)
+      isCodexNativeDelegationDisabledForRun(
+        params,
+        options.hostSystemAgentActive,
+        options.nativeExecutionPolicy,
+      )
         ? CODEX_DELEGATION_DISABLED_THREAD_CONFIG
         : undefined,
       isCodexResponsesOAuthRun(params)
@@ -473,12 +492,7 @@ export function buildCodexRuntimeThreadConfigForRun(
             "skills.bundled.enabled": false,
           }
         : undefined,
-      params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate")
-        ? { "features.image_generation": false }
-        : undefined,
-      shouldDisableCodexToolSearchForModel(params.modelId)
-        ? { "features.multi_agent": false }
-        : undefined,
+      buildCodexSafeDenyThreadConfigPatch(params.pluginHarnessToolPolicySafeDeniedTools),
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||
         params.requireWorkspaceOnly === true
@@ -529,9 +543,6 @@ function buildRestrictedToolConfigPatch(
   inheritedMcpServerNames: readonly string[],
   scheduledAppAuthorityActive = false,
 ): JsonObject {
-  // Restricted turns already send environments: [] and disable native code mode.
-  // Remove Codex-owned tool sources here; project-document suppression belongs to
-  // ring-zero, message-only, and tool-disabled context policy at the caller.
   const mcpServers = Object.fromEntries(
     [...new Set(inheritedMcpServerNames)].toSorted().map((name) => [name, { enabled: false }]),
   );
@@ -595,6 +606,8 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     restrictedToolSurface: boolean;
     requiredNativeShell?: boolean;
     additionalDeniedFeatures?: readonly string[];
+    depthLimitedFeatures?: readonly string[];
+    denyWebSearch?: boolean;
     allowedManagedRequirementsFingerprint?: string;
     allowConfiguredManagedHooks?: boolean;
     privateManagedHooksPresent?: boolean;
@@ -635,7 +648,28 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
       }
     }
   }
+  if (options.restrictedToolSurface || options.denyWebSearch) {
+    for (const key of ["allowedWebSearchModes", "allowed_web_search_modes"] as const) {
+      const allowedModes = requirements[key];
+      if (allowedModes === undefined || allowedModes === null) {
+        continue;
+      }
+      if (!Array.isArray(allowedModes) || allowedModes.some((mode) => typeof mode !== "string")) {
+        throw new Error("Codex configRequirements/read returned invalid web search requirements");
+      }
+      if (allowedModes.length > 0 && !allowedModes.includes("disabled")) {
+        const recovery = joinCodexRecoverySteps(
+          options.restrictedToolSurface && "select an agent tool policy that allows web_search",
+          options.denyWebSearch === true && "remove web_search from this agent's tools.deny",
+        );
+        throw new Error(
+          `Codex tool policy cannot override required web_search modes: managed requirements set allowedWebSearchModes without "disabled". Ask your administrator to allow "disabled", or ${recovery}; no turn was started.`,
+        );
+      }
+    }
+  }
   const additionalDeniedFeatures = new Set(options.additionalDeniedFeatures);
+  const depthLimitedFeatures = new Set(options.depthLimitedFeatures);
   for (const key of ["featureRequirements", "feature_requirements"] as const) {
     const featureRequirements = requirements[key];
     if (featureRequirements === undefined || featureRequirements === null) {
@@ -654,16 +688,22 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
           "Codex native code mode requires shell_tool, but managed requirements disable it. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
         );
       }
-      const deniedByToolPolicy =
-        (options.restrictedToolSurface &&
-          CODEX_RING_ZERO_RESTRICTED_FEATURES.has(canonicalFeature)) ||
-        additionalDeniedFeatures.has(canonicalFeature);
+      const deniedBySurface =
+        options.restrictedToolSurface && CODEX_RING_ZERO_RESTRICTED_FEATURES.has(canonicalFeature);
+      const deniedByAgent = additionalDeniedFeatures.has(canonicalFeature);
       if (canonicalFeature === "hooks" && managedHooksAllowed) {
         requiredHooksEnabled = enabled;
         continue;
       }
-      if (enabled && deniedByToolPolicy) {
-        throw new Error(`Codex tool policy cannot override required feature ${feature}`);
+      if (enabled && (deniedBySurface || deniedByAgent)) {
+        const recovery = joinCodexRecoverySteps(
+          deniedBySurface && "select an agent tool policy that allows this feature",
+          deniedByAgent &&
+            describeCodexDeniedFeatureRecovery(canonicalFeature, depthLimitedFeatures),
+        );
+        throw new Error(
+          `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or ${recovery}; no turn was started.`,
+        );
       }
     }
   }
@@ -677,13 +717,11 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
   };
 }
 
-/** Hashes the exact managed requirements without retaining their hook commands or policy details. */
 function buildCodexManagedRequirementsFingerprint(requirements: JsonObject | null): string {
   const fingerprint = fingerprintJsonObject({ version: 1, requirements });
   return crypto.createHash("sha256").update(fingerprint).digest("hex");
 }
 
-/** Reads and fingerprints the exact managed requirements active on this app-server. */
 export async function readCodexManagedRequirementsFingerprint(
   client: Pick<CodexAppServerClient, "request">,
   signal?: AbortSignal,

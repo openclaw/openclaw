@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as execRunner from "../../process/exec-runner.js";
@@ -11,6 +15,7 @@ import { resolveWorktreeBase as resolveBase } from "./base-ref.js";
 import { estimateWorktreeCheckoutTransitionBytes, estimateWorktreeGitBytes } from "./capacity.js";
 import { git, initializeGitFixture } from "./git-fixture.test-support.js";
 import { runGit } from "./git.js";
+import { hydrateCommitObjects } from "./object-hydration.js";
 
 describe("worktree Git size estimates", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -48,7 +53,6 @@ describe("worktree Git size estimates", () => {
       .filter((line) => line.startsWith("?"))
       .map((line) => line.slice(1));
     expect(missing).toHaveLength(2);
-    // The production executor inherits this guard, so old objectsize cannot hydrate the fixture.
     await expectMissing(clone, [missing[0]!]);
     return { root, source, origin, clone, commit, missing };
   }
@@ -110,6 +114,25 @@ describe("worktree Git size estimates", () => {
     expect(scans()).toHaveLength(1);
   });
 
+  it("hydrates missing contents with 20,000 unrelated repository config entries", async () => {
+    const { clone, commit, missing } = await partialClone();
+    const common = path.join(path.dirname(clone), process.platform === "win32" ? "meta" : "meta ");
+    await git(clone, "init", "--template=", `--separate-git-dir=${common}`);
+    await fs.appendFile(
+      path.join(common, "config"),
+      Array.from(
+        { length: 10_000 },
+        (_, index) =>
+          `[branch "session-${index}"]\nremote = origin\n[remote "unused-${index}"]\nurl = https://example.invalid/repository.git\n`,
+      ).join(""),
+    );
+    await hydrateCommitObjects(clone, commit, missing);
+    for (const object of missing) {
+      await expect(runGit(clone, ["cat-file", "-e", object])).resolves.toMatchObject({ code: 0 });
+    }
+    expect(await estimateWorktreeGitBytes(clone, commit)).toBe(16_384);
+  });
+
   it("preserves admitted caller ownership config through text and buffered sizing without changing defaults", async () => {
     const root = tempDirs.make("openclaw-capacity-caller-git-");
     const repo = await initializeGitFixture(root, "repo", "README.md", "capacity\n");
@@ -119,7 +142,6 @@ describe("worktree Git size estimates", () => {
     vi.stubEnv("GIT_CONFIG_COUNT", "1");
     vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
     vi.stubEnv("GIT_CONFIG_VALUE_0", await fs.realpath(repo));
-    // Managed Git intentionally replaces caller config with its hook/fsmonitor policy.
     await expect(estimateWorktreeGitBytes(repo, "HEAD")).rejects.toThrow("dubious ownership");
     const pending = estimateWorktreeGitBytes(repo, "HEAD", {
       git: {
@@ -127,7 +149,6 @@ describe("worktree Git size estimates", () => {
         buffered: gitExec.executeGitCommandBuffered,
       },
     });
-    // Later caller changes must not replace the environment captured at admission.
     vi.stubEnv("GIT_CONFIG_VALUE_0", path.join(root, "not-the-repository"));
     await expect(pending).resolves.toBe(4096);
     await expect(estimateWorktreeGitBytes(repo, "HEAD")).rejects.toThrow("dubious ownership");
@@ -147,7 +168,6 @@ describe("worktree Git size estimates", () => {
       const bufferedSpy = vi
         .spyOn(commandExec, "runCommandBuffered")
         .mockImplementation(async (argv, options) => {
-          // Older Git ignores GIT_NO_LAZY_FETCH; transport denial must still prevent per-blob fetches.
           const executionOptions = argv.includes("ls-tree")
             ? { ...options, env: { ...options?.env, GIT_NO_LAZY_FETCH: "0" } }
             : options;
@@ -183,8 +203,6 @@ describe("worktree Git size estimates", () => {
       );
       const fetches = commandSpy.mock.calls.filter(([, args]) => args[0] === "fetch");
       expect(fetches).toHaveLength(1);
-      // Promisor membership scans every promised pack, even with --max-count=1.
-      // Creation needs the selected tree's contents, not snapshot retirement proof.
       expect(
         commandSpy.mock.calls.filter(([, args]) => args.includes("--missing=allow-promisor")),
       ).toHaveLength(0);
@@ -200,18 +218,19 @@ describe("worktree Git size estimates", () => {
       );
       expect(sizes).toHaveLength(2);
       expect(sizes[0]?.[1]?.env?.GIT_NO_LAZY_FETCH).toBe("1");
-      // The worker boundary carries only missing IDs, not the complete checkout inventory.
       expect(censusBytes).toEqual([missing.reduce((bytes, oid) => bytes + oid.length + 2, 0)]);
       commandSpy.mockClear();
       await expect(estimateWorktreeGitBytes(clone, commit)).resolves.toBe(16_384);
       expect(commandSpy.mock.calls.filter(([, args]) => args[0] === "fetch").length).toBe(0);
+      await fs.writeFile(packetTrace, "");
+      await hydrateCommitObjects(clone, commit, missing);
+      expect(await fs.readFile(packetTrace, "utf8")).not.toMatch(/>\s+want [0-9a-f]{40}/u);
     },
   );
 
   it("hydrates without reading unrelated ref tips or starting auto-maintenance", async () => {
     const { root, clone, commit } = await partialClone();
     const tree = await git(clone, "rev-parse", `${commit}^{tree}`);
-    // Clones do not inherit the fixture's repo-local identity; CI has no global one.
     await git(clone, "config", "user.name", "OpenClaw Test");
     await git(clone, "config", "user.email", "openclaw-test@example.invalid");
     const unrelated = await git(clone, "commit-tree", tree, "-m", "unrelated session");
@@ -225,7 +244,6 @@ describe("worktree Git size estimates", () => {
     vi.stubEnv("GIT_TRACE_PACK_ACCESS", packAccess);
     const traceDir = path.join(root, "hydrate-trace2");
     await fs.mkdir(traceDir);
-    // A directory target gives one event file per Git process, so nothing interleaves.
     vi.stubEnv("GIT_TRACE2_EVENT", traceDir);
     await expect(estimateWorktreeGitBytes(clone, commit)).resolves.toBe(16_384);
     expect(await fs.readFile(packAccess, "utf8")).not.toContain(
@@ -251,30 +269,51 @@ describe("worktree Git size estimates", () => {
     const spawned = events
       .filter((event) => event.event === "child_start" && event.sid.startsWith(fetchSid ?? ""))
       .map((event) => event.argv ?? []);
-    // The transfer itself still happens inside the fetch; only the maintenance child must go.
     expect(spawned.some((argv) => argv.includes("index-pack"))).toBe(true);
     expect(spawned.filter((argv) => argv[1] === "maintenance" || argv[1] === "gc")).toEqual([]);
   });
 
+  it("hydrates missing objects while a shared ref writer is held", async ({ signal }) => {
+    const { clone, commit, missing } = await partialClone();
+    const refs = await git(clone, "show-ref");
+    const started = createDeferred();
+    const release = createDeferred();
+    const held = gitExec.enqueueGitRefMutation(clone, ".git", async () => {
+      started.resolve();
+      await release.promise;
+    });
+    await started.promise;
+    const pending = estimateWorktreeGitBytes(clone, commit);
+    try {
+      await expect(withinTest(pending, signal)).resolves.toBe(16_384);
+      for (const object of missing) {
+        expect((await runGit(clone, ["cat-file", "-e", object])).code).toBe(0);
+      }
+      expect(await git(clone, "show-ref")).toBe(refs);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([held, pending]);
+    }
+  });
+
   it.each(["cancel", "revoke"] as const)(
-    "keeps hydration behind queued ref writes and honors %s before fetching",
+    "honors %s before fetching through the transport queue",
     async (action) => {
       const { clone, commit, missing } = await partialClone();
       const started = createDeferred();
       const release = createDeferred();
       const discovered = createDeferred();
-      const held = gitExec.enqueueGitRefMutation(clone, ".git", async () => {
-        started.resolve();
-        await release.promise;
-      });
-      await started.promise;
-      const execute = gitExec.executeGitCommandBytes;
-      vi.spyOn(gitExec, "executeGitCommandBytes").mockImplementation(async (cwd, args, options) => {
-        const result = await execute(cwd, args, options);
-        if (args[0] === "rev-parse" && args[1] === "--git-common-dir") {
-          discovered.resolve();
-        }
-        return result;
+      let held: Promise<void> | undefined;
+      const enqueue = gitExec.enqueueGitRefMutation;
+      vi.spyOn(gitExec, "enqueueGitRefMutation").mockImplementation(async (...args) => {
+        held ??= enqueue(args[0], args[1], async () => {
+          started.resolve();
+          await release.promise;
+        });
+        await started.promise;
+        const queued = enqueue(...args);
+        discovered.resolve();
+        return queued;
       });
       const controller = new AbortController();
       const revoked = new Error("hydration authority revoked");

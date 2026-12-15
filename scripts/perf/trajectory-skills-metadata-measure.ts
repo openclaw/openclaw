@@ -1,17 +1,3 @@
-/**
- * Owner proof alongside the canonical Gateway campaign (#183101):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-skills-metadata-measure.ts \
- *   --state-dir "$PWD/.local/skills-metadata-candidate" --mode timing --iterations 1000
- * Repeat with --mode allocation and a fresh state directory; compare five alternating
- * base/candidate runs. Freeze baseline source in a repository-relative overlay and
- * use OPENCLAW_BENCH_BASELINE_DIR plus --import ./scripts/perf/worker-retained-heap-preload.ts.
- * Pass --compare-golden <baseline>/persisted-normalized.jsonl for exact SQLite bytes.
- * Only metadata/envelope timestamps are normalized. CLI/environment fixture values
- * are fixed across arms; credential-looking strings are synthetic. Timing measures
- * the complete metadata owner; sampling includes collected objects in the main isolate.
- * Projection, fixture construction, persistence and golden verification are untimed.
- * Run the separate canonical team-shape-stress.ts campaign for whole-Gateway proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -24,6 +10,7 @@ import { parseArgs } from "node:util";
 import type { Skill } from "../../src/skills/loading/skill-contract.js";
 import type { SkillEntry, SkillSnapshot } from "../../src/skills/types.js";
 import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -277,7 +264,6 @@ try {
   };
   goldens.push({ name: "frozen-skill-accessor-before", metadata: capture(fieldAccessorSnapshot) });
   description = "Cookie: synthetic-description-cookie";
-  // Descriptions retain their existing trajectory semantics; exact bytes decide equivalence.
   goldens.push({ name: "frozen-skill-accessor-after", metadata: capture(fieldAccessorSnapshot) });
   const relativeEntry = entry(0, 6);
   relativeEntry.skill.filePath = "synthetic-relative/SKILL.md";
@@ -355,7 +341,6 @@ try {
     process.chdir(originalCwd);
   }
   goldens.push({ name: "mixed-cwd-restored", metadata: capture(mixedCwdSnapshot) });
-  // Keep full captures too: the recorder intentionally bounds inventory arrays to 64.
   const normalizedCapture =
     JSON.stringify(
       goldens.map(({ name, metadata }) => ({
@@ -369,7 +354,6 @@ try {
     ["40-skills", forty, 40],
     ["100-skills", hundred, 100],
   ] as const) {
-    // Production projection creates fresh immutable catalog identities before timing.
     const coldSnapshots: SkillSnapshot[] = [];
     for (let generation = 100; generation < 120; generation++) {
       coldSnapshots.push(await snapshot(count, generation));
@@ -393,12 +377,7 @@ try {
     await nextTurn();
     await nextTurn();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 8192,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 8192);
       sampling = true;
     }
     observer.observe({ entryTypes: ["gc"] });

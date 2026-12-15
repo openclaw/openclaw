@@ -12,12 +12,14 @@ import { readSessionTranscriptBoundedActiveContextCore } from "./session-accesso
 import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
 import {
   deleteSessionEntryRows,
+  readSessionEntryRow,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
 import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import {
   readSessionInputCompletion,
   writeSessionInputCompletion,
+  readSessionPendingInputCustodyByKey,
   readSessionPendingInputByKey,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { appendTranscriptMessageInTransaction } from "./session-accessor.sqlite-transcript-message-append.js";
@@ -107,6 +109,43 @@ function kernelFixture() {
 
 const withKernel = (run: (fixture: ReturnType<typeof kernelFixture>) => void | Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => await run(kernelFixture()));
+
+it("leaves unrequested actor snapshots unread and returns detached projected entries", () =>
+  withKernel((f) => {
+    const { database, scope } = f;
+    const skillsSnapshot = { prompt: "saved instructions", skills: [{ name: "saved" }] };
+    const pluginExtensions = { synthetic: { value: "saved" } };
+    f.write(() =>
+      writeSessionEntry(database, scope.sessionKey, {
+        sessionId: scope.sessionId,
+        updatedAt: 2,
+        skillsSnapshot,
+        pluginExtensions,
+      }),
+    );
+    const state = f.hydrate();
+    const skills = state.entryRows.get(scope.sessionKey)?.entry.skillsSnapshot;
+    assert(skills);
+    const prompt = skills.prompt;
+    const readPrompt = vi.fn(() => prompt);
+    Object.defineProperty(skills, "prompt", { enumerable: true, get: readPrompt });
+    f.inState(state, () => {
+      const listed = readSessionEntryRow(database, scope.sessionKey, "list")?.entry;
+      assert(listed?.pluginExtensions?.synthetic);
+      expect(listed.skillsSnapshot).toBeUndefined();
+      listed.pluginExtensions.synthetic.value = "mutated by reader";
+      expect(readPrompt).not.toHaveBeenCalled();
+
+      const selected = readSessionEntryRow(database, scope.sessionKey, ["skillsSnapshot"])?.entry;
+      assert(selected?.skillsSnapshot);
+      expect(selected.skillsSnapshot.prompt).toBe(skillsSnapshot.prompt);
+      expect(readPrompt).toHaveBeenCalled();
+      selected.skillsSnapshot.skills.push({ name: "mutated by reader" });
+      expect(selected.pluginExtensions).toEqual(pluginExtensions);
+      expect(skills.skills).toEqual(skillsSnapshot.skills);
+    });
+    expect(f.read()).toMatchObject({ skillsSnapshot, pluginExtensions });
+  }));
 
 it("rejects a discarded actor thenable, rolls back, and releases the actor scope", () =>
   withKernel((f) => {
@@ -262,8 +301,35 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
         expect(
           readSessionPendingInputByKey(database, scope, pending.idempotencyKey)?.input_id,
         ).toBe("accepted-input");
+        expect(
+          readSessionPendingInputByKey(database, scope, pending.idempotencyKey)?.message_json,
+        ).toBe(pending.messageJson);
       });
-      expect(counter.counts.reads, reads.join("\n")).toBe(0);
+      expect(counter.counts.reads, reads.join("\n")).toBe(3);
+      expect(reads[0]).toContain('from "session_pending_inputs"');
+      counter.counts.reads = 0;
+      reads.length = 0;
+      const rehydrated = hydrateSessionActorState(
+        database,
+        target,
+        { epoch: "test", sequence: 0 },
+        "rehydrated",
+      );
+      expect(counter.counts.reads, reads.join("\n")).toBe(1);
+      expect(reads[0]).not.toContain("message_json");
+      expect(reads[0]).not.toContain("origin_source_json");
+      const custody = rehydrated.pendingInputs.get(pending.idempotencyKey);
+      expect(custody).toMatchObject({ input_id: "accepted-input", state: "queued" });
+      expect(custody).not.toHaveProperty("message_json");
+      expect(custody).not.toHaveProperty("origin_source_json");
+      counter.counts.reads = 0;
+      reads.length = 0;
+      expect(
+        readSessionPendingInputCustodyByKey(database, scope, pending.idempotencyKey),
+      ).toMatchObject({ input_id: "accepted-input", state: "queued" });
+      expect(counter.counts.reads, reads.join("\n")).toBe(1);
+      expect(reads[0]).not.toContain("message_json");
+      expect(reads[0]).not.toContain("origin_source_json");
       const postimage = projectSessionActorHotState(working);
       expect(postimage.pendingInputs).toMatchObject([
         { input_id: "accepted-input", state: "queued" },
@@ -294,7 +360,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
     const retained = structuredClone(state);
     const detached = projectSessionActorHotState(state);
     const original = structuredClone(detached);
-    // Internal projections retain replace-only metadata; publication owns detachment.
     expect(detached.target).toBe(state.hot.target);
     expect(detached.version).toBe(state.hot.version);
     expect(detached.participants).toBe(state.hot.participants);
@@ -761,7 +826,6 @@ it("bounds committed actor growth across the window limit without retaining roll
     write(() => append(committed));
     const { navigation, identities, active } = committed.transcript;
     residency.remember(committed);
-    // Appending already detached these collections from the rollback preimage.
     expect(committed.transcript.navigation).toBe(navigation);
     expect(committed.transcript.identities).toBe(identities);
     expect(committed.transcript.active).toBe(active);

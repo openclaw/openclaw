@@ -1,24 +1,28 @@
-// Non-interactive pairing approval lanes: which lane (if any) may resolve a
-// pairing request before it reaches an operator prompt.
 import {
   normalizeSortedUniqueTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import type { ConnectPairingRequiredReason } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import { getBoundDeviceBootstrapProfile } from "../../../infra/device-bootstrap.js";
-import type { getPairedDevice } from "../../../infra/device-pairing.js";
+import {
+  hasEffectivePairedDeviceRole,
+  listApprovedPairedDeviceRoles,
+  type getPairedDevice,
+} from "../../../infra/device-pairing.js";
 import {
   resolveBootstrapProfileScopesForRole,
   resolveBootstrapProfileScopesForRoles,
   type DeviceBootstrapProfile,
 } from "../../../shared/device-bootstrap-profile.js";
-import { intersectOperatorScopes } from "../../../shared/operator-scope-compat.js";
+import { intersectOperatorScopes, roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { shouldAutoApproveNodePairingFromTrustedCidrs } from "../../node-pairing-auto-approve.js";
 import {
   openclawIdTunnelRolePolicy,
   type OpenClawIdTunnelPrincipal,
 } from "../../openclaw-id/tunnel-principal.js";
+import { isPublicationTransportScope } from "../../publication-reader.js";
 import {
+  resolvePairedAccessScopes,
   isControlUiOwnerBootstrapProfile,
   isControlUiOperatorBootstrapProfile,
   isMobileNodeBootstrapConnect,
@@ -48,16 +52,18 @@ function resolveTrustedProxyDeviceAutoApproveScopes(params: {
   if (!params.hasRequestedScopes) {
     return configuredScopes;
   }
-  const configured = new Set(configuredScopes);
-  // Trusted-proxy Control UI tabs can remain open across upgrades. Grant newly
-  // required default UI scopes without widening an explicitly configured cap.
+  if (params.configuredScopes !== undefined) {
+    const requestedScopes = normalizeSortedUniqueTrimmedStringList(params.requestedScopes);
+    return intersectOperatorScopes(requestedScopes, configuredScopes)
+      .filter((scope) => !isPublicationTransportScope(scope))
+      .toSorted();
+  }
   return normalizeSortedUniqueTrimmedStringList([
     ...params.requestedScopes,
-    ...(params.configuredScopes === undefined ? ["operator.questions"] : []),
-  ]).filter((scope) => configured.has(scope));
+    "operator.questions",
+  ]).filter((scope) => configuredScopes.includes(scope));
 }
 
-// Owner devices pair with what they request; members with their role's ceiling.
 function resolveOpenClawIdPairingScopes(
   requestedScopes: string[],
   principal: OpenClawIdTunnelPrincipal | undefined,
@@ -66,15 +72,41 @@ function resolveOpenClawIdPairingScopes(
   return policy ? intersectOperatorScopes(requestedScopes, policy.scopes) : requestedScopes;
 }
 
-/** One approval lane per pairing request; exactly one wins, "manual" prompts. */
+export function resolveTrustedProxyDeviceGrantScopes(params: {
+  state: AuthenticatedGatewayConnect;
+  hasBrowserOriginHeader: boolean;
+  pairedDevice: Awaited<ReturnType<typeof getPairedDevice>> | null;
+  devicePublicKey: string;
+  scopes: string[];
+}): string[] | null {
+  const { state, pairedDevice } = params;
+  if (
+    state.authMethod !== "trusted-proxy" ||
+    state.role !== "operator" ||
+    state.isBrowserOperatorUi ||
+    state.isWebchat ||
+    params.hasBrowserOriginHeader ||
+    pairedDevice?.publicKey !== params.devicePublicKey ||
+    !hasEffectivePairedDeviceRole(pairedDevice, "operator")
+  ) {
+    return null;
+  }
+  const grantedScopes = resolvePairedAccessScopes(pairedDevice);
+  if (grantedScopes.some(isPublicationTransportScope)) {
+    return null;
+  }
+  const scopes = intersectOperatorScopes(params.scopes, grantedScopes);
+  return scopes.length > 0 ? scopes : null;
+}
+
 export type PairingApprovalPlan = {
-  /** Request is created silent and immediately self-approved by its lane. */
   silent: boolean;
   localApproval: "silent" | "trusted-cidr" | null;
   autoApproveOperatorScopes: string[] | null;
   operatorApprovalKind: "trusted-proxy" | "remote-ingress" | null;
   trustedProxyUser: string | undefined;
   isSameKeyScopeUpgrade: boolean;
+  restoresApprovedAccess: boolean;
   allowSetupCodeHandoffBootstrapPairing: boolean;
   bootstrapApprovalProfile: DeviceBootstrapProfile | null;
   bootstrapPairingRoles: string[] | undefined;
@@ -97,7 +129,6 @@ type PairingApprovalPlanParams = {
   connectionScopeCap: (scopes: string[]) => string[];
 };
 
-/** Reused at planning and synchronous approval commit so config changes revoke the same policy. */
 export function resolveLocalPairingApproval(
   params: Pick<
     PairingApprovalPlanParams,
@@ -113,12 +144,9 @@ export function resolveLocalPairingApproval(
 ): PairingApprovalPlan["localApproval"] {
   const { reason, existingPairedDevice, state, configSnapshot, scopes } = params;
   const { role, isControlUi, isWebchat, isNativeAppUi, authMethod, pairingLocality } = state;
-  // Tunnel addresses identify peers, not networks or same-host trust.
   if (state.authResult.openclawId) {
     return null;
   }
-  // Adding a first node role is not a token replacement. Keep real node-token
-  // repairs, scope upgrades, and browser requests on their existing approval path.
   const addingLocalNodeRole =
     role === "node" &&
     reason === "role-upgrade" &&
@@ -177,14 +205,8 @@ export async function resolvePairingApprovalPlan(
   const trustedProxyAutoApproveConfig =
     configSnapshot.gateway?.auth?.trustedProxy?.deviceAutoApprove;
   const trustedProxyUser = authResult.user?.trim();
-  // A scope upgrade from a device whose paired public key matches the one
-  // this connect just proved by signature is the same physical device
-  // behind the trusted ingress — auto-approvable like a first pairing. A key
-  // mismatch stays a manual owner decision (possible deviceId squat).
   const isSameKeyScopeUpgrade =
     reason === "scope-upgrade" && existingPairedDevice?.publicKey === params.devicePublicKey;
-  // An admitted OpenClaw ID tunnel device was approved by the claw's owner when it
-  // joined, so its browser and app clients pair within its membership ceiling.
   const openclawIdPrincipal = authMethod === "trusted-proxy" ? authResult.openclawId : undefined;
   const openclawIdPairing =
     openclawIdPrincipal !== undefined && (isBrowserOperatorUi || isWebchat || isNativeAppUi);
@@ -199,8 +221,15 @@ export async function resolvePairingApprovalPlan(
             trustedProxyAutoApproveConfig?.enabled === true
           ? "trusted-proxy"
           : null;
-  const autoApproveOperatorScopes =
-    ((reason === "not-paired" && !existingPairedDevice) || isSameKeyScopeUpgrade) &&
+  const isSameKeyApprovedRoleReissue =
+    openclawIdPairing &&
+    reason === "role-upgrade" &&
+    existingPairedDevice?.publicKey === params.devicePublicKey &&
+    listApprovedPairedDeviceRoles(existingPairedDevice).includes(role);
+  const laneOperatorScopes =
+    ((reason === "not-paired" && !existingPairedDevice) ||
+      isSameKeyScopeUpgrade ||
+      isSameKeyApprovedRoleReissue) &&
     role === "operator" &&
     operatorApprovalKind !== null
       ? params.connectionScopeCap(
@@ -215,6 +244,17 @@ export async function resolvePairingApprovalPlan(
                 }),
         )
       : null;
+  const restoresApprovedAccess =
+    isSameKeyApprovedRoleReissue &&
+    laneOperatorScopes !== null &&
+    (openclawIdPrincipal?.kind === "member" ||
+      roleScopesAllow({
+        role,
+        requestedScopes: laneOperatorScopes,
+        allowedScopes: resolvePairedAccessScopes(existingPairedDevice),
+      }));
+  const autoApproveOperatorScopes =
+    isSameKeyApprovedRoleReissue && !restoresApprovedAccess ? null : laneOperatorScopes;
   const isSetupCodeMobileNodeConnect = isMobileNodeBootstrapConnect({
     role,
     scopes,
@@ -261,11 +301,6 @@ export async function resolvePairingApprovalPlan(
   const controlUiOperatorBootstrapProfile = allowControlUiOperatorBootstrapPairing
     ? boundBootstrapProfile
     : null;
-  // This is the native QR/setup-code onboarding seam. Mobile clients
-  // must prove their canonical client id and platform/family metadata
-  // agree before the Gateway can skip owner approval and hand off the
-  // selected operator profile below. Full mobile setup includes admin;
-  // limited setup retains the previous bounded operator scope set.
   const bootstrapPairingRoles = setupCodeHandoffBootstrapProfile
     ? uniqueStrings([role, ...setupCodeHandoffBootstrapProfile.roles])
     : controlUiOperatorBootstrapProfile
@@ -285,11 +320,6 @@ export async function resolvePairingApprovalPlan(
         )
       : undefined;
   return {
-    // Scope upgrades ride the same silent-local rule as initial pairing:
-    // shouldAllowSilentLocalPairing already restricts them to local-grade
-    // auth (none/token/password), so identity-proxy and bearer-token rows
-    // stay a durable cap while owner-credentialed local clients widen
-    // without a prompt they could bypass with a fresh identity anyway.
     silent:
       localApproval !== null ||
       allowSetupCodeHandoffBootstrapPairing ||
@@ -299,6 +329,7 @@ export async function resolvePairingApprovalPlan(
     operatorApprovalKind,
     trustedProxyUser,
     isSameKeyScopeUpgrade,
+    restoresApprovedAccess,
     allowSetupCodeHandoffBootstrapPairing,
     bootstrapApprovalProfile: setupCodeHandoffBootstrapProfile ?? controlUiOperatorBootstrapProfile,
     bootstrapPairingRoles,

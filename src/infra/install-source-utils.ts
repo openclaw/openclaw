@@ -25,6 +25,7 @@ import {
   isExactSemverVersion,
   parseRegistryNpmSpec,
   resolveNpmJsonEntries,
+  type NpmSpecResolution,
 } from "./npm-registry-spec.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
@@ -33,7 +34,6 @@ export function formatNpmCommandFailureOutput(result: SpawnResult): string {
   if (detail) {
     return detail;
   }
-  // Timeouts normalize to exit code 124; retain the owner-recorded cause.
   if (result.termination === "timeout" || result.termination === "no-output-timeout") {
     return `termination ${result.termination} (no output from npm)`;
   }
@@ -46,39 +46,8 @@ export function formatNpmCommandFailureOutput(result: SpawnResult): string {
   return `termination ${result.termination} (no output from npm)`;
 }
 
-export type NpmSpecResolution = {
-  name?: string;
-  version?: string;
-  resolvedSpec?: string;
-  integrity?: string;
-  shasum?: string;
-  resolvedAt?: string;
-  packageOpenClaw?: Record<string, unknown>;
-};
-
 type InstallSourceResult<T> = ({ ok: true } & T) | { ok: false; error: string };
 
-type NpmResolutionFields = {
-  resolvedName?: string;
-  resolvedVersion?: string;
-  resolvedSpec?: string;
-  integrity?: string;
-  shasum?: string;
-  resolvedAt?: string;
-};
-
-export function buildNpmResolutionFields(resolution?: NpmSpecResolution): NpmResolutionFields {
-  return {
-    resolvedName: resolution?.name,
-    resolvedVersion: resolution?.version,
-    resolvedSpec: resolution?.resolvedSpec,
-    integrity: resolution?.integrity,
-    shasum: resolution?.shasum,
-    resolvedAt: resolution?.resolvedAt,
-  };
-}
-
-/** Creates a script-free npm environment for metadata and pack commands. */
 function createNpmMetadataEnv(
   scope: Pick<NpmProjectInstallEnvOptions, "npmConfigCwd"> = {},
 ): NodeJS.ProcessEnv {
@@ -88,6 +57,20 @@ function createNpmMetadataEnv(
   };
   applyNpmFreshnessBypassEnv(env, new Date(), scope);
   return resolveRuntimeScriptEnv(env);
+}
+
+async function runNpmMetadataCommand(
+  args: readonly string[],
+  options: { timeoutMs: number; signal?: AbortSignal; killProcessTree?: boolean },
+): Promise<SpawnResult> {
+  return await withInstallWorkspace("openclaw-npm-metadata-", async (cwd) => {
+    await fs.writeFile(path.join(cwd, "package.json"), "{}\n", "utf-8");
+    return await runCommandWithTimeout(resolveNpmCommand(args), {
+      ...options,
+      cwd,
+      env: createNpmMetadataEnv({ npmConfigCwd: cwd }),
+    });
+  });
 }
 
 export async function loadNpmPackageVersions({
@@ -100,14 +83,10 @@ export async function loadNpmPackageVersions({
   signal?: AbortSignal;
   killProcessTree?: boolean;
 }): Promise<string[] | null> {
-  const versions = await runCommandWithTimeout(
-    resolveNpmCommand(["view", packageName, "versions", "--json"]),
-    {
-      ...commandOptions,
-      timeoutMs: Math.max(timeoutMs ?? 0, 60_000),
-      env: createNpmMetadataEnv(),
-    },
-  );
+  const versions = await runNpmMetadataCommand(["view", packageName, "versions", "--json"], {
+    ...commandOptions,
+    timeoutMs: Math.max(timeoutMs ?? 0, 60_000),
+  });
   if (versions.code !== 0) {
     return null;
   }
@@ -129,16 +108,12 @@ function selectNpmViewMetadataEntry(value: unknown, spec: string): unknown {
   }
   const entries = value.filter(isRecord);
   if (entries.length === 1 && parseRegistryNpmSpec(spec)?.selectorKind === "tag") {
-    // npm resolves literal tags before ranges; npm 12 wraps that single result.
-    // Rechecking a semver-like tag against its spelling would reject a valid tag target.
     return entries[0];
   }
   const separator = spec.lastIndexOf("@");
   const selector = separator > 0 ? normalizeOptionalString(spec.slice(separator + 1)) : undefined;
   const range = selector ? validSemverRange(selector) : null;
   if (range) {
-    // npm view output order tracks publication, not SemVer (a backport can be
-    // published after a higher release), so pick the max satisfying version.
     let best: { entry: unknown; version: string } | undefined;
     for (const entry of entries) {
       const version = normalizeOptionalString(entry.version);
@@ -149,16 +124,12 @@ function selectNpmViewMetadataEntry(value: unknown, spec: string): unknown {
         best = { entry, version };
       }
     }
-    // A recognized range with no satisfying entry must fail the metadata read
-    // rather than silently resolve outside the requested constraint.
     return best?.entry;
   }
   return entries.at(-1);
 }
 
 export function normalizeNpmViewMetadata(value: unknown, spec: string): NpmSpecResolution | null {
-  // npm output varies by version, selector, and field projection. Multi-version
-  // arrays follow publication order; selection above handles ranges and literal tags.
   const entry = selectNpmViewMetadataEntry(value, spec);
   if (!isRecord(entry)) {
     return null;
@@ -178,7 +149,6 @@ export function normalizeNpmViewMetadata(value: unknown, spec: string): NpmSpecR
   };
 }
 
-/** Reads npm registry metadata for a package spec without running package scripts. */
 export async function resolveNpmSpecMetadata(params: {
   spec: string;
   timeoutMs?: number;
@@ -194,22 +164,12 @@ export async function resolveNpmSpecMetadata(params: {
       category?: "metadata-env";
     }
 > {
-  const res = await runCommandWithTimeout(
-    resolveNpmCommand([
-      "view",
-      params.spec,
-      "name",
-      "version",
-      "dist.integrity",
-      "dist.shasum",
-      "openclaw",
-      "--json",
-    ]),
+  const res = await runNpmMetadataCommand(
+    ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
     {
       timeoutMs: Math.max(params.timeoutMs ?? 60_000, 60_000),
       signal: params.signal,
       killProcessTree: true,
-      env: createNpmMetadataEnv(),
     },
   );
   if (res.code !== 0) {
@@ -246,7 +206,6 @@ export async function resolveNpmSpecMetadata(params: {
   }
 }
 
-/** Runs a callback in a private temp directory and removes it afterward. */
 export async function withInstallWorkspace<T>(
   prefix: string,
   fn: (tmpDir: string) => Promise<T>,
@@ -340,7 +299,6 @@ function parseNpmPackJsonOutput(
 async function findPackedArchiveInDir(cwd: string): Promise<string | undefined> {
   const entries = await fs.readdir(cwd, { withFileTypes: true }).catch(() => []);
   const archives = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".tgz"));
-  // Callers give one spec a fresh workspace; empty npm stdout still leaves one owned artifact.
   return archives.length === 1 ? archives[0]?.name : undefined;
 }
 
@@ -401,10 +359,6 @@ export async function packNpmSpecToArchive(params: {
   };
 }
 
-/**
- * Reads package metadata from an existing npm archive using `npm pack --dry-run`.
- * The archive path is validated first so callers get path errors before npm errors.
- */
 export async function resolveNpmPackArchiveMetadata(params: {
   archivePath: string;
   timeoutMs?: number;
@@ -420,13 +374,12 @@ export async function resolveNpmPackArchiveMetadata(params: {
   const archiveStat = await fs.stat(archivePath).catch(() => null);
   const archiveMetadataTimeoutMs =
     archiveStat && archiveStat.size > 100 * 1024 * 1024 ? 300_000 : 60_000;
-  const res = await runCommandWithTimeout(
-    resolveNpmCommand(["pack", archivePath, "--ignore-scripts", "--dry-run", "--json"]),
+  const res = await runNpmMetadataCommand(
+    ["pack", archivePath, "--ignore-scripts", "--dry-run", "--json"],
     {
       timeoutMs: Math.max(params.timeoutMs ?? archiveMetadataTimeoutMs, archiveMetadataTimeoutMs),
       signal: params.signal,
       killProcessTree: true,
-      env: createNpmMetadataEnv(),
     },
   );
   if (res.code !== 0) {

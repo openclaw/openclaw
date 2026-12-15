@@ -88,6 +88,21 @@ export function validateQualificationAdmissionRequest(
   request: unknown,
 ): QualificationAdmissionRequest;
 export function qualificationAdmissionArtifactName(runId: number, runAttempt: number): string;
+export function verifyReleaseQualificationOperators(
+  repository: string,
+  actor: unknown,
+  triggeringActor: unknown,
+  runGh: QualificationAdmissionGh,
+): { operator: { id: number; login: string }; triggeringOperator: { id: number; login: string } };
+export function verifyReleaseRecoveryProducer(params: {
+  producer: QualificationAdmissionProducer;
+  completed?: boolean;
+  runGh?: QualificationAdmissionGh;
+}): {
+  run: Record<string, unknown>;
+  operator: { id: number; login: string };
+  triggeringOperator: { id: number; login: string };
+};
 export function produceQualificationAdmission(params: {
   request: QualificationAdmissionRequest;
   producer: QualificationAdmissionProducer;
@@ -101,7 +116,6 @@ export function resolveQualificationAdmissionDescriptor(params: {
   workflowSha: string;
   runGh?: QualificationAdmissionGh;
 }): QualificationAdmissionDescriptor;
-/** Revalidate live authority for an already authenticated immutable receipt. */
 export function revalidateQualificationAdmissionAuthority(params: {
   descriptor: unknown;
   admission: QualificationAdmission;
@@ -118,7 +132,6 @@ export function verifyQualificationAdmission(params: {
   downloadArchive?: (args: string[]) => Uint8Array;
 }): QualificationAdmission;
 
-/** Authenticate the admission receipt for evidence acquisition, not admission. */
 export function qualificationAdmissionSupportingEvidence(
   params: Parameters<typeof verifyQualificationAdmission>[0],
 ): NonNullable<QualificationCoverage["exemptions"]>[number]["supportingEvidence"][];

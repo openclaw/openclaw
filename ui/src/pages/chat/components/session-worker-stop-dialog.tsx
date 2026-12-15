@@ -1,13 +1,13 @@
 import { action, createOptimistic } from "solid-js";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
+import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerSessionMachineEnglish } from "../../../i18n/locales/en-session-machine.ts";
+import { registerSessionMachineDetailsEnglish } from "../../../i18n/locales/en-session-machine-details.ts";
 import "./session-worker-stop-dialog.css";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerSessionMachineEnglish);
+registerEnglishCatalog(registerSessionMachineDetailsEnglish);
 
-/** The placement owner retains the captured identity and performs the effect. */
 function SessionWorkerStopDialog(props: {
   description: string;
   title?: string;
@@ -27,21 +27,14 @@ function SessionWorkerStopDialog(props: {
         }
       }}
     >
-      <section class="session-worker-stop">
-        <header class="session-worker-stop__heading">
-          <h2>{props.title ?? t("sessionsView.workerStopTitle")}</h2>
-          <button
-            type="button"
-            class="session-worker-stop__close"
-            aria-label={t("common.close")}
-            disabled={props.pending}
-            onClick={() => props.onCancel()}
-          >
-            <Icon name="x" />
-          </button>
-        </header>
-        <p class="session-worker-stop__description">{props.description}</p>
-        <openclaw-modal-actions class="exec-approval-actions session-worker-stop__actions">
+      <section class="oc-dialog">
+        <DialogHeader
+          title={props.title ?? t("sessionsView.workerStopTitle")}
+          description={props.description}
+          closeDisabled={props.pending}
+          onClose={props.onCancel}
+        />
+        <openclaw-modal-actions class="oc-dialog__footer">
           <button
             type="button"
             class="btn"
@@ -72,7 +65,7 @@ function SessionWorkerStopDialog(props: {
               style={{ visibility: props.pending ? "visible" : "hidden" }}
               aria-hidden={props.pending ? "false" : "true"}
             >
-              <span class="session-worker-stop__spinner" />
+              <span class="btn__spinner" />
               {t("sessionsView.workerStopping")}
             </span>
           </button>
@@ -116,7 +109,6 @@ export async function showSessionWorkerStopDialog(options: {
           confirming = true;
           setPending(true);
           try {
-            // Owner publications must not join the dialog's held transition and block navigation.
             if ((yield Promise.resolve().then(options.confirm)) === "close") {
               finish();
             }

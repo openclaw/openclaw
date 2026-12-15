@@ -1,4 +1,3 @@
-// Covers shell parser and wrapper-resolution parity fixtures.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -13,8 +12,9 @@ describe("exec approvals shell parser parity fixture", () => {
 
   it.each(fixtures)("matches fixture: $id", async (fixture) => {
     const res = await planShellAuthorization({ command: fixture.command });
-    expect(res.ok).toBe(fixture.ok);
-    if (fixture.ok) {
+    const expectedOk = fixture.gatewayOk ?? fixture.ok;
+    expect(res.ok).toBe(expectedOk);
+    if (expectedOk) {
       const executables = res.groups.flatMap((group) =>
         group.candidates.map((candidate) =>
           path.basename(candidate.sourceSegment.argv[0] ?? "").toLowerCase(),
@@ -30,8 +30,8 @@ describe("exec approvals shell parser parity fixture", () => {
 describe("exec approvals wrapper resolution parity fixture", () => {
   const fixtures = loadWrapperResolutionParityFixtureCases();
 
-  it.each(fixtures)("matches wrapper fixture: $id", (fixture) => {
-    const resolution = resolveCommandResolutionFromArgv(fixture.argv);
+  it.each(fixtures)("matches wrapper fixture: $id", async (fixture) => {
+    const resolution = await resolveCommandResolutionFromArgv(fixture.argv);
     expect(resolution?.execution.rawExecutable ?? null).toBe(fixture.expectedRawExecutable);
   });
 });

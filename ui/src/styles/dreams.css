@@ -8,8 +8,6 @@
   min-width: 0;
 }
 
-/* The sky is a fixed stage, so the sleeper never moves when the bubble comes or
-   goes. Everything hangs off one line: where the sleeper's middle sits. */
 .dreams {
   --dreams-sleeper-y: 318px;
   position: relative;
@@ -17,7 +15,6 @@
   height: 440px;
   overflow: hidden;
   user-select: none;
-  /* The sleeper's glow fades out instead of ending on the stage's edge. */
   mask-image: linear-gradient(to bottom, black calc(100% - 40px), transparent);
 }
 
@@ -36,8 +33,6 @@
   height: 160px;
 }
 
-/* Stirring: press the sleeper and it half-opens one eye, without quite
-   waking. The peek eye ships hidden inside the sleeping svg. */
 .dreams__lobster .lob-eye-peek {
   display: none;
 }
@@ -90,8 +85,6 @@
   animation: dreams-float-z 4s ease-out infinite;
 }
 
-/* Z's originate from the lobster's head and float up-right at an angle.
-   Use nth-of-type because Z's are <span> while stars/moon/glow are <div>. */
 .dreams__z:nth-of-type(1) {
   font-size: 14px;
   left: calc(50% + 70px);
@@ -153,7 +146,6 @@
   left: max(0px, calc(50% - 200px));
   max-width: 100%;
   padding: 16px 20px;
-  /* Opaque underneath, so a star drifting behind it never lands on a word. */
   background: linear-gradient(var(--accent-subtle), var(--accent-subtle)), var(--bg);
   border: 1px solid color-mix(in srgb, var(--accent) 12%, transparent);
   border-radius: var(--radius-xl);
@@ -174,7 +166,6 @@
   text-wrap: balance;
 }
 
-/* Motion only: the bubble holds a steady opacity so its text stays readable. */
 @keyframes dreams-bubble-drift {
   0%,
   100% {
@@ -299,7 +290,6 @@
   opacity: 0.7;
 }
 
-/* Three short words beside their label read as one line at every width. */
 .dreams-page .dreams-controls__phases-row {
   flex-wrap: nowrap;
 }
@@ -310,7 +300,6 @@
   justify-content: flex-end;
 }
 
-/* The icon menu sits level with the heading and never grows its header. */
 .dreams-page .settings-section__header:has(.dreams-review__menu) {
   flex-direction: row;
   align-items: center;
@@ -329,7 +318,6 @@
   overflow-wrap: anywhere;
 }
 
-/* One page of the diary: the date is the control that turns it. */
 .dreams-diary__entry {
   padding: var(--list-row-padding);
   min-width: 0;
@@ -403,10 +391,11 @@
   color: var(--text);
   overflow-wrap: anywhere;
   word-break: break-word;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
   animation: diary-text-stream 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Markdown renders its own paragraph inside each entry paragraph. */
 .dreams-diary__para > p {
   margin: 0;
 }
@@ -513,8 +502,13 @@
   overflow-wrap: anywhere;
 }
 
-/* Review rows open in place. A press rotates the chevron to show the list hangs
-   from this row; the list itself stays on the group's surface. */
+.dreams-diary__error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: var(--space-4);
+}
+
 .dreams-review__row[aria-expanded] .settings-row__chevron svg {
   transition: transform 140ms ease;
 }
@@ -624,7 +618,11 @@
 }
 
 @media (max-width: 640px) {
-  /* A narrow sky stacks moon, bubble and sleeper instead of spreading them. */
+  .dreams-review__search {
+    flex-wrap: wrap;
+    margin-inline: var(--space-4);
+  }
+
   .dreams {
     --dreams-sleeper-y: 306px;
     height: 428px;
@@ -639,7 +637,6 @@
 
   .dreams__bubble {
     top: calc(var(--dreams-sleeper-y) - 236px);
-    /* Auto margins center the bubble; its float animation owns transform. */
     left: 0;
     right: 0;
     width: fit-content;

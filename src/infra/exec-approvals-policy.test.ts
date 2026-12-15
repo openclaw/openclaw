@@ -1,4 +1,3 @@
-// Tests execution approval policy matching and persistence.
 import path from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -52,7 +51,6 @@ function collectScopes(
 }
 
 describe("exec approvals policy helpers", () => {
-  // Reload once to isolate this suite from facade mocks left by other test files.
   beforeAll(loadActualExecApprovalModules);
 
   it("normalizes exec target whitespace", () => {
@@ -163,7 +161,7 @@ describe("exec approvals policy helpers", () => {
     ).toBe(true);
   });
 
-  it("marks policy-blocked segments as non-durable allowlist entries", () => {
+  it("marks policy-blocked segments as non-durable allowlist entries", async () => {
     const executable = makeMockExecutableResolution({
       rawExecutable: "/usr/bin/echo",
       resolvedPath: "/usr/bin/echo",
@@ -177,7 +175,7 @@ describe("exec approvals policy helpers", () => {
         source: "allow-always" as const,
       },
     ];
-    const result = execApprovals.evaluateExecAllowlist({
+    const result = await execApprovals.evaluateExecAllowlist({
       analysis: {
         ok: true,
         segments: [

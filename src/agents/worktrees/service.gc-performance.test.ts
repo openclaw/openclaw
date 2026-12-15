@@ -18,10 +18,20 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  requestGatewayWorktreeMaintenance,
+  startWorktreeMaintenance,
+} from "../../gateway/worktree-maintenance.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { withProjectCheckoutLifecycle } from "../../projects/project-checkout.js";
+import { writeConfigMachineStateAsync } from "../../state/config-machine-state-async.js";
 import * as stateDatabase from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../../test-utils/gateway-scheduler-clock.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
@@ -71,6 +81,16 @@ async function packBlobs(repo: string, contents: (string | Buffer)[], determinis
     packs.push(await pack(repo, [object], deterministic));
   }
   return { objects, packs };
+}
+async function addPackGroup(repo: string, contents: string[], promisor: boolean) {
+  const group = await packBlobs(repo, contents, true);
+  if (promisor) {
+    for (const stem of group.packs) {
+      await fs.writeFile(path.join(packsPath(repo), `${stem}.promisor`), "");
+    }
+  }
+  await git(repo, "prune-packed");
+  return group;
 }
 
 beforeEach(() => {
@@ -259,8 +279,6 @@ describe("worktree Git maintenance", () => {
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
       const result = await execute(cwd, args, options);
-      // Model an expensive primary checkout inventory using the real Git result;
-      // the deadline must not keep later linked indexes from ever being repaired.
       if (cwd === repo && args[0] === "rev-list") {
         now += 300_001;
       }
@@ -294,7 +312,6 @@ describe("worktree Git maintenance", () => {
     const currentPacks = (await fs.readdir(packDirectory)).filter((name) => name.endsWith(".idx"));
     expect(currentPacks.every((name) => !oldPacks.has(name))).toBe(true);
     const [record] = await materialize(repo, ["repair"]);
-    // Reproduce an interrupted pack replacement without removing any reachable objects.
     await fs.writeFile(indexPath, staleIndex);
     const chainDirectory = path.join(packDirectory, "multi-pack-index.d");
     const checksum = staleIndex.subarray(-20).toString("hex");
@@ -329,7 +346,6 @@ describe("worktree Git maintenance", () => {
     const records = await registryReads.readRegistryWorktrees(env);
     await stateDatabase.closeOpenClawStateDatabaseAsync();
     vi.spyOn(registryReads, "readRegistryWorktrees").mockResolvedValue(records);
-    // Advance the scheduler without putting the host ahead of the real lease worker.
     let now = Date.now() - 3 * WORKTREE_GC_INTERVAL_MS;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const maintain = createWorktreeGitMaintenance(env);
@@ -402,7 +418,6 @@ describe("worktree Git maintenance", () => {
     const { source, repo: clone } = await partialClone(root, "clone");
     await git(source, "commit", "--allow-empty", "-m", "historical head");
     const missing = await git(source, "rev-parse", "HEAD");
-    // A retained branch can outlive the partial clone's locally available objects.
     await fs.writeFile(path.join(clone, ".git", "refs", "heads", "historical"), `${missing}\n`);
     await git(clone, "config", "maintenance.commit-graph.auto", "-1");
     await register(clone, "partial-clone", { path: clone, branch: "main" });
@@ -463,7 +478,7 @@ describe("worktree Git maintenance", () => {
     const commands = vi
       .spyOn(gitExec, "executeGitCommand")
       .mockImplementation(async (cwd, args, options) => {
-        if (args.at(-1) === "openclaw-consolidate") {
+        if (args.includes("openclaw-consolidate")) {
           throw new Error("pack publication failed");
         }
         return execute(cwd, args, options);
@@ -474,6 +489,8 @@ describe("worktree Git maintenance", () => {
     expect(failed.result.gitMaintenance?.stage).toBe("suspended");
     expect(await packNames(repo)).toEqual(beforeFailure);
     commands.mockImplementation(execute);
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
     const trace = path.join(root, "pack-trace.jsonl");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
     const checkpoints: Array<NonNullable<ManagedWorktreeGcResult["gitMaintenance"]>> = [];
@@ -484,64 +501,31 @@ describe("worktree Git maintenance", () => {
         }
       },
     });
-    expect(result).toMatchObject({ outcome: "completed", packsRemoved: 16 });
+    expect(result).toMatchObject({ outcome: "completed", packsRemoved: 15 });
     expect(checkpoints).toEqual(
       expect.arrayContaining([
         { repoRoot: repo, stage: "packs", packsBefore: 19, packsAfter: undefined },
-        { repoRoot: repo, stage: "maintenance", packsBefore: 19, packsAfter: 3 },
+        { repoRoot: repo, stage: "maintenance", packsBefore: 19, packsAfter: 4 },
       ]),
     );
     const remaining = await fs.readdir(packDirectory);
-    expect(remaining.filter((name) => name.endsWith(".pack"))).toHaveLength(3);
+    expect(remaining.filter((name) => name.endsWith(".pack"))).toHaveLength(4);
     expect(remaining).toContain(`${kept}.pack`);
     expect(remaining).toContain(`${generated[17]}.pack`);
-    expect(remaining.filter((name) => name.endsWith(".promisor"))).toHaveLength(2);
+    expect(remaining.filter((name) => name.endsWith(".promisor"))).toHaveLength(3);
     expect(await objectTypes(repo, objects)).toBe(objects.map(() => "blob").join("\n"));
     expect(await git(repo, "rev-list", "--objects", "--all", "--missing=print")).toBe(missing);
     await git(repo, "multi-pack-index", "verify");
     expect(await fs.readFile(trace, "utf8")).not.toContain("upload-pack");
-    // A tiny duplicate does not force rewriting its dominant pack or rebuilding
-    // a full MIDX just to discover redundant copies.
-    const duplicate = await pack(repo, [objects[1]!]);
-    await fs.writeFile(path.join(packDirectory, `${duplicate}.promisor`), "");
-    await createWorktreeGitMaintenance(env)({});
-    const afterDuplicate = await fs.readdir(packDirectory);
-    expect(afterDuplicate.filter((name) => name.endsWith(".pack"))).toHaveLength(4);
-    expect(afterDuplicate.filter((name) => name.endsWith(".promisor"))).toHaveLength(3);
-    expect(await git(repo, "cat-file", "-t", objects[1]!)).toBe("blob");
-    await git(repo, "multi-pack-index", "verify");
-  });
-
-  it("rolls up equal-sized small packs while leaving a dominant pack untouched", async () => {
-    const repo = await initRepo(tempDirs.make("worktree-geometric-packs-"));
-    const directory = path.join(repo, ".git", "objects", "pack");
-    const dominant = Buffer.alloc(4096);
-    for (let offset = 0; offset < dominant.length; offset += 4) {
-      dominant.writeUInt32BE(offset, offset);
-    }
-    const { objects, packs: stems } = await packBlobs(repo, ["small-a", "small-b", dominant]);
-    const packs = stems.map((stem) => path.join(directory, `${stem}.pack`));
-    const sizes = await Promise.all(packs.map(async (name) => (await fs.stat(name)).size));
-    expect(sizes[2]).toBeGreaterThan(sizes[0]! + sizes[1]!);
-    await git(repo, "prune-packed");
-    await register(repo, "geometric-packs", { branch: "main" });
-    const progress = new WorktreeGcProgress();
-    await createWorktreeGitMaintenance(env)({ progress });
-    expect(progress.result.gitMaintenance).toMatchObject({
-      stage: "completed",
-      packsBefore: 3,
-      packsAfter: 2,
-    });
-    await fs.access(packs[2]!);
-    expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
   });
 
   it.each([
-    { label: "index", packBytes: 240_000_000, indexBytes: 20_000_000 },
-    { label: "pack", packBytes: 5_600_000_000, indexBytes: 20_000_000 },
+    { label: "object metadata", packBytes: 1_000_000, indexBytes: 5_000_000 },
+    { label: "pack data", packBytes: 150_000_000, indexBytes: 5_000 },
   ])(
-    "consolidates a backlog exceeding the old $label budget",
+    "retains packs whose $label would put a fold over the memory budget",
     async ({ packBytes, indexBytes }) => {
+      const logs = captureWarnings("worktree-pack-memory");
       const repo = await initRepo(tempDirs.make("worktree-backlog-"));
       const { objects, packs: stems } = await packBlobs(repo, [
         "backlog-a",
@@ -552,7 +536,6 @@ describe("worktree Git maintenance", () => {
       await register(repo, "backlog", { branch: "main" });
       const stat = fs.stat;
       const paths = new Set(stems.map((stem) => path.join(packsPath(repo), stem)));
-      // Admission sees production-sized metadata; Git still verifies real fixture objects.
       vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
         const result = await stat(...args);
         const name = String(args[0]);
@@ -561,13 +544,25 @@ describe("worktree Git maintenance", () => {
         }
         return result;
       });
+      const before = await packNames(repo);
       const progress = new WorktreeGcProgress();
-      await createWorktreeGitMaintenance(env)({ progress });
+      const maintain = createWorktreeGitMaintenance(env);
+      await maintain({ progress });
+      expect(await packNames(repo)).toEqual(before);
       expect(progress.result.gitMaintenance).toMatchObject({
         stage: "completed",
         packsBefore: 3,
-        packsAfter: 1,
+        packsAfter: 3,
       });
+      expect(await logs.findText("256 MiB memory budget")).toBeDefined();
+      const nextLogs = captureWarnings("worktree-pack-memory-unchanged");
+      await maintain({ retryDeferred: true });
+      expect(await nextLogs.findText("256 MiB memory budget")).toBeUndefined();
+      expect(await packNames(repo)).toEqual(before);
+
+      await packBlobs(repo, ["backlog-d", "backlog-e"]);
+      await maintain({ retryDeferred: true });
+      expect(await packNames(repo)).toHaveLength(before.length + 1);
       expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
     },
   );
@@ -577,14 +572,18 @@ describe("worktree Git maintenance", () => {
     await packBlobs(repo, ["busy-a", "busy-b", "busy-c"]);
     await register(repo, "busy-maintenance", { branch: "main" });
     const maintain = createWorktreeGitMaintenance(env);
-    await withProjectCheckoutLifecycle(repo, { env }, async () => {
-      const progress = new WorktreeGcProgress();
-      await maintain({ progress });
-      expect(await packNames(repo)).toHaveLength(3);
-      expect(progress.result.issues).toEqual([
-        expect.objectContaining({ stage: "git-maintenance", outcome: "deferred" }),
-      ]);
-    });
+    await withProjectCheckoutLifecycle(
+      repo,
+      { context: captureOpenClawStateWorkerContext({ env }) },
+      async () => {
+        const progress = new WorktreeGcProgress();
+        await maintain({ progress });
+        expect(await packNames(repo)).toHaveLength(3);
+        expect(progress.result.issues).toEqual([
+          expect.objectContaining({ stage: "git-maintenance", outcome: "deferred" }),
+        ]);
+      },
+    );
     await maintain({});
     expect(await packNames(repo)).toHaveLength(1);
   });
@@ -595,16 +594,14 @@ describe("worktree Git maintenance", () => {
     await git(repo, "prune-packed");
     await register(repo, "lost-lease", { branch: "main" });
     const real = Date.now();
-    // Keep the scheduler behind the real lease worker except for the stalled heartbeat.
     let now = real - 3 * WORKTREE_GC_INTERVAL_MS;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const execute = gitExec.executeGitCommand;
     let stalled = false;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
       const result = await execute(cwd, args, options);
-      if (args.at(-1) === "openclaw-consolidate" && !stalled) {
+      if (args.includes("openclaw-consolidate") && !stalled) {
         stalled = true;
-        // The host misses every renewal while Git rewrites packs, as in production.
         now = real + 60_000;
       }
       return result;
@@ -630,24 +627,27 @@ describe("worktree Git maintenance", () => {
     await register(repo, "pack-ref-queue", { branch: "main" });
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      // A base-ref fetch must not wait for the whole verification and rewrite.
       const signal = AbortSignal.timeout(5_000);
-      if (args.at(-1) === "openclaw-consolidate") {
+      if (args.includes("openclaw-consolidate")) {
         const peer = new WorktreeGcProgress();
         await createWorktreeGitMaintenance(env)({ progress: peer });
         expect(peer.result.issues).toEqual([
           expect.objectContaining({ stage: "git-maintenance", outcome: "deferred" }),
         ]);
-        await withProjectCheckoutLifecycle(repo, { env, signal, waitMs: 0 }, async (lease) => {
-          await requireGit(
-            repo,
-            ["worktree", "add", "-b", "foreground", path.join(repo, "foreground")],
-            {
-              signal: lease.signal,
-              beforeRun: () => lease.assertCurrent(),
-            },
-          );
-        });
+        await withProjectCheckoutLifecycle(
+          repo,
+          { context: captureOpenClawStateWorkerContext({ env }), signal, waitMs: 0 },
+          async (lease) => {
+            await requireGit(
+              repo,
+              ["worktree", "add", "-b", "foreground", path.join(repo, "foreground")],
+              {
+                signal: lease.signal,
+                beforeRun: () => lease.assertCurrent(),
+              },
+            );
+          },
+        );
       }
       return await execute(cwd, args, options);
     });
@@ -673,11 +673,15 @@ describe("worktree Git maintenance", () => {
       .spyOn(gitExec, "executeGitCommand")
       .mockImplementation(async (cwd, args, options) => {
         const result = await execute(cwd, args, options);
-        if (args.at(-1) === "openclaw-consolidate") {
-          foreground = withProjectCheckoutLifecycle(repo, { env, waitMs: 0 }, async () => {
-            entered.resolve();
-            await release.promise;
-          });
+        if (args.includes("openclaw-consolidate")) {
+          foreground = withProjectCheckoutLifecycle(
+            repo,
+            { context: captureOpenClawStateWorkerContext({ env }), waitMs: 0 },
+            async () => {
+              entered.resolve();
+              await release.promise;
+            },
+          );
           await Promise.race([entered.promise, foreground]);
         }
         return result;
@@ -696,35 +700,392 @@ describe("worktree Git maintenance", () => {
       await foreground;
       commands.mockRestore();
     }
-    await maintain({});
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const remove = fs.rm;
+    const retired: string[] = [];
+    const retirement = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+      await remove(target, options);
+      if (String(target).startsWith(packsPath(repo)) && String(target).endsWith(".idx")) {
+        retired.push(String(target).slice(0, -4));
+        now += 251;
+      }
+    });
+    for (const [before, after] of [
+      [4, 3],
+      [3, 2],
+    ] as const) {
+      const bounded = new WorktreeGcProgress();
+      await maintain({ checkBacklog: true, progress: bounded });
+      expect(bounded.result.gitMaintenance).toMatchObject({
+        stage: "completed",
+        packsBefore: before,
+        packsAfter: after,
+      });
+      expect(bounded.result.issues).toEqual([]);
+      expect(retired).toHaveLength(4 - after);
+      for (const extension of ["idx", "pack", "rev", "bitmap", "promisor"]) {
+        await expectMissing(`${retired.at(-1)}.${extension}`);
+      }
+      expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
+    }
+    retirement.mockRestore();
+    for (const name of await packNames(repo)) {
+      await git(repo, "verify-pack", "-v", path.join(packsPath(repo), name));
+    }
+    const final = new WorktreeGcProgress();
+    await createWorktreeGitMaintenance(env)({ retryDeferred: true, progress: final });
+    expect(final.result.gitMaintenance).toMatchObject({ stage: "completed", packsAfter: 1 });
+    expect(final.result.issues).toEqual([]);
     expect(await packNames(repo)).toHaveLength(1);
     expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
   });
 
-  it("bounds retirement while finishing the current pack's sidecars", async () => {
-    const repo = await initRepo(tempDirs.make("worktree-retirement-budget-"));
-    const { objects } = await packBlobs(repo, ["bounded-a", "bounded-b", "bounded-c"]);
-    await git(repo, "prune-packed");
-    await register(repo, "retirement-budget", { branch: "main" });
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    const remove = fs.rm;
-    let retired: string | undefined;
-    vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
-      await remove(target, options);
-      if (String(target).startsWith(packsPath(repo)) && String(target).endsWith(".idx")) {
-        retired = String(target).slice(0, -4);
-        now += 251;
+  it.each([false, true])(
+    "bounds retirement while finishing the current pack's sidecars (repacked=%s)",
+    async (repacked) => {
+      const repo = await initRepo(tempDirs.make("worktree-retirement-budget-"));
+      const { objects } = await packBlobs(repo, ["bounded-a", "bounded-b", "bounded-c"]);
+      await git(repo, "prune-packed");
+      await register(repo, "retirement-budget", { branch: "main" });
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const remove = fs.rm;
+      let retired: string | undefined;
+      const retirement = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+        await remove(target, options);
+        if (String(target).startsWith(packsPath(repo)) && String(target).endsWith(".idx")) {
+          retired = String(target).slice(0, -4);
+          now += 251;
+        }
+      });
+      const progress = new WorktreeGcProgress();
+      const maintain = createWorktreeGitMaintenance(env);
+      await maintain({ progress });
+      expect(progress.result.gitMaintenance).toMatchObject({ stage: "completed", packsAfter: 3 });
+      expect(retired).toBeDefined();
+      for (const extension of ["idx", "pack", "rev", "bitmap", "promisor"]) {
+        await expect(fs.access(`${retired}.${extension}`)).rejects.toHaveProperty("code", "ENOENT");
       }
+      expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
+      retirement.mockRestore();
+      if (repacked) {
+        for (const [index, object] of objects.entries()) {
+          await git(repo, "update-ref", `refs/tags/blob-${index}`, object);
+        }
+        const beforeRepack = await packNames(repo);
+        await git(repo, "repack", "-a", "-d");
+        expect((await packNames(repo)).some((name) => beforeRepack.includes(name))).toBe(false);
+      }
+      const resumed = new WorktreeGcProgress();
+      await maintain({ checkBacklog: true, progress: resumed });
+      expect(resumed.result.gitMaintenance?.stage).toBe("completed");
+      expect(resumed.result.issues).toEqual([]);
+      expect((await packNames(repo)).length).toBeLessThan(3);
+      expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
+    },
+  );
+
+  it.each([7, 9])("folds affordable neighbors around a costly index (%s MiB)", async (indexMiB) => {
+    const repo = await initRepo(tempDirs.make("worktree-pack-memory-neighbors-"));
+    const { objects, packs } = await packBlobs(repo, ["a", "bb", "ccc"], true);
+    await git(repo, "prune-packed");
+    await register(repo, "pack-memory-neighbors", { branch: "main" });
+    const directory = packsPath(repo);
+    const stat = fs.stat;
+    const [small, middle, large] = await Promise.all(
+      packs.map(async (stem) => (await stat(path.join(directory, `${stem}.pack`))).size),
+    );
+    expect(small).toBeLessThan(middle!);
+    expect(middle).toBeLessThan(large!);
+    expect(large).toBeLessThan(2 * small!);
+    const excludedIndex = path.join(directory, `${packs[1]}.idx`);
+    using sizes = vi.spyOn(fs, "stat");
+    sizes.mockImplementation(async (...args) => {
+      const result = await stat(...args);
+      if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".idx")) {
+        result.size = (String(args[0]) === excludedIndex ? indexMiB : 2) * 1024 * 1024;
+      }
+      return result;
     });
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
     const progress = new WorktreeGcProgress();
     await createWorktreeGitMaintenance(env)({ progress });
-    expect(progress.result.gitMaintenance).toMatchObject({ stage: "completed", packsAfter: 3 });
-    expect(retired).toBeDefined();
-    for (const extension of ["idx", "pack", "rev", "bitmap", "promisor"]) {
-      await expect(fs.access(`${retired}.${extension}`)).rejects.toHaveProperty("code", "ENOENT");
-    }
+    expect(progress.result.gitMaintenance).toMatchObject({ stage: "completed", packsAfter: 2 });
+    const remaining = await packNames(repo);
+    expect(remaining).toContain(`${packs[1]}.pack`);
+    expect(remaining).not.toContain(`${packs[0]}.pack`);
+    expect(remaining).not.toContain(`${packs[2]}.pack`);
     expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
+  });
+
+  it("keeps registered scratch clones out of maintenance", async () => {
+    const parent = await initRepo(tempDirs.make("worktree-scratch-pack-parent-"));
+    await register(parent, "scratch-pack-parent");
+    for (const [name, expectedPacks] of [
+      ["tmp", 2],
+      ["tmp-user", 1],
+    ] as const) {
+      const repo = await initRepo(path.join(parent, ".openclaw", name, "clone"));
+      await packBlobs(repo, ["scratch-a", "scratch-b"]);
+      await git(repo, "prune-packed");
+      await register(repo, `scratch-pack-${name}`);
+      await createWorktreeGitMaintenance(env)({});
+      expect(await packNames(repo)).toHaveLength(expectedPacks);
+    }
+  });
+
+  it.each([false, true])(
+    "defers an oversized fold independently until explicitly retried (promisor=%s)",
+    async (promisor) => {
+      const repo = await initRepo(tempDirs.make("worktree-pack-growth-"));
+      await register(repo, "pack-growth", { branch: "main", lastActiveAt: Date.now() });
+      const prefix = "a".repeat(64 * 1024);
+      const { objects } = await addPackGroup(
+        repo,
+        ["b", "c"].map((c) => prefix + c.repeat(2048)),
+        promisor,
+      );
+      await git(repo, "config", "pack.compression", "0");
+      const original = await packNames(repo);
+      const commands = vi.spyOn(gitExec, "executeGitCommand");
+      const writes = () =>
+        commands.mock.calls.filter(([, args]) => args.includes("openclaw-consolidate")).length;
+      vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+      const now = Date.now() - WORKTREE_GC_INTERVAL_MS;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const timer = createGatewaySchedulerClock();
+      const scheduler = createTestGatewayScheduler({
+        ...timer.clock,
+        arm(run, delay) {
+          const cancel = timer.clock.arm(run, delay);
+          // Advance one-second cleanup checkpoints while the scheduled sweep is awaiting them.
+          if (delay === 1_000) {
+            queueMicrotask(() => void timer.advanceBy(delay));
+          }
+          return cancel;
+        },
+      });
+      const config = { agents: { defaults: { workspace: env.OPENCLAW_STATE_DIR } } };
+      const getRuntimeConfig = () => config;
+      const onError = vi.fn();
+      const onComplete = vi.fn();
+      const owner = startWorktreeMaintenance({
+        scheduler,
+        getRuntimeConfig,
+        onError,
+        onComplete,
+      });
+      onTestFinished(async () => {
+        await owner.stop();
+        await scheduler.stop();
+      });
+      await timer.advanceBy(0);
+      await timer.advanceBy(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onComplete).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          gitMaintenance: expect.objectContaining({ stage: "completed" }),
+          issues: [],
+        }),
+      );
+      expect(writes()).toBe(1);
+      expect(await packNames(repo)).toEqual(original);
+
+      const other = await addPackGroup(repo, ["other-a", "other-b"], !promisor);
+      objects.push(...other.objects);
+      clock.mockReturnValue(now + WORKTREE_GC_INTERVAL_MS);
+      await timer.advanceTo(WORKTREE_GC_INTERVAL_MS);
+      await timer.advanceBy(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onComplete).toHaveBeenCalledTimes(2);
+      expect(writes()).toBe(2);
+      expect(await packNames(repo)).toHaveLength(3);
+      await git(repo, "config", "pack.compression", "6");
+      const { jobId } = requestGatewayWorktreeMaintenance(getRuntimeConfig, {
+        retryDeferred: true,
+      });
+      await timer.advanceBy(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(requestGatewayWorktreeMaintenance(getRuntimeConfig, { jobId })).toMatchObject({
+        state: "completed",
+        gitMaintenance: { stage: "completed" },
+        packsRemoved: 1,
+        issues: [],
+      });
+      expect(writes()).toBe(3);
+      expect(await packNames(repo)).toHaveLength(2);
+      expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob\nblob");
+    },
+  );
+
+  it.each([
+    { command: "verify-pack", count: 4 },
+    { command: "openclaw-consolidate", count: 4 },
+    { command: "verify-pack", count: 2 },
+    { command: "openclaw-consolidate", count: 2 },
+  ])(
+    "backs off after a Git resource failure and retries only smaller folds ($command, $count packs)",
+    async ({ command, count }) => {
+      const logs = captureWarnings("worktree-pack-memory-suspension");
+      const repo = await initRepo(tempDirs.make("worktree-pack-memory-suspension-"));
+      const { objects } = await packBlobs(
+        repo,
+        ["small-a", "small-b", "small-c", "small-d"].slice(0, count),
+      );
+      await git(repo, "prune-packed");
+      await register(repo, "pack-memory-suspension", { branch: "main" });
+      const original = await packNames(repo);
+      const execute = gitExec.executeGitCommand;
+      let attempts = 0;
+      vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+        if (args.includes(command) && ++attempts === 1) {
+          if (command === "openclaw-consolidate") {
+            return {
+              ...createCommandResult({ code: 139 }),
+              timeoutMs: options?.timeoutMs ?? 120_000,
+            };
+          }
+          return execute(cwd, args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+          });
+        }
+        return execute(cwd, args, options);
+      });
+      const maintain = createWorktreeGitMaintenance(env);
+      const clock = vi.spyOn(Date, "now");
+      const now = Date.now() - 90 * 60_000;
+      clock.mockReturnValue(now);
+      for (let pass = 0; pass < 2; pass++) {
+        const progress = new WorktreeGcProgress();
+        await maintain({ checkBacklog: true, progress });
+        expect(progress.result.gitMaintenance?.stage).toBe("throttled");
+        expect(progress.result.issues).toEqual([
+          expect.objectContaining({
+            id: repo,
+            outcome: "deferred",
+            reason: expect.stringContaining("retry"),
+          }),
+        ]);
+        expect(await packNames(repo)).toEqual(original);
+      }
+      expect(attempts).toBe(1);
+      expect(await logs.findText("Git pack maintenance deferred")).toBeDefined();
+      clock.mockReturnValue(now + 30 * 60_000);
+      const retried = new WorktreeGcProgress();
+      await maintain({ checkBacklog: true, progress: retried });
+      expect(retried.result.gitMaintenance?.stage).toBe("completed");
+      expect(retried.result.gitMaintenance?.packsAfter).toBeGreaterThan(1);
+      expect(retried.result.issues).toEqual([]);
+      if (count === 2) {
+        clock.mockReturnValue(now + 90 * 60_000);
+        const hourly = new WorktreeGcProgress();
+        await maintain({ checkBacklog: true, progress: hourly });
+        expect(hourly.result.gitMaintenance?.stage).toBe("completed");
+        expect(hourly.result.issues).toEqual([]);
+        expect(attempts).toBe(1);
+        expect(await packNames(repo)).toEqual(original);
+        await maintain({ retryDeferred: true });
+        expect(attempts).toBe(2);
+        expect(await packNames(repo)).toHaveLength(1);
+      } else {
+        expect(retried.result.gitMaintenance?.packsAfter).toBeLessThan(original.length);
+      }
+      expect(await objectTypes(repo, objects)).toBe("blob\n".repeat(count).trimEnd());
+    },
+  );
+
+  it("applies the ordinary retry before a promisor failure can replace it", async () => {
+    const repo = await initRepo(tempDirs.make("worktree-pack-retry-order-"));
+    const ordinary = await addPackGroup(repo, ["local-a", "local-b"], false);
+    await register(repo, "pack-retry-order", { branch: "main" });
+    const execute = gitExec.executeGitCommand;
+    const attempts: string[][] = [];
+    vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, options) => {
+      if (args.includes("verify-pack")) {
+        attempts.push(args.filter((arg) => arg.endsWith(".pack")).toSorted());
+        if (attempts.length <= 2) {
+          return execute(cwd, args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+          });
+        }
+      }
+      return execute(cwd, args, options);
+    });
+    const maintain = createWorktreeGitMaintenance(env);
+    const now = Date.now() - 30 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    await maintain({});
+    const promisor = await addPackGroup(repo, ["other-a", "other-b"], true);
+    const original = await packNames(repo);
+    clock.mockReturnValue(now + 15 * 60_000);
+    await maintain({});
+    clock.mockReturnValue(now + 30 * 60_000);
+    const progress = new WorktreeGcProgress();
+    await maintain({ progress });
+    expect(progress.result.gitMaintenance?.stage).toBe("completed");
+    expect(attempts).toEqual(
+      [ordinary, promisor].map(({ packs }) => packs.map((stem) => `${stem}.pack`).toSorted()),
+    );
+    expect(await packNames(repo)).toEqual(original);
+    await maintain({ retryDeferred: true });
+    expect(await packNames(repo)).toHaveLength(2);
+    expect(await objectTypes(repo, [...ordinary.objects, ...promisor.objects])).toBe(
+      "blob\nblob\nblob\nblob",
+    );
+  });
+
+  it("keeps a memory-rejected retirement's packs and folds unrelated packs", async () => {
+    const logs = captureWarnings("worktree-retirement-memory");
+    const repo = await initRepo(tempDirs.make("worktree-retirement-memory-"));
+    const legacy = await packBlobs(
+      repo,
+      ["legacy-a".repeat(65536), "legacy-b".repeat(65536)],
+      true,
+    );
+    const replacement = await pack(repo, legacy.objects, true);
+    const small = await packBlobs(repo, ["small-a", "small-b"]);
+    await git(repo, "prune-packed");
+    await register(repo, "retirement-memory", { branch: "main" });
+    await writeConfigMachineStateAsync(
+      `worktrees.packRetirement:${repo}`,
+      { hash: replacement.slice(5), selected: legacy.packs.map((stem) => `${stem}.pack`) },
+      { env },
+    );
+
+    const execute = gitExec.executeGitCommand;
+    vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+      if (args.includes("verify-pack") && args.includes(`${replacement}.pack`)) {
+        return execute(cwd, args, {
+          ...options,
+          env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+        });
+      }
+      return execute(cwd, args, options);
+    });
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
+    const progress = new WorktreeGcProgress();
+    await createWorktreeGitMaintenance(env)({ progress });
+    expect(await logs.findText("Git pack verification reached its memory limit")).toBeDefined();
+    expect(progress.result.gitMaintenance).toMatchObject({
+      stage: "completed",
+      packsBefore: 5,
+      packsAfter: 4,
+    });
+    const remaining = await packNames(repo);
+    expect(remaining).toEqual(
+      expect.arrayContaining([...legacy.packs, replacement].map((stem) => `${stem}.pack`)),
+    );
+    for (const stem of small.packs) {
+      expect(remaining).not.toContain(`${stem}.pack`);
+    }
+    expect(await objectTypes(repo, [...legacy.objects, ...small.objects])).toBe(
+      "blob\n".repeat(4).trimEnd(),
+    );
   });
 
   it("retains a replacement that is already an input and a pack pinned during publication", async () => {
@@ -732,7 +1093,7 @@ describe("worktree Git maintenance", () => {
     const directory = path.join(repo, ".git", "objects", "pack");
     const { objects, packs: inputs } = await packBlobs(
       repo,
-      Array.from({ length: 15 }, (_, index) => `retained-${index}`),
+      Array.from({ length: 2 }, (_, index) => `retained-${index}`),
       true,
     );
     for (const stem of inputs) {
@@ -745,7 +1106,7 @@ describe("worktree Git maintenance", () => {
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
       const result = await execute(cwd, args, options);
-      if (args.at(-1) === "openclaw-consolidate") {
+      if (args.includes("openclaw-consolidate")) {
         expect(result.stdout.trim()).toBe(`pack\t${union.slice(5)}`);
         await fs.writeFile(
           path.join(directory, `${inputs[0]}.keep`),
@@ -755,10 +1116,12 @@ describe("worktree Git maintenance", () => {
       return result;
     });
     const progress = new WorktreeGcProgress();
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
     await createWorktreeGitMaintenance(env)({ progress });
     expect(progress.result.gitMaintenance).toMatchObject({
       stage: "completed",
-      packsBefore: 16,
+      packsBefore: 3,
       packsAfter: 2,
     });
     expect(await packNames(repo)).toEqual([`${inputs[0]}.pack`, `${union}.pack`].toSorted());
@@ -771,21 +1134,33 @@ describe("worktree Git maintenance", () => {
       const repo = await initRepo(tempDirs.make("worktree-temporary-packs-"));
       const directory = path.join(repo, ".git", "objects", "pack");
       const old = path.join(directory, "tmp_pack_abandoned");
-      // An interrupted index-pack leaves its index beside the temporary pack.
       const oldIndex = path.join(directory, "tmp_idx_abandoned");
       const active = path.join(directory, "tmp_pack_active");
       const young = path.join(directory, "tmp_pack_young");
       const unrelated = path.join(directory, "operator-note");
       const link = path.join(directory, "tmp_pack_symlink");
-      for (const file of [old, oldIndex, active, young, unrelated]) {
+      const repack = ["pack", "idx", "rev", "bitmap", "mtimes"].map((extension) =>
+        path.join(directory, `.tmp-2147483647-pack-${"a".repeat(40)}.${extension}`),
+      );
+      const liveRepack = path.join(directory, `.tmp-${process.pid}-pack-${"b".repeat(40)}.idx`);
+      const freshRepack = path.join(directory, `.tmp-2147483647-pack-${"c".repeat(40)}.pack`);
+      for (const file of [
+        old,
+        oldIndex,
+        active,
+        young,
+        unrelated,
+        ...repack,
+        liveRepack,
+        freshRepack,
+      ]) {
         await fs.writeFile(file, "retain or reclaim");
       }
       const yesterday = new Date(Date.now() - 48 * 60 * 60_000);
-      for (const file of [old, oldIndex, active, unrelated]) {
+      for (const file of [old, oldIndex, active, unrelated, ...repack, liveRepack]) {
         await fs.utimes(file, yesterday, yesterday);
       }
       await fs.symlink(unrelated, link);
-      // A full batch of retained paths must not starve later abandoned packs.
       for (let index = 0; index < 256; index++) {
         await fs.symlink(unrelated, path.join(directory, `tmp_pack_aaa${index}`));
       }
@@ -797,13 +1172,16 @@ describe("worktree Git maintenance", () => {
         await fs.access(active);
         await expectMissing(old);
         await expectMissing(oldIndex);
+        for (const file of repack) {
+          await expectMissing(file);
+        }
       } finally {
         await writer.close();
       }
       await service.gc({ retryDeferred: true });
       await expectMissing(old);
       await expectMissing(active);
-      for (const file of [young, unrelated, link]) {
+      for (const file of [young, unrelated, link, liveRepack, freshRepack]) {
         await fs.access(file);
       }
     },

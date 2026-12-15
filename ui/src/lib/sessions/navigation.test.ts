@@ -69,7 +69,6 @@ describe("resolveSessionNavigation", () => {
   });
 
   it("hides cron sessions unless showCron opts in", () => {
-    // The automation toggle must reveal system-created cron rows without showSystem.
     const rows: GatewaySessionRow[] = [
       session("chat", { updatedAt: 300 }),
       session("cron:job", {
@@ -88,7 +87,6 @@ describe("resolveSessionNavigation", () => {
   });
 
   it("hides isolated heartbeat lanes unless showSystem opts in", () => {
-    // Classification comes from persisted provenance, not a matching key suffix.
     const heartbeatLane = session("main:heartbeat", {
       updatedAt: 200,
       classification: "heartbeat",
@@ -137,6 +135,15 @@ describe("resolveSessionNavigation", () => {
     expect(keys(navigation)).toEqual(rows.map((row) => row.key));
     expect(navigation.activeRowKey).toBeNull();
     expect(navigation.selectedSession).toBeUndefined();
+  });
+
+  it("waits for a dashboard row before revealing its title", () => {
+    const key = "agent:main:dashboard:creating";
+    expect(navigate([], { sessionKey: key }).visibleSessions[0]?.titlePending).toBe(true);
+    expect(
+      navigate([session("dashboard:creating", { titlePending: false })], { sessionKey: key })
+        .visibleSessions[0]?.titlePending,
+    ).toBe(false);
   });
 
   it("keeps a deep-linked session ahead of every returned active row", () => {
@@ -250,8 +257,18 @@ it("keeps a newly created operator-named CLI session visible", () => {
   expect(isSystemCreatedSessionRow(row)).toBe(false);
 });
 
-it("breaks updatedAt ties by key, matching the gateway list order", () => {
-  const rows = ["zeta", "alpha", "mid"].map((name) => session(name, { updatedAt: null }));
+it("preserves metadata pin priority and key ties, matching the gateway list order", () => {
+  const rows = [
+    ...["zeta", "alpha", "mid"].map((name) => session(name, { updatedAt: null })),
+    session("older-pin", { updatedAt: 900, pinned: true, pinnedAt: 10 }),
+    session("newer-pin", { updatedAt: 1, pinned: true, pinnedAt: 20 }),
+  ];
   const sorted = rows.toSorted(compareSessionRowsByUpdatedAt).map((row) => row.key);
-  expect(sorted).toEqual(["agent:main:alpha", "agent:main:mid", "agent:main:zeta"]);
+  expect(sorted).toEqual([
+    "agent:main:newer-pin",
+    "agent:main:older-pin",
+    "agent:main:alpha",
+    "agent:main:mid",
+    "agent:main:zeta",
+  ]);
 });

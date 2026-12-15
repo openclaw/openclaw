@@ -1,8 +1,3 @@
-// Cross-engine companion to the CDP-only cold-load and interaction benchmarks.
-// Uses their production HTTP server, synthetic Gateway, scenarios and assertions.
-// Long-tail sweep: --pages --engines chromium --cpu-throttle 4 --viewport both
-// Run Chromium at 1x and WebKit separately; --steps page-<route>-<phase> narrows follow-ups.
-// Continuous input: --steps gestures; --gesture-geometry adds diagnostic read stacks.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -183,6 +178,8 @@ const { values } = parseArgs({
     "mutation-audit": { type: "boolean", default: false },
     "transcript-layout-audit": { type: "boolean", default: false },
     "transcript-paint-marker": { type: "boolean", default: false },
+    "transcript-paint-probe": { type: "boolean", default: false },
+    "transcript-timing-only": { type: "boolean", default: false },
     "live-region-audit": { type: "boolean", default: false },
     "remount-audit": { type: "boolean", default: false },
     "route-transitions": { type: "boolean", default: false },
@@ -309,6 +306,14 @@ if (values.trace && values["cpu-only"]) {
 if (values["transcript-paint-marker"] && !values["transcript-layout-audit"]) {
   throw new Error("--transcript-paint-marker requires --transcript-layout-audit");
 }
+if (values["transcript-paint-probe"] && !values["transcript-layout-audit"]) {
+  throw new Error("--transcript-paint-probe requires --transcript-layout-audit");
+}
+if (values["transcript-timing-only"] && values["transcript-layout-audit"]) {
+  throw new Error(
+    "--transcript-timing-only requires a separate run from --transcript-layout-audit",
+  );
+}
 if (
   values["transcript-layout-audit"] &&
   (values.trace ||
@@ -416,7 +421,6 @@ const launchEngine = (
         });
 
 function processMemory(browser: Browser) {
-  // Pinned Playwright owns this child. Never include unrelated browser processes.
   const localBrowser = browser as Browser & {
     _connection: {
       toImpl(browser: Browser): { options: { browserProcess: { process: { pid: number } } } };
@@ -579,7 +583,10 @@ try {
   const catalog: EngineScenario[] = [
     ...createEngineBootScenarios(servers[0]!.server.baseUrl),
     ...createEngineActionScenarios(),
-    ...createEngineCompletedRunScenarios(servers[0]!.server.baseUrl),
+    ...createEngineCompletedRunScenarios(
+      servers[0]!.server.baseUrl,
+      !values["transcript-timing-only"],
+    ),
     ...createEngineIdleScenarios(idleDurationMs),
     ...createEngineIdleControls(idleDurationMs),
     ...createChatComposerScenarios(),
@@ -788,6 +795,8 @@ try {
     mutationAudit: values["mutation-audit"],
     transcriptLayoutAudit: values["transcript-layout-audit"],
     transcriptPaintMarker: values["transcript-paint-marker"],
+    transcriptPaintProbe: values["transcript-paint-probe"],
+    transcriptTimingOnly: values["transcript-timing-only"],
     liveRegionAudit: values["live-region-audit"],
     remountAudit: values["remount-audit"],
     routeTransitions: values["route-transitions"],
@@ -866,9 +875,10 @@ try {
               createEngineBootScenarios(slot.server.baseUrl, networkProfile.gatewayLatencyMs).find(
                 ({ id }) => id === item.id,
               ) ??
-              createEngineCompletedRunScenarios(slot.server.baseUrl).find(
-                ({ id }) => id === item.id,
-              ) ??
+              createEngineCompletedRunScenarios(
+                slot.server.baseUrl,
+                !values["transcript-timing-only"],
+              ).find(({ id }) => id === item.id) ??
               createEngineProfileReadinessScenarios(
                 slot.server.baseUrl,
                 networkProfile.gatewayLatencyMs,
@@ -980,8 +990,6 @@ try {
               await browsers.get(browserSlotKey)!.close();
               browsers.set(browserSlotKey, await launchEngine(engine, configuration.accessibility));
             }
-            // Use the existing runner-owned full Chrome helper for both idle states.
-            // Normal Playwright contexts force visibility even after minimization.
             const nativeBrowser =
               (isEngineIdleScenario(scenario) || scenario.visibility === "hidden") &&
               engine === "chromium"
@@ -992,7 +1000,6 @@ try {
               nativeBrowser?.context ??
               (await observationBrowser.newContext({
                 viewport: { width: viewport.width, height: viewport.height },
-                // Firefox supports the narrow viewport and touch, but not isMobile emulation.
                 ...(engine === "firefox" ? {} : { isMobile: viewport.name === "mobile" }),
                 hasTouch: viewport.name === "mobile",
                 serviceWorkers: "block",
@@ -1203,8 +1210,6 @@ try {
                 configResponse.sourceConfig = config;
                 configResponse.raw = JSON.stringify(config);
               }
-              // Keep document and mocked bootstrap capabilities identical;
-              // the app correctly reloads when these disagree.
               slot.server.setTerminalEnabled(fixture.terminalEnabled ?? false);
               const sessions = createTeamScaleSidebarListOwner({
                 rows: fixture.sessions,
@@ -1247,7 +1252,6 @@ try {
                     },
                   );
               if (networkProfile.httpLatencyMs) {
-                // The mock fulfills bootstrap configuration before it reaches the HTTP owner.
                 await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
                   await new Promise((resolve) => {
                     setTimeout(resolve, networkProfile.httpLatencyMs);
@@ -1284,7 +1288,6 @@ try {
               }
               let before = (await gateway?.getRequests())?.length ?? 0;
               if (values.trace) {
-                // DOM snapshots execute injected script on each action and distort the profile.
                 await context.tracing.start({
                   screenshots: false,
                   snapshots: false,
@@ -1354,8 +1357,6 @@ try {
                   setTimeout(resolve, idleWarmupMs);
                 });
               }
-              // Hide first so minimizing does not become part of hidden-idle paint counts.
-              // Creation above obtains the compositor inventory while a surface is visible.
               await layerAudit?.capture();
               if (isEngineIdleScenario(scenario)) {
                 const idleBefore = await readEngineIdleState(page);
@@ -1403,7 +1404,6 @@ try {
                   ? 0
                   : await page.evaluate(() => performance.timeOrigin);
               if (memory) {
-                // Bind checkpoints to this document, independently of wall-clock adjustments.
                 await page.evaluate((identity) => {
                   Reflect.set(window, "openclawMemoryDocumentIdentity", identity);
                 }, artifactPrefix);
@@ -1415,6 +1415,7 @@ try {
                   artifactPrefix,
                   engine,
                   values["transcript-paint-marker"],
+                  values["transcript-paint-probe"],
                 );
               }
               if (scenario.id.startsWith("gesture-")) {
@@ -1429,7 +1430,6 @@ try {
                       gateway!,
                       memory
                         ? async (checkpoint) => {
-                            // MCP retirement and reconnect feedback own intentional timers up to 4 s.
                             await page.waitForTimeout(4_100);
                             await frames(page);
                             const checkpointState = await page.evaluate(
@@ -1560,7 +1560,6 @@ try {
                   captured.metrics.taskMs === null ? null : captured.metrics.taskMs * factor;
                 observation.idle.scriptMsPerMinute =
                   captured.metrics.scriptMs === null ? null : captured.metrics.scriptMs * factor;
-                // Counter endpoints include profiler draining; do not divide them by CPU's window.
                 observation.idle.resourceIntervalMs =
                   after.document.atMs - idleBefore.document.atMs;
               }
@@ -1656,7 +1655,7 @@ try {
               }
               if (values["cpu-profile"]) {
                 // SAFETY: This mode is Chromium-only; Profiler.stop returns V8's
-                // Profile shape, whose sample intervals the census validates.
+
                 const mapped = await mapColdLoadCpuProfile(captured.profile as ColdLoadCpuProfile, {
                   assetBaseUrl: `${slot.server.baseUrl}/assets/`,
                   assetDirectory: path.join(slot.directory, "assets"),
@@ -1787,7 +1786,6 @@ try {
                 observation.status = "failed";
                 observation.error ??= errors.map(({ message }) => message).join("\n");
               }
-              // Capture/cleanup can also fail after the scenario assertions pass.
               if (observation.status === "passed" && cpuProfile) {
                 cpuCensus.add(
                   `${viewport.name}/${scenario.id}/${configuration.name}/bundle-${bundle}`,
@@ -1872,7 +1870,6 @@ const summary = [...cells.values()].map((cell) => {
       row.configuration === cell.configuration,
   );
   const passing = rows.filter((row) => row.status === "passed");
-  // Keep completed intervals with browser errors visible; dropping them biases a buggy base.
   const measured = rows.filter((row) => row.wallMs !== undefined);
   const pageRows = measured.flatMap((row) => row.pageMetrics ?? []);
   const longestTasks = pageRows.flatMap((row) => row.longestLongTaskMs ?? []);

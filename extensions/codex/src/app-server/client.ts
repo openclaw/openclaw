@@ -81,7 +81,6 @@ type RequestOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
-  /** Prepare authority asynchronously, retaining it only through synchronous wire admission. */
   withCurrent?: (write: () => void) => Promise<void>;
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
@@ -116,21 +115,18 @@ class CodexAppServerIndeterminateTransportError extends Error {
   }
 }
 
-/** True when a local cancellation can leave an app-server request in flight. */
 export function isCodexAppServerIndeterminateRequestCancellationError(
   error: unknown,
 ): error is Error & { code: "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED"; mayHaveWritten: true } {
   return hasRequestWriteState(error, "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED", true);
 }
 
-/** True when local cancellation happened before a request write was attempted. */
 export function isCodexAppServerPrewriteRequestCancellationError(
   error: unknown,
 ): error is Error & { code: "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED"; mayHaveWritten: false } {
   return hasRequestWriteState(error, "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED", false);
 }
 
-/** True when transport failure cannot prove a written request stopped running. */
 export function isCodexAppServerIndeterminateTransportError(error: unknown): error is Error & {
   code: "CODEX_APP_SERVER_REQUEST_TRANSPORT_INDETERMINATE";
   mayHaveWritten: true;
@@ -148,7 +144,6 @@ function hasRequestWriteState(error: unknown, code: string, written: boolean): b
   );
 }
 
-/** Runtime identity returned by the Codex app-server initialize handshake. */
 export type CodexAppServerRuntimeIdentity = ReturnType<typeof buildCodexAppServerRuntimeIdentity>;
 export { isUnsupportedCodexAppServerVersionError } from "./client-initialize.js";
 
@@ -165,6 +160,7 @@ export class CodexAppServerClient {
   );
   private readonly notificationDispatch = new CodexAppServerNotifications();
   private readonly closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  private readonly transportExitHandlers = new Set<(client: CodexAppServerClient) => void>();
   private nextId = 1;
   private initialized = false;
   private modelCatalogRevision = 0;
@@ -205,11 +201,11 @@ export class CodexAppServerClient {
           child.exitError ??
           buildCodexAppServerExitError(code, signal, this.stderrTail),
       );
+      for (const handler of this.transportExitHandlers) {
+        handler(this);
+      }
+      this.transportExitHandlers.clear();
     });
-    // Guard against unhandled EPIPE / write-after-close errors on the stdin
-    // stream. When the child process terminates abruptly the pipe can break
-    // before the "exit" event fires, so a pending writeMessage() produces an
-    // asynchronous error on stdin that would otherwise crash the gateway.
     child.stdin.on?.("error", (error) => this.closeWithError(toStringifiedError(error)));
   }
 
@@ -230,8 +226,6 @@ export class CodexAppServerClient {
       await assertCurrent?.();
       return new CodexAppServerClient(createWebSocketTransport(startOptions));
     }
-    // The spawn callback runs synchronously before registration; initialization
-    // stays blocked until registration finishes, without losing startup errors.
     let client!: CodexAppServerClient;
     try {
       await createStdioTransport(startOptions, process.env, assertCurrent, (child) => {
@@ -250,8 +244,6 @@ export class CodexAppServerClient {
           )
         );
       }
-      // Cleanup must not turn a live-child registration refusal into
-      // a retryable exit. Keep the refusal and its bounded, redacted diagnostics.
       const stderr = client?.getStderrDiagnostic();
       throw stderr
         ? new Error(`${coerceErrorMessage(error)}; stderr=${JSON.stringify(stderr)}`, {
@@ -261,7 +253,6 @@ export class CodexAppServerClient {
     }
   }
 
-  /** Wraps an externally owned transport, including worker duplex connections. */
   static fromTransport(child: CodexAppServerTransport): CodexAppServerClient {
     return new CodexAppServerClient(child);
   }
@@ -270,8 +261,6 @@ export class CodexAppServerClient {
     if (this.initialized) {
       return;
     }
-    // The handshake identifies the exact app-server process we will keep using,
-    // which matters when callers override the binary or app-server args.
     const response = await this.request("initialize", buildCodexAppServerInitializeParams()).catch(
       async (error: unknown) => {
         if (this.closed && this.child.startupFailure) {
@@ -288,7 +277,6 @@ export class CodexAppServerClient {
     this.initialized = true;
   }
 
-  /** Outstanding methods across this physical client, including peer turns; never arguments. */
   getPendingRequestMethods(): string[] {
     return [...new Set([...this.pending.values()].map(({ method }) => method))].toSorted();
   }
@@ -301,27 +289,22 @@ export class CodexAppServerClient {
     return this.runtimeIdentity ? { ...this.runtimeIdentity } : undefined;
   }
 
-  /** Returns a bounded, redacted stderr diagnostic from the app-server process. */
   getStderrDiagnostic(): string | undefined {
     return redactCodexAppServerLinePreview(this.stderrTail) || undefined;
   }
 
-  /** Returns the terminal transport error that closed this physical client. */
   getCloseError(): Error | undefined {
     return this.closeError;
   }
 
-  /** Stable generation id for this exact physical client instance. */
   getInstanceId(): string {
     return this.instanceId;
   }
 
-  /** Account/config observations become stale before a mutation can enter the wire. */
   getModelCatalogRevision(): number {
     return this.modelCatalogRevision;
   }
 
-  /** Returns the local transport PID for scoped child-process cleanup, when available. */
   getTransportPid(): number | undefined {
     return this.child.pid;
   }
@@ -381,8 +364,6 @@ export class CodexAppServerClient {
           deadline,
         );
       } catch (error) {
-        // Codex emits -32001 only when ingress rejects a request before enqueue,
-        // so retrying mutating methods cannot duplicate server-side work.
         if (
           !isCodexAppServerOverloadError(error) ||
           retry >= CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES
@@ -461,7 +442,6 @@ export class CodexAppServerClient {
         singleThread: method === "thread/list" && isJsonObject(params) && params.limit === 1,
       };
     }
-    // Stateful ownership assertions remain pre-write checks.
     const result = attempt.wait<T>({
       ...options,
       overloadAttemptOrdinal,
@@ -504,15 +484,13 @@ export class CodexAppServerClient {
     return () => this.closeHandlers.delete(handler);
   }
 
-  /** Registers a handler for physical transport exit and returns its disposer. */
   addTransportExitHandler(handler: (client: CodexAppServerClient) => void): () => void {
     if (this.transportExited) {
       handler(this);
       return () => undefined;
     }
-    const onExit = () => handler(this);
-    this.child.once("exit", onExit);
-    return () => this.child.off?.("exit", onExit);
+    this.transportExitHandlers.add(handler);
+    return () => this.transportExitHandlers.delete(handler);
   }
 
   close(options?: { forceKillDelayMs?: number }): void {
@@ -531,8 +509,6 @@ export class CodexAppServerClient {
       }),
       this.waitForCloseWork(),
     ]);
-    // Codex can discard terminal handles before OS cleanup. Later ancestry
-    // containment cannot discharge a command whose descendants already reparented.
     if (this.nativeExecutionObserved) {
       return { ...result, cleanup: "uncertain" };
     }
@@ -542,9 +518,7 @@ export class CodexAppServerClient {
     return result;
   }
 
-  /** Joins local settlement already started by close without changing transport policy. */
   async waitForCloseWork(): Promise<void> {
-    // Refresh settlement must finish even if catalog cleanup has failed.
     await this.serverRequestsClosed;
     await this.catalogWorkerClosed;
   }
@@ -557,7 +531,6 @@ export class CodexAppServerClient {
     },
   });
 
-  /** Protect private loopback route capabilities before native diagnostics can mention them. */
   protectPrivateTransportSecret(secret: string): void {
     if (!/^[A-Za-z0-9_-]{43}$/.test(secret) || this.privateTransportSecrets.size >= 8) {
       if (!this.privateTransportSecrets.has(secret)) {
@@ -573,7 +546,6 @@ export class CodexAppServerClient {
       text = text.replaceAll(secret, "[REDACTED]");
     }
     let held = 0;
-    // A capability can span arbitrary pipe chunks. Retain only a possible token prefix.
     for (const secret of this.privateTransportSecrets) {
       for (let length = 1; length < secret.length; length++) {
         if (text.endsWith(secret.slice(0, length))) {

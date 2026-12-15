@@ -30,6 +30,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./test-runtime-mocks.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
+import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { resetMemoryDatabase } from "./manager-db.js";
@@ -102,10 +103,10 @@ describe("memory manager reindex recovery", () => {
   }
 
   beforeEach(async () => {
+    keepPublishedCacheDuplicates();
     embeddingCalls = [];
     onEmbedBatch = undefined;
     batchEmbeddingCalls = [];
-    // Register the fixture at the same boundary used by config and provider creation.
     registerEmbeddingProvider({
       id: "openai",
       transport: "remote",
@@ -144,8 +145,6 @@ describe("memory manager reindex recovery", () => {
     }
     const { closeAllMemorySearchManagers } = await import("./index.js");
     await closeAllMemorySearchManagers();
-    // The agent close releases its leases through shared state and reopens it, so the
-    // shared handle is released second; otherwise Windows fails the removal with EBUSY.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
@@ -486,7 +485,6 @@ describe("memory manager reindex recovery", () => {
           expect(admissionRefused).toBe(true);
           expect(clearError).toBe(admissionError);
         }
-        // Committed reply loss deleted the cache; pre-callback refusal leaves the exact original rows.
         const expectedCache = failurePoint === "committed clear reply" ? [] : retainedCache;
         expect(fullCacheRows()).toEqual(expectedCache);
         releaseLate.resolve();
@@ -515,8 +513,10 @@ describe("memory manager reindex recovery", () => {
     const publishedDb = harness.db;
     const queued = createDeferred<void>();
     let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
-    observePublishedReservations(publishedDb, () => {
+    const terminalSignals = new Set<AbortSignal>();
+    observePublishedReservations(publishedDb, (terminalSignal) => {
       if (reservation) {
+        terminalSignals.add(terminalSignal);
         queued.resolve();
       }
     });
@@ -537,15 +537,26 @@ describe("memory manager reindex recovery", () => {
       await Promise.race([queued.promise, sync]);
       expect(queryRows(publishedDb, "SELECT hash FROM memory_embedding_cache")).toEqual([]);
       reservation?.release();
-      // Revocation also fences the transcript lock holding the published writer.
       await expect(reservation?.done).rejects.toThrow(
         /^Agent database execution admission is closed$/,
       );
-      await expect(sync).rejects.toThrow(/^Agent database execution admission is closed$/);
-      // Readmission waits until the revoked write and its native owner settle.
+      const failure: unknown = await sync.catch((error: unknown) => error);
       await closeOpenClawAgentDatabasesAsync();
       const reopenedDb = sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" }).db;
       expect(reopenedDb.prepare("SELECT hash FROM memory_embedding_cache").all()).toEqual([]);
+      expect(terminalSignals.size).toBe(1);
+      const [terminalSignal] = terminalSignals;
+      expect(terminalSignal?.aborted).toBe(true);
+      expect(terminalSignal?.reason).toBeInstanceOf(Error);
+      expect(failure).toBeInstanceOf(Error);
+      if (!(failure instanceof Error)) {
+        throw new Error("Expected the embedding publication failure");
+      }
+      expect(failure).toMatchObject({
+        code: "MEMORY_EMBEDDING_OPERATION_FAILED",
+        operation: "batch",
+      });
+      expect(failure.cause).toBe(terminalSignal?.reason);
     } finally {
       reservation?.release();
       await Promise.allSettled([reservation?.done, sync]);
@@ -760,8 +771,6 @@ describe("memory manager reindex recovery", () => {
     { force: true, outcome: "preserves the published cache" },
   ])("$outcome on unavailable-provider preflight (force=$force)", async ({ force }) => {
     const { memoryManager, harness, before, newest } = await createOversizedPublishedCache();
-    // Model runtime provider loss after successful initialization; keep the
-    // real sync admission, provider preflight, and SQLite cache cleanup intact.
     harness.provider = null;
 
     await expect(memoryManager.sync({ reason: "cli", force })).rejects.toThrow(
@@ -893,7 +902,6 @@ describe("memory manager reindex recovery", () => {
       throw new Error("Expected the fixture's file-backed memory index");
     }
     {
-      // Observe the worker-published schema before injecting an orphan through a fixture writer.
       using writer = new DatabaseSync(databasePath);
       writer
         .prepare(
@@ -920,7 +928,6 @@ describe("memory manager reindex recovery", () => {
     expect(memoryManager.status().custom?.indexIdentity).toMatchObject({ status: "valid" });
     expect(harness).toMatchObject({ sessionsDirty: false, sessionsFullRetryDirty: false });
   });
-  /** The manager's own handle is read-only; tests write through the agent database. */
   function cacheWriter() {
     return openOpenClawAgentDatabase({ agentId: "main" }).db;
   }
@@ -944,7 +951,6 @@ describe("memory manager reindex recovery", () => {
     return (hashes as Array<{ hash: string }>).map((row) => row.hash);
   }
 
-  /** Index two files, then age their cache rows so plain oldest-first eviction would pick them. */
   async function indexLiveRows() {
     const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled: true }));
     await fs.writeFile(path.join(memoryDir, "alpha.md"), "published alpha");
@@ -967,7 +973,6 @@ describe("memory manager reindex recovery", () => {
     }
     const foreign = { provider: "other", model: "other-model", provider_key: "other-key" };
     insertCacheRow(foreign, "orphan-foreign", 2);
-    // Six rows against a cap of four: the prune removes exactly two.
     harness.cache.maxEntries = 4;
     embeddingCalls = [];
 
@@ -982,7 +987,6 @@ describe("memory manager reindex recovery", () => {
     insertCacheRow(identity, "orphan-0", 2);
     harness.cache.maxEntries = 3;
     await fs.writeFile(path.join(memoryDir, "gamma.md"), "published gamma");
-    // The file watcher is off in tests; mark the change it would report.
     harness.dirty = true;
     embeddingCalls = [];
 
@@ -997,12 +1001,9 @@ describe("memory manager reindex recovery", () => {
 
   it("keeps plain oldest-first order for a vector another sync cached during the rebuild", async () => {
     const { memoryManager, harness, identity, live } = await indexLiveRows();
-    // The rebuild start and the sibling's write share one controlled clock.
     const now = 2_000_000_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    // A sibling caches a vector for a chunk it has not published yet, after this
-    // rebuild started and before it publishes. No published chunk carries its hash.
     const metadata = vi.spyOn(MemoryIndexDatabase.prototype, "writeMetadata");
     metadata.mockImplementationOnce(function (this: MemoryIndexDatabase, meta) {
       insertCacheRow(identity, "pending-sibling", Date.now());
@@ -1013,7 +1014,6 @@ describe("memory manager reindex recovery", () => {
 
     await memoryManager.sync({ reason: "cli", force: true });
 
-    // Three rows against two: the oldest row goes, as without a preference.
     const remaining = cacheHashes(harness.db);
     expect(remaining).toHaveLength(2);
     expect(remaining).toContain("pending-sibling");
@@ -1043,8 +1043,6 @@ describe("memory manager reindex recovery", () => {
 
     await memoryManager.sync({ reason: "cli", force: true });
 
-    // Only the fixed file is embedded; the retry vector is reused and survives
-    // the eviction its write needs, which takes an older row instead.
     expect(embeddingCalls).toEqual([["beta edited"]]);
     expect(cacheHashes(harness.db)).toEqual(expect.arrayContaining(retryVectors));
   });

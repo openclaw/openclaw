@@ -1,68 +1,61 @@
-// Control messages between the Gateway and its supervised tunnel child.
-// The Node IPC channel carries control only: start config, ready, health and
-// membership. Request data travels over the ingress socket, never over IPC.
-
-/** Child exit code: the iroh transport cannot load on this platform. Not retried. */
 export const TUNNEL_EXIT_UNAVAILABLE = 78;
-/** Child exit code: the endpoint key file is unsafe or corrupt. Not retried. */
 export const TUNNEL_EXIT_KEY_REFUSED = 77;
+export const TUNNEL_EXIT_KEY_MISSING = 76;
+export const TUNNEL_EXIT_KEY_MISMATCH = 75;
 
-/** Sent once, right after the child starts. */
+export const TUNNEL_STAGE_ARG = "--stage";
+
+export type TunnelStageMessage =
+  | { type: "stage"; keyPath: string }
+  | { type: "discard"; keyPath: string; keep: string };
+
+type TunnelStagedMessage = { type: "staged"; endpointKey: string | null };
+
 export type TunnelStartMessage = {
   type: "start";
-  /** The only relay in the endpoint's relay map. */
   relayUrl: string;
-  /** Endpoint secret key file (32 raw bytes, 0600); created by the child on first start. */
+  relayUrls?: string[];
   keyPath: string;
-  /** Optional UDP bind address (`host:port`). */
+  expectedEndpointKey?: string;
   bindAddr?: string;
-  /** Gateway ingress the child proxies every stream to. */
   ingress: { socketPath: string; proxyToken: string };
-  /** X-Forwarded-Proto the child reports to the Gateway. */
   forwardedProto: "http" | "https";
 };
 
-/** The admitted peer keys (`iroh:<hex>`). Replaces the previous set; nothing is admitted before the first one. */
 type TunnelMembershipMessage = { type: "membership"; seq: number; admitted: string[] };
 
-/** Health probe; the child answers with `pong`. */
 type TunnelPingMessage = { type: "ping"; id: number };
 
-/** Gateway -> child. */
 export type GatewayToTunnelMessage =
   | TunnelStartMessage
   | TunnelMembershipMessage
   | TunnelPingMessage;
 
-/** The endpoint is bound; the descriptor data the Gateway may publish. */
 export type TunnelReadyMessage = {
   type: "ready";
-  /** K_srv, `iroh:<64 hex>`. */
   endpointKey: string;
   relayUrl: string;
-  /** Local UDP sockets (`host:port`) for direct dialing on the same host or LAN. */
   directAddrs: string[];
   keyCreated: boolean;
 };
 
-/** Answer to `ping`, with the child's resident set size. */
 type TunnelPongMessage = { type: "pong"; id: number; rssBytes: number };
 
-/**
- * Relay attachment and live connection counts. `relayDenied` carries the relay's
- * reason when it refused this claw's endpoint (not yet admitted by Discovery).
- */
 type TunnelStateMessage = {
   type: "state";
   relayOnline: boolean;
+  relayUrl?: string;
   connections: number;
   relayDenied?: string | null;
+  relayError?: string | null;
 };
 
-/** Child -> Gateway. */
-export type TunnelToGatewayMessage = TunnelReadyMessage | TunnelPongMessage | TunnelStateMessage;
+export type TunnelToGatewayMessage =
+  | TunnelReadyMessage
+  | TunnelPongMessage
+  | TunnelStateMessage
+  | TunnelStagedMessage;
 
-/** Narrows an untrusted IPC payload to a child message. */
 export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMessage | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -82,6 +75,10 @@ export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMess
             keyCreated: message.keyCreated === true,
           }
         : undefined;
+    case "staged":
+      return typeof message.endpointKey === "string" || message.endpointKey === null
+        ? { type: "staged", endpointKey: message.endpointKey }
+        : undefined;
     case "pong":
       return typeof message.id === "number" && typeof message.rssBytes === "number"
         ? { type: "pong", id: message.id, rssBytes: message.rssBytes }
@@ -91,8 +88,10 @@ export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMess
         ? {
             type: "state",
             relayOnline: message.relayOnline,
+            ...(typeof message.relayUrl === "string" ? { relayUrl: message.relayUrl } : {}),
             connections: message.connections,
             relayDenied: typeof message.relayDenied === "string" ? message.relayDenied : null,
+            relayError: typeof message.relayError === "string" ? message.relayError : null,
           }
         : undefined;
     default:

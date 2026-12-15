@@ -17,7 +17,6 @@ import {
   setOpenClawIdTunnelPrincipalResolver,
 } from "./tunnel-principal.js";
 
-// Runs where the native tunnel would first admit a device.
 const tunnel = vi.hoisted(() => ({ started: undefined as (() => Promise<void>) | undefined }));
 // mock-isolation: the native tunnel child stays out of these service lifecycle tests.
 vi.mock("./tunnel-runtime.js", () => ({
@@ -47,7 +46,6 @@ describe("saved device-token bindings at Gateway start", () => {
   it("keep a tunnel-issued token refused on ordinary ingress after a restart with the switch off", async () => {
     const claw = await linkedClaw();
     await claw.authority.bindToken("browser-a", "operator", claw.w1);
-    // A fresh service stands for a Gateway started with the switch already off.
     const { service, log } = serviceFor(claw.authority, { enabled: false });
     void service.loadTokenBindings();
     await service.reconcileRuntimePolicy();
@@ -57,7 +55,6 @@ describe("saved device-token bindings at Gateway start", () => {
       reason: "device-token-peer-mismatch",
     });
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("refused device token"));
-    // Tokens that were never issued over the tunnel are unaffected.
     expect(await ordinary("laptop")).toEqual({ ok: true });
   });
 
@@ -70,7 +67,7 @@ describe("saved device-token bindings at Gateway start", () => {
     });
     const service = createOpenClawIdService({
       getConfig: () => ({ enabled: false }),
-      getStateDir: () => "/nonexistent/openclaw-id-test",
+      getStateDir: () => claw.stateDir,
       getGatewayServer: () => undefined,
       log: { info: () => {}, warn: () => {} },
       createAuthority: async () => {
@@ -91,7 +88,6 @@ describe("saved device-token bindings at Gateway start", () => {
       enabled: true,
       relayUrl: "https://relay.test/",
     });
-    // A Gateway start with no saved bindings publishes no writer of its own.
     await service.loadTokenBindings();
     tunnel.started = () =>
       recordDeviceTokenPeer({ deviceId: "early-phone", role: "operator", peerKey: claw.w1 });
@@ -139,7 +135,7 @@ it("hydrates recovery authority locally before tunnel startup and keeps it throu
   const release = createDeferredCore();
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
-    getStateDir: () => "/nonexistent/openclaw-id-test",
+    getStateDir: () => claw.stateDir,
     getGatewayServer: () => {
       throw new Error("recovery must not start a tunnel");
     },
@@ -181,7 +177,7 @@ it("makes concurrent source recovery join the same pending authority load", asyn
   });
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
-    getStateDir: () => "/nonexistent/openclaw-id-test",
+    getStateDir: () => claw.stateDir,
     getGatewayServer: () => undefined,
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => owner,
@@ -191,7 +187,6 @@ it("makes concurrent source recovery join the same pending authority load", asyn
   try {
     await entered.promise;
     const second = prepareOpenClawIdTunnelPrincipal(principal);
-    // Attach before advancing microtasks; both callers must wait, not reject an empty resident view.
     pending.push(second);
     const joined = Promise.all(pending);
     void joined.catch(() => {});
@@ -218,7 +213,7 @@ it("keeps a stopped Gateway from observing or publishing after a late cold load"
   const release = createDeferredCore();
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
-    getStateDir: () => "/nonexistent/openclaw-id-test",
+    getStateDir: () => claw.stateDir,
     getGatewayServer: () => undefined,
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => {
@@ -227,7 +222,6 @@ it("keeps a stopped Gateway from observing or publishing after a late cold load"
       return owner;
     },
   });
-  // Recovery and the startup binding read both wait on the first cold authority load.
   const late = [prepareOpenClawIdTunnelPrincipal(principal), service.loadTokenBindings()];
   await entered.promise;
   await service.stop();

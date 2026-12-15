@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
@@ -21,12 +20,7 @@ import { applyMergePatch, createMergePatch } from "../../config/merge-patch.js";
 import { normalizeSubmittedConfigModelRefs } from "../../config/model-input-normalization.js";
 import { isBuiltInModelProviderOverlayId } from "../../config/model-provider-overlay-ids.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
-import {
-  collectBaseArrayPaths,
-  formatConfigPatchPath,
-  isMergePatchObjectKeyAllowed,
-  normalizeConfigPatchReplacePaths,
-} from "../../config/patch-replace-paths.js";
+import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
@@ -37,7 +31,6 @@ import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { isPlainObject } from "../../infra/plain-object.js";
 import { redactToolDetail } from "../../logging/redact.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
@@ -48,7 +41,7 @@ import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../../secrets/runtime.js";
-import { diffGatewayReloadPaths } from "../config-diff.js";
+import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
   listConfigReloadRefinementPrefixes,
@@ -62,8 +55,14 @@ import {
   resolveControlPlaneActor,
   summarizeChangedPaths,
 } from "../control-plane-audit.js";
+import { resolveOperatorRoleSelfLockout } from "../operator-role-policy.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
 import { resolveBaseHashParam } from "./base-hash.js";
+import {
+  assertNoDuplicateConfigPatchIds,
+  rejectDestructiveArrayPatchWithoutIntent,
+} from "./config-patch-array-intent.js";
 import {
   diffConfigLeafPaths,
   hasHashlessPatchLwwStructure,
@@ -77,6 +76,7 @@ import {
   commitGatewayConfigWrite,
   didActiveSharedGatewayAuthChange,
   didSharedGatewayAuthChange,
+  finishGatewayConfigWrite,
   respondConfigWriteApplicationOutcome,
   resolveGatewayConfigPath,
   resolveGatewayConfigRestartWriteResult,
@@ -92,7 +92,12 @@ import {
 } from "./open-path.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandlers,
+  RespondFn,
+} from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
 const configWriteRecovery = new WeakMap<
@@ -106,8 +111,6 @@ function configReadPayload(snapshot: object, acceptsSerializedJson: boolean | un
   if (!acceptsSerializedJson) {
     return snapshot;
   }
-  // Config/schema owners replace their snapshots on invalidation. Keep encoded
-  // bytes with that exact snapshot, independently of each request's envelope.
   let payload = serializedConfigReads.get(snapshot);
   if (!payload) {
     payload = new SerializedJsonPayload(snapshot);
@@ -118,228 +121,6 @@ function configReadPayload(snapshot: object, acceptsSerializedJson: boolean | un
 
 type ConfigRedactionHints = Parameters<typeof redactConfigObject>[1];
 type ConfigRestartWriteMode = Parameters<typeof resolveGatewayConfigRestartWriteResult>[0]["mode"];
-
-function collectDestructiveArrayPatchPaths(params: {
-  base: unknown;
-  patch: unknown;
-  merged: unknown;
-  path?: string;
-}): string[] {
-  if (!isPlainObject(params.patch) || !isPlainObject(params.base)) {
-    return [];
-  }
-
-  const merged = isPlainObject(params.merged) ? params.merged : {};
-  const paths: string[] = [];
-  for (const [key, patchValue] of Object.entries(params.patch)) {
-    const path = formatConfigPatchPath(params.path ?? "", key);
-    if (!isMergePatchObjectKeyAllowed(key, params.path)) {
-      continue;
-    }
-    const baseValue = params.base[key];
-    const mergedValue = merged[key];
-
-    if (Array.isArray(baseValue)) {
-      if (patchValue === null || !Array.isArray(patchValue)) {
-        paths.push(path);
-        continue;
-      }
-      if (Array.isArray(mergedValue)) {
-        if (isConfigPatchIdKeyedArray(baseValue)) {
-          if (!idKeyedArrayPreservesBaseIds(baseValue, mergedValue)) {
-            paths.push(path);
-            continue;
-          }
-          paths.push(
-            ...collectDestructiveIdKeyedArrayEntryPatchPaths({
-              base: baseValue,
-              patch: patchValue,
-              merged: mergedValue,
-              path,
-            }),
-          );
-        } else if (!arrayPreservesBaseEntries(baseValue, mergedValue)) {
-          paths.push(path);
-          continue;
-        }
-      }
-    } else if (isPlainObject(baseValue) && !isPlainObject(patchValue)) {
-      paths.push(...collectBaseArrayPaths(baseValue, path));
-      continue;
-    }
-
-    if (isPlainObject(patchValue)) {
-      paths.push(
-        ...collectDestructiveArrayPatchPaths({
-          base: baseValue,
-          patch: patchValue,
-          merged: mergedValue,
-          path,
-        }),
-      );
-    }
-  }
-  return paths;
-}
-
-function isConfigPatchObjectWithStringId(
-  value: unknown,
-): value is Record<string, unknown> & { id: string } {
-  return isPlainObject(value) && typeof value.id === "string" && value.id.length > 0;
-}
-
-function assertNoDuplicateConfigPatchIds(params: {
-  patch: unknown;
-  current: unknown;
-  replacePaths: ReadonlySet<string>;
-  path?: string;
-}): void {
-  const path = params.path ?? "";
-  if (Array.isArray(params.patch)) {
-    if (
-      !Array.isArray(params.current) ||
-      params.replacePaths.has(path) ||
-      !isConfigPatchIdKeyedArray(params.current)
-    ) {
-      return;
-    }
-    // ID-keyed merge is sequential and would silently let the last duplicate win.
-    // Reject only arrays using that merge contract; explicit replacements may contain duplicates.
-    const currentIds = new Set<string>();
-    for (const entry of params.current) {
-      if (currentIds.has(entry.id)) {
-        throw new Error(
-          `Cannot ID-merge array at ${path || "<root>"}: current config contains duplicate ID ${entry.id}; use replacePaths for an explicit replacement.`,
-        );
-      }
-      currentIds.add(entry.id);
-    }
-    const ids = new Set<string>();
-    for (const entry of params.patch) {
-      if (!isConfigPatchObjectWithStringId(entry)) {
-        continue;
-      }
-      if (ids.has(entry.id)) {
-        throw new Error(`Ambiguous duplicate ID ${entry.id} in array at ${path || "<root>"}.`);
-      }
-      ids.add(entry.id);
-    }
-    const currentById = new Map(params.current.map((entry) => [entry.id, entry] as const));
-    for (const entry of params.patch) {
-      if (!isConfigPatchObjectWithStringId(entry)) {
-        continue;
-      }
-      const currentEntry = currentById.get(entry.id);
-      if (currentEntry) {
-        assertNoDuplicateConfigPatchIds({
-          patch: entry,
-          current: currentEntry,
-          replacePaths: params.replacePaths,
-          path: `${path}[]`,
-        });
-      }
-    }
-    return;
-  }
-  if (!isRecord(params.patch) || !isRecord(params.current)) {
-    return;
-  }
-  for (const [key, child] of Object.entries(params.patch)) {
-    assertNoDuplicateConfigPatchIds({
-      patch: child,
-      current: params.current[key],
-      replacePaths: params.replacePaths,
-      path: formatConfigPatchPath(path, key),
-    });
-  }
-}
-
-function isConfigPatchIdKeyedArray(
-  value: unknown[],
-): value is Array<Record<string, unknown> & { id: string }> {
-  return value.every(isConfigPatchObjectWithStringId);
-}
-
-function idKeyedArrayPreservesBaseIds(
-  base: Array<Record<string, unknown> & { id: string }>,
-  merged: unknown[],
-): boolean {
-  const mergedIds = new Set(
-    merged.filter(isConfigPatchObjectWithStringId).map((entry) => entry.id),
-  );
-  return base.every((entry) => mergedIds.has(entry.id));
-}
-
-function arrayPreservesBaseEntries(base: unknown[], merged: unknown[]): boolean {
-  const unmatchedMerged = [...merged];
-  for (const baseEntry of base) {
-    const matchIndex = unmatchedMerged.findIndex((mergedEntry) =>
-      isDeepStrictEqual(mergedEntry, baseEntry),
-    );
-    if (matchIndex === -1) {
-      return false;
-    }
-    unmatchedMerged.splice(matchIndex, 1);
-  }
-  return true;
-}
-
-function collectDestructiveIdKeyedArrayEntryPatchPaths(params: {
-  base: Array<Record<string, unknown> & { id: string }>;
-  patch: unknown[];
-  merged: unknown[];
-  path: string;
-}): string[] {
-  const baseById = new Map(params.base.map((entry) => [entry.id, entry]));
-  const mergedById = new Map(
-    params.merged.filter(isConfigPatchObjectWithStringId).map((entry) => [entry.id, entry]),
-  );
-  const paths: string[] = [];
-  for (const patchEntry of params.patch) {
-    if (!isConfigPatchObjectWithStringId(patchEntry)) {
-      continue;
-    }
-    const baseEntry = baseById.get(patchEntry.id);
-    const mergedEntry = mergedById.get(patchEntry.id);
-    if (!baseEntry || !mergedEntry) {
-      continue;
-    }
-    paths.push(
-      ...collectDestructiveArrayPatchPaths({
-        base: baseEntry,
-        patch: patchEntry,
-        merged: mergedEntry,
-        path: `${params.path}[]`,
-      }),
-    );
-  }
-  return paths;
-}
-
-function rejectDestructiveArrayPatchWithoutIntent(params: {
-  currentConfig: OpenClawConfig;
-  mergedConfig: unknown;
-  patch: unknown;
-  replacePaths: Set<string>;
-  respond: RespondFn;
-}): boolean {
-  const destructivePaths = collectDestructiveArrayPatchPaths({
-    base: params.currentConfig,
-    patch: params.patch,
-    merged: params.mergedConfig,
-  });
-  const unconfirmedPaths = destructivePaths.filter((path) => !params.replacePaths.has(path));
-  if (unconfirmedPaths.length === 0) {
-    return false;
-  }
-  respondError(
-    params.respond,
-    ErrorCodes.INVALID_REQUEST,
-    `config.patch would remove entries from array path(s): ${unconfirmedPaths.join(", ")}. ` +
-      `Pass replacePaths with the exact path(s) when this is intentional, or use config.apply for full-config replacement.`,
-  );
-  return true;
-}
 
 function hasOwnRecordValue(value: unknown, key: string): boolean {
   return isRecord(value) && Object.hasOwn(value, key);
@@ -361,7 +142,6 @@ function stripBundledProviderRuntimeDefaults(params: {
 
   let nextProviders: Record<string, unknown> | undefined;
   for (const [providerId, provider] of Object.entries(models.providers)) {
-    // Runtime overlays can materialize empty defaults that should not become persisted config.
     if (!isBuiltInModelProviderOverlayId(providerId) || !isRecord(provider)) {
       continue;
     }
@@ -421,7 +201,6 @@ async function prepareConfigReplacementOrRespond(
     );
     return null;
   }
-  // Full replacements may echo runtime defaults; keep only edits over the source snapshot.
   const sourceCandidate = snapshot.valid
     ? projectRuntimeChangesOntoSource(snapshot.resolved, snapshot.config, restored.result)
     : restored.result;
@@ -536,7 +315,7 @@ async function commitConfigRestartWrite(params: {
   summary?: boolean;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
-  const changedPaths = diffGatewayReloadPaths(
+  const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
     snapshot.config,
     params.nextConfig,
     listConfigReloadRefinementPrefixes(),
@@ -544,7 +323,6 @@ async function commitConfigRestartWrite(params: {
   params.context?.logGateway?.info(
     `${params.mode} write ${formatControlPlaneActor(resolveControlPlaneActor(params.client))} changedPaths=${summarizeChangedPaths(changedPaths)} restartReason=${params.mode}`,
   );
-  // Compare before the write so successful publication invalidates the previous shared secret.
   const disconnectSharedAuthClients =
     didSharedGatewayAuthChange(snapshot.config, params.nextConfig) ||
     didActiveSharedGatewayAuthChange({
@@ -557,9 +335,10 @@ async function commitConfigRestartWrite(params: {
     writeOptions,
     nextConfig: params.writeConfig,
     context: params.context,
+    client: params.client,
     disconnectSharedAuthClients,
     awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
-      changedPaths,
+      changedPaths: reloadPaths,
       previousConfig: snapshot.config,
       nextConfig: params.nextConfig,
     }),
@@ -589,7 +368,7 @@ async function commitConfigRestartWrite(params: {
     return;
   }
   const noopReload = isNoopGatewayReloadPlan(
-    buildGatewayReloadPlan(changedPaths, {
+    buildGatewayReloadPlan(reloadPaths, {
       previousConfig: snapshot.config,
       candidateConfig: params.nextConfig,
     }),
@@ -607,7 +386,7 @@ async function commitConfigRestartWrite(params: {
     kind: params.mode === "config.patch" ? "config-patch" : "config-apply",
     mode: params.mode,
     configPath: writeResult.path,
-    changedPaths,
+    changedPaths: reloadPaths,
     previousConfig: snapshot.config,
     nextConfig: params.nextConfig,
     client: params.client,
@@ -618,8 +397,6 @@ async function commitConfigRestartWrite(params: {
     {
       ok: true,
       path: writeResult.path,
-      // Additive ack hash: matches the hash config.get would report for the
-      // persisted bytes, so writers can adopt it without a reload.
       ...persistedConfig,
       ...(params.mode === "config.patch" ? { changedPaths } : {}),
       ...preparedSecretDegradationPayload(params.preparedSecretsSnapshot),
@@ -638,8 +415,17 @@ async function commitGatewayConfigWriteOrRespond(
   params: Parameters<typeof commitGatewayConfigWrite>[0] & {
     respond: RespondFn;
     context: GatewayRequestContext;
+    client: GatewayClient | null;
   },
 ): Promise<Awaited<ReturnType<typeof commitGatewayConfigWrite>> | null> {
+  const lockout = resolveOperatorRoleSelfLockout({
+    client: params.client,
+    config: params.nextConfig,
+  });
+  if (lockout) {
+    respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
+    return null;
+  }
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);
   try {
@@ -666,7 +452,6 @@ async function commitGatewayConfigWriteOrRespond(
       );
       if (error.rollbackStatus !== "restored") {
         configWriteRecovery.set(gateway, { configPath: error.configPath, error: outcome });
-        // A pre-publication cached read must not admit a fresh tab after this failure.
         invalidateConfigGetResponseCache();
       }
       params.respond(false, undefined, outcome);
@@ -678,14 +463,14 @@ async function commitGatewayConfigWriteOrRespond(
     if (error.retryable) {
       invalidateConfigGetResponseCache();
     }
-    // Non-retryable conflicts (e.g. path ownership) will fail the retry too;
-    // only advise it when a fresh base hash can actually resolve the conflict.
     params.respond(
       false,
       undefined,
       errorShape(
         ErrorCodes.INVALID_REQUEST,
-        error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+        redactToolDetail(
+          error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+        ),
       ),
     );
     return null;
@@ -693,19 +478,19 @@ async function commitGatewayConfigWriteOrRespond(
 }
 
 export const configHandlers: GatewayRequestHandlers = {
-  "config.get": async ({ params, respond, context, acceptsSerializedJson }) => {
+  "config.get": async ({ params, respond, context, client, acceptsSerializedJson }) => {
     if (!assertValidParams(params, validateConfigGetParams, "config.get", respond)) {
       return;
     }
     const gateway = context.configRevisionProjector;
     const recoveryAtStart = configWriteRecovery.get(gateway);
     const snapshot = await readConfigGetResponse({
+      disclosure: hasGatewayAdminScope(client) ? "admin" : "read",
       getHotReloadStatus: context.getConfigReloaderHotReloadStatus,
       revisionProjector: context.configRevisionProjector,
     });
     const recovery = configWriteRecovery.get(gateway);
     if (recovery?.configPath === snapshot.path) {
-      // Only a read started after this failure can reconcile its recorded outcome.
       if (recovery === recoveryAtStart && snapshot.exists && snapshot.valid) {
         configWriteRecovery.delete(gateway);
       } else {
@@ -739,7 +524,7 @@ export const configHandlers: GatewayRequestHandlers = {
       respond(true, result, undefined);
     },
   ),
-  "config.set": async ({ params, respond, context }) => {
+  "config.set": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateConfigSetParams, "config.set", respond)) {
       return;
     }
@@ -773,27 +558,23 @@ export const configHandlers: GatewayRequestHandlers = {
       writeOptions,
       nextConfig: parsed.writeConfig,
       context,
+      client,
       respond,
+      awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
+        previousConfig: snapshot.config,
+        nextConfig: parsed.config,
+      }),
     });
     if (!writeResult) {
       return;
     }
-    invalidateGatewayRuntimeConfigSchema();
-    writeResult.reply(
-      true,
-      {
-        ok: true,
-        path: writeResult.path,
-        // Writers adopt the committed revision without a reload.
-        ...(writeResult.hash
-          ? { hash: context.configRevisionProjector.projectRawHash(writeResult.hash) }
-          : {}),
-        config: redactConfigObject(writeResult.config, parsed.uiHints),
-        ...preparedSecretDegradationPayload(preparedSecretsSnapshot),
-      },
-      undefined,
-    );
-    writeResult.queueFollowUp();
+    await finishGatewayConfigWrite({
+      write: writeResult,
+      context,
+      client,
+      uiHints: parsed.uiHints,
+      successDetails: preparedSecretDegradationPayload(preparedSecretsSnapshot),
+    });
   },
   "config.patch": async (options) => {
     const { params, respond, client, context } = options;
@@ -802,9 +583,6 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const hashlessPatch = resolveBaseHashParam(params) === null;
-    // Hash-free writes do not retry: only the client can replay fresh intent after a lost race;
-    // server re-merge would replay frozen stale intent over the winner. A paused handler can still
-    // commit stale state, an accepted residual instead of adding connection-liveness plumbing.
     const writeSnapshot = hashlessPatch
       ? await readConfigFileSnapshotForWrite()
       : await readConfigWriteSnapshotOrRespond(params, respond, context.configRevisionProjector);
@@ -858,14 +636,11 @@ export const configHandlers: GatewayRequestHandlers = {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)));
       return;
     }
-    // Merge authored rows first; merging runtime rows would persist catalog defaults
-    // from untouched siblings whenever an ID-keyed array changes.
     const sourceConfig = normalizeSubmittedConfigModelRefs(
       snapshot.sourceConfig,
       modelIdNormalizationPolicies,
     );
     const mergedSource = applyMergePatch(sourceConfig, normalizedPatch, {
-      // Arrays with stable ids behave like maps for partial control-plane edits.
       mergeObjectArraysById: true,
       replaceArrayPaths: replacePaths,
     });
@@ -893,7 +668,6 @@ export const configHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    // Patch presence is authored intent even when its value equals a runtime default.
     const restoredChangedPaths = diffConfigLeafPaths(sourceConfig, restoredMerge.result);
     if (hashlessPatch && !restoredChangedPaths.every(isHashlessPatchLwwPath)) {
       const guardedPaths = restoredChangedPaths.filter((path) => !isHashlessPatchLwwPath(path));
@@ -941,7 +715,6 @@ export const configHandlers: GatewayRequestHandlers = {
     if (!preparedSecretsSnapshot) {
       return;
     }
-    // Only explicit keyed nulls populate the writer's roster-removal grant.
     const allowedAgentRosterRemovals: string[] = [];
     const sourceEntries = sourceConfig.agents?.entries;
     const patchEntries = normalizedPatch.agents?.entries;
@@ -960,8 +733,6 @@ export const configHandlers: GatewayRequestHandlers = {
         writeOptions: {
           ...writeOptions,
           allowedAgentRosterRemovals,
-          // The committed policy may revoke this requester before canonical reread.
-          // Admit publication synchronously; retain the writer's own guards through completion.
           assertBeforePublish: () => {
             writeOptions.assertBeforePublish?.();
             authority.assertCurrent();
@@ -1032,4 +803,3 @@ export const configHandlers: GatewayRequestHandlers = {
     }
   },
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

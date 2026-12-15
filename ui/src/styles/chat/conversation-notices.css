@@ -10,8 +10,6 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  /* The footer allocation owner may retain this height during mobile editing.
-     The outer scrollport always follows the actual space above the composer. */
   height: var(--chat-history-resting-height, 100%);
   min-height: 260px;
   padding: 24px;
@@ -71,7 +69,7 @@
   gap: 36px;
   width: 100%;
   min-width: 0;
-  padding: 36px 35px 58px;
+  padding: 36px 0 58px;
 }
 
 .chat-conversation-loading--delayed {
@@ -127,17 +125,8 @@
 }
 
 @media (max-width: 560px) {
-  .chat-conversation-loading {
-    padding-inline: 24px;
-  }
   .chat-conversation-loading__user {
     max-width: 86%;
-  }
-}
-
-@media (max-width: 400px) {
-  .chat-conversation-loading {
-    padding-inline: 20px;
   }
 }
 

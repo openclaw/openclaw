@@ -1,7 +1,11 @@
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 
-/** Integer inputs are clamped by the capture owner to safe sampling bounds. */
+export const DiagnosticsCpuProfileParamsSchema = closedObject({
+  windows: Type.Optional(Type.Integer({ minimum: 1, maximum: 30 })),
+  windowMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 5_000 })),
+});
+
 export const DiagnosticsHeapProfileParamsSchema = closedObject({
   durationMs: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
   samplingIntervalBytes: Type.Optional(
@@ -14,4 +18,5 @@ export const DiagnosticsHeapProfileParamsSchema = closedObject({
 
 export const DiagnosticsHeapSnapshotParamsSchema = closedObject({
   reason: Type.Optional(Type.String({ maxLength: 256 })),
+  threadId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 });

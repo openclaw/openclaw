@@ -1,8 +1,11 @@
+import type { IncomingHttpHeaders } from "node:http";
 import { resolveHostAccountName } from "../../../infra/host-account-name.js";
+import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { prepareUserProfileRoleAuthority } from "../../../state/user-channel-identity-operations.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   ensureCanonicalUserProfileForEmail,
+  ensureCanonicalDelegatedUserProfile,
   ensureCanonicalUserProfileForOpenClawIdIdentity,
   ensureCanonicalUserProfileForTailscaleIdentity,
 } from "../../../state/user-profile-writes.js";
@@ -14,7 +17,9 @@ import {
   type prepareGatewayLocalUserIngress,
 } from "../../local-user-ingress.js";
 import { hasGatewayOperatorAccessPolicies } from "../../operator-access-policy.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "../../server-constants.js";
+import { syncTrustedProxyGitCoauthor } from "../../trusted-proxy-git-coauthor.js";
 import { formatForLog } from "../../ws-log.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import {
@@ -25,6 +30,7 @@ import {
   bindGatewayConnectOperatorAccess,
   prepareGatewayConnectOperatorAccess,
 } from "./connect-operator-access.js";
+import { isPersonalCredentialUi } from "./connect-policy.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
@@ -32,7 +38,6 @@ import type {
 
 type PreparedConnectProfile = Awaited<ReturnType<typeof resolveAuthenticatedProfile>>;
 
-/** Provider identity enrichment remains owned by the admitted profile lifecycle. */
 export function scheduleGatewayConnectProfileSync(params: {
   context: GatewayConnectPhaseContext;
   state: DeviceAuthorizedGatewayConnect;
@@ -89,7 +94,6 @@ export function scheduleGatewayConnectProfileSync(params: {
   }
 }
 
-/** One connection retains its profile authority through admission and later identity refreshes. */
 export function createGatewayConnectProfileLifecycle(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
@@ -138,7 +142,6 @@ export function createGatewayConnectProfileLifecycle(
       } else {
         registered.authenticatedUserProfile = profile;
       }
-      // Deferred attachment must prepare access without replacing an admitted grant.
       if (registered.internal?.operatorAccessAuthority === undefined) {
         prepareGatewayConnectOperatorAccess(registered);
         if (!bindGatewayConnectOperatorAccess(context, registered)) {
@@ -175,6 +178,7 @@ async function resolveAuthenticatedProfile(
     recipient: {
       profileId: authority.profileId,
       role: authority.role,
+      openclawIdAccountIds: authority.openclawIdAccountIds,
       githubLogin: authority.githubLogin ?? null,
       aliases: new Set(authority.aliases),
     },
@@ -183,7 +187,6 @@ async function resolveAuthenticatedProfile(
   return prepared;
 }
 
-/** Role and access policies need verified identity before admission; attribution alone may defer it. */
 export async function resolveGatewayConnectProfileAdmission(params: {
   context: Pick<
     GatewayConnectPhaseContext,
@@ -192,19 +195,80 @@ export async function resolveGatewayConnectProfileAdmission(params: {
     Parameters<typeof rejectUnavailableProfileConnect>[0] & {
       handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
     };
-  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod">;
+  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod"> &
+    Partial<
+      Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat" | "isNativeAppUi">
+    >;
   ownerProfileExpected: boolean;
+  connectionScopes: readonly string[];
+  linkedOwnerProfile?: { profileId: string; updatedAt: number } | null;
   authenticatedUserId: string | undefined;
+  requestHeaders?: IncomingHttpHeaders;
   resolveAuthenticatedGitHubIdentity: ReturnType<typeof createAuthenticatedGitHubIdentitySync>;
   assertCurrent?: () => void;
 }): Promise<{ ok: true; prepared?: PreparedConnectProfile } | { ok: false }> {
   const { context, state, ownerProfileExpected, authenticatedUserId } = params;
+  if (state.authResult.deviceTokenPerson) {
+    try {
+      const prepared = await resolveAuthenticatedProfile(
+        state.authResult.deviceTokenPerson.profileId,
+        0,
+        params.assertCurrent,
+        context.recordAttachTiming,
+      );
+      if (prepared.profile.profileId !== state.authResult.deviceTokenPerson.profileId) {
+        throw new Error("Personal device credential identity changed");
+      }
+      return { ok: true, prepared };
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return { ok: false };
+    }
+  }
+  if (params.linkedOwnerProfile) {
+    try {
+      const prepared = await resolveAuthenticatedProfile(
+        params.linkedOwnerProfile.profileId,
+        params.linkedOwnerProfile.updatedAt,
+        params.assertCurrent,
+        context.recordAttachTiming,
+      );
+      params.assertCurrent?.();
+      return { ok: true, prepared };
+    } catch (error) {
+      context.handler.logWsControl.warn(
+        `linked owner profile resolution failed conn=${context.handler.connId}: ${formatForLog(error)}`,
+      );
+      return await resolveGatewayConnectProfileAdmission({
+        ...params,
+        linkedOwnerProfile: null,
+        ownerProfileExpected: true,
+      });
+    }
+  }
   const profileRequired =
-    Boolean(context.configSnapshot.gateway?.roles) ||
-    hasGatewayOperatorAccessPolicies(context.configSnapshot);
+    Boolean(state.authResult.delegation) ||
+    Boolean(state.role === "operator" && isPersonalCredentialUi(state) && authenticatedUserId) ||
+    isNamedOperatorRoleEnforcementEnabled(context.configSnapshot) ||
+    Boolean(context.configSnapshot.gateway?.openclawId?.enabled) ||
+    hasGatewayOperatorAccessPolicies(context.configSnapshot, {
+      openclawIdPrincipal:
+        state.authMethod === "trusted-proxy" ? state.authResult.openclawId : undefined,
+    });
+  const helloNamesActivityViewer =
+    state.role === "operator" &&
+    !roleScopesAllow({
+      role: "operator",
+      requestedScopes: ["operator.read"],
+      allowedScopes: params.connectionScopes,
+    });
   if (
     !ownerProfileExpected &&
-    (!authenticatedUserId || (params.resolveAuthenticatedGitHubIdentity && !profileRequired))
+    (!authenticatedUserId ||
+      (params.resolveAuthenticatedGitHubIdentity &&
+        !profileRequired &&
+        !helloNamesActivityViewer &&
+        !context.configSnapshot.gateway?.auth?.trustedProxy?.gitCoauthor))
   ) {
     return { ok: true };
   }
@@ -217,23 +281,34 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       state.authMethod === "trusted-proxy" && state.authResult.openclawId?.kind === "member"
         ? state.authResult.openclawId
         : undefined;
-    const profile = ownerProfileExpected
-      ? await ensureCanonicalGatewayOwnerProfile(resolveHostAccountName, options)
-      : member
-        ? await ensureCanonicalUserProfileForOpenClawIdIdentity(
-            { accountId: member.accountId },
-            options,
-          )
-        : params.resolveAuthenticatedGitHubIdentity
-          ? await params.resolveAuthenticatedGitHubIdentity()
-          : state.authResult.tailscaleIdentity
-            ? await ensureCanonicalUserProfileForTailscaleIdentity(
-                state.authResult.tailscaleIdentity,
-                options,
-              )
-            : await ensureCanonicalUserProfileForEmail(authenticatedUserId!, options);
+    const profile = state.authResult.delegation
+      ? await ensureCanonicalDelegatedUserProfile(state.authResult.delegation.identity, options)
+      : ownerProfileExpected
+        ? await ensureCanonicalGatewayOwnerProfile(resolveHostAccountName, options)
+        : member
+          ? await ensureCanonicalUserProfileForOpenClawIdIdentity(
+              { accountId: member.accountId },
+              options,
+            )
+          : params.resolveAuthenticatedGitHubIdentity
+            ? await params.resolveAuthenticatedGitHubIdentity()
+            : state.authResult.tailscaleIdentity
+              ? await ensureCanonicalUserProfileForTailscaleIdentity(
+                  state.authResult.tailscaleIdentity,
+                  options,
+                )
+              : await ensureCanonicalUserProfileForEmail(authenticatedUserId!, options);
     params.assertCurrent?.();
     params.context.recordAttachTiming?.("profileEnsureMs", ensureStartedAt);
+    if (!ownerProfileExpected && context.configSnapshot.gateway?.auth?.trustedProxy?.gitCoauthor) {
+      await syncTrustedProxyGitCoauthor({
+        authConfig: context.configSnapshot.gateway?.auth,
+        authResult: state.authResult,
+        headers: params.requestHeaders ?? {},
+        profileId: "profileId" in profile ? profile.profileId : profile.id,
+        assertCurrent: params.assertCurrent,
+      });
+    }
     context.setConnectPhase?.("profile-authority");
     const prepared = await resolveAuthenticatedProfile(
       "profileId" in profile ? profile.profileId : profile.id,

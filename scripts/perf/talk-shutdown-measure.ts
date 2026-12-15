@@ -1,8 +1,3 @@
-// Synthetic state only: create it with scripts/perf/team-shape-fixture.ts first.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/talk-shutdown-measure.ts --state-dir <fixture>
-// Compare interleaved revisions; --idle is the clean-close A/A control.
-// --allocations is a separate sampled-allocation pass. This is a socket-free
-// Gateway lifecycle measurement, not provider, model, or whole-process exit proof.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -10,6 +5,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -36,7 +32,6 @@ process.env = {
   OPENCLAW_SKIP_CANVAS_HOST: "1",
   OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
 };
-// State resolvers capture environment during import.
 const { createGatewayKernel } = await import("../../src/gateway/server-kernel.js");
 const { runGatewayCloseSteps, isGatewayCleanupRetainedError } =
   await import("../../src/gateway/server-shutdown.js");
@@ -44,8 +39,6 @@ const { withClientVoiceSessionSettlement } =
   await import("../../src/talk/client-voice-session-lifecycle.js");
 const kernel = await createGatewayKernel(40967, { sidecarStartup: "defer", bind: "loopback" });
 const release = Promise.withResolvers<void>();
-// Fault entry precedes measurement: an accepted Talk persistence operation
-// remains held until the measured deadline, then the fixture releases custody.
 const persistence = values.idle
   ? Promise.resolve()
   : withClientVoiceSessionSettlement(() => release.promise);
@@ -58,12 +51,7 @@ let prepareMs: number | undefined;
 try {
   global.gc();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const hostLoad = loadavg();
   const memoryBefore = process.memoryUsage();

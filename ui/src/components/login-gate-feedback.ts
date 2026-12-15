@@ -1,5 +1,10 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import {
+  ConnectErrorDetailCodes,
+  type readPairingConnectErrorDetails,
+} from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
+import type { BROWSER_WEBSOCKET_SECURITY_ERROR_CODE } from "../api/gateway-browser-socket.ts";
 import {
   redactLoginFailureError,
   resolveAuthHintKind,
@@ -9,6 +14,9 @@ import {
 import { formatGatewayHost } from "../lib/gateway-host.ts";
 import { classifyGatewaySecret } from "../lib/gateway-secret-shape.ts";
 import { t } from "../lib/reactive/i18n.ts";
+
+const browserSecurityErrorCode: typeof BROWSER_WEBSOCKET_SECURITY_ERROR_CODE =
+  "BROWSER_WEBSOCKET_SECURITY_ERROR";
 
 function isPasswordModeErrorCode(code: string | null): boolean {
   return (
@@ -37,15 +45,8 @@ type LoginFailureKind =
   | "busy"
   | "network";
 
-/**
- * Where the fix lives decides the layout. "form": the operator fixes it in this
- * form (URL or credential), so the form leads. "status": the fix happens on the
- * Gateway host or in the browser, so the explanation leads and the form folds
- * away into a one-line connection summary.
- */
 type LoginFailurePlacement = "form" | "status";
 
-/** Pending is an expected wait, not a fault; the palette follows that distinction. */
 type LoginFailureTone = "pending" | "warn" | "danger";
 
 type LoginFormField = "url" | "credential";
@@ -69,7 +70,6 @@ export type LoginFailureFeedback = {
   field?: LoginFormField;
   title: string;
   summary: string;
-  /** One command that resolves the failure on its own, shown as the hero action. */
   primaryCommand?: string;
   refreshAction?: { label: string };
   steps: LoginFailureStep[];
@@ -79,11 +79,44 @@ export type LoginFailureFeedback = {
 };
 
 export type LoginFailureFeedbackParams = Parameters<typeof resolveAuthHintKind>[0] & {
+  lastErrorPairing?: ReturnType<typeof readPairingConnectErrorDetails>;
   gatewayUrl?: string;
   secret?: string;
   reconnectPending?: boolean;
   reconnectAt?: number;
 };
+
+type PairingCopy = { titleKey: string; summaryKey: string; params?: Record<string, string> };
+
+function resolvePairingCopy(
+  kind: string,
+  pairing: LoginFailureFeedbackParams["lastErrorPairing"],
+): PairingCopy {
+  if (kind === "pairing-required") {
+    return { titleKey: "title", summaryKey: "summary" };
+  }
+  if (kind === "metadata-upgrade-pending") {
+    return { titleKey: "metadataTitle", summaryKey: "upgradeSummary" };
+  }
+  const role = pairing?.requestedRole;
+  const approvedRoles = pairing?.approvedRoles ?? [];
+  if (!role || !pairing?.requestedScopes) {
+    return {
+      titleKey: kind === "role-upgrade-pending" ? "roleTitle" : "scopeTitle",
+      summaryKey: "upgradeSummary",
+    };
+  }
+  if (!approvedRoles.includes(role)) {
+    return { titleKey: "roleTitle", summaryKey: "roleSummary", params: { role } };
+  }
+  const allowedScopes = pairing.approvedScopes ?? [];
+  const added = pairing.requestedScopes.filter(
+    (scope) => !roleScopesAllow({ role, requestedScopes: [scope], allowedScopes }),
+  );
+  return added.length > 0
+    ? { titleKey: "scopeTitle", summaryKey: "scopeSummary", params: { scopes: added.join(", ") } }
+    : { titleKey: "restoreTitle", summaryKey: "restoreSummary", params: { role } };
+}
 
 function buildFeedback(
   error: string,
@@ -146,6 +179,23 @@ export function resolveLoginFailureFeedback(
     });
   }
 
+  if (
+    lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+    lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY
+  ) {
+    return buildFeedback(rawError, "login.failure.deviceTokenRepair", {
+      kind: "auth-failed",
+      placement: "form",
+      tone: "warn",
+      titleKey:
+        lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE
+          ? "staleTitle"
+          : "legacyTitle",
+      stepKeys: [],
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
+    });
+  }
+
   if (lastErrorCode === ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID) {
     return buildFeedback(rawError, "login.failure.bootstrapInvalid", {
       kind: "bootstrap-invalid",
@@ -155,7 +205,7 @@ export function resolveLoginFailureFeedback(
         "stepOpen",
         {
           key: "stepJson",
-          commands: ["openclaw dashboard --json"],
+          commands: ["openclaw dashboard --json --browser-only"],
         },
       ],
       docsHref: "https://docs.openclaw.ai/cli/dashboard",
@@ -218,30 +268,22 @@ export function resolveLoginFailureFeedback(
 
   const pairing = resolvePairingHint(rawError, lastErrorCode);
   if (pairing) {
+    const copy = resolvePairingCopy(pairing.kind, params.lastErrorPairing);
+    const approve = `devices approve ${pairing.requestId ?? "--latest"}`;
     return buildFeedback(rawError, "login.failure.pairing", {
       kind: "pairing-required",
       tone: "pending",
       docsHref: "https://docs.openclaw.ai/web/control-ui#device-pairing-first-connection",
-      titleKey:
-        pairing.kind === "scope-upgrade-pending"
-          ? "scopeTitle"
-          : pairing.kind === "role-upgrade-pending"
-            ? "roleTitle"
-            : pairing.kind === "metadata-upgrade-pending"
-              ? "metadataTitle"
-              : "title",
-      summaryKey: pairing.kind === "pairing-required" ? "summary" : "upgradeSummary",
-      // `approve --latest` only previews the newest pending request and prints the
-      // exact approve command; without a request id the steps say to run that too.
-      primaryCommand: pairing.requestId
-        ? `openclaw devices approve ${pairing.requestId}`
-        : "openclaw devices approve --latest",
+      titleKey: copy.titleKey,
+      summaryKey: copy.summaryKey,
+      primaryCommand: `openclaw ${approve}`,
       stepKeys: [
         ...(pairing.requestId ? [] : ["stepLatest"]),
+        "stepProfile",
         { key: "stepDashboard", commands: ["openclaw dashboard"] },
         ...(params.reconnectPending ? [] : ["stepReconnect"]),
       ],
-      stepParams: { host },
+      stepParams: { host, approve, ...copy.params },
     });
   }
 
@@ -254,6 +296,15 @@ export function resolveLoginFailureFeedback(
       kind: "auth-rate-limited",
       tone: "warn",
       stepKeys: ["stepStop", "stepWait", "stepCheckClients"],
+    });
+  }
+
+  if (lastErrorCode === browserSecurityErrorCode) {
+    return buildFeedback(rawError, "login.failure.browserBlocked", {
+      kind: "insecure-context",
+      placement: "form",
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair#insecure-http",
+      stepKeys: [],
     });
   }
 
@@ -332,6 +383,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authRequired.stepPaste",
                 commands: ["openclaw gateway auth-token --show"],
               },
+              "failure.authRequired.stepProfile",
               {
                 key: "failure.authRequired.stepGenerate",
                 commands: ["openclaw doctor --generate-gateway-token"],
@@ -343,6 +395,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authFailed.stepDashboard",
                 commands: ["openclaw dashboard --no-open", "openclaw gateway auth-token --show"],
               },
+              "failure.authRequired.stepProfile",
               "failure.authFailed.stepReplace",
             ],
       stepParams: { host },

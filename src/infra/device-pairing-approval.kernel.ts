@@ -19,9 +19,9 @@ import {
   resolveNodePairingGeneration,
 } from "./device-pairing-identity.js";
 import { requestDevicePairingMutationAdmission } from "./device-pairing-mutation.worker.js";
+import { mergeDevicePairingRoles } from "./device-pairing-roles.js";
 import {
   loadDevicePairingStateForMutation,
-  mergeDevicePairingRoles,
   mergeDevicePairingScopes,
   preserveDeviceRoleScopes,
   resolveRequestedDeviceRoles,
@@ -40,10 +40,6 @@ import type {
 const OPERATOR_ROLE = "operator";
 const OPERATOR_SCOPE_PREFIX = "operator.";
 
-// Interactive approvals must stay sticky: a later silent repair/re-approve of the
-// same device id cannot downgrade an owner/bootstrap record into prune-eligible
-// state. Pre-provenance records (approvedVia undefined) may have been approved by
-// an owner, so a non-interactive re-approve must keep them protected (undefined).
 function mergeApprovalKind(
   existing: PairedDevice | undefined,
   incoming: PairedDeviceApprovalKind,
@@ -77,7 +73,6 @@ function buildApprovedPairedDevice(params: {
   approvedVia: PairedDeviceApprovalKind;
   accessMetadata?: DevicePairingAccessMetadata;
 }): PairedDevice {
-  // A replaced installation does not inherit the old node key's role provenance.
   if (
     params.existing &&
     params.existing.publicKey !== params.pending.publicKey &&
@@ -101,14 +96,10 @@ function buildApprovedPairedDevice(params: {
     remoteIp: params.accessMetadata?.remoteIp ?? params.pending.remoteIp,
     tokens: params.tokens,
     approvedVia: mergeApprovalKind(params.existing, params.approvedVia),
-    // Node capability approvals ride on the device record; device repair or
-    // role re-approval must not silently revoke an approved node surface.
     ...(params.existing?.nodeSurface ? { nodeSurface: params.existing.nodeSurface } : {}),
     ...(params.existing?.pendingNodeSurface
       ? { pendingNodeSurface: params.existing.pendingNodeSurface }
       : {}),
-    // Operator-assigned label is owner-side state; device repair or role
-    // re-approval must not silently drop it.
     ...(params.existing?.operatorLabel ? { operatorLabel: params.existing.operatorLabel } : {}),
     createdAtMs: params.existing?.createdAtMs ?? params.now,
     approvedAtMs: params.now,
@@ -124,8 +115,6 @@ function commitApprovedDevicePairing(params: {
 }): Extract<ApproveDevicePairingResult, { status: "approved" }> {
   const { state, requestId, device } = params;
   const existing = state.pairedByDeviceId[device.deviceId];
-  // The approved device preserves nodeSurface by reference, so capture its
-  // generation before cleanup mutates generation-owned fields.
   const previousNodeGeneration = resolveNodePairingGeneration(existing ?? null);
   const nextNodeGeneration = resolveNodePairingGeneration(device);
   const nodePairingGenerationChanged = Boolean(
@@ -158,20 +147,21 @@ function resolveApprovedTokenScopes(params: {
 }): string[] {
   const pendingScopes = resolveRoleTokenScopes(params.role, params.pending.scopes);
   if (pendingScopes.length > 0) {
+    const liveToken = params.existingToken?.revokedAtMs ? undefined : params.existingToken;
     const approvedBaseline = resolveRoleTokenScopes(
       params.role,
       params.existing?.approvedScopes ?? params.existing?.scopes,
     );
     const requestedScopeDelta =
-      params.existingToken && approvedBaseline.length > 0
+      liveToken && !liveToken.person && approvedBaseline.length > 0
         ? pendingScopes.filter((scope) => !approvedBaseline.includes(scope))
         : pendingScopes;
-    if (requestedScopeDelta.length === 0 && params.existingToken) {
-      return resolveRoleTokenScopes(params.role, params.existingToken.scopes);
+    if (requestedScopeDelta.length === 0 && liveToken) {
+      return resolveRoleTokenScopes(params.role, liveToken.scopes);
     }
     return resolveRoleTokenScopes(
       params.role,
-      mergeDevicePairingScopes(params.existingToken?.scopes, requestedScopeDelta),
+      mergeDevicePairingScopes(liveToken?.scopes, requestedScopeDelta),
     );
   }
   return resolveRoleTokenScopes(
@@ -202,21 +192,15 @@ function withPendingDevicePairingApproval(
   return approve(state, pending, existing);
 }
 
-/** Approve an authoritative pending row inside the admitted pairing transaction. */
 export function approveDevicePairingInWorker(
   requestId: string,
-  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent"> | undefined,
+  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent" | "onTokensRetired"> | undefined,
   nowMs: number,
+  tokenIssuer?: DeviceAuthToken["issuer"],
 ): ApproveDevicePairingResult {
   return withPendingDevicePairingApproval(requestId, nowMs, (state, pendingRecord, existing) => {
     const autoApproveScopes = options?.autoApproveNewDeviceScopes;
     const requestedRoles = resolveRequestedDeviceRoles(pendingRecord);
-    // Trusted proxy and remote ingress connects carry authenticated front-door
-    // authority, and the handshake has proven possession of the pending key. A
-    // matching key on the paired record is therefore the same physical device
-    // re-requesting (typically a scope upgrade) and may auto-approve; a key
-    // mismatch is a real repair — possibly a deviceId squat — and stays a
-    // manual owner decision.
     const trustedIngressSameKeyDevice =
       (options?.approvedVia === "trusted-proxy" || options?.approvedVia === "remote-ingress") &&
       existing !== undefined &&
@@ -290,6 +274,14 @@ export function approveDevicePairingInWorker(
       tokens[roleForToken] = createDeviceAuthToken({
         role: roleForToken,
         scopes: nextScopes,
+        person:
+          existing?.publicKey === pending.publicKey && existingToken?.person
+            ? {
+                ...existingToken.person,
+                deviceScopes: resolveRoleTokenScopes(roleForToken, approvedScopes),
+              }
+            : undefined,
+        issuer: tokenIssuer,
         existing: existingToken,
         preserveExistingIssuer: true,
         now: tokenNow,
@@ -310,7 +302,6 @@ export function approveDevicePairingInWorker(
   });
 }
 
-/** Approve one bounded bootstrap grant inside the admitted pairing transaction. */
 export function approveBootstrapDevicePairingInWorker(
   requestId: string,
   bootstrapProfile: DeviceBootstrapProfile,

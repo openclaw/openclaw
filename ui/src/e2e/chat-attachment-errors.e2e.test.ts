@@ -17,7 +17,6 @@ const attachmentFile = (name: string, content: string | number) => ({
 async function expectToastPosition(toast: Locator, viewport: { width: number; height: number }) {
   const bounds = await toast.boundingBox();
   expect(bounds).not.toBeNull();
-  // Inside the shell the center lane centers on the content column, not the window.
   const contentCenter = await toast.evaluate((element) => {
     const style = getComputedStyle(element);
     const nav = Number.parseFloat(style.getPropertyValue("--shell-nav-width")) || 0;
@@ -67,7 +66,9 @@ suite.define(() => {
           const toast = page.locator(".app-toast");
           await toast.waitFor();
           await expectAttachmentErrorToast(toast, theme === "beacon" ? 7 : 4.5);
-          expect(await toast.locator(".app-toast__message").textContent()).toBe("File too large.");
+          expect(await toast.locator(".app-toast__message").textContent()).toBe(
+            "Over the size limit.",
+          );
           expect(await toast.locator(".app-toast__description").textContent()).toBe(
             "Try a smaller file.",
           );
@@ -141,7 +142,10 @@ suite.define(() => {
         await input.setInputFiles(attachmentFile("unreadable.txt", "unreadable"));
         await expect.poll(() => send.isEnabled()).toBe(true);
         const toast = page.locator(".app-toast");
-        await toast.getByText("Could not attach file. Try again.", { exact: true }).waitFor();
+        await toast.getByText("Couldn’t attach this file.", { exact: true }).waitFor();
+        expect(await toast.locator(".app-toast__description").textContent()).toBe(
+          "Try adding it again.",
+        );
         await expectAttachmentErrorToast(toast);
         await expectToastPosition(toast, viewport);
         expect(await page.locator(".chat-attachment-thumb").count()).toBe(0);

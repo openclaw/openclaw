@@ -19,7 +19,6 @@ import {
   makeTui,
 } from "./tui-session-actions-test-support.js";
 
-// Keep the real protocol/deadline owner without host SSH or device-auth preparation.
 vi.mock("../gateway/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gateway/client.js")>()),
   GatewayClient: (await import("../../packages/gateway-client/src/client.js")).GatewayClient,
@@ -133,6 +132,7 @@ async function createFixture(delayWrites = false) {
   const commands = createCommandHandlers({
     ...context,
     ...actions,
+    loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
     opts: {},
     deliverDefault: false,
     openOverlay: (component) => tui.showOverlay(component),

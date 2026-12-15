@@ -10,21 +10,19 @@ import { parse as parseYaml } from "yaml";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { ignoreMissingPath } from "./errno.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
-import type { NpmSpecResolution } from "./install-source-utils.js";
 import { JsonFileReadError, readJson, readJsonIfExists, writeJson } from "./json-files.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import {
   filterUnsupportedManagedNpmRootOverrides,
   readOverrideRecord,
+  readRootOverrideSpec,
 } from "./npm-managed-root-overrides.js";
-import type { ParsedRegistryNpmSpec } from "./npm-registry-spec.js";
+import type { NpmSpecResolution, ParsedRegistryNpmSpec } from "./npm-registry-spec.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import { isPackageDependencyName } from "./package-json.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
-// Managed npm roots are private package roots used for installed plugins. This
-// module owns package.json dependency/override edits and peer repair helpers.
 type ManagedNpmRootManifest = {
   private?: boolean;
   dependencies?: Record<string, string>;
@@ -134,22 +132,6 @@ function resolveHostOverrideReferences(value: unknown, manifest: HostPackageMani
   return resolved;
 }
 
-// For bare package-name keys, object rules override the package itself only via ".".
-function readRootOverrideSpec(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (isRecord(value) && typeof value["."] === "string") {
-    return value["."];
-  }
-  return undefined;
-}
-
-/**
- * npm rejects manifests where an override changes the effective spec of a root direct
- * dependency (Arborist EOVERRIDE), which bricks every later install in the managed root.
- * Managed peer pins follow the override; for owned root deps the managed override yields.
- */
 function reconcileManagedNpmRootOverrideConflicts(params: {
   dependencies: Record<string, string>;
   overrides: Record<string, unknown>;
@@ -162,7 +144,6 @@ function reconcileManagedNpmRootOverrideConflicts(params: {
       continue;
     }
     const overrideSpec = readRootOverrideSpec(overrideValue);
-    // npm allows "$dep" references on root direct dependencies and never applies "*".
     if (
       overrideSpec === undefined ||
       overrideSpec === "*" ||
@@ -178,7 +159,6 @@ function reconcileManagedNpmRootOverrideConflicts(params: {
     if (!params.managedOverrideNames.has(packageName)) {
       continue;
     }
-    // Only the "." entry conflicts with the root edge; child rules stay valid.
     if (isRecord(overrideValue)) {
       const trimmed = { ...overrideValue };
       delete trimmed["."];
@@ -191,8 +171,6 @@ function reconcileManagedNpmRootOverrideConflicts(params: {
   }
 }
 
-/** Merge managed overrides into a managed root manifest's override record and keep the
- * EOVERRIDE invariant plus metadata (keys actually written) consistent in one place. */
 function applyManagedNpmRootOverrides(params: {
   manifest: ManagedNpmRootManifest;
   managedOverrides: Record<string, unknown>;
@@ -276,8 +254,6 @@ export async function upsertManagedNpmRootDependency(params: {
     ...dependencies,
     [params.packageName]: params.dependencySpec,
   };
-  // Explicit install transfers ownership: the package stops being a managed peer pin,
-  // so the installer's spec wins now and later syncs may not re-pin or delete it.
   const managedDependencyNames = new Set(
     readManagedKeys(manifest.openclaw, "managedPeerDependencies"),
   );
@@ -430,7 +406,6 @@ async function isRequiredPlatformPackageComplete(params: {
       continue;
     }
     try {
-      // Completeness is a filesystem fact; a sandbox may deny execution in the stage.
       const stat = await fs.stat(
         path.join(params.packagePath, "vendor", target.name, "bin", executableFilename),
       );
@@ -695,8 +670,6 @@ export async function syncManagedNpmRootPeerDependencies(params: {
     dependencies: { ...dependencies },
     managedDependencyNames: previousManagedPeerDependencySet,
   }).overrides;
-  // Plan against the incoming overrides. Retired selectors in the stored manifest
-  // otherwise make npm fail and silently preserve stale managed peer pins.
   const peerPins = await collectNpmResolvedManagedNpmRootPeerDependencyPins({
     npmRoot: params.npmRoot,
     manifest: { ...manifest, overrides: plannedOverrides },
@@ -719,16 +692,11 @@ export async function syncManagedNpmRootPeerDependencies(params: {
     }
   }
   for (const [packageName, dependencySpec] of Object.entries(peerPins)) {
-    // Managed pins follow the fresh plan, which npm resolved with the managed overrides
-    // applied. Preserving a stale pin instead can contradict a managed override and npm
-    // then rejects the whole root with EOVERRIDE. Owned root deps keep their spec.
     if (managedPeerDependencyNames.has(packageName)) {
       nextDependencies[packageName] = dependencySpec;
     }
   }
 
-  // Also catches the plan-failure fallback (stale pins reused) and alias overrides whose
-  // lock-resolved version can never string-match the override spec.
   const next = buildManagedNpmRootManifest({
     manifest,
     managedOverrides,
@@ -738,6 +706,7 @@ export async function syncManagedNpmRootPeerDependencies(params: {
   const changed = JSON.stringify(next) !== JSON.stringify(manifest);
   if (changed) {
     await replaceFileAtomic({
+      allowDrvfsRenameRecovery: true,
       filePath: manifestPath,
       assertBeforeMutation: params.beforePersistentApply,
       content: `${JSON.stringify(next, null, 2)}\n`,
@@ -751,7 +720,6 @@ export async function syncManagedNpmRootPeerDependencies(params: {
   return changed;
 }
 
-/** Remove stale managed-root openclaw peer installs while preserving active host links. */
 export async function repairManagedNpmRootOpenClawPeer(params: {
   npmRoot: string;
   timeoutMs?: number;
@@ -942,5 +910,3 @@ export async function readManagedNpmRootInstalledDependency(params: {
     resolved: readOptionalString(entry.resolved),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

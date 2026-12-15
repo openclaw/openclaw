@@ -1,8 +1,8 @@
-import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as fsSafeFilesystem from "../infra/fs-safe-filesystem-worker.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { buildBootstrapContextFiles } from "./embedded-agent-helpers/bootstrap.js";
@@ -35,6 +35,52 @@ async function workspace(files: Record<string, string | Buffer> = {}) {
   }
   return dir;
 }
+
+it("checks exact user and memory names in one fresh listing per bootstrap", async () => {
+  const dir = await workspace({ "USER.md": "user", "memory.md": "legacy" });
+  const names = [DEFAULT_USER_FILENAME, DEFAULT_MEMORY_FILENAME] as const;
+  const listing = vi.spyOn(fs, "readdir");
+  try {
+    expect((await loadBootstrap(dir, names)).map((file) => file.name)).toEqual(["USER.md"]);
+    expect(listing.mock.calls.filter(([root]) => root === dir)).toHaveLength(1);
+    await fs.unlink(path.join(dir, "memory.md"));
+    await fs.writeFile(path.join(dir, "MEMORY.md"), "current");
+    expect((await loadBootstrap(dir, names)).map((file) => file.content)).toEqual([
+      "user",
+      "current",
+    ]);
+    expect(listing.mock.calls.filter(([root]) => root === dir)).toHaveLength(2);
+  } finally {
+    listing.mockRestore();
+  }
+});
+
+it("batches local bootstrap reads while preserving missing placeholders and prompt order", async () => {
+  const dir = await workspace();
+  const reads = vi.spyOn(fsSafeFilesystem, "runFsSafeFilesystemTask");
+  const files = await loadBootstrap(dir);
+  expect(files.filter((file) => file.missing).map((file) => file.name)).toEqual([
+    "AGENTS.md",
+    "SOUL.md",
+    "IDENTITY.md",
+    "BOOTSTRAP.md",
+  ]);
+  expect(reads).toHaveBeenCalledOnce();
+  reads.mockClear();
+  await fs.writeFile(path.join(dir, "agents.md"), "fresh instructions");
+  await fs.writeFile(path.join(dir, "SOUL.md"), "persona");
+  await fs.writeFile(path.join(dir, "USER.md"), "preferences");
+  const expected = await fs.readFile(path.join(dir, "AGENTS.md"), "utf8").catch(() => undefined);
+  const loaded = await loadBootstrap(dir);
+  expect(loaded.map((file) => file.content)).toEqual([
+    expected,
+    "persona",
+    undefined,
+    "preferences",
+    undefined,
+  ]);
+  expect(reads).toHaveBeenCalledOnce();
+});
 
 function mockBridge(overrides: Partial<Bridge> = {}): Bridge {
   return { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn(), ...overrides };
@@ -238,10 +284,7 @@ it("joins in-flight bootstrap reads before rejecting revoked workspace access", 
 it("does not split surrogate pairs when bounding unreadable reasons", async () => {
   const tempDir = await workspace({ "AGENTS.md": "# AGENTS.md\n" });
   const reason = `${"x".repeat(299)}😀tail`;
-  vi.spyOn(syncFs, "read").mockImplementation(((...args: unknown[]) => {
-    const callback = args.at(-1) as (error: Error) => void;
-    callback(new Error(reason));
-  }) as typeof syncFs.read);
+  vi.spyOn(fsSafeFilesystem, "runFsSafeFilesystemTask").mockRejectedValue(new Error(reason));
   const files = await loadBootstrap(tempDir);
   expect(files.find((file) => file.name === DEFAULT_AGENTS_FILENAME)?.content).toBe(
     `[UNREADABLE: ${"x".repeat(299)}]`,
@@ -408,3 +451,16 @@ it.runIf(process.platform !== "win32")(
     }
   },
 );
+
+it("keeps IDENTITY.md instructions around a supported inline avatar out of the prompt", async () => {
+  const avatar = `data:image/png;base64,${Buffer.alloc(2 * 1024 * 1024).toString("base64")}`;
+  const dir = await workspace({
+    "IDENTITY.md": `- Name: Brine\n- **Avatar:** ${avatar}\n\nAlways answer like a sea captain.\n`,
+  });
+
+  const identity = (await loadBootstrap(dir)).find((file) => file.name === "IDENTITY.md");
+
+  expect(identity?.content).toBe(
+    "- Name: Brine\n- Avatar: (inline image)\n\nAlways answer like a sea captain.\n",
+  );
+});

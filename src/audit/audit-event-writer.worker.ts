@@ -32,7 +32,6 @@ import {
   recordOutboundMessageProgressInDatabase,
 } from "./message-delivery-progress-store.js";
 
-// Opening can also encounter contention, so it shares the write retry boundary.
 function executeAuditAttempt(
   execute: () => AuditWriterResult,
   formatError: (error: unknown) => string,
@@ -52,7 +51,6 @@ export const auditOperations = {
     listAuditEventsInDatabase(open().db, input),
   "audit.writer.prune": (_input: undefined, context) => {
     const results: AuditWriterResult[] = [];
-    // Each family keeps its own transaction; only contention stops the ordered pass.
     for (const maintenance of [
       pruneExpiredAuditEventsInDatabase,
       pruneExpiredExecutionIdentityContextsInDatabase,
@@ -122,13 +120,10 @@ export const auditOperations = {
         }
         return results;
       };
-      // Coalesce only queued neighbors; a lone item keeps its owner's autocommit.
-      // Multi-statement items keep savepoints; results leave only after outer commit.
       return requests.length === 1
         ? process()
         : runOpenClawStateWriteTransaction(process, database);
     } catch (error) {
-      // A failed outer commit invalidates every tentative per-item settlement.
       return isOpenClawStateWriteContentionError(error)
         ? [{ status: "retry" as const }]
         : requests.map((request) => ({

@@ -8,13 +8,13 @@ import {
 } from "./sqlite-staging-token.js";
 
 export const SQLITE_SNAPSHOT_PREFIX = "openclaw-sqlite-readonly-v2-";
+export const SCHEMA_DISCOVERY_OWNERSHIP_FILENAME = "schema-discovery-ownership.json";
 const suffix = "(?:[A-Za-z0-9]{6}|[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12})$";
 const SQLITE_SNAPSHOT_LEGACY_MARKER = new RegExp(
   `^openclaw-sqlite-readonly-[1-9]\\d*-${suffix}`,
   "u",
 );
 const tokenMarker = new RegExp(`^${SQLITE_SNAPSHOT_PREFIX}${suffix}`, "u");
-// fs-safe stages publication beside the target using a lowercase randomUUID().
 const fsSafeTemporaryPayload =
   /^\.fs-safe-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.tmp$/u;
 export const SQLITE_SNAPSHOT_LEGACY_AGE_MS = 24 * 60 * 60 * 1000;
@@ -25,7 +25,7 @@ function releaseTokens(tokens: Iterable<SqliteStagingToken>): void {
   }
 }
 
-const isSqliteSnapshotStagingName = (name: string) =>
+export const isSqliteSnapshotStagingName = (name: string) =>
   SQLITE_SNAPSHOT_LEGACY_MARKER.test(name) || tokenMarker.test(name);
 
 export function acquireSqliteSnapshotToken(
@@ -37,15 +37,12 @@ export function acquireSqliteSnapshotToken(
   });
 }
 
-/** Hold every nested lifetime before selecting payload; a parent lock alone cannot fence children. */
 export function beginSqliteSnapshotRetirement(
   directory: string,
   options: { token?: SqliteStagingToken; cutoff?: number; allowLegacy?: boolean } = {},
 ) {
   const tokens: SqliteStagingToken[] = [];
   const payload: string[] = [];
-  // Keep the registered creator retryable after failed EXCLUSIVE admission;
-  // newly acquired handles instead belong to this retirement's release custody.
   const release = () => releaseTokens(tokens.filter((token) => token !== options.token));
   if (!fs.existsSync(directory)) {
     options.token?.();
@@ -65,8 +62,6 @@ export function beginSqliteSnapshotRetirement(
     if (!layout && options.allowLegacy === false && !tokenMarker.test(path.basename(current))) {
       throw new Error("Legacy or unrecognized snapshot requires offline operator cleanup");
     }
-    // Owned cleanup follows joined work; abandoned legacy workers instead retain
-    // their full grace period, even below a current-generation parent.
     const cutoff =
       options.cutoff !== undefined && legacy
         ? Math.min(inheritedCutoff, Date.now() - SQLITE_SNAPSHOT_LEGACY_AGE_MS)
@@ -74,7 +69,6 @@ export function beginSqliteSnapshotRetirement(
     const recentActivityMessage = legacy
       ? "Legacy snapshot contains activity newer than 24 hours"
       : "Snapshot contains activity within the reclamation grace period";
-    // A young directory cannot become eligible by inspecting children or acquiring custody.
     if (stat.mtimeMs >= cutoff) {
       throw new Error(recentActivityMessage);
     }
@@ -131,6 +125,7 @@ export function beginSqliteSnapshotRetirement(
               (/^(?:first|database\.sqlite(?:\.partial)?(?:-wal|-shm|-journal)?)$/u.test(
                 entry.name,
               ) ||
+                entry.name === SCHEMA_DISCOVERY_OWNERSHIP_FILENAME ||
                 fsSafeTemporaryPayload.test(entry.name) ||
                 /^inspection-result-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.json$/u.test(
                   entry.name,
@@ -156,7 +151,6 @@ export function beginSqliteSnapshotRetirement(
       payload,
       release,
       retire: () => {
-        // Publish retirement before closing the controls and removing their directory.
         for (const token of tokens) {
           token(true);
         }
