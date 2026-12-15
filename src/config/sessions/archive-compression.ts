@@ -67,6 +67,12 @@ export function openSessionArchiveDecodedStream(filePath: string): Readable {
   );
 }
 
+export function sessionArchiveCachePrefix(filePath: string): string | undefined {
+  return path.basename(path.dirname(filePath)) === "session-archive-read-cache"
+    ? /^([a-f0-9]{32}-)\d+--?\d+\.jsonl$/.exec(path.basename(filePath))?.[1]
+    : undefined;
+}
+
 export function resolveSessionArchiveReadPathPrefix(filePath: string, cacheDir?: string): string {
   const pathKey = createHash("sha256").update(filePath).digest("hex").slice(0, 32);
   return path.join(

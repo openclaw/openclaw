@@ -1,6 +1,6 @@
-import path from "node:path";
 import {
   resolveSessionArchiveReadPathPrefix,
+  sessionArchiveCachePrefix,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
 } from "../config/sessions/archive-compression.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
@@ -47,29 +47,30 @@ export function createUsageCostRollupPruner(send: (rows: PruneRows) => Promise<v
 }
 
 export function createSupersededArchiveKeyResolver(
-  sources: Iterable<readonly [string, Pick<UsageCostTranscriptFile, "kind" | "sourcePath">]>,
+  sources: Iterable<
+    readonly [string, Pick<UsageCostTranscriptFile, "kind" | "sourcePath"> & { aliases?: string[] }]
+  >,
 ) {
   const currentKeys = new Map<string, string>();
   for (const [key, file] of sources) {
-    if (file.kind === "jsonl" && file.sourcePath !== key) {
+    if (file.kind !== "jsonl") {
+      continue;
+    }
+    for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
+      if (sourcePath === key) {
+        continue;
+      }
       currentKeys.set(
-        file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-          ? resolveSessionArchiveReadPathPrefix(file.sourcePath, ".")
-          : file.sourcePath,
+        sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
+          ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
+          : sourcePath,
         key,
       );
     }
   }
-  if (!currentKeys.size) {
-    return undefined;
-  }
-  return (key: string) => {
-    if (path.basename(path.dirname(key)) !== "session-archive-read-cache") {
-      return currentKeys.get(key);
-    }
-    const name = path.basename(key);
-    return currentKeys.get(name.slice(0, name.indexOf("-") + 1));
-  };
+  return currentKeys.size
+    ? (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key)
+    : undefined;
 }
 
 type RollupBody = { blob: Uint8Array | null };

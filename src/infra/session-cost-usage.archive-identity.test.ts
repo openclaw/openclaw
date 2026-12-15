@@ -35,6 +35,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import type { UsageTablesDatabase } from "../state/openclaw-agent-session-usage-schema.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
@@ -640,10 +641,7 @@ describe("usage archive identity", () => {
     await fs.writeFile(primary, serialize(manager));
     const keys = () => readRollups("main").map((row) => row.key);
     await expectTotal("main", 46);
-    for (const sessionFiles of [
-      [primary, sessionFile],
-      [sessionFile, primary],
-    ]) {
+    for (const sessionFiles of [[primary, sessionFile], [sessionFile, primary], [sessionFile]]) {
       await refreshCostUsageCacheForAgent({ ...main, sessionFiles });
       expect(
         await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
@@ -674,10 +672,26 @@ describe("usage archive identity", () => {
     }
   });
 
-  it.each([false, true])(
-    "migrates previous-root usage only after recovery (corrupt: %s)",
-    async (corrupt) => {
-      const { sessionFile, sessionId } = await archiveFixture();
+  it("keeps real transcripts in a configured store named like the archive cache", async () => {
+    const directory = state.statePath("session-archive-read-cache");
+    const storePath = path.join(directory, "sessions.json");
+    const file = path.join(directory, "chat.jsonl");
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(file, serialize(transcript()));
+    await fs.writeFile(
+      resolveSessionArchiveReadPath(file + ".zst", { size: 12, mtimeMs: 34 }, directory),
+      serialize(transcript(99)),
+    );
+    const scoped = { ...config, session: { store: storePath } };
+    await expectTotal("main", 17, scoped);
+    await refreshCostUsageCacheForAgent({ ...main, config: scoped, sessionFiles: [file] });
+    expect(readRollups("main").map((row) => row.key)).toEqual([file]);
+  });
+
+  it.each(["readable", "corrupt", "live"])(
+    "migrates previous-root usage only after recovery (%s)",
+    async (scenario) => {
+      const { manager, sessionFile, sessionId } = await archiveFixture();
       await expectTotal("main", 17);
       const original = expectDefined(readRollups("main")[0], "seed rollup").key;
       const legacy = resolveSessionArchiveReadPath(
@@ -687,7 +701,7 @@ describe("usage archive identity", () => {
       );
       const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
       const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-      const sql = getNodeSqliteKysely<DB>(db);
+      const sql = getNodeSqliteKysely<UsageTablesDatabase>(db);
       const sources = () =>
         executeSqliteQuerySync(db, sql.selectFrom("session_usage_sources").select("rollup_key"))
           .rows;
@@ -711,16 +725,21 @@ describe("usage archive identity", () => {
           .where("rollup_key", "=", original),
       );
       expect(sources()).toEqual([{ rollup_key: legacy }]);
-      if (corrupt) {
+      if (scenario === "corrupt") {
         await fs.writeFile(sessionFile, "not a zstd frame");
+      } else if (scenario === "live") {
+        manager.appendMessage(assistant(29));
+        await fs.writeFile(primary, serialize(manager));
+        await fs.utimes(primary, new Date(archiveTime), new Date(archiveTime));
       }
+      const totalTokens = scenario === "live" ? 46 : 17;
       for (let pass = 0; pass < 2; pass++) {
         await refreshCostUsageCacheForAgent({ ...main, startMs: Date.now() });
         expect(sources()).toEqual([{ rollup_key: primary }]);
         expect(readRollups("main").map((row) => row.key)).toEqual([primary]);
         expect(
           await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
-        ).toMatchObject({ totals: { totalTokens: 17, totalCost: 0.017 } });
+        ).toMatchObject({ totals: { totalTokens, totalCost: totalTokens / 1000 } });
       }
     },
   );
