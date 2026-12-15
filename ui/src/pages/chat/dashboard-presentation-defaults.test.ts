@@ -615,9 +615,14 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     });
   });
 
-  it.each([false, true])(
-    "clears only the matching rejected save on successful retry (unrelated error=%s)",
-    async (unrelated) => {
+  it.each([
+    { revisited: false, unrelated: false },
+    { revisited: false, unrelated: true },
+    { revisited: true, unrelated: false },
+    { revisited: true, unrelated: true },
+  ])(
+    "clears only the matching rejected save on successful retry (revisited=$revisited, unrelated=$unrelated)",
+    async ({ revisited, unrelated }) => {
       const h = createDashboardHarness();
       expandDashboard(h, { dashboardPresentation: "personal" });
       const before = structuredClone(h.saved());
@@ -645,6 +650,12 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       expect(patch).toHaveBeenCalledTimes(1);
       expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
 
+      if (revisited) {
+        const previousOwner = h.pane.headerOutcomeOwner;
+        h.revisit();
+        expect(h.pane.headerOutcomeOwner).not.toBe(previousOwner);
+        expect(h.state.lastErrorDetail).toBe(error);
+      }
       const next = pendingSave(h);
       const retry = await h.header();
       expect(retry.querySelector(defaultAction)?.getAttribute("aria-disabled")).not.toBe("true");
@@ -693,6 +704,9 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     vi.spyOn(h.sessions, "patch").mockResolvedValueOnce(null);
     await h.pane.saveDashboardDefault(session(), "main");
     expect(h.state.lastError).toBe(t("chat.sidePanel.defaultSaveError"));
+    const retry = (await h.header()).querySelector<HTMLButtonElement>(defaultAction);
+    expect(retry?.textContent).toContain(t("chat.sidePanel.useViewAsDefault"));
+    expect(retry?.disabled).toBe(false);
     expect(showToast).not.toHaveBeenCalled();
   });
 

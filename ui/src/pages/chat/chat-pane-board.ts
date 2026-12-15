@@ -150,7 +150,13 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       return;
     }
     const operation = { owner: this.dashboardDefaultWriteOwner };
-    const noticeKey = JSON.stringify([operation.owner, row.sessionId, presentation]);
+    const noticeKey = JSON.stringify([
+      scope.generation,
+      row.key,
+      row.sessionId,
+      agentId,
+      presentation,
+    ]);
     this.dashboardPresentation.defaultWrite = operation;
     const isCurrent = () =>
       this.ownsHeaderOutcomeScope(scope) &&
