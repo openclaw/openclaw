@@ -292,6 +292,7 @@ const noticeExposureCases = [
   "CLI dispatch read",
   "CLI process read",
   "CLI argv refusal",
+  "CLI argv restore failure",
   "CLI argv read",
 ] as const;
 it.for(noticeExposureCases)(
@@ -322,8 +323,9 @@ it.for(noticeExposureCases)(
         authorizedOnlyInterruption ||
         mixedInterruption;
       const terminalHook = phase === "CLI terminal hook read";
-      const argv = phase === "CLI argv read" || phase === "CLI argv refusal";
-      const missing = terminalHook || phase === "CLI argv refusal";
+      const argv = phase.startsWith("CLI argv");
+      const restoreFailure = phase === "CLI argv restore failure";
+      const missing = terminalHook || phase === "CLI argv refusal" || restoreFailure;
       const nativeProcess =
         phase === "CLI process read" ||
         argv ||
@@ -407,7 +409,8 @@ it.for(noticeExposureCases)(
         updatedAt: Date.now(),
         permissionMode: "full",
       });
-      const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
+      const warn = vi.fn();
+      const adapter = createGatewayCronTargetResolver(state.env, { warn });
       let now = Date.now();
       const deps = cronTestDeps({
         storePath: state.statePath("cron", "jobs.json"),
@@ -429,7 +432,10 @@ it.for(noticeExposureCases)(
         }),
       );
       const text = "Import finished";
-      await adapter.deferSessionEvent(text, job, undefined, () => {}, job.state.nextRunAtMs!);
+      const texts = restoreFailure ? [text, "Report ready"] : [text];
+      for (const notice of texts) {
+        await adapter.deferSessionEvent(notice, job, undefined, () => {}, job.state.nextRunAtMs!);
+      }
       const edited =
         phase === "CLI argv refusal"
           ? job
@@ -437,6 +443,14 @@ it.for(noticeExposureCases)(
       now = edited.state.nextRunAtMs!;
       edited.state.runningAtMs = now;
       await adapter.restoreDeferredSessionEvents(edited);
+      if (restoreFailure) {
+        const db = openOpenClawStateDatabase().db;
+        db.exec(`CREATE TRIGGER refuse_second_restore BEFORE INSERT ON plugin_state_entries
+          WHEN NEW.plugin_id = 'core:cron-deferred-notices'
+            AND json_extract(NEW.value_json, '$.text') = 'Report ready'
+            AND json_type(NEW.value_json, '$.custody.transportAtMs') IS NULL
+          BEGIN SELECT RAISE(ABORT, 'second restore refused'); END`);
+      }
       const read = phase.endsWith("read");
       if (phase !== "before staging") {
         const runCli = cliRunner.runCliAgent;
@@ -448,7 +462,10 @@ it.for(noticeExposureCases)(
             return runCli(params);
           });
         }
-        using exposure = vi.spyOn(pluginState, "deletePluginStateKeys");
+        using exposure =
+          phase === "CLI process handoff failure" || phase === "CLI handoff failure"
+            ? vi.spyOn(pluginState, "patchCorePluginStateEntries")
+            : vi.spyOn(pluginState, "deletePluginStateKeys");
         using drain = vi.spyOn(hostHookState, "drainPluginNextTurnInjectionContext");
         if (phase === "embedded queued context failure") {
           drain.mockRejectedValueOnce(new Error("Interrupted embedded preparation"));
@@ -692,9 +709,31 @@ it.for(noticeExposureCases)(
               expect(readers).toEqual([]);
             }
           } else {
-            if (phase === "CLI argv refusal") {
+            if (phase === "CLI argv refusal" || restoreFailure) {
               expect(outcome.status).toBe("error");
               expect(outcome.error).toContain("ENOENT");
+              if (restoreFailure) {
+                openOpenClawStateDatabase().db.exec("DROP TRIGGER refuse_second_restore");
+                expect(warn).toHaveBeenCalledWith(
+                  { jobId: job.id },
+                  expect.stringContaining("reservation"),
+                );
+                applyJobResult(
+                  createCronServiceState(deps),
+                  edited,
+                  {
+                    ...outcome,
+                    startedAt: now,
+                    endedAt: now + 1,
+                    errorReason: resolveCronRunErrorReason(
+                      outcome.error,
+                      outcome.provider,
+                      outcome.errorClassification,
+                    ),
+                  },
+                  { deferredNotifications: [] },
+                );
+              }
               expect
                 .soft(peekSystemEventEntries(scope.sessionKey).map((event) => event.text))
                 .toContain(text);
@@ -767,13 +806,15 @@ it.for(noticeExposureCases)(
         }
       }
       resetSystemEventsForTest();
-      markInterruptedStartupRun({
-        state: createCronServiceState(deps),
-        job: edited,
-        runningAtMs: now,
-        nowMs: now + 1,
-        restartRetryAtMs: now + 2,
-      });
+      if (!restoreFailure) {
+        markInterruptedStartupRun({
+          state: createCronServiceState(deps),
+          job: edited,
+          runningAtMs: now,
+          nowMs: now + 1,
+          restartRetryAtMs: now + 2,
+        });
+      }
       const recovered = await cron.update(job.id, { state: edited.state });
       const retry = read ? await cron.update(job.id, { schedule }) : recovered;
       retry.state.runningAtMs = retry.state.nextRunAtMs!;
@@ -792,7 +833,7 @@ it.for(noticeExposureCases)(
         await restored.deferSessionEvent("Next import", retry, undefined, () => {}, next!);
       }
       notices.start();
-      expect(notices.events.map((event) => event.text)).toEqual(read ? [] : [text]);
+      expect(notices.events.map((event) => event.text)).toEqual(read ? [] : texts);
       if (next !== undefined) {
         const later = await prepareAutomationSystemEvents(scope.sessionKey, retry, next);
         later.start();

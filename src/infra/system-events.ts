@@ -97,8 +97,12 @@ type AutomationNoticeOwner = {
   durableKey?: string;
   restored?: boolean;
   handoff?: {
-    remove: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
-    restore: (assertCurrent: () => void) => Promise<unknown>;
+    prepare: (
+      keys: readonly string[],
+      assertCurrent: () => void,
+      transportAtMs?: number,
+    ) => Promise<void>;
+    restore: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
   };
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
@@ -640,13 +644,8 @@ export async function prepareAutomationSystemEvents(
       : [];
   });
   const first = pending[0];
-  let awaitingSubmission = false;
+  let awaitingSubmission: string[] | undefined;
   const settleStarted = () => {
-    if (awaitingSubmission) {
-      for (const { event } of pending) {
-        receiptSettlements.delete(event);
-      }
-    }
     for (const event of selected) {
       const owner = turnOwners.get(event);
       if (owner) {
@@ -665,12 +664,14 @@ export async function prepareAutomationSystemEvents(
             if (pending.some((notice) => notice.receiver !== first.receiver)) {
               throw new Error("Scheduled notices belong to different inboxes");
             }
-            await first.handoff.remove(
-              pending.map((notice) => notice.key),
+            const keys = pending.map((notice) => notice.key);
+            await first.handoff.prepare(
+              keys,
               assertOccurrenceCurrent,
+              source === "transport" ? runAtMs : undefined,
             );
             if (source === "transport") {
-              awaitingSubmission = true;
+              awaitingSubmission = keys;
               return;
             }
             const exposed = pending.map((notice) => notice.event);
@@ -679,10 +680,8 @@ export async function prepareAutomationSystemEvents(
           }
         : undefined,
     async restoreUnsubmitted() {
-      if (awaitingSubmission) {
-        for (const { handoff } of pending) {
-          await handoff.restore(assertCurrent);
-        }
+      if (first && awaitingSubmission) {
+        await first.handoff.restore(awaitingSubmission, assertCurrent);
       }
     },
     assertCurrent,

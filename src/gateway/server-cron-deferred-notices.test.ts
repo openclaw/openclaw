@@ -373,6 +373,7 @@ it.each([
   "first main",
   "overlap",
   "handed off",
+  "transport pending",
   "batch refused",
 ] as const)(
   "retries a queued one-shot webhook after interruption only before handoff (%s)",
@@ -425,7 +426,10 @@ it.each([
           db.exec("DROP TRIGGER refuse_second_notice");
         }
       } else {
-        await notices.markExposure!(notices.assertCurrent);
+        await notices.markExposure!(
+          notices.assertCurrent,
+          handoff === "transport pending" ? "transport" : undefined,
+        );
       }
       notices.release();
     }
@@ -438,7 +442,7 @@ it.each([
       restartRetryAtMs: due + 3,
     });
     expect(await occurrenceNotices(job, job.state.nextRunAtMs!)).toEqual(
-      handoff === "handed off" ? [] : texts,
+      handoff === "handed off" || handoff === "transport pending" ? [] : texts,
     );
   },
 );

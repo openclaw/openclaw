@@ -424,7 +424,7 @@ describe("scheduled session prompts", () => {
 });
 
 describe("scheduled session execution custody", () => {
-  it("restores an undispatched notice when the node times out before deletion is acknowledged", async ({
+  it("restores an undispatched notice when the node times out before reservation is acknowledged", async ({
     onTestFinished,
   }) => {
     const params = input();
@@ -441,13 +441,13 @@ describe("scheduled session execution custody", () => {
         durableKey,
         assertCurrent: params.assertCurrent,
         handoff: {
-          async remove(keys) {
+          async prepare(keys) {
             for (const key of keys) {
               inbox.delete(key);
             }
             await terminal.promise;
           },
-          async restore(assertCurrent) {
+          async restore(_keys, assertCurrent) {
             assertCurrent();
             inbox.add(durableKey);
           },

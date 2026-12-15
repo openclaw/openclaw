@@ -50,7 +50,10 @@ import {
   withdrawAutomationSystemEvents,
 } from "../infra/system-events.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
-import { deletePluginStateKeys } from "../plugin-state/plugin-state-operation.js";
+import {
+  deletePluginStateKeys,
+  patchCorePluginStateEntries,
+} from "../plugin-state/plugin-state-operation.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -77,7 +80,7 @@ type Notice = {
   revision?: string;
   conversation: string;
   custody?:
-    | { kind: "scheduled"; pendingHandoff?: true }
+    | { kind: "scheduled"; pendingHandoff?: true; transportAtMs?: number }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
     | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
@@ -105,7 +108,7 @@ function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
     notice.custody?.kind === "scheduled" &&
     job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
     (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs &&
-    !notice.custody.pendingHandoff
+    (!notice.custody.pendingHandoff || notice.custody.transportAtMs === job.state.lastRunAtMs)
   );
 }
 
@@ -487,6 +490,25 @@ export function createGatewayCronTargetResolver(
           throw new Error("The reserved conversation changed. Submit the event again.");
         }
         const conversation = conversationFor(job, target, generation);
+        const setTransportReservation = (
+          keys: readonly string[],
+          assertCurrent: () => void,
+          transportAtMs?: number,
+        ) =>
+          turns.enqueue(key, () =>
+            patchCorePluginStateEntries<Notice>(
+              store,
+              keys,
+              {
+                custody: {
+                  kind: "scheduled",
+                  pendingHandoff: true,
+                  ...(transportAtMs !== undefined && { transportAtMs }),
+                },
+              },
+              assertCurrent,
+            ),
+          );
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
           const paced = incoming?.pacedNoticeIds;
@@ -504,14 +526,19 @@ export function createGatewayCronTargetResolver(
               handoff:
                 notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
                   ? {
-                      remove: (keys, assertCurrent) =>
-                        turns.enqueue(key, () =>
-                          deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
-                        ),
-                      restore: (assertCurrent) =>
-                        turns.enqueue(key, () =>
-                          store.withCurrent({ assertCurrent }).registerIfAbsent(id, notice),
-                        ),
+                      prepare: (keys, assertCurrent, transportAtMs) =>
+                        transportAtMs === undefined
+                          ? turns.enqueue(key, () =>
+                              deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
+                            )
+                          : setTransportReservation(keys, assertCurrent, transportAtMs),
+                      restore: (keys, assertCurrent) =>
+                        setTransportReservation(keys, assertCurrent).catch(() => {
+                          log.warn(
+                            { jobId: job.id },
+                            "cron: could not clear the notice transport reservation",
+                          );
+                        }),
                     }
                   : undefined,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
