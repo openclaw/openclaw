@@ -13,6 +13,7 @@ import { listAgentIds, resolveAgentDir, resolveDefaultAgentId } from "../agents/
 import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { readPersistedSharedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   coerceSecretRef,
@@ -36,6 +37,7 @@ import {
   type ConfigureCandidate,
 } from "./configure-plan.js";
 import { getSkippedExecRefStaticError } from "./exec-resolution-policy.js";
+import { assertAuthProfileProviderMatches } from "./plan.js";
 import { getProviderEnvVarsCore } from "./provider-env-vars.js";
 import { listSecretProviderIntegrationPresets } from "./provider-integrations.js";
 import {
@@ -276,7 +278,10 @@ function countSharedAuthProfilePlaintext(env: NodeJS.ProcessEnv): number {
   return plaintext;
 }
 
-async function promptNewAuthProfileCandidate(agentId: string): Promise<ConfigureCandidate> {
+async function promptNewAuthProfileCandidate(
+  agentId: string,
+  store: AuthProfileStore,
+): Promise<ConfigureCandidate> {
   const profileId = await promptRequiredText({
     message: "Auth profile id",
     validate: (value) =>
@@ -294,6 +299,7 @@ async function promptNewAuthProfileCandidate(agentId: string): Promise<Configure
   );
 
   const provider = await promptRequiredText({ message: "Provider id" });
+  assertAuthProfileProviderMatches(profileId, store.profiles[profileId]?.provider, provider);
 
   const field = credentialType === "token" ? "token" : "key";
   return {
@@ -745,7 +751,7 @@ export async function runSecretsConfigureInteractive(
         break;
       }
       if (candidate === "__create_auth_profile__") {
-        const createdCandidate = await promptNewAuthProfileCandidate(configureAgentId);
+        const createdCandidate = await promptNewAuthProfileCandidate(configureAgentId, authStore);
         const key = configureCandidateKey(createdCandidate);
         const existingIndex = candidates.findIndex((entry) => configureCandidateKey(entry) === key);
         if (existingIndex >= 0) {
@@ -773,9 +779,12 @@ export async function runSecretsConfigureInteractive(
         provider && candidate.type === "auth-profiles.api_key.key"
           ? snapshot.resolved.models?.providers?.[provider]
           : undefined;
+      const modelPath = `models.providers.${provider}.apiKey`;
       const modelRef =
         model && (model.auth === undefined || model.auth === "api-key")
-          ? coerceSecretRef(model.apiKey, stagedConfig.secrets?.defaults)
+          ? (selectedByPath.get(
+              configureCandidateKey({ configFile: "openclaw.json", path: modelPath }),
+            )?.ref ?? coerceSecretRef(model.apiKey, stagedConfig.secrets?.defaults))
           : null;
       const choice = assertNoCancel(
         await select<SecretRefSource | SecretRef>({
@@ -785,7 +794,7 @@ export async function runSecretsConfigureInteractive(
                 ...sourceChoices,
                 {
                   value: modelRef,
-                  label: terminalText`Reuse models.providers.${provider}.apiKey reference`,
+                  label: terminalText`Reuse ${modelPath} reference`,
                 },
               ]
             : sourceChoices,

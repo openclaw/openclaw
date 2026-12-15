@@ -45,6 +45,7 @@ import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js"
 import {
   type SecretsApplyPlan,
   type SecretsPlanTarget,
+  assertAuthProfileProviderMatches,
   normalizeSecretsPlanOptions,
   resolveValidatedPlanTarget,
 } from "./plan.js";
@@ -541,6 +542,11 @@ function ensureAuthProfileContainer(params: {
   const current = getPath(params.store, profilePathSegments);
   const expectedType = params.resolved.entry.authProfileType;
   if (isRecord(current)) {
+    assertAuthProfileProviderMatches(
+      profileId,
+      current.provider,
+      params.target.authProfileProvider,
+    );
     if (expectedType && typeof current.type === "string" && current.type !== expectedType) {
       throw new Error(
         `Auth profile "${profileId}" type mismatch for ${params.target.path}: expected "${expectedType}", got "${current.type}".`,

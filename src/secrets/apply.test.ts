@@ -963,6 +963,15 @@ describe("secrets apply", () => {
     },
   );
 
+  it("rejects a plan for another provider without changing the existing profile", async () => {
+    const profiles = { work: apiKey("original") };
+    await writeStore({ version: 1, profiles });
+    await expect(apply(targetPlan(createAuthTarget("main", "work", "mistral")))).rejects.toThrow(
+      "provider mismatch",
+    );
+    expect((await readAuthStore(fixture)).profiles).toEqual(profiles);
+  });
+
   it("preserves unrelated oauth profiles while applying auth-profile key ref targets", async () => {
     const profiles = {
       "openai:static": apiKey("sk-openai-static"), // pragma: allowlist secret

@@ -4,6 +4,8 @@ import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test
 
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
+  text: vi.fn(),
+  confirm: vi.fn(),
   io: vi.fn(),
   auth: vi.fn(),
   plugins: vi.fn(),
@@ -13,9 +15,9 @@ const tempDirs: string[] = [];
 afterEach(() => cleanupTempDirs(tempDirs));
 
 vi.mock("@clack/prompts", () => ({
-  confirm: vi.fn(),
+  confirm: mocks.confirm,
   select: mocks.select,
-  text: vi.fn(),
+  text: mocks.text,
   log: { warn: vi.fn() },
 }));
 
@@ -77,14 +79,22 @@ it("adds a plugin preset provider through providers-only configure", async () =>
   expect(mocks.auth).not.toHaveBeenCalled();
 });
 
+function selectField(path: string) {
+  mocks.select.mockImplementationOnce(
+    ({ options }) =>
+      options.find(({ value }: { value: { path?: string } }) => value.path === path).value,
+  );
+}
+
 it.each([
   { provider: "mistral", auth: "api-key", literal: false, offered: true },
+  { provider: "mistral", auth: "api-key", literal: false, offered: true, pending: true },
   { provider: "other", auth: "api-key", literal: false, offered: false },
   { provider: "mistral", auth: "oauth", literal: false, offered: false },
   { provider: "mistral", auth: "api-key", literal: true, offered: false },
 ])(
   "offers a matching Models reference only for API keys: %o",
-  async ({ provider, auth, literal, offered }) => {
+  async ({ provider, auth, literal, offered, pending }) => {
     const ref = { source: "env", provider: "default", id: "TEST_MODEL_KEY" };
     const config = {
       models: { providers: { mistral: { auth, apiKey: literal ? "literal" : ref } } },
@@ -98,12 +108,14 @@ it.each([
       version: 1,
       profiles: { work: { type: "api_key", provider, key: "old" } },
     });
-    mocks.select.mockImplementationOnce(
-      ({ options }) =>
-        options.find(
-          ({ value }: { value: { path?: string } }) => value.path === "profiles.work.key",
-        ).value,
-    );
+    const next = { ...ref, id: "TEST_NEW_KEY" };
+    if (pending) {
+      selectField("models.providers.mistral.apiKey");
+      mocks.select.mockResolvedValueOnce("env");
+      mocks.text.mockResolvedValueOnce(next.provider).mockResolvedValueOnce(next.id);
+      mocks.confirm.mockResolvedValueOnce(true);
+    }
+    selectField("profiles.work.key");
     mocks.select.mockImplementationOnce(({ options }) => {
       const reuse = options.find(({ label }: { label: string }) =>
         label.includes("models.providers.mistral.apiKey"),
@@ -111,18 +123,41 @@ it.each([
       expect(Boolean(reuse)).toBe(offered);
       return reuse?.value ?? Symbol("cancel");
     });
-    vi.stubEnv("TEST_MODEL_KEY", "synthetic");
+    vi.stubEnv(ref.id, "synthetic");
+    vi.stubEnv(next.id, "new");
     try {
       const result = runSecretsConfigureInteractive({ skipProviderSetup: true });
       if (!offered) {
         await expect(result).rejects.toThrow("Secrets configure cancelled");
         return;
       }
-      await expect(result).resolves.toMatchObject({
-        plan: { targets: [{ path: "profiles.work.key", ref }] },
-      });
+      const { plan } = await result;
+      expect(plan.targets).toMatchObject(
+        pending
+          ? [
+              { path: "models.providers.mistral.apiKey", ref: next },
+              { path: "profiles.work.key", ref: next },
+            ]
+          : [{ path: "profiles.work.key", ref }],
+      );
     } finally {
       vi.unstubAllEnvs();
     }
   },
 );
+
+it("rejects a provider change when creating a mapping for a stored profile", async () => {
+  mocks.auth.mockReturnValue({
+    version: 1,
+    profiles: { work: { type: "api_key", provider: "other", key: "old" } },
+  });
+  mocks.select
+    .mockResolvedValueOnce("__create_auth_profile__")
+    .mockResolvedValueOnce("api_key")
+    .mockResolvedValue(Symbol("cancel"));
+  mocks.text.mockResolvedValueOnce("work").mockResolvedValueOnce("mistral");
+  await expect(runSecretsConfigureInteractive({ skipProviderSetup: true })).rejects.toThrow(
+    "provider mismatch",
+  );
+  expect(mocks.apply).not.toHaveBeenCalled();
+});
