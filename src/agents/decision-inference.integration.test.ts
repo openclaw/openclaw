@@ -293,7 +293,7 @@ it.each([
     if (authScope === "plugin-route-fresh") {
       cfg.agents = {
         defaults: { ...cfg.agents?.defaults, modelProfile: "openclaw/base" },
-        entries: { main: { modelProfile: "auto" }, chat: { modelProfile: "openclaw/gpt-5" } },
+        entries: { main: { modelProfile: "auto" } },
       };
     }
     if (!pluginAuth) {
@@ -774,6 +774,13 @@ it.each([
           message: "Explicit profile does not apply",
           issues: ["openclaw/gpt-5:mismatch:task"],
         };
+        setRuntimeConfigSnapshot({
+          ...cfg,
+          agents: {
+            ...cfg.agents,
+            entries: { chat: { modelProfile: "openclaw/gpt-5" } },
+          },
+        });
         const tool = createDecisionTool("chat");
         await expect(
           tool!.execute("incompatible-profile", { contractVersion: 2, ...textBatch() }),
@@ -885,6 +892,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
     defaults: { ...cfg.agents?.defaults, modelProfile: "fixture/decision" },
     entries: {
       main: { modelProfile: "openclaw/base" },
+      sage: {},
       router: { decisionModel: `clawrouter/${routerModel}`, modelProfile: "auto" },
     },
   };
@@ -937,7 +945,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
   );
   await withEnvAsync(env, async () => {
     await harness.activateDecisionRegistry(cfg, { env });
-    const run = (agentId?: string, reasoning?: DecisionProviderContextV2["reasoning"]) =>
+    const run = (agentId: string, reasoning?: DecisionProviderContextV2["reasoning"]) =>
       evaluateDecisionV2(textBatch(), harness.decisionOptions({ agentId, reasoning }));
     const abstention = {
       status: "ok",
@@ -949,15 +957,15 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       .mockImplementation(
         decisionProfiles({ reasoning: "on" }, { provider: "levanto", modelId: "levanto-sage" }),
       );
-    await expect(run()).resolves.toMatchObject(abstention);
+    await expect(run("sage")).resolves.toMatchObject(abstention);
     expect(resolve.mock.results[0]?.value).toMatchObject({
       selection: { source: "defaults-explicit" },
       origins: {
         "/behavior/decision/reasoning": { profileId: "fixture/defaults", inherited: true },
       },
     });
-    await expect(run(undefined, "off")).resolves.toMatchObject(abstention);
-    await expect(run(undefined, "auto")).resolves.toMatchObject(abstention);
+    await expect(run("sage", "off")).resolves.toMatchObject(abstention);
+    await expect(run("sage", "auto")).resolves.toMatchObject(abstention);
     const body = {
       content: "synthetic evidence",
       question: { id: "q", kind: "yesno", instructions: "q" },

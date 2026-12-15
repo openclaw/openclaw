@@ -346,8 +346,8 @@ export async function executePreparedDecision(params: {
       const reasoning = params.resolveReasoning({
         config: prepared.config,
         canonicalModelId: row.id,
-        supportsRoute: (route) =>
-          supportsDecisionRoute(route, model, prepared.metadataSnapshot.owners),
+        supportsRoute: (requirements) =>
+          supportsDecisionRoute(requirements, model, prepared.metadataSnapshot.owners),
         supportsReasoning: (value) => supportsDecisionInput(decision, batch, value),
       });
       const offered = structuredClone(batch);
