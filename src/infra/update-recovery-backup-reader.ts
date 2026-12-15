@@ -184,6 +184,8 @@ export function captureScopes(env: NodeJS.ProcessEnv): Map<string, Set<string>> 
  */
 export type UpdateRecoveryCaptureFault = "foreign" | "unverified";
 
+export class UpdateRecoverySetupError extends Error {}
+
 class UpdateRecoveryCaptureFaultError extends Error {
   constructor(
     message: string,
@@ -626,7 +628,10 @@ export async function readUpdateRecoveryBackups(
         run = await readRun(manifest.runId);
       } catch (error) {
         // Offline SQLite maintenance has its own status wording and retry guidance.
-        if (error instanceof StateDatabaseOfflineMaintenanceError) {
+        if (
+          error instanceof StateDatabaseOfflineMaintenanceError ||
+          error instanceof UpdateRecoverySetupError
+        ) {
           throw error;
         }
         throw new UpdateRecoveryCaptureFaultError(

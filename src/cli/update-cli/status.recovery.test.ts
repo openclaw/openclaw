@@ -458,6 +458,16 @@ it("names the mismatched configuration when only the config path differs", async
   expect(set.message).toContain(otherConfig);
   expect(set.message).toContain("configuration");
 });
+it("keeps a configuration failure out of the ledger retry path", async () => {
+  const c = await capture();
+  await fs.writeFile(configPath, "{ not json");
+  await updateStatus({ json: true });
+  const [set] = result().recoverySets;
+  expect(set).toMatchObject({ directory: c.directory, status: "unreadable" });
+  expect(set.status).not.toBe("unverified");
+  expect(set.nextAction).not.toBe("openclaw update status");
+  expect(await text(c.manifestPath)).toBe(c.raw);
+});
 it("reports an unavailable ledger as transient and keeps the capture", async () => {
   const c = await capture();
   mocks.readRun.mockRejectedValue(new Error("selected state engine unavailable"));
