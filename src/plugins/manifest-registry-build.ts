@@ -147,8 +147,7 @@ function pushStandaloneFileStartupDiagnostic(params: {
     level: "warn",
     pluginId: sanitizeForLog(record.id),
     source: sanitizeForLog(record.manifestPath),
-    message:
-      "The manifest beside this plugin file does not set activation, so being enabled is no longer enough to start the plugin with the Gateway. Set activation.onStartup to true to start it with the Gateway, or to false to load it only when a trigger its manifest declares needs it. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference",
+    message: `Plugin file "${sanitizeForLog(record.id)}" has a manifest without activation, so it no longer gets the implicit activation.onStartup: true that a plugin file without a manifest gets; triggers its manifest declares can still start it. Set activation.onStartup to true to start it with the Gateway, or to false to rely on those triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
   });
 }
 

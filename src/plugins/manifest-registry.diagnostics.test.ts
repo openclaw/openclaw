@@ -159,7 +159,7 @@ it.each([
 });
 
 describe("standalone plugin file startup intent", () => {
-  const warning = "does not set activation";
+  const warning = 'Plugin file "tool-policy" has a manifest without activation';
   const enabled = { entries: { "tool-policy": { enabled: true } } };
 
   it.each([
