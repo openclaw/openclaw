@@ -34,7 +34,7 @@ vi.mock(import("./control-ui-public-session-card.js"), async (importOriginal) =>
     ...original,
     createPublicSessionCardRenderer: () => {
       const worker = original.createPublicSessionCardRenderer();
-      const render = worker.render;
+      const render = worker.render.bind(worker);
       worker.render = async (card) => {
         const png = await render(card);
         renderer.calls++;
