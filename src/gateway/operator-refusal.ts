@@ -182,11 +182,16 @@ export function readOperatorRefusalCause(
   error: string | undefined,
 ): OperatorRefusalCause | undefined {
   const text = error?.trim();
-  return text?.includes("I did not ")
-    ? (Object.keys(refusalCauses) as OperatorRefusalCause[]).find((cause) =>
-        text.endsWith(`. ${operatorRefusalGuidance(cause)}`),
+  return text?.startsWith("I did not ")
+    ? Object.keys(refusalCauses).find(
+        (cause): cause is OperatorRefusalCause =>
+          isOperatorRefusalCause(cause) && text.endsWith(`. ${operatorRefusalGuidance(cause)}`),
       )
     : undefined;
+}
+
+function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
+  return Object.hasOwn(refusalCauses, cause);
 }
 
 export function accessLossStopText(runs: number, name: string): string {

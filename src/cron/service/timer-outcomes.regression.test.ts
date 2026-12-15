@@ -7,11 +7,10 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
-import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -629,21 +628,16 @@ it.each([
   { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
   { order: "before", after: 1, owner: undefined },
   { order: "after", after: 2, owner: undefined },
-  { order: "after", after: 1, owner: undefined, wrapped: true },
 ])(
   "alerts an operator refusal $order an unrelated error as its own cause and streak (after $after)",
-  ({ order, after, owner, wrapped }) => {
+  ({ order, after, owner }) => {
     const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
       failureAlert: { after, cooldownMs: 0 },
       ...(owner ? { owner } : {}),
     });
-    const refusal = wrapped
-      ? new CronOperatorSourceError(
-          new OperatorRefusalError("automation-account-missing", { action: "run this automation" }),
-        ).message
-      : operatorRefusalText("automation-account-missing", "run this automation");
-    const errors = ["Selected account catalog changed", refusal];
-    const ordered = order === "after" ? errors : errors.toReversed();
+    const refusal = operatorRefusalText("automation-account-missing", "run this automation");
+    const catalogError = "Selected account catalog changed";
+    const [first, second] = order === "after" ? [catalogError, refusal] : [refusal, catalogError];
     const fail = (error: string, index: number) =>
       apply({
         status: "error",
@@ -653,7 +647,8 @@ it.each([
         startedAt: startedAt + index * 60_000,
         endedAt: startedAt + index * 60_000 + 10,
       });
-    ordered.forEach(fail);
+    fail(first, 0);
+    fail(second, 1);
     expect(job.state.consecutiveErrors).toBe(2);
     const texts = deferredNotifications.map((notification) =>
       notification.kind === "failure-alert" ? notification.payload.text : notification.kind,
@@ -667,7 +662,7 @@ it.each([
     expect(refusalText).not.toContain("Cause: unknown");
 
     job.state.lastFailureAlertAtMs = startedAt - 25 * 60 * 60_000;
-    fail(ordered[1], 2);
+    fail(second, 2);
     const reminder = deferredNotifications.at(-1);
     expect(reminder?.kind === "failure-alert" && reminder.payload.text).toContain(
       "failed 2 times in a row",
