@@ -1,5 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
-import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { createHash } from "node:crypto";
 import { NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { computeBackoff, sleepWithAbort } from "../../infra/backoff.js";
@@ -32,33 +31,13 @@ import {
   WORKER_ADMISSION_DEADLINE_MS,
 } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import { measureWorkerProcessTurnBytes } from "../../worker/worker-process-protocol.js";
-import { buildNodeInvokeRequest, serializeNodeEvent } from "../node-invoke-request.js";
 import type {
   NodeWorkerSupervisorNodeProof,
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
-import {
-  WorkerRunnerCapacityError,
-  WorkerRunnerUnavailableError,
-  type WorkerTurnProcessResult,
-} from "./tunnel-contract.js";
+import { WorkerRunnerCapacityError, WorkerRunnerUnavailableError } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
-
-export function nodeWorkerSpawnResultFromReceipt(
-  receipt: TerminalNodeWorkerSupervisorReceipt,
-): WorkerTurnProcessResult {
-  return {
-    ...(receipt.state === "interrupted" ? { nodeLoss: new WorkerNodeLostError() } : {}),
-    stdout: receipt.state === "completed" ? receipt.resultJson : "",
-    stderr: receipt.state === "completed" ? "" : receipt.errorText,
-    code: receipt.state === "completed" ? 0 : 1,
-    signal: null,
-    killed: receipt.state === "cancelled" || receipt.state === "interrupted",
-    termination: "exit",
-  };
-}
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const DEFAULT_POLL_INTERVAL_MS = 250;
@@ -137,33 +116,6 @@ function rearmNodeWorkerLaunchInput(
       assignment: { ...input.descriptor.assignment, turnId: launchId },
     },
   };
-}
-
-export function measureNodeWorkerLaunchBytes(nodeId: string, input: NodeWorkerLaunchInput): number {
-  const measured = input.descriptor.admission.handshake.protocolFeatures.includes(
-    NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
-  )
-    ? { ...input, idleRetention: true as const }
-    : input;
-  return Math.max(
-    ...[measured, rearmNodeWorkerLaunchInput(measured, 1)].flatMap((attempt) => [
-      Buffer.byteLength(
-        serializeNodeEvent(
-          "node.invoke.request",
-          buildNodeInvokeRequest({
-            id: randomUUID(),
-            nodeId,
-            command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
-            params: attempt,
-            timeoutMs: MAX_TIMER_TIMEOUT_MS,
-            idempotencyKey: attempt.launchId,
-          }),
-        ),
-        "utf8",
-      ),
-      measureWorkerProcessTurnBytes(attempt.descriptor, attempt.idleRetention),
-    ]),
-  );
 }
 
 function expectedIdentity(input: NodeWorkerLaunchInput): NodeWorkerSupervisorIdentity {

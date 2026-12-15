@@ -115,9 +115,7 @@ function workerTranscriptMessageFrameBytes(message: WorkerTranscriptMessage): nu
   }
 }
 
-export function projectWorkerProviderReplay<
-  TMessage extends WorkerTranscriptAssistantMessage,
->(params: {
+function projectWorkerProviderReplay<TMessage extends WorkerTranscriptAssistantMessage>(params: {
   message: TMessage;
   providerReplay: ProviderReplayState | undefined;
   purpose: WorkerMessageProjectionPurpose;

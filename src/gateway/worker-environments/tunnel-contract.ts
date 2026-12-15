@@ -6,7 +6,6 @@ import type {
   NodeWorkerWorkspaceProcessInput,
 } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
-import type { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import type {
   WorkerWorkspaceApplyResult,
   WorkerWorkspaceReconciliationJournalAdapter,
@@ -241,7 +240,5 @@ export type WorkerWorkspaceTunnelHandle = {
   ): Promise<WorkerWorkspaceReconcileResult>;
   stop(): Promise<void>;
 };
-
-export type WorkerTurnProcessResult = SpawnResult & { nodeLoss?: WorkerNodeLostError };
 
 export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle;

@@ -33,21 +33,6 @@ export const NODE_WORKSPACE_RESULT_VERSION = 2;
 export const NODE_WORKSPACE_GIT_INSPECTION_VERSION = 1;
 export const NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION = 1;
 
-const LEGACY_NODE_WORKER_LAUNCH_TOOL_NAMES = Object.freeze([
-  "read",
-  "write",
-  "edit",
-  "apply_patch",
-  "exec",
-  "process",
-  "browser",
-  "computer",
-  "skill_workshop",
-  "sessions_spawn",
-  "sessions_send",
-  "portal",
-]);
-
 export const NODE_RUNNER_UPDATE_REQUIRED_ISSUE = {
   code: "update-required",
   action: "update-and-reconnect",
@@ -176,12 +161,4 @@ export function resolveNodeWorkerExecutionIssue(
       workerHost.promptContext !== NODE_WORKER_PROMPT_CONTEXT_VERSION)
     ? NODE_RUNNER_UPDATE_REQUIRED_ISSUE
     : undefined;
-}
-
-export function resolveNodeWorkerLaunchToolNames(
-  workerHost: NodeWorkerHostDeclaration | undefined,
-): readonly string[] {
-  return (
-    (workerHost?.enabled && workerHost.launchToolNames) || LEGACY_NODE_WORKER_LAUNCH_TOOL_NAMES
-  );
 }

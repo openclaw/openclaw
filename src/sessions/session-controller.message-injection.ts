@@ -55,23 +55,6 @@ type ReplyOperationBackendAuthority = {
 };
 const replyOperationBackendAuthority = new WeakMap<object, ReplyOperationBackendAuthority>();
 
-/** Bind a native backend without Gateway tool registration to its reply operation's selected route. */
-export async function bindReplyOperationBackendToolAuthority(params: {
-  operation: ReplyOperation;
-  backend: object;
-  route: ReplyToolAuthorityRoute;
-  assertCurrent: () => void;
-}): Promise<void> {
-  const { operation } = params;
-  const fingerprint = await operation.bindToolAuthorityRouteAsync(params.route);
-  params.assertCurrent();
-  const route = operation.toolAuthorityRoute;
-  if (!route || operation.toolAuthorityFingerprint !== fingerprint) {
-    throw new Error("The reply route changed during preparation. Start a new turn to retry.");
-  }
-  replyOperationBackendAuthority.set(params.backend, { operation, route, fingerprint });
-}
-
 /** Steering authority source: CLI and route-bound native backends use the reply operation's own binding. */
 function usesReplyOperationToolAuthority(
   operation: ReplyOperation,

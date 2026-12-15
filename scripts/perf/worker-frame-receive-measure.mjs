@@ -14,7 +14,6 @@ const { values } = parseArgs({
     hello: { type: "string" },
     "baseline-supervisor": { type: "string" },
     "cpu-duty": { type: "string", default: "1" },
-    reconstruct: { type: "boolean", default: false },
     child: { type: "boolean", default: false },
   },
 });
@@ -69,87 +68,7 @@ if (duty < 1 && !values.child) {
   const source = (p) => pathToFileURL(path.resolve(p)).href;
   const baselineUrl = source("src/node-host/node-worker-supervisor.ts") + "?frameBaseline";
   assert(values["baseline-supervisor"]);
-  if (values.reconstruct) {
-    assert(!values.launch && !values.hello, "Choose captured frames or reconstruction");
-    fs.mkdirSync(process.env.OPENCLAW_STATE_DIR, { recursive: true });
-    values.launch = path.join(process.env.OPENCLAW_STATE_DIR, "launch.json");
-    values.hello = path.join(process.env.OPENCLAW_STATE_DIR, "hello.json");
-    const generator = fork(
-      path.resolve("scripts/perf/worker-launch-frame-measure.mjs"),
-      ["--frame-output", values.launch],
-      { stdio: ["ignore", "ignore", "inherit", "ipc"] },
-    );
-    assert.equal(
-      await new Promise((resolve, reject) => {
-        generator.once("error", reject);
-        generator.once("exit", resolve);
-      }),
-      0,
-    );
-    const { createOpenClawCodingToolsInternalAsync } = await import(
-      source("src/agents/agent-tools.async.ts")
-    );
-    const { projectAgentToolDefinition } = await import(
-      source("src/agents/prepared-tool-definition.ts")
-    );
-    const { prepareAgentToolSurfacePresentation } = await import(
-      source("src/agents/tool-surface-model-plan.ts")
-    );
-    const { prepareCoreToolPolicy } = await import(source("src/agents/prepared-tool-surface.ts"));
-    const { buildWorkerHello } = await import(
-      source("src/gateway/server/ws-connection/worker-connection-frames.ts")
-    );
-    const { WORKER_PROTOCOL_FEATURES } = await import(
-      source("packages/gateway-protocol/src/schema/worker-admission.ts")
-    );
-    const { createWorkerConnectionIdentity } = await import(
-      source("src/gateway/worker-environments/connection-identity.test-support.ts")
-    );
-    const config = {
-      plugins: { enabled: false },
-      tools: { exec: { host: "gateway", mode: "full" } },
-    };
-    const tools = await createOpenClawCodingToolsInternalAsync({
-      config,
-      workspaceDir: process.env.OPENCLAW_STATE_DIR,
-      agentId: "main",
-      sessionKey: "agent:main:frame-measure",
-      sessionId: "frame-measure",
-      wrapBeforeToolCallHook: false,
-      unverifiedExecutionPolicy: true,
-    });
-    const identity = createWorkerConnectionIdentity(null, {
-      sessionId: "synthetic-session",
-      runId: "synthetic-run",
-      protocolFeatures: WORKER_PROTOCOL_FEATURES,
-    });
-    fs.writeFileSync(
-      values.hello,
-      JSON.stringify({
-        type: "res",
-        id: "synthetic-hello",
-        ok: true,
-        payload: {
-          ...buildWorkerHello(identity),
-          toolSurface: {
-            generation: "synthetic-generation",
-            presentation: prepareAgentToolSurfacePresentation({
-              config: {},
-              toolsEnabled: true,
-              forceDirectMessageTool: false,
-            }),
-            policy: prepareCoreToolPolicy({ config: {} }),
-            tools: tools.map((tool, index) => ({
-              id: String(index),
-              execution: "gateway",
-              definition: { ...projectAgentToolDefinition(tool), outputSchema: tool.outputSchema },
-            })),
-          },
-        },
-      }),
-    );
-  }
-  assert(values.launch && values.hello, "Pass --launch and --hello or --reconstruct");
+  assert(values.launch && values.hello, "Pass --launch and --hello");
   const baseline = fs.readFileSync(values["baseline-supervisor"], "utf8");
   registerHooks({
     load(url, context, nextLoad) {
