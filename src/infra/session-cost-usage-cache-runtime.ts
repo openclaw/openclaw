@@ -605,7 +605,12 @@ export async function loadUsageOverviewSqlFromCache(params: {
       rebuildRows: [],
     });
   }
-  return { ...result, queued: usageCostRefreshQueueSize(prepared.location.databasePath) };
+  return {
+    ...result,
+    queued: params.page.creatorsOnly
+      ? result.staleSessionFiles.length
+      : usageCostRefreshQueueSize(prepared.location.databasePath),
+  };
 }
 
 export async function loadUsageLatencyFromCache(params: {

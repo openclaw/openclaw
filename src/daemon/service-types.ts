@@ -57,10 +57,7 @@ export type GatewayServiceInstallArgs = {
   definitionTransaction?: GatewayServiceDefinitionTransactionHooks;
 };
 
-export type GatewayServiceManageArgs = {
-  env: GatewayServiceEnv;
-  stdout: NodeJS.WritableStream;
-};
+export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "stdout" | "warn">;
 
 export type GatewayServiceControlArgs = {
   updateUserUnit?: SystemdUserUnitIdentity;
