@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { normalizeCloudRepo } from "../../../../src/config/cloud-worker-project-profiles.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
@@ -20,7 +20,6 @@ export function CloudWorkerRepositoryMachine(props: RepositoryMachineProps) {
 function RepositoryMachine(props: RepositoryMachineProps) {
   const [editing, setEditing] = createSignal(false, { ownedWrite: true });
   const editor = useCloudWorkerConfig(closeEditor);
-  onSettled(() => editor.dismissRefusals);
 
   function closeEditor() {
     editor.dismissRefusals();

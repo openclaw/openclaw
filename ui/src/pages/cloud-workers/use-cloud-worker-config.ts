@@ -6,31 +6,25 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { CloudWorkerConfigSave } from "./cloud-worker-config-save.ts";
 
-export function useCloudWorkerConfig(
-  reset: () => void,
-  onSnapshot?: () => void,
-  retireRefusalKey?: string,
-) {
+export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void) {
   const context = useApplication();
   const runtime = projectRuntimeConfig(context.runtimeConfig);
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const save = new CloudWorkerConfigSave(() => setRevision((value) => value + 1));
   let lifetime = Promise.withResolvers<void>();
-  function endPresentation() {
-    lifetime.resolve();
-    if (retireRefusalKey !== undefined) {
-      save.dismissRefusal(retireRefusalKey);
-    }
-  }
   function retirePresentation() {
-    endPresentation();
+    lifetime.resolve();
     lifetime = Promise.withResolvers<void>();
+  }
+  function resetPresentation() {
+    save.dismissRefusals();
+    reset();
   }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
     onIdentityChange: () => {
       save.update({ error: null, notice: null });
-      reset();
+      resetPresentation();
     },
     onSnapshot: ({ snapshot }) => {
       if (
@@ -40,7 +34,7 @@ export function useCloudWorkerConfig(
         gateway.invalidate();
         retirePresentation();
         save.update({ busy: false, error: null, notice: null });
-        reset();
+        resetPresentation();
       }
       onSnapshot?.();
     },
@@ -60,7 +54,8 @@ export function useCloudWorkerConfig(
     });
     return () => {
       stop();
-      endPresentation();
+      lifetime.resolve();
+      save.dismissRefusals();
     };
   });
   const presentationLifetime = createMemo(() => {

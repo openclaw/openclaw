@@ -92,6 +92,39 @@ describe("Cloud environments", () => {
     },
   );
 
+  it("keeps a settled pool refusal on reconnect but retires it on connection replacement", async () => {
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request, client, harness, runtimeConfig } = mountTestPage(methods, {
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    change(input(page, "Pool limit"), "6");
+    click(page, "Save pool");
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledOnce());
+    const notice = vi.mocked(showToast).mock.calls[0]?.[0];
+    expect(notice?.message).toContain("Saving the pool limit didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(false, client, null);
+    harness.publish(true, client, gatewayHelloForMethods(methods));
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    expect(input(page, "Pool limit").value).toBe("6");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(
+      true,
+      { request } as unknown as GatewayBrowserClient,
+      gatewayHelloForMethods(methods),
+    );
+    await waitForSolid(() => expect(notice?.signal?.aborted).toBe(true));
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
+
   it("keeps snapshot absence unknown after a pending or failed first image read", async () => {
     const first = createDeferred<unknown>();
     const retry = createDeferred<unknown>();

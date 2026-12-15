@@ -64,11 +64,7 @@ export function CloudWorkersPage() {
     context,
     () => Boolean(view.editor) || openEditor(),
   );
-  const configSave = useCloudWorkerConfig(
-    clearPresentation,
-    refreshPresentation,
-    PROFILE_SAVE_REFUSAL_KEY,
-  );
+  const configSave = useCloudWorkerConfig(clearPresentation, refreshPresentation);
   const { gateway, runtime: configProjection, state: saveState, busy: saving } = configSave;
   const [catalog, setCatalog] = createSignal<{
     profiles: Map<string, ProfileSummary>;
