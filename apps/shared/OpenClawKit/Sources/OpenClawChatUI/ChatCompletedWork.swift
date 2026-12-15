@@ -424,6 +424,7 @@ extension ChatTranscriptRow {
         })
         let end = Self.completedWorkEnd(
             in: turn, after: finalIndex ?? turn.count - 1, runID: runID, replyRuns: replyRuns)
+        let answerRunID = finalIndex.flatMap { turn[$0].workMessage?.workRunID }
         let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
             let row = turn[cursor]
             guard let source = row.workMessage else { return [(row, .visible)] }
@@ -431,6 +432,11 @@ extension ChatTranscriptRow {
                   !source.standsAlone else { return [(row, .visible)] }
             if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
                !source.content.contains(where: \.isWorkContent) { return [] }
+            if let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
+               source.hasWorkReplyContent, source.foldsAsWork
+            {
+                return [(row, .work)]
+            }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
             return source.workPresentationParts.map { message in
                 let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork ? .work : .visible
@@ -438,11 +444,14 @@ extension ChatTranscriptRow {
             }
         }
         let chunks = ChatWorkChunks.project(parts, kind: { $0.kind })
+        func hasActivity(_ chunk: ChatWorkChunk<(row: Self, kind: ChatWorkPartKind)>) -> Bool {
+            chunk.isWork && chunk.parts.contains { $0.row.workMessage?.recordsWork == true }
+        }
         // One interval can describe a single fold, never several separate work chunks.
-        let duration = chunks.lazy.filter(\.isWork).prefix(2).count == 1 && finalIndex != nil ?
+        let duration = chunks.lazy.filter(hasActivity).prefix(2).count == 1 && finalIndex != nil ?
             runID.flatMap { runDurations[$0] } : nil
         let projected = chunks.enumerated().flatMap { chunkIndex, chunk -> [Self] in
-            guard chunk.isWork else { return chunk.parts.map(\.row) }
+            guard hasActivity(chunk) else { return chunk.parts.map(\.row) }
             let messages = chunk.parts.compactMap(\.row.workMessage)
             guard let last = messages.last else { return [] }
             // History prepends change the first work row, but not the visible
