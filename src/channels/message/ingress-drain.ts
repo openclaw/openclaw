@@ -351,7 +351,10 @@ export function createChannelIngressDrainOwner<
         if (state.superseded) {
           throw new IngressAdoptionLostError("superseded");
         }
-        if (state.phase === "adopted" || state.phase === "failed" || state.phase === "settled") {
+        if (state.phase === "adopted") {
+          return state.settlement;
+        }
+        if (state.phase === "failed" || state.phase === "settled") {
           return;
         }
         state.phase = "adopted";
