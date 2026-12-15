@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,27 @@ def verify_capture(image):
         return {"width": int(width.group(1)), "height": int(height.group(1))}
 
 
+def verify_confirmation_images(directory, captures, manifest):
+    paths = [str(directory / (item["name"] + ".png")) for item in captures]
+    records = [json.loads(line) for line in apple.run([
+        "swift", "scripts/ios-screen-text.swift", *paths,
+    ], capture=True, timeout=90).splitlines()]
+    apple.require(len(records) == len(paths) == 3, "Missing iPhone screenshot OCR")
+    def compact(text):
+        return re.sub(r"[^a-z0-9]", "", text.lower())
+    own, other = [compact(manifest[key]) for key in ("sessionKey", "deniedSessionKey")]
+    prefix = len(os.path.commonprefix([own, other]))
+    for path, record, (marker, destination) in zip(paths, records, [
+        ("native-personal-ios", own), ("native-personal-ios-explicit", own),
+        ("native-personal-denied", other),
+    ]):
+        words = [compact(line["text"]) for line in record["lines"]]
+        target = destination[prefix:prefix + 6]
+        apple.require(record["image"] == path and "run" in words and compact(marker) in words
+                      and len(target) >= 4 and target in "".join(words),
+                      "Captured pixels did not show this confirmation's message, destination and Run")
+
+
 def main(simulator):
     apple.require(sys.platform == "darwin", "iOS proof requires a permitted Mac simulator runner")
     source = apple.run(["git", "rev-parse", "HEAD"], capture=True).strip()
@@ -74,13 +96,12 @@ def main(simulator):
     built_identity = apple.bundle_identity(built_app)
     document = apple.selected_run(products)
     run_file = products / f"OpenClawPersonalNode-{nonce}.xctestrun"
-    with run_file.open("wb") as handle:
-        plistlib.dump(document, handle)
     directory = Path("apps/ios/build/LifecycleTestResults") / f"PersonalNode-{nonce}"
     directory.mkdir(parents=True)
     directory = directory.resolve()
     environment = dict(os.environ, OPENCLAW_NATIVE_PERSONAL_PROOF_DIR=str(directory),
-                       OPENCLAW_NATIVE_PERSONAL_PLATFORM="ios")
+                       OPENCLAW_NATIVE_PERSONAL_PLATFORM="ios",
+                       OPENCLAW_NATIVE_PERSONAL_PROOF_NONCE=nonce)
     with (directory / "gateway.log").open("w") as log:
         gateway = subprocess.Popen([
             "node", "scripts/run-vitest.mjs",
@@ -95,9 +116,28 @@ def main(simulator):
                 time.sleep(0.2)
             apple.require(manifest_file.exists(), "Gateway readiness deadline expired")
             manifest = json.loads(manifest_file.read_text())
+            manifest_file.unlink()
+            identity = "apps/ios/build/TestTLS/GatewayIngressIdentity.p12"
+            pem = apple.run(["/usr/bin/openssl", "pkcs12", "-in", identity, "-clcerts",
+                             "-nokeys", "-passin", "pass:fixture"], capture=True)
+            cert = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+            apple.require(cert is not None, "Missing iOS fixture leaf certificate")
+            pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.group(0))).hexdigest()
+            target = apple.selected_target(document)
+            target["CommandLineArguments"] = [
+                *target.get("CommandLineArguments", []),
+                "-gateway.autoconnect", "NO", "-gateway.hasConnectedOnce", "YES",
+                "-gateway.onboardingComplete", "YES", "-onboarding.completed", "YES",
+                "-onboarding.quickSetupDismissed", "YES",
+                "-gateway.preferredStableID", f"manual|127.0.0.1|{manifest['port']}",
+                "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            ]
+            with run_file.open("wb") as handle:
+                plistlib.dump(document, handle)
             for key, value in {
                 "NONCE": nonce, "SOURCE": source, "DEVICE": simulator,
-                "URL": f"ws://127.0.0.1:{manifest['port']}",
+                "URL": f"wss://127.0.0.1:{manifest['port']}", "FINGERPRINT": pin,
+                "TOKEN": manifest["iosToken"], "JWKS": json.dumps(manifest["iosJwks"]),
                 "SESSION": manifest["sessionKey"], "DENIED_SESSION": manifest["deniedSessionKey"],
             }.items():
                 environment[f"TEST_RUNNER_OPENCLAW_PERSONAL_PROOF_{key}"] = value
@@ -140,6 +180,10 @@ def main(simulator):
             verified = json.loads((directory / "gateway-result.json").read_text())
             apple.require(verified["outcome"] == "verified" and verified["platform"] == "ios",
                           "Missing independent Gateway verification")
+            order = verified.get("iosOrder", {})
+            apple.require(order.get("signedIngress") is True and order.get("operatorBeforeNode") is True
+                          and order.get("upgrades", 0) >= 2, "Missing Gateway signed upgrade ordering")
+            verify_confirmation_images(directory, captures, manifest)
             (directory / "source.json").write_text(json.dumps({
                 "source": source, "simulator": simulator, "bundleID": built_identity[0],
                 "executableSHA256": built_identity[1],

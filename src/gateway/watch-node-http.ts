@@ -90,6 +90,7 @@ import type {
   SerializedEventPayload,
 } from "./node-registry.js";
 import { broadcastRejectedNodePairing } from "./pairing-events.js";
+import { preparePersonalNodeConnectOwner } from "./personal-node-connect-owner.js";
 import { withSerializedRateLimitAttempt } from "./rate-limit-attempt-serialization.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { resolveConnectAuthDecision } from "./server/ws-connection/auth-context.js";
@@ -745,6 +746,41 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         sendUnauthorized(res);
         return;
       }
+      const matchesPairing = (pairing: ReturnType<typeof resolveNodePairingState>) =>
+        pairing?.identity.key === nodePairingState.identity.key &&
+        pairing.generation?.key === nodePairingGeneration.key;
+      const ownerUnavailable = () =>
+        sendJson(res, 503, {
+          ok: false,
+          error: "Watch owner verification unavailable. Retry shortly.",
+        });
+      let owner: Awaited<ReturnType<typeof preparePersonalNodeConnectOwner>>;
+      if (nodePairingGeneration.personalOwnerProfileId) {
+        try {
+          owner = await preparePersonalNodeConnectOwner(
+            nodePairingGeneration.personalOwnerProfileId,
+          );
+          const pairing = resolveNodePairingState(await getPairedDevice(derivedDeviceId));
+          if (!matchesPairing(pairing)) {
+            sendUnauthorized(res);
+            return;
+          }
+          if (
+            !owner?.isCurrent() ||
+            pairing?.generation?.personalOwnerProfileId !== owner.profileId
+          ) {
+            ownerUnavailable();
+            return;
+          }
+        } catch (error) {
+          options.onError?.("watch node owner verification failed", error);
+          ownerUnavailable();
+          return;
+        }
+        if (closed || responseLifecycle.isAborted()) {
+          return;
+        }
+      }
       let bootstrapHandoff: SetupHandoff | undefined;
       let handoffResponseCompleted = false;
       const restoreUndeliveredGenericHandoff = async () => {
@@ -766,8 +802,8 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           pairedDeviceMatches: (device) => {
             const currentNodePairing = resolveNodePairingState(device);
             return (
-              currentNodePairing?.identity.key === nodePairingState.identity.key &&
-              currentNodePairing.generation?.key === nodePairingGeneration.key &&
+              matchesPairing(currentNodePairing) &&
+              currentNodePairing?.generation?.personalOwnerProfileId === owner?.profileId &&
               bootstrapDeviceTokens.every((grant) => {
                 const currentToken = device?.tokens?.[grant.role];
                 return currentToken?.token === grant.deviceToken && !currentToken.revokedAtMs;
@@ -784,6 +820,12 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
       }
       if (closed || responseLifecycle.isAborted()) {
         await restoreUndeliveredGenericHandoff();
+        return;
+      }
+
+      if (owner && !owner.isCurrent()) {
+        await restoreUndeliveredGenericHandoff();
+        ownerUnavailable();
         return;
       }
 
@@ -821,13 +863,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           connId,
           isDeviceTokenAuth: true,
           usesSharedGatewayAuth: false,
-          ...(nodePairingGeneration.personalOwnerProfileId
-            ? {
-                internal: {
-                  personalNodeOwnerProfileId: nodePairingGeneration.personalOwnerProfileId,
-                },
-              }
-            : {}),
+          ...(owner ? { internal: { personalNodeOwnerProfileId: owner.profileId } } : {}),
           clientIp,
         };
         const nodeSession = options.nodeRegistry.registerTransport(

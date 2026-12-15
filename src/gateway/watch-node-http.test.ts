@@ -20,6 +20,7 @@ import {
   approveDevicePairing,
 } from "../infra/device-pairing-approval.js";
 import { withDevicePairingLock } from "../infra/device-pairing-lock.js";
+import * as devicePairingNode from "../infra/device-pairing-node.js";
 import {
   approveNodePairing,
   listNodePairing,
@@ -28,15 +29,24 @@ import {
 import { loadDevicePairSetupCompletionRecord } from "../infra/device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
+import { listSystemPresence } from "../infra/system-presence.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   PAIRING_SETUP_BOOTSTRAP_PROFILE,
   VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
 } from "../shared/device-bootstrap-profile.js";
+import * as profileAuthority from "../state/user-channel-identity-operations.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  mergeCanonicalUserProfiles,
+} from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
+import { createNodeLifecyclePresence } from "./node-lifecycle-presence.js";
 import { serializeEventPayload } from "./node-registry.js";
+import { makeClient } from "./node-registry.test-helpers.js";
+import { createPresenceRecipientProjection } from "./presence-projection.js";
 import {
   cleanups,
   connectWatchNode,
@@ -1014,10 +1024,15 @@ describe("watch node HTTP transport", () => {
   });
 });
 
-it("preserves personal ownership through the Watch HTTP transport", async () => {
-  const { baseDir, identity, baseUrl, nodeRegistry, settleRequests } = await createWatchNodeFixture(
-    "openclaw-personal-watch-",
-  );
+it("reconnects a personal Watch as its surviving owner without replacing the session on failed repair", async () => {
+  const presence = createNodeLifecyclePresence(() => {});
+  const { baseDir, identity, baseUrl, nodeRegistry, connectedNodes, settleRequests } =
+    await createWatchNodeFixture("openclaw-personal-watch-", {
+      onNodeConnected: (session) => presence.connected(session),
+    });
+  const original = await ensureCanonicalUserProfileForEmail("original@example.test");
+  const survivor = await ensureCanonicalUserProfileForEmail("survivor@example.test");
+  const unrelated = await ensureCanonicalUserProfileForEmail("unrelated@example.test");
   const publicKey = publicKeyRawBase64UrlFromPem(identity.publicKeyPem);
   const pending = await requestDevicePairing(
     {
@@ -1036,7 +1051,7 @@ it("preserves personal ownership through the Watch HTTP transport", async () => 
     pending.request.requestId,
     {
       callerScopes: ["operator.write"],
-      personalNode: { profileId: "person-watch", deviceId: identity.deviceId, publicKey },
+      personalNode: { profileId: original.id, deviceId: identity.deviceId, publicKey },
     },
     baseDir,
   );
@@ -1061,27 +1076,86 @@ it("preserves personal ownership through the Watch HTTP transport", async () => 
       baseDir,
     ),
   ).toMatchObject({ node: { nodeId: identity.deviceId } });
-  const response = await connectWatchNode({
-    baseUrl,
-    identity,
-    deviceToken: approved.device.tokens!.node!.token,
+  const deviceToken = approved.device.tokens!.node!.token;
+  const connect = () =>
+    connectWatchNode({ baseUrl, identity, deviceToken, commands: ["device.info"] });
+  const storedOwner = async () =>
+    (await getPairedDevice(identity.deviceId, baseDir))?.tokens?.node?.person?.profileId;
+  const first = await connect();
+  expect(first.status).toBe(200);
+  await first.arrayBuffer();
+  await settleRequests();
+  const firstSession = nodeRegistry.get(identity.deviceId);
+  expect(firstSession?.client.internal?.personalNodeOwnerProfileId).toBe(original.id);
+  await mergeCanonicalUserProfiles(original.id, survivor.id);
+  expect(await storedOwner()).toBe(original.id);
+
+  const expectDeferred = async () => {
+    const refused = await connect();
+    expect(refused.status).toBe(503);
+    expect(await readJson(refused)).not.toHaveProperty("sessionToken");
+    await settleRequests();
+    expect(nodeRegistry.get(identity.deviceId)?.connId).toBe(firstSession?.connId);
+    expect(connectedNodes).toEqual([identity.deviceId]);
+    expect(await storedOwner()).toBe(original.id);
+  };
+  {
+    using _ = vi
+      .spyOn(profileAuthority, "prepareUserProfileRoleAuthority")
+      .mockResolvedValueOnce(undefined);
+    await expectDeferred();
+  }
+  {
+    using _ = vi
+      .spyOn(devicePairingNode, "rebindPersonalNodeOwners")
+      .mockRejectedValueOnce(new Error("store unavailable"));
+    await expectDeferred();
+  }
+  {
+    using _ = vi.spyOn(devicePairingNode, "rebindPersonalNodeOwners").mockResolvedValueOnce([]);
+    await expectDeferred();
+  }
+
+  const healed = await connect();
+  expect(healed.status).toBe(200);
+  const connected = await readJson(healed);
+  await settleRequests();
+  expect(await storedOwner()).toBe(survivor.id);
+  expect(connected.deviceToken === deviceToken).toBe(true);
+  expect(nodeRegistry.get(identity.deviceId)).toMatchObject({
+    client: { internal: { personalNodeOwnerProfileId: survivor.id } },
+    pairingGeneration: firstSession?.pairingGeneration,
     commands: ["device.info"],
   });
-  expect(response.status).toBe(200);
-  const connected = await readJson(response);
-  await settleRequests();
-  expect(
-    await nodeRegistry.invoke({
-      nodeId: identity.deviceId,
-      command: "device.info",
-      timeoutMs: 100,
-    }),
-  ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+  const project = createPresenceRecipientProjection({
+    cfg: {},
+    presence: listSystemPresence().filter((row) => row.deviceId === identity.deviceId),
+  });
+  const seesWatch = (profileId: string) => {
+    const client = makeClient(profileId, profileId);
+    client.connect.role = "operator";
+    client.connect.scopes = ["operator.read"];
+    client.internal = { operatorRoleActor: { kind: "operator", profileId } };
+    return project(client).some((row) => row.deviceId === identity.deviceId);
+  };
+  expect(seesWatch(survivor.id)).toBe(true);
+  expect(seesWatch(original.id)).toBe(false);
+  expect(seesWatch(unrelated.id)).toBe(false);
+  for (const authorizedPersonalOwnerProfileId of [undefined, unrelated.id]) {
+    await expect(
+      nodeRegistry.invoke({
+        nodeId: identity.deviceId,
+        command: "device.info",
+        timeoutMs: 100,
+        authorizedPersonalOwnerProfileId,
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+  }
   const invoke = nodeRegistry.invoke({
     nodeId: identity.deviceId,
     command: "device.info",
     timeoutMs: 2_000,
-    authorizedPersonalOwnerProfileId: "person-watch",
+    authorizedPersonalOwnerProfileId: survivor.id,
   });
   const headers = { authorization: `Bearer ${String(connected.sessionToken)}` };
   const poll = await readJson(await fetch(`${baseUrl}/poll`, { method: "POST", headers }));
@@ -1102,4 +1176,12 @@ it("preserves personal ownership through the Watch HTTP transport", async () => 
     ok: true,
     payloadJSON: '{"model":"Personal Watch"}',
   });
+  const stable = await connect();
+  expect(stable.status).toBe(200);
+  await stable.arrayBuffer();
+  await settleRequests();
+  expect(await storedOwner()).toBe(survivor.id);
+  expect(nodeRegistry.get(identity.deviceId)?.client.internal?.personalNodeOwnerProfileId).toBe(
+    survivor.id,
+  );
 });

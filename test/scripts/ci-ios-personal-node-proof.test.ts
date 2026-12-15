@@ -11,8 +11,15 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("personal iPhone proof CI ownership", () => {
   it.each([
     "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
+    "src/gateway/server-methods/devices.ts",
+    "src/gateway/server-methods/gateway-personal-caller.ts",
+    "src/gateway/personal-node-connect-owner.ts",
+    "src/gateway/server/ws-connection/connect-session.ts",
+    "src/infra/device-pairing-approval.kernel.ts",
     "scripts/ios-personal-node-proof.py",
     "scripts/ios-access-restart-proof.py",
+    "scripts/ios-generate-test-tls-identity.sh",
+    "scripts/ios-screen-text.swift",
     "apps/ios/Tests/PersonalNodeGatewayTests.swift",
     "apps/ios/Tests/AgentDeepLinkDispatchTests.swift",
     "apps/ios/Tests/GatewaySessionPauseTests.swift",
@@ -40,7 +47,9 @@ describe("personal iPhone proof CI ownership", () => {
       expect(manifest.status, manifest.output).toBe(0);
       expect(manifest.outputs.run_ios_build).toBe(String(qualified));
       expect(manifest.outputs.run_ios_lifecycle_tests).toBe(String(qualified));
-      expect(manifest.outputs.run_ios_voice_cleanup_tests).toBe("false");
+      expect(manifest.outputs.run_ios_voice_cleanup_tests).toBe(
+        String(qualified && file === "scripts/ios-generate-test-tls-identity.sh"),
+      );
       expect(manifest.outputs.frozen_target).toBe("false");
       expect(manifest.outputs.compatibility_target).toBe("false");
     }

@@ -30,7 +30,8 @@ const voiceOwners = [
 ];
 
 const lifecycleOwners = [
-  /^src\/gateway\/server\.auth\.trusted-proxy-device-autoapprove\.test\.ts$/u,
+  /^scripts\/ios-screen-text\.swift$/u,
+  /^src\/(?:gateway\/(?:server\.auth\.trusted-proxy-device-autoapprove\.test|personal-node-connect-owner|server-methods\/(?:devices|gateway-personal-caller)|server\/ws-connection\/connect-session)|infra\/device-pairing-approval\.kernel)\.ts$/u,
   /^apps\/ios\/UITests\/OpenClawSnapshotUITests\+Chat\.swift$/u,
   /^apps\/ios\/Tests\/QRScannerResultHandoffTests\.swift$/u,
   /^scripts\/ios-(?:access-restart|personal-node)-proof\.py$/u,

@@ -34,7 +34,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
-import { NodeRegistry } from "./node-registry.js";
+import { NodeRegistry, type NodeSession } from "./node-registry.js";
 import { createWatchNodeHttpRuntime } from "./watch-node-http.js";
 
 const tempDirs = createTrackedTempDirs();
@@ -106,6 +106,7 @@ export async function startWatchNodeHttpRuntime(
     abortConnectResponse?: boolean;
     config?: OpenClawConfig;
     now?: () => number;
+    onNodeConnected?: (session: NodeSession) => void;
     onConnectResponseStart?: () => void;
     onPollReady?: (response: ServerResponse) => void;
   },
@@ -129,7 +130,10 @@ export async function startWatchNodeHttpRuntime(
     nodeRegistry,
     getConfig: () => options?.config ?? {},
     broadcast: (event, payload) => broadcasts.push({ event, payload }),
-    onNodeConnected: (session) => connectedNodes.push(session.nodeId),
+    onNodeConnected: (session) => {
+      connectedNodes.push(session.nodeId);
+      options?.onNodeConnected?.(session);
+    },
     onNodeDisconnected: (nodeId, reason) => disconnectedNodes.push({ nodeId, reason }),
     ...(options?.rateLimiter ? { rateLimiter: options.rateLimiter } : {}),
     ...(options?.now ? { now: options.now } : {}),

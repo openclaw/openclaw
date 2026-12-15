@@ -1,10 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import {
   createServer as createHttpServer,
   request as httpRequest,
   type IncomingMessage,
+  type ServerResponse,
 } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { connect as connectSocket, type Socket } from "node:net";
 import nodePath from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -192,6 +194,18 @@ async function writeGatewayAuthConfig(params: {
       controlUi: { allowedOrigins: [BROWSER_ORIGIN] },
     },
   });
+}
+
+function historyUserContents(payload: unknown): string[] {
+  const messages = asOptionalRecord(payload)?.messages;
+  assert(Array.isArray(messages));
+  return messages
+    .filter((value) => asOptionalRecord(value)?.role === "user")
+    .map((value) => {
+      const content = asOptionalRecord(value)?.content;
+      assert(typeof content === "string", "expected the plain native user input");
+      return content;
+    });
 }
 
 async function pendingFor(deviceId: string) {
@@ -1219,7 +1233,7 @@ test("lets a signed-in native device enroll only its own personal node without p
       const history = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
         sessionKey: created.payload!.key,
       });
-      expect(JSON.stringify(history.payload?.messages)).toContain("hello from a link");
+      expect(historyUserContents(history.payload)).toEqual(["hello from a link"]);
       const transcript = {
         text: "spoken once",
         sessionKey: created.payload!.key,
@@ -1237,7 +1251,10 @@ test("lets a signed-in native device enroll only its own personal node without p
       const voiceHistory = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
         sessionKey: created.payload!.key,
       });
-      expect(JSON.stringify(voiceHistory.payload?.messages).split("spoken once")).toHaveLength(2);
+      expect(historyUserContents(voiceHistory.payload).toSorted()).toEqual([
+        "hello from a link",
+        "spoken once",
+      ]);
       expect(
         await rpcReq(node, "node.event", {
           event: "agent.request",
@@ -2556,16 +2573,51 @@ test("binds first enrollment to the confirming account proving the same device k
   });
 });
 
-async function nativeProofProxy(gatewayPort: number) {
+function createIosProofIngress(audience: string) {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const kid = randomUUID();
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const claims = {
+    iss: "https://example.cloudflareaccess.com",
+    aud: [audience],
+    type: "app",
+    sub: "personal-proof",
+    exp: Math.floor(Date.now() / 1000) + 900,
+  };
+  const payload = `${encode({ alg: "RS256", kid })}.${encode(claims)}`;
+  const token = `${payload}.${sign("RSA-SHA256", Buffer.from(payload), privateKey).toString("base64url")}`;
+  return {
+    token,
+    jwks: { keys: [{ ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" }] },
+  };
+}
+
+async function nativeProofProxy(
+  gatewayPort: number,
+  ios?: ReturnType<typeof createIosProofIngress>,
+) {
+  const operatorsBeforeUpgrade: Set<string>[] = [];
+  const isAllowed = (request: IncomingMessage) =>
+    !ios || request.headers["cf-access-token"] === ios.token;
   const sockets = new Set<Socket>();
   let blocked = false;
-  const headersFor = (request: IncomingMessage) => ({
-    ...request.headers,
-    "x-forwarded-user": "operator@example.com",
-    "x-forwarded-for": "203.0.113.10",
-    "x-forwarded-proto": "https",
-  });
-  const proxy = createHttpServer((request, response) => {
+  const headersFor = (request: IncomingMessage) => {
+    const headers = { ...request.headers };
+    if (ios) {
+      delete headers["cf-access-token"];
+    }
+    return {
+      ...headers,
+      "x-forwarded-user": "operator@example.com",
+      "x-forwarded-for": "203.0.113.10",
+      "x-forwarded-proto": "https",
+    };
+  };
+  const serve = (request: IncomingMessage, response: ServerResponse) => {
+    if (!isAllowed(request)) {
+      response.writeHead(403).end();
+      return;
+    }
     const upstream = httpRequest(
       {
         hostname: "127.0.0.1",
@@ -2584,7 +2636,16 @@ async function nativeProofProxy(gatewayPort: number) {
       response.end();
     });
     request.pipe(upstream);
-  });
+  };
+  const proxy = ios
+    ? createHttpsServer(
+        {
+          pfx: await readFile("apps/ios/build/TestTLS/GatewayIngressIdentity.p12"),
+          passphrase: "fixture",
+        },
+        serve,
+      )
+    : createHttpServer(serve);
   proxy.on("connection", (socket) => {
     if (blocked) {
       socket.destroy();
@@ -2594,6 +2655,21 @@ async function nativeProofProxy(gatewayPort: number) {
     socket.once("close", () => sockets.delete(socket));
   });
   proxy.on("upgrade", (request, socket, head) => {
+    if (!isAllowed(request)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    if (ios) {
+      const committed = listSystemPresence().flatMap((row) =>
+        row.deviceId &&
+        row.reason !== "disconnect" &&
+        row.roles?.includes("operator") &&
+        row.clientId === GATEWAY_CLIENT_IDS.IOS_APP
+          ? [row.deviceId]
+          : [],
+      );
+      operatorsBeforeUpgrade.push(new Set(committed));
+    }
     const upstream = connectSocket(gatewayPort, "127.0.0.1", () => {
       const headers = Object.entries(headersFor(request))
         .flatMap(([name, value]) =>
@@ -2629,6 +2705,19 @@ async function nativeProofProxy(gatewayPort: number) {
   assert(address && typeof address !== "string");
   return {
     port: address.port,
+    assertIosOrder(deviceId: string) {
+      assert(operatorsBeforeUpgrade.length >= 2, "expected distinct iPhone role upgrades");
+      assert(!operatorsBeforeUpgrade[0]!.has(deviceId), "expected a fresh iPhone operator");
+      assert(
+        operatorsBeforeUpgrade.slice(1).every((snapshot) => snapshot.has(deviceId)),
+        "first iPhone operator hello must precede subsequent iPhone upgrades",
+      );
+      return {
+        signedIngress: true,
+        operatorBeforeNode: true,
+        upgrades: operatorsBeforeUpgrade.length,
+      };
+    },
     setBlocked(value: boolean) {
       blocked = value;
       if (blocked) {
@@ -2672,7 +2761,10 @@ test.skipIf(!nativeProofDirectory)(
       },
     });
     const port = await sharedProxyPort();
-    const proxy = await nativeProofProxy(port);
+    const nonce = process.env.OPENCLAW_NATIVE_PERSONAL_PROOF_NONCE;
+    assert(platform !== "ios" || nonce, "missing iPhone proof nonce");
+    const ios = platform === "ios" && nonce ? createIosProofIngress(nonce) : undefined;
+    const proxy = await nativeProofProxy(port, ios);
     const headers = trustedProxyHeaders();
     delete headers.origin;
     try {
@@ -2732,18 +2824,25 @@ test.skipIf(!nativeProofDirectory)(
               JSON.stringify(diagnostics),
               { flag: "wx" },
             );
+            const readyFile = nodePath.join(directory, "gateway.json");
+            const readyWrite = ios ? readyFile + ".tmp" : readyFile;
             await writeFile(
-              nodePath.join(directory, "gateway.json"),
+              readyWrite,
               JSON.stringify({
                 port: proxy.port,
                 gatewayPort: port,
+                ...(ios ? { iosToken: ios.token, iosJwks: ios.jwks } : {}),
                 sessionKey: ownSession.payload!.key,
                 deniedSessionKey: otherSession.payload!.key,
                 platform,
                 expected: before ? "manual-pairing" : "personal-enrollment",
               }),
-              { flag: "wx" },
+              { flag: "wx", mode: 0o600 },
             );
+            if (ios) {
+              await rename(readyWrite, readyFile);
+            }
+            let iosOrder: ReturnType<typeof proxy.assertIosOrder> | undefined;
             let pairingRecorded = false;
             let networkBlocked = false;
             let networkRecoveries = 0;
@@ -2822,6 +2921,9 @@ test.skipIf(!nativeProofDirectory)(
             } else {
               expect(personal).toHaveLength(1);
               const phone = personal[0]!;
+              if (ios) {
+                iosOrder = proxy.assertIosOrder(phone.deviceId);
+              }
               const ownerProfile = (await getPairedDevice(identity.deviceId))?.tokens?.operator
                 ?.person?.profileId;
               expect(ownerProfile).toEqual(expect.any(String));
@@ -2849,20 +2951,13 @@ test.skipIf(!nativeProofDirectory)(
                     sessionKey: ownSession.payload!.key,
                   });
                   expect(history.ok).toBe(true);
-                  const messages = asOptionalRecord(history.payload)?.messages;
-                  assert(Array.isArray(messages));
                   const expectedMessages =
                     platform === "ios"
                       ? ["native-personal-ios", "native-personal-ios-explicit"]
                       : ["native-personal-android"];
-                  for (const content of expectedMessages) {
-                    expect(
-                      messages.filter((value) => {
-                        const message = asOptionalRecord(value);
-                        return message?.role === "user" && message.content === content;
-                      }),
-                    ).toHaveLength(1);
-                  }
+                  expect(historyUserContents(history.payload).toSorted()).toEqual(
+                    expectedMessages.toSorted(),
+                  );
                 },
                 { timeout: 30_000, interval: 250 },
               );
@@ -2880,6 +2975,7 @@ test.skipIf(!nativeProofDirectory)(
                 accountBound: !before,
                 capabilityConsentPending: !before,
                 ...(networkRecoveries ? { networkRecoveries } : {}),
+                ...(iosOrder ? { iosOrder } : {}),
               }),
               { flag: "wx" },
             );

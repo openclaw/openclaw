@@ -144,6 +144,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -693,12 +694,12 @@ internal fun gatewayConnectionDisplay(
       )
     }
 
-    operator.isNotBlank() && operator != "Offline" -> {
-      GatewayConnectionDisplay(false, operator, operatorProblem)
-    }
-
     else -> {
-      GatewayConnectionDisplay(false, node, nodeProblem)
+      val (status, problem) = if (operator.isNotBlank() && operator != "Offline") operator to operatorProblem else node to nodeProblem
+      val operatorRequest = operatorProblem?.takeIf { it.isPairingRequired }?.requestId
+      val nodeRequest = nodeProblem?.takeIf { it.isPairingRequired }?.requestId
+      val conflictingRequests = !operatorRequest.isNullOrBlank() && !nodeRequest.isNullOrBlank() && operatorRequest != nodeRequest
+      GatewayConnectionDisplay(false, status, if (conflictingRequests && problem?.canAutoRetry == false) problem.copy(requestId = null) else problem)
     }
   }
 }
@@ -1009,6 +1010,7 @@ class NodeRuntime internal constructor(
     val bootstrapHandoff = initialAuth.bootstrapHandoff
 
     @Volatile var refreshAfterBootstrap = false
+    val nodeConnectGate = CompletableDeferred<Unit>()
     val auth: GatewayConnectAuth
       get() = if (bootstrapHandoff?.completed == true) initialAuth.copy(bootstrapToken = null) else initialAuth
   }
@@ -1953,19 +1955,21 @@ class NodeRuntime internal constructor(
           buildJsonObject { put("requestId", JsonPrimitive(requestId)) }.toString(),
           timeoutMs = 8_000,
         )
-        launchGatewayLifecycle(
-          isCurrent = {
-            lease.isCurrent() &&
-              activeGatewayConnection === connection &&
-              synchronized(gatewayStatusLock) { nodeConnectionProblem?.requestId == requestId }
-          },
-        ) {
-          nodeSession.reconnect()
-        }
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
-        Log.w("OpenClawRuntime", "Personal node enrollment was not approved (${error::class.java.simpleName})")
+        if (error !is GatewayRequestOutcomeUnknown) {
+          Log.w("OpenClawRuntime", "Personal node enrollment was not approved (${error::class.java.simpleName})")
+          return@launch
+        }
+      }
+      launchGatewayLifecycle(
+        isCurrent = {
+          activeGatewayConnection === connection &&
+            synchronized(gatewayStatusLock) { nodeConnectionProblem?.requestId == requestId }
+        },
+      ) {
+        nodeSession.reconnect()
       }
     }
   }
@@ -4606,7 +4610,7 @@ class NodeRuntime internal constructor(
         // admission so a duplicate cannot retire the node handshake we just started.
         if (options == lastNodeConnectOptions) return@launchGatewayLifecycle
         runGatewayConnectOperation {
-          connectNodeSession(endpoint, auth, connectionManager.resolveTlsParams(endpoint), options)
+          connectNodeSession(endpoint, auth, connectionManager.resolveTlsParams(endpoint), options, connection.nodeConnectGate)
         }
       }
     }
@@ -4779,6 +4783,11 @@ class NodeRuntime internal constructor(
           auth = auth,
           storedOperatorToken = storedOperatorEntry?.token,
         )
+      if ((auth.token.isNullOrBlank() && !auth.bootstrapToken.isNullOrBlank()) ||
+        loadStoredRoleDeviceAuthEntry(endpoint, "node") != null
+      ) {
+        connection.nodeConnectGate.complete(Unit)
+      }
       if (operatorAuth == null) {
         updateStatus {
           operatorConnected = false
@@ -4796,9 +4805,12 @@ class NodeRuntime internal constructor(
           operatorConnectOptions(auth, storedOperatorEntry),
           tls,
           onReady = { publishOperatorReadiness(connection) },
+          onFailure = { error, paused ->
+            if (gatewayConnectionProblem(error, paused).isPairingRequired) connection.nodeConnectGate.complete(Unit)
+          },
         )
       }
-      connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions())
+      connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions(), connection.nodeConnectGate)
     }
 
   private fun operatorConnectOptions(
@@ -4818,6 +4830,7 @@ class NodeRuntime internal constructor(
     auth: GatewayConnectAuth,
     tls: GatewayTlsParams?,
     options: GatewayConnectOptions,
+    startAfter: Deferred<Unit>,
   ) {
     lastNodeConnectOptions = options
     nodeSession.connect(
@@ -4828,6 +4841,7 @@ class NodeRuntime internal constructor(
       options,
       tls,
       bootstrapHandoff = auth.bootstrapHandoff,
+      startAfter = startAfter,
     )
   }
 
@@ -5041,6 +5055,8 @@ class NodeRuntime internal constructor(
   private fun isCurrentConnectAttempt(connectAttemptId: Long): Boolean = acceptedConnectAttempt.value?.id == connectAttemptId && connectAttemptSeq.get() == connectAttemptId
 
   private fun publishOperatorReadiness(connection: GatewayConnectionContext) {
+    if (activeGatewayConnection !== connection) return
+    connection.nodeConnectGate.complete(Unit)
     // Called under the session lock: read the published owner without reversing the runtime/session lock order.
     val attempt = connection.attempt ?: return
     if (activeGatewayConnection !== connection || acceptedConnectAttempt.value !== attempt) return
