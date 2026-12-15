@@ -1071,15 +1071,24 @@ The `CI Test Timings Refit` workflow runs daily at 09:43 UTC and supports manual
 dispatch on `main`. When weights change, it updates the single
 `ci/test-timings-refit` branch and PR with bounded sampled run IDs and a link to
 the complete report and generated JSON artifact, retained for 30 days. The JSON
-is captured after successful collection, before planner admission or publication,
+is captured after successful replay, before planner admission or publication,
 so rejected or deferred candidates remain available for diagnosis. Failed
-collection retains only the report. The full changed-entry table
+collection retains only its report; later checkout or setup failures also retain
+that collection report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR
 update. The gitignored `.artifacts/vitest-shard-timings.json` remains a separate
 whole-config timing cache for the local test-project runner, not an input to
 these CI packers.
+
+Collection runs once. If publication defers because generator inputs changed on
+`main`, the workflow checks out fresh source and retries replay, all eight planner
+admission checks, and publication once using the retained capture. Each attempt
+has a separate report and artifact; the PR links the artifact from its published
+attempt. Overlapping generated output and failed publication do not trigger this
+retry. A second stale-input deferral leaves the existing PR protected for the next
+refit.
 
 The shared generated-PR publisher refreshes `main` and rejects stale generator
 inputs or overlapping timing-file changes before its leased branch push. It
