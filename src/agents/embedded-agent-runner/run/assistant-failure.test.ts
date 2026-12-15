@@ -2,7 +2,9 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
+import { buildExternalRunFailureReply } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import {
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
@@ -16,6 +18,7 @@ import { computeNextProfileUsageStats } from "../../auth-profiles/usage-failure-
 import { isProfileInCooldown } from "../../auth-profiles/usage-state.js";
 import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
+import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
 import {
@@ -214,6 +217,32 @@ async function streamIncompleteMistralResponseOverLoopback() {
 }
 
 describe("handleEmbeddedAssistantFailure", () => {
+  it("surfaces a rejected local speed tier as a format failure without empty-error retries", async () => {
+    const errorMessage = "gpt-test does not support Ultrafast. Choose a supported speed.";
+    const input = makeAssistantFailureInput({
+      provider: "openai",
+      model: "gpt-test",
+      content: [],
+      errorMessage,
+      errorType: "invalid_request_error",
+    });
+    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(FailoverError);
+    expect(error).toMatchObject({ reason: "format" });
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    expect(
+      buildExternalRunFailureReply(
+        { message, error },
+        {
+          failoverFacts,
+        },
+      ).text,
+    ).toBe(
+      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+    );
+  });
+
   it("keeps the Zen key available to a healthy fallback after a model access refusal", async () => {
     const cfg = createModelFallbackConfig("opencode/refused-model", ["opencode/healthy-model"]);
     const registry = loadPluginRegistryHandle({
