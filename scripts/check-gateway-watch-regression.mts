@@ -252,7 +252,11 @@ function humanBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}G`;
 }
 
-function snapshotTree(rootName: string): { paths: string[]; stats: TreeSnapshot } {
+function snapshotTree(rootName: string): {
+  paths: string[];
+  stats: TreeSnapshot;
+  failure?: { error: unknown };
+} {
   const cwd = process.cwd();
   const rootPath = path.join(cwd, rootName);
   const stats: TreeSnapshot = {
@@ -267,42 +271,54 @@ function snapshotTree(rootName: string): { paths: string[]; stats: TreeSnapshot 
     return { paths: [`${rootName} (missing)`], stats };
   }
 
+  let failure: { error: unknown } | undefined;
+  const recordEntry = (filePath: string) => {
+    try {
+      const entry = lstatIfExists(filePath);
+      if (!entry) {
+        return false;
+      }
+      stats.entries += 1;
+      if (entry.isDirectory()) {
+        stats.directories += 1;
+      } else if (entry.isSymbolicLink()) {
+        stats.symlinks += 1;
+      } else if (entry.isFile()) {
+        stats.files += 1;
+        stats.apparentBytes += entry.size;
+      }
+      return entry.isDirectory();
+    } catch (error) {
+      failure ??= { error };
+      return false;
+    }
+  };
   const paths = [rootName];
-  const queue = [{ filePath: rootPath, collectStats: true }];
+  const queue = [{ filePath: rootPath, collectStats: recordEntry(rootPath) }];
   while (queue.length > 0) {
     const current = queue.pop();
     if (!current) {
       continue;
     }
-    let collectChildStats = current.collectStats;
-    if (current.collectStats) {
-      const currentStats = lstatIfExists(current.filePath);
-      if (!currentStats) {
+    let dirents;
+    try {
+      dirents = fs.readdirSync(current.filePath, { withFileTypes: true });
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
         continue;
       }
-      stats.entries += 1;
-      if (currentStats.isDirectory()) {
-        stats.directories += 1;
-      } else if (currentStats.isSymbolicLink()) {
-        stats.symlinks += 1;
-        collectChildStats = false;
-      } else if (currentStats.isFile()) {
-        stats.files += 1;
-        stats.apparentBytes += currentStats.size;
-      }
-      if (current.filePath !== rootPath && !currentStats.isDirectory()) {
-        continue;
-      }
+      throw error;
     }
-    for (const dirent of fs.readdirSync(current.filePath, { withFileTypes: true })) {
+    for (const dirent of dirents) {
       const filePath = path.join(current.filePath, dirent.name);
       paths.push(normalizePath(path.relative(cwd, filePath)));
-      if (collectChildStats || dirent.isDirectory()) {
-        queue.push({ filePath, collectStats: collectChildStats });
+      const collectStats = current.collectStats && recordEntry(filePath);
+      if (dirent.isDirectory()) {
+        queue.push({ filePath, collectStats });
       }
     }
   }
-  return { paths: paths.toSorted((a, b) => a.localeCompare(b)), stats };
+  return { paths: paths.toSorted((a, b) => a.localeCompare(b)), stats, failure };
 }
 
 export function writeSnapshot(snapshotDir: string): {
@@ -315,6 +331,11 @@ export function writeSnapshot(snapshotDir: string): {
   const runtimeInventory = snapshotTree("dist-runtime");
   const pathEntries = [...distInventory.paths, ...runtimeInventory.paths];
   fs.writeFileSync(path.join(snapshotDir, "paths.txt"), `${pathEntries.join("\n")}\n`, "utf8");
+  for (const inventory of [distInventory, runtimeInventory]) {
+    if (inventory.failure) {
+      throw inventory.failure.error;
+    }
+  }
 
   const dist = distInventory.stats;
   const distRuntime = runtimeInventory.stats;

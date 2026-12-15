@@ -276,6 +276,47 @@ it.skipIf(process.platform === "win32").each([false, true])(
   },
 );
 
+it.skipIf(process.platform === "win32")("keeps paths when a root symlink target disappears", () => {
+  const root = tempDirs.make("openclaw-watch-vanished-");
+  const target = path.join(root, "target");
+  const dist = path.join(root, "dist");
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, dist);
+  const exists = fs.existsSync;
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  vi.spyOn(fs, "existsSync").mockImplementation((file) => {
+    const present = exists(file);
+    if (String(file) === dist && present) fs.rmSync(target, { recursive: true });
+    return present;
+  });
+  const output = path.join(root, "evidence");
+  expect(() => writeSnapshot(output)).not.toThrow();
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+    "dist\ndist-runtime (missing)\n",
+  );
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "writes the path inventory before reporting a metadata failure",
+  () => {
+    const root = tempDirs.make("openclaw-watch-metadata-failure-");
+    const nested = path.join(root, "dist/nested");
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(nested, "hidden.txt"), "data");
+    fs.chmodSync(nested, 0o400);
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const output = path.join(root, "evidence");
+    try {
+      expect(() => writeSnapshot(output)).toThrow(/EACCES/);
+      expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+        "dist\ndist/nested\ndist/nested/hidden.txt\ndist-runtime (missing)\n",
+      );
+    } finally {
+      fs.chmodSync(nested, 0o700);
+    }
+  },
+);
+
 it("routes numeric flags through strict non-negative parsing", () => {
   expect(parseArgs(["--window-ms", "0"])).toMatchObject({ windowMs: 0 });
   expect(() => parseArgs(["--window-ms", "-1"])).toThrow(
