@@ -88,7 +88,7 @@ export async function refreshQueuedFollowupMessage(
   }
   return {
     edited,
-    finish(approved: boolean) {
+    finish: (approved: boolean) => {
       if (approved || recorder?.hasPersisted() || recorder?.getPendingInputMessage?.()) {
         if (edited) {
           Object.assign(queuedSource, edited);

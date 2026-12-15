@@ -582,6 +582,45 @@ it.each(["accepted", "declined", "stale"] as const)(
   },
 );
 
+it("stops live edit reads on close and refreshes both steers at the ordinary checkpoint", async () => {
+  const { session } = await createTestSession();
+  session.agent.steeringMode = "all";
+  const held = holdInitialRequest("Done");
+  const started = createDeferredCore<AbortSignal>();
+  const release = createDeferredCore();
+  const reads: string[] = [];
+  await withHeldPrompt(session, held, async (queue) => {
+    for (const text of ["first", "second"]) {
+      await queue(text, {
+        prepareQueuedMessage: async (signal) => {
+          reads.push(text);
+          if (reads.length === 1) {
+            started.resolve(signal);
+            await release.promise;
+            signal.throwIfAborted();
+          }
+          return { edited: { prompt: text + " edited" }, finish() {} };
+        },
+      });
+    }
+    const close = streamMocks.streamSimple.mock.calls[0]?.[2]?.onActiveResponse?.({
+      steer: async () => {
+        throw new Error("Closed response received a steer");
+      },
+    });
+    expect(close).toBeTypeOf("function");
+    const signal = await started.promise;
+    close?.();
+    release.resolve();
+    expect(signal.aborted).toBe(true);
+  });
+  expect(reads).toEqual(["first", "first", "second"]);
+  expect(held.requests[1]?.messages.slice(-2)).toMatchObject([
+    { content: [textBlock("first edited")] },
+    { content: [textBlock("second edited")] },
+  ]);
+});
+
 it("withdraws a cancelled steer while its live edit lookup is pending", async () => {
   const { session } = await createTestSession();
   const held = holdInitialRequest("Unexpected reply");

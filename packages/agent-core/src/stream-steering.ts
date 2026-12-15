@@ -13,6 +13,7 @@ export function createStreamSteering(
 ) {
   const observer = getInternalSteeringQueueObserver(config.getSteeringMessages);
   let open = true;
+  let liveRead: AbortController | undefined;
   let cleanup: (() => void) | undefined;
   let forwarding = Promise.resolve();
   let needsContinuation: (() => boolean) | undefined;
@@ -21,6 +22,7 @@ export function createStreamSteering(
   let submitted = false;
   const stop = () => {
     open = false;
+    liveRead?.abort();
     if (observer) {
       observer.onChange = undefined;
     }
@@ -52,13 +54,19 @@ export function createStreamSteering(
           if (!open || signal.aborted) {
             return;
           }
-          for (const message of pending) {
-            const preparation = prepareInternalSteeringMessage(message, signal);
-            if (preparation) {
-              preparations.push(await preparation);
-            }
-          }
           if (!release) {
+            liveRead = new AbortController();
+            const readSignal = AbortSignal.any([signal, liveRead.signal]);
+            for (const message of pending) {
+              if (readSignal.aborted) {
+                return;
+              }
+              const preparation = prepareInternalSteeringMessage(message, readSignal);
+              if (preparation) {
+                preparations.push(await preparation);
+              }
+            }
+            liveRead = undefined;
             const current = observer.peek();
             if (!open || signal.aborted || messages.some((message, i) => current[i] !== message)) {
               return;
@@ -85,7 +93,9 @@ export function createStreamSteering(
           }
         })
         .catch((error: unknown) => {
-          failure ??= { error };
+          if (!liveRead?.signal.aborted || error !== liveRead.signal.reason) {
+            failure ??= { error };
+          }
         })
         .finally(() => {
           for (const finish of preparations) {
