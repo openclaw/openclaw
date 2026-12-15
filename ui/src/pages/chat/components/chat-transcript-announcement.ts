@@ -1,11 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { splitMediaOutput } from "../../../../../src/media/parse-output.js";
 import type { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -25,11 +25,6 @@ registerChatMessageMetadataEnglish();
 type AnnouncementPart = {
   key: string;
   text: string;
-  media?: "pending" | "directive";
-  attachments?: string;
-  prose?: string;
-  runId?: string;
-  streamed?: true;
 };
 
 export type TranscriptAnnouncement = {
@@ -43,53 +38,38 @@ export type TranscriptAnnouncement = {
 type ChatRenderItem = SystemEventRenderItem;
 const ANNOUNCEMENT_MAX_CHARS = 500;
 
-function assistantMessageAttachmentText(message: unknown, prose = ""): string | null {
-  const failures: string[] = [];
-  const resized: string[] = [];
-  for (const block of normalizeMessage(message).content) {
-    if (block.type === "attachment_error") {
-      const { label, code } = block.attachment;
-      failures.push(`${label}: ${t("chat.attachments.notSent")}. ${attachmentFailureReason(code)}`);
-    } else if (block.type === "image") {
-      for (const image of block.sources) {
-        if (image.downscaled) {
-          resized.push(`${imageTitle(image)}: ${t("chat.imageLightbox.downscaledBadge")}.`);
-        }
-      }
-    }
-  }
-  const details = [...failures, ...resized].join(" ");
-  const available = ANNOUNCEMENT_MAX_CHARS - (prose ? prose.length + 1 : 0);
-  if (resized.length && details.length > available) {
-    const summary = [...failures, `${t("chat.imageLightbox.downscaledBadge")}.`].join(" ");
-    return failures.length && summary.length > available ? failures.join(" ") : summary;
-  }
-  return details || null;
+function assistantMessageAttachmentFailureText(message: unknown): string | null {
+  const rawContent = asOptionalRecord(message)?.content;
+  const content: unknown[] = Array.isArray(rawContent) ? rawContent : [];
+  const failures = content.flatMap((item) =>
+    (normalizeAttachmentContentBlock(item) ?? []).filter(
+      (block) => block.type === "attachment_error",
+    ),
+  );
+  const failureText = failures
+    .map(
+      ({ attachment }) =>
+        `${attachment.label}: ${t("chat.attachments.notSent")}. ${attachmentFailureReason(attachment.code)}`,
+    )
+    .join(" ");
+  return failureText || null;
 }
 
-function assistantAnnouncement(
-  key: string,
-  message: unknown,
-  active: boolean,
-  frameRunId?: string,
-): AnnouncementPart | null {
+function assistantMessageResizeText(message: unknown): string {
+  return normalizeMessage(message)
+    .content.flatMap((block) => (block.type === "image" ? block.sources : []))
+    .filter((image) => image.downscaled)
+    .map((image) => `${imageTitle(image)}: ${t("chat.imageLightbox.downscaledBadge")}.`)
+    .join(" ");
+}
+
+function assistantMessageAnnouncementText(message: unknown): string | null {
   const text = extractTextCached(message)?.trim();
-  const parsed = text ? splitMediaOutput(text, { extractAudioDirectives: false }) : undefined;
-  const attachmentText = assistantMessageAttachmentText(message, parsed?.text);
-  const media = parsed?.mediaUrls?.length && !attachmentText;
-  const description = [attachmentText, parsed?.text].filter(Boolean).join(" ");
-  const attachments = parsed?.text ? assistantMessageAttachmentText(message) : null;
-  const messageRunId = asOptionalRecord(message)?.runId;
-  const runId = frameRunId ?? (typeof messageRunId === "string" ? messageRunId : undefined);
-  if (!description && !(active && media)) {
-    return null;
-  }
-  return {
-    key,
-    text: truncateUtf16Safe(description, ANNOUNCEMENT_MAX_CHARS),
-    ...(media ? { media: active ? "pending" : "directive" } : {}),
-    ...(attachments && parsed?.text ? { attachments, prose: parsed.text, runId } : {}),
-  };
+  const failureText = assistantMessageAttachmentFailureText(message);
+  const answer = [failureText, text].filter(Boolean).join(" ");
+  const resizeText = assistantMessageResizeText(message);
+  const withStatus = [answer, resizeText].filter(Boolean).join(" ");
+  return (withStatus.length <= ANNOUNCEMENT_MAX_CHARS || !answer ? withStatus : answer) || null;
 }
 
 export function latestTranscriptAnnouncement(
@@ -106,17 +86,15 @@ export function latestTranscriptAnnouncement(
     if (!item) {
       continue;
     }
-    let attachmentsOnly = false;
+    let messageText = assistantMessageAnnouncementText;
     if (item.kind === "agent-run-frame") {
       if (item.outcome.kind === "completed") {
         const owner = item.outcome.actionOwner;
-        const reply = owner
-          ? assistantAnnouncement(owner.key, owner.message, false, item.runId)
-          : null;
-        if (reply) {
-          return reply;
+        const text = owner ? assistantMessageAnnouncementText(owner.message) : null;
+        if (owner && text) {
+          return announcement(owner.key, text);
         }
-        attachmentsOnly = true;
+        messageText = assistantMessageAttachmentFailureText;
       }
       if (item.outcome.kind === "failed") {
         continue;
@@ -129,14 +107,7 @@ export function latestTranscriptAnnouncement(
             (streamPart) => streamPart.kind === "stream" && streamPart.text.trim(),
           );
           if (text?.kind === "stream") {
-            const streamed = text.text.trim();
-            const prose = splitMediaOutput(streamed, { extractAudioDirectives: false }).text;
-            return {
-              ...announcement(text.key, streamed),
-              prose,
-              runId: item.runId,
-              streamed: true,
-            };
+            return announcement(text.key, text.text.trim());
           }
         }
         continue;
@@ -173,23 +144,9 @@ export function latestTranscriptAnnouncement(
         }
         for (let index = group.messages.length - 1; index >= 0; index -= 1) {
           const source = group.messages[index];
-          const key = source?.key ?? group.key;
-          if (attachmentsOnly) {
-            const text = assistantMessageAttachmentText(source?.message);
-            if (text) {
-              return announcement(key, text);
-            }
-            continue;
-          }
-          const reply = assistantAnnouncement(
-            key,
-            source?.message,
-            group.isStreaming ||
-              (item.kind === "agent-run-frame" && item.outcome.kind === "active"),
-            item.kind === "agent-run-frame" ? item.runId : undefined,
-          );
-          if (reply) {
-            return reply;
+          const text = messageText(source?.message);
+          if (text) {
+            return announcement(source?.key ?? group.key, text);
           }
         }
       }
@@ -211,34 +168,22 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
-  private pendingMediaKey?: string;
-  private streamed?: { runId: string; prose: string | undefined };
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
   current: { text: string } | null = null;
 
   sync(announcement: TranscriptAnnouncement | null, announce: boolean): void {
-    const reply = announcement?.reply;
-    const awaitingMedia =
-      reply?.media === "pending" ||
-      (reply?.media === "directive" && reply.key === this.pendingMediaKey);
-    if (awaitingMedia) {
-      this.pendingMediaKey = reply.key;
-    } else if (reply?.key === this.pendingMediaKey) {
-      this.pendingMediaKey = undefined;
-    }
     if (!announce && this.replyKey === undefined) {
       return;
     }
     const previousTail = this.lastMessage;
     const messages = announcement?.messages ?? [];
     this.lastMessage = messages.at(-1);
+    const reply = announcement?.reply;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
-      if (!awaitingMedia || this.replyKey === undefined) {
-        this.replyKey = reply?.key ?? null;
-      }
+      this.replyKey = reply?.key ?? null;
       this.fallbackKey = fallback?.key;
       this.current = null;
       return;
@@ -250,7 +195,7 @@ export class TranscriptAnnouncementState {
         this.fallbackKey = fallback.key;
       }
     }
-    const newReply = !awaitingMedia && reply && reply.key !== this.replyKey;
+    const newReply = reply && reply.key !== this.replyKey;
     const attempt = announcement?.attempt;
     const saved = announcement?.saved;
     const newFallback = fallback && fallback.key !== this.fallbackKey;
@@ -277,25 +222,14 @@ export class TranscriptAnnouncementState {
       this.pendingAttempts.models.add(attempt.model);
     }
     if (newReply || newAttempt || (newFallback && !alreadyAnnounced)) {
-      let replyText = newReply && reply.text;
-      if (newReply) {
-        this.replyKey = reply.key;
-        const streamed = this.streamed;
-        if (
-          reply.attachments &&
-          streamed &&
-          reply.runId === streamed.runId &&
-          reply.prose === streamed.prose
-        ) {
-          replyText = truncateUtf16Safe(reply.attachments, ANNOUNCEMENT_MAX_CHARS);
-        }
-        this.streamed =
-          reply.streamed && reply.runId ? { runId: reply.runId, prose: reply.prose } : undefined;
-      }
+      this.replyKey = reply?.key ?? this.replyKey;
       const modelText = newAttempt
         ? attempt.text
         : newFallback && !alreadyAnnounced && fallback.text;
-      const text = [modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS), replyText]
+      const text = [
+        modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS),
+        newReply && reply.text,
+      ]
         .filter(Boolean)
         .join(" ");
       this.current = text ? { text } : null;

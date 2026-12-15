@@ -771,291 +771,69 @@ describe("chat transcript rendering", () => {
     expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
   });
 
+  const answer = "x".repeat(486) + " Stop now.";
   it.each([
-    [true, "", "report.png: Downscaled."],
-    [true, "Your report.", "report.png: Downscaled. Your report."],
-    [true, "x".repeat(476), "report.png: Downscaled. " + "x".repeat(476)],
-    [true, "x".repeat(477), "Downscaled. " + "x".repeat(477)],
-    [false, "Your report.", "Your report."],
-    [false, "", ""],
+    ["image only", "", false, true, "report.png: Downscaled."],
+    ["prose", "Your report.", false, true, "Your report. report.png: Downscaled."],
+    [
+      "failure and prose",
+      "Partial result",
+      true,
+      true,
+      "missing.pdf: Not sent. File not found. Check the path and try again. Partial result report.png: Downscaled.",
+    ],
+    ["answer at the cap", answer, false, true, answer],
+    ["image not resized", "Your chart.", false, false, "Your chart."],
+    [
+      "long image name only",
+      "",
+      false,
+      "a".repeat(600) + ".png",
+      ("a".repeat(600) + ".png").slice(0, 500),
+    ],
   ] as const)(
-    "announces image resize status once (downscaled=%s, prose=%s)",
-    async (downscaled, prose, expected) => {
+    "announces the resize status after the answer (%s)",
+    async (_name, prose, failed, downscaled, expected) => {
       const transcript = createTestTranscript();
       const container = createComposerContainer();
       const existing = { role: "user", content: "Send the report" };
       renderChatInto(container, { transcript, messages: [existing] });
       await waitForElement(container, ".chat-virtual-row");
-      const reply = { role: "assistant", messageId: "image-reply", runId: "report-run" };
-      const pending = {
-        ...reply,
-        content: [{ type: "text", text: `${prose}\nMEDIA:/media/outbound/report.png` }],
-      };
-      renderChatInto(container, {
-        transcript,
-        messages: [existing, pending],
-        runId: "report-run",
-        runActive: true,
-      });
-      expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
-      renderChatInto(container, { transcript, messages: [existing, { ...pending }] });
-      expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
       const content = [
+        ...(failed
+          ? [
+              {
+                type: "attachment_error",
+                attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+              },
+            ]
+          : []),
         ...(prose ? [{ type: "text", text: prose }] : []),
-        { type: "image", artifactId: "report", alt: "report.png", downscaled },
+        {
+          type: "image",
+          artifactId: "report",
+          alt: typeof downscaled === "string" ? downscaled : "report.png",
+          downscaled: Boolean(downscaled),
+        },
         ...(downscaled
-          ? [{ type: "text", text: "[Image warning] resized", openclawDownscaleNotice: true }]
+          ? [
+              {
+                type: "text",
+                text: "[Image warning] report.png exceeded gateway dimension/pixel limits and was resized from 1080×5780 to 765×4094.",
+                openclawDownscaleNotice: true,
+              },
+            ]
           : []),
       ];
       renderChatInto(container, {
         transcript,
-        messages: [existing, { ...reply, content }],
+        messages: [existing, { role: "assistant", content }],
       });
-      expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(expected);
+      const text = container.querySelector(".chat-transcript-announcement")?.textContent;
+      expect(text).toBe(expected);
+      expect(text).not.toContain("[Image warning]");
     },
   );
-
-  it.each([undefined, "Your report.", "Your report.\nMEDIA:/media/outbound/report.png"])(
-    "announces a backup, the reply prose once and the resize status (stream=%j)",
-    async (streamed) => {
-      const transcript = createTestTranscript();
-      const container = createComposerContainer();
-      const existing = { role: "user", content: "Send the report" };
-      renderChatInto(container, { transcript, messages: [existing] });
-      await waitForElement(container, ".chat-virtual-row");
-      const region = expectDefined(
-        container.querySelector(".chat-transcript-announcement"),
-        "transcript live region",
-      );
-      const reply = { role: "assistant", messageId: "image-reply", runId: "run" };
-      const pending = { ...reply, content: "Your report.\nMEDIA:/media/outbound/report.png" };
-      const active = {
-        transcript,
-        runId: "run",
-        runActive: true,
-        startupStatus: {
-          state: "status",
-          phase: "fallback",
-          runId: "run",
-          seq: 2,
-          fallbackModel: "example/backup",
-        },
-      } as const;
-      renderChatInto(container, { ...active, messages: [existing] });
-      expect(region.textContent).toContain("example/backup");
-      if (streamed) {
-        renderChatInto(container, { ...active, messages: [existing], stream: streamed });
-        expect(region.textContent).toContain("Your report.");
-      }
-      const announced = region.firstChild;
-      renderChatInto(container, { ...active, messages: [existing, pending] });
-      expect(region.firstChild).toBe(announced);
-      const content = [
-        { type: "text", text: "Your report." },
-        { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
-        { type: "text", text: "[Image warning] resized", openclawDownscaleNotice: true },
-      ];
-      renderChatInto(container, { transcript, messages: [existing, { ...reply, content }] });
-      expect(region.textContent).toBe(
-        streamed ? "report.png: Downscaled." : "report.png: Downscaled. Your report.",
-      );
-    },
-  );
-
-  it("keeps the answer when the same prose was streamed by an earlier run", async () => {
-    const transcript = createTestTranscript();
-    const container = createComposerContainer();
-    const existing = { role: "user", content: "Send the report" };
-    renderChatInto(container, { transcript, messages: [existing] });
-    await waitForElement(container, ".chat-virtual-row");
-    const region = expectDefined(
-      container.querySelector(".chat-transcript-announcement"),
-      "transcript live region",
-    );
-    renderChatInto(container, {
-      transcript,
-      messages: [existing],
-      runId: "first-run",
-      runActive: true,
-      stream: "Your report.",
-    });
-    expect(region.textContent).toBe("Your report.");
-    renderChatInto(container, { transcript, messages: [existing] });
-    const content = [
-      { type: "text", text: "Your report." },
-      { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
-    ];
-    renderChatInto(container, {
-      transcript,
-      messages: [existing, { role: "assistant", runId: "second-run", content }],
-    });
-    expect(region.textContent).toBe("report.png: Downscaled. Your report.");
-  });
-
-  it("budgets the resize status without prose already announced from the stream", async () => {
-    const transcript = createTestTranscript();
-    const container = createComposerContainer();
-    const existing = { role: "user", content: "Send the files" };
-    renderChatInto(container, { transcript, messages: [existing] });
-    await waitForElement(container, ".chat-virtual-row");
-    const region = expectDefined(
-      container.querySelector(".chat-transcript-announcement"),
-      "transcript live region",
-    );
-    renderChatInto(container, {
-      transcript,
-      messages: [existing],
-      runId: "run",
-      runActive: true,
-      stream: "Done.",
-    });
-    expect(region.textContent).toBe("Done.");
-    const labels = ["a".repeat(101), "b".repeat(101), "c".repeat(101)].map((name) => name + ".pdf");
-    const content = [
-      { type: "text", text: "Done." },
-      { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
-      ...labels.map((label) => ({
-        type: "attachment_error",
-        attachment: { code: "file-not-found", kind: "document", label },
-      })),
-    ];
-    renderChatInto(container, {
-      transcript,
-      messages: [existing, { role: "assistant", runId: "run", content }],
-    });
-    const failures = labels
-      .map((label) => label + ": Not sent. File not found. Check the path and try again.")
-      .join(" ");
-    expect(failures.length).toBe(488);
-    expect(region.textContent).toBe(failures + " Downscaled.");
-  });
-
-  it.each([undefined, "unrelated-run"])(
-    "announces completed media prose without a later image update (active run: %s)",
-    async (runId) => {
-      const transcript = createTestTranscript();
-      const container = createComposerContainer();
-      const existing = { role: "user", content: "Send the chart" };
-      renderChatInto(container, { transcript, messages: [existing] });
-      await waitForElement(container, ".chat-virtual-row");
-      const reply = {
-        role: "assistant",
-        runId: "inject-chart",
-        content: "Your chart.\nMEDIA:https://example.com/chart.png",
-      };
-      renderChatInto(container, {
-        transcript,
-        messages: [existing, reply],
-        runActive: Boolean(runId),
-        runId,
-      });
-      expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
-        "Your chart.",
-      );
-    },
-  );
-
-  it.each([
-    ["Partial result", false, "Downscaled. Partial result"],
-    [
-      "Partial result",
-      true,
-      "missing.pdf: Not sent. File not found. Check the path and try again. Downscaled. Partial result",
-    ],
-    ["", false, "Downscaled."],
-    ["x".repeat(600), false, "Downscaled. " + "x".repeat(488)],
-  ] as const)("summarizes oversized resize notices (case %#)", async (prose, failed, expected) => {
-    const transcript = createTestTranscript();
-    const container = createComposerContainer();
-    const existing = { role: "user", content: "Send the files" };
-    renderChatInto(container, { transcript, messages: [existing] });
-    await waitForElement(container, ".chat-virtual-row");
-    const content = [
-      ...(prose ? [{ type: "text", text: prose }] : []),
-      ...["a", "b"].map((name) => ({
-        type: "image",
-        artifactId: name,
-        alt: name.repeat(241) + ".png",
-        downscaled: true,
-      })),
-      ...(failed
-        ? [
-            {
-              type: "attachment_error",
-              attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
-            },
-          ]
-        : []),
-    ];
-    renderChatInto(container, { transcript, messages: [existing, { role: "assistant", content }] });
-    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(expected);
-  });
-
-  it.each([
-    [99, "Downscaled", true],
-    [100, "Downscaled", false],
-    [105, "Downscaled", false],
-    [99, "Herunterskaliert", false],
-  ] as const)(
-    "reserves room for the answer after named failures (case %#)",
-    async (lastLength, status, fits) => {
-      const translate = i18n.t.bind(i18n);
-      const spy = vi
-        .spyOn(i18n, "t")
-        .mockImplementation((key, params) =>
-          key === "chat.imageLightbox.downscaledBadge" ? status : translate(key, params),
-        );
-      try {
-        const transcript = createTestTranscript();
-        const container = createComposerContainer();
-        const existing = { role: "user", content: "Send the files" };
-        renderChatInto(container, { transcript, messages: [existing] });
-        await waitForElement(container, ".chat-virtual-row");
-        const labels = ["a".repeat(101), "b".repeat(101), "c".repeat(lastLength - 4)].map(
-          (name) => name + ".pdf",
-        );
-        const content = [
-          { type: "text", text: "Done." },
-          { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
-          ...labels.map((label) => ({
-            type: "attachment_error",
-            attachment: { code: "file-not-found", kind: "document", label },
-          })),
-        ];
-        renderChatInto(container, {
-          transcript,
-          messages: [existing, { role: "assistant", content }],
-        });
-        const failures = labels
-          .map((label) => label + ": Not sent. File not found. Check the path and try again.")
-          .join(" ");
-        expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
-          failures + (fits ? ` ${status}.` : "") + " Done.",
-        );
-      } finally {
-        spy.mockRestore();
-      }
-    },
-  );
-
-  it("keeps attachment failures and prose alongside a media directive", async () => {
-    const transcript = createTestTranscript();
-    const container = createComposerContainer();
-    const existing = { role: "user", content: "Send both files" };
-    renderChatInto(container, { transcript, messages: [existing] });
-    await waitForElement(container, ".chat-virtual-row");
-    const content = [
-      { type: "text", text: "Partial result\nMEDIA:/media/outbound/report.png" },
-      {
-        type: "attachment_error",
-        attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
-      },
-    ];
-    renderChatInto(container, { transcript, messages: [existing, { role: "assistant", content }] });
-    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
-      "missing.pdf: Not sent. File not found. Check the path and try again. Partial result",
-    );
-  });
 
   it.each(["ordinary"])(
     "announces named attachment failures within the cap in %s assistant rows",
