@@ -43,16 +43,29 @@ async function loopback(events: Parameters<typeof createResponsesLoopbackServer>
 }
 
 it.each([
+  { transport: "sse", code: "item_conflict", edit: true },
   { transport: "sse", code: "previous_response_not_found" },
   { transport: "websocket-cached", code: "previous_response_not_found" },
   { transport: "sse", code: "item_conflict" },
   { transport: "websocket-cached", code: "item_conflict" },
 ] as const)(
-  "recovers $transport runtime changes after $code without accepting edits to earlier user text",
-  async ({ transport, code }) => {
+  "recovers $transport runtime changes after $code without accepting edits to earlier history (%#)",
+  async (scenario) => {
+    const { transport, code } = scenario;
+    const edit = "edit" in scenario;
     const conflict = code === "item_conflict";
     const call = wireCall("saved", numberTool.name, '{"n":1}');
     const server = await loopback((turn) => {
+      if (turn === 1 && conflict && !edit) {
+        return responseEvents(
+          false,
+          "resp_1",
+          "",
+          {},
+          { id: "msg_1", text: "answer 1" },
+          reasoningItem(1),
+        );
+      }
       if (turn === 2 && conflict) {
         return [completedResponse("resp_2", [call])];
       }
@@ -75,6 +88,20 @@ it.each([
       replayResponsesItemIds: true,
       onPayload: (payload: unknown) => {
         assert(isRecord(payload) && Array.isArray(payload.input));
+        if (server.requests.length === 3 && edit) {
+          return {
+            ...payload,
+            store: true,
+            input: payload.input.map((item) =>
+              item.role === "assistant"
+                ? {
+                    ...item,
+                    content: [{ type: "output_text", text: "edited answer", annotations: [] }],
+                  }
+                : item,
+            ),
+          };
+        }
         if (server.requests.length === 3 && !conflict) {
           return {
             ...payload,
@@ -128,9 +155,14 @@ it.each([
     expect(retry).not.toHaveProperty("previous_response_id");
     expect(retry).not.toHaveProperty("type");
     expect(retry?.input).toMatchObject([
-      { role: "user", content: [{ text: "first" }, { text: "Runtime: host=alpha" }] },
-      { role: "assistant" },
-      { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
+      {
+        role: "user",
+        content: [{ text: "first" }, { text: edit ? "Runtime: host=beta" : "Runtime: host=alpha" }],
+      },
+      { role: "assistant", content: [{ text: edit ? "edited answer" : "answer 1" }] },
+      edit
+        ? wireUser("next")
+        : { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
       conflict ? { type: "function_call" } : { role: "assistant" },
       conflict ? { type: "function_call_output", output: "third" } : wireUser("retry edit"),
     ]);

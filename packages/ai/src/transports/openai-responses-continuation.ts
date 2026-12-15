@@ -495,22 +495,26 @@ export function recoverResponsesHistory(
   reanchored: boolean,
 ) {
   const input = rebuilt.input;
-  if (!Array.isArray(original) || !Array.isArray(input) || original.length !== input.length) {
+  if (!Array.isArray(original) || !Array.isArray(input) || !Array.isArray(previous.input)) {
     return rebuilt;
   }
-  for (let i = 0; i < original.length; ++i) {
-    const prior = original[i];
-    const next = input[i];
-    if (!prior || !next || prior.type !== next.type || isUserInput(prior) !== isUserInput(next)) {
+  if (reanchored) {
+    const prior = normalizeContinuationHistory(
+      original.filter((item) => item.type !== "reasoning"),
+    );
+    const next = normalizeContinuationHistory(input);
+    if (!prior || !next || !equalContinuationHistory(next, prior)) {
       return rebuilt;
     }
-    if (
-      i < original.length - 1 &&
-      (!reanchored || isUserInput(prior)) &&
-      !jsonValuesEqual(prior, next)
-    ) {
-      return rebuilt;
-    }
+    return replayResponsesHistory(
+      { ...previous, input: previous.input.filter((item) => item.type !== "reasoning") },
+      rebuilt,
+      0,
+    );
+  }
+  const end = isUserInput(original.at(-1)) && isUserInput(input.at(-1)) ? -1 : undefined;
+  if (!jsonValuesEqual(original.slice(0, end), input.slice(0, end))) {
+    return rebuilt;
   }
   return replayResponsesHistory(previous, rebuilt, 0);
 }
