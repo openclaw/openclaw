@@ -27,7 +27,10 @@ import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { heartbeatNotifications } from "../../infra/heartbeat-events.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { attachSessionControllerInputOperation } from "../../sessions/session-controller.mailbox-claim.js";
-import { bindSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import {
+  beginSessionControllerSourceInjection,
+  bindSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
@@ -49,6 +52,7 @@ import {
 } from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
 import * as lifecycleState from "../session-lifecycle-state.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import * as sessionPlan from "./chat-abort-session-plan.js";
 import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -471,5 +475,162 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
       }
       expect(frames).toStrictEqual(expectedFrames);
     }
+  });
+});
+
+it("clearQueued Stop waits for the claimed writer after the injecting input settles", async ({
+  signal,
+}) => {
+  await withAbortSession(async ({ context, target, controllerTarget }) => {
+    const client = createOperatorWsClient();
+    context.resolveGatewayContext = () => context;
+    const { dispatcher, send } = createDispatchTestHarness({
+      buildRequestContext: context.resolveGatewayContext,
+    });
+    const frames: unknown[] = [];
+    send.mockImplementation((frame) => {
+      frames.push(JSON.parse(serializeGatewayFrame(frame).toString()));
+      return { kind: "sent" };
+    });
+    const subscriptions = subscribe(context);
+    await using resources = new AsyncDisposableStack();
+    resources.defer(async () => {
+      try {
+        await subscriptions.agentUnsub();
+      } finally {
+        heartbeatNotifications.onEvent = () => {};
+        subscriptions.transcriptUnsub();
+        subscriptions.lifecycleUnsub();
+      }
+    });
+    const owned: Promise<unknown>[] = [];
+    resources.defer(async () => {
+      try {
+        if (vi.isFakeTimers()) {
+          await vi.runOnlyPendingTimersAsync();
+        }
+      } finally {
+        vi.useRealTimers();
+        await withinTest(Promise.allSettled(owned), signal);
+      }
+    });
+    const register = (id: string) => {
+      const registration = withPluginRuntimeGatewayContextResolver(
+        context.resolveGatewayContext!,
+        () => registerRun(controllerTarget, id, client.connId),
+      );
+      resources.defer(registration.cleanup);
+      if (!registration.entry) {
+        throw new Error("Expected a registered Stop source");
+      }
+      owned.push(registration.entry.input.settlement.promise);
+      return registration.entry;
+    };
+    const claimedId = "clear-claimed";
+    const injectingId = "clear-injecting";
+    const claimed = register(claimedId);
+    const releaseClaim = await claimRpcSourceForTest(claimed);
+    resources.defer(releaseClaim);
+    owned.push(claimed.input.claim!.settlement.promise);
+    claimed.input.abortSignal.addEventListener("abort", releaseClaim, { once: true });
+    const injecting = register(injectingId);
+    const injection = beginSessionControllerSourceInjection(injecting.input);
+    resources.defer(() => injection.finish(false));
+    expect(await injection.admit()).toBe(true);
+    const startedAt = Date.now();
+    await lifecycleState.persistGatewaySessionLifecycleEvent({
+      sessionKey: identity.sessionKey,
+      agentId: identity.agentId,
+      event: {
+        runId: claimedId,
+        sessionId,
+        lifecycleGeneration: getAgentEventLifecycleGeneration(),
+        ts: startedAt,
+        data: { phase: "start", startedAt },
+      },
+    });
+    const latest = () => loadSessionEntry({ ...target, readConsistency: "latest" });
+    const writerEntered = createDeferred();
+    const releaseWriter = createDeferred();
+    resources.defer(releaseWriter.resolve);
+    const prepareWriter = lifecycleState.prepareGatewaySessionLifecycleEvent;
+    resources.use(
+      vi
+        .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
+        .mockImplementation((params) => {
+          const write = prepareWriter(params);
+          if (params.event.runId !== claimedId || params.event.data?.phase !== "end") {
+            return write;
+          }
+          return async () => {
+            writerEntered.resolve();
+            await releaseWriter.promise;
+            await write();
+          };
+        }),
+    );
+    const armed = createDeferred();
+    const acknowledge = abortLifecycle.waitForChatAbortAcknowledgment;
+    resources.use(
+      vi
+        .spyOn(abortLifecycle, "waitForChatAbortAcknowledgment")
+        .mockImplementationOnce((settlement) => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const waiting = acknowledge(settlement);
+          armed.resolve();
+          return waiting;
+        }),
+    );
+    const plans = resources.use(vi.spyOn(sessionPlan, "prepareChatSessionAbort"));
+    const request = dispatcher.dispatch(
+      requestFrame("clear-stop", "sessions.abort", {
+        key: identity.sessionKey,
+        userInitiated: true,
+        clearQueued: true,
+      }),
+      client,
+    );
+    owned.push(request);
+    await withinTest(
+      awaitGateBeforeSettlement(
+        Promise.all([armed.promise, writerEntered.promise]),
+        request,
+        "Stop did not reach the claimed writer",
+      ),
+      signal,
+    );
+    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual([injectingId, claimedId]);
+    expect([injecting, claimed].map((source) => source.input.abortSignal.aborted)).toEqual([
+      true,
+      true,
+    ]);
+    injection.finish(false);
+    await withinTest(abortLifecycle.waitForChatAbortTerminalPersistence(injecting), signal);
+    expect(latest()?.lifecycleRunId).toBe(claimedId);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(frames).toStrictEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    const response = [
+      {
+        type: "res",
+        id: "clear-stop",
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message:
+            "Error: Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.",
+        },
+      },
+    ];
+    expect(frames).toStrictEqual(response);
+    await withinTest(request, signal);
+    releaseWriter.resolve();
+    await withinTest(Promise.allSettled(owned), signal);
+    expect(latest()).toMatchObject({
+      lastRunId: claimedId,
+      status: "killed",
+      abortedLastRun: true,
+    });
+    expect(frames).toStrictEqual(response);
   });
 });
