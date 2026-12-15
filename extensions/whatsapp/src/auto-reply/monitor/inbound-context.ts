@@ -40,6 +40,10 @@ type GroupHistoryOwner = {
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
+function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) {
+  return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
+}
+
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -72,27 +76,31 @@ export function groupHistoryScope(
       )
     : -1;
   const target = visible[targetIndex]?.entry;
-  const readCaption = () =>
+  const readCaption = (): GroupHistoryPart | undefined =>
     target?.batchedMessages
-      ? target.batchedMessages.find((part) => part.id === replyId)?.body
+      ? target.batchedMessages.find((part) => part.id === replyId)
       : target?.id === replyId
-        ? target?.body
+        ? target
         : undefined;
-  const originalCaption = readCaption();
+  const originalCaption = replyTarget?.body;
   return {
     owner: id,
     key: scope,
     senders,
     replyTarget:
-      target && entries[targetIndex] && originalCaption !== undefined
+      target && entries[targetIndex] && readCaption() && originalCaption !== undefined
         ? {
             entry: entries[targetIndex],
             readNewerCaption() {
-              const body = readCaption();
+              const caption = readCaption();
+              if (caption?.omission) {
+                return undefined;
+              }
+              const body = caption ? formatReplyCaption(caption.body, replyTarget?.media) : "";
               return body === originalCaption
                 ? undefined
                 : {
-                    body: body ?? "",
+                    body,
                     historyWithoutCaption: joinGroupText(
                       target.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
                     ).body,
@@ -390,19 +398,33 @@ export function resolveVisibleWhatsAppGroupHistory(
 }
 
 export function resolveVisibleWhatsAppReplyContext(
-  params: ContextVisibilityOptions & { msg: AdmittedWebInboundMessage },
+  params: ContextVisibilityOptions & {
+    msg: AdmittedWebInboundMessage;
+    history?: readonly GroupHistoryEntry[];
+  },
 ): WhatsAppReplyContext | null {
   const replyTo = getReplyContext(params.msg, params.authDir);
   if (!replyTo) {
     return null;
   }
   const admission = params.msg.admission;
-  const previewBody = [
-    replyTo.body,
-    formatMediaPlaceholderText(replyTo.media ? [replyTo.media] : []),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const replyId = replyTo.id;
+  const selected = replyId
+    ? params.history?.find((row) =>
+        matchesGroupHistoryEdit(row, {
+          messageId: replyId,
+          sender: replyTo.sender,
+          authDir: params.authDir,
+        }),
+      )
+    : undefined;
+  const selectedPart: GroupHistoryPart | undefined = selected?.batchedMessages
+    ? selected.batchedMessages.find((part) => part.id === replyId)
+    : selected;
+  const previewBody = formatReplyCaption(
+    selectedPart && !selectedPart.omission ? selectedPart.body : replyTo.body,
+    replyTo.media,
+  );
   const senderAllowed = isWhatsAppContextSenderAllowed(
     params,
     admission.conversation.kind === "group",

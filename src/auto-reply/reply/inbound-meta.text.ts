@@ -29,14 +29,24 @@ export function sanitizePromptBody(value: unknown): string | undefined {
 }
 
 const HEAD_TAIL_OMISSION_MARKER = "…[omitted]…";
-const available = MAX_CONTEXT_JSON_STRING_CHARS - HEAD_TAIL_OMISSION_MARKER.length;
-const headChars = Math.floor(available * 0.6);
-const tailChars = available - headChars;
-
-export function clipHistoryPart(body: string, start: number, total: number) {
-  if (total <= MAX_CONTEXT_JSON_STRING_CHARS) {
+export function clipHistoryPart(
+  body: string,
+  start: number,
+  total: number,
+  maxChars = MAX_CONTEXT_JSON_STRING_CHARS,
+) {
+  if (total <= maxChars) {
     return { body };
   }
+  if (maxChars < HEAD_TAIL_OMISSION_MARKER.length) {
+    return {
+      body: truncateUtf16Safe(body, Math.max(0, maxChars - start)),
+      omission: "hidden" as const,
+    };
+  }
+  const available = maxChars - HEAD_TAIL_OMISSION_MARKER.length;
+  const headChars = Math.floor(available * 0.6);
+  const tailChars = available - headChars;
   const tail = total - tailChars;
   const marked = start <= headChars && start + body.length >= headChars;
   return {

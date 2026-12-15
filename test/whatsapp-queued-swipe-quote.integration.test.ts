@@ -41,9 +41,11 @@ import { resolveAgentRoute } from "../src/routing/resolve-route.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-it.each([false, true])(
-  "refreshes a queued WhatsApp reply to edited group history (batched=%s)",
-  async (batched) => {
+it.each(["standalone", "first-part", "last-part", "edited-before-question"] as const)(
+  "refreshes a queued WhatsApp reply to edited group history (%s)",
+  async (kind) => {
+    const batched = kind === "first-part" || kind === "last-part";
+    const editBeforeQuestion = kind === "edited-before-question";
     await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
       const group = "123@g.us";
       const cfg: OpenClawConfig = {
@@ -70,6 +72,9 @@ it.each([false, true])(
         backgroundTasks,
         replyResolver: async () => undefined,
         dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+          if (editBeforeQuestion) {
+            expect(ctx.ReplyToBody).toBe("Delivery is Friday");
+          }
           const { text, pendingGroupHistory } = buildInboundUserContext(
             ctx,
             undefined,
@@ -110,14 +115,23 @@ it.each([false, true])(
       try {
         const note = inbound("note", "Delivery is Thursday", "111");
         if (batched) {
-          note.event.id = "dock";
-          note.payload.body += "\nDock 7";
-          note.group!.batchedMessages = [
+          const parts = [
             { id: "note", body: "Delivery is Thursday" },
             { id: "dock", body: "Dock 7" },
           ];
+          if (kind === "last-part") {
+            parts.reverse();
+          }
+          note.event.id = parts.at(-1)!.id;
+          note.payload.body = parts.map((part) => part.body).join("\n");
+          note.group!.batchedMessages = parts;
         }
         await handler(note);
+        const edit = inbound("note", "Delivery is Friday", "111");
+        edit.event.revision = "edit";
+        if (editBeforeQuestion) {
+          await handler(edit);
+        }
         const question = inbound("ask", "@123 Which day is delivery?", "222");
         question.quote = {
           context: {
@@ -127,9 +141,9 @@ it.each([false, true])(
           },
         };
         await handler(question);
-        const edit = inbound("note", "Delivery is Friday", "111");
-        edit.event.revision = "edit";
-        await handler(edit);
+        if (!editBeforeQuestion) {
+          await handler(edit);
+        }
         expect(queued).toHaveLength(1);
         const run = queued[0]!;
         const prompt = buildCurrentInboundPrompt({
@@ -139,9 +153,13 @@ it.each([false, true])(
         expect(prompt).toContain("Which day is delivery?");
         expect(prompt).toContain('"message_id":"note","sender_label":"Alice"');
         expect(prompt).not.toContain("Thursday");
-        expect(prompt.match(/Friday/g)).toHaveLength(1);
+        if (!editBeforeQuestion) {
+          expect(prompt.match(/Friday/g)).toHaveLength(1);
+        }
         if (batched) {
-          expect(prompt).toContain("Dock 7");
+          expect(prompt).toMatch(/#dock[^\n]*: Dock 7/);
+          expect(prompt).not.toMatch(/#note[^\n]*Dock 7/);
+          expect(prompt).not.toMatch(/#dock[^\n]*\[reply target\]/);
         }
       } finally {
         for (const run of queued) {

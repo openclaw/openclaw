@@ -11,12 +11,21 @@ import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
+const recoveryScenarios = [
+  "batch",
+  "blocked",
+  "restricted",
+  "quote",
+  "quote-middle",
+  "quote-middle-edited",
+] as const;
+
 const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
   loadWhatsAppIngressRecoveryFixture: () => Promise<{
     runWhatsAppInbox: (
       stateDir: string,
       restart: boolean,
-      scenario: "batch" | "blocked" | "restricted",
+      scenario: (typeof recoveryScenarios)[number],
       dispatch: (params: {
         ctx: MsgContext;
         replyOptions?: GetReplyOptions;
@@ -26,7 +35,7 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
 }>({ pluginId: "whatsapp", artifactBasename: "test-api.js" });
 const { runWhatsAppInbox } = await loadWhatsAppIngressRecoveryFixture();
 
-it.each(["batch", "blocked", "restricted"] as const)(
+it.each(recoveryScenarios)(
   "restores queued WhatsApp context across shutdown (%s)",
   async (scenario) => {
     await withOpenClawTestState({ label: "whatsapp-recovery" }, async ({ stateDir }) => {
@@ -76,8 +85,24 @@ it.each(["batch", "blocked", "restricted"] as const)(
       ]);
       const answer = prompts[blocked ? 1 : 0]!;
       expect(answer).toContain("Dock 7");
-      expect(answer.match(/Friday/g) ?? []).toHaveLength(scenario === "restricted" ? 0 : 1);
-      expect(answer).not.toMatch(/Thursday|Saturday/);
+      const day = scenario === "quote-middle" ? "Thursday" : "Friday";
+      expect(answer).not.toContain(scenario === "quote-middle" ? "Friday" : "Thursday");
+      expect(answer).not.toContain("Saturday");
+      if (!scenario.startsWith("quote-middle")) {
+        expect(answer.match(/Friday/g) ?? []).toHaveLength(
+          scenario === "restricted" ? 0 : scenario === "quote" ? 2 : 1,
+        );
+      }
+      if (scenario.startsWith("quote")) {
+        expect(answer).toContain('"message_id":"note"');
+        expect(answer).toContain(`"body":"${day}"`);
+        if (scenario.startsWith("quote-middle")) {
+          expect(answer).toContain("Left sibling");
+          expect(answer).toContain("Right sibling");
+        } else {
+          expect(answer).toContain("Keep this sibling");
+        }
+      }
       expect(prompts.at(-1)).not.toMatch(/Dock 7|Friday/);
     });
   },
