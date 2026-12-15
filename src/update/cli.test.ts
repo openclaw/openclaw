@@ -388,6 +388,70 @@ it.each(["missing", "committed", "unreadable"] as const)(
   },
 );
 
+it.each(["restart window", "--timeout", "reconnect"] as const)(
+  "reports a rollback while the restored Gateway is unreachable (ends by: %s)",
+  async (end) => {
+    const { GatewayClientRequestError } = await import("../gateway/client.js");
+    const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const local = end === "--timeout";
+    const trial = await createTrialPending({
+      runId: local ? "run-cli" : gatewayRunId,
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2026.11.10",
+    });
+    const failure = "new build failed to start";
+    const reason = `${failure}; ${end === "reconnect" ? "v2026.11.9 is still running" : "the previous release was restored"}`;
+    const outcome = { status: "rolled-back", reason: failure, at: Date.now() } as const;
+    await writeTrial({ ...trial, phase: "rolled-back", outcome });
+    const target = { kind: "git", sha: "a".repeat(40) } as const;
+    const running = () => ({
+      run: {
+        status: "running" as const,
+        phase: "activating" as const,
+        steps: [{ step: "activating", status: "in_progress" as const }],
+        verification: { coreReady: true },
+        target,
+      },
+    });
+    const unavailable = () => {
+      vi.setSystemTime(Date.now() + 45_000);
+      throw new GatewayClientRequestError({ code: "UNAVAILABLE", retryable: true, message: "" });
+    };
+    if (local) {
+      // The restart request is accepted, but the CLI never reaches a Gateway again.
+      install.kind = "package";
+      Object.assign(localRun, running().run);
+      runsGet.push(unavailable);
+    } else if (end === "reconnect") {
+      runsGet.push(running, unavailable, () => ({ run: { status: "failed", reason } }));
+    } else {
+      runsGet.push(running, unavailable, running, unavailable, unavailable);
+    }
+    await runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: local ? "/tmp/openclaw-package" : root,
+      tag: local ? "2026.11.10" : undefined,
+      timeoutMs: local ? 30_000 : 130_000,
+    });
+    expect(process.exitCode).toBe(1);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({ status: "failed", reason }));
+    if (end !== "reconnect") {
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target,
+          steps: [expect.objectContaining({ step: "activating", status: "failed" })],
+          verification: { rollbackOutcome: { status: "succeeded", reason } },
+        }),
+      );
+    }
+    // The spare poll proves that flapping does not extend the restart window.
+    expect(runsGet).toHaveLength(end === "restart window" ? 1 : 0);
+  },
+);
+
 registerReleaseUpdateGatewayTests(() => ({
   home,
   root,

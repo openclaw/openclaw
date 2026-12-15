@@ -24,6 +24,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
@@ -32,7 +33,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -51,7 +52,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix, type Trial } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -427,7 +428,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = (await followRun(record.runId, connection, logProgress, deadline)) ?? record;
+        record = (await followRun(record.runId, connection, logProgress, deadline, record)) ?? record;
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -659,8 +660,10 @@ async function followRun(
   connection: RestartConnection,
   logProgress: (record: UpdateRunRecord) => void,
   deadline: ReleaseUpdateDeadline,
+  prepared?: UpdateRunRecord,
 ): Promise<UpdateRunRecord | undefined> {
-  let record: UpdateRunRecord | undefined;
+  let record = prepared;
+  let rollback: Trial["outcome"];
   const interrupt = new AbortController();
   const finished = createDeferredCore();
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
@@ -694,9 +697,14 @@ async function followRun(
           throw error;
         }
         const lock = await readUpdateLock().catch(() => null);
-        // A dead preparer with no active trial exited before any restart; failed reads keep polling.
-        const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
-        if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
+        const trial = await readTrial().catch(() => undefined);
+        const rolledBack = trial?.phase === "rolled-back";
+        if (rolledBack && trial.runId === runId && trial.outcome?.reason) {
+          // The update is over; the restored Gateway gets one restart window to report it in full.
+          rollback = trial.outcome;
+          deadline.at = Math.min(deadline.at, rollback.at + GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS);
+        } else if (lock?.dead && (trial === null || trial?.phase === "committed" || rolledBack)) {
+          // A dead preparer with no active trial exited before any restart; failed reads keep polling.
           throw new Error(
             `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
             { cause: error },
@@ -712,6 +720,11 @@ async function followRun(
       await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
         signal: interrupt.signal,
       }).catch(() => interrupt.signal.throwIfAborted());
+    }
+    if (record && rollback) {
+      const reason = `${rollback.reason}; the previous release was restored`;
+      finishUpdateRunRecord(record, { status: "failed", reason });
+      record.verification = { rollbackOutcome: { status: "succeeded", reason } };
     }
     return record;
   } finally {
