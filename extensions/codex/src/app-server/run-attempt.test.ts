@@ -2183,7 +2183,7 @@ describe("runCodexAppServerAttempt", () => {
     expect(inputText).not.toContain("calibrated delta block 0:");
   });
   it("calibrates continuity from the latest response while retaining whole-turn usage", async () => {
-    const { sessionFile, params } = createRunFixture();
+    const { sessionFile, params } = createRunFixture({ provider: "openai" });
     const sessionManager = openRunSession(sessionFile);
     for (let index = 0; index < 12; index += 1) {
       sessionManager.appendMessage(
