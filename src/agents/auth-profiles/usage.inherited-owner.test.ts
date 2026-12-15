@@ -345,6 +345,7 @@ describe("inherited auth-profile usage persistence", () => {
           agentDir: childAgentDir,
         });
       await reject();
+      expect(readUserModelAuthProfile(aliceId)?.usageStats?.signInRejected).toBe(true);
       expect(changes).toHaveBeenCalledOnce();
       await succeed(concurrent, aliceId, "anthropic");
       expect(changes).toHaveBeenCalledTimes(2);
@@ -527,6 +528,28 @@ describe("inherited auth-profile usage persistence", () => {
       expect(isProfileInCooldown(recovered, PRIMARY_ID, now, sibling)).toBe(true);
     },
   );
+
+  it("keeps a saved rejection when a quota block replaces the cooldown", async () => {
+    const store = createMainStore();
+    store.usageStats = {
+      [PRIMARY_ID]: { cooldownReason: "auth_permanent", cooldownUntil: Date.now() + 60_000 },
+    };
+    writeMainStore(store);
+    const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+    const target = ensureAuthProfileStore(childAgentDir);
+    const blockedUntil = Date.now() + 120_000;
+    await markAuthProfileBlockedUntil({
+      store: target,
+      profileId: PRIMARY_ID,
+      blockedUntil,
+      source: "codex_rate_limits",
+      agentDir: childAgentDir,
+    });
+    expect(read()?.cooldownReason).toBeUndefined();
+    expect(read()).toMatchObject({ blockedUntil, signInRejected: true });
+    await succeed(target, PRIMARY_ID);
+    expect(read()?.signInRejected).toBeUndefined();
+  });
 
   it("keeps an inherited primary blocked for the next child run", async () => {
     writeMainStore();
