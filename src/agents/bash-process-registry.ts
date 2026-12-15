@@ -739,15 +739,22 @@ function moveToFinished(session: ProcessSession) {
     Object.assign(session, { endedAt, expiresAt: endedAt + session.cleanupMs }),
   );
   finishedSessionOutputChars += session.output.length;
-  while (
-    finishedSessions.size > MAX_FINISHED_SESSION_COUNT ||
-    (finishedSessions.size > 1 && finishedSessionOutputChars > MAX_FINISHED_SESSION_OUTPUT_CHARS)
-  ) {
-    const oldestSessionId = finishedSessions.keys().next().value;
-    if (oldestSessionId === undefined) {
+  pruneFinishedSessions();
+}
+
+function pruneFinishedSessions(): void {
+  const newest = [...finishedSessions.keys()].at(-1);
+  for (const [id, retained] of finishedSessions) {
+    if (
+      finishedSessions.size <= MAX_FINISHED_SESSION_COUNT &&
+      (finishedSessions.size <= 1 ||
+        finishedSessionOutputChars <= MAX_FINISHED_SESSION_OUTPUT_CHARS)
+    ) {
       break;
     }
-    deleteFinishedSession(oldestSessionId);
+    if (id !== newest && !awaitsRunDelivery(retained)) {
+      deleteFinishedSession(id);
+    }
   }
   scheduleSweeper();
 }
@@ -770,7 +777,17 @@ export function hasDeliveredExit(session: ProcessSession): boolean {
   return session.terminalPollObserved === true || adoptedExitNotices.has(session);
 }
 
-/** Uncollected jobs a one-shot run waits for, as long as process history still holds them. */
+function awaitsRunDelivery(session: ProcessSession): boolean {
+  return session.runWaitsForExit === true && !hasDeliveredExit(session);
+}
+
+export function releaseRunJob(session: ProcessSession): void {
+  if (session.runWaitsForExit) {
+    delete session.runWaitsForExit;
+    pruneFinishedSessions();
+  }
+}
+
 export function listRunJobs(scopeKey: string): ProcessSession[] {
   return [...runningSessions.values(), ...finishedSessions.values()].filter(
     (session) =>
@@ -809,7 +826,9 @@ function scheduleSweeper() {
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
     if (session.expiresAt <= now) {
-      deleteFinishedSession(id);
+      if (!awaitsRunDelivery(session)) {
+        deleteFinishedSession(id);
+      }
     } else {
       nextExpiration = Math.min(nextExpiration, session.expiresAt);
     }

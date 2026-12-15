@@ -32,7 +32,6 @@ export function runWithInFlightExecWork<T>(work: AsyncWorkScope, run: () => T): 
   return inFlightExec.run({ work }, run);
 }
 
-/** Resolves once every exec this run accepted (including Code Mode calls still starting) has settled. */
 export function waitForInFlightExecWorkIdle(): Promise<void> {
   const work = inFlightExec.getStore()?.work;
   return work

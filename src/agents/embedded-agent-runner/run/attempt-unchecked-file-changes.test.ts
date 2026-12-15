@@ -60,7 +60,7 @@ const oneShotCli: RunKind = {
 async function runScript(
   steps: Step[],
   run: RunKind = oneShotCli,
-  options: { streamReplies?: boolean; completionCheck?: boolean } = {},
+  options: { streamReplies?: boolean; completionCheck?: boolean; finalStopReason?: "length" } = {},
 ) {
   const uncheckedFileChanges = createUncheckedFileChanges();
   const delivered: string[] = [];
@@ -131,7 +131,15 @@ async function runScript(
     }
     const step = steps[Math.min(requests++, steps.length - 1)]!;
     return createAssistantResultStream(
-      createAssistant(model, step, typeof step === "string" ? "stop" : "toolUse"),
+      createAssistant(
+        model,
+        step,
+        typeof step !== "string"
+          ? "toolUse"
+          : requests >= steps.length
+            ? (options.finalStopReason ?? "stop")
+            : "stop",
+      ),
     );
   });
   await session.prompt("Fix the parser and verify it.");
@@ -206,6 +214,25 @@ it("sends the unchecked-file notice once, then the finished job's result, before
     expect(result.followUps[1]).toContain("Process exited with code 0.");
     expect(result.requests).toBe(6);
     expect(result.payloads.at(-1)).toBe("Verified: all tests pass.");
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("leaves a finished job pending when a one-shot answer stops on the output limit", async () => {
+  const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+  Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "BUILD_JOB_DONE");
+  markExited(job, 0, null, "completed");
+  try {
+    const result = await runScript(
+      [call("test-1", "exec", { command: "pytest" }), ""],
+      { ...oneShotCli, contextTokenBudget: 128_000 },
+      { completionCheck: false, finalStopReason: "length" },
+    );
+    expect(result.jobResults).toHaveLength(0);
+    expect(result.followUps.join("\n")).not.toContain("BUILD_JOB_DONE");
   } finally {
     resetProcessRegistryForTests();
   }

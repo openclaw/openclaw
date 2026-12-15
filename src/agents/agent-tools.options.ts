@@ -126,4 +126,5 @@ export type PluginCodingToolsOptions = Omit<
   | "onProgressCardPlanSaved"
   | "onWebSearchConfiguration"
   | "sessionEventSteerNarrowed"
+  | "runWaitsForJobs"
 >;

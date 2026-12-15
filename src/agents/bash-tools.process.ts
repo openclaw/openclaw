@@ -1,6 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  acknowledgeInternalToolResult,
+  attachInternalToolResultAcknowledgement,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { createAbortError as createNamedAbortError } from "../infra/abort-signal.js";
@@ -20,6 +23,7 @@ import {
   getSession,
   listFinishedSessions,
   listRunJobs,
+  releaseRunJob,
   listRunningSessions,
   prepareSessionPoll,
   waitForExecSession,
@@ -221,13 +225,15 @@ export function collectFinishedProcess(
       ? "[earlier output is omitted from this poll; use action=log with offset and limit to inspect retained output]\n\n"
       : "[earlier output is omitted from this poll; omitted output is no longer available through action=log]\n\n"
     : "";
-  const body =
-    renderExecDroppedOutputNote(finished) + retainedOutputNote + (output || "(no new output)");
-  const status = appendExecTimeoutRetryGuidance(finishedSessionText(finished), finished.exitReason);
+  const text = appendExecTimeoutRetryGuidance(
+    renderExecDroppedOutputNote(finished) +
+      retainedOutputNote +
+      (output || "(no new output)") +
+      `\n\n${finishedSessionText(finished)}`,
+    finished.exitReason,
+  );
   return {
-    text: `${body}\n\n${status}`,
-    output: body,
-    status,
+    text,
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
@@ -236,14 +242,14 @@ export function collectFinishedProcess(
   };
 }
 
-/** Waits for accepted exec work to settle, then (if nothing has exited yet) for a run job to exit; collects every exited one. */
-export async function awaitRunJobs(
+export async function awaitRunJob(
   scopeKey: string,
   params: {
     signal?: AbortSignal;
     watchdogAttempt?: SessionControllerWatchdogAttempt;
+    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
   } = {},
-): Promise<ReturnType<typeof collectFinishedProcess>[]> {
+) {
   const { signal } = params;
   const exited = () =>
     listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
@@ -268,19 +274,32 @@ export async function awaitRunJobs(
       wait?.close();
     }
   }
-  if (signal?.aborted) {
-    return [];
+  const [session] = signal?.aborted ? [] : exited();
+  if (!session) {
+    return undefined;
   }
-  return exited().map((session) => {
-    const result = collectFinishedProcess(session, undefined, {});
-    const { acknowledge } = result;
-    return Object.assign(result, {
-      acknowledge: () => {
-        delete session.runWaitsForExit;
-        acknowledge();
-      },
-    });
-  });
+  const result = finishedProcessResult(session, params.reader, {});
+  return {
+    id: session.id,
+    status: finishedSessionText(session),
+    result,
+    acknowledge: () => {
+      acknowledgeInternalToolResult(result);
+      releaseRunJob(session);
+    },
+  };
+}
+
+function finishedProcessResult(
+  finished: ProcessSession,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
+  pollScope: object | undefined,
+): AgentToolResult<unknown> {
+  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
+  return attachInternalToolResultAcknowledgement(
+    textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
+    acknowledge,
+  );
 }
 
 function finishedPollResult(
@@ -289,12 +308,8 @@ function finishedPollResult(
   pollCallId: string,
   reader: ProcessToolDefaults | undefined,
 ): AgentToolResult<unknown> {
-  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
   return markShellPollResult(
-    attachInternalToolResultAcknowledgement(
-      textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
-      acknowledge,
-    ),
+    finishedProcessResult(finished, reader, pollScope),
     finished,
     pollCallId,
   );

@@ -16,7 +16,7 @@ import {
   nodeCommand,
   runningSession,
 } from "./bash-tools.lifecycle.test-support.js";
-import { awaitRunJobs, createProcessTool } from "./bash-tools.process.js";
+import { awaitRunJob, createProcessTool } from "./bash-tools.process.js";
 
 const scopeKey = "agent:main:one-shot-jobs";
 let state: OpenClawTestState;
@@ -74,12 +74,11 @@ it("holds a one-shot run for its running job, delivers the result once and ignor
   );
   expect(notice).toContain("Automatic completion wake is unavailable");
 
-  const [result, ...others] = await awaitRunJobs(scopeKey);
-  expect(others).toEqual([]);
-  expect(result?.details).toMatchObject({ sessionId: job.sessionId, exitCode: 0 });
-  expect(result?.text).toContain("BUILD_DONE");
-  result?.acknowledge();
-  expect(await awaitRunJobs(scopeKey)).toEqual([]);
+  const delivered = await awaitRunJob(scopeKey);
+  expect(delivered?.result.details).toMatchObject({ sessionId: job.sessionId, exitCode: 0 });
+  expect(JSON.stringify(delivered?.result.content)).toContain("BUILD_DONE");
+  delivered?.acknowledge();
+  expect(await awaitRunJob(scopeKey)).toBeUndefined();
   expect(getSession(service.sessionId)?.exited).toBe(false);
 });
 
@@ -103,5 +102,5 @@ it("does not deliver a job again after the model collected it with process poll"
     acknowledgeInternalToolResult(polled);
   } while ((polled.details as { status?: string }).status === "running");
   expect(polled.details).toMatchObject({ status: "completed" });
-  expect(await awaitRunJobs(scopeKey)).toEqual([]);
+  expect(await awaitRunJob(scopeKey)).toBeUndefined();
 });
