@@ -951,6 +951,44 @@ describe("Talk settings page revamp", () => {
     expect(withoutRoute.page.textContent).not.toContain(t("talkPage.provider.routeApiKey"));
   });
 
+  it.each([true, false])(
+    "reports the effective voice-note route in the writable picker (ready=%s)",
+    async (ready) => {
+      const { page } = await readyTalk({
+        schema: {
+          properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+        },
+        catalogRequest: (_, catalog) => ({
+          ...catalog,
+          transcription: {
+            source: "media-understanding",
+            ready,
+            activeProvider: ready ? "openai" : undefined,
+            providers: [],
+          },
+        }),
+      });
+      for (const provider of ["", "media-understanding"]) {
+        page.configObject = {
+          talk: { realtime: { mode: "stt-tts" }, transcription: { provider } },
+          tools: { media: { audio: { preferredModel: "openrouter/whisper" } } },
+        };
+        flush();
+        await waitForSolid(() => {
+          const picker = [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find(
+            (row) => row.params.options.some((item) => item.value === "media-understanding"),
+          );
+          expect(picker?.params.options[0]).toMatchObject({
+            value: provider,
+            description: ready
+              ? t("talkPage.transcription.talkUsesFallback", { provider: "OpenAI" })
+              : t("talkPage.transcription.voiceNotesNotReady"),
+          });
+        });
+      }
+    },
+  );
+
   it("offers the Talk transcription provider only when the Gateway schema has the key", async () => {
     const stt = (page: HTMLElement) =>
       [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((picker) =>
@@ -967,7 +1005,12 @@ describe("Talk settings page revamp", () => {
         ts: 1,
         providers: [],
         providerCapabilities: [
-          { provider: "keyed", apiKeySupported: true, quickApiKeySetup: true },
+          {
+            provider: "keyed",
+            apiKeySupported: true,
+            quickApiKeySetup: true,
+            loginOptions: [{ id: "oauth" }],
+          },
           { provider: "no-editor", apiKeySupported: true, quickApiKeySetup: false },
           { provider: "signin", apiKeySupported: false, loginOptions: [{ id: "oauth" }] },
         ],

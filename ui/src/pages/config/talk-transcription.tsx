@@ -99,27 +99,27 @@ function transcriptionOptions(
       )?.id ??
       saved;
   }
+  const voiceNotesDescription = media
+    ? catalog.ready === false
+      ? t("talkPage.transcription.voiceNotesNotReady")
+      : talkRowState(catalog, preferredProviderId).description
+    : t("talkPage.transcription.voiceNotesHint");
   const choices: TranscriptionOption[] = [
     {
       value: "",
       label: t("talkPage.revamp.defaultValue"),
       description:
-        !selected &&
-        catalog?.source &&
-        catalog.source !== "talk" &&
-        (media || catalog.activeProvider)
-          ? talkRowState(catalog, preferredProviderId).description
-          : t("talkPage.transcription.automaticHint"),
+        !selected && media
+          ? voiceNotesDescription
+          : !selected && catalog?.source && catalog.source !== "talk" && catalog.activeProvider
+            ? talkRowState(catalog, preferredProviderId).description
+            : t("talkPage.transcription.automaticHint"),
     },
     {
       value: MEDIA_UNDERSTANDING,
       label: t("talkPage.transcription.useVoiceNotes"),
       ready: media ? catalog.ready : undefined,
-      description: t(
-        media && catalog.ready === false
-          ? "talkPage.transcription.voiceNotesNotReady"
-          : "talkPage.transcription.voiceNotesHint",
-      ),
+      description: voiceNotesDescription,
     },
   ];
   for (const provider of providers ?? []) {
@@ -140,18 +140,15 @@ function transcriptionOptions(
       const capability = providerCapability(modelCapabilities, provider.id);
       const hasLogin = Boolean(capability?.loginOptions?.length);
       const quickKey = Boolean(capability?.quickApiKeySetup);
-      if ((provider.authRoute === "api-key" || provider.apiKeyRequired) && !hasLogin) {
-        const inModels = modelCapabilities && quickKey;
+      if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
         option.description = t(
-          inModels && !hasKeyOwner
+          quickKey && !hasKeyOwner
             ? "talkPage.transcription.noKeyOwner"
-            : inModels === undefined
-              ? "talkPage.transcription.checkAuth"
-              : inModels
-                ? "talkPage.transcription.checkKey"
-                : "talkPage.transcription.checkEnvironment",
+            : quickKey
+              ? "talkPage.transcription.checkKey"
+              : "talkPage.transcription.checkEnvironment",
         );
-        option.setup = hasKeyOwner && inModels ? "models" : undefined;
+        option.setup = hasKeyOwner && quickKey ? "models" : undefined;
       } else if (!provider.local && (hasLogin || quickKey)) {
         option.description = t(
           hasKeyOwner ? "talkPage.transcription.checkAuth" : "talkPage.transcription.noKeyOwner",
