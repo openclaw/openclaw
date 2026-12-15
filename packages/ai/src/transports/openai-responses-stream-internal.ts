@@ -7,7 +7,7 @@ import {
 import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
 import {
   extendResponsesMessageText,
-  isResponsesRefusalMessage,
+  isRefusalMessageItem,
   renderResponsesMessageText,
   responsesTextSignature,
 } from "../providers/openai-responses-message-text.js";
@@ -494,7 +494,7 @@ export async function processResponsesStream<TApi extends Api>(
         const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
         refused ||=
           item.type === "message" &&
-          isResponsesRefusalMessage({
+          isRefusalMessageItem({
             type: item.type,
             content: item.content ?? (outputSlot?.type === "text" ? outputSlot.item.content : null),
           });
@@ -649,7 +649,7 @@ export async function processResponsesStream<TApi extends Api>(
           finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
-        if (refused || (event.response.output ?? []).some(isResponsesRefusalMessage)) {
+        if (refused || (event.response.output ?? []).some(isRefusalMessageItem)) {
           appendAssistantMessageDiagnostic(output, {
             type: "provider_refusal",
             timestamp: Date.now(),

@@ -6,7 +6,7 @@ export type ResponsesMessageText = {
   citations: ReadonlyMap<string, string>;
 };
 
-export function isResponsesRefusalMessage(item: { type: string; content?: unknown }): boolean {
+export function isRefusalMessageItem(item: { type: string; content?: unknown }): boolean {
   return (
     item.type === "message" &&
     Array.isArray(item.content) &&
