@@ -379,11 +379,14 @@ it.each([
 ])("$outcome", async ({ completeWithPressure }) => {
   vi.resetModules();
   const root = directories.make("retired-worktree-queued-");
+  const source = path.join(root, "source-pack");
+  await fs.writeFile(source, "shared pack");
   const retired = ["first", "second", "third"].map((name) => path.join(root, name));
   for (const directory of retired) {
     await fs.mkdir(directory);
-    await fs.writeFile(path.join(directory, "retired-file"), "retired");
+    await fs.link(source, path.join(directory, "retired-pack"));
   }
+  expect((await fs.stat(source)).nlink).toBe(retired.length + 1);
   const runner = await import("../../process/exec-runner.js");
   const run = runner.runCommandWithTimeout;
   const started = new Set<string>();
@@ -418,7 +421,8 @@ it.each([
   });
   const { deleteRetiredCheckout } = await import("./removal-git.js");
   await Promise.all(retired.map((directory) => deleteRetiredCheckout(directory)));
-  expect(await fs.readdir(root)).toEqual([]);
+  expect(await fs.readdir(root)).toEqual(["source-pack"]);
+  expect((await fs.stat(source)).nlink).toBe(1);
   expect(started.size).toBe(retired.length);
   expect(resumed).toEqual(new Set(completeWithPressure ? [] : retired));
   expect(cooldown.mock.calls.filter(([delay]) => delay === 30_000)).toHaveLength(

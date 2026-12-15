@@ -348,15 +348,21 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
     const pace = vi.fn(async () => {});
     expect((await makeService(env).gc({ beforeRemoval: pace })).removed).toEqual([records[0]!.id]);
     expect(pace).toHaveBeenCalledOnce();
-    expect((await fs.stat(pack)).nlink).toBe(2);
-    await fs.access(records[1]!.path);
+    await expect(fs.access(records[0]!.path)).rejects.toMatchObject({ code: "ENOENT" });
+    const sourcePack = await fs.stat(pack);
+    const livePack = path.join(
+      records[1]!.path,
+      ".openclaw/tmp/landing/native/.git/objects/pack",
+      path.basename(pack),
+    );
+    expect(await fs.stat(livePack)).toMatchObject({ dev: sourcePack.dev, ino: sourcePack.ino });
   } finally {
     await lease.release();
   }
   expect((await makeService(env).gc({ readOwnerState: () => "idle" })).removed).toEqual([]);
   await updateRegistryWorktree(env, records[1]!.id, { lastActiveAt: 1 });
   expect((await makeService(env).gc()).removed).toEqual([records[1]!.id]);
-  expect((await fs.stat(pack)).nlink).toBe(1);
+  await expect(fs.access(records[1]!.path)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it.each([
