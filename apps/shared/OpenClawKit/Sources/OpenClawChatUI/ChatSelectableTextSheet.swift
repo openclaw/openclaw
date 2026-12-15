@@ -6,6 +6,17 @@ import UIKit
 struct ChatSelectableTextSheet: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var detents: Set<PresentationDetent> {
+        guard !self.dynamicTypeSize.isAccessibilitySize, self.text.utf8.count <= 512 else { return [.large] }
+        let bounds = (self.text as NSString).boundingRect(
+            with: CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: OpenClawChatTypography.bodyUIFont],
+            context: nil)
+        return bounds.height <= 200 ? [.medium, .large] : [.large]
+    }
 
     var body: some View {
         NavigationStack {
@@ -16,6 +27,7 @@ struct ChatSelectableTextSheet: View {
                     OpenClawSheetCloseItem { self.dismiss() }
                 }
         }
+        .presentationDetents(self.detents)
     }
 }
 

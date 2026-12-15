@@ -1,0 +1,24 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-realtime-conversation
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/openai/realtime-voice-session-policy.ts
+      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:openai-realtime-conversation"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: conversation
+        turnDetection:
+          mode: server-vad
+          threshold: 0.5
+          prefixPaddingMs: 300
+          silenceDurationMs: 500

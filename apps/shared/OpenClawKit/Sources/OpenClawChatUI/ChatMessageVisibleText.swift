@@ -71,7 +71,9 @@ public enum ChatMessageVisibleText {
            let start = text.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         {
             let first = text.unicodeScalars[start]
-            if first != "<", first != "≮", first != "[", !text[start...].hasPrefix(ChatInternalContext.header) {
+            if first != "<", first != "≮", first != "[", first != "\u{E200}",
+               !text[start...].hasPrefix(ChatInternalContext.header)
+            {
                 return true
             }
         }

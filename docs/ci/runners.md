@@ -452,6 +452,14 @@ outputs reach GitHub can prevent automated cleanup; the provider expiry limits
 compute lifetime, but does not prove data deletion. An unconfirmed deletion
 reports its operation ID for reconciliation with `boat deletion status`.
 
+Provisioning also saves these public cleanup receipts as separate 30-day
+artifacts named `boat-release-<run-id>-<attempt>-<role>-vm` and
+`boat-release-<run-id>-<attempt>-<role>-runner`. The VM receipt is uploaded before
+runner registration; a registration failure still uploads any validated runner
+receipt it produced. Download receipts from the original attempt when recovery
+needs its allocation identity. An interrupted or failed upload can leave no
+artifact, so artifact absence does not prove that no resource was created.
+
 Mantis Discord and web UI actor authorization, request resolution, ref validation,
 and ordinary proof orchestration use `ubuntu-24.04`. This preserves access for all
 authorized maintainers without requiring Boat account admission. Request-bound

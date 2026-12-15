@@ -967,26 +967,26 @@
 .chat-virtual-row--compact-activity > .chat-group.assistant {
   --chat-opening-activity-inset: 0px;
   grid-template: auto / [avatar] var(--chat-avatar-column) [message] minmax(0, 1fr) fit-content(30%);
-}
 
-.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-avatar,
-.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-avatar-slot {
-  width: 21px;
-  height: 21px;
-  margin-block-end: 0;
-  grid-row: 1;
-  justify-self: center;
-}
+  > .chat-avatar,
+  > .chat-avatar-slot {
+    width: 21px;
+    height: 21px;
+    margin-block-end: 0;
+    grid-row: 1;
+    justify-self: center;
+  }
 
-.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-group-footer {
-  grid-area: 1 / 3;
-  align-self: center;
-  width: auto;
-  min-height: 0;
-  margin-block-start: 0;
-
-  > .chat-group-footer__meta {
+  > .chat-group-footer {
+    grid-area: 1 / 3;
+    align-self: center;
+    width: auto;
     min-height: 0;
+    margin-block-start: 0;
+
+    > .chat-group-footer__meta {
+      min-height: 0;
+    }
   }
 }
 
