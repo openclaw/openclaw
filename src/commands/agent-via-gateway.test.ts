@@ -837,7 +837,7 @@ it("retries a restarting Gateway that refuses or rejects the upgrade before the 
     .mockRejectedValueOnce(createGatewayRestartUpgradeError())
     .mockResolvedValueOnce(gatewaySuccessReply("hello"));
 
-  const run = runTo();
+  const run = runText({ sessionKey: "agent:main:restart" });
   await gatewayStarted.promise;
   await vi.advanceTimersByTimeAsync(3_000);
   await run;
@@ -872,7 +872,7 @@ it.each([
       throw error;
     });
 
-    const rejection = expect(runTo()).rejects.toBe(error);
+    const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(error);
     await gatewayStarted.promise;
     await vi.advanceTimersByTimeAsync(8_000);
     await rejection;
