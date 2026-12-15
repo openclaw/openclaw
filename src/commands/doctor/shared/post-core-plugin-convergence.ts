@@ -1,12 +1,10 @@
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
 import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
-import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
 import { prepareConfigForDisabledInstall } from "../../../plugins/enable.js";
 import {
   resolveDefaultPluginExtensionsDir,
@@ -76,42 +74,6 @@ function smokeFailureGuidance(failure: PluginPayloadSmokeFailure): string[] {
     `Fix file access for ${packageJsonPath} so it is readable by the user running OpenClaw. For EACCES or EPERM, correct its ownership or permissions; otherwise resolve the reported filesystem I/O error, then retry.`,
     inspectGuidance(failure.pluginId),
   ];
-}
-
-function disableNewInstallsMissingConfig(params: {
-  config: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  records: Record<string, PluginInstallRecord>;
-  pluginIds: string[];
-}): { config: OpenClawConfig; changes: string[]; notices: string[] } {
-  const { env, records: installRecords } = params;
-  let config = params.config;
-  const changes: string[] = [];
-  const notices: string[] = [];
-  if (params.pluginIds.length === 0) {
-    return { config, changes, notices };
-  }
-  const manifestRegistry = loadPluginManifestRegistryCore({ config, env, installRecords });
-  const active = applyPluginAutoEnable({ config, env, manifestRegistry }).config;
-  for (const manifest of manifestRegistry.plugins) {
-    const { id, origin, channels: channelIds } = manifest;
-    if (
-      params.pluginIds.includes(resolvePluginManifestInstallOwner(manifest) ?? id) &&
-      resolvePluginConfigEnablement({ config, pluginId: id, manifest }).mode === "missing" &&
-      [params.config, active].some(
-        (rootConfig) =>
-          resolveEffectivePluginActivationState({ id, origin, channelIds, rootConfig }).activated,
-      )
-    ) {
-      const next = prepareConfigForDisabledInstall(config, id);
-      config = next.plugins?.allow?.length ? ensurePluginAllowlisted(next, id) : next;
-      changes.push(`Disabled plugin "${id}" until it is configured.`);
-      notices.push(
-        `Installed plugin "${id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${id}\`.`,
-      );
-    }
-  }
-  return { config, changes, notices };
 }
 
 function formatPeerLinkPackageReadWarning(failure: { error: unknown }): PostCoreConvergenceWarning {
@@ -250,25 +212,42 @@ async function runPostCorePluginConvergenceWithLease(
   notices.push(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
-  const unconfigured =
-    params.configPersistence === "caller" && convergenceBaseline
-      ? disableNewInstallsMissingConfig({
-          config: recovered.config,
-          env,
-          records,
-          pluginIds: (repair.repairedPluginIds ?? []).filter(
-            (pluginId) => !Object.hasOwn(convergenceBaseline, pluginId),
+  // A new install whose required settings are absent stays off, as with
+  // `openclaw plugins install`; otherwise the next start refuses the saved config.
+  let config = recovered.config;
+  const configChanges = [...recovered.changes];
+  const newPluginIds = (repair.repairedPluginIds ?? []).filter(
+    (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
+  );
+  if (params.configPersistence === "caller" && newPluginIds.length > 0) {
+    const { plugins } = loadPluginManifestRegistryCore({ config, env, installRecords: records });
+    for (const manifest of plugins) {
+      const id = manifest.id;
+      if (
+        newPluginIds.includes(resolvePluginManifestInstallOwner(manifest) ?? id) &&
+        resolvePluginConfigEnablement({ config, pluginId: id, manifest }).mode === "missing"
+      ) {
+        config = prepareConfigForDisabledInstall(config, id);
+        if (config.plugins?.allow?.length) {
+          config = ensurePluginAllowlisted(config, id);
+        }
+        configChanges.push(`Disabled plugin "${id}" until it is configured.`);
+        notices.push(
+          convergenceNotice(
+            `Installed plugin "${id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${id}\`.`,
+            [],
           ),
-        })
-      : { config: recovered.config, changes: [], notices: [] };
-  notices.push(...unconfigured.notices.map((message) => convergenceNotice(message, [])));
-  const smokeRecords = filterRecordsToActive({ cfg: unconfigured.config, records, env });
+        );
+      }
+    }
+  }
+  const smokeRecords = filterRecordsToActive({ cfg: config, records, env });
   const smoke = await runPluginPayloadSmokeCheck({ records: smokeRecords, env });
   if (repairVersionDrift) {
     for (const drift of detectPluginVersionDrift({
       gatewayVersion: resolveCompatibilityHostVersion(env),
       installRecords: smokeRecords,
-      config: unconfigured.config,
+      config,
     }).drifts) {
       if (drift.source !== "npm") {
         continue;
@@ -320,8 +299,8 @@ async function runPostCorePluginConvergenceWithLease(
   }
 
   return {
-    config: unconfigured.config,
-    configChanges: [...recovered.changes, ...unconfigured.changes],
+    config,
+    configChanges,
     installedPluginIdRecovery: recovered.recovery,
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(

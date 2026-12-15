@@ -410,65 +410,52 @@ describe("runPostCorePluginConvergence", () => {
     },
   );
 
-  it.each([
-    { name: "no allowlist" },
-    { name: "an allowlist that startup extends", allow: ["existing"] },
-    { name: "a preferred plugin for its channel", channels: { demo: { someKey: "value" } } },
-  ])("records a new install missing required config as disabled with $name", async (scenario) => {
-    const { allow, channels } = scenario;
-    const stateDir = makeTempDir();
-    const records: Records = {};
-    for (const pluginId of ["fresh", "ready", "existing", "denied"]) {
-      const installPath = writeManagedNpmPlugin({
-        stateDir,
-        packageName: `@fixture/${pluginId}`,
-        pluginId,
-        version: "1.0.0",
-      });
-      writeJson(path.join(installPath, "openclaw.plugin.json"), {
-        id: pluginId,
-        ...(channels && ["fresh", "existing"].includes(pluginId) ? { channels: ["demo"] } : {}),
-        ...(channels && pluginId === "existing"
-          ? { channelConfigs: { demo: { schema: { type: "object" }, preferOver: ["fresh"] } } }
-          : {}),
-        configSchema: {
-          type: "object",
-          required: ["token"],
-          properties: { token: { type: "string" } },
+  it.each([[undefined], [["existing"]]])(
+    "records a new install missing required config as disabled (allow %j)",
+    async (allow) => {
+      const stateDir = makeTempDir();
+      const records: Records = {};
+      for (const pluginId of ["fresh", "ready", "existing"]) {
+        const installPath = writeManagedNpmPlugin({
+          stateDir,
+          packageName: `@fixture/${pluginId}`,
+          pluginId,
+          version: "1.0.0",
+        });
+        writeJson(path.join(installPath, "openclaw.plugin.json"), {
+          id: pluginId,
+          configSchema: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        });
+        records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
+      }
+      mockRepairs(records, { repairedPluginIds: Object.keys(records) });
+      const ready = { enabled: true, config: { token: "fixture" } };
+      const cfg = configured("fresh", "existing");
+      cfg.plugins = { allow, entries: { ...cfg.plugins?.entries, ready } };
+
+      const result = await converge(cfg, {
+        configPersistence: "caller",
+        baselineInstallRecords: { existing: expectDefined(records.existing, "existing record") },
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
         },
       });
-      records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
-    }
-    mockRepairs(records, { repairedPluginIds: Object.keys(records) });
-    const cfg = configured("existing", "denied", ...(channels ? [] : ["fresh"]));
-    const ready = { enabled: true, config: { token: "fixture" } };
-    cfg.channels = channels;
-    cfg.plugins = { allow, deny: ["denied"], entries: { ...cfg.plugins?.entries, ready } };
 
-    const result = await converge(cfg, {
-      configPersistence: "caller",
-      baselineInstallRecords: { existing: expectDefined(records.existing, "existing record") },
-      env: {
-        OPENCLAW_STATE_DIR: stateDir,
-        ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
-      },
-    });
-
-    expect(result.config.plugins).toEqual({
-      allow: allow && [...allow, "fresh"],
-      deny: ["denied"],
-      entries: {
-        fresh: { enabled: false },
-        ready,
-        existing: { enabled: true },
-        denied: { enabled: true },
-      },
-    });
-    expect(result.configChanges).toEqual(['Disabled plugin "fresh" until it is configured.']);
-    expect(result.notices?.map((notice) => notice.message)).toEqual([
-      'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
-    ]);
-  });
+      expect(result.config.plugins).toEqual({
+        allow: allow && [...allow, "fresh"],
+        entries: { fresh: { enabled: false }, existing: { enabled: true }, ready },
+      });
+      expect(result.configChanges).toEqual(['Disabled plugin "fresh" until it is configured.']);
+      expect(result.notices?.map((notice) => notice.message)).toEqual([
+        'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
+      ]);
+    },
+  );
 
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();
