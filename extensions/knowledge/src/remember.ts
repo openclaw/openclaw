@@ -312,7 +312,7 @@ function sameImportPassage(
     return false;
   }
   const entry = previous[0]!.replace(/^- /u, "");
-  return entry === text || (date !== undefined && entry === date + " — " + text);
+  return date === undefined || entry === text || entry === date + " — " + text;
 }
 
 export function planRemember(
@@ -371,8 +371,8 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
+      const prior = submitted && recorded === undated ? occurrenceEvidence(r.metadata) : undefined;
       if (submitted && recorded === undated && !datedImport) {
-        const prior = occurrenceEvidence(r.metadata);
         if (quote || prior?.quote) {
           const same =
             quote && prior?.quote
@@ -394,9 +394,10 @@ export function planRemember(
         input.importSource &&
         r.metadata.attribution === input.attribution &&
         r.body.trim() === item.text.trim() &&
+        (!prior?.quote || prior.quote === quote) &&
         sameImportPassage(
           input.importSource,
-          occurrenceEvidence(r.metadata),
+          prior,
           item.text,
           item.valid_from ?? item.expires_at ?? item.occurred_at ?? item.due_at,
           Boolean(item.valid_from || item.expires_at),

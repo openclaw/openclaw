@@ -261,28 +261,29 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   });
 });
 
-it.each(["event", "commitment"])(
-  "distinguishes unresolved %s dates across saves and retries",
-  async (kind) => {
+it.each(["event", "commitment", "mixed"])(
+  "distinguishes %s dates across saves and retries",
+  async (scenario) => {
+    const kind = scenario === "commitment" ? "commitment" : "event";
     const text = kind === "event" ? "The gallery opened." : "File the report.";
-    const dates = ["2025-04-01", "2025-05-01"];
-    const items = dates.map((value) => ({
-      kind,
-      text,
-      [kind === "event" ? "occurred_at" : "due_at"]: value,
-    }));
+    const field = kind === "event" ? "occurred_at" : "due_at";
+    const first = { kind, text, [field]: "2025-04-01" };
+    const second = { kind, text, [field]: "2025-04-02" };
     const extra = { kind: "fact", text: "A new fact." };
-    const excerpt = [...dates.map((date) => date + ": " + text), extra.text].join("\n");
+    const prefix = scenario === "mixed" ? "- 2025-04-02 — " : "2025-04-02: ";
+    const excerpt = ["2025-04-01: " + text, prefix + text, extra.text].join("\n");
     const { f, file } = await openImport(excerpt);
-    const save = (batch: { kind: string; text: string }[]) =>
-      f.tool(progress, { operation: "save", file, result: { excerpt, items: batch } });
+    const save = (items: { kind: string; text: string }[]) =>
+      f.tool(progress, { operation: "save", file, result: { excerpt, items } });
     if (kind === "event") {
-      expect(await save([items[0]!])).toMatchObject({ saved: 1, unresolvedDate: true });
-      expect(await save([items[1]!])).toMatchObject({ saved: 1, unresolvedDate: true });
+      expect(await save([first])).toMatchObject({ saved: 1, unresolvedDate: true });
+      const saved = await save([second]);
+      expect(saved.saved).toBe(1);
+      expect(saved.unresolvedDate).toBe(scenario === "mixed" ? undefined : true);
     } else {
-      expect(await save(items)).toMatchObject({ saved: 2, unresolvedDate: true });
+      expect(await save([first, second])).toMatchObject({ saved: 2, unresolvedDate: true });
     }
-    expect(await save([items[0]!, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
+    expect(await save([first, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
     expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(3);
   },
 );
@@ -321,16 +322,16 @@ const april = "The gallery opened on 2025-04-01.";
 const may = "The gallery opened again in May; the permit was filed on 2025-04-01.";
 const amendedApril = "# April\r\n" + april + "\r\nNotes: B.";
 
+const datedOpening = "- 2025-04-01 — " + opening;
+const labeled = "Paris — " + opening;
+const shared = labeled + " Keep the receipt.";
+const repeated = datedOpening + "\n" + opening + " It rained.";
 it.each([
+  ["undated", shared + "\nOld", shared + "\nNew", false],
   ["identical quote", april, april, false],
   ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
-  ["explicit date", "- 2025-04-01 — " + opening + "\nOld", "New\n- 2025-04-01 — " + opening, false],
-  [
-    "two dates",
-    "- 2025-04-01 — " + opening,
-    "- 2025-04-01 — " + opening + "\n- 2025-04-02 — " + opening,
-    true,
-  ],
+  ["explicit date", datedOpening + "\nOld", "New\n" + datedOpening, false],
+  ["two dates", datedOpening, datedOpening + "\n- 2025-04-02 — " + opening, true],
   ["shortened claim", april + "\r\nNotes: A.", amendedApril, true],
   ["another opening", april + "\nNotes: A.", opening + "\nThe gallery opened on 2025-05-01.", true],
   ["ambiguous", opening + "\nNotes: A.", opening + "\nAnother entry\n" + opening, true],
@@ -340,17 +341,12 @@ it.each([
     may,
     true,
   ],
-  [
-    "repeated text",
-    "- 2025-04-01 — " + opening + "\n" + opening + " It rained.",
-    "- 2025-04-01 — " + opening + "\n" + opening + " It rained.",
-    true,
-  ],
-  ["removed dated entry", "- 2025-04-01 — " + opening + " It rained.\n" + opening, opening, true],
+  ["repeated text", repeated, repeated, true],
+  ["removed dated entry", datedOpening + " It rained.\n" + opening, opening, true],
   [
     "quoted elsewhere",
-    "- 2025-04-01 — " + opening,
-    "- 2025-04-01 — " + opening + "\nThe newsletter quotes “The gallery opened.” in its headline.",
+    datedOpening,
+    datedOpening + "\nThe newsletter quotes “The gallery opened.” in its headline.",
     false,
   ],
   ["clipped", april, april, true],
@@ -358,7 +354,9 @@ it.each([
   "compares the retained Memory passage on re-import (%s)",
   async (scenario, source, excerpt, different) => {
     const { f, file, workspace } = await openImport(source);
-    const item = { kind: "event", text: opening, occurred_at: "2025-04-01" };
+    const occurred = scenario === "undated" ? undefined : "2025-04-01";
+    const text = scenario === "undated" ? labeled : opening;
+    const item = { kind: "event", text, ...(occurred && { occurred_at: occurred }) };
     const bindings = f.context.toolBindings;
     f.context.toolBindings = undefined;
     f.context.resolveUserMessageExcerpt = (quote: string) => (quote === source ? quote : undefined);
@@ -375,7 +373,7 @@ it.each([
       file: { path: file.path, sha256: createHash("sha256").update(changed).digest("hex") },
       result: {
         excerpt,
-        items: [scenario === "identical quote" ? item : { kind: "event", text: opening }],
+        items: [scenario === "identical quote" ? item : { kind: "event", text }],
       },
     });
     expect(save).toMatchObject(
@@ -385,7 +383,7 @@ it.each([
     const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
     expect(hits).toHaveLength(different ? 2 : 1);
     const id = original.items[0].id;
-    expect((await f.detail(id)).occurredAt).toBe("2025-04-01");
+    expect((await f.detail(id)).occurredAt).toBe(occurred);
     if (different) {
       const added = hits.find((hit: { id: string }) => hit.id !== id);
       expect((await f.detail(added.id)).occurredAt).toBeUndefined();

@@ -26,10 +26,20 @@ for (const month of ["long", "short"] as const) {
 }
 const listMarker = /^[ \t]*(?:[-*+]|\d+[.)])\s+/u;
 
+function datedEntry(line: string) {
+  const match = /^(?:- )?(\S+) — (.+)$/u.exec(line);
+  if (!match) {
+    return undefined;
+  }
+  const date = match[1]!;
+  return validSourceDate(date) || isOccurrencePeriod(date) ? { date, text: match[2]! } : undefined;
+}
+
 export function matchingImportEntries(lines: readonly string[], text: string) {
   const matches: string[] = [];
   for (const line of lines) {
-    const entry = line.replace(listMarker, "").replace(/^\S+ — /u, "");
+    const plain = line.replace(listMarker, "");
+    const entry = datedEntry(plain)?.text ?? plain;
     for (const { segment } of segmenter.segment(entry)) {
       if (segment.trim() === text) {
         matches.push(line);
@@ -180,8 +190,8 @@ export function memoryImportDates(
       item.kind === "event" &&
       Array.from(segmenter.segment(item.text)).length === 1 &&
       entries.some((line) => {
-        const match = /^(?:- )?(\S+) — (.+)$/u.exec(line);
-        return match !== null && match[2] === item.text && matchesDate(match[1], value);
+        const entry = datedEntry(line);
+        return entry !== undefined && entry.text === item.text && matchesDate(entry.date, value);
       });
     if (
       dates.length === 0
