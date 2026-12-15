@@ -52,3 +52,19 @@ it("returns no default rather than a model the key cannot use", async () => {
   recommendations.mockResolvedValue(undefined);
   await expect(resolve(["vendor/flagship"])).resolves.toBeUndefined();
 });
+
+it("skips the provider listing when catalog refresh is disabled", async () => {
+  const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>();
+  await expect(
+    resolveRecommendedStarterModel({
+      providerId: "gateway",
+      config: { models: { catalogRefresh: { enabled: false } } },
+      endpoint: "https://gateway.example.test/v1/models",
+      apiKey: "scoped-key",
+      auditContext: "test",
+      fetchGuard,
+    }),
+  ).resolves.toBeUndefined();
+  expect(fetchGuard).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+});

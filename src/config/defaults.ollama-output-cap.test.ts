@@ -44,7 +44,10 @@ it.each([
   ["glm-5.2", 131_072],
   ["gpt-oss:120b", 131_072],
   ["gpt-oss:20b", 131_072],
+  ["minimax-m2.7", 131_072],
   ["minimax-m3", 131_072],
+  ["mistral-large-3:675b", 262_144],
+  ["nemotron-3-nano:30b", 262_144],
   ["nemotron-3-super", 262_144],
   ["nemotron-3-ultra", 262_144],
 ])("materializes %s from the authored cloud catalog", (id, expected) => {
