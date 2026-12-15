@@ -41,6 +41,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
 import { resolveConfiguredGitHubHost } from "../../agents/github-host.js";
 import { resolveSystemGitHubIdentityStatus } from "../../agents/github-tool-identity.js";
+import { isAuditLedgerEnabled } from "../../audit/audit-config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-state.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
@@ -637,10 +638,10 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       const { assertCurrent, requesterProfileId } = access;
-      const audit = context.getRuntimeConfig().logging?.audit;
+      const cfg = context.getRuntimeConfig();
       let recorded: Promise<void> | undefined;
       const onDisplayNameChanged =
-        audit?.enabled !== false && audit?.profileChanges === true
+        isAuditLedgerEnabled(cfg) && cfg.logging?.audit?.profileChanges === true
           ? (profileId: string) => {
               recorded = recordProfileDisplayNameChange(
                 profileId,
