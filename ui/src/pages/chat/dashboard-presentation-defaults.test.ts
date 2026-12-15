@@ -3,6 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsPatchResult } from "../../api/types.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
@@ -640,6 +641,27 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     expect(retry!.disabled).toBe(false);
     expect(h.saved()).toEqual(before);
     expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
+  });
+
+  it("uses the shared error toast lifetime when the dashboard save includes diagnostics", async () => {
+    const h = createDashboardHarness();
+    expandDashboard(h, { persist: false });
+    const reply = pendingSave(h);
+    const operation = h.pane.saveDashboardDefault(session(), "main");
+    reply.reject(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Synthetic save refusal",
+        details: { reference: "synthetic-reference" },
+      }),
+    );
+    await operation;
+    const [toast] = vi.mocked(showToast).mock.calls[0]!;
+    onTestFinished(() => toast.onDismiss?.("dismiss"));
+    expect(toast.message).toBeInstanceOf(DocumentFragment);
+    expect(toast).toMatchObject({ severity: "error", anchor: h.pane.element });
+    expect(toast.durationMs).toBeUndefined();
+    expect(h.state.chatError).toBeNull();
   });
 
   it.each([

@@ -95,45 +95,58 @@ async function presentationOverride(page: Page) {
 
 suite.define(() => {
   it("keeps a rejected dashboard default save retryable", async () => {
-    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      const gateway = await openDashboard(page);
-      const patchCount = await gateway.deferNext("sessions.patch");
-      await selectChatLayoutAction(page, "Use current view as default");
-      await gateway.waitForRequest("sessions.patch", { after: patchCount });
-      await gateway.resolveDeferred("sessions.patch", {
-        __mockError: {
-          code: "UNAVAILABLE",
-          message: "Synthetic dashboard save refusal",
-          details: { reference: "synthetic-default-diagnostic" },
-        },
-      });
-      const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
-        hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
-      });
-      await toast.waitFor();
-      expect(
-        await page
-          .locator(".chat-topbar-notices")
-          .getByText("Synthetic dashboard save refusal")
-          .count(),
-      ).toBe(0);
-      expect(await toast.textContent()).toContain("Synthetic dashboard save refusal");
-      const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
-        animations: "disabled",
-        elements: [toast],
-      });
-      await writeFile(path.join(suite.artifactDir, "dashboard-default-failure.png"), frame.png);
-      await writeFile(
-        path.join(suite.artifactDir, "dashboard-default-failure-crop.png"),
-        frame.elements[0]!.png,
-      );
-      const disclosure = toast.locator("details > summary");
-      await disclosure.press("Enter");
-      await toast.getByText("synthetic-default-diagnostic", { exact: false }).waitFor();
-      expect(await toast.getByRole("button", { name: "Copy error", exact: true }).count()).toBe(1);
-      await toast.getByRole("button", { name: "Dismiss" }).click();
-      await saveDefault(page, gateway);
-    });
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await page.clock.install();
+        const gateway = await openDashboard(page);
+        const patchCount = await gateway.deferNext("sessions.patch");
+        await selectChatLayoutAction(page, "Use current view as default");
+        await gateway.waitForRequest("sessions.patch", { after: patchCount });
+        await gateway.resolveDeferred("sessions.patch", {
+          __mockError: {
+            code: "UNAVAILABLE",
+            message: "Synthetic dashboard save refusal",
+            details: { reference: "synthetic-default-diagnostic" },
+          },
+        });
+        const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
+          hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
+        });
+        await toast.waitFor();
+        expect(
+          await page
+            .locator(".chat-topbar-notices")
+            .getByText("Synthetic dashboard save refusal")
+            .count(),
+        ).toBe(0);
+        expect(await toast.textContent()).toContain("Synthetic dashboard save refusal");
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
+          animations: "disabled",
+          elements: [toast],
+        });
+        await writeFile(path.join(suite.artifactDir, "dashboard-default-failure.png"), frame.png);
+        await writeFile(
+          path.join(suite.artifactDir, "dashboard-default-failure-crop.png"),
+          frame.elements[0]!.png,
+        );
+        const disclosure = toast.locator("details > summary");
+        await disclosure.press("Enter");
+        await toast.getByText("synthetic-default-diagnostic", { exact: false }).waitFor();
+        expect(await toast.getByRole("button", { name: "Copy error", exact: true }).count()).toBe(
+          1,
+        );
+        await page.clock.runFor(11_000);
+        await toast.waitFor({ state: "visible" });
+        await disclosure.blur();
+        await page.mouse.move(2, 898);
+        await page.clock.runFor(10_500);
+        expect(await toast.count()).toBe(0);
+        await saveDefault(page, gateway);
+        expect(await toast.count()).toBe(0);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(2);
+      },
+    );
   });
 
   it("offers the same Dashboard options action on mobile without persisting deep-link intent", async () => {

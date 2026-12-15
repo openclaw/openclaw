@@ -34,6 +34,6 @@ export function showDashboardDefaultSaveError(anchor: Element, error?: unknown):
         />
       </>,
     );
-    showToast({ severity: "error", message, anchor, durationMs: null, onDismiss: dispose });
+    showToast({ severity: "error", message, anchor, onDismiss: dispose });
   });
 }
