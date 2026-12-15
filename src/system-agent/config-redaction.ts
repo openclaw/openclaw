@@ -563,14 +563,6 @@ export function describeSystemAgentConfigApproval(
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const secretRef = recordDestination ? null : configObjectSecretRef(value);
-    if (
-      !recordDestination &&
-      isRecord(value) &&
-      isConfigSecretRefDestination(parts, metadata) &&
-      (!secretRef || !isValidSecretRef(secretRef) || hasLegacySecretRefExtraFields(value))
-    ) {
-      return "<redacted>";
-    }
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;

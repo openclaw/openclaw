@@ -48,21 +48,13 @@ type ReferenceChange = {
   root: "gateway.auth.token" | "gateway.remote.token";
   initial: SecretRef;
   field?: keyof SecretRef;
-  value: SecretInput | { source: "env"; id: string; extra: string };
+  value: SecretInput;
   unavailable: boolean;
-  invalid?: boolean;
   unset?: boolean;
 };
 const fileRef: SecretRef = { source: "file", provider: "mounted", id: "/synthetic/original" };
 const execRef: SecretRef = { source: "exec", provider: "vault", id: "synthetic/original" };
 const referenceChanges: Record<string, ReferenceChange> = {
-  "malformed env reference": {
-    root: "gateway.auth.token",
-    initial: fileRef,
-    value: { source: "env", id: "SYNTHETIC_TOKEN", extra: "synthetic-reference-secret" },
-    unavailable: false,
-    invalid: true,
-  },
   "file reference provider removal": {
     root: "gateway.auth.token",
     initial: fileRef,
@@ -1310,8 +1302,7 @@ it.for([
                       urlMalformed ||
                       wholeArgv ||
                       malformed ||
-                      policyInvalid ||
-                      reference?.invalid
+                      policyInvalid
                     ) {
                       expect(record.request.description).toContain("<redacted>");
                       for (const secret of [
@@ -1320,7 +1311,6 @@ it.for([
                         "synthetic-argv-secret",
                         "synthetic-policy-secret",
                         "synthetic-scalar-secret",
-                        "synthetic-reference-secret",
                       ]) {
                         expect(record.request.description).not.toContain(secret);
                       }

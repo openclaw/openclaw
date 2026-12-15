@@ -697,18 +697,6 @@ describe("configuration approval evidence", () => {
     }
   });
 
-  it("redacts malformed references at declared SecretRef destinations", () => {
-    for (const value of [
-      { source: "env", id: "SYNTHETIC_TOKEN", extra: "synthetic-secret" },
-      { source: "env", provider: "default", id: "invalid-id" },
-      { source: "env", provider: "default" },
-    ]) {
-      expect(configSet("gateway.auth.token", value)).toEqual({
-        description: 'set config gateway.auth.token to "<redacted>"',
-      });
-    }
-  });
-
   it("preserves ordinary source and identity fields", () => {
     expect(configSet("models.providers.openai.models[0].id", "safe-model-id")).toEqual({
       description: 'set config models.providers.openai.models[0].id to "safe-model-id"',
@@ -716,6 +704,55 @@ describe("configuration approval evidence", () => {
     expect(configSet("gateway.mode", "local")).toEqual({
       description: 'set config gateway.mode to "local"',
     });
+  });
+
+  it("does not mistake a custom reference-shaped object for a rejected SecretRef", () => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "reference-shape-proof",
+          origin: "config",
+          channels: ["proofchat"],
+          channelConfigs: {
+            proofchat: {
+              schema: {
+                type: "object",
+                properties: {
+                  payload: {
+                    type: "object",
+                    properties: {
+                      source: { type: "string" },
+                      provider: { type: "string" },
+                      id: { type: "string" },
+                      command: { type: "string" },
+                    },
+                  },
+                },
+              },
+              uiHints: { payload: { sensitive: true } },
+            },
+          },
+        },
+      ],
+    });
+    const config: OpenClawConfig = {
+      plugins: { entries: { "reference-shape-proof": { enabled: true } } },
+      channels: { proofchat: {} },
+    };
+    withPluginMetadataSnapshotScope(
+      snapshot,
+      () => {
+        setRuntimeConfigSnapshot(config, config);
+        expect(
+          configSet("channels.proofchat.payload", {
+            source: "env",
+            id: "SYNTHETIC_TOKEN",
+            command: "/usr/bin/true",
+          }),
+        ).toEqual({ unavailable: true });
+      },
+      { config },
+    );
   });
 
   it.each([
