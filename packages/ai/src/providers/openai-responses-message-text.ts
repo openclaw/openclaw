@@ -7,11 +7,11 @@ export type ResponsesMessageText = {
 };
 
 export function isRefusalMessageItem(item: { type: string; content?: unknown }): boolean {
-  return (
-    item.type === "message" &&
-    Array.isArray(item.content) &&
-    item.content.some((part) => isRecord(part) && part.type === "refusal")
-  );
+  return item.type === "message" && Array.isArray(item.content) && item.content.some(isRefusalPart);
+}
+
+export function isRefusalPart(part: unknown): boolean {
+  return isRecord(part) && part.type === "refusal";
 }
 
 export function renderResponsesMessageText(content: readonly unknown[]): ResponsesMessageText {

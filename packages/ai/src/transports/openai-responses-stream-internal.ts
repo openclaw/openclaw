@@ -8,6 +8,7 @@ import type { ResponseOutputItem } from "openai/resources/responses/responses.js
 import {
   extendResponsesMessageText,
   isRefusalMessageItem,
+  isRefusalPart,
   renderResponsesMessageText,
   responsesTextSignature,
 } from "../providers/openai-responses-message-text.js";
@@ -300,6 +301,15 @@ export async function processResponsesStream<TApi extends Api>(
         outputs.observeEvent(event, outputSlots),
         RESPONSES_BOOKKEEPING_TIMEOUT_MS,
       );
+      refused ||=
+        event.type === "response.refusal.delta" ||
+        event.type === "response.refusal.done" ||
+        ((event.type === "response.content_part.added" ||
+          event.type === "response.content_part.done") &&
+          isRefusalPart(event.part)) ||
+        ((event.type === "response.output_item.added" ||
+          event.type === "response.output_item.done") &&
+          isRefusalMessageItem(event.item));
       if (
         event.type === "response.output_item.done" &&
         event.item.type === "function_call" &&
@@ -396,7 +406,6 @@ export async function processResponsesStream<TApi extends Api>(
           event.part.type === AZURE_RESPONSES_TEXT_CONTENT_PART_TYPE ||
           event.part.type === "refusal"
         ) {
-          refused ||= event.part.type === "refusal";
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {
@@ -418,7 +427,6 @@ export async function processResponsesStream<TApi extends Api>(
         slot.item.content ||= [];
         let lastPart = slot.item.content[slot.item.content.length - 1];
         if (event.type === "response.refusal.delta") {
-          refused = true;
           if (lastPart?.type !== "refusal") {
             lastPart = { type: "refusal", refusal: "" };
             slot.item.content.push(lastPart);
@@ -492,12 +500,6 @@ export async function processResponsesStream<TApi extends Api>(
         const existingOutputSlot = outputSlots.resolveOutputItem(event, item);
         materializeDeferredTextSlots(existingOutputSlot);
         const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
-        refused ||=
-          item.type === "message" &&
-          isRefusalMessageItem({
-            type: item.type,
-            content: item.content ?? (outputSlot?.type === "text" ? outputSlot.item.content : null),
-          });
         if (item.type === "reasoning" && outputSlot?.type === "thinking") {
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
           const contentText = item.content?.map((c) => c.text).join("\n\n") || "";
