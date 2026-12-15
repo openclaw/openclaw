@@ -5,6 +5,7 @@ import {
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
 import { sessionEntryCommitGuardOptions } from "../config/sessions/session-source-authority.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
@@ -105,10 +106,22 @@ export async function bindWorkflowResult(params: {
     }
   };
   assertLive();
+  const prior = (
+    await readSessionEntryReadOnlyInWorker(
+      {
+        agentId: copy.agentId,
+        storePath: copy.storePath,
+        sessionKey: turn.sessionKey,
+        readConsistency: "latest",
+      },
+      assertLive,
+    )
+  )?.$backgroundTurn;
+  const previousCopy = workflowDeliveryState(prior) === "failed" ? prior?.key : undefined;
   return applySessionEntryReplacements({
     agentId: copy.agentId,
     storePath: copy.storePath,
-    sessionKeys: [turn.sessionKey, copy.key],
+    sessionKeys: [turn.sessionKey, copy.key, ...(previousCopy ? [previousCopy] : [])],
     requireWriteSuccess: true,
     assertCommitAllowed: assertLive,
     update(entries) {
@@ -127,6 +140,25 @@ export async function bindWorkflowResult(params: {
       ) {
         throw new Error("The workflow or copy changed.");
       }
+      const replacements = [{ sessionKey: turn.sessionKey, entry: source }];
+      const former = source.$backgroundTurn;
+      if (former && workflowDeliveryState(former) === "failed") {
+        if (previousCopy !== former.key) {
+          throw new Error("The previous workflow changed.");
+        }
+        const previous = entries.find((item) => item.sessionKey === previousCopy)?.entry;
+        if (
+          previous &&
+          isSameSessionOccurrence(previous, former) &&
+          previous.forkSource?.sessionKey === turn.sessionKey &&
+          isSameSessionOccurrence(previous.forkSource, { sessionId: former.sourceId })
+        ) {
+          replacements.push({
+            sessionKey: previousCopy,
+            entry: { ...previous, $workflowResultUnavailable: true },
+          });
+        }
+      }
       source.$backgroundTurn = {
         runId: turn.runId,
         sourceId: source.sessionId,
@@ -138,7 +170,7 @@ export async function bindWorkflowResult(params: {
       };
       return {
         result: turn.runId,
-        replacements: [{ sessionKey: turn.sessionKey, entry: source }],
+        replacements,
       };
     },
   });
@@ -173,7 +205,12 @@ export async function saveWorkflowResult(
       { kind: "visible-final", runId: destination.executionRunId ?? destination.runId },
       undefined,
       "background-result",
-    ).catch(() => undefined);
+    ).catch((error: unknown) => {
+      if (!text) {
+        throw error;
+      }
+      return undefined;
+    });
     if (source) {
       text = extractStoredAssistantText(readTranscriptEventMessage(source.event)) ?? text;
     }

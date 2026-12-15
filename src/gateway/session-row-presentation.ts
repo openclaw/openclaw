@@ -710,7 +710,9 @@ export function prepareProjectedSessionPresentation(
         ? route
         : undefined;
     const movedRunId = destination?.endedAt === undefined ? destination?.runId : undefined;
-    const unavailable = workflowDeliveryState(destination) === "failed";
+    const unavailable =
+      record.entry.$workflowResultUnavailable === true ||
+      workflowDeliveryState(destination) === "failed";
     recipientFacts[12] = movedRunId;
     recipientFacts[13] = backgroundRunId;
     recipientFacts[14] = unavailable;

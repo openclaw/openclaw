@@ -63,6 +63,14 @@ export function buildBackgroundResultMessage(params: {
         ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
         : {}),
     ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
+    ...(params.provenance?.kind === "session"
+      ? {
+          provenance: {
+            kind: "inter_session" as const,
+            sourceSessionKey: params.provenance.sessionKey,
+          },
+        }
+      : {}),
   } satisfies SessionTranscriptAssistantMessage & {
     idempotencyKey: string;
     openclawAutomation?: BackgroundSessionResultProvenance;

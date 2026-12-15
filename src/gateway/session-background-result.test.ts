@@ -13,6 +13,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
@@ -20,6 +21,7 @@ import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import {
   bindWorkflowResult,
   hasBackgroundTurnOwner,
@@ -84,27 +86,36 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
   });
 });
 
-it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis", "retry"] as const)(
-  "delivers a %s workflow once without making the original a child",
-  async (status) => {
-    await withOpenClawTestState({}, async (state) => {
-      const agentId = "main";
-      const storePath = path.join(state.sessionsDir(), "sessions.json");
-      const cfg = { session: { store: storePath } };
-      setRuntimeConfigSnapshot(cfg);
-      const sessionKey = "agent:main:dashboard:source";
-      const key = "agent:main:dashboard:destination";
-      const runId = "active-workflow";
-      const source = { sessionId: "original", updatedAt: 1, lifecycleRunId: runId };
-      const entry = {
-        sessionId: "copy",
-        updatedAt: 2,
-        forkSource: { sessionKey, sessionId: source.sessionId },
-      };
-      const scope = { agentId, storePath, sessionKey };
-      const target = { ...scope, sessionKey: key };
-      await upsertSessionEntryCore(scope, source);
-      await upsertSessionEntryCore(target, entry);
+it.each([
+  "done",
+  "stopped",
+  "transcript-only",
+  "long",
+  "repaired",
+  "ellipsis",
+  "retry",
+  "next move",
+  "read failure",
+] as const)("delivers a %s workflow once without making the original a child", async (status) => {
+  await withOpenClawTestState({}, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const cfg = { session: { store: storePath } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:dashboard:source";
+    const key = "agent:main:dashboard:destination";
+    const runId = "active-workflow";
+    const source = { sessionId: "original", updatedAt: 1, lifecycleRunId: runId };
+    const entry = {
+      sessionId: "copy",
+      updatedAt: 2,
+      forkSource: { sessionKey, sessionId: source.sessionId },
+    };
+    const scope = { agentId, storePath, sessionKey };
+    const target = { ...scope, sessionKey: key };
+    await upsertSessionEntryCore(scope, source);
+    await upsertSessionEntryCore(target, entry);
+    const activate = (runId: string) => {
       registerAgentRunContext(runId, {
         sessionKey,
         sessionId: source.sessionId,
@@ -121,182 +132,226 @@ it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis", "
         clearAgentRunContext(runId);
         consumeRunSkillUsage(runId);
       });
-      const bind = () =>
-        bindWorkflowResult({
-          cfg,
-          turn: { runId, sessionKey, skillName: "workflow" },
-          copy: { agentId, storePath, key, entry, isNew: true },
-          assertCurrent: () => {},
-        });
-      await bind();
-      await expect(bind()).rejects.toThrow("changed");
-      const read = () => loadSessionEntry({ ...scope, readConsistency: "latest" });
-      const original = read();
-      expect(original?.spawnedBy).toBeUndefined();
-      expect(original?.lifecycleRunId).toBe(runId);
-      expect(getSubagentRunByRunId(runId)).toBeUndefined();
-      const route = original?.$backgroundTurn;
-      if (!route) {
-        throw new Error("Missing workflow destination");
-      }
-      expect(route.key).toBe(key);
-      const answer =
-        status === "long" || status === "repaired"
-          ? "Verified stock. ".repeat(350) + "End of report."
-          : status === "ellipsis"
-            ? "One more thing…"
-            : "complete";
-      const settle = (id: string, text: string, endedAt = 200) =>
-        persistGatewaySessionLifecycleEvent({
-          sessionKey,
-          agentId,
-          event: {
-            ts: endedAt,
-            sessionId: source.sessionId,
-            runId: id,
-            data: {
-              phase: "end",
-              endedAt,
-              ...(status === "stopped"
-                ? { aborted: true, stopReason: "aborted" }
-                : status === "transcript-only"
-                  ? {}
-                  : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
-            },
-          },
-        });
-      const messages = async () =>
-        (await loadTranscriptEvents({ ...target, sessionId: entry.sessionId })).filter(
-          (event) => isIndexedSessionEntry(event) && event.type === "message",
-        );
-      await settle("another-run", "other");
-      expect(await messages()).toEqual([]);
-      const late = status === "transcript-only" || status === "long" || status === "repaired";
-      if (status === "retry") {
-        const runtime = await import("../config/sessions/transcript.runtime.js");
-        const append = vi
-          .spyOn(runtime, "appendExactAssistantMessageToSessionTranscript")
-          .mockRejectedValueOnce(new Error("Write failed"));
-        try {
-          await settle(runId, answer);
-          expect(await messages()).toEqual([]);
-          using projection = await createTestProjection({ cfg, modelCatalog: [] });
-          await projection.ensureMaterialized();
-          expect(
-            prepareProjectedSessionPresentation(projection).snapshot({ key, agentId }).row
-              ?.workflowResultUnavailable,
-          ).toBe(true);
-        } finally {
-          append.mockRestore();
-        }
-      }
-      if (late) {
-        await settle(runId, answer, 150);
-        const pending = read();
-        if (!pending?.$backgroundTurn) {
-          throw new Error("Missing pending destination");
-        }
-        expect(hasBackgroundTurnOwner(pending)).toBe(true);
-        expect(
-          hasBackgroundTurnOwner({
-            ...pending,
-            $backgroundTurn: {
-              ...pending.$backgroundTurn,
-              delivery: { pendingGeneration: "previous-gateway" },
-            },
-          }),
-        ).toBe(false);
-        expect(await messages()).toEqual([]);
-        using projection = await createTestProjection({ cfg, modelCatalog: [] });
-        await projection.ensureMaterialized();
-        const owner = createSessionLifecyclePersistenceOwner();
-        const deliveries: Promise<void>[] = [];
-        const off = onInternalSessionTranscriptUpdate((event) => {
-          const delivery = owner.observeTranscript(event, projection);
-          if (delivery) {
-            deliveries.push(delivery);
-          }
-        });
-        try {
-          if (status === "repaired") {
-            const current = read();
-            if (!current) {
-              throw new Error("Missing source chat");
-            }
-            const context = {
-              sessionKey,
-              sessionAgentId: agentId,
-              storePath,
-              config: cfg,
-              sessionEntry: current,
-              sessionStore: { [sessionKey]: current },
-            };
-            await persistAssistantTranscriptRepairRecord({
-              context,
-              runId,
-              runOwnedSessionId: source.sessionId,
-              replyText: answer,
-            });
-            expect(read()?.pendingTranscriptRepair?.[0]?.runId).toBe(runId);
-            await repairPendingAssistantTranscriptTurns({ context });
-            expect(read()?.pendingTranscriptRepair).toBeUndefined();
-          } else {
-            await persistSessionTranscriptTurn(
-              { ...scope, sessionId: source.sessionId },
-              {
-                messages: [runId, "another-run"].map((id) => ({
-                  message: {
-                    role: "assistant",
-                    stopReason: "stop",
-                    content: id === runId ? answer : "other",
-                    __openclaw: { runId: id },
-                  },
-                })),
-                touchSessionEntry: false,
-                updateMode: "inline",
-              },
-            );
-          }
-          await Promise.all(deliveries);
-        } finally {
-          off();
-          await owner.drain();
-        }
-      } else {
-        await settle(runId, answer);
-      }
-      expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
-      const expected = status === "stopped" ? "workflow" : answer;
-      const result = await messages();
-      expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
-      expect(hasBackgroundTurnOwner(read()!)).toBe(false);
-      const replay = (outcome: string | { interrupted: string }) =>
-        saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
-      const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);
-      expect(
-        status === "long"
-          ? await withSessionTurn({ ...target, sessionId: entry.sessionId }, repeat)
-          : await repeat(),
-      ).toMatchObject({ ok: true });
-      expect(result).toMatchObject([
-        {
-          message: {
-            role: "assistant",
-            model: "automation-result",
-            openclawAutomation: { kind: "session", sessionKey },
-            stopReason: status === "stopped" ? "aborted" : "stop",
-            content: [{ type: "text", text: expected }],
+    };
+    activate(runId);
+    const bind = (id = runId, copyKey = key, copyEntry = entry) =>
+      bindWorkflowResult({
+        cfg,
+        turn: { runId: id, sessionKey, skillName: "workflow" },
+        copy: { agentId, storePath, key: copyKey, entry: copyEntry, isNew: true },
+        assertCurrent: () => {},
+      });
+    await bind();
+    await expect(bind()).rejects.toThrow("changed");
+    const read = () => loadSessionEntry({ ...scope, readConsistency: "latest" });
+    const original = read();
+    expect(original?.spawnedBy).toBeUndefined();
+    expect(original?.lifecycleRunId).toBe(runId);
+    expect(getSubagentRunByRunId(runId)).toBeUndefined();
+    const route = original?.$backgroundTurn;
+    if (!route) {
+      throw new Error("Missing workflow destination");
+    }
+    expect(route.key).toBe(key);
+    const answer =
+      status === "long" || status === "repaired"
+        ? "Verified stock. ".repeat(350) + "End of report."
+        : status === "ellipsis"
+          ? "One more thing…"
+          : "complete";
+    const settle = (id: string, text: string, endedAt = 200) =>
+      persistGatewaySessionLifecycleEvent({
+        sessionKey,
+        agentId,
+        event: {
+          ts: endedAt,
+          sessionId: source.sessionId,
+          runId: id,
+          data: {
+            phase: "end",
+            endedAt,
+            ...(status === "stopped"
+              ? { aborted: true, stopReason: "aborted" }
+              : status === "transcript-only"
+                ? {}
+                : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
           },
         },
-      ]);
-      expect(await messages()).toEqual(result);
-      await settle(runId, answer);
-      if (status === "stopped") {
-        await expect(replay("complete")).rejects.toThrow("conflicts with the admitted message");
+      });
+    const messages = async () =>
+      (await loadTranscriptEvents({ ...target, sessionId: entry.sessionId })).filter(
+        (event) => isIndexedSessionEntry(event) && event.type === "message",
+      );
+    await settle("another-run", "other");
+    expect(await messages()).toEqual([]);
+    const late = status === "transcript-only" || status === "long" || status === "repaired";
+    if (status === "retry" || status === "read failure" || status === "next move") {
+      const fault =
+        status === "read failure"
+          ? vi
+              .spyOn(
+                await import("../config/sessions/session-transcript-match.js"),
+                "findTranscriptEvent",
+              )
+              .mockRejectedValueOnce(new Error("Read failed"))
+          : vi
+              .spyOn(
+                await import("../config/sessions/transcript.runtime.js"),
+                "appendExactAssistantMessageToSessionTranscript",
+              )
+              .mockRejectedValueOnce(new Error("Write failed"));
+      try {
+        await settle(runId, status === "read failure" ? answer.repeat(700) : answer);
+        expect(await messages()).toEqual([]);
+        expect(hasBackgroundTurnOwner(read()!)).toBe(false);
+        using projection = await createTestProjection({ cfg, modelCatalog: [] });
+        await projection.ensureMaterialized();
+        expect(
+          prepareProjectedSessionPresentation(projection).snapshot({ key, agentId }).row
+            ?.workflowResultUnavailable,
+        ).toBe(true);
+      } finally {
+        fault.mockRestore();
       }
-      expect(await messages()).toEqual(result);
-      await upsertSessionEntryCore(target, { sessionId: "replacement", updatedAt: 300 });
-      expect(await replay("complete")).toMatchObject({ ok: false, code: "session-rebound" });
-    });
-  },
-);
+    }
+    if (status === "next move") {
+      const next = "agent:main:dashboard:next";
+      const nextEntry = { ...entry, sessionId: "second-copy" };
+      await upsertSessionEntryCore({ ...scope, sessionKey: next }, nextEntry);
+      activate("second");
+      await bind("second", next, nextEntry);
+      using reloaded = await createTestProjection({ cfg, modelCatalog: [] });
+      await reloaded.ensureMaterialized();
+      const view = prepareProjectedSessionPresentation(reloaded);
+      expect(view.snapshot({ key: next, agentId }).row?.movedRunId).toBe("second");
+      expect(
+        view.snapshot({ key, agentId }).row?.workflowResultUnavailable,
+        "first copy retains its notice",
+      ).toBe(true);
+      return;
+    }
+    if (late) {
+      await settle(runId, answer, 150);
+      const pending = read();
+      if (!pending?.$backgroundTurn) {
+        throw new Error("Missing pending destination");
+      }
+      expect(hasBackgroundTurnOwner(pending)).toBe(true);
+      expect(
+        hasBackgroundTurnOwner({
+          ...pending,
+          $backgroundTurn: {
+            ...pending.$backgroundTurn,
+            delivery: { pendingGeneration: "previous-gateway" },
+          },
+        }),
+      ).toBe(false);
+      expect(await messages()).toEqual([]);
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      const owner = createSessionLifecyclePersistenceOwner();
+      const deliveries: Promise<void>[] = [];
+      const off = onInternalSessionTranscriptUpdate((event) => {
+        const delivery = owner.observeTranscript(event, projection);
+        if (delivery) {
+          deliveries.push(delivery);
+        }
+      });
+      try {
+        if (status === "repaired") {
+          const current = read();
+          if (!current) {
+            throw new Error("Missing source chat");
+          }
+          const context = {
+            sessionKey,
+            sessionAgentId: agentId,
+            storePath,
+            config: cfg,
+            sessionEntry: current,
+            sessionStore: { [sessionKey]: current },
+          };
+          await persistAssistantTranscriptRepairRecord({
+            context,
+            runId,
+            runOwnedSessionId: source.sessionId,
+            replyText: answer,
+          });
+          expect(read()?.pendingTranscriptRepair?.[0]?.runId).toBe(runId);
+          await repairPendingAssistantTranscriptTurns({ context });
+          expect(read()?.pendingTranscriptRepair).toBeUndefined();
+        } else {
+          await persistSessionTranscriptTurn(
+            { ...scope, sessionId: source.sessionId },
+            {
+              messages: [runId, "another-run"].map((id) => ({
+                message: {
+                  role: "assistant",
+                  stopReason: "stop",
+                  content: id === runId ? answer : "other",
+                  __openclaw: { runId: id },
+                },
+              })),
+              touchSessionEntry: false,
+              updateMode: "inline",
+            },
+          );
+        }
+        await Promise.all(deliveries);
+      } finally {
+        off();
+        await owner.drain();
+      }
+    } else {
+      await settle(runId, answer);
+    }
+    expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
+    const expected = status === "stopped" ? "workflow" : answer;
+    const result = await messages();
+    expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
+    expect(hasBackgroundTurnOwner(read()!)).toBe(false);
+    const replay = (outcome: string | { interrupted: string }) =>
+      saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
+    const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);
+    expect(
+      status === "long"
+        ? await withSessionTurn({ ...target, sessionId: entry.sessionId }, repeat)
+        : await repeat(),
+    ).toMatchObject({ ok: true });
+    expect(result).toMatchObject([
+      {
+        message: {
+          role: "assistant",
+          model: "automation-result",
+          openclawAutomation: { kind: "session", sessionKey },
+          provenance: { kind: "inter_session", sourceSessionKey: sessionKey },
+          stopReason: status === "stopped" ? "aborted" : "stop",
+          content: [{ type: "text", text: expected }],
+        },
+      },
+    ]);
+    const delivered = result.map(readTranscriptEventMessage);
+    const visible = projectPublicSessionItems([
+      { role: "assistant", content: "Ordinary copy reply" },
+      ...delivered,
+      ...delivered.map((message) => ({ ...message, openclawAutomation: undefined })),
+      {
+        role: "assistant",
+        content: "Previous workflow result",
+        openclawAutomation: { kind: "session", sessionKey },
+      },
+    ]);
+    expect(
+      visible.map((item) => item.sourceIndex),
+      "only locally authored replies are public",
+    ).toEqual([0]);
+    expect(await messages()).toEqual(result);
+    await settle(runId, answer);
+    if (status === "stopped") {
+      await expect(replay("complete")).rejects.toThrow("conflicts with the admitted message");
+    }
+    expect(await messages()).toEqual(result);
+    await upsertSessionEntryCore(target, { sessionId: "replacement", updatedAt: 300 });
+    expect(await replay("complete")).toMatchObject({ ok: false, code: "session-rebound" });
+  });
+});

@@ -26,7 +26,8 @@ export function publicSessionMessageEntry(message: unknown): Record<string, unkn
     !["user", "assistant", "toolResult", "tool"].includes(String(entry.role)) ||
     entry.display === false ||
     entry.customType !== undefined ||
-    entry.senderSession !== undefined
+    entry.senderSession !== undefined ||
+    asOptionalRecord(entry.openclawAutomation)?.kind === "session"
   ) {
     return undefined;
   }
