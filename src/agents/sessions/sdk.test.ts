@@ -6,6 +6,7 @@ import {
   makeCall,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { attachInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import type { ImageContent, Model, SimpleStreamOptions } from "../../llm/types.js";
@@ -627,6 +628,46 @@ it("uses a short server Retry-After as the auto-retry delay floor", async () => 
     await vi.advanceTimersByTimeAsync(1);
     await promptPromise;
     expect(streamMocks.streamSimple).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([30, 120])("honors a projected structured Retry-After of %s seconds", async (seconds) => {
+  vi.useFakeTimers();
+  try {
+    const projection = projectProviderError(
+      Object.assign(new Error('429: {"error":{"message":"Rate limit exceeded"}}'), {
+        status: 429,
+        headers: new Headers({ "retry-after": String(seconds), "x-request-id": "req_session" }),
+      }),
+    );
+    mockRecovery(Object.assign(createAssistantError(projection.errorMessage), projection));
+    const { session } = await createRetrySession({ baseDelayMs: 2_000, maxRetries: 1 });
+    try {
+      let retryStartedAt: number | undefined;
+      session.subscribe((event) => {
+        if (event.type === "auto_retry_start") {
+          retryStartedAt = Date.now();
+        }
+      });
+      const pending = session.prompt("Read the project overview.");
+      await vi.waitFor(() => expect(streamMocks.streamSimple).toHaveBeenCalledTimes(1));
+      if (seconds <= 60) {
+        await vi.waitFor(() => expect(retryStartedAt).toBeDefined());
+        const startedAt = retryStartedAt;
+        assert(startedAt !== undefined);
+        await vi.advanceTimersByTimeAsync(seconds * 1000 - 1 - (Date.now() - startedAt));
+        expect(streamMocks.streamSimple).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(seconds * 1000);
+      }
+      await pending;
+      expect(streamMocks.streamSimple).toHaveBeenCalledTimes(seconds <= 60 ? 2 : 1);
+    } finally {
+      session.dispose();
+    }
   } finally {
     vi.useRealTimers();
   }

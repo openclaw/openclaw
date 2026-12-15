@@ -18,6 +18,60 @@ const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
   error: { details: [{ retryDelay, "@type": `type.googleapis.com/google.rpc.${type}` }] },
 });
 
+it.each([30, 120, Infinity])(
+  "keeps projected structured retry timing with request metadata: %s",
+  (seconds) => {
+    const projection = projectProviderError(
+      Object.assign(
+        new Error('429: {"error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}}'),
+        {
+          status: 429,
+          headers: new Headers({
+            "retry-after": Number.isFinite(seconds) ? String(seconds) : "9".repeat(400),
+            "x-request-id": "req_timing",
+          }),
+        },
+      ),
+    );
+    const signal = { message: projection.errorMessage, status: 429 };
+    const classification = classifyFailoverSignal(signal);
+    expect(resolveRetryAfterMs(projection.errorMessage)).toBe(seconds * 1000);
+    expect(classifyRateLimitWindow(signal)).toEqual(
+      seconds > 60 ? { kind: "long" } : { kind: "short", retryAfterSeconds: seconds },
+    );
+    expect(shouldRetryFailoverSignal({ classification, signal })).toBe(seconds <= 60);
+    expect(JSON.parse(projection.errorMessage.slice(5)).request_id).toBe("req_timing");
+  },
+);
+
+it.each(["nested", "root", "error string"])(
+  "keeps wait and cause at the projection bound: %s",
+  (shape) => {
+    const cause = "Tokens per minute exhausted. ";
+    const message = cause + "x".repeat(3930);
+    const code = "rate_limit_exceeded";
+    const input =
+      shape === "nested"
+        ? { error: { code, message } }
+        : shape === "root"
+          ? { code, message }
+          : { code, error: message };
+    const projection = projectProviderError(
+      Object.assign(new Error(`429: ${JSON.stringify(input)}`), {
+        status: 429,
+        headers: new Headers({ "retry-after": "120", "x-request-id": "r".repeat(128) }),
+      }),
+    );
+    expect(projection.errorMessage.length).toBeLessThanOrEqual(4096);
+    const body = JSON.parse(projection.errorMessage.slice(5));
+    expect(body.error.message).toContain(cause);
+    expect(body.error.code).toBe("rate_limit_exceeded");
+    expect(body.request_id).toBe("r".repeat(128));
+    expect(resolveRetryAfterMs(projection.errorMessage)).toBe(120_000);
+    expect(classifyRateLimitWindow(projection.errorMessage)).toEqual({ kind: "long" });
+  },
+);
+
 it.each(
   [
     "OpenAI Responses stream ended before a terminal response event",
