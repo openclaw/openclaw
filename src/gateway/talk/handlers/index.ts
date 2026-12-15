@@ -65,6 +65,22 @@ function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null):
   return scopes.includes(ADMIN_SCOPE) || scopes.includes(TALK_SECRETS_SCOPE);
 }
 
+const REPLICATED_VOICE_ID_RE = /^(?:voice|voicekey)_[A-Za-z0-9_+/=-]+$/;
+const REALTIME_VOICE_ALIASES = ["voice", "speakerVoice", "speakerVoiceId"] as const;
+
+function stripReplicatedVoiceAliases(realtime: TalkRealtimeConfig): TalkRealtimeConfig {
+  const source = realtime as unknown as Record<string, unknown>;
+  let publicRealtime: Record<string, unknown> | undefined;
+  for (const field of REALTIME_VOICE_ALIASES) {
+    const value = source[field];
+    if (typeof value === "string" && REPLICATED_VOICE_ID_RE.test(value.trim())) {
+      publicRealtime ??= { ...source };
+      delete publicRealtime[field];
+    }
+  }
+  return (publicRealtime ?? source) as unknown as TalkRealtimeConfig;
+}
+
 function talkSpeakError(reason: TalkSpeakReason, message: string) {
   return errorShape(ErrorCodes.UNAVAILABLE, message, {
     details: {
@@ -150,11 +166,12 @@ async function resolveTalkResponseFromConfig(params: {
       : undefined;
     const providerConfig = realtime.providers?.[effectiveProvider ?? ""] ?? {};
     const realtimeProvider = getRealtimeVoiceProvider(effectiveProvider, params.runtimeConfig);
+    const publicRealtime = stripReplicatedVoiceAliases(realtime);
     const projection = projectInternalRealtimeVoicePublicProjection({
       ...(realtimeProvider ? { provider: realtimeProvider } : {}),
       providerId: effectiveProvider,
       providerConfig,
-      config: { ...realtime, ...(providers ? { providers } : {}) },
+      config: { ...publicRealtime, ...(providers ? { providers } : {}) },
     });
     sourcePayload = { ...sourcePayload, realtime: projection.config };
     realtimeClientHints = projection.clientHints;

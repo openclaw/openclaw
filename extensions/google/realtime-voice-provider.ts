@@ -63,6 +63,7 @@ import {
   isGemini4LiveModel,
   isGoogleReplicatedVoiceId,
   isGoogleLiveTranslateModel,
+  resolveGoogleReplicatedVoiceModelError,
   withGoogleLiveCapabilities,
 } from "./realtime-voice-metadata.js";
 import {
@@ -302,19 +303,17 @@ function buildGoogleLiveConnectConfig(
   const translating = isGoogleLiveTranslateModel(model);
   const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
   const replicatedVoiceId = voice && isGoogleReplicatedVoiceId(voice) ? voice : undefined;
-  const supportsReplicatedVoice = isGemini4LiveModel(model) && !translating;
-  const ignoredReplicatedVoice =
-    replicatedVoiceId && !supportsReplicatedVoice ? replicatedVoiceId : undefined;
+  const replicatedModelError = replicatedVoiceId
+    ? resolveGoogleReplicatedVoiceModelError({ voice: replicatedVoiceId }, model)
+    : undefined;
+  if (replicatedModelError) {
+    throw new Error(replicatedModelError);
+  }
+  const ignoredReplicatedVoice = translating ? replicatedVoiceId : undefined;
   if (ignoredReplicatedVoice) {
-    if (translating) {
-      warn(
-        "google realtime: Gemini Live Translate does not support replicated custom voice IDs; omitting speakerVoice",
-      );
-    } else {
-      throw new Error(
-        `Google Live replicated custom voice IDs require model "gemini-4-live" (configured model: ${model}); select gemini-4-live or use a preset voice`,
-      );
-    }
+    warn(
+      "google realtime: Gemini Live Translate does not support replicated custom voice IDs; omitting speakerVoice",
+    );
   }
   const configuredVoice = ignoredReplicatedVoice ? undefined : voice;
   const audioConfig = {

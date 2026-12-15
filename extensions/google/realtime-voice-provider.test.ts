@@ -333,6 +333,42 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     },
   );
 
+  it("returns unsupported-model guidance through the gateway relay launch validator", () => {
+    const provider = buildGoogleRealtimeVoiceProvider();
+    const api = Reflect.get(
+      provider,
+      Symbol.for("openclaw.internal.realtime-voice-provider.v1"),
+    ) as {
+      validateGatewayRelayLaunch?: (ctx: {
+        providerConfig: Record<string, unknown>;
+        model?: string;
+      }) => string | undefined;
+    };
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: {
+          model: "gemini-3.1-flash-live-preview",
+          voice: "voicekey_AbCd+Ef/Gh==",
+        },
+      }),
+    ).toMatch(/gemini-4-live/);
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: { model: "gemini-4-live", voice: "voicekey_AbCd+Ef/Gh==" },
+      }),
+    ).toBeUndefined();
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: { model: "gemini-3.1-flash-live-preview", voice: "Sadachbia" },
+      }),
+    ).toBeUndefined();
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: { model: "gemini-4-live-translate", voice: "voicekey_AbCd+Ef/Gh==" },
+      }),
+    ).toBeUndefined();
+  });
+
   it("keeps preset voice names on the prebuilt slot", async () => {
     const provider = buildGoogleRealtimeVoiceProvider();
     const providerConfig = await provider.resolveConfigAsync?.({

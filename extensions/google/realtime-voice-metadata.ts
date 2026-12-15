@@ -7,6 +7,7 @@ import {
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
@@ -22,6 +23,26 @@ export function isGemini4LiveModel(model: string): boolean {
 
 export function isGoogleLiveTranslateModel(model: string): boolean {
   return model === LIVE_TRANSLATE || model === `models/${LIVE_TRANSLATE}`;
+}
+
+export function resolveGoogleReplicatedVoiceModelError(
+  providerConfig: Record<string, unknown>,
+  requestedModel?: string,
+): string | undefined {
+  const voice =
+    normalizeOptionalString(providerConfig.speakerVoice) ??
+    normalizeOptionalString(providerConfig.voice);
+  if (!voice || !isGoogleReplicatedVoiceId(voice)) {
+    return undefined;
+  }
+  const model =
+    normalizeOptionalString(requestedModel) ??
+    normalizeOptionalString(providerConfig.model) ??
+    GOOGLE_REALTIME_DEFAULT_MODEL;
+  if (isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model)) {
+    return undefined;
+  }
+  return `Google Live replicated custom voice IDs require model "gemini-4-live" (configured model: ${model}); select gemini-4-live or use a preset voice`;
 }
 
 export function isGoogleReplicatedVoiceId(voice: string): boolean {
@@ -108,6 +129,8 @@ export function withGoogleLiveCapabilities(
     resolveBrowserSessionCapabilities: resolveCapabilities,
     resolveBrowserSessionCapabilitiesAsync: async (ctx) => resolveCapabilities(ctx),
     resolveGatewayRelayCapabilities: resolveCapabilities,
+    validateGatewayRelayLaunch: ({ providerConfig, model }) =>
+      resolveGoogleReplicatedVoiceModelError(providerConfig as Record<string, unknown>, model),
   };
   return Object.defineProperty(
     provider,
