@@ -508,7 +508,7 @@ Use this when an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`.
 **This briefly stops the Gateway.** Save the backup path. Only the service file is backed up.
 
 Run as the service owner using the systemd user manager’s [configuration directory](/cli/gateway/service#manage-the-gateway-service).
-You need one enabled user service with a configured port and no custom settings or drop-ins.
+Use one enabled user service with `gateway --port` in its startup command and no custom settings or drop-ins.
 Replace `work` with your profile. Skip `default`, `gateway`, `node`, `gateway-*` and `node-*`.
 If a system service also manages this profile, ask the administrator which service to keep.
 
@@ -541,19 +541,23 @@ If a system service also manages this profile, ask the administrator which servi
   grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$unit" "$file"
   test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
   test "$(systemctl --user show --property=ActiveState --value "$current")" = inactive
+  start=$(systemctl --user show --property=ExecStart --value "$unit")
+  [[ $start =~ " gateway --port "([1-9][0-9]{0,4})([[:space:]]|$) ]]
+  port=${BASH_REMATCH[1]}
+  (( port <= 65535 ))
   backup=$(mktemp -d "$HOME/openclaw-unit-backup.XXXXXXXX")
   printf 'Moving %s to %s\n' "$file" "$backup"
   systemctl --user disable --now "$unit"
   mv -- "$file" "$backup/"
   systemctl --user daemon-reload
-  openclaw --profile "$profile" gateway install
+  openclaw --profile "$profile" gateway install --port "$port"
   openclaw --profile "$profile" update
   openclaw --profile "$profile" gateway status --require-rpc
 )
 ```
 
-If no backup path appears, leave the service running and check its location,
-profile and name. If it stopped but the original file is unchanged and still
+If no backup path appears, leave the service running. Check the service file,
+profile, name and startup port. If it stopped but the original file is unchanged and still
 in place, confirm the backup folder is empty and no replacement exists.
 Run `systemctl --user enable --now openclaw-work.service` with the original
 service name, then use the RPC check below.
