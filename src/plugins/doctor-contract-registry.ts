@@ -350,6 +350,24 @@ function readSelectedDoctorContracts(
   }
 }
 
+function doctorLoaderOptions(
+  record: PluginManifestRegistryRecord,
+  surface: PluginDoctorContractSurface,
+  source: string,
+) {
+  return {
+    stateOperations: false as const,
+    configRepairOnly:
+      surface === "configRepair" &&
+      record.origin !== "bundled" &&
+      record.trustedOfficialInstall === true &&
+      record.doctorContract?.configRepair === true &&
+      Array.isArray(record.doctorContract.stateMigrations) &&
+      path.relative(record.rootDir, source) === path.join("dist", "doctor-contract-api.js") &&
+      !process.versions.bun,
+  };
+}
+
 async function prepareDoctorContractRecords(
   records: readonly PluginManifestRegistryRecord[],
   surface: PluginDoctorContractSurface,
@@ -365,7 +383,7 @@ async function prepareDoctorContractRecords(
       const artifact = resolvePluginDoctorContractArtifact(record);
       if (artifact) {
         await preparePluginSetupModuleLoader(record, artifact.modulePath, artifact.boundaryRoot, {
-          stateOperations: false,
+          ...doctorLoaderOptions(record, surface, artifact.modulePath),
           assertCurrent,
           signal,
         });
@@ -492,7 +510,7 @@ function loadPluginDoctorContractEntry(
       record,
       contractArtifact.modulePath,
       contractArtifact.boundaryRoot,
-      { stateOperations: false },
+      doctorLoaderOptions(record, surface, contractArtifact.modulePath),
     );
     const { summary, ...contract } = loader.initialize(() =>
       coercePluginDoctorContractModule(
