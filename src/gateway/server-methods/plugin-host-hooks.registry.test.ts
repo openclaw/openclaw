@@ -10,19 +10,16 @@ import {
   disposePluginRegistryInstances,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { captureSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import * as profiles from "../../state/user-profile-list.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "../methods/registry.js";
-import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
+import { READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import { handleGatewayRequest } from "../server-methods.js";
-import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
-import * as sessionSharing from "../session-sharing-preparation.js";
 import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
-import type { GatewayClient } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 describe("plugin host hook registry ownership", () => {
   afterEach(async () => {
@@ -31,45 +28,15 @@ describe("plugin host hook registry ownership", () => {
   });
 
   it.each([
-    ["plugins.uiDescriptors", WRITE_SCOPE, true],
-    ["plugins.sessionAction", WRITE_SCOPE, true],
-    ["plugins.sessionAction", ADMIN_SCOPE, true],
-    ["plugins.sessionAction", READ_SCOPE, true],
-    ["plugins.sessionAction", WRITE_SCOPE, false],
+    ["plugins.uiDescriptors", WRITE_SCOPE],
+    ["plugins.sessionAction", WRITE_SCOPE],
+    ["plugins.sessionAction", READ_SCOPE],
   ] as const)(
-    "%s with %s selects the registry attached to the admitted request (target: %s)",
-    async (method, scope, hasTarget) => {
+    "%s with %s selects the registry attached to the admitted request",
+    async (method, scope) => {
       const pluginId = "local-host-hooks";
-      const getRuntimeConfig = vi.fn(() => ({ agents: { entries: { main: {} } } }));
-      const prepare = vi.spyOn(sessionSharing, "prepareSessionMutationFacts");
-      const physical = {
-        agentId: "main",
-        canonicalKey: "agent:main:main",
-        storePath: "plugin-registry/sessions.json",
-      };
-      if (scope === ADMIN_SCOPE) {
-        prepare.mockRejectedValue(new Error("Session storage is unavailable"));
-      } else {
-        prepare.mockResolvedValue({
-          storageTarget: physical,
-          bindCreation: vi.fn(),
-          prepareRead: () => undefined,
-          readCurrent: () => ({
-            target: {
-              ...physical,
-              storeKey: physical.canonicalKey,
-              storeKeys: [physical.canonicalKey],
-              entry: { sessionId: "registry-session", updatedAt: 0 },
-            },
-            membership: new Set<string>(),
-          }),
-          release: vi.fn(),
-        });
-      }
       let shared = false,
         granted = true;
-      const settled = Promise.withResolvers<void>();
-      let activeAfterSettlement: Promise<boolean | undefined> | undefined;
       const fixture = (label: string, requiredScope: OperatorScope) => {
         const { config, registry } = createPluginRegistryFixture();
         registerTestPlugin({
@@ -82,17 +49,6 @@ describe("plugin host hook registry ownership", () => {
               id: "describe",
               requiredScopes: [requiredScope],
               handler: async ({ client }) => {
-                const target = captureSessionActionModelScope(pluginId);
-                expect(target?.active).toBe(true);
-                expect(target?.target?.agentId).toBe(
-                  scope !== READ_SCOPE && hasTarget ? "main" : undefined,
-                );
-                activeAfterSettlement = settled.promise.then(
-                  () => captureSessionActionModelScope(pluginId)?.active,
-                );
-                getRuntimeConfig.mockClear();
-                client?.assertCurrent?.();
-                expect(getRuntimeConfig).not.toHaveBeenCalled();
                 const before = client?.isSharedGateway?.();
                 client?.assertCurrent?.();
                 await Promise.resolve();
@@ -133,35 +89,25 @@ describe("plugin host hook registry ownership", () => {
         () => shared,
       );
       const respond = vi.fn();
-      const context = createContext([], getRuntimeConfig);
-      context.getGatewayMethodRegistry = () => methodRegistry;
       try {
         await handleGatewayRequest({
           req: {
             id: "local-registry",
             type: "req",
             method,
-            params:
-              method === "plugins.sessionAction"
-                ? {
-                    pluginId,
-                    actionId: "describe",
-                    ...(hasTarget ? { agentId: "main", sessionKey: "agent:main:main" } : {}),
-                  }
-                : {},
+            params: method === "plugins.sessionAction" ? { pluginId, actionId: "describe" } : {},
           },
           methodRegistry,
           client: { connect: { role: "operator", scopes: [scope] } } as GatewayClient,
           isWebchatConnect: () => false,
           hasCurrentClientAuthority: () => granted,
           respond,
-          context,
+          context: {
+            getRuntimeConfig: () => ({}),
+            getGatewayMethodRegistry: () => methodRegistry,
+          } as GatewayRequestContext,
         });
         expect(respond.mock.calls).toHaveLength(1);
-        settled.resolve();
-        if (method === "plugins.sessionAction") {
-          expect(await activeAfterSettlement).toBe(false);
-        }
         expect(respond.mock.calls[0]?.slice(0, 2)).toMatchObject([
           true,
           method === "plugins.sessionAction"

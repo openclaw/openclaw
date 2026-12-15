@@ -44,7 +44,7 @@ export type ExecRequestIdentity = {
   sessionId?: string;
   agentId?: string;
   storePath?: string;
-  preparingSession?: true;
+  sessionAction?: true;
   ownerConnId?: string;
   ownerDeviceId?: string;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
@@ -223,7 +223,7 @@ export function captureExecRequestCustodySelection(
     ) === true;
 }
 
-export type ExecRequestSelection = ExecRequestIdentity & { includeSessionPreparation?: boolean };
+export type ExecRequestSelection = ExecRequestIdentity & { includeUnboundActions?: boolean };
 
 export function activeExecRequestOwners(
   target: ExecRequestSelection,
@@ -236,7 +236,9 @@ export function activeExecRequestOwners(
           (target.runId === undefined || identity.runId === target.runId) &&
           matchesExecRequestSession(
             identity,
-            target.includeSessionPreparation && identity.preparingSession
+            target.includeUnboundActions &&
+              identity.sessionAction &&
+              identity.sessionId === undefined
               ? { ...target, sessionId: undefined }
               : target,
           );
@@ -288,7 +290,7 @@ export function bindExecRequestSessionTarget(
     agentId: string;
     sessionKey: string;
     initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
-  } & ({ storePath: string; sessionId?: string } | { preparingSession: true }),
+  } & ({ storePath: string; sessionId?: string } | { sessionAction: true }),
 ): void {
   const active = state.context.getStore();
   if (
@@ -300,14 +302,13 @@ export function bindExecRequestSessionTarget(
     throw new Error("Exec request physical session changed");
   }
   const previous = active.identity;
-  const binding = { preparingSession: undefined, ...target };
   for (const turn of state.turns) {
     if (turn.owners === active.owners && matchesExecRequestTurn(turn.identity, previous)) {
-      turn.identity = { ...turn.identity, ...binding };
+      turn.identity = { ...turn.identity, ...target };
     }
   }
   for (const owner of active.owners) {
-    owner.identity = Object.freeze({ ...owner.identity, ...binding });
+    owner.identity = Object.freeze({ ...owner.identity, ...target });
   }
 }
 
@@ -342,7 +343,7 @@ export async function withExecRequestTurn<T>(
   const outer = state.context.getStore();
   const sameTurn =
     outer &&
-    (params.identity.runId !== undefined || params.identity.sessionId !== undefined) &&
+    !params.identity.sessionAction &&
     matchesExecRequestTurn(outer.identity, params.identity)
       ? outer
       : undefined;

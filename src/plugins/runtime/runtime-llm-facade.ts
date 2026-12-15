@@ -53,7 +53,7 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
         const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
         const identity = selected && {
           ...selected,
-          preparingSession: true as const,
+          sessionAction: true as const,
           ownerConnId: action.ownerConnId,
         };
         const resources = new DisposableStack();
