@@ -95,7 +95,7 @@ private enum SimulatorCapabilityProbe {
         let granted = try await self.perform("authorization") {
             await PermissionRequestBridge.awaitRequest { completion in
                 center.requestAuthorization(
-                    options: [.provisional, .alert, .badge, .sound],
+                    options: [.provisional],
                     completionHandler: { @Sendable granted, _ in completion(granted) })
             }
         }
