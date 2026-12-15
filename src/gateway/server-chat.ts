@@ -16,6 +16,7 @@ import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js"
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
 import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -533,7 +534,10 @@ export function createAgentEventHandler({
             const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
-            const showProviderDetails = isProviderErrorDetailsEnabled(getRuntimeConfig(), "direct");
+            const showProviderDetails = isProviderErrorDetailsEnabled(
+              getRuntimeConfigSnapshot() ?? undefined,
+              "direct",
+            );
             if (!showProviderDetails && errorDetail) {
               delete errorDetail.providerErrorMessagePreview;
             }
