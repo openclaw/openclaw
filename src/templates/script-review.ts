@@ -115,7 +115,7 @@ export async function reviewTemplateScript(
   } as const;
   const source = await root(resolveStateDir(), options);
   const { buffer } = await source.read(
-    `${templateSourceDirectory(receipt.integrity.slice(7), true)}/${TEMPLATE_SCRIPTS}/${path}`,
+    `${templateSourceDirectory(receipt.integrity.slice(7), true)}/${TEMPLATE_SCRIPTS}/${file.sourcePath ?? path}`,
   );
   if (digestTemplateBytes(buffer) !== file.digest) {
     throw new Error("This script changed.");

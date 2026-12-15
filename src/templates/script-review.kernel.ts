@@ -16,6 +16,7 @@ const receiptSchema = z.object({
   files: z.array(
     z.object({
       path: z.string().refine(isSafeTemplateRelativePath),
+      sourcePath: z.string().refine(isSafeTemplateRelativePath).optional(),
       digest,
       skill: z.object({ path: z.string().refine(isSafeTemplateRelativePath), digest }).optional(),
     }),

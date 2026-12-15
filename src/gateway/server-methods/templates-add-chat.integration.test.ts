@@ -24,7 +24,7 @@ import { digestTemplateBytes } from "../../templates/digest.js";
 import { planTemplateAddForGateway } from "../../templates/gateway-add-plan.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
 import { separatePublicTemplateScripts } from "../../templates/public-scripts.js";
-import { readTemplateScripts } from "../../templates/script-review.js";
+import { readTemplateScripts, reviewTemplateScript } from "../../templates/script-review.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
 import { withGateway } from "./templates-add-chat.gateway.test-support.js";
@@ -169,16 +169,23 @@ const sessionKey = "agent:travel-copilot:main";
 
 it("keeps a failed bundled skill install retryable beside a standalone script", async () => {
   await withGateway(async (gateway) => {
+    const folder = path.join(gateway.root, "skills/itinerary/scripts");
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, "README.md"), "Helpers for this skill.");
     const source = await writeTemplate(gateway.root, {
       schemaVersion: 1,
       agent: travelCopilot.agent,
       skills: [{ path: "skills/itinerary" }],
     });
-    const standalone = "skills/helpers/summary.py";
+    const standalone = "Skills/helpers/summary.py";
     const helper = "skills/itinerary/scripts/brief.py";
     const sibling = "skills/itinerary/scripts/route.py";
     for (const file of [standalone, helper, sibling]) {
-      const entry = path.join(gateway.root, "template-scripts", file);
+      const entry = path.join(
+        gateway.root,
+        "template-scripts",
+        file.replace("skills/itinerary/scripts/", "Skills/itinerary/Scripts/"),
+      );
       await fs.mkdir(path.dirname(entry), { recursive: true });
       await fs.writeFile(entry, "print(1)");
     }
@@ -217,8 +224,31 @@ it("keeps a failed bundled skill install retryable beside a standalone script", 
         mode: "install",
       }),
     ).toMatchObject({ ok: true });
-    expect(await paths()).toEqual([standalone, helper, sibling]);
-    await fs.cp(path.join(gateway.root, "template-scripts", helper), path.join(workspace, helper));
+    const listed = await paths();
+    expect.soft(listed).toEqual([standalone, helper, sibling]);
+    const selected = listed?.find((file) => file.endsWith("/brief.py"));
+    if (!selected) {
+      throw new Error("Missing bundled helper");
+    }
+    await fs.cp(
+      path.join(gateway.root, "template-scripts"),
+      gateway.state.statePath(
+        templateSourceDirectory(source.source.integrity.slice(7), true),
+        "template-scripts",
+      ),
+      { recursive: true },
+    );
+    const preview = await reviewTemplateScript(gateway.config(), chatAdd.agentId, selected);
+    if (!("reviewToken" in preview) || !preview.reviewToken) {
+      throw new Error("Missing helper review");
+    }
+    await reviewTemplateScript(gateway.config(), chatAdd.agentId, selected, {
+      reviewToken: preview.reviewToken,
+      assertCurrent: vi.fn(),
+    });
+    expect(await fs.readFile(path.join(workspace, helper), "utf8")).toBe("print(1)");
+    expect(await fs.readdir(workspace)).not.toContain("Skills");
+    expect(await fs.readdir(skill)).not.toContain("Scripts");
     expect(await paths()).toEqual([standalone, helper, sibling]);
     await fs.writeFile(path.join(workspace, helper), "print(2)");
     expect(await paths()).toEqual([standalone]);
