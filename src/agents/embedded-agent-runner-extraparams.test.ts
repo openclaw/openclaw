@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
+import {
+  createBoundaryAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+} from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -493,7 +496,10 @@ describe("applyExtraParamsToAgent", () => {
         return createAssistantMessageEventStream();
       },
       [{ extra_body: { [field]: after } }],
-      createBoundaryAwareStreamFnForModel(model)?.resolveOutputTokens,
+      resolveWrappedOutputReservation(
+        createBoundaryAwareStreamFnForModel(model)?.resolveOutputTokens,
+        (_model, _options, limit) => limit,
+      ),
     );
     await wrapped(model, { messages: [] });
     expect(payload[field]).toBe(after);
@@ -537,7 +543,7 @@ describe("applyExtraParamsToAgent", () => {
     const options = { num_ctx: 28_000 };
     const resolveLimit = vi.fn(() => 1_200);
     expect(await wrap({ options }, resolveLimit)).toBe(1_200);
-    expect(resolveLimit).toHaveBeenCalledWith(model, { payloadOptions: options });
+    expect(resolveLimit).toHaveBeenCalledWith(model, { extraBody: { options } });
     expect(await wrap({ max_tokens: 3_000 })).toBeNull();
     expect(await wrap({ max_completion_tokens: 128 }, () => 3_000)).toBe(3_000);
   });

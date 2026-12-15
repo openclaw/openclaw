@@ -290,12 +290,18 @@ function resolveProxyContextBudget(
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 
-export function resolveManagedCompletionsOutput(model: OpenAIModeModel, requested?: number) {
+export function resolveManagedCompletionsOutput(
+  model: OpenAIModeModel,
+  requested?: number,
+  extraBody?: Readonly<Record<string, unknown>>,
+) {
   const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  return budget && maxTokens !== undefined
-    ? { maxTokens, contextWindow: budget.usable }
-    : maxTokens;
+  if (budget && maxTokens !== undefined) {
+    return { maxTokens, contextWindow: budget.usable };
+  }
+  const override = extraBody?.[getCompat(model).maxTokensField];
+  return typeof override === "number" ? override : maxTokens;
 }
 
 function resolveCompletionsMaxTokens(

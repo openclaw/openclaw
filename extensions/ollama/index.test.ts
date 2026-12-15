@@ -1253,14 +1253,14 @@ describe("ollama plugin", () => {
     expect(
       await wrapped.resolveRequestOutputTokens?.(
         selected,
-        { payloadOptions: { num_ctx: 28_000 } },
+        { extraBody: { options: { num_ctx: 28_000 } } },
         1200,
       ),
     ).toEqual({ maxTokens: 1200, contextWindow: 28_000 });
     expect(
       await wrapped.resolveRequestOutputTokens?.(
         selected,
-        { payloadOptions: { temperature: 0.1 } },
+        { extraBody: { options: { temperature: 0.1 } } },
         1200,
       ),
     ).toBeNull();

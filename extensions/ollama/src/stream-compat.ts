@@ -305,7 +305,8 @@ export function createConfiguredOllamaCompatStreamWrapper(
       options?.signal?.throwIfAborted();
       return stream(selectedModel, context, options);
     };
-    wrapped.resolveRequestOutputTokens = (_model, { payloadOptions }, transportLimit) => {
+    wrapped.resolveRequestOutputTokens = (_model, { extraBody }, transportLimit) => {
+      const payloadOptions = extraBody?.options;
       if (payloadOptions === undefined && numCtx === undefined) {
         return transportLimit;
       }

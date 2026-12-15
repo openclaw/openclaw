@@ -1,8 +1,4 @@
-import {
-  getCompat,
-  reserveManagedCompletions,
-  type TransportStream,
-} from "@openclaw/ai/transports";
+import type { TransportStream } from "@openclaw/ai/transports";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -112,10 +108,9 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       ["model", "messages", "tools", "functions", "response_format"].some((key) =>
         Object.hasOwn(extraBody, key),
       ));
-  const payloadOptions = extraBody?.options;
   const overridesLimit =
     extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody);
-  if (replacesInput || overridesLimit || payloadOptions !== undefined) {
+  if (replacesInput || overridesLimit || extraBody?.options !== undefined) {
     const override = extraBody?.max_tokens ?? extraBody?.max_completion_tokens;
     const bounded =
       !replacesInput &&
@@ -128,7 +123,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       const applies = appliesToModel(model);
       const base = await resolveOutputTokens?.(
         model,
-        applies && payloadOptions !== undefined ? { ...options, payloadOptions } : options,
+        applies && extraBody ? { ...options, extraBody } : options,
       );
       if ((!replacesInput && !overridesLimit) || (!applies && !structured)) {
         return base;
@@ -139,13 +134,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           maxTokens: bounded && base.maxTokens != null ? Math.max(base.maxTokens, override) : null,
         };
       }
-      if (!bounded || base == null) {
-        return null;
-      }
-      return resolveOutputTokens === reserveManagedCompletions &&
-        Object.hasOwn(extraBody, getCompat(model).maxTokensField)
-        ? override
-        : Math.max(base, override);
+      return bounded && base != null ? Math.max(base, override) : null;
     };
   } else {
     wrapped.resolveOutputTokens = resolveOutputTokens;
