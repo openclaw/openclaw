@@ -987,7 +987,7 @@ describe("Talk settings page revamp", () => {
               apiKeyRequired: true,
               configured: false,
             },
-            { id: "no-editor", label: "No Editor", apiKeyRequired: true, configured: false },
+            { id: "no-editor", label: "No Editor", authRoute: "api-key", configured: false },
           ],
         },
       }),

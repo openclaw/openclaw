@@ -105,7 +105,7 @@ export async function buildTalkTranscriptionCatalog(
           // that are intentionally excluded from automatic discovery.
           const choice = { cfg: config, providerConfig, selectedExplicitly: true };
           configured = await (provider.isConfiguredAsync?.(choice) ??
-            provider.isConfigured?.(choice) ??
+            provider.isConfigured?.({ cfg: config, providerConfig }) ??
             false);
         } catch (error) {
           configured = onReadinessError(error);
@@ -123,7 +123,8 @@ export async function buildTalkTranscriptionCatalog(
         entry.local = provider.local;
       }
       if (provider.apiKeyRequired === true) {
-        entry.apiKeyRequired = true;
+        // apiKeyRequired is an actionable signal for the chat mic, not a capability.
+        entry.authRoute = "api-key";
       }
       if (provider.models?.length) {
         entry.models = [...provider.models];

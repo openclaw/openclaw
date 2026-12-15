@@ -127,7 +127,7 @@ function transcriptionOptions(
       ),
     };
     if (status === "notConfigured" || status === "notReady") {
-      if (provider.apiKeyRequired) {
+      if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
         const inModels = modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id));
         option.description = t(
           inModels === undefined

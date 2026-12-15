@@ -124,7 +124,7 @@ describe("talk.catalog handler", () => {
           local,
           apiKeyRequired: true,
           resolveConfig: ({ rawConfig }) => rawConfig,
-          isConfigured: ({ providerConfig, selectedExplicitly }) =>
+          isConfiguredAsync: async ({ providerConfig, selectedExplicitly }) =>
             selectedExplicitly === true && providerConfig.apiKey === "catalog-test-key",
           createSession: () => {
             throw new Error("Catalog reads must not open a transcription session");
@@ -152,7 +152,7 @@ describe("talk.catalog handler", () => {
               id: "catalog-streaming",
               label: "Catalog Streaming",
               ...location,
-              apiKeyRequired: true,
+              authRoute: "api-key",
               configured: true,
               modes: ["transcription"],
               transports: ["gateway-relay"],
