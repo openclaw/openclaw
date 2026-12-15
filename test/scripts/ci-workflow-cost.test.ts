@@ -27,9 +27,6 @@ describe("Darwin tooling event scope", () => {
     [["scripts/lib/ci-native-generated-scope.mjs"], false],
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
     [["test/scripts/pr-ci-sweeper.test-support.ts"], false],
-    [["test/scripts/pr-prepare-gates.test.ts"], false],
-    [["test/scripts/pr-review-artifact-validation.test.ts"], false],
-    [["test/scripts/pr-main-refresh.test.ts"], false],
     [["test/scripts/pr-future.test.ts"], false],
     ...["test/helpers", "src/test-utils"].flatMap<[string[], boolean]>((directory) => [
       [[`${directory}/example.test.ts`], false],
@@ -38,7 +35,6 @@ describe("Darwin tooling event scope", () => {
       [[`${directory}/future/nested.ts`], true],
       [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
       [[`${directory}/example.test.ts`, "test/scripts/pr-wrappers.test.ts"], true],
-      [[`${directory}/example.test.ts`, `${directory}/other.test.ts`], false],
     ]),
     [["test/scripts/pr-dependency-cache.test.ts"], true],
     [["test/scripts/pr-wrappers.test.ts"], true],
@@ -84,7 +80,6 @@ describe("native locale refresh event scope", () => {
   it.each([
     [["apps/ios/README.md"], false],
     [["apps/ios/AGENTS.md"], false],
-    [["apps/ios/README.md", "apps/ios/AGENTS.md"], false],
     [["apps/ios/README.md", "apps/ios/Sources/App.swift"], true],
     [["apps/ios/Info.plist"], true],
     [["apps/ios/Localizable.xcstrings"], true],

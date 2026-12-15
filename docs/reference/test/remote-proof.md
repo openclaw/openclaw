@@ -469,7 +469,12 @@ node scripts/crabbox-wrapper.mjs staging recover <id>
 ```
 
 These local commands use the existing Crabbox binary without installing it,
-starting a provider, changing claims, or stopping a lease. Recovery checks the
+starting a provider, changing claims, or stopping a lease. During verification,
+supported POSIX interrupts cancel owned subprocesses and wait for their cleanup
+before releasing recovery's own lock. Let shutdown finish before retrying.
+Synchronous disposal may already have completed when a late interrupt is observed.
+Abrupt recovery loss or unverified child cleanup still leaves the lock protected;
+recovery does not reclaim old locks from PID absence. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
 unchanged staging. The disposable transport index may change its Git cache bytes,

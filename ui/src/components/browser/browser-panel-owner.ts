@@ -9,6 +9,7 @@ import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { createPageRequestDelay } from "../../lib/page-request.ts";
 import type { BrowserRequestClient } from "./browser-client.ts";
 import {
+  BrowserTextInsertionError,
   closeBrowserTab,
   focusBrowserTab,
   goBrowserHistory,
@@ -174,11 +175,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     reportError(error: unknown, retry: (() => Promise<unknown>) | null = null): void {
-      const detail = isBrowserNavigationBlockedError(error)
-        ? t("browser.navigationBlocked")
-        : formatUiError(error);
+      const errorText =
+        error instanceof BrowserTextInsertionError
+          ? error.message
+          : t("browser.errors.requestFailed", {
+              error: isBrowserNavigationBlockedError(error)
+                ? t("browser.navigationBlocked")
+                : formatUiError(error),
+            });
       panel.setState("errorRetry", retry);
-      panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
+      panel.setState("errorText", errorText);
     },
 
     get tabCheckFailed(): boolean {

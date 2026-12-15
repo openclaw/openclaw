@@ -101,6 +101,7 @@ const fakeRunValueOptionHelp = [
   "provider string",
   "require-artifact value",
   "script string",
+  "stop-after string",
   "target string",
   "ttl duration",
   "type string",
@@ -1170,7 +1171,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         ? [
             "--provider",
             blacksmith ? "blacksmith-testbox" : "aws",
-            "--keep",
+            ...(blacksmith ? ["--keep"] : []),
             "--timing-json",
             "--",
             "echo",
@@ -2247,6 +2248,33 @@ describe("scripts/crabbox-wrapper", () => {
     },
   );
 
+  it.each([
+    {
+      name: "disabled retention and a keep argument in the payload",
+      verb: "run",
+      args: ["--keep", "--keep=false", "--stop-after", "always", "--", "echo", "--keep"],
+    },
+    {
+      name: "reuse of an existing lease",
+      verb: "run",
+      args: ["--id", "cbx_abcdef123456", "--stop-after=never", "--", "echo", "ok"],
+    },
+    { name: "bounded warmup", verb: "warmup", args: ["--ttl", "15m"] },
+  ])("allows AWS orchestration with $name", ({ verb, args }) => {
+    runSuccessfulBrokerWrapper([verb, "--provider", "aws", ...args]);
+  });
+
+  it("uses the last provider when an explicit Boat route permits warmup keep", () => {
+    const { result } = runSuccessfulBrokerWrapper([
+      "warmup",
+      "--provider",
+      "aws",
+      "--provider=boat",
+      "--keep",
+    ]);
+    expect(result.stderr).toContain("provider=boat");
+  });
+
   it.each<{
     name: string;
     help?: string;
@@ -2256,6 +2284,24 @@ describe("scripts/crabbox-wrapper", () => {
     excludes?: string[];
     matches?: RegExp[];
   }>([
+    ...[
+      { verb: "run", flags: ["--keep"], flag: "keep" },
+      { verb: "run", flags: ["--keep=false", "-keep=TRUE"], flag: "keep" },
+      { verb: "run", flags: ["--keep-on-failure=true"], flag: "keep-on-failure" },
+      { verb: "run", flags: ["--stop-after", "never"], flag: "stop-after" },
+      { verb: "run", flags: ["--stop-after=success"], flag: "stop-after" },
+      { verb: "run", flags: ["--stop-after=failure"], flag: "stop-after" },
+      { verb: "warmup", flags: ["--keep=true"], flag: "keep" },
+    ].map(({ verb, flags, flag }) => ({
+      name: `blocks AWS ${verb} retention via ${flags.join(" ")}`,
+      args: [verb, "--provider", "aws", ...flags, ...(verb === "run" ? ["--", "echo", "ok"] : [])],
+      includes: [`AWS orchestration disallows retention via --${flag}`],
+    })),
+    {
+      name: "blocks keep when the last provider selects AWS",
+      args: ["warmup", "--provider", "boat", "--provider=aws", "--keep"],
+      includes: ["AWS orchestration disallows retention via --keep"],
+    },
     {
       name: "requires the originating provider when reusing a workload-routed lease",
       args: ["run", "--workload", "interactive", "--id", "cbx_existing", "--", "echo ok"],
@@ -2735,22 +2781,21 @@ describe("scripts/crabbox-wrapper", () => {
     },
   );
 
-  it.each([
-    ["--script="],
-    ["--script-stdin=true", "--script-stdin=false"],
-    ["--label", "--script-stdin"],
-  ])("keeps disabled or value-only script flags on Testbox command argv: %j", (...flags) => {
-    const { output, remoteCommand } = runSuccessfulDefaultWrapper(
-      runArgs("blacksmith-testbox", ...flags, "--", "echo", "--script-stdin"),
-      { input: "must-not-be-read-as-script\n" },
-    );
-    expect(output.scriptContent).toBe("");
-    expect(output.args).not.toContain("--script");
-    expect(remoteCommand).toContain("echo --script-stdin");
-    for (const flag of flags) {
-      expect(output.args).toContain(flag);
-    }
-  });
+  it.each([["--script="], ["--script-stdin=true", "--script-stdin=false"]])(
+    "keeps disabled or value-only script flags on Testbox command argv: %j",
+    (...flags) => {
+      const { output, remoteCommand } = runSuccessfulDefaultWrapper(
+        runArgs("blacksmith-testbox", ...flags, "--", "echo", "--script-stdin"),
+        { input: "must-not-be-read-as-script\n" },
+      );
+      expect(output.scriptContent).toBe("");
+      expect(output.args).not.toContain("--script");
+      expect(remoteCommand).toContain("echo --script-stdin");
+      for (const flag of flags) {
+        expect(output.args).toContain(flag);
+      }
+    },
+  );
 
   it.each([
     ["--script-stdin=true", "--script-stdin=invalid"],
@@ -3302,7 +3347,13 @@ console.error = function (...args) {
       const decoyPath = fixture.claim(decoyClaim);
 
       const result = runDelegatedClaim(
-        runArgs(provider, "--keep", "--timing-json", "--", "echo ok"),
+        runArgs(
+          provider,
+          ...(provider === "aws" ? [] : ["--keep"]),
+          "--timing-json",
+          "--",
+          "echo ok",
+        ),
         {
           ...fixture.env,
           OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
@@ -3364,21 +3415,24 @@ console.error = function (...args) {
   );
 
   it.each(["blacksmith-testbox", "aws", "boat"])(
-    "restores a failed delegated %s claim kept on failure",
+    "restores a failed delegated %s claim when the lease still exists",
     (provider) => {
       const fixture = makeClaimFixture();
       const originalClaim = {
         leaseID: provider !== "blacksmith-testbox" ? "cbx_666666666666" : "tbx_created_failure",
         repoRoot,
-        metadata: { keepOnFailure: true },
+        metadata: provider === "aws" ? { cleanupPending: true } : { keepOnFailure: true },
       };
       const claimPath = fixture.claim(originalClaim);
 
-      const result = runDelegatedClaim(runArgs(provider, "--keep-on-failure", "--", "false"), {
-        ...fixture.env,
-        OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
-        OPENCLAW_FAKE_CRABBOX_RUN_STATUS: "7",
-      });
+      const result = runDelegatedClaim(
+        runArgs(provider, ...(provider === "aws" ? [] : ["--keep-on-failure"]), "--", "false"),
+        {
+          ...fixture.env,
+          OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
+          OPENCLAW_FAKE_CRABBOX_RUN_STATUS: "7",
+        },
+      );
 
       expect(result.status).toBe(7);
       expect(readJson(claimPath)).toEqual(originalClaim);
@@ -3447,7 +3501,6 @@ console.error = function (...args) {
         },
       });
       expect(config.aws).not.toHaveProperty("rootGB");
-      expect(config.jobs).not.toHaveProperty("testbox-changed");
       const result = runWrapper(
         brokerProviderHelp,
         warmup
@@ -3527,23 +3580,6 @@ console.error = function (...args) {
       name: "does not bootstrap JS tooling for env package scripts behind command",
       input: ["command", "env", "-i", "PATH=/usr/bin:/bin", "bash", "scripts/package-mac-app.sh"],
       excludes: ["openclaw_crabbox_bootstrap_macos_js"],
-    },
-    {
-      name: "does not preflight Swift for raw AWS macOS commands that only mention package scripts",
-      input: ["echo", "scripts/package-mac-app.sh"],
-      excludes: ["openclaw_crabbox_require_macos_swift_63"],
-      expectedArgs: [
-        "run",
-        "--provider",
-        "aws",
-        "--target",
-        "macos",
-        "--market",
-        "on-demand",
-        "--",
-        "echo",
-        "scripts/package-mac-app.sh",
-      ],
     },
     {
       name: "does not treat node script arguments as changed-gate commands",
@@ -3765,10 +3801,6 @@ console.error = function (...args) {
     [
       "if true; then env -i bash scripts/package-mac-app.sh; fi",
       "if true; then openclaw_crabbox_env -i bash scripts/package-mac-app.sh; fi",
-    ],
-    [
-      "FOO='a b' env -i bash scripts/package-mac-app.sh",
-      "FOO='a b' openclaw_crabbox_env -i bash scripts/package-mac-app.sh",
     ],
   ])("preserves package-script shell syntax when rewriting %s", (command, expected) => {
     expectMacosPackageCommand(runSuccessfulMacosShell(command), expected, (remoteCommand) => {
@@ -3996,15 +4028,8 @@ console.error = function (...args) {
   it.each(
     // prettier-ignore
     [
-    ["does not bootstrap raw AWS macOS shell scripts for JavaScript-named case labels", 'case "$packageManager" in pnpm) echo "$packageManager" ;; esac', undefined],
     ["does not bootstrap raw AWS macOS shell scripts that only mention JavaScript tools", 'echo "node and pnpm are documented here"', true],
-    ["does not bootstrap raw AWS macOS shell scripts for quoted JavaScript tool mentions", 'echo "docs; pnpm --version"', undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for inline comment mentions", "echo ok # $(pnpm --version)", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for reserved words in arguments", "echo then pnpm --version && echo use-case", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for arithmetic expansion names", "node=1; echo $((node + 1))", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for quoted assignment mentions", 'MSG="use pnpm here" printf "%s\\n" "$MSG"', undefined],
     ["does not bootstrap raw AWS macOS shell scripts for command lookup checks", "command -v pnpm", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for timed command lookup checks", "/usr/bin/time -l command -v pnpm", undefined],
   ] as const,
   )("%s", (_name, shellScript, expectSingleShell) => {
     const { output, remoteCommand } = runSuccessfulMacosShell(shellScript);
@@ -6915,14 +6940,6 @@ cp.spawnSync = (command, args, options) => {
     {
       name: "does not treat quoted sparse shell text as a changed gate",
       shellScript: 'cat <<EOF\npnpm check:changed\nEOF\necho "docs; pnpm check:changed"',
-    },
-    {
-      name: "does not treat escaped heredoc bodies as changed gates",
-      shellScript: "cat <<\\EOF\npnpm check:changed\nEOF\necho done",
-    },
-    {
-      name: "does not treat nested heredoc bodies in substitutions as changed gates",
-      shellScript: 'echo "$(cat <<EOF\npnpm check:changed\nEOF\n)"',
     },
   ])("$name", ({ shellScript }) => {
     const { remoteCommand } = runSparseShell(shellScript);

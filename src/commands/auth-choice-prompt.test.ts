@@ -142,12 +142,41 @@ describe("promptAuthChoiceGrouped", () => {
     });
 
     expect(optionValues(prompts[0])).toEqual(["openai", "anthropic", "copilot", "__more", "skip"]);
-    expect(optionValues(prompts[1])).toEqual(["meta", "minimax", "__back"]);
+    expect(optionValues(prompts[1])).toEqual([
+      "openai",
+      "anthropic",
+      "copilot",
+      "meta",
+      "minimax",
+      "__back",
+    ]);
     expect(optionValues(prompts[2])).toEqual(["minimax-global-oauth", "minimax-cn-api", "__back"]);
     expect(result).toBe("minimax-cn-api");
   });
 
-  it("features caller-supplied groups first and excludes them from More", async () => {
+  it("searches featured providers under More and opens their sign-in methods", async () => {
+    mockGroups([
+      openAIGroup(),
+      authChoiceGroup("google", "Google", [
+        ["google-ai-ultra", "Sign in with Google (AI Ultra)"],
+        ["gemini-api-key", "Gemini API key"],
+      ]),
+      authChoiceGroup("google-vertex", "Google Vertex", [["google-vertex", "Google Vertex"]]),
+    ]);
+    const { prompter, prompts } = scriptedPrompter([
+      ["Model/auth provider", "__more"],
+      [providerSearchMessage, "google", true],
+      ["Google auth method", "google-ai-ultra"],
+    ]);
+
+    const result = await promptAuthChoiceGrouped({ prompter, includeSkip: true });
+
+    expect(optionValues(prompts[0])).toEqual(["openai", "google", "__more", "skip"]);
+    expect(optionValues(prompts[1])).toEqual(["openai", "google", "google-vertex", "__back"]);
+    expect(result).toBe("google-ai-ultra");
+  });
+
+  it("features caller-supplied groups first and keeps them searchable under More", async () => {
     mockGroups([
       openAIGroup(),
       authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API key"]]),
@@ -181,7 +210,14 @@ describe("promptAuthChoiceGrouped", () => {
       value: "detected-ai",
       hint: "Codex CLI",
     });
-    expect(optionValues(prompts[1])).toEqual(["minimax", "__back"]);
+    expect(optionValues(prompts[1])).toEqual([
+      "openai",
+      "anthropic",
+      "detected-ai",
+      "minimax",
+      "recommended-ai",
+      "__back",
+    ]);
     expect(result).toBe("minimax-api");
   });
 

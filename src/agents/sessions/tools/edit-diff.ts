@@ -344,7 +344,7 @@ function describeCandidateDifference(expected: string, found: string): string {
     : `first difference at column ${differenceIndex + 1}`;
 }
 
-function getCandidateHint(content: string, oldText: string): string {
+export function getCandidateHint(content: string, oldText: string, firstLineNumber = 1): string {
   const expected = getBoundedLines(oldText, 32, 4096).reduce(
     (best, line) => (line.trim().length > best.trim().length ? line : best),
     "",
@@ -362,7 +362,7 @@ function getCandidateHint(content: string, oldText: string): string {
         candidates[EDIT_CANDIDATE_LIMIT - 1]?.score ?? EDIT_CANDIDATE_MIN_SCORE,
       );
       if (score >= EDIT_CANDIDATE_MIN_SCORE) {
-        candidates.push({ lineNumber: index + 1, line, score });
+        candidates.push({ lineNumber: index + firstLineNumber, line, score });
         candidates.sort((left, right) => right.score - left.score);
         candidates.length = Math.min(candidates.length, EDIT_CANDIDATE_LIMIT);
       }

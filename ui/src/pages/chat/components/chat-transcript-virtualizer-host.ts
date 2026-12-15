@@ -320,8 +320,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  get liveAnnouncementText() {
-    return this.#announcement.text;
+  get liveAnnouncement() {
+    return this.#announcement.current;
   }
 
   #stopGeometry?: () => void;
@@ -684,6 +684,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     onSettled?: (position: ChatSessionScrollPosition) => void,
   ): void {
     this.cancelScroll();
+    this.#position.reset();
     this.initialRange.finish();
     this.offsetState.pendingScrollOffset = { offset, stableFrames: 0, zeroMaxFrames: 0, onSettled };
     if (this.connected) {

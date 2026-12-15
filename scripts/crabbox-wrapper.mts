@@ -63,6 +63,7 @@ import {
   finalizeManagedChild,
   hasUnjoinedWork,
   loadManagedChildSpawner,
+  signalExitCode,
 } from "./lib/managed-child-process.mts";
 import {
   claimManagedCleanup,
@@ -102,8 +103,18 @@ if (args[0] === "--") {
   args.shift();
 }
 if (args[0] === "staging") {
+  const stop = new AbortController();
+  let receivedSignal: Signal | undefined;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      receivedSignal ??= signal;
+      stop.abort(new Error("Staging recovery interrupted by " + receivedSignal));
+    });
+  }
+  await claimManagedCleanup();
   const { runStagingCommand } = await import("./crabbox-staging.mts");
   const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
+    signal: stop.signal,
     cwd: repoRoot,
     binary:
       findCrabboxBinary({
@@ -115,7 +126,7 @@ if (args[0] === "staging") {
   await new Promise<void>((done, reject) => {
     process.stdout.write("", (error) => (error ? reject(error) : done()));
   });
-  process.exit(status);
+  process.exit(receivedSignal ? signalExitCode(receivedSignal) : status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
@@ -714,7 +725,11 @@ function parseCommandInvocation(helpText: string, commandArgs: string[]) {
 }
 
 function commandProvider(commandArgsInput: string[]) {
-  return optionValue(commandArgsInput, "--provider");
+  return (
+    parseCommandInvocation(help.text, commandArgsInput).optionEntries.findLast(
+      ({ name }) => name === "provider",
+    )?.value ?? ""
+  );
 }
 
 function selectedProvider(commandArgs: string[], advertisedProviders: string[] = []) {
@@ -3894,6 +3909,28 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
   provider,
 );
 normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
+
+if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] ?? "")) {
+  const { optionEntries } = parseCommandInvocation(help.text, normalizedArgs);
+  const retentionFlag = ["keep", "keep-on-failure"].find((name) => {
+    const option = optionEntries.findLast((entry) => entry.name === name);
+    return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+  });
+  const stopAfter = optionEntries
+    .findLast(({ name }) => name === "stop-after")
+    ?.value.trim()
+    .toLowerCase();
+  const leavesNewLease =
+    normalizedArgs[0] === "run" &&
+    !optionEntries.findLast(({ name }) => name === "id")?.value.trim() &&
+    (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
+  if (retentionFlag || leavesNewLease) {
+    console.error(
+      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use a one-shot run with automatic cleanup. Where the workload permits reuse, use a bounded warmup --ttl and then run --id.`,
+    );
+    process.exit(2);
+  }
+}
 
 console.error(
   `[crabbox] bin=${displayBinary} version=${version} provider=${provider || "unknown"} providers=${providers.join(",") || "unknown"}`,

@@ -186,6 +186,13 @@ reason `agent_run_terminal_timeout` or `idle_timeout_circuit_breaker`. These are
 terminal stops, not provider failures or requests to try another model. The
 existing run deadline and cost limits still apply.
 
+For `caller_signal_aborted`, the same event includes `abortCause` when the
+existing cancellation category can be read safely, such as `user-stop`, `rpc`,
+`watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. This category does not include the
+private cancellation reason text and does not identify the original fault by
+itself. Correlate it with the run, session, and native-client diagnostics.
+Recording it does not change cancellation or permit another fallback attempt.
+
 Local session-coordination errors also stop fallback. For example, when prepared
 session capability metadata changes, or another write changes the session entry
 while a turn prepares its own write, OpenClaw surfaces that error without trying
@@ -673,8 +680,9 @@ When a direct API model (the embedded runner) takes over a conversation, by an e
 - On the new model's later turns the view stays byte-identical, and new turns are appended after it, so its prompt cache keeps working. The replies to the request that was served the view record it, and later turns keep the view only when that record is there. A model whose first turns after the change read the whole history, including turns answered before an update to a build with switch views, keeps reading the whole history until the next compaction, and so does its warm return after another model's turns. Keep-warm pings rebuild the same view, with the same lookup guidance, so they warm that prefix. A copied chat (an operator fork) that another model answered is not pinged, because a ping cannot rebuild its working context. When a later turn reaches the compaction threshold, the summary is made from the full transcript in a separate request, not from the cached view, because the view omits messages the compaction replaces.
 - A tool result longer than 4,000 characters stays in the view as a short stub. When `sessions_history` is available, the stub names its message id for lookup, and the pointer gives the call that reads it (`includeTools: true`), even when every message fits; otherwise it says to re-run the tool only if the run still has it and it is read-only, or else to ask the user.
 - The first line is a pointer: the previous model, the session key, how many messages are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. When `sessions_history` is not available, the pointer suggests `sessions_search` if the run has it, and otherwise says that older turns cannot be read and to ask the user.
-- The view posts no notice in the chat. When the run has `sessions_history` or `sessions_search`, the model reads left-out messages itself; otherwise it may ask you for a detail it cannot retrieve.
-- Native harness threads (such as Codex), CLI backends and custom context engines keep their own history handling.
+- The view adds no message to the transcript. The Control UI reads the record on the request's replies and labels that turn's model change or fallback divider **Context handoff** (previous model → new model); hovering it shows how many earlier messages were left out and that the full history is still saved. A switch that sent the whole history keeps the plain model-change or fallback wording. When the run has `sessions_history` or `sessions_search`, the model reads left-out messages itself; otherwise it may ask you for a detail it cannot retrieve.
+- A switch or fallback into Claude CLI, the Codex app-server or an ACP agent uses the same selection, without a model call, for the history a new native session is seeded with (Codex fits it to its remaining history allowance). A resumed Codex thread gets a view of only the messages it missed, sent whole when they fit; a resumed ACP session or Claude CLI session keeps its usual handling of missed messages. A native seed has no warm return of its own, because the native session keeps its own context. The reply to the seeded request records the view like a direct API reply, so a later new native session in the same run (a lost Claude CLI session or a replaced Codex thread) gets the same view, and a run that was served the whole history keeps its usual seed. ACP agents receive history as conversation text, so their view and any attachment text restored for it are sized by that text. Codex skips its fresh-thread compaction attempt for this seed.
+- Other CLI backends and custom context engines keep their own history handling. The Codex app-server and the direct API record the same route for the same provider and model, so changing only the runtime between them is not a switch.
 
 The full transcript stays in the session.
 

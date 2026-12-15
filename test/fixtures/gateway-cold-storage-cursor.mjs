@@ -39,7 +39,10 @@ if (fixture) {
       this.location()?.endsWith("openclaw-agent.sqlite") &&
       !fs.existsSync(flag("selection-entered"))
     ) {
-      writeFile(flag("selection-entered"), String(process.pid));
+      writeFile(
+        flag("selection-entered"),
+        JSON.stringify({ pid: process.pid, ppid: process.ppid }),
+      );
       prepare
         .call(
           this,

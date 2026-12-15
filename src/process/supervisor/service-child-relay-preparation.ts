@@ -1,12 +1,14 @@
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { runtimeNeedsTypeScriptLoader } from "../../infra/runtime-worker-url.js";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
 import { ServiceChildLaunchNotInitiatedError } from "../spawn-broker/relay-integration.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../spawn-secret-input.js";
-import { createManagedChildStdin } from "./adapters/child-stdin.js";
+import { createManagedChildStdin, submitChildInput } from "./adapters/child-stdin.js";
 import { toStringEnv } from "./adapters/env.js";
 import {
   getInheritedNativeProcessOwner,
@@ -39,12 +41,14 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   input?: string;
   prepareInput?: () => void | Promise<void>;
+  onInputSubmitted?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
   stdoutConsumption?: "awaited";
   terminateOnHostLoss?: true;
   oomScoreWrapperSelected: boolean;
+  allowProcessGroupFallback?: true;
   onWorkerMessage?: (message: unknown) => void;
   windowsShellCommand?: string;
   releaseOnRootExit?: true;
@@ -98,6 +102,18 @@ export function startServiceChildRelayInput(options: {
   onInputError: (error: Error) => void;
 }) {
   const { params, child } = options;
+  const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
+  let unconfirmedLaunch = false;
+  if (onArgvSubmitted) {
+    params.onPendingLaunch?.(() => unconfirmedLaunch);
+  }
+  const initiateLaunch: SpawnInitiation = (launch, settlement) => {
+    const send = () => {
+      unconfirmedLaunch = true;
+      return launch();
+    };
+    return params.initiateSpawn ? params.initiateSpawn(send, settlement) : send();
+  };
   const stdin = createManagedChildStdin(
     child.stdin,
     params.terminateOnHostLoss
@@ -130,6 +146,8 @@ export function startServiceChildRelayInput(options: {
           options.cleanup,
         );
       }
+      unconfirmedLaunch = false;
+      onArgvSubmitted?.();
       if (secretDeliveryResult.status === "rejected") {
         throw secretDeliveryResult.reason;
       }
@@ -142,30 +160,51 @@ export function startServiceChildRelayInput(options: {
       }
       params.assertCurrent?.();
       if (params.input !== undefined) {
-        stdin?.write(params.input);
+        if (params.input && params.onInputSubmitted) {
+          submitChildInput(child.stdin, params.input, params.onInputSubmitted);
+        } else {
+          stdin?.write(params.input);
+        }
         stdin?.end();
       } else if (params.stdinMode === "pipe-closed") {
         stdin?.end();
       }
     } catch (error) {
+      if (unconfirmedLaunch) {
+        unconfirmedLaunch = false;
+        onArgvSubmitted?.();
+      }
       options.retire();
       throw (await prepareChildRuntimeFailure({ error, started: options.hasCommand() })) ?? error;
     } finally {
       params.abortSignal?.removeEventListener("abort", options.onConstructionAbort);
     }
   })();
-  return { stdin, ready };
+  return {
+    stdin,
+    ready,
+    initiateLaunch: onArgvSubmitted ? initiateLaunch : params.initiateSpawn,
+    refuseLaunch: () => {
+      unconfirmedLaunch = false;
+    },
+  };
 }
 
 export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
+  const inheritedNativeProcessOwner = getInheritedNativeProcessOwner();
   const nativeProcessOwner =
-    getInheritedNativeProcessOwner() ??
+    inheritedNativeProcessOwner ??
     ((process.platform === "linux" || process.platform === "darwin") &&
     (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD)
       ? resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor").href
       : undefined);
   const useNativeProcessOwner =
     nativeProcessOwner !== undefined &&
+    !(
+      params.allowProcessGroupFallback &&
+      !inheritedNativeProcessOwner &&
+      runtimeNeedsTypeScriptLoader(fileURLToPath(nativeProcessOwner))
+    ) &&
     (!params.ownedWorker || params.nativeProcessOwnerSupported === true);
   const useLinuxSubreaper = process.platform === "linux" && useNativeProcessOwner;
   const retainNativeCustody = useLinuxSubreaper && params.retainNativeCustody === true;
@@ -268,7 +307,10 @@ export function createServiceChildStart(
   acknowledgeClosing: boolean,
 ): ServiceChildStart {
   return {
-    type: params.initiateSpawn || params.prepareTargetSpawn ? "prepare" : "start",
+    type:
+      params.initiateSpawn || params.prepareTargetSpawn || params.onInputSubmitted
+        ? "prepare"
+        : "start",
     executionIntent: params.executionIntent,
     executionScopeKey: params.executionScopeKey,
     generation,
@@ -278,7 +320,10 @@ export function createServiceChildStart(
     sandboxTransport: params.sandboxTransport,
     cwd: params.cwd,
     env: toStringEnv(params.env ?? process.env),
-    stdinMode: params.stdinMode,
+    stdinMode:
+      params.onInputSubmitted && params.input && !params.terminateOnHostLoss
+        ? "inherit"
+        : params.stdinMode,
     secretFd: params.secretInput?.fd,
     terminateOnHostLoss: params.terminateOnHostLoss,
     controlFd: preparation.controlFd,
@@ -294,6 +339,7 @@ export function createServiceChildStart(
 
 export function grantServiceChildLaunch(options: {
   params: ServiceChildRelayParams;
+  initiateLaunch?: SpawnInitiation;
   isStarting: () => boolean;
   sendControlMessage: (
     payload: ServiceChildControlPayload,
@@ -313,7 +359,7 @@ export function grantServiceChildLaunch(options: {
     if (!isStarting()) {
       return;
     }
-    await sendControlMessage({ type: "launch" }, params.initiateSpawn);
+    await sendControlMessage({ type: "launch" }, options.initiateLaunch);
   })().catch((error: unknown) => {
     if (!(error instanceof ServiceChildLaunchNotInitiatedError) || !isStarting()) {
       options.onError(error);

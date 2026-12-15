@@ -69,12 +69,15 @@ it("keeps sanitized provider details alongside a provider-authored error notice"
   expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice, errorObservation } });
 });
 
-it("preserves opaque provider codes through deferred terminal chat publication", async () => {
+it("preserves the recognized usage-limit code and deadline through deferred chat publication", async () => {
   const code = "subscription_sharing_workplace_individual_usage_limit_exceeded";
   vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
   const assistant = makeAssistantMessageFixture({
     ...projectProviderError({ status: 429, code, message: "Usage limit reached" }),
     content: [],
+    model: "test-model",
+    retryAfterMs: 37_000,
   });
   const ctx = createContext(assistant);
   ctx.params.terminalLifecyclePhase = "finishing";
@@ -107,9 +110,11 @@ it("preserves opaque provider codes through deferred terminal chat publication",
     state: "error",
     errorDetail: {
       provider: "openai",
+      model: "test-model",
       providerErrorCode: code,
       httpStatus: 429,
       failoverReason: "rate_limit",
+      rateLimitResetAt: 1_800_000_037_000,
     },
   });
   expect(payload?.errorMessage).not.toContain(code);
