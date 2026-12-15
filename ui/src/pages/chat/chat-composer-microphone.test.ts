@@ -173,6 +173,22 @@ it("persists microphone selection and preserves focused items across redraws", a
   expect(v.checked()).toEqual(["false", "false", "true"]);
 });
 
+it("loads only the selected running chat's voice options on first open", async () => {
+  discover.mockResolvedValue(emptyDevices);
+  const { request, gatewayClient } = catalogClient(true, true);
+  const v = await mountPicker({ gatewayClient, canAbort: true, onAbort: vi.fn() });
+  v.props.sessionKey = "agent:second:work";
+  v.draw();
+  expect(request).not.toHaveBeenCalled();
+
+  await v.open();
+  await waitForSolid(() => expect(v.root.textContent).toContain(copy("realtimeTalkCapability")));
+  expect(request.mock.calls).toEqual([
+    ["talk.catalog", { sessionKey: "agent:second:work" }],
+    ["talk.config", {}],
+  ]);
+});
+
 it.each([
   ["history admission", false, false, ["realtime", "dictation"]],
   ["voice only", true, false, ["dictation"]],

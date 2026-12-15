@@ -274,10 +274,25 @@ describe("renderChatComposer controls", () => {
     expect(onToggleRealtimeTalk).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps Stop primary instead of showing the idle Talk button during a run", async () => {
-    const { container } = await renderTalkComposer(activeRun());
+  it("keeps Stop primary and checks Talk only when the run ends", async () => {
+    const request = vi.fn().mockResolvedValue({ realtime: { ready: true } });
+    const { container, props } = renderComposer({
+      ...activeRun(),
+      gatewayClient: createTestGatewayClient(request),
+      onToggleRealtimeTalk: vi.fn(),
+    });
     expect(primaryButton(container)).toBe(query(container, ".chat-send-btn--stop"));
     expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    window.dispatchEvent(new Event("focus"));
+    expect(request).not.toHaveBeenCalled();
+
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    await waitForSolid(() => expect(query(container, ".chat-send-btn--talk-idle")).not.toBeNull());
+    expect(request.mock.calls).toEqual([
+      ["talk.catalog", { sessionKey: "main" }],
+      ["talk.config", {}],
+    ]);
   });
 
   it("holds Talk during initial history while preserving draft input and dictation", async () => {

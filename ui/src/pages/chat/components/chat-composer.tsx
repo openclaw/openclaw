@@ -188,7 +188,12 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       }
       state.tasks()?.syncDraft(current.visibleDraft);
       const options = current.dictationOptions;
-      voice.picker.syncCatalog(options.client, options.connected, options.sessionKey);
+      voice.picker.syncCatalog(
+        options.client,
+        options.connected,
+        options.sessionKey,
+        !current.runControlsProps.canStop && !current.runControlsProps.isBusy,
+      );
       voice.dictation.update(options);
       prediction.sync(predictions);
       if (current.queuedSubmitDue) {

@@ -86,7 +86,12 @@ export class ComposerMicrophoneOwner extends EventTarget {
     return listen(this, "change", listener);
   }
 
-  syncCatalog(client: GatewayBrowserClient | null, connected: boolean, sessionKey?: string): void {
+  syncCatalog(
+    client: GatewayBrowserClient | null,
+    connected: boolean,
+    sessionKey?: string,
+    idleTalk = true,
+  ): void {
     const canRead = hasOperatorReadAccess(client?.auth ?? null);
     const canDictate =
       Boolean(sessionKey) &&
@@ -97,30 +102,27 @@ export class ComposerMicrophoneOwner extends EventTarget {
       });
     const catalogConnected = connected && (canRead || canDictate);
     if (
-      client === this.catalogClient &&
-      catalogConnected === this.catalogConnected &&
-      canRead === this.canConfigure &&
-      sessionKey === this.catalogSessionKey
+      client !== this.catalogClient ||
+      catalogConnected !== this.catalogConnected ||
+      canRead !== this.canConfigure ||
+      sessionKey !== this.catalogSessionKey
     ) {
-      return;
+      this.stopFocus?.();
+      this.stopFocus = undefined;
+      this.canConfigure = canRead;
+      this.catalogClient = client;
+      this.catalogConnected = catalogConnected;
+      this.catalogSessionKey = sessionKey;
+      this.catalogRequest++;
+      this.catalogRead = undefined;
+      this.realtimeStatus = canRead ? "unknown" : "unavailable";
+      this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
+      this.apiKeyProviders = {};
+      this.splitTalkMissing = undefined;
     }
-    this.stopFocus?.();
-    this.stopFocus = undefined;
-    this.canConfigure = canRead;
-    this.catalogClient = client;
-    this.catalogConnected = catalogConnected;
-    this.catalogSessionKey = sessionKey;
-    this.catalogRequest++;
-    this.catalogRead = undefined;
-    this.realtimeStatus = canRead ? "unknown" : "unavailable";
-    this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
-    this.apiKeyProviders = {};
-    this.splitTalkMissing = undefined;
-    if (!client || !catalogConnected) {
-      return;
+    if ((idleTalk || this.open) && !this.catalogRead) {
+      void this.loadCatalog();
     }
-    this.stopFocus = listen(window, "focus", this.refreshOnFocus);
-    void this.loadCatalog();
   }
 
   readonly handleOpen = (requestPermission = true): void => {
@@ -185,6 +187,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (!client || !this.catalogConnected) {
       return;
     }
+    this.stopFocus ??= listen(window, "focus", this.refreshOnFocus);
     const request = ++this.catalogRequest;
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
