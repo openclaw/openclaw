@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-channel-preferences.js";
 import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js";
@@ -235,6 +236,73 @@ describe("channel notification destination", () => {
         },
       ],
     });
+  });
+
+  it.each([
+    { state: "pending", send: true },
+    { state: "answered", send: false },
+  ])("only hands off a detailed question DM if it is still pending ($state)", async ({ send }) => {
+    link("alice", SLACK);
+    enable("alice", [
+      [SLACK, { enabled: true, categories: { agentQuestion: true }, detailLevel: "detailed" }],
+    ]);
+    const preparing = createDeferred();
+    const summary = createDeferred<string>();
+    let pending = true;
+    const questionConfig: OpenClawConfig = {
+      gateway: {
+        publicOrigin: "https://claw.example",
+        roles: {
+          default: "member",
+          definitions: {
+            member: {
+              sessions: { others: "none" },
+              agents: "*",
+              scopes: ["operator.read", "operator.questions"],
+            },
+          },
+        },
+      },
+    };
+    createChannelNotificationDestination({ getRuntimeConfig: () => questionConfig }).deliver(
+      finishedIntent({
+        category: "agent-question",
+        title: "Agent question",
+        path: "ask/question-1",
+        requiredScopes: ["operator.read", "operator.questions"],
+        questionPending: () => pending,
+        readSummary: () => {
+          preparing.resolve();
+          return summary.promise;
+        },
+      }),
+    );
+    await preparing.promise;
+    expect(mocks.send).not.toHaveBeenCalled();
+    pending = send;
+    // The destination awaits this same promise first and hands off synchronously on resume.
+    const afterSummaryHandoff = summary.promise.then(() =>
+      mocks.send.mock.calls.map(([params]) => params),
+    );
+    summary.resolve("Pick a drink.");
+
+    expect(await afterSummaryHandoff).toEqual(
+      send
+        ? [
+            expect.objectContaining({
+              channel: "slack",
+              to: "user:U1",
+              payloads: [
+                expect.objectContaining({
+                  text: expect.stringContaining(
+                    "Pick a drink.\nhttps://claw.example/ask/question-1",
+                  ),
+                }),
+              ],
+            }),
+          ]
+        : [],
+    );
   });
 
   it("never sends without a direct-message target", async () => {

@@ -29,6 +29,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { resolveEventNotificationIntent } from "../notification-intent.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -356,6 +357,9 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
     richQuestion,
     requestPublicationOptions,
   );
+  const [event, payload, options] = broadcast.mock.lastCall ?? [];
+  const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
+  expect(notice?.questionPending?.()).toBe(true);
   expect(await call("question.get", { id: "rich-question" })).toEqual([
     true,
     { question: richQuestion },
@@ -370,6 +374,7 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
       })
     )[1],
   ).toEqual({ status: "answered", answers: { answers: { destination: [] } } });
+  expect(notice?.questionPending?.()).toBe(false);
   expect(
     (
       await call("question.request", {
