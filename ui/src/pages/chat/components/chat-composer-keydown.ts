@@ -143,13 +143,14 @@ export function createComposerKeyDownHandler({
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && props.onHistoryKeydown) {
       const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
       if (modified) {
-        if (event.key === "ArrowDown")
-          props.onHistoryKeydown({
+        if (event.key === "ArrowDown") {
+          void props.onHistoryKeydown({
             key: "ArrowDown",
             selectionStart: target.selectionStart,
             selectionEnd: target.selectionEnd,
             modified: true,
           });
+        }
         return;
       }
       commitComposerDraft(props, target.value);

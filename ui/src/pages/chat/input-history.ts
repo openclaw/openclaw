@@ -94,9 +94,13 @@ export function handleChatDraftChange(
 
 export function userInput(message: unknown): HistoryItem | undefined {
   const entry = asOptionalRecord(message);
-  if (typeof entry?.role !== "string" || entry.role.toLowerCase() !== "user") return undefined;
+  if (typeof entry?.role !== "string" || entry.role.toLowerCase() !== "user") {
+    return undefined;
+  }
   const text = extractText(message);
-  if (!text?.trim()) return undefined;
+  if (!text?.trim()) {
+    return undefined;
+  }
   return asOptionalRecord(entry["__openclaw"])?.truncated === true
     ? { messageId: nativeHistoryMessageSourceId(message) }
     : text.replace(/\r\n?/g, "\n");
@@ -111,26 +115,27 @@ function collectChatInputHistory(state: ChatInputHistoryState): HistoryItem[] {
     state.chatLocalInputHistoryBySession[state.sessionKey] ?? []
   ).map(({ text, ts }) => ({ input: text.replace(/\r\n?/g, "\n"), ts }));
   const seen = new Set<string>();
+  const distinct = (input: HistoryItem) => {
+    const id = inputIdentity(input);
+    if (seen.has(id)) {
+      return false;
+    }
+    seen.add(id);
+    return true;
+  };
   for (let i = state.chatMessages.length - 1; i >= 0 && seen.size < CHAT_INPUT_HISTORY_LIMIT; i--) {
     const msg = asOptionalRecord(state.chatMessages[i]);
     const input = userInput(msg);
-    if (input === undefined) continue;
-    const id = inputIdentity(input);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    candidates.push({ input, ts: typeof msg?.timestamp === "number" ? msg.timestamp : 0 });
-  }
-  seen.clear();
-  const inputs: HistoryItem[] = [];
-  for (const { input } of candidates.sort((a, b) => b.ts - a.ts)) {
-    const id = inputIdentity(input);
-    if (!seen.has(id)) {
-      seen.add(id);
-      inputs.push(input);
-      if (inputs.length === CHAT_INPUT_HISTORY_LIMIT) break;
+    if (input !== undefined && distinct(input)) {
+      candidates.push({ input, ts: typeof msg?.timestamp === "number" ? msg.timestamp : 0 });
     }
   }
-  return inputs;
+  seen.clear();
+  return candidates
+    .toSorted((a, b) => b.ts - a.ts)
+    .map(({ input }) => input)
+    .filter(distinct)
+    .slice(0, CHAT_INPUT_HISTORY_LIMIT);
 }
 
 export function selectChatInput(
@@ -153,7 +158,9 @@ export function handleChatInputHistoryKey(
   read?: (round: ChatInputRecall, index: number) => Promise<boolean> | null,
 ): boolean | Promise<boolean> {
   const recall = activeChatInputRecall(state);
-  if (recall !== state.chatInputRecall) resetChatInputHistoryNavigation(state);
+  if (recall !== state.chatInputRecall) {
+    resetChatInputHistoryNavigation(state);
+  }
   const up = input.key === "ArrowUp";
   const pending = recall?.pending;
   if (!up && pending) {
@@ -166,10 +173,13 @@ export function handleChatInputHistoryKey(
     input.selectionStart !== input.selectionEnd ||
     (input.selectionStart !== 0 && (up || input.selectionEnd !== state.chatMessage.length)) ||
     (!up && !recall)
-  )
+  ) {
     return false;
+  }
   if (up && pending) {
-    if (pending.current()) return pending.result;
+    if (pending.current()) {
+      return pending.result;
+    }
     pending.controller.abort();
   }
   const round = recall ?? {
@@ -181,17 +191,27 @@ export function handleChatInputHistoryKey(
     draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
   let index = round.index + (up ? 1 : -1);
-  while ((!up || !state.connected) && typeof round.items[index] === "object") index += up ? 1 : -1;
+  if (!up || !state.connected) {
+    while (typeof round.items[index] === "object") {
+      index += up ? 1 : -1;
+    }
+  }
   if (index < 0) {
     Object.assign(state, round.draft);
     resetChatInputHistoryNavigation(state);
     return true;
   }
   const item = round.items[index];
-  if (typeof item === "string") return selectChatInput(state, round, index, item);
-  if (!read || (!item && round.items.length >= CHAT_INPUT_HISTORY_LIMIT)) return false;
+  if (typeof item === "string") {
+    return selectChatInput(state, round, index, item);
+  }
+  if (!read || (!item && round.items.length >= CHAT_INPUT_HISTORY_LIMIT)) {
+    return false;
+  }
   state.chatInputRecall = round;
   const result = read(round, index);
-  if (!result && round.index === -1) resetChatInputHistoryNavigation(state);
+  if (!result && round.index === -1) {
+    resetChatInputHistoryNavigation(state);
+  }
   return result ?? false;
 }

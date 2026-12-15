@@ -133,8 +133,12 @@ export async function selectFullInput(
   current: () => boolean,
 ): Promise<boolean> {
   const item = round.items[index];
-  if (typeof item === "string") return selectChatInput(state, round, index, item);
-  if (!state.connected) return false;
+  if (typeof item === "string") {
+    return selectChatInput(state, round, index, item);
+  }
+  if (!state.connected) {
+    return false;
+  }
   let full: string | null = null;
   if (item?.messageId) {
     setChatError(state, null);
@@ -154,13 +158,16 @@ export async function selectFullInput(
         result?.ok &&
         message?.role === "user" &&
         asOptionalRecord(message["__openclaw"])?.truncated !== true
-      )
+      ) {
         full = extractText(message) ?? null;
+      }
     } catch {
       // An unavailable full prompt must never replace the draft with its excerpt.
     }
   }
-  if (!current()) return false;
+  if (!current()) {
+    return false;
+  }
   if (full === null) {
     setChatError(state, t("chat.composer.recallUnavailable"));
     return false;
