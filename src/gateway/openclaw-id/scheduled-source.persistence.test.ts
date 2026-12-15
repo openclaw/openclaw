@@ -56,7 +56,7 @@ afterEach(() => {
   setOpenClawIdMemberAccountLookup(undefined);
 });
 
-async function ownerDevices(stateDir: string) {
+async function ownerDevices(stateDir: string, resolveDefaultAgentId = () => "main") {
   const config = {
     gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
     agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
@@ -95,7 +95,7 @@ async function ownerDevices(stateDir: string) {
     storePath: path.join(stateDir, "cron", "jobs.json"),
     scheduler,
     cronEnabled: false,
-    defaultAgentId: "main",
+    resolveDefaultAgentId,
     log: { debug() {}, info() {}, warn() {}, error() {} },
     enqueueSystemEvent() {},
     runIsolatedAgentJob: async () => ({ status: "ok" }),
@@ -104,12 +104,16 @@ async function ownerDevices(stateDir: string) {
   return { original, editor, peers, context, a, b, scheduler, cron };
 }
 
-it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access", async (action) => {
+const edits = ["resume", "reschedule", "rename", "review"];
+it.each(edits)("narrows %s to the editor's access", async (action) => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
-      const { original, editor, peers, context, a, b, scheduler, cron } =
-        await ownerDevices(stateDir);
+      let defaultAgentId = "main";
+      const { original, editor, peers, context, a, b, scheduler, cron } = await ownerDevices(
+        stateDir,
+        () => defaultAgentId,
+      );
       for (const { client } of [a, b]) {
         client.connId = `${action}-${client.internal?.openclawIdPrincipal?.peerKey}`;
         client.internal = {
@@ -120,6 +124,12 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
       }
       const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
       try {
+        const sessionKey = "agent:main:garden";
+        const createConversation = () =>
+          replaceSessionEntry(
+            { ...a.target, sessionKey, sessionId: "garden" },
+            { ...a.entry, sessionId: "garden" },
+          );
         const payload = { kind: "agentTurn", message: "Check the garden", toolsAllow: [] };
         const { id } = await dispatchGatewayRequestInProcess<{ id: string }>(
           "cron.add",
@@ -128,6 +138,7 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
             enabled: action !== "resume",
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: "isolated",
+            ...(action === "reschedule" || action === "review" ? { sessionKey } : {}),
             wakeMode: "now",
             payload,
             delivery: { mode: "none" },
@@ -147,6 +158,21 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
           );
         const initial = await read();
         expect(initial.operatorSource?.source.snapshot.scopes).toEqual(["operator.admin"]);
+        if (action === "reschedule") {
+          await createConversation();
+        }
+        if (action === "resume") {
+          expect(initial.operatorSource?.source.agentId).toBe("main");
+          defaultAgentId = "ops";
+          await expect(
+            restoreCronOperatorSource({
+              job: initial,
+              context,
+              deliveryAttemptFence: null,
+              sourceGuard() {},
+            }),
+          ).rejects.toThrow(/definition or conversation changed/);
+        }
         const control =
           action === "resume"
             ? { enabled: true }
@@ -160,6 +186,8 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
         });
         const active = await read();
         expect(active.enabled).toBe(true);
+        expect(active.sourceConversation).toBeUndefined();
+        expect(active.operatorSource?.source.agentId).toBe(defaultAgentId);
         expect(active.schedule).toMatchObject(control.schedule ?? initial.schedule);
         expect(active.name).toBe(control.name ?? initial.name);
         expect(active.operatorSource?.source.snapshot).toMatchObject({
@@ -168,7 +196,7 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
           controlUiAdmin: false,
           automationAdmin: false,
         });
-        if (action === "rename") {
+        if (action !== "review") {
           return;
         }
         peers.delete(original.peerKey);
@@ -199,7 +227,9 @@ it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access",
         await expect(review()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
         expect(await read()).toEqual(noted);
         setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
+        await createConversation();
         await review();
+        expect((await read()).sourceConversation).toBeUndefined();
         await update({ enabled: true });
         const resumed = await read();
         expect(resumed.enabled).toBe(true);

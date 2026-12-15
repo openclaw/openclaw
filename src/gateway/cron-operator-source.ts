@@ -22,7 +22,10 @@ import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
-import type { RestartRecoveryOperatorSource } from "./operator-run-recovery-source.codec.js";
+import type {
+  OperatorRunRecoverySnapshot,
+  RestartRecoveryOperatorSource,
+} from "./operator-run-recovery-source.codec.js";
 import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
@@ -137,22 +140,21 @@ export async function restoreCronOperatorSource(params: {
   }
 }
 
-export async function cronDeviceSignInEnded(
-  params: Pick<
-    Parameters<typeof restoreCronOperatorSource>[0],
-    "job" | "context" | "signal" | "sourceGuard"
-  >,
-): Promise<boolean> {
+export async function cronDeviceSignInEnded(params: {
+  snapshot: OperatorRunRecoverySnapshot;
+  context: GatewayRequestContext;
+  assertCurrent: () => void;
+}): Promise<boolean> {
   try {
-    const restored = await restoreCronOperatorSource({ ...params, deliveryAttemptFence: null });
-    restored?.release();
+    const restored = await restoreScheduledAutomationOperator({
+      source: { kind: "gateway", snapshot: params.snapshot },
+      context: params.context,
+      assertCurrent: params.assertCurrent,
+    });
+    restored.release();
     return false;
   } catch (error) {
-    if (
-      error instanceof CronOperatorSourceError &&
-      error.cause instanceof OperatorRefusalError &&
-      error.cause.refusal === "sign-in-ended"
-    ) {
+    if (error instanceof OperatorRefusalError && error.refusal === "sign-in-ended") {
       return true;
     }
     throw error;

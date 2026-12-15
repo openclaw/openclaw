@@ -262,6 +262,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertOperatorSourceCurrent?: () => void;
         })
       | undefined;
+    let sourceConversation: CronStoredJob["sourceConversation"];
     let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
     let ownerDeviceAction: "control" | "replace" | undefined;
@@ -471,10 +472,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           candidate.expectedConfigRevision === resolveCronJobConfigRevision(nextJob);
         if (!currentJob.enabled && (nextJob.enabled || reviewed)) {
           const removed = await cronDeviceSignInEnded({
-            job: currentJob,
+            snapshot: ownerDevice.source.snapshot,
             context,
-            signal,
-            sourceGuard: sessionMutationCommitGuard,
+            assertCurrent: sessionMutationCommitGuard,
           });
           if (removed && !reviewed) {
             const message = currentJob.pendingOwnerProfileId
@@ -563,10 +563,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           });
         }
         if (
+          !ownerDeviceAction &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
         ) {
-          nextJob.sourceConversation = operatorCapture.sourceConversation;
+          sourceConversation = operatorCapture.sourceConversation;
+          nextJob.sourceConversation = sourceConversation;
           operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
         }
       }
@@ -607,9 +609,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
-      ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
-        ? { sourceConversation: operatorCapture.sourceConversation }
-        : {}),
+      ...(sourceConversation ? { sourceConversation } : {}),
       ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
