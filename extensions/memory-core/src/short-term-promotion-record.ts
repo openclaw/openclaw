@@ -284,16 +284,11 @@ export async function recordShortTermRecalls(params: {
         sessionKind: "unknown" as const,
         observedAt: nowMs,
       };
-      // A daily-file-only claim takes the file's current class; older releases
-      // could store it as untrusted. Claims first seen in a session stay merged.
-      const provenance =
-        signalType === "daily" &&
-        existing &&
-        existing.recallCount + existing.groundedCount === 0 &&
-        !isShortTermSessionCorpusPath(existing.path) &&
-        !isShortTermSessionCorpusPath(normalizedPath)
-          ? sourceProvenance
-          : mergeRecallProvenance(existing?.provenance, sourceProvenance);
+      // Least-trusted merge. A claim stored as untrusted by an older release
+      // stays out of promotion until it leaves the store; the row does not
+      // record whether a session corpus also contributed, so it cannot be
+      // safely reclassified from a later daily-file signal.
+      const provenance = mergeRecallProvenance(existing?.provenance, sourceProvenance);
       const projectKey = mergeProjectKeyLists(existing?.projectKey, result.projectKey);
       const unchangedRepeatedSignal =
         (Boolean(params.dedupeByQueryPerDay) || signalType === "daily") &&

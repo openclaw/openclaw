@@ -17,7 +17,7 @@ export async function noteRemovedMemoryQuarantine(env?: NodeJS.ProcessEnv): Prom
   const count = entries.filter((entry) => entry.value?.originClass === "untrusted").length;
   if (count > 0) {
     note(
-      `${count} memory ${count === 1 ? "file was" : "files were"} previously quarantined; quarantine was removed and ${count === 1 ? "it loads" : "they load"} normally now.`,
+      `${count} memory ${count === 1 ? "file was" : "files were"} quarantined by an earlier version; that quarantine was removed.`,
       "Memory",
     );
   }

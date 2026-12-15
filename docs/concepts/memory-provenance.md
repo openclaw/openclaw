@@ -290,13 +290,20 @@ memories, handle transcript and archive retention separately, and rerun the
 preview. Add an admission rule if future sessions from that source should
 also stay out of dreaming ingestion and session backfill.
 
+<a id="freeform-edits-and-quarantine"></a>
+
 ## Upgrading from memory quarantine
 
 Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
 daily memory files out of dreaming promotion, after an agent wrote them in a
-turn that read network content. That quarantine is gone: those files load and
-promote normally again with no action needed. `openclaw doctor` reports how many files were quarantined
-before. Their old records stay in the database and are no longer read.
+turn that read network content. That quarantine is gone: those files load in
+session context again with no action needed. `openclaw doctor` reports how many
+files an earlier version quarantined. Those old records stay in the database;
+only that Doctor note reads them.
+
+Short-term recall claims already stored as `untrusted` keep that class and stay
+out of dreaming promotion until they age out of the short-term store. New claims
+from the same daily files are recorded with the file's current class.
 
 Upgrading does not rebuild the search index. Chunks indexed while a file was
 quarantined keep the `untrusted` class until the file changes, so

@@ -36,7 +36,7 @@ async function doctorOutput(): Promise<string> {
     .trim();
 }
 
-it("tells users that previously quarantined memory files load normally, leaving old rows", () =>
+it("reports historical quarantine records and that the quarantine was removed, leaving old rows", () =>
   withStateDirEnv("openclaw-doctor-memory-quarantine-", async () => {
     expect(await doctorOutput()).toBe("");
 
@@ -45,7 +45,7 @@ it("tells users that previously quarantined memory files load normally, leaving 
     await oldTrustRows().register("workspace-b:MEMORY.md", { originClass: "agent" });
 
     expect(await doctorOutput()).toContain(
-      "2 memory files were previously quarantined; quarantine was removed and they load normally now.",
+      "2 memory files were quarantined by an earlier version; that quarantine was removed.",
     );
     expect(await oldTrustRows().entries()).toHaveLength(3);
   }));
