@@ -45,8 +45,9 @@ const proofDir = process.env.OPENCLAW_FAILED_REPLY_PROOF_DIR;
 suite.define(() => {
   it.each([
     ["inline", 1280],
-    ["fallback", 320],
-    ["overloaded", 320],
+    ["fallback", 320, "touch"],
+    ["overloaded", 340, "touch"],
+    ["overloaded", 320, "mouse"],
     ["savedLogin", 1280],
     ["savedLogin", 320],
     ["temporarySignIn", 1280],
@@ -54,14 +55,14 @@ suite.define(() => {
     ["card", 320],
     ["cardRefresh", 1280],
     ["cardRefresh", 320],
-  ] as const)("shows the %s failure after partial output at %ipx", async (scenario, width) => {
+  ] as const)("shows %s after partial output at %ipx", async (scenario, width, pointer) => {
     const holdAuthRefresh = scenario === "cardRefresh";
     const kind = holdAuthRefresh ? "card" : scenario;
     await suite.withPage(
       {
         locale: "en-US",
         colorScheme: "dark",
-        hasTouch: width === 320,
+        hasTouch: pointer === "touch",
         viewport: { width, height: 900 },
       },
       async ({ page }) => {
@@ -205,15 +206,21 @@ suite.define(() => {
             expect(await row.getByRole("button").count()).toBe(0);
             expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
           }
-          if (kind === "fallback" || kind === "overloaded") {
+          if (pointer) {
             const retry = row.getByRole("button", { name: "Try again", exact: true });
-            const actions = row.locator(".chat-run-failure__actions");
-            expect(await retry.evaluate((button) => button.offsetHeight)).toBeGreaterThanOrEqual(
-              44,
-            );
-            expect(await retry.evaluate((button) => button.offsetWidth)).toBeLessThan(
-              await actions.evaluate((group) => group.clientWidth),
-            );
+            const available = await row
+              .locator(".chat-run-failure__actions")
+              .evaluate((group) => group.clientWidth);
+            const { buttonWidth, height } = await retry.evaluate((button) => ({
+              buttonWidth: button.offsetWidth,
+              height: button.offsetHeight,
+            }));
+            if (pointer === "touch") {
+              expect(height).toBeGreaterThanOrEqual(44);
+              expect(buttonWidth).toBeLessThan(available);
+            } else {
+              expect(buttonWidth).toBe(available);
+            }
           }
           expect(await row.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
         }

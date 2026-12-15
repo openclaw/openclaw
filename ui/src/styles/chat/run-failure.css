@@ -82,14 +82,15 @@
 }
 
 @container chat-transcript (max-width: 560px) {
-  .chat-run-failure__actions {
-    justify-content: flex-start;
-  }
-
   .chat-run-failure__action {
     white-space: normal;
-    overflow-wrap: anywhere;
     text-align: center;
+  }
+
+  @media not (pointer: coarse) {
+    .chat-run-failure__action:not(:only-child) {
+      flex: 1 1 auto;
+    }
   }
 }
 
@@ -97,5 +98,15 @@
   .chat-run-failure__action {
     min-height: 44px;
     padding-inline: var(--space-4);
+  }
+
+  @container chat-transcript (max-width: 560px) {
+    .chat-run-failure__actions {
+      justify-content: flex-start;
+    }
+
+    .chat-run-failure__action {
+      overflow-wrap: anywhere;
+    }
   }
 }
