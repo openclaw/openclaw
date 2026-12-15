@@ -44,16 +44,20 @@ function getPortPool(): PortPool {
           })
         : readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
   } catch (cause) {
-    throw new Error(`failed to read ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`, {
-      cause,
-    });
+    throw new Error(
+      `failed to read ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`,
+      {
+        cause,
+      },
+    );
   }
   const values =
     host === "win32"
       ? [...raw.matchAll(/:\s*(\d+)\s*$/gmu)].map((match) => Number(match[1]))
       : /^\s*(\d+)\s+(\d+)\s*$/u.exec(raw)?.slice(1).map(Number);
   const low = values?.[0] ?? Number.NaN;
-  const high = host === "win32" ? low + (values?.[1] ?? Number.NaN) - 1 : (values?.[1] ?? Number.NaN);
+  const high =
+    host === "win32" ? low + (values?.[1] ?? Number.NaN) - 1 : (values?.[1] ?? Number.NaN);
   if (values?.length !== 2 || low < 1 || high > 65535 || low > high) {
     throw new Error(`invalid ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`);
   }
