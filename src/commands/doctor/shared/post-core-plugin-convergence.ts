@@ -45,6 +45,7 @@ type PostCoreConvergenceResult = {
   warnings: PostCoreConvergenceWarning[];
   outcomes?: PluginUpdateOutcome[];
   repairedPluginIds?: string[];
+  bootActivationIds?: string[];
   errored: boolean;
   smokeFailures: PluginPayloadSmokeFailure[];
   installRecords: Record<string, PluginInstallRecord>;
@@ -278,6 +279,12 @@ async function runPostCorePluginConvergenceWithLease(
     notices,
     warnings,
     outcomes: repair.outcomes,
+    // Peer repairs report counts, not identities. An empty list requires a boot-wide check.
+    ...(peerLinkChanges.length
+      ? { bootActivationIds: [] }
+      : staleManagedNpmBundledPluginRepair
+        ? { bootActivationIds: staleManagedNpmBundledPluginRepair.removedPluginIds }
+        : {}),
     ...(repair.repairedPluginIds?.length ? { repairedPluginIds: repair.repairedPluginIds } : {}),
     errored:
       repair.outcomes?.some(

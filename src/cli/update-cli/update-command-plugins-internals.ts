@@ -25,6 +25,7 @@ export type PostCorePluginUpdateResult = NonNullable<
   NonNullable<UpdateRunResult["postUpdate"]>["plugins"]
 > & {
   reloadTargets?: PluginInstallBatchTarget[];
+  bootActivationIds?: string[];
 };
 
 export function formatMissingPluginPayloadReason(entry: MissingPluginInstallPayload): string {

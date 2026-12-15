@@ -648,6 +648,18 @@ async function updatePluginsAfterCoreUpdateWithLease(
     finalPluginOutcomes.some((outcome) => outcome.status === "error")
       ? "warning"
       : "ok";
+  const currentRecords = pluginConfig.plugins?.installs ?? {};
+  const reloadTargets = pluginsChanged
+    ? collectPluginReloadTargets(pluginInstallRecords, currentRecords)
+    : undefined;
+  const uncovered = new Set([
+    ...(convergence.bootActivationIds ?? []),
+    ...Object.keys(pluginInstallRecords).filter((id) => !Object.hasOwn(currentRecords, id)),
+    ...(convergence.repairedPluginIds ?? []),
+  ]);
+  for (const target of reloadTargets ?? []) {
+    uncovered.delete(target.pluginId);
+  }
   const result: PostCorePluginUpdateResult = {
     status,
     changed: pluginsChanged,
@@ -664,9 +676,12 @@ async function updatePluginsAfterCoreUpdateWithLease(
       outcomes: pluginUpdateOutcomes,
     },
     integrityDrifts,
-    reloadTargets: pluginsChanged
-      ? collectPluginReloadTargets(pluginInstallRecords, pluginConfig.plugins?.installs ?? {})
-      : undefined,
+    reloadTargets,
+    ...(convergence.bootActivationIds?.length === 0
+      ? { bootActivationIds: [] }
+      : uncovered.size
+        ? { bootActivationIds: [...uncovered] }
+        : {}),
   };
 
   if (params.json) {

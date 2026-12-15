@@ -280,6 +280,7 @@ describe("runPostCorePluginConvergence", () => {
           "Repaired OpenClaw host peer link(s) for 1 registered plugin package(s).",
         ],
         repairedPluginIds: ["selected"],
+        bootActivationIds: [],
         warnings: [],
         smokeFailures: [],
       });
@@ -473,6 +474,7 @@ describe("runPostCorePluginConvergence", () => {
     expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ env })).not.toHaveProperty(
       "bundleddemo",
     );
+    expect(first.bootActivationIds).toEqual(["bundleddemo"]);
     expect(first.installRecords).not.toHaveProperty("bundleddemo");
     expect(second.installRecords).not.toHaveProperty("bundleddemo");
     expect(first.changes).toContain(

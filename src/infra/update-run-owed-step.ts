@@ -104,9 +104,8 @@ export function pendingPluginActivation(runs: readonly UpdateRunRecord[]): strin
     const plugins = run.steps.find((step) => step.step === "plugins");
     if (
       run.after.version &&
-      ((run.reason === "already-current" && plugins?.status === "pending") ||
-        (plugins?.status === "failed" &&
-          (run.status === "succeeded" || run.reason === "already-current")))
+      (plugins?.status === "pending" || plugins?.status === "failed") &&
+      (run.status === "succeeded" || run.reason === "already-current")
     ) {
       // An empty list requires boot-wide verification, even alongside named repairs.
       if (!plugins.pluginActivationIds?.length) {

@@ -879,8 +879,16 @@ export async function runPluginMaintenance(params: {
       status: failed ? "failed" : "completed",
       startedAtMs,
       endedAtMs: Date.now(),
-      ...(plugins?.reloadTargets?.length
-        ? { pluginActivationIds: plugins.reloadTargets.map((target) => target.pluginId) }
+      ...(plugins?.bootActivationIds || plugins?.reloadTargets?.length
+        ? {
+            pluginActivationIds:
+              plugins.bootActivationIds?.length === 0
+                ? []
+                : [
+                    ...(plugins.reloadTargets ?? []).map((target) => target.pluginId),
+                    ...(plugins.bootActivationIds ?? []),
+                  ],
+          }
         : {}),
       ...(retry ? { failureFacts: [retry.fact] } : {}),
       ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),

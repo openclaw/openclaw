@@ -375,6 +375,7 @@ it.each([
   { outcome: "unrelated failure", loaded: true },
   { outcome: "different reload", reloadId: "other", loaded: false },
   { outcome: "older repair", reloadId: "other", loaded: false },
+  { outcome: "mixed boot publication", reloadId: "example", loaded: false },
   { outcome: "covered reload", reloadId: "example", loaded: true },
 ])(
   "settles a pending plugin repair only after confirmed activation ($outcome)",
@@ -426,6 +427,7 @@ it.each([
       stdout: JSON.stringify(
         createPostCorePluginUpdateResult({
           status: "ok",
+          ...(outcome === "mixed boot publication" ? { bootActivationIds: ["bundled"] } : {}),
           changed: reloadId !== undefined || outcome === "changed again",
           reloadTargets: reloadId ? [{ pluginId: reloadId, installHash: "1".repeat(64) }] : [],
         }),
@@ -463,6 +465,12 @@ it.each([
       expect(runs[0]?.steps.find(({ step }) => step === "plugins")).toEqual(completed);
     }
     const retry = await getUpdateRunAsync(run.runId);
+    if (outcome === "mixed boot publication") {
+      expect(retry?.steps.find(({ step }) => step === "plugins")?.pluginActivationIds).toEqual([
+        "example",
+        "bundled",
+      ]);
+    }
     expect(retry?.steps.find(({ step }) => step === "plugins")?.status).toBe(
       loaded ? "completed" : "pending",
     );

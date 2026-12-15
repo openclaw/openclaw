@@ -34,6 +34,21 @@ export function registerAlreadyCurrentUpdateTests() {
       'Retained linked plugin "irc" at extensions/irc; update this plugin at its source.';
 
     it.each([
+      ...[["bundled"], []].map((bootActivationIds) => ({
+        name: bootActivationIds.length
+          ? "a bundled shadow removal and a named publication together"
+          : "an unnamed peer repair and a named publication together",
+        result: pluginResult({
+          changed: true,
+          bootActivationIds,
+          reloadTargets: [{ pluginId: "example", installHash: "1".repeat(64) }],
+        }),
+        activationIds: bootActivationIds.length ? ["example", "bundled"] : [],
+        changed: true,
+        detail: undefined,
+        settles: false,
+        exitCode: 0,
+      })),
       ...[false, true].map((namedFirst) => ({
         name: namedFirst
           ? "a targetless repair after a named repair"
@@ -288,6 +303,9 @@ export function registerAlreadyCurrentUpdateTests() {
           expect(record?.after.version).toBe("2026.11.21");
           expect(plugins?.status).toBe("pending");
           expect(plugins?.endedAtMs).toBeUndefined();
+          if ("activationIds" in expected) {
+            expect(plugins?.pluginActivationIds).toEqual(expected.activationIds);
+          }
           if ("namedFirst" in expected) {
             expect(plugins?.pluginActivationIds).toEqual([]);
           }

@@ -749,6 +749,30 @@ it.each([1, 5])("bounds publication retries after %s late writes", async (writes
   );
 });
 
+it("reports a removed shadow alongside a live reload target", async () => {
+  await withOpenClawTestState({ label: "updater-mixed-shadow" }, async (state) => {
+    const config: OpenClawConfig = { plugins: { enabled: false } };
+    const prepared = await prepareUpdate(state, config);
+    const pluginInstallRecords = {
+      shadow: { source: "npm" as const, spec: "@openclaw/shadow@1.0.0" },
+    };
+    await seedInstalledPluginIndex(pluginInstallRecords, { config, env: state.env });
+    mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
+      ...convergenceResult(cfg),
+      changes: ["Removed shadow.", "Published next."],
+      installRecords: { next: { source: "archive" } },
+    }));
+    const result = await updatePluginsAfterCoreUpdate({
+      ...prepared,
+      pluginInstallRecords,
+      configChanged: false,
+      configWriteOptions: (await readConfigFileSnapshotForWrite()).writeOptions,
+    });
+    expect(result.reloadTargets?.map(({ pluginId }) => pluginId)).toEqual(["next"]);
+    expect(result).toMatchObject({ changed: true, bootActivationIds: ["shadow"] });
+  });
+});
+
 it.each(["records only", "records and config", "unchanged"] as const)(
   "runs the original-state copy before plugin records publish, never without a change (%s)",
   async (shape) => {

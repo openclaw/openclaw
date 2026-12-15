@@ -116,6 +116,11 @@ export function schedulePluginMaintenance(): void {
         }
         getAsyncWorkSignal()?.throwIfAborted();
         step.endedAtMs = Date.now();
+        if (result.plugins?.bootActivationIds && step.status === "completed") {
+          step.status = "pending";
+          step.endedAtMs = undefined;
+          activated = false;
+        }
         settlePluginConvergence = result.converged && activated;
       } catch (error) {
         if (getAsyncWorkSignal()?.aborted) {
@@ -161,6 +166,12 @@ export function schedulePluginMaintenance(): void {
       ) {
         settlePluginConvergence = false;
       }
+      if (step.status === "pending") {
+        step.pluginActivationIds =
+          pending?.length === 0 || !step.pluginActivationIds?.length
+            ? []
+            : [...new Set([...repaired, ...step.pluginActivationIds])];
+      }
       const preparedBeforeBoot =
         lastRun?.status === "succeeded" &&
         lastRun.finishedAtMs !== null &&
@@ -179,7 +190,7 @@ export function schedulePluginMaintenance(): void {
           !pluginStep ||
           pluginStep.status === "in_progress" ||
           ((preparedBeforeBoot || pluginStep.status === "pending") &&
-            (step.status === "failed" || settlePluginConvergence))) &&
+            (step.status === "failed" || step.status === "pending" || settlePluginConvergence))) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, {
