@@ -63,6 +63,7 @@ import {
   resolvePromptCacheTouchTimestamp,
 } from "./attempt-context-engine-helpers.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
+import { resolveAttemptSpeed } from "./attempt-speed.js";
 import { appendAttemptCacheTtlIfNeeded } from "./attempt-thread-helpers.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-helpers.js";
 import {
@@ -446,14 +447,25 @@ export async function prepareEmbeddedAttemptTransport(input: {
       agentDir: input.agentDir,
       auth,
     });
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
+  const speed = resolveAttemptSpeed(attempt, policyModel, resolvedExtraParams);
+  if (speed.fallback) {
+    streamExtraParamsOverride.fastMode = speed.fallback === "fast";
+  }
   const ownsCompaction = input.contextEngineInfo?.ownsCompaction === true;
   const suppressResponsesCompaction =
     attempt.model.api === "openai-responses" &&
     (attempt.trigger === "memory" ||
       (ownsCompaction && resolvedExtraParams.responsesServerCompaction !== true));
   const effectiveExtraParams = suppressResponsesCompaction
-    ? { ...resolvedExtraParams, responsesServerCompaction: false, responsesCompactEndpoint: false }
-    : resolvedExtraParams;
+    ? { ...speed.params, responsesServerCompaction: false, responsesCompactEndpoint: false }
+    : speed.params;
   const assertAccessCurrent = await prepareEmbeddedAccessProgramGuard(
     attempt,
     effectiveExtraParams,
@@ -615,13 +627,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
-  const policyModel = await applyAccountModelServiceTiers({
-    model: attempt.model,
-    runtime,
-    profileId,
-    credential,
-    route: attempt.runtimePlan?.auth.modelRoute,
-  });
   if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
     session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
       session.agent.streamFn,
