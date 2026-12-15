@@ -37,6 +37,8 @@ vi.mock("./mcp-oauth.js", () => ({
 
 class TestAgent {
   constructor(readonly options: { connect?: Record<string, unknown> }) {}
+
+  dispatch = vi.fn();
 }
 
 const TestEnvHttpProxyAgent = vi.fn();

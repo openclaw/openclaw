@@ -155,7 +155,6 @@ describe("scripts/build-and-run-mac.sh", () => {
   });
 });
 
-// Platform contract: macOS tooling must not select Homebrew Bash through PATH.
 const nativeScripts = [
   "scripts/lib/plistbuddy.sh",
   "scripts/e2e/parallels-linux-smoke.sh",
@@ -204,7 +203,6 @@ const nativeScripts = [
   "scripts/test-macos-health-render.sh",
 ];
 
-// Includes host wrappers whose sourced Docker helpers use heredocs.
 const portableScripts = [
   "scripts/android-release-upload.sh",
   "scripts/android-screenshots.sh",
@@ -302,10 +300,6 @@ const portableScripts = [
 const guard =
   'if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
 
-// bash -n accepts unknown builtins and expansions that only fail at runtime.
-// This deliberately conservative scan includes embedded shell payloads, ignores
-// full-line comments, and is not a shell parser. Keep compatibility exceptions
-// empty; a future exception must name its file and explain its interpreter boundary.
 const bash4Patterns: [string, RegExp][] = [
   ["modern builtin", /\b(?:mapfile|readarray|coproc)\b/u],
   [
@@ -362,15 +356,10 @@ function bash32Sources(): Map<string, string> {
       ([file, source]) =>
         source.startsWith("#!/bin/bash\n") ||
         /exec \/bin\/bash/u.test(source) ||
-        // Include whole helper directories: some callers select a helper via a
-        // variable, and Docker payloads source scripts inside their container.
         /^scripts\/(?:lib|pr-lib|e2e\/lib|docker\/install-sh-common)\/.*\.sh$/u.test(file),
     ),
   );
   for (const source of selected.values()) {
-    // Match literal source basenames regardless of ROOT_DIR/SCRIPT_DIR spelling.
-    // Include all matches when a basename is shared, then visit their sources too.
-    // Operator profiles and generated env files are not repository libraries.
     for (const match of source.matchAll(
       /(?:^|[;\s])(?:source|\.)\s+["']?[^\s"']*?([\w.-]+\.sh)(?=["'\s;]|$)/gmu,
     )) {

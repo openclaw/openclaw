@@ -497,6 +497,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 )
               : {}),
             authProfileId: cliAuthProfileId,
+            authProfileIdSource:
+              cliAuthProfileId === harnessAuthSelection.authProfileId
+                ? harnessAuthSelection.authProfileIdSource
+                : "auto",
             imagePrompt: params.body,
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
@@ -672,6 +676,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     assistantErrorTranscript: params.assistantErrorTranscript,
     authProfileFailurePolicy: params.authProfileFailurePolicy,
     onCompactionAccounting: params.onCompactionAccounting,
+    ...(params.beforeRecoveryCompaction
+      ? { beforeRecoveryCompaction: params.beforeRecoveryCompaction }
+      : {}),
     onSuccessfulAuthProfile: createCommandSuccessfulAuthProfileCallback(params, {
       authProfileId,
       authProfileIdSource: harnessAuthSelection.authProfileIdSource,

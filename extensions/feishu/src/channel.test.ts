@@ -162,7 +162,14 @@ describe("Feishu plugin adapters", () => {
     const account = feishuPlugin.config.resolveAccount(cfg, "default");
     expect(
       await feishuPlugin.security?.collectWarnings?.({ cfg, accountId: "default", account }),
-    ).toMatchObject([{ checkId: "channels.feishu.groups.open", severity: "warn" }]);
+    ).toMatchObject([
+      {
+        checkId: "channels.feishu.groups.open",
+        severity: "warn",
+        detail:
+          'Feishu[default] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.',
+      },
+    ]);
   });
   it("probes the selected account credentials", async () => {
     const localCfg = config({

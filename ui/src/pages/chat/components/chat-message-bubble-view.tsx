@@ -331,7 +331,9 @@ function MessageAvatar(props: { render?: () => JSX.Element }) {
   );
 }
 
-function VideoPreview(props: ContentProps & { item: Accessor<AttachmentItem | undefined> }) {
+function VideoPreview(
+  props: ContentProps & { item: Accessor<AttachmentItem | undefined>; gallery: boolean },
+) {
   const parentPresented = useContext(ContentPresentation);
   const presented = usePanePresentation(
     () => parentPresented() && (props.options.transcriptVisible ?? true),
@@ -355,6 +357,7 @@ function VideoPreview(props: ContentProps & { item: Accessor<AttachmentItem | un
               onOpenSidebar={props.onOpenSidebar}
               onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
               presentation={playing() ? "inline" : "preview"}
+              gallery={props.gallery}
               onPlay={() => setPlaying(true)}
             />
           </Show>
@@ -412,8 +415,12 @@ function BubbleContents(props: ContentProps) {
     props.state().renderInOrder ? props.state().supplementalImages : props.state().images;
   const previewCount = createMemo(() => props.state().videoPreviews.length);
   const previews = createMemo(() =>
-    Array.from({ length: previewCount() }, (_, index) => (
-      <VideoPreview {...props} item={() => props.state().videoPreviews[index]} />
+    Array.from({ length: previewCount() }, (_, index) => (gallery: Accessor<boolean>) => (
+      <VideoPreview
+        {...props}
+        gallery={gallery()}
+        item={() => props.state().videoPreviews[index]}
+      />
     )),
   );
   const hasText = () =>

@@ -12,12 +12,10 @@ extension OpenClawSnapshotUITests {
             throw XCTSkip("Requires the isolated sidebar attention test Gateway")
         }
         self.continueAfterFailure = false
-        let app = try self.startPairedLiveGatewayApp(
+        let app = try self.launchPairedLiveGatewayApp(
             initialTab: "chat",
             initialDestination: "chat",
             appearance: appearance)
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
         let review = app.buttons["approval-system-review"].firstMatch
         let allow = app.buttons["Allow once"].firstMatch
         let deny = app.buttons["Deny"].firstMatch
@@ -72,12 +70,10 @@ extension OpenClawSnapshotUITests {
     func testSystemApprovalFromSettings() async throws {
         guard let fixture = ProcessInfo.processInfo.environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"]
             .flatMap(URL.init(string:)) else { throw XCTSkip("Requires the isolated sidebar attention test Gateway") }
-        let app = try self.startPairedLiveGatewayApp(
+        let app = try self.launchPairedLiveGatewayApp(
             initialTab: "chat",
             initialDestination: "chat",
             appearance: "light")
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
         try await self.changeApprovalFixture(fixture, path: "approvals/system")
         try self.selectSidebarDestination("Settings")
         let approvals = app.buttons["SettingsHub.Approvals"]
