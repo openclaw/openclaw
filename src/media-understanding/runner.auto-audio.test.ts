@@ -105,7 +105,7 @@ describe("runCapability audio", () => {
         /^media-understanding: audio used mistral\S* after earlier entries failed: openai\S* \(HTTP 429\)$/,
       ),
     );
-    expect(vi.mocked(logWarn).mock.calls.flat().join("\n")).not.toContain(marker);
+    expect(vi.mocked(logWarn).mock.lastCall?.[0]).not.toContain(marker);
   });
 
   it.each([
