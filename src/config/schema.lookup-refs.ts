@@ -172,6 +172,29 @@ export function lookupSchemaType(node: LookupSchemaNode): JsonSchemaObject["type
   return node.parts.find((part) => part.schema.type !== undefined)?.schema.type;
 }
 
+export function expandLookupConjuncts(
+  node: LookupSchemaNode,
+  budget?: LookupExpansionBudget,
+  seen = new Set<JsonSchemaObject>([node.identity]),
+): LookupSchemaNode {
+  const parts = node.parts.flatMap((part) => {
+    const { allOf, ...rest } = part.schema;
+    if (!Array.isArray(allOf)) {
+      return [part];
+    }
+    const members = allOf.flatMap((member) => {
+      const memberNode = resolveLookupSchemaNode(member, part.referenceRoot, budget);
+      if (!memberNode || seen.has(memberNode.identity)) {
+        return [];
+      }
+      seen.add(memberNode.identity);
+      return expandLookupConjuncts(memberNode, budget, seen).parts;
+    });
+    return [{ schema: rest, referenceRoot: part.referenceRoot }, ...members];
+  });
+  return { parts, identity: node.identity };
+}
+
 export function lookupSchemaRejectsAll(node: LookupSchemaNode): boolean {
   return node.parts.some(({ schema }) => schema.not === true || isDeepStrictEqual(schema.not, {}));
 }

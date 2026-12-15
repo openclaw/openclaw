@@ -368,6 +368,57 @@ describe("plugin config schema lookup", () => {
     expect(lookupConfigSchema(response, "union.label")?.schema).toEqual({ type: "integer" });
   });
 
+  it("resolves a union branch's field without first expanding later branches", () => {
+    const response = schemaResponse({
+      $defs: {
+        name: { type: "string", minLength: 1 },
+        other: { type: "object", properties: { id: { type: "integer" } } },
+      },
+      properties: {
+        entry: {
+          anyOf: [
+            { type: "object", properties: { name: { $ref: "#/$defs/name" } } },
+            ...Array.from({ length: 300 }, () => ({ $ref: "#/$defs/other" })),
+          ],
+        },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "entry.name")?.schema).toEqual({
+      type: "string",
+      minLength: 1,
+    });
+    expect(lookupConfigSchema(response, "entry.id")?.schema).toEqual({ type: "integer" });
+    expect(classifyConfigSchemaPathSegment(response, ["entry"], "name")).toBe("property");
+  });
+
+  it("applies every allOf branch that constrains a referenced field", () => {
+    const response = schemaResponse({
+      $defs: {
+        account: {
+          type: "object",
+          allOf: [
+            { properties: { watch: { $ref: "#/$defs/watch" } } },
+            {
+              required: ["watch"],
+              properties: { watch: { properties: { pollSeconds: { minimum: 60 } } } },
+            },
+          ],
+        },
+        watch: { type: "object", properties: { pollSeconds: { type: "integer", minimum: 15 } } },
+      },
+      properties: { account: { $ref: "#/$defs/account" } },
+    });
+
+    expect(lookupConfigSchema(response, "account.watch.pollSeconds")?.schema).toEqual({
+      type: "integer",
+      minimum: 60,
+    });
+    expect(
+      lookupConfigSchema(response, "account")?.children.map(({ key, required }) => [key, required]),
+    ).toEqual([["watch", true]]);
+  });
+
   it("resolves a reference and its siblings in their own resources", () => {
     const response = schemaResponse({
       $defs: {
