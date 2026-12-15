@@ -261,10 +261,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       return invocation.snapshotOrder < minimumSnapshotOrder;
     },
 
-    hasNewerSnapshotRequest(invocation: BrowserPanelInvocation): boolean {
-      return invocation.snapshotOrder < requestedSnapshot;
-    },
-
     acceptSnapshot(
       invocation: BrowserPanelInvocation,
       currentTargetId: string | null,

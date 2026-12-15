@@ -2,11 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
-  type BrowserRequestEnvelope,
   createBrowserClient,
   createBrowserPanelTestTab,
   createInspectedNode,
-  createPointer,
   stubScreenshotMedia,
 } from "./browser-panel-controller-test-support.ts";
 import type { BrowserPanel } from "./browser-panel-owner.ts";
@@ -22,7 +20,6 @@ import {
   streamFixture,
 } from "./browser-panel-stream.test-support.ts";
 import { screencastFrame, TestScreencastSocket } from "./browser-screencast-test-support.ts";
-import { fakeNativeBrowser, nativeTab } from "./test-helpers/native-browser.ts";
 
 const NEXT_URL = "https://example.test/next";
 const otherRoute = { target: "host", profile: "other", targetId: "raw-tab-a" } as const;
@@ -305,35 +302,16 @@ describe("Browser panel streaming", () => {
     expect(createdUrls).toEqual(["blob:frame-0"]);
   });
 
-  it("keeps a close failure when the streamed page disappears before the reply", async () => {
-    const closing = createDeferred();
+  it("reconciles the tab list when the streamed page closes", async () => {
     let closed = false;
-    let running = false;
-    const { controller, calls } = setup(async (envelope) => {
-      if (envelope.path === "/tabs/tab-a") {
-        return closing.promise;
-      }
-      return envelope.path === "/tabs" && closed ? { running, tabs: [] } : undefined;
-    });
+    const { controller } = setup(async (envelope) =>
+      envelope.path === "/tabs" && closed ? { running: true, tabs: [] } : undefined,
+    );
     const socket = await start(controller);
-    const pending = controller.closeTab("tab-a");
     closed = true;
     socket.disconnect(4004, "target_closed");
     await flush();
-    expect(controller).toMatchObject({ activeTargetId: null, view: null, running: null });
-    closing.reject(new Error("HTTP 503 for raw-a"));
-    const result = await pending;
-    expect(result).toBe(false);
-    const warning = "Couldn’t confirm whether the tab closed.";
-    expect(controller.errorText).toBe(warning);
-    await controller.retryEmptyError();
-    expect(controller.errorText).toBe(warning);
-    expect(controller.closeRecovery?.offerStart).toBe(true);
-    running = true;
-    await controller.retryEmptyError();
-    expect(controller.errorText).toBeNull();
-    expect(calls("/tabs/tab-a")).toHaveLength(1);
-    expect(calls("/start")).toHaveLength(0);
+    expect(controller).toMatchObject({ activeTargetId: null, view: null });
   });
 
   const sibling = createBrowserPanelTestTab("tab-a", PAGE_URL, "Page");
@@ -343,163 +321,60 @@ describe("Browser panel streaming", () => {
   };
   const remaining = { running: true, tabs: [sibling] };
 
-  function setupFailedClose(respond: (request: BrowserRequestEnvelope) => unknown) {
-    return setup(async (request) => {
-      if (request.path === "/tabs/tab-b") {
-        throw new Error("Close unconfirmed");
-      }
-      return respond(request) ?? (request.path === "/tabs" ? both : undefined);
-    });
-  }
-
-  async function startWithTabLists(...responses: unknown[]) {
-    const lists = [both, ...responses];
-    const { controller } = setupFailedClose(({ path }) =>
-      path === "/tabs" ? lists.shift() : undefined,
-    );
-    await start(controller);
-    return controller;
-  }
-
-  it.each(["error", "offline first", "offline second", "both running", "empty first"])(
-    "keeps the newest usable list during close recovery (%s)",
-    async (order) => {
-      const healthy = createDeferred<unknown>();
-      const other = createDeferred<unknown>();
-      const reverse = order === "offline second";
-      const controller = reverse
-        ? await startWithTabLists(healthy.promise, other.promise)
-        : await startWithTabLists(other.promise, healthy.promise);
-      await controller.closeTab("tab-b");
-      const first = controller.retryEmptyError();
-      const second = controller.retryEmptyError();
-      if (order === "error") {
-        other.reject(new Error("Offline"));
-      } else {
-        other.resolve(
-          order === "both running" ? both : { running: order === "empty first", tabs: [] },
-        );
-      }
-      await (reverse ? second : first);
-      if (order === "error" || order === "offline first") {
-        expect(controller.closeRecovery?.offerStart).toBe(false);
-      }
-      healthy.resolve(remaining);
-      if (order === "empty first") {
-        await flush();
-        const socket = sockets.at(-1)!;
-        socket.receive(ready);
-        socket.receive(screencastFrame());
-      }
-      await Promise.all([first, second]);
-      expect(controller.errorText).toBeNull();
-      expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
-    },
-  );
-
-  it.each([false, true])(
-    "selects the survivor of a disconnect without dropping the warning (other close pending: %s)",
-    async (overlap) => {
-      const list = createDeferred<unknown>();
-      const other = createDeferred();
-      const tabs = both.tabs.toReversed();
-      if (overlap) {
-        tabs.push(createBrowserPanelTestTab("tab-c", NEXT_URL, "Third"));
-      }
-      const lists = [{ running: true, tabs }, list.promise];
-      const { controller } = setupFailedClose(({ path }) =>
-        path === "/tabs" ? lists.shift() : path === "/tabs/tab-c" ? other.promise : undefined,
-      );
-      const socket = await start(controller);
-      const closing = controller.closeTab("tab-b");
-      const pending = overlap ? controller.closeTab("tab-c") : undefined;
-      socket.disconnect(4004, "target_closed");
-      await closing;
-      list.resolve(remaining);
-      await flush();
-      if (pending) {
-        other.reject(new Error("Close unconfirmed"));
-        await pending;
-      }
-      expect(controller.activeTargetId).toBe("tab-a");
-      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-    },
-  );
-
-  it.each(["list", "error"])("ignores a stale pre-close %s after recovery", async (reply) => {
-    const prior = createDeferred<unknown>();
-    const stale = createDeferred<unknown>();
-    const controller = await startWithTabLists(prior.promise, stale.promise, remaining);
-    const before = controller.refreshAll();
-    const after = controller.refreshAll();
-    await controller.closeTab("tab-b");
-    prior.resolve(both);
-    await before;
-    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-    await controller.retryEmptyError();
-    if (reply === "error") {
-      stale.reject(new Error("Late failure"));
-    } else {
-      stale.resolve(both);
-    }
-    await after;
-    expect(controller.errorText).toBeNull();
-    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
-  });
-
-  it.each(["running", "stopped", "error", "retry"])(
-    "does not offer a restart when navigation supersedes a manual tab check (%s)",
-    async (result) => {
-      const navigation = createDeferred();
-      const manual = createDeferred<unknown>();
-      const lists = [both, manual.promise, remaining];
-      const { controller } = setupFailedClose(({ path }) => {
-        if (path === "/tabs") {
-          return lists.shift();
+  it.each(["recovered", "stopped", "disconnected", "suspended"])(
+    "rechecks an unconfirmed close without repeating it (%s)",
+    async (outcome) => {
+      let reads = 0;
+      const { controller, calls } = setup(async ({ path }) => {
+        if (path === "/tabs/tab-b") {
+          throw new Error("Close not acknowledged");
         }
-        return path === "/navigate" ? navigation.promise : path === "/screencast" ? {} : undefined;
+        if (path !== "/tabs") {
+          return undefined;
+        }
+        reads += 1;
+        if (reads === 1) {
+          return both;
+        }
+        if (reads === 2 || outcome === "disconnected") {
+          throw new Error("Connection lost");
+        }
+        return reads === 4 && outcome === "recovered" ? remaining : { running: false, tabs: [] };
       });
-      await controller.refreshAll();
-      const navigating = controller.openUrl(NEXT_URL, { newTab: false });
+      await start(controller);
+      const closing = controller.closeTab("tab-b");
       await flush();
-      await controller.closeTab("tab-b");
-      if (result === "retry") {
-        lists.unshift({ running: false, tabs: [] });
-        await controller.retryEmptyError();
-        expect(controller.closeRecovery?.offerStart).toBe(true);
+      expect(controller.errorText).toBeNull();
+      if (outcome === "suspended") {
+        controller.suspendView();
       }
-      const refresh = controller.retryEmptyError();
-      navigation.resolve();
-      await navigating;
-      expect(controller.closeRecovery?.offerStart).toBe(false);
-      if (result === "error") {
-        manual.reject(new Error("Late failure"));
-      } else {
-        manual.resolve(result === "running" ? both : { running: false, tabs: [] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await closing).toBe(false);
+      expect(reads).toBe(outcome === "suspended" ? 2 : 4);
+      expect(calls("/tabs/tab-b")).toHaveLength(1);
+      expect(calls("/start")).toHaveLength(0);
+      expect(controller.errorText).toBe(outcome === "disconnected" ? "Disconnected" : null);
+      if (outcome === "recovered") {
+        expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+        expect(controller.view?.targetId).toBe("tab-a");
+      } else if (outcome === "stopped") {
+        expect(controller).toMatchObject({ running: false, activeTargetId: null, view: null });
       }
-      await refresh;
-      expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
-      expect(controller.closeRecovery?.offerStart).toBe(false);
     },
   );
 
-  it("keeps the second close warning when a refresh started between failures", async () => {
-    const closing = createDeferred();
-    const list = createDeferred<unknown>();
-    const lists = [both, list.promise];
-    const { controller } = setupFailedClose(({ path }) =>
-      path === "/tabs/tab-a" ? closing.promise : path === "/tabs" ? lists.shift() : undefined,
-    );
+  it("keeps the tab when the first check confirms the close did not take effect", async () => {
+    const { controller, calls } = setup(async ({ method }) => {
+      if (method === "DELETE") {
+        throw new Error("Not delivered");
+      }
+      return undefined;
+    });
     await start(controller);
-    const first = controller.closeTab("tab-b");
-    const second = controller.closeTab("tab-a");
-    await first;
-    const refresh = controller.retryEmptyError();
-    closing.reject(new Error("Close unconfirmed"));
-    await second;
-    list.resolve(both);
-    await refresh;
-    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+    expect(await controller.closeTab("tab-a")).toBe(false);
+    expect(calls("/tabs")).toHaveLength(2);
+    expect(controller.errorText).toBeNull();
+    expect(controller.activeTargetId).toBe("tab-a");
   });
 
   it.each([false, true])(
@@ -548,185 +423,6 @@ describe("Browser panel streaming", () => {
     },
   );
 
-  it("allows dismissal after both closes confirm while an older list is pending", async () => {
-    const list = createDeferred<unknown>();
-    const lists = [both, list.promise];
-    const { controller, calls } = setup(async ({ path }) =>
-      path === "/tabs" ? (lists.shift() ?? { running: true, tabs: [] }) : undefined,
-    );
-    await start(controller);
-    const first = controller.closeTab("tab-b");
-    await flush();
-    const dismiss = await controller.closeTab("tab-a");
-    list.resolve(remaining);
-    await first;
-    expect(dismiss).toBe(true);
-    expect(controller.tabs).toEqual([]);
-    expect(calls("/tabs")).toHaveLength(3);
-  });
-
-  it.each([false, true])(
-    "accepts a confirmed close of the same tab despite a failed list (overlap: %s)",
-    async (overlap) => {
-      const first = createDeferred();
-      const replies = [first.promise];
-      const { controller } = setup(async ({ path }) => {
-        if (path === "/tabs" && replies.length === 0) {
-          throw new Error("Offline");
-        }
-        return path === "/tabs/tab-a" ? replies.shift() : undefined;
-      });
-      await start(controller);
-      const closing = controller.closeTab("tab-a");
-      if (!overlap) {
-        first.reject(new Error("Close unconfirmed"));
-        await closing;
-      }
-      const dismiss = await controller.closeTab("tab-a");
-      if (overlap) {
-        first.reject(new Error("Late failure"));
-        await closing;
-      }
-      expect(dismiss).toBe(true);
-      expect(controller.errorText).toBeNull();
-    },
-  );
-
-  it("keeps an unconfirmed close when the last sibling closes but its list fails", async () => {
-    const lists = [both, remaining];
-    const { controller } = setupFailedClose(({ path }) => {
-      if (path !== "/tabs") {
-        return undefined;
-      }
-      const tabs = lists.shift();
-      if (!tabs) {
-        throw new Error("Offline");
-      }
-      return tabs;
-    });
-    await start(controller);
-    const pending = controller.closeTab("tab-b");
-    await controller.refreshAll();
-    await pending;
-    expect(await controller.closeTab("tab-a")).toBe(false);
-    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-  });
-
-  it.each(["last tab", "successor", "popup"])(
-    "keeps a remote close pending through native tab changes (%s)",
-    async (change) => {
-      const bridge = fakeNativeBrowser([
-        nativeTab("mac-one"),
-        ...(change === "successor" ? [nativeTab("mac-two")] : []),
-      ]);
-      bridge.postMessage.mockResolvedValue({ ok: true });
-      const closing = createDeferred();
-      const lists = [remaining, { running: true, tabs: [] }];
-      const { controller } = setup(async ({ path }) =>
-        path === "/tabs" ? lists.shift() : path === "/tabs/tab-a" ? closing.promise : undefined,
-      );
-      const detach = controller.native.mount();
-      try {
-        await controller.refreshAll();
-        const pending = controller.closeTab("tab-a");
-        await controller.refreshAll();
-        if (change === "popup") {
-          vi.spyOn(controller.native.presentation, "presentedTabId", "get").mockReturnValue(
-            "mac-one",
-          );
-          bridge.publish([
-            nativeTab("mac-one"),
-            { ...nativeTab("popup"), openedBy: "native", openerTabId: "mac-one" },
-          ]);
-          expect(controller.activeTargetId).toBe("popup");
-        } else {
-          expect(await controller.closeTab("mac-one")).toBe(false);
-        }
-        closing.reject(new Error("Unconfirmed"));
-        await pending;
-        expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-        if (change === "popup") {
-          const refresh = controller.retryEmptyError();
-          bridge.publish([nativeTab("mac-one")]);
-          await refresh;
-          expect(controller.activeTargetId).toBe("mac-one");
-          expect(controller.closeRecovery?.offerStart).toBe(false);
-        }
-      } finally {
-        detach?.();
-      }
-    },
-  );
-
-  it.each(["survivor", "second pending", "first pending"])(
-    "keeps overlapping closes recoverable (%s)",
-    async (order) => {
-      const empty = order !== "survivor";
-      const pending = order === "first pending" ? "tab-a" : "tab-b";
-      const closing = createDeferred();
-      const lists = [both, { running: true, tabs: empty ? [] : both.tabs.slice(1) }];
-      const { controller } = setup(async ({ path }) => {
-        if (path === `/tabs/${pending}`) {
-          return closing.promise;
-        }
-        return path === "/tabs" ? lists.shift() : undefined;
-      });
-      await start(controller);
-      const first = controller.closeTab("tab-a");
-      const second = controller.closeTab("tab-b");
-      await flush();
-      if (!empty) {
-        const socket = sockets.at(-1)!;
-        socket.receive(nextReady);
-        socket.receive(screencastFrame(NEXT_URL));
-      }
-      const dismiss = await (pending === "tab-a" ? second : first);
-      closing.reject(new Error("Close unconfirmed"));
-      await Promise.all([first, second]);
-      expect(dismiss).toBe(false);
-      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-    },
-  );
-
-  it.each([false, true])(
-    "selects the survivor after a disconnect and a background close (offline first: %s)",
-    async (offline) => {
-      const close = createDeferred();
-      const prior = createDeferred<unknown>();
-      const survivor = createBrowserPanelTestTab("tab-c", NEXT_URL, "Next");
-      const lists = [
-        { running: true, tabs: [...both.tabs, survivor] },
-        prior.promise,
-        { running: true, tabs: [survivor] },
-      ];
-      const { controller } = setup(async ({ path }) =>
-        path === "/tabs" ? lists.shift() : path === "/tabs/tab-b" ? close.promise : undefined,
-      );
-      const socket = await start(controller);
-      const closing = controller.closeTab("tab-b");
-      socket.disconnect(4004, "target_closed");
-      await flush();
-      if (offline) {
-        prior.resolve({ running: false, tabs: [] });
-        await flush();
-        expect(controller.activeTargetId).toBeNull();
-      }
-      close.resolve();
-      await flush();
-      if (!offline) {
-        prior.resolve({ running: true, tabs: [both.tabs[1], survivor] });
-        await flush();
-      }
-      const current = sockets.at(-1)!;
-      current.receive(nextReady);
-      current.receive(screencastFrame(NEXT_URL));
-      await closing;
-      expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-c"]);
-      expect(controller.activeTargetId).toBe("tab-c");
-      expect(controller.view?.targetId).toBe("tab-c");
-    },
-  );
-
   it.each([false, true])(
     "captures the committed page when a close wins the list race (queued failure: %s)",
     async (queued) => {
@@ -759,146 +455,6 @@ describe("Browser panel streaming", () => {
       expect(controller.view?.url).toBe(NEXT_URL);
     },
   );
-
-  it.each(["new tab", "close recovery"])(
-    "keeps failed startup retryable during %s",
-    async (mode) => {
-      const startup = createDeferred();
-      const { controller, calls } = setup(async ({ path }) => {
-        if (path === "/start") {
-          return startup.promise;
-        }
-        if (path === "/tabs/tab-a") {
-          throw new Error("Close unconfirmed");
-        }
-        return { running: false, tabs: [] };
-      });
-      if (mode === "close recovery") {
-        await controller.closeTab("tab-a");
-        await controller.retryEmptyError();
-      }
-      const starting = controller.startBrowserNow();
-      if (mode === "new tab") {
-        controller.beginNewTab();
-      }
-      startup.reject(new Error("Start failed"));
-      await starting;
-      expect(controller.loading).toBe(false);
-      expect(controller.errorText).toContain("Start failed");
-      await controller.retryEmptyError();
-      expect(calls("/start")).toHaveLength(2);
-    },
-  );
-
-  it("can start a stopped browser after a list error", async () => {
-    let offline = false;
-    const { controller, calls } = setup(async ({ path }) => {
-      if (path === "/tabs" && offline) {
-        throw new Error("Offline");
-      }
-      return { running: false, tabs: [] };
-    });
-    await controller.refreshAll();
-    offline = true;
-    await controller.refreshAll();
-    await controller.retryEmptyError();
-    expect(calls("/start")).toHaveLength(1);
-  });
-
-  it.each(["download", "inspect", "disabled"])(
-    "keeps close recovery as a pending %s request settles",
-    async (operation) => {
-      const failure = createDeferred();
-      let retry = false;
-      const { controller } = setupFailedClose(({ path, body }) => {
-        if (path === "/download" || (path === "/act" && body?.kind === "evaluate")) {
-          return retry ? { result: createInspectedNode("Recovered") } : failure.promise;
-        }
-        return undefined;
-      });
-      await start(controller);
-      const hover = () => controller.handleOverlayPointerMove(createPointer(30, 40));
-      if (operation !== "download") {
-        controller.setMode("inspect");
-      }
-      const pending = operation === "download" ? controller.download.save() : hover();
-      await vi.advanceTimersByTimeAsync(120);
-      await controller.closeTab("tab-b");
-      failure.reject(new Error(operation === "disabled" ? "evaluateEnabled=false" : "Failed"));
-      await pending;
-      await flush();
-      if (operation === "inspect") {
-        retry = true;
-        hover();
-        await vi.advanceTimersByTimeAsync(120);
-        expect(controller.inspected?.name).toBe("Recovered");
-      }
-      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-    },
-  );
-
-  it.each(["failed", "blocked"])(
-    "keeps close recovery when an older preview fails (%s)",
-    async (outcome) => {
-      const shot = createDeferred<unknown>();
-      const { controller } = setupFailedClose(({ path }) =>
-        path === "/screenshot" ? shot.promise : undefined,
-      );
-      const refresh = controller.refreshAll();
-      await flush();
-      sockets[0]!.disconnect(1006);
-      await flush();
-      await controller.closeTab("tab-b");
-      shot.reject(
-        outcome === "blocked"
-          ? new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "Blocked",
-              details: { reason: "navigation_blocked" },
-            })
-          : new Error("Preview failed"),
-      );
-      await refresh;
-      expect(controller.loading).toBe(false);
-      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-    },
-  );
-
-  it.each(["address", "history"])(
-    "settles older %s navigation without replacing close recovery",
-    async (source) => {
-      const navigation = createDeferred();
-      const { controller } = setupFailedClose(({ path, query }) =>
-        path === "/navigate" || (path === "/act" && query?.operatorInput)
-          ? navigation.promise
-          : undefined,
-      );
-      await start(controller);
-      const pending =
-        source === "history"
-          ? controller.goHistory(-1)
-          : controller.openUrl(NEXT_URL, { newTab: false });
-      await flush();
-      await controller.closeTab("tab-b");
-      navigation.reject(new Error("Navigation failed"));
-      await pending;
-      await flush();
-      expect(controller.loading).toBe(false);
-      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-    },
-  );
-
-  it("retires a pending close when a newer action uses the same view", async () => {
-    const close = createDeferred();
-    const { controller } = setup(async () => close.promise);
-    const pending = controller.closeTab("tab-a");
-    await controller.runAction(async () => {
-      throw new Error("Newer failure");
-    });
-    close.reject(new Error("Late close failure"));
-    await pending;
-    expect(controller.errorText).toContain("Newer failure");
-  });
 
   it("remembers unsupported streaming until the route or client changes", async () => {
     const { controller, calls, host } = setup(async (envelope) => {

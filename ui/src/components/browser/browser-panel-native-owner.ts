@@ -51,7 +51,7 @@ interface BrowserPanelNativeHost extends BrowserPanelStateWriter<
   readonly addressInput?: HTMLInputElement;
   readonly pendingInput: Pick<BrowserPanelPendingInput, "queueInspection">;
   readonly input: Pick<BrowserPanelInputOwner, "paintOverlay" | "elements">;
-  selectTab(targetId: string, route?: undefined, options?: { passive: boolean }): Promise<void>;
+  selectTab(targetId: string): Promise<void>;
   syncUrlDraft(url: string): void;
   reportError(error: unknown, retry?: () => Promise<unknown>): void;
   exitCaptureModes(): void;
@@ -380,7 +380,7 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
           }
         }
         if (popupScopes.get(tab.id) === presentation.scope) {
-          void controller.selectTab(tab.id, undefined, { passive: true });
+          void controller.selectTab(tab.id);
         }
       }
     }
@@ -391,12 +391,12 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       controller.setState("view", null);
       controller.exitCaptureModes();
       if (next && !pendingActivation) {
-        void controller.selectTab(next.id, undefined, { passive: true });
+        void controller.selectTab(next.id);
       } else if (!next) {
         controller.syncUrlDraft("");
       }
     } else if (!controller.activeTargetId && !pendingActivation && firstNative) {
-      void controller.selectTab(firstNative.id, undefined, { passive: true });
+      void controller.selectTab(firstNative.id);
     }
     const active = native.activeTab;
     if (active) {

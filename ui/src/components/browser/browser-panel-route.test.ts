@@ -353,40 +353,6 @@ it("follows each session result once on presentation and clears session/gateway 
   await waitForTitle(panel, "default");
 });
 
-it.each(["pending", "failed"])(
-  "keeps a %s close recoverable when following a browser result cannot refresh tabs",
-  async (state) => {
-    const close = createDeferred();
-    let offline = false;
-    const gateway = browserGateway(({ method, path }) => {
-      if (path === "/tabs" && offline) {
-        throw new Error("Offline");
-      }
-      return method === "DELETE" ? close.promise : undefined;
-    });
-    const panel = await mountPanel(gateway.client);
-    await waitForTitle(panel, "managed");
-    const closing = panel.closeHostedTab("t1");
-    if (state === "failed") {
-      close.reject(new Error("Close unconfirmed"));
-      await closing;
-    }
-    offline = true;
-    panel.preferredTab = { tab: { ...hostTab, targetId: "t2" }, revision: "next-result" };
-    await waitForSolid(() => expect(panel.activeHostedTabId).toBe("t2"));
-    await waitForTitle(panel, "managed");
-    if (state === "pending") {
-      close.reject(new Error("Close unconfirmed"));
-      await closing;
-    }
-    const ui = getQueriesForElement(panel);
-    offline = false;
-    ui.getByRole("button", { name: "Refresh tabs" }).click();
-    await waitForSolid(() => expect(ui.queryByRole("alert")).toBeNull());
-    expect(panel.activeHostedTabId).toBe("t2");
-  },
-);
-
 it("defers a retained panel refresh to a pending session result", async () => {
   const { gateway, panel } = await readyPanel();
   vi.useFakeTimers();
