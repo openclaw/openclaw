@@ -82,11 +82,14 @@ describe("Activity recap feedback", () => {
       const empty = session({ state: "unavailable", canEnsure });
       update({ ...empty, lastAssistantMessage, lastMessagePreview: "User request" });
       flush();
-      expect(recap().querySelector("p")?.textContent).toBe(lastAssistantMessage.text);
-      expect(recap().querySelector(".activity-feed__note span")).toBeNull();
+      expect(recap().textContent).toContain(lastAssistantMessage.text);
+      const notice = { text: "No answer was returned.", timestamp: 2 };
+      update({ ...empty, status: "failed", lastAssistantMessage: notice });
+      flush();
+      expect(recap().textContent).not.toContain(notice.text);
       update({ ...empty, lastMessagePreview: "User request" });
       flush();
-      expect(recap().querySelector("p")).toBeNull();
+      expect(recap().textContent).not.toContain("User request");
     },
   );
 

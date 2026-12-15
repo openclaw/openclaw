@@ -178,9 +178,6 @@ export function SessionLinkView(props: {
       ? "missing"
       : (summary()?.state ?? "missing");
   const updating = () => state() === "updating";
-  const recapText = () =>
-    summary()?.text ||
-    (state() === "unavailable" ? props.row.lastAssistantMessage?.text : undefined);
   const canRetry = () =>
     props.onSummaryRetry &&
     summary()?.canEnsure === true &&
@@ -191,6 +188,14 @@ export function SessionLinkView(props: {
         return summary()?.text ? "" : t("activityFeed.recapUpdating");
       case "stale":
         return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing");
+      case "unavailable": {
+        const row = props.row;
+        const failed = row.status === "failed" || row.status === "timeout" || row.lastRunError;
+        if (summary()?.text || row.hasMessages === false || (failed && !row.suppressErrorNotice)) {
+          return "";
+        }
+        return row.lastAssistantMessage?.text ?? "";
+      }
       case "missing":
         return t("activityFeed.recapMissing");
       default:
@@ -316,9 +321,9 @@ export function SessionLinkView(props: {
           when={headline()}
           fallback={
             <>
-              {recapText() ? (
+              {summary()?.text ? (
                 <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
-                  {recapText()}
+                  {summary()?.text}
                 </p>
               ) : undefined}
               {updating() && summary()?.text ? (
