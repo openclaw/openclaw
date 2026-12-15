@@ -82,10 +82,13 @@ import {
 } from "./ci-workflow.test-support.js";
 import {
   CONTROL_UI_LOCALE_REFRESH_WORKFLOW,
+  CI_TEST_TIMINGS_REFIT_ACTION,
   CREATE_GENERATED_PR_TOKENS_ACTION,
   PUBLISH_GENERATED_PR_ACTION,
   PUBLISH_GENERATED_PR_POLICY,
   PUBLISHER_PREFLIGHT_FILES,
+  prepareGeneratedPublisherFixture,
+  runPreparedGeneratedPublisher,
   runGeneratedPublisherReconcileThenPublish,
   runGeneratedPublisherScenario,
 } from "./generated-publisher.test-support.js";
@@ -1162,33 +1165,63 @@ AFTER_CD
     ]);
   });
 
-  it("publishes changed timing refits only after planner admission and retains failed reports", () => {
+  it("replays stale timing refits once after a fresh checkout and preserves admission", () => {
     const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
       .steps as WorkflowStep[];
     const collect = requiredWorkflowStep(steps, "Collect measured test timings");
-    const checkout = requiredWorkflowStep(steps, "Checkout replay source");
-    const setup = requiredWorkflowStep(steps, "Setup replay Node environment");
-    const refit = requiredWorkflowStep(steps, "Refit measured test timings");
-    const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
-    const report = requiredWorkflowStep(steps, "Upload full timing refit report");
-    const publish = requiredWorkflowStep(steps, "Update standing refit pull request");
-    expect(steps.indexOf(collect)).toBeLessThan(steps.indexOf(checkout));
-    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
-    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(refit));
-    expect(checkout.with?.ref).toBe("main");
+    const initial = requiredWorkflowStep(steps, "Refit and publish collected timings");
+    const retry = requiredWorkflowStep(steps, "Retry refit after source changes");
+    expect(steps.filter((step) => step.uses === "./.github/actions/ci-test-timings-refit")).toEqual(
+      [initial, retry],
+    );
+    for (const [attempt, checkoutName, setupName] of [
+      [initial, "Checkout replay source", "Setup replay Node environment"],
+      [retry, "Checkout fresh replay source", "Setup fresh replay Node environment"],
+    ] as const) {
+      const checkout = requiredWorkflowStep(steps, checkoutName);
+      const setup = requiredWorkflowStep(steps, setupName);
+      expect(steps.indexOf(collect)).toBeLessThan(steps.indexOf(checkout));
+      expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
+      expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(attempt));
+      expect(checkout.with?.ref).toBe("main");
+      if (attempt === retry) {
+        expect(steps.indexOf(initial)).toBeLessThan(steps.indexOf(checkout));
+        expect(checkout.if).toBe(retry.if);
+        expect(setup.if).toBe(retry.if);
+      }
+    }
+    expect(initial.with?.attempt).toBe("initial");
+    expect(retry.with?.attempt).toBe("retry");
+    for (const [outcome, reason, expected] of [
+      ["success", "stale-input", true],
+      ["success", "overlap", false],
+      ["success", "", false],
+      ["failure", "stale-input", false],
+      ["cancelled", "stale-input", false],
+      ["skipped", "stale-input", false],
+    ] as const) {
+      expect(
+        runInNewContext(retry.if!, {
+          steps: { initial: { outcome, outputs: { "deferred-reason": reason } } },
+        }),
+      ).toBe(expected);
+    }
+    const attemptSteps = readWorkflow(CI_TEST_TIMINGS_REFIT_ACTION).runs.steps as WorkflowStep[];
+    const refit = requiredWorkflowStep(attemptSteps, "Refit measured test timings");
+    const admission = requiredWorkflowStep(attemptSteps, "Validate refit planner admission");
+    const report = requiredWorkflowStep(attemptSteps, "Upload full timing refit report");
+    const publish = requiredWorkflowStep(attemptSteps, "Update standing refit pull request");
     expect(collect.run).toContain('--capture "$RUNNER_TEMP/ci-test-timings-capture.jsonl"');
     expect(refit.run).toContain('--replay "$RUNNER_TEMP/ci-test-timings-capture.jsonl"');
-    expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
-    expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
-    expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
-    expect(report.with?.path).toBe(
-      [
-        "${{ runner.temp }}/ci-test-timings-report.md",
-        "${{ runner.temp }}/ci-test-timings.json",
-        "${{ runner.temp }}/ci-test-timings-admission.json",
-        "",
-      ].join("\n"),
+    expect(attemptSteps.indexOf(refit)).toBeLessThan(attemptSteps.indexOf(admission));
+    expect(attemptSteps.indexOf(admission)).toBeLessThan(attemptSteps.indexOf(report));
+    expect(attemptSteps.indexOf(report)).toBeLessThan(attemptSteps.indexOf(publish));
+    expect(report.with?.name).toContain("${{ inputs.attempt }}");
+    expect(report.with?.path).not.toContain("capture.jsonl");
+    expect(report.with?.path).toContain(
+      "ci-test-timings-${{ inputs.attempt }}/ci-test-timings.json",
     );
+    expect(publish.with?.["pr-body"]).toContain("${{ steps.report.outputs.artifact-url }}");
     expectIncludes(admission.run, [
       "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
       "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
@@ -1199,7 +1232,6 @@ AFTER_CD
       "--reporter=json",
       '--outputFile="$report"',
     ]);
-    expect(admission.run).not.toContain("test/scripts/ci-changed-node-test-plan.test.ts");
     expect(admission["continue-on-error"]).not.toBe(true);
     for (const [changed, outcome, shouldValidate, shouldPublish] of [
       ["true", "success", true, true],
@@ -1210,7 +1242,6 @@ AFTER_CD
       const context = {
         cancelled: () => false,
         steps: {
-          [collect.id!]: { outcome: "success" },
           [refit.id!]: { outputs: { changed }, outcome: "success" },
           [admission.id!]: { outcome },
         },
@@ -1221,25 +1252,106 @@ AFTER_CD
       expect(evaluate(publish)).toBe(shouldPublish);
       expect(evaluate(report)).toBe(true);
     }
-    for (const [outcome, cancelled, shouldReport] of [
-      ["failure", false, true],
-      ["skipped", false, false],
-      ["success", true, false],
+    const failedReport = requiredWorkflowStep(steps, "Upload collection report after failure");
+    for (const [outcome, failed, cancelled, expected] of [
+      ["failure", true, false, true],
+      ["success", true, false, true],
+      ["success", false, false, false],
+      ["skipped", true, false, false],
+      ["failure", true, true, false],
+      ["success", true, true, false],
     ] as const) {
       expect(
-        runInNewContext(report.if!.replace(/^\$\{\{|\}\}$/gu, ""), {
+        runInNewContext(failedReport.if!.replace(/^\$\{\{|\}\}$/gu, ""), {
+          failure: () => failed,
           cancelled: () => cancelled,
-          steps: { [collect.id!]: { outcome } },
+          steps: { collect: { outcome } },
         }),
-      ).toBe(shouldReport);
+      ).toBe(expected);
     }
+    expect(steps.indexOf(failedReport)).toBeGreaterThan(steps.indexOf(retry));
+    expect(failedReport.with?.path).not.toContain("capture.jsonl");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "publishes a fresh timing replay from the same capture after stale deferral",
+    () => {
+      const root = tempDirs.make("openclaw-timing-replay-");
+      const fixture = prepareGeneratedPublisherFixture(root, null, {
+        updateSource: true,
+        generatedPaths: "config/ci-test-timings.json",
+        generatedFiles: { "config/ci-test-timings.json": "{}\n" },
+      });
+      const runner = fixture.env.RUNNER_TEMP;
+      const capture = path.join(runner, "ci-test-timings-capture.jsonl");
+      writeFileSync(capture, "retained timing evidence\n");
+      writeFileSync(path.join(runner, "ci-test-timings-collection.md"), "collection report\n");
+      const calls = path.join(runner, "replay-calls");
+      writeExecutable(path.join(fixture.fakeBin, "pnpm"), [
+        "#!/usr/bin/env node",
+        'const fs = require("node:fs");',
+        "const args = process.argv.slice(2);",
+        'fs.appendFileSync(process.env.REPLAY_CALLS, args[0] === "test" ? "admit\\n" : "replay\\n");',
+        'if (args[0] === "test") {',
+        '  const output = args.find((arg) => arg.startsWith("--outputFile="));',
+        '  fs.writeFileSync(output.slice("--outputFile=".length), JSON.stringify({ success: true, numPassedTests: 8, numFailedTests: 0, numFailedTestSuites: 0 }));',
+        "} else {",
+        '  const captured = fs.readFileSync(args[args.indexOf("--replay") + 1], "utf8");',
+        '  const source = fs.readFileSync("source/input.txt", "utf8");',
+        '  fs.writeFileSync("config/ci-test-timings.json", JSON.stringify({ captured, source }));',
+        '  console.log("Sampled CI and release-check runs with successful timing jobs: 101, 102");',
+        '  console.log("Replayed " + source.trim());',
+        "}",
+      ]);
+      const steps = readWorkflow(CI_TEST_TIMINGS_REFIT_ACTION).runs.steps as WorkflowStep[];
+      const refit = requiredWorkflowStep(steps, "Refit measured test timings");
+      const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
+      const runAttempt = (name: string) => {
+        const reportDir = path.join(runner, name);
+        for (const step of [refit, admission]) {
+          const result = runWorkflowShellScript(step.run!, {
+            cwd: fixture.worktree,
+            env: {
+              ...process.env,
+              ...fixture.env,
+              REPORT_DIR: reportDir,
+              REPLAY_CALLS: calls,
+            },
+          });
+          expectProcessExit(result, 0);
+        }
+        return reportDir;
+      };
+      const initialDir = runAttempt("initial");
+      const initial = runPreparedGeneratedPublisher(fixture, false);
+      expect(initial.outputs).toBe("deferred-reason=stale-input\n");
+      expect(initial.branchExists).toBe(false);
+      runGit(fixture.worktree, ["reset", "--hard", "origin/main"]);
+      const retryDir = runAttempt("retry");
+      const retry = runPreparedGeneratedPublisher(fixture, false);
+      expect(retry.outputs).toBe("");
+      expect(retry.branchExists).toBe(true);
+      const expected = JSON.stringify({
+        captured: "retained timing evidence\n",
+        source: "newer-input\n",
+      });
+      expect(retry.generatedFiles["config/ci-test-timings.json"]).toBe(expected);
+      expect(readFileSync(path.join(retryDir, "ci-test-timings.json"), "utf8")).toBe(expected);
+      expect(readFileSync(path.join(initialDir, "ci-test-timings-report.md"), "utf8")).toContain(
+        "Replayed old-input",
+      );
+      const retryReport = readFileSync(path.join(retryDir, "ci-test-timings-report.md"), "utf8");
+      expect(retryReport).toContain("Replayed newer-input");
+      expect(retryReport).not.toContain("Replayed old-input");
+      expect(readFileSync(capture, "utf8")).toBe("retained timing evidence\n");
+      expect(readFileSync(calls, "utf8")).toBe("replay\nadmit\nreplay\nadmit\n");
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "retains exact generated timing bytes only after successful collection",
     () => {
-      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
-        .steps as WorkflowStep[];
+      const steps = readWorkflow(CI_TEST_TIMINGS_REFIT_ACTION).runs.steps as WorkflowStep[];
       const refit = requiredWorkflowStep(steps, "Refit measured test timings");
       const generated = '{ "generated": true }\n';
       for (const exit of [0, 17]) {
@@ -1247,6 +1359,7 @@ AFTER_CD
         const runner = path.join(root, "runner");
         mkdirSync(path.join(root, "config"));
         mkdirSync(runner);
+        writeFileSync(path.join(runner, "ci-test-timings-collection.md"), "collection\n");
         writeFileSync(path.join(root, "config/ci-test-timings.json"), "baseline\n");
         writeExecutable(path.join(root, "pnpm"), [
           "#!/usr/bin/env node",
@@ -1262,6 +1375,7 @@ AFTER_CD
             ...process.env,
             PATH: `${root}${path.delimiter}${process.env.PATH}`,
             RUNNER_TEMP: runner,
+            REPORT_DIR: runner,
             GITHUB_OUTPUT: path.join(root, "outputs"),
             GENERATED_TIMINGS: generated,
             REFIT_EXIT: String(exit),
@@ -1282,8 +1396,7 @@ AFTER_CD
   it.skipIf(process.platform === "win32")(
     "rejects incomplete timing admission and retains reports for diagnosis",
     () => {
-      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
-        .steps as WorkflowStep[];
+      const steps = readWorkflow(CI_TEST_TIMINGS_REFIT_ACTION).runs.steps as WorkflowStep[];
       const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
       const root = tempDirs.make("openclaw-timing-admission-");
       const pnpm = path.join(root, "pnpm");
@@ -1330,6 +1443,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
             ...process.env,
             PATH: `${root}${path.delimiter}${process.env.PATH}`,
             RUNNER_TEMP: runner,
+            REPORT_DIR: runner,
             REPORT: report,
             TEST_EXIT: exit,
           },
@@ -1476,7 +1590,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     name: string;
     change?: "a" | "b";
     options?: Parameters<typeof runGeneratedPublisherScenario>[1];
-    invalidationOwner?: readonly [workflow: string, job: string];
+    invalidationOwner?: readonly [file: string, job?: string];
     expected?: Partial<ReturnType<typeof runGeneratedPublisherScenario>>;
     contains?: ReadonlyArray<readonly ["mergeCalls" | "summary" | "publishOutput", string]>;
     excludes?: ReadonlyArray<readonly ["mergeCalls" | "summary" | "publishOutput", string]>;
@@ -1563,7 +1677,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     {
       name: "does not mutate inherited auto-merge when generated publication fails",
       options: { ...inheritedAutoMerge, expectFailure: true, failGeneratedPush: true },
-      expected: stalePullRequest,
+      expected: { ...stalePullRequest, outputs: "" },
       excludes: [["summary", "auto-merge"]],
     },
     {
@@ -1577,19 +1691,31 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     {
       name: "defers a newer owned snapshot even when the desired diff is disjoint",
       change: "b",
-      expected: { branchExists: false },
+      expected: { branchExists: false, outputs: "deferred-reason=overlap\n" },
       contains: [["summary", staleOutput]],
     },
     {
       name: "defers stale generator inputs and preserves an existing pull request and disarms auto-merge",
       options: { ...inheritedAutoMerge, updateSource: true },
-      expected: { generatedA: "stale-pr-a" },
+      expected: { generatedA: "stale-pr-a", outputs: "deferred-reason=stale-input\n" },
       head: { reference: "mainHead", equals: false },
       contains: [
         ["summary", staleInputs],
         ["mergeCalls", "--disable-auto"],
         ["summary", "Preserved stale generated pull request"],
       ],
+    },
+    {
+      name: "defers timing snapshot conflicts before stale-input retries",
+      invalidationOwner: [CI_TEST_TIMINGS_REFIT_ACTION],
+      options: {
+        updateSource: "config/ci-test-timings.json",
+        noGeneratedChange: true,
+        generatedPaths: "config/ci-test-timings.json",
+        generatedFiles: { "config/ci-test-timings.json": "desired timings\n" },
+      },
+      expected: { branchExists: false, outputs: "deferred-reason=overlap\n" },
+      contains: [["summary", staleInputs]],
     },
     ...[
       "scripts/lib/ci-node-test-groups-codec.mts",
@@ -1599,9 +1725,14 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "src/commands/agent.test.ts",
     ].map((updateSource): PublicationCase => ({
       name: `defers timing refits when admission input changes on main: ${updateSource}`,
-      invalidationOwner: [".github/workflows/ci-test-timings-refit.yml", "refit"],
+      invalidationOwner: [CI_TEST_TIMINGS_REFIT_ACTION],
       options: { updateSource },
-      expected: { branchExists: false, mainGeneratedA: "old-a", mergeCalls: "" },
+      expected: {
+        branchExists: false,
+        mainGeneratedA: "old-a",
+        mergeCalls: "",
+        outputs: "deferred-reason=stale-input\n",
+      },
       contains: [["summary", staleInputs]],
     })),
     ...[
@@ -1611,9 +1742,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       ".github/actions/setup-android-toolchain/action.yml",
     ].map((updateSource): PublicationCase => ({
       name: `publishes timing refits after unrelated changes on main: ${updateSource}`,
-      invalidationOwner: [".github/workflows/ci-test-timings-refit.yml", "refit"],
+      invalidationOwner: [CI_TEST_TIMINGS_REFIT_ACTION],
       options: { updateSource },
-      expected: { branchExists: true, generatedA: "desired-a" },
+      expected: { branchExists: true, generatedA: "desired-a", outputs: "" },
       excludes: [["summary", staleInputs]],
     })),
     ...(
@@ -1692,8 +1823,10 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const options = { ...scenario.options };
     if (scenario.invalidationOwner) {
       const [file, job] = scenario.invalidationOwner;
+      const owner = readWorkflow(file);
+      const ownerSteps = job ? owner.jobs[job].steps : owner.runs.steps;
       const publisher = expectDefined(
-        readWorkflow(file).jobs[job].steps.find(
+        ownerSteps.find(
           (step: WorkflowStep) => step.uses === "./.github/actions/publish-generated-pr",
         ),
         "generated publisher",
@@ -7359,11 +7492,11 @@ it("pins generated publisher and maturity owners before credentials and selected
   for (const file of [
     CONTROL_UI_LOCALE_REFRESH_WORKFLOW,
     NATIVE_APP_LOCALE_REFRESH_WORKFLOW,
-    ".github/workflows/ci-test-timings-refit.yml",
+    CI_TEST_TIMINGS_REFIT_ACTION,
     MATURITY_SCORECARD_WORKFLOW,
   ]) {
     const workflow = readWorkflow(file);
-    const publishers = Object.values(workflow.jobs).flatMap((job) => {
+    const publishers = Object.values(workflow.jobs ?? { action: workflow.runs }).flatMap((job) => {
       const jobSteps = (job as { steps?: WorkflowStep[] }).steps ?? [];
       return jobSteps.flatMap((step, index) =>
         step.uses === "./.github/actions/publish-generated-pr"
