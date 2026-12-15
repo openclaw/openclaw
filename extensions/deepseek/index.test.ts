@@ -85,9 +85,18 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
   );
 
   const ctx = catalogContext();
+  const captured = buildDeepSeekProvider(ctx.manifestModelDefaults);
+  expect(captured.models).toStrictEqual(
+    original.map((row) =>
+      row.id === "deepseek-v4-flash"
+        ? { ...row, compat: { ...row.compat, defaultThinkingLevel: "low" } }
+        : row,
+    ),
+  );
   const provider = await registerSingleProviderPlugin(deepseekPlugin);
   for (const hook of [provider.staticCatalog, discovery.staticCatalog]) {
     const result = await hook!.run(ctx);
+    expect(result && "provider" in result && result.provider).toStrictEqual(captured);
     expect(
       result && "provider" in result && result.provider.models[0]?.compat?.defaultThinkingLevel,
     ).toBe("low");

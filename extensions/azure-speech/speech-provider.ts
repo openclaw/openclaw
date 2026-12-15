@@ -14,8 +14,8 @@ import {
   filterStringRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { AZURE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-const DEFAULT_AZURE_SPEECH_VOICE = "en-US-JennyNeural";
 const DEFAULT_AZURE_SPEECH_LANG = "en-US";
 const DEFAULT_AZURE_SPEECH_AUDIO_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 const DEFAULT_AZURE_SPEECH_VOICE_NOTE_FORMAT = "ogg-24khz-16bit-mono-opus";
@@ -160,7 +160,7 @@ function normalizeAzureSpeechFields(
     region,
     endpoint,
     baseUrl,
-    voice: trimToUndefined(raw?.voice ?? raw?.voiceId) ?? DEFAULT_AZURE_SPEECH_VOICE,
+    voice: trimToUndefined(raw?.voice ?? raw?.voiceId) ?? AZURE_SPEECH_DEFAULTS.voice,
     lang: trimToUndefined(raw?.lang ?? raw?.languageCode) ?? DEFAULT_AZURE_SPEECH_LANG,
     outputFormat: trimToUndefined(raw?.outputFormat) ?? DEFAULT_AZURE_SPEECH_AUDIO_FORMAT,
     voiceNoteOutputFormat:
