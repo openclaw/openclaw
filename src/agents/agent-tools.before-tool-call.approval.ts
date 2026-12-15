@@ -539,6 +539,7 @@ export function cancelDeferredPluginToolApproval(
 
 export async function resolveBeforeToolCallApprovalOutcome(params: {
   result: PluginHookBeforeToolCallResult | undefined;
+  fixedInput?: { snapshot: unknown };
   approvalMode?: "request" | "report" | "deny" | "defer";
   toolName: string;
   toolCallId?: string;
@@ -555,6 +556,21 @@ export async function resolveBeforeToolCallApprovalOutcome(params: {
     params.result?.params === undefined
       ? undefined
       : cloneHookIsolationValue("before_tool_call", params.result.params);
+  if (
+    params.fixedInput &&
+    !isDeepStrictEqual(
+      params.fixedInput.snapshot,
+      mergeParamsWithApprovalOverrides(baseParamsSnapshot, overrideParamsSnapshot),
+      { skipPrototype: true },
+    )
+  ) {
+    cancelPendingToolApproval(approval);
+    return pluginApprovalFailure(
+      params.fixedInput.snapshot,
+      "Caller cannot apply rewritten tool parameters",
+      "blocked",
+    );
+  }
   const createDeferredApproval = () => ({
     approval,
     toolName: params.toolName,

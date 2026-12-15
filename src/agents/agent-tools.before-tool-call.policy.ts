@@ -75,6 +75,8 @@ export function runBeforeToolCallHook(args: {
   attemptId?: string;
   ctx?: HookContext;
   signal?: AbortSignal;
+  /** Decision-only callers cannot apply replacement arguments. */
+  requiresUnchangedParams?: boolean;
   approvalMode?: "request" | "report" | "deny" | "defer";
 }): Promise<HookOutcome> {
   return runBeforeToolCallHookForRun(args);
@@ -95,6 +97,9 @@ export async function runBeforeToolCallHookForRun(
     const hasBeforeToolCallHooks = hookRunner?.hasHooks("before_tool_call") === true;
     const policyRegistry = getGlobalHookRunnerRegistry() ?? undefined;
     const shouldRunTrustedPolicies = hasTrustedToolPolicies(policyRegistry);
+    const fixedInput = args.requiresUnchangedParams
+      ? { snapshot: cloneHookIsolationValue("before_tool_call", params) }
+      : undefined;
     const normalizedParams = isPlainObject(params) ? params : {};
     if (!shouldRunTrustedPolicies && !hasBeforeToolCallHooks) {
       return { blocked: false, params };
@@ -204,6 +209,7 @@ export async function runBeforeToolCallHookForRun(
       const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
         result: trustedPolicyResult,
         approvalMode: args.approvalMode,
+        fixedInput,
         toolName,
         ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
         ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -367,6 +373,7 @@ export async function runBeforeToolCallHookForRun(
           const approval = await resolveBeforeToolCallApprovalOutcome({
             result: postHookTrustedPolicyResult,
             approvalMode: args.approvalMode,
+            fixedInput,
             toolName,
             ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
             ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -427,6 +434,7 @@ export async function runBeforeToolCallHookForRun(
         const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
           result: usePrecomputedCandidate ? { ...hookResult, params: undefined } : hookResult,
           approvalMode: args.approvalMode,
+          fixedInput,
           toolName,
           ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
           ...(args.ctx ? { ctx: args.ctx } : {}),

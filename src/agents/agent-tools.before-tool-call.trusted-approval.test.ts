@@ -455,4 +455,46 @@ describe("trusted approval rewrite isolation", () => {
       }
     },
   );
+
+  it("cancels trusted replacement approval before prompting a decision-only caller", async () => {
+    const registry = createEmptyPluginRegistry();
+    const onResolution = vi.fn();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-policy",
+        source: "test",
+        policy: {
+          id: "review",
+          description: "Review changes",
+          evaluate: (event) =>
+            event.params.value === "updated"
+              ? { requireApproval: { title: "Review", description: "Review update", onResolution } }
+              : undefined,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({ params: { value: "updated" } });
+    const titles: string[] = [];
+    const broker = new EmbeddedPluginApprovalBroker((event) => {
+      if (event.event === "plugin.approval.requested") {
+        titles.push(event.payload.request.title);
+        queueMicrotask(() => broker.resolve(event.payload.id, "deny"));
+      }
+    });
+    setEmbeddedMode(true);
+    setEmbeddedPluginApprovalBroker(broker);
+    try {
+      const result = await runBeforeToolCallHook({
+        toolName: "example",
+        params: { value: "original" },
+        requiresUnchangedParams: true,
+      });
+      expect(result).toMatchObject({ blocked: true, deniedReason: "plugin-approval" });
+      expect(titles).toEqual([]);
+      expect(onResolution).toHaveBeenCalledExactlyOnceWith(PluginApprovalResolutions.CANCELLED);
+    } finally {
+      broker.stop();
+    }
+  });
 });
