@@ -323,9 +323,14 @@ export function createGatewayCronTargetResolver(
       atMs <= (job.state.runningAtMs ?? -1) && (!paused || atMs <= (retryThrough ?? -1));
     const restore = async () => {
       const saved = await store.entries();
+      if (paused) {
+        withdrawAutomationSystemEvents("receiverKey", key);
+      }
       if (
         !incoming &&
-        !saved.some(({ value }) => isDue(value.notBeforeRunAtMs) || isParkedOverflow(job, value))
+        !saved.some(
+          ({ value }) => paused || isDue(value.notBeforeRunAtMs) || isParkedOverflow(job, value),
+        )
       ) {
         return undefined;
       }
@@ -1088,14 +1093,11 @@ export function createGatewayCronTargetResolver(
     discardDeferredSessionEvents(
       jobId: string,
       keepOverflowFor?: CronStoredJob | "already-cleared",
-      before?: "retry",
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
-        if (!before) {
-          cancelDispatches(key);
-        }
+        cancelDispatches(key);
         const overflow = new Set<string>();
         const discardOnEdit: string[] = [];
         if (!keepOverflowFor) {
@@ -1108,9 +1110,6 @@ export function createGatewayCronTargetResolver(
             ? await currentConversation(keepOverflowFor)
             : undefined;
           for (const { key: id, value } of entries) {
-            if (before === "retry" && value.custody?.kind !== "scheduled") {
-              continue;
-            }
             if (
               value.conversation !== conversation ||
               !waitingForRun(keepOverflowFor, key, id, value)
@@ -1126,10 +1125,8 @@ export function createGatewayCronTargetResolver(
             await store.deleteKeys(stale);
           }
         }
-        if (!before) {
-          releaseRequesters(key);
-          adopted.delete(key);
-        }
+        releaseRequesters(key);
+        adopted.delete(key);
         return { overflow, discardOnEdit };
       });
     },

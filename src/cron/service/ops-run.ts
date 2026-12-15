@@ -22,7 +22,6 @@ import {
 } from "./run-queue.js";
 import type { CronRunMode, CronRunResult, CronServiceState } from "./state.js";
 import { captureCronServiceMutationSource } from "./store.js";
-import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { wake } from "./wake.js";
 
 async function requestManualCronRun(
@@ -37,9 +36,6 @@ async function requestManualCronRun(
     const preflight = await inspectManualRunPreflight(state, id, source, mode, tracking);
     if (!preflight.ok || "reason" in preflight) {
       return preflight;
-    }
-    if (!preflight.job.enabled && canReceiveDeferredSessionEvents(preflight.job)) {
-      await state.deps.discardDeferredSessionEvents?.(id, preflight.job, "retry");
     }
     const [requested] = await commitCronRunRequests(state, [preflight.job], {
       ...tracking,

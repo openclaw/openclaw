@@ -251,7 +251,12 @@ it("only reads the inbox for paused edits and manual runs that can receive notic
     await expect(cron.run(isolated.id, "force")).resolves.toMatchObject({ ran: true });
     expect(deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
-    await expect(cron.run(paused.id, "force")).rejects.toThrow("inbox unavailable");
+    await expect(cron.run(paused.id, "force")).resolves.toMatchObject({ ran: true });
+    expect(read).toHaveBeenCalledOnce();
+    expect(cron.getJob(paused.id)?.state).toMatchObject({
+      lastRunStatus: "error",
+      lastError: expect.stringContaining("inbox unavailable"),
+    });
     expect(deps.runSessionEvent).not.toHaveBeenCalled();
     read.mockClear();
     await expect(cron.update(event.id, { name: "Renamed event" })).resolves.toMatchObject({
@@ -555,8 +560,14 @@ it.each([
           mode === "interrupted force"
             ? cron.run(job.id, "force")
             : cron.update(job.id, { state: { lastError: "updated" } });
-        await expect(attempt()).rejects.toThrow("busy");
-        expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+        if (mode === "interrupted force") {
+          await expect(attempt()).resolves.toMatchObject({ ran: true });
+          expect(cron.getJob(job.id)?.state.lastError).toContain("busy");
+          expect(turns).toEqual([[a]]);
+        } else {
+          await expect(attempt()).rejects.toThrow("busy");
+          expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+        }
         await attempt();
         if (mode === "interrupted force") {
           expect(turns.pop()).toEqual([]);
