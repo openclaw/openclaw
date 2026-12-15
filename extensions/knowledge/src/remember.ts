@@ -284,7 +284,7 @@ function sameImportPassage(
   original: Evidence | undefined,
   text: string,
   date: string | undefined,
-  verifiedValidity = false,
+  verifiedSentence = false,
 ) {
   if (!original) {
     return false;
@@ -306,11 +306,11 @@ function sameImportPassage(
   const lines = passage.excerpt.split(/\r?\n/u);
   const previous = matchingImportEntries(lines, text);
   const sentence = importSentenceText(text);
-  if (verifiedValidity || (!date && current.length < 2 && previous.length < 2)) {
+  if (verifiedSentence || (!date && current.length < 2 && previous.length < 2)) {
     const claim = normalize(sentence);
     const unique = (entries: readonly string[]) =>
       memoryImportSentences(entries).filter((entry) => normalize(entry) === claim).length === 1;
-    if (verifiedValidity || unique(source.lines)) {
+    if (verifiedSentence || unique(source.lines)) {
       return unique(lines);
     }
   }
@@ -411,7 +411,7 @@ export function planRemember(
               prior,
               item.text,
               item.valid_from ?? item.expires_at ?? item.occurred_at ?? item.due_at,
-              Boolean(item.valid_from || item.expires_at),
+              Boolean(item.valid_from || item.expires_at || !quote),
             ))
       ) {
         retained = retained === undefined ? r : null;

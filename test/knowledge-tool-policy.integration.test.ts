@@ -324,7 +324,8 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const old = "The permit expires on May 1, 2025.";
   const original = old + " Keep the receipt.\nAnother note.";
   const clock = "The pass expires at 5pm UTC on May 1, 2025.";
-  const note = [text, annual, day, permit, timed, noon, clock, original].join("\n\n");
+  const long = "Admission terms for visitors, ".repeat(20) + permit;
+  const note = [text, annual, day, long, timed, noon, clock, original].join("\n\n");
   const { f, file, workspace } = await openImport(note);
   type Bounds = { valid_from?: string; expires_at?: string };
   const save = (bounds: Bounds, claim = text, excerpt = claim) =>
@@ -338,7 +339,7 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
   expect(saved.unresolvedDate).toBeUndefined();
   for (const claim of [annual, day, permit]) {
-    expect((await save({ expires_at: end }, claim)).saved).toBe(1);
+    expect((await save({ expires_at: end }, claim, claim === permit ? long : claim)).saved).toBe(1);
   }
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
   await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);

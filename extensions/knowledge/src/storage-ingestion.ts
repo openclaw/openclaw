@@ -759,7 +759,7 @@ export class StorageIngestion extends StorageLifecycle {
       )
     ) {
       throw new Error(
-        `${NOTHING_SAVED} Quote the full sentence and supply the stated UTC start or expiry. For a validity window, include both. Leave the file pending if uncertain.`,
+        `${NOTHING_SAVED} Quote the full sentence in the excerpt and supply the stated UTC start or expiry. If the sentence is too long for the claim, copy the exact part with all dates and times. For a validity window, include both. Leave the file pending if uncertain.`,
       );
     }
     if (authoredExcerpt === null) {

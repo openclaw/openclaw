@@ -1,6 +1,6 @@
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
-import type { RememberItem } from "./remember-contract.js";
+import { RememberItem } from "./remember-contract.js";
 import { validSourceDate } from "./temporal.js";
 
 export type VerifiedLines = { start: boolean; end: boolean };
@@ -179,8 +179,31 @@ export function memoryImportDates(
       ) {
         instants.add(Date.parse(day));
       }
+      const cited = sentences.filter((sentence) => {
+        if (sentence === text) {
+          return true;
+        }
+        if (
+          sentence.length <= (RememberItem.properties.text.maxLength ?? Infinity) ||
+          !dates.some((date) => date?.includes("T"))
+        ) {
+          return false;
+        }
+        const index = sentence.indexOf(text);
+        if (index < 0 || index !== sentence.lastIndexOf(text)) {
+          return false;
+        }
+        const sourceDates = Array.from(sentence.matchAll(calendarDate));
+        return (
+          sourceDates.length === matches.length &&
+          matches.every(
+            (match, i) =>
+              sourceDates[i]?.index === index + match.index && sourceDates[i]?.[0] === match[0],
+          )
+        );
+      });
       if (
-        unique &&
+        cited.length === 1 &&
         instants.size === bounds.length &&
         bounds.every(
           (bound) =>
