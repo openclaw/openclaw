@@ -8,7 +8,7 @@ const native = vi.hoisted(() => ({
   spawn: vi.fn(),
   bindingAvailable: true,
   launcherAvailable: true,
-  create: vi.fn(() => 1n),
+  create: vi.fn(),
   inspect: vi.fn<() => number[]>(),
   terminate: vi.fn(),
   close: vi.fn(() => true),
@@ -141,7 +141,7 @@ beforeEach(async () => {
   native.launcherAvailable = true;
   Object.defineProperty(process, "platform", { value: "win32" });
   stub = createStubChild();
-  native.create.mockReset().mockReturnValue(1n);
+  native.create.mockReset();
   native.inspect.mockReset().mockReturnValue([1234]);
   native.close.mockReset().mockReturnValue(true);
   native.terminate.mockReset().mockImplementation(() => {

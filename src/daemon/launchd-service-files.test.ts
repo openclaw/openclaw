@@ -31,7 +31,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
-import { macosAppCliScripts } from "./macos-app-cli.js";
+import { macosAppCliScripts } from "./macos-app-cli-scripts.js";
 import * as runtimePaths from "./runtime-paths.js";
 import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
