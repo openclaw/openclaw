@@ -54,6 +54,9 @@ interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
 The correction reaches the next model decision, and `wait` collects the original
 cell's result.
+With the Claude CLI backend, **Send now** is not available and Claude's own tools
+keep running, but a message from a person that joins the running turn ends the
+OpenClaw tool waits described above.
 Other unsupported calls keep waiting for their normal runtime boundary.
 
 Internal updates, including subagent completion reports, also use this steering boundary. These updates can be hidden from the chat transcript and do not appear in the user message queue. A skipped tool therefore does not necessarily mean a user message is waiting; the agent processes the incoming update before deciding which tools to call next.
