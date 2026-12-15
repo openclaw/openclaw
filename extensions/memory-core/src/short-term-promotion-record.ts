@@ -181,11 +181,15 @@ export async function recordShortTermRecalls(params: {
   }
   const todayBucket = formatMemoryDreamingDay(nowMs, params.timezone);
   await withMemoryWorkspaceLock(workspaceDir, async () => {
+    const [snapshot] = await Promise.allSettled([readStore(workspaceDir, nowIso)]);
     const forwarded = params.forwardSearchRecall?.();
     if (forwarded) {
       return forwarded;
     }
-    const store = await readStore(workspaceDir, nowIso);
+    if (snapshot.status === "rejected") {
+      throw snapshot.reason;
+    }
+    const store = snapshot.value;
     const forgottenByAgent = new Map<string, Set<string>>();
     for (const [agentId, sessionIds] of sourceSessions) {
       forgottenByAgent.set(

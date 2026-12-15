@@ -31,6 +31,7 @@ import {
 } from "./memory-tool-manager.test-mocks.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { recallResult } from "./recall-result.test-support.js";
+import * as recallStore from "./short-term-promotion-store.js";
 import {
   rankShortTermPromotionCandidates,
   readShortTermRecallEntries,
@@ -122,7 +123,7 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
   }
 });
 
-it.each(["staged", "queued", "published"] as const)(
+it.each(["staged", "queued", "published", "between operations"] as const)(
   "records a surfaced memory across replacement with %s timing",
   async (phase) => {
     const root = roots.make("memory-search-reload-");
@@ -205,7 +206,25 @@ it.each(["staged", "queued", "published"] as const)(
         expect((await searching).details).toMatchObject({ results: [{ path: recallResult.path }] });
         await vi.dynamicImportSettled();
       };
-      if (phase === "queued") {
+      if (phase === "between operations") {
+        const read = recallStore.readStore;
+        const prepared = createDeferred<void>();
+        const resume = createDeferred<void>();
+        const spy = vi.spyOn(recallStore, "readStore").mockImplementationOnce(async (...args) => {
+          const value = await read(...args);
+          prepared.resolve();
+          await resume.promise;
+          return value;
+        });
+        try {
+          await finish();
+          await prepared.promise;
+          publish();
+        } finally {
+          resume.resolve();
+          spy.mockRestore();
+        }
+      } else if (phase === "queued") {
         await withMemoryWorkspaceLock(workspaceDir, async () => {
           await finish();
           publish();
