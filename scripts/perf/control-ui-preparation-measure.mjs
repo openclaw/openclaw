@@ -49,6 +49,9 @@ const installEnv = {
   BUILD_ALL_CACHE_ROOT: path.join(temporary, "build-cache"),
   COREPACK_ENABLE_NETWORK: "0",
   npm_config_manage_package_manager_versions: "false",
+  pnpm_config_manage_package_manager_versions: "false",
+  npm_config_offline: "true",
+  pnpm_config_pm_on_fail: "error",
   PNPM_CONFIG_MODULES_DIR: "node_modules",
   PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(sourceRoot, "node_modules/.pnpm"),
 };
@@ -70,7 +73,7 @@ function outputIdentity(directory) {
         visit(file);
       } else {
         assert(entry.isFile(), `Unexpected UI output: ${file}`);
-        // Vite source-map names vary between identical builds; they are not served UI inputs.
+        // Vite source-map names vary between identical builds; compare non-map output.
         if (entry.name.endsWith(".map")) {
           continue;
         }
@@ -230,7 +233,7 @@ try {
           assert.equal(
             output.digest,
             expectedOutput.digest,
-            `UI output changed without deployment workers: ${[
+            `Non-source-map UI output changed without deployment workers: ${[
               ...new Set([...output.files.keys(), ...expectedOutput.files.keys()]),
             ]
               .filter((name) => output.files.get(name) !== expectedOutput.files.get(name))
@@ -281,7 +284,7 @@ try {
         arm,
         samples: rows.length,
         seconds: summary("seconds"),
-        uiOutput: expectedOutput.digest,
+        nonSourceMapUiOutput: expectedOutput.digest,
         inputSignature: expectedInputs,
       }),
     );
