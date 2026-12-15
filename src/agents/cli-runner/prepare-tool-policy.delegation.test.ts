@@ -224,21 +224,21 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
   );
 });
 
-it.each<[string, Tools | undefined, { name: string }[], boolean | undefined]>([
+it.each<[string, Tools | undefined, { name: string }[], boolean]>([
   [
     "an explicit run without read",
     { native: [], openClaw: ["view_image"] },
     [{ name: "view_image" }],
     false,
   ],
-  ["an ordinary catalog", undefined, [{ name: "view_image" }], undefined],
+  ["an ordinary catalog", undefined, [{ name: "view_image" }], true],
   [
     "a mediated read tool",
     { native: [], openClaw: ["view_image", "read"] },
     [{ name: "view_image" }, { name: "read" }],
-    undefined,
+    true,
   ],
-  ["a native read tool", { native: ["Read"], openClaw: [] }, [], undefined],
+  ["a native read tool", { native: ["Read"], openClaw: [] }, [], true],
   [
     "a native search tool without read",
     { native: ["WebSearch"], openClaw: ["view_image"] },
@@ -298,7 +298,7 @@ it("keeps an ordinary catalog readable without native tool projection", () => {
       projectNativeToolAuthority: undefined,
     },
   );
-  expect(mcpGrant?.context.admittedReadAllowed).toBeUndefined();
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(true);
 });
 
 it("withholds admitted read for a nonempty native surface without a projector", () => {
@@ -335,7 +335,7 @@ it("narrows admitted read when observed native tools omit read", () => {
         ),
     },
   );
-  expect(mcpGrant?.context.admittedReadAllowed).toBeUndefined();
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(true);
   expect(resolveAdmittedReadAllowed(["read"])).toBe(true);
   expect(resolveAdmittedReadAllowed(["web_search"])).toBe(false);
 });

@@ -1066,7 +1066,7 @@ async function prepareCliRunContextWithinReadFence(
             captureNativeTools: (tools: unknown) => {
               params.assertCurrent?.();
               params.abortSignal?.throwIfAborted();
-              captureNativeAuthority(null);
+              captureNativeAuthority(null, { admittedReadAllowed: false });
               if (
                 !Array.isArray(tools) ||
                 !tools.every((name): name is string => typeof name === "string")

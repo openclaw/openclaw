@@ -300,7 +300,7 @@ export async function resolveGatewayScopedTools(
     Array.isArray(gatewayToolsCfg?.deny) ? { deny: gatewayToolsCfg.deny } : undefined,
   ];
   const mediaHostReadAllowed =
-    params.admittedReadAllowed !== false &&
+    params.admittedReadAllowed === true &&
     !sandboxed &&
     isToolAllowedByPolicies("read", [
       configuredToolPolicies.profilePolicyWithAlsoAllow,

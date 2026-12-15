@@ -2520,7 +2520,7 @@ describe("prepareCliRunContext", () => {
       observe(["Read"]);
       expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(["Read"]);
       expect(captureNativeToolAuthority.mock.calls).toEqual([
-        [null, undefined],
+        [null, { admittedReadAllowed: false }],
         [["read"], { admittedReadAllowed: true }],
       ]);
       projectNativeToolAuthority.mockClear();
@@ -2529,7 +2529,9 @@ describe("prepareCliRunContext", () => {
         projectNativeToolAuthority.mockReturnValue(["Bash"]);
       }
       expect(() => observe(tools)).toThrow(error);
-      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(null, undefined);
+      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(null, {
+        admittedReadAllowed: false,
+      });
       if (invalidProjection) {
         expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(["Read", "Bash"]);
       } else {

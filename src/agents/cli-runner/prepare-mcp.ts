@@ -236,9 +236,7 @@ export function prepareCliMcpGrant(
       : (projectNativeToolAuthority?.(run.cliToolAvailability.native) ?? []);
   const admittedReadAllowed = resolveAdmittedReadAllowed(selectedNativeCapabilities);
   const grantContext =
-    options.context === undefined || admittedReadAllowed
-      ? options.context
-      : { ...options.context, admittedReadAllowed: false };
+    options.context === undefined ? undefined : { ...options.context, admittedReadAllowed };
   return {
     exclusiveTools,
     projectNativeToolAuthority,

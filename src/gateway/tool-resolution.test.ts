@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -45,6 +47,7 @@ import {
 } from "../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { computerCapabilities } from "./desktop/computer.test-support.js";
+import { resolveMcpRequestContext } from "./mcp-http.request.js";
 import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
@@ -329,6 +332,7 @@ it.each([
           defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
         },
       },
+      admittedReadAllowed: true,
       workspaceDir,
       agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
       modelHasVision: true,
@@ -358,6 +362,7 @@ it("keeps gateway-resolved view_image inside an explicit workspace-only policy",
         defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
       },
     },
+    admittedReadAllowed: true,
     workspaceDir,
     agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
     modelHasVision: true,
@@ -385,6 +390,7 @@ it("does not expand host media when the gateway caller cannot read", async () =>
         defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
       },
     },
+    admittedReadAllowed: true,
     workspaceDir,
     agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
     modelHasVision: true,
@@ -426,10 +432,71 @@ it("does not expand host media when a subagent inherits a read denial", async ()
       },
     },
     sessionKey,
+    admittedReadAllowed: true,
     workspaceDir,
     agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
     modelHasVision: true,
     senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
+});
+
+it("keeps host media roots closed without explicit read authority", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding" },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
+});
+
+it("keeps standalone attach media roots closed despite permissive agent read policy", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+  const cfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    tools: { profile: "coding" },
+    agents: {
+      defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+    },
+  };
+  const context = resolveMcpRequestContext(new IncomingMessage(new Socket()), cfg, {
+    senderIsOwner: false,
+    boundSessionKey: "agent:main:main",
+  });
+  const result = await resolveTools({
+    ...context,
+    cfg,
+    nativeCronCreatorToolAllowlist: undefined,
+    toolsAllow: ["view_image"],
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
   });
   const image = result.tools.find((tool) => tool.name === "view_image");
   assert(image, "Expected view_image");
@@ -521,6 +588,7 @@ it("keeps sandboxed gateway-resolved view_image out of host directories", async 
       },
     },
     preparedSandbox,
+    admittedReadAllowed: true,
     workspaceDir,
     agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
     modelHasVision: true,
