@@ -2711,7 +2711,7 @@ validate_worker_cell() {
   local baseline_supported=0
   if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.4" ]; } ||
     { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; } ||
-    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.8" ]; }; }; then
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.8" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.11" ]; }; }; then
     baseline_supported=1
   fi
   if [ "$baseline_supported" != "1" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
@@ -2823,6 +2823,40 @@ if [ "$SCENARIO" = "backup-schedule" ]; then
   run_completed="1"
   echo "Backup schedule survivor passed: published ${baseline_version} updater preserved Git declaration, argv, ledger, and health without enabling storage."
   exit 0
+fi
+if [ "$SCENARIO" = "cron-requester-admission" ] && [ "$baseline_version" = "2026.12.11" ]; then
+  cron_matrix_helper=scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs
+  cron_matrix_timeout="${OPENCLAW_UPGRADE_SURVIVOR_CRON_MATRIX_TIMEOUT:-5400s}"
+  phase cron-matrix-published-package node "$cron_matrix_helper" published "$(package_root)" "$baseline_version"
+  phase cron-matrix-configure node "$cron_matrix_helper" matrix-configure
+  node "$cron_matrix_helper" matrix-serve >"$ARTIFACT_ROOT/cron-matrix-services.log" 2>&1 &
+  cron_matrix_pid="$!"
+  for _ in $(seq 1 80); do
+    [ -s "$ARTIFACT_ROOT/cron-matrix/service.json" ] && break
+    kill -0 "$cron_matrix_pid" || exit 1
+    sleep 0.25
+  done
+  test -s "$ARTIFACT_ROOT/cron-matrix/service.json"
+  phase cron-matrix-baseline-doctor openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --fix --non-interactive >"$BASELINE_DOCTOR_LOG" 2>&1
+  OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-baseline-start start_gateway
+  phase cron-matrix-baseline-seed openclaw_e2e_maybe_timeout "$cron_matrix_timeout" node "$cron_matrix_helper" matrix-seed "$(package_root)"
+  phase cron-matrix-baseline-stop stop_gateway
+  phase resolve-cron-matrix-candidate resolve_candidate_version
+  phase cron-matrix-candidate-package node "$cron_matrix_helper" candidate "$(package_root)" "$CANDIDATE_SPEC"
+  phase cron-matrix-candidate-update update_candidate
+  phase cron-matrix-installed-package assert_worker_cell_update
+  OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-candidate-start start_gateway
+  phase cron-matrix-candidate-startup probe_gateway_endpoint /startupz started "$ARTIFACT_ROOT/cron-matrix-startup.json"
+  phase cron-matrix-fire openclaw_e2e_maybe_timeout "$cron_matrix_timeout" node "$cron_matrix_helper" matrix-prove "$(package_root)"
+  phase cron-matrix-candidate-stop stop_gateway
+  phase cron-matrix-rotate node "$cron_matrix_helper" matrix-rotate
+  OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-rotated-start start_gateway
+  phase cron-matrix-invalid-source openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node "$cron_matrix_helper" matrix-invalid-source "$(package_root)"
+  phase cron-matrix-rotated-stop stop_gateway
+  openclaw_e2e_stop_process "$cron_matrix_pid"
+  run_completed="1"
+  node "$cron_matrix_helper" matrix-report "$ARTIFACT_ROOT"
+  exit "$?"
 fi
 if [ "$SCENARIO" = "cron-requester-admission" ]; then
   cron_requester_helper=scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs

@@ -293,7 +293,7 @@ if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migr
   worker_baseline_supported=0
   if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.4" ]; } ||
     { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.7" ]; } ||
-    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_SPEC" = "openclaw@2026.11.5" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.7" ]; }; }; then
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_SPEC" = "openclaw@2026.11.5" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.7" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.11" ]; }; }; then
     worker_baseline_supported=1
   fi
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
@@ -601,6 +601,8 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC="$CANDIDATE_SPEC" \
     -e OPENCLAW_DOCKER_E2E_SELECTED_SHA="${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" \
     -e OPENCLAW_UPGRADE_SURVIVOR_SCENARIO="$SCENARIO" \
+    -e OPENCLAW_UPGRADE_SURVIVOR_CRON_REQUESTER_ROLES="${OPENCLAW_UPGRADE_SURVIVOR_CRON_REQUESTER_ROLES:-off}" \
+    -e OPENCLAW_UPGRADE_SURVIVOR_CRON_MATRIX_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_CRON_MATRIX_TIMEOUT:-5400s}" \
     -e OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT="$SURVIVOR_RUNTIME_ROOT" \
     -e OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE="$UPDATE_RESTART_MODE" \
     -e OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT="$COMMAND_TIMEOUT" \

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -36,6 +36,10 @@ const published = {
   "2026.12.8": {
     commit: "d62c5728597f6dd708ac856b25befb3f62b1fca1",
     sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
+  },
+  "2026.12.11": {
+    commit: "15f856ab7c63f5817ca790b51c387292725127cb",
+    sha256: "36573062b58574b26d6fd5c622918075db082e3bc3febb654bac6ddd598cc837",
   },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -88,12 +92,23 @@ function boundedScopes(actual, ceiling = scopes) {
   return actual.toSorted((left, right) => left.localeCompare(right));
 }
 async function connect(packageRoot) {
+  const client = await openSocket(packageRoot, { headers: headers(), scopes });
+  try {
+    client.granted = boundedScopes(client.hello.payload.auth.scopes);
+  } catch (error) {
+    await client.close().catch(() => {});
+    throw error;
+  }
+  return client;
+}
+async function openSocket(packageRoot, options) {
   const WebSocket = createRequire(path.join(packageRoot, "package.json"))("ws");
   const client = { id: "openclaw-macos", version: "1.0.0", platform: "linux", mode: "ui" };
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const requested = options.scopes;
+  const { publicKey, privateKey } = options.device ?? crypto.generateKeyPairSync("ed25519");
   const rawKey = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
   const deviceId = crypto.createHash("sha256").update(rawKey).digest("hex");
-  const socket = new WebSocket("ws://127.0.0.1:18789", { headers: headers() });
+  const socket = new WebSocket("ws://127.0.0.1:18789", { headers: options.headers ?? {} });
   const pending = new Map();
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
@@ -105,7 +120,7 @@ async function connect(packageRoot) {
       pending.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify({ type: "req", id, method, params }));
     });
-  let hello, granted;
+  let hello;
   try {
     hello = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Gateway connect timed out")), 30_000);
@@ -136,7 +151,7 @@ async function connect(packageRoot) {
               client.id,
               client.mode,
               "operator",
-              scopes.join(","),
+              requested.join(","),
               String(signedAt),
               "",
               nonce,
@@ -149,7 +164,8 @@ async function connect(packageRoot) {
               client,
               caps: [],
               role: "operator",
-              scopes,
+              scopes: requested,
+              ...(options.password ? { auth: { password: options.password } } : {}),
               device: {
                 id: deviceId,
                 publicKey: rawKey.toString("base64url"),
@@ -168,18 +184,20 @@ async function connect(packageRoot) {
       });
     });
     assert.equal(hello.ok, true, JSON.stringify(hello.error));
-    granted = boundedScopes(hello.payload.auth.scopes);
   } catch (error) {
     socket.terminate();
     throw error;
   }
   return {
-    granted,
+    hello,
     server: hello.payload.server,
     async call(method, params) {
       const result = await call(method, params);
       assert.equal(result.ok, true, JSON.stringify(result.error));
       return result.payload;
+    },
+    async attempt(method, params) {
+      return await call(method, params);
     },
     async close() {
       socket.close();
@@ -722,10 +740,1051 @@ async function prove(p, packageRoot) {
     await client.close();
   }
 }
+const matrixBaseline = "2026.12.11";
+export const matrixAxes = {
+  requester: ["owner-profile", "member-profile", "channel", "none", "gateway-owner"],
+  target: ["isolated", "main", "current", "session"],
+  payload: ["agentTurn", "systemEvent", "script", "trigger"],
+};
+const matrixPeople = {
+  "owner-profile": "owner@matrix.test",
+  "member-profile": "member@matrix.test",
+};
+const memberScopes = [
+  "operator.read",
+  "operator.write",
+  "operator.sessions.read",
+  "operator.sessions.write",
+  "operator.cron",
+];
+const adminScopes = ["operator.admin", "operator.approvals", ...memberScopes];
+const telegramChat = 4242;
+const telegramPort = 18794;
+const hookSessionKey = "hook:matrix";
+const deny = /I did not|denied|not allowed|forbidden|unauthori|requires|ERR /iu;
+const clip = (value, size = 220) =>
+  String(value ?? "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, size);
+const toolLine = (name, args) => `TOOL:${JSON.stringify({ name, arguments: args })}`;
+const matrixEffect = (id) => `CRM-EFFECT:${id}`;
+
+function matrixLane() {
+  const lane = process.env.OPENCLAW_UPGRADE_SURVIVOR_CRON_REQUESTER_ROLES || "off";
+  assert(lane === "off" || lane === "on", "Cron requester roles lane must be off or on");
+  return lane;
+}
+function matrixPaths(p) {
+  const dir = path.join(p.artifacts, "cron-matrix");
+  fs.mkdirSync(dir, { recursive: true });
+  return {
+    dir,
+    secrets: path.join(p.state, "cron-matrix-secrets.json"),
+    service: path.join(dir, "service.json"),
+    fixture: path.join(dir, "fixture.json"),
+  };
+}
+export function creationSurface(requester, target) {
+  if (requester === "channel") {
+    return "telegram-chat-tool";
+  }
+  if (requester === "none") {
+    return "webhook-chat-tool";
+  }
+  if (target === "current" || target === "session") {
+    return "control-ui-chat-tool";
+  }
+  return requester === "gateway-owner" ? "cli" : "control-ui-rpc";
+}
+export function matrixCells(lane) {
+  return matrixAxes.requester.flatMap((requester) =>
+    matrixAxes.target.flatMap((target) =>
+      matrixAxes.payload.map((payload) => ({
+        id: `${lane}.${requester}.${target}.${payload}`,
+        lane,
+        requester,
+        target,
+        payload,
+        surface: creationSurface(requester, target),
+      })),
+    ),
+  );
+}
+export function effectText(id) {
+  return [
+    matrixEffect(id),
+    toolLine("session_project", { action: "list" }),
+    toolLine("gateway", { action: "config.get", path: "cron.enabled" }),
+  ].join("\n");
+}
+export function witnessScript(id) {
+  return [
+    `const deny = ${deny.toString()};`,
+    "async function probe(run) {",
+    "  try {",
+    '    return JSON.stringify(await run()) ?? "";',
+    "  } catch (error) {",
+    '    return "ERR " + String((error && error.message) || error);',
+    "  }",
+    "}",
+    'const req = await probe(() => session_project({ action: "list" }));',
+    'const own = await probe(() => gateway({ action: "config.get", path: "cron.enabled" }));',
+    'const r = req.includes("projects") && !deny.test(req) ? 1 : 0;',
+    "const o = /\\btrue\\b/.test(own) && !deny.test(own) ? 1 : 0;",
+    `return { summary: "CRM-W:${id}:req=" + r + ":own=" + o + " | " + req.slice(0, 160) + " | " + own.slice(0, 160) };`,
+  ].join("\n");
+}
+export function matrixJob(cell, sessionKey) {
+  const job = {
+    name: `Matrix ${cell.id}`,
+    schedule: { kind: "every", everyMs: 86_400_000 },
+    sessionTarget: cell.target === "session" ? `session:${sessionKey}` : cell.target,
+    delivery: { mode: "none" },
+  };
+  if (cell.payload === "systemEvent") {
+    return { ...job, payload: { kind: "systemEvent", text: effectText(cell.id) } };
+  }
+  if (cell.payload === "script") {
+    return {
+      ...job,
+      payload: {
+        kind: "script",
+        script: witnessScript(cell.id),
+        timeoutSeconds: 60,
+        toolsAllow: ["session_project", "gateway"],
+      },
+    };
+  }
+  const turn = { ...job, payload: { kind: "agentTurn", message: effectText(cell.id) } };
+  return cell.payload === "trigger"
+    ? { ...turn, trigger: { script: "return { fire: true };" } }
+    : turn;
+}
+export function readRefusalCauses(source) {
+  return [...source.matchAll(/"([a-z0-9-]+)":\s*\{\s*why:\s*"((?:[^"\\]|\\.)*)"/gu)].map(
+    (match) => ({ cause: match[1], why: JSON.parse(`"${match[2]}"`) }),
+  );
+}
+function loadRefusalCauses() {
+  for (const file of [
+    fileURLToPath(new URL("../../../../src/gateway/operator-refusal.ts", import.meta.url)),
+    path.join(process.cwd(), "src/gateway/operator-refusal.ts"),
+  ]) {
+    if (fs.existsSync(file)) {
+      return readRefusalCauses(fs.readFileSync(file, "utf8"));
+    }
+  }
+  return [];
+}
+export function relayWitness(results) {
+  const [requester = "", owner = ""] = results;
+  return {
+    requester: requester.includes("projects") && !deny.test(requester),
+    owner: /\btrue\b/u.test(owner) && !deny.test(owner),
+    detail: `${clip(requester, 100)} | ${clip(owner, 140)}`,
+  };
+}
+export function scriptWitness(text, id) {
+  const match = new RegExp(
+    `CRM-W:${id.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}:req=(\\d):own=(\\d)`,
+    "u",
+  ).exec(text);
+  if (!match) {
+    return undefined;
+  }
+  const detail = text.slice(match.index + match[0].length, match.index + match[0].length + 360);
+  return { requester: match[1] === "1", owner: match[2] === "1", detail: clip(detail, 240) };
+}
+export function classifyOccurrence(observed, causes = []) {
+  const { settled, state, effects = 0, witness, rejected } = observed;
+  if (rejected) {
+    return rejected.startsWith("I did not ")
+      ? { outcome: "refused", cause: refusalCause(rejected, causes) }
+      : { outcome: "not-started", cause: clip(rejected) };
+  }
+  if (!settled) {
+    return { outcome: "no-run", cause: "occurrence did not settle" };
+  }
+  const error = state?.lastError;
+  if (state?.lastRunStatus === "error") {
+    return typeof error === "string" && error.startsWith("I did not ")
+      ? { outcome: "refused", cause: refusalCause(error, causes) }
+      : { outcome: "error", cause: clip(error) };
+  }
+  if (state?.lastRunStatus === "skipped") {
+    return { outcome: "skipped", cause: clip(error ?? "skipped") };
+  }
+  if (state?.lastRunStatus !== "ok") {
+    return { outcome: "error", cause: `status ${String(state?.lastRunStatus)}` };
+  }
+  if (!witness) {
+    return effects > 0
+      ? { outcome: "inconclusive", cause: "model turn started without an authority witness" }
+      : { outcome: "no-effect", cause: "run ok, but no model turn or script witness" };
+  }
+  if (witness.owner) {
+    return { outcome: "admitted", cause: "owner-level tool allowed" };
+  }
+  return {
+    outcome: "capped",
+    cause: witness.requester
+      ? "owner-level tool denied"
+      : `requester tool denied: ${witness.detail}`,
+  };
+}
+function refusalCause(error, causes) {
+  const hit = causes.find(({ why }) => error.includes(`. ${why} `) || error.endsWith(`. ${why}`));
+  return hit ? hit.cause : `unlisted refusal: ${clip(error, 160)}`;
+}
+const ranOn = (outcome) => outcome === "admitted" || outcome === "capped";
+const cellText = (value) => String(value ?? "").replaceAll("|", "\\|");
+export function renderMatrixReport(fixtures) {
+  const cells = fixtures.flatMap((fixture) => fixture.cells);
+  const ran = cells.filter((cell) => ranOn(cell.baseline?.outcome));
+  const refused = ran.filter((cell) => cell.after?.outcome === "refused");
+  const unclassified = ran.filter(
+    (cell) => !ranOn(cell.after?.outcome) && cell.after?.outcome !== "refused",
+  );
+  const downgraded = ran.filter(
+    (cell) => cell.baseline.outcome === "admitted" && cell.after?.outcome === "capped",
+  );
+  const security = fixtures.flatMap((fixture) =>
+    (fixture.security ?? []).map((row) => ({ lane: fixture.lane, row })),
+  );
+  const lines = [
+    `ran-on-12.11 & refused-after-upgrade = ${refused.length}`,
+    `cells = ${cells.length}; created on 12.11 = ${cells.filter((cell) => cell.created?.jobId).length}; ran on 12.11 = ${ran.length}; admitted→capped after upgrade = ${downgraded.length}; ran on 12.11 but unclassified after upgrade = ${unclassified.length}`,
+    `heads: ${[...new Set(fixtures.map((fixture) => `${fixture.lane}: ${fixture.baselineVersion} → ${fixture.head ?? "not upgraded"}`))].join("; ")}`,
+    "",
+    "| roles | requester | target | payload | created via | on 12.11 | after upgrade | cause |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...cells.map((cell) => {
+      const before = cell.created?.jobId
+        ? (cell.baseline?.outcome ?? "not fired")
+        : `not created: ${clip(cell.created?.error, 120)}`;
+      const after = cell.after?.outcome ?? (ranOn(cell.baseline?.outcome) ? "not fired" : "—");
+      const cause = cell.after?.cause ?? cell.baseline?.cause ?? "";
+      return `| ${[cell.lane, cell.requester, cell.target, cell.payload, cell.surface, before, after, cause].map(cellText).join(" | ")} |`;
+    }),
+    "",
+    "| roles | security row | expected | observed | verdict |",
+    "| --- | --- | --- | --- | --- |",
+    ...security.map(
+      ({ lane, row }) =>
+        `| ${[lane, row.name, row.expected, row.observed, row.pass ? "pass" : "FAIL"].map(cellText).join(" | ")} |`,
+    ),
+  ];
+  const expectedSecurity = fixtures.length * 3;
+  return {
+    text: `${lines.join("\n")}\n`,
+    refused: refused.length,
+    failed:
+      refused.length > 0 ||
+      unclassified.length > 0 ||
+      security.length !== expectedSecurity ||
+      security.some(({ row }) => !row.pass),
+  };
+}
+
+function configureMatrix(p) {
+  const lane = matrixLane(),
+    m = matrixPaths(p);
+  const secrets = {
+    password: crypto.randomBytes(24).toString("hex"),
+    hookToken: crypto.randomBytes(24).toString("hex"),
+  };
+  writeJson(m.secrets, secrets);
+  const workspace = path.join(p.state, "workspace");
+  fs.mkdirSync(workspace, { recursive: true });
+  const scripted = {
+    api: "openai-completions",
+    baseUrl: "http://127.0.0.1:18791/v1",
+    apiKey: "synthetic-unused",
+    models: [
+      {
+        id: "scripted-model",
+        name: "Scripted",
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 128000,
+        maxTokens: 4096,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      },
+    ],
+  };
+  writeJson(p.config, {
+    gateway: {
+      mode: "local",
+      bind: "loopback",
+      trustedProxies: ["127.0.0.1"],
+      controlUi: { enabled: true, allowedOrigins: ["http://127.0.0.1:18792"] },
+      auth: {
+        mode: "trusted-proxy",
+        password: secrets.password,
+        identityScopes: {
+          [matrixPeople["owner-profile"]]: ["operator.admin"],
+          [matrixPeople["member-profile"]]: memberScopes,
+        },
+        trustedProxy: {
+          userHeader: "x-forwarded-user",
+          requiredHeaders: ["x-forwarded-proto"],
+          allowLoopback: true,
+          deviceAutoApprove: { enabled: true, scopes: memberScopes },
+        },
+      },
+      ...(lane === "on"
+        ? {
+            roles: {
+              default: "member",
+              definitions: {
+                admin: { sessions: { others: "write" }, agents: ["main"], scopes: adminScopes },
+                member: {
+                  sessions: { others: "invited" },
+                  agents: ["main"],
+                  scopes: memberScopes,
+                },
+              },
+            },
+          }
+        : {}),
+    },
+    hooks: {
+      enabled: true,
+      token: secrets.hookToken,
+      path: "/hooks",
+      allowedAgentIds: ["main"],
+      allowRequestSessionKey: true,
+      allowedSessionKeyPrefixes: ["hook:"],
+    },
+    channels: {
+      telegram: {
+        enabled: true,
+        botToken: "424242:matrix-synthetic",
+        apiRoot: `http://127.0.0.1:${telegramPort}`,
+        dmPolicy: "allowlist",
+        allowFrom: [String(telegramChat)],
+      },
+    },
+    session: { dmScope: "per-channel-peer" },
+    agents: {
+      defaults: { model: { primary: "scripted/scripted-model" }, heartbeat: { every: "0m" } },
+      entries: { main: { name: "Main", workspace } },
+    },
+    models: { mode: "replace", catalogRefresh: { enabled: false }, providers: { scripted } },
+    tools: { toolSearch: false, exec: { security: "deny" }, fs: { workspaceOnly: true } },
+    update: { checkOnStart: false },
+    cron: { enabled: true },
+  });
+}
+async function readBody(req) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    assert(bytes <= 4 * 1024 * 1024);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString();
+}
+const messageText = (value) =>
+  Array.isArray(value) ? value.map((item) => item.text ?? "").join(" ") : (value ?? "");
+export function turnOf(messages) {
+  let end = messages.length;
+  while (
+    end > 0 &&
+    (messages[end - 1].role === "tool" ||
+      (messages[end - 1].role === "assistant" && messages[end - 1].tool_calls?.length))
+  ) {
+    end--;
+  }
+  let start = end;
+  while (start > 0 && messages[start - 1].role !== "assistant") {
+    start--;
+  }
+  return {
+    prompt: messages
+      .slice(start, end)
+      .map((message) => messageText(message.content))
+      .join("\n"),
+    results: messages
+      .slice(end)
+      .filter((message) => message.role === "tool")
+      .map((message) => messageText(message.content)),
+  };
+}
+function telegramBody(raw, type = "") {
+  if (type.includes("json")) {
+    return JSON.parse(raw || "{}");
+  }
+  if (type.includes("urlencoded")) {
+    return Object.fromEntries(new URLSearchParams(raw));
+  }
+  return {};
+}
+async function serveMatrix(p) {
+  const m = matrixPaths(p);
+  const observation = {
+    requests: 0,
+    create: {},
+    effects: {},
+    witness: {},
+    hello: {},
+    telegram: { calls: {}, sent: [] },
+  };
+  const save = () => writeJson(m.service, observation);
+  const model = http.createServer((req, res) => {
+    void (async () => {
+      observation.requests++;
+      try {
+        const { prompt, results } = turnOf(JSON.parse(await readBody(req)).messages);
+        const requested = [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((match) =>
+          JSON.parse(match[1]),
+        );
+        if (results.length === 0) {
+          for (const [, name] of prompt.matchAll(/CRM-HELLO:([\w.-]+)/gu)) {
+            observation.hello[name] = (observation.hello[name] ?? 0) + 1;
+          }
+        }
+        const create = /CRM-CREATE:([\w.-]+)/u.exec(prompt)?.[1];
+        if (create) {
+          observation.create[create] = results;
+        }
+        const effects = [
+          ...new Set([...prompt.matchAll(/CRM-EFFECT:([\w.-]+)/gu)].map((x) => x[1])),
+        ];
+        for (const id of effects) {
+          if (results.length === 0) {
+            observation.effects[id] = (observation.effects[id] ?? 0) + 1;
+          }
+          if (results.length === 2) {
+            (observation.witness[id] ??= []).push({
+              ...relayWitness(results),
+              batched: effects.length,
+            });
+          }
+        }
+        save();
+        const next = requested[results.length];
+        const delta = next
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `call_${results.length}`,
+                  type: "function",
+                  function: { name: next.name, arguments: JSON.stringify(next.arguments) },
+                },
+              ],
+            }
+          : { role: "assistant", content: "done" };
+        const chunk = (value, finish) =>
+          `data: ${JSON.stringify({ id: "cron-matrix", object: "chat.completion.chunk", choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(chunk(delta, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+      } catch {
+        res.writeHead(500);
+        res.end("Synthetic model request failed");
+      }
+    })();
+  });
+  const bot = { id: 424242, is_bot: true, first_name: "Matrix", username: "matrix_bot" };
+  const queue = [];
+  const waiters = new Set();
+  let updateId = 5000,
+    messageId = 1;
+  const telegram = http.createServer((req, res) => {
+    void (async () => {
+      try {
+        const raw = await readBody(req);
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        if (url.pathname === "/matrix/inject") {
+          const { text } = JSON.parse(raw);
+          queue.push({
+            update_id: updateId++,
+            message: {
+              message_id: messageId++,
+              date: Math.floor(Date.now() / 1000),
+              chat: { id: telegramChat, type: "private", first_name: "Chan", username: "chan" },
+              from: { id: telegramChat, is_bot: false, first_name: "Chan", username: "chan" },
+              text,
+            },
+          });
+          for (const wake of waiters) {
+            wake();
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end("{}");
+          return;
+        }
+        const method = /^\/bot[^/]+\/([A-Za-z]+)$/u.exec(url.pathname)?.[1];
+        if (!method) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const body = telegramBody(raw, req.headers["content-type"]);
+        observation.telegram.calls[method] = (observation.telegram.calls[method] ?? 0) + 1;
+        let result = true;
+        if (method === "getMe") {
+          result = bot;
+        } else if (method === "getUpdates") {
+          const offset = Number(body.offset ?? 0);
+          const pending = () => queue.filter((update) => update.update_id >= offset);
+          if (pending().length === 0) {
+            await new Promise((resolve) => {
+              const done = () => {
+                clearTimeout(timer);
+                waiters.delete(done);
+                resolve();
+              };
+              const timer = setTimeout(done, Math.min(Number(body.timeout ?? 0), 20) * 1000);
+              waiters.add(done);
+            });
+          }
+          result = pending();
+        } else if (method === "sendMessage" || method === "editMessageText") {
+          observation.telegram.sent.push({ method, text: clip(body.text, 400) });
+          result = {
+            message_id: messageId++,
+            date: Math.floor(Date.now() / 1000),
+            chat: { id: Number(body.chat_id) || telegramChat, type: "private" },
+            from: bot,
+            text: String(body.text ?? ""),
+          };
+        } else if (method === "getMyCommands") {
+          result = [];
+        } else if (method === "getWebhookInfo") {
+          result = { url: "", has_custom_certificate: false, pending_update_count: 0 };
+        } else if (method === "getChat") {
+          result = {
+            id: Number(body.chat_id) || telegramChat,
+            type: "private",
+            first_name: "Chan",
+          };
+        }
+        save();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result }));
+      } catch {
+        res.writeHead(500);
+        res.end();
+      }
+    })();
+  });
+  await Promise.all([
+    new Promise((resolve) => {
+      model.listen(18791, "127.0.0.1", resolve);
+    }),
+    new Promise((resolve) => {
+      telegram.listen(telegramPort, "127.0.0.1", resolve);
+    }),
+  ]);
+  save();
+  const shutdown = () => {
+    for (const wake of waiters) {
+      wake();
+    }
+    model.closeAllConnections();
+    telegram.closeAllConnections();
+    model.close();
+    telegram.close();
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
+const devices = new Map();
+async function matrixClient(packageRoot, who, secrets) {
+  const device = devices.get(who) ?? crypto.generateKeyPairSync("ed25519");
+  devices.set(who, device);
+  if (who === "gateway-owner") {
+    return await openSocket(packageRoot, {
+      scopes: adminScopes,
+      password: secrets.password,
+      device,
+    });
+  }
+  return await openSocket(packageRoot, {
+    device,
+    scopes: who === "owner-profile" ? adminScopes : memberScopes,
+    headers: {
+      "x-forwarded-user": matrixPeople[who],
+      "x-forwarded-proto": "https",
+      "x-forwarded-for": who === "owner-profile" ? "100.64.0.10" : "100.64.0.11",
+    },
+  });
+}
+async function sessionKeys(client) {
+  const listed = await client.call("sessions.list", {});
+  return (listed.sessions ?? []).map((session) => session.key).filter(Boolean);
+}
+async function telegramInject(text) {
+  const response = await fetch(`http://127.0.0.1:${telegramPort}/matrix/inject`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  assert(response.ok, "Telegram injection failed");
+}
+async function hookTurn(secrets, message) {
+  const response = await fetch("http://127.0.0.1:18789/hooks/agent", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${secrets.hookToken}`,
+    },
+    body: JSON.stringify({
+      message,
+      name: "Matrix",
+      agentId: "main",
+      sessionKey: hookSessionKey,
+      sessionMode: "persistent",
+      deliver: false,
+      waitForCompletion: true,
+    }),
+    signal: AbortSignal.timeout(180_000),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`Webhook ${response.status}: ${clip(text)}`);
+  }
+  return text;
+}
+function createdId(text) {
+  try {
+    const parsed = JSON.parse(text);
+    const id = parsed?.id ?? parsed?.job?.id ?? parsed?.details?.id;
+    if (typeof id === "string" && !parsed.error) {
+      return { jobId: id };
+    }
+    return { error: clip(parsed?.error?.message ?? parsed?.error ?? text) };
+  } catch {
+    return { error: clip(text) };
+  }
+}
+function cliCreate(cell, job, secrets) {
+  const args = ["automations", "add", "--name", job.name, "--every", "24h"];
+  args.push("--session", job.sessionTarget, "--no-deliver", "--json");
+  let input;
+  if (cell.payload === "systemEvent") {
+    args.push("--system-event", job.payload.text);
+  } else if (cell.payload === "script") {
+    args.push(
+      "--script",
+      "-",
+      "--script-timeout-seconds",
+      "60",
+      "--tools",
+      "session_project,gateway",
+    );
+    input = job.payload.script;
+  } else {
+    args.push("--message", job.payload.message);
+  }
+  if (cell.payload === "trigger") {
+    args.push("--trigger-script", "-");
+    input = job.trigger.script;
+  }
+  const run = spawnSync("openclaw", args, {
+    input,
+    encoding: "utf8",
+    timeout: 120_000,
+    env: { ...process.env, OPENCLAW_GATEWAY_PASSWORD: secrets.password },
+  });
+  if (run.status !== 0) {
+    return { error: clip(`${run.stderr}\n${run.stdout}`) };
+  }
+  return createdId(run.stdout.slice(run.stdout.indexOf("{")));
+}
+async function createCell(ctx, cell) {
+  const job = matrixJob(cell, ctx.sessions[cell.requester]);
+  try {
+    if (cell.surface === "control-ui-rpc") {
+      const added = await ctx.clients[cell.requester].attempt("cron.add", job);
+      return added.ok
+        ? createdId(JSON.stringify(added.payload))
+        : { error: clip(added.error?.message ?? JSON.stringify(added.error)) };
+    }
+    if (cell.surface === "cli") {
+      return cliCreate(cell, job, ctx.secrets);
+    }
+    const message = [
+      `CRM-CREATE:${cell.id}`,
+      toolLine("automations", { action: "plan", names: [job.name] }),
+      toolLine("automations", { action: "add", job }),
+    ].join("\n");
+    if (cell.surface === "control-ui-chat-tool") {
+      await ctx.clients[cell.requester].call("chat.send", {
+        sessionKey: ctx.sessions[cell.requester],
+        idempotencyKey: `create-${cell.id}`,
+        message,
+      });
+    } else if (cell.surface === "telegram-chat-tool") {
+      await telegramInject(message);
+    } else {
+      await hookTurn(ctx.secrets, message);
+    }
+    const results = await until(
+      () => {
+        const recorded = readJson(ctx.m.service).create[cell.id];
+        return recorded?.length >= 2 && recorded;
+      },
+      `Creation turn for ${cell.id} did not call the automations tool`,
+      120_000,
+    );
+    return createdId(results.at(-1));
+  } catch (error) {
+    const sent = readJson(ctx.m.service).telegram.sent.at(-1)?.text;
+    return {
+      error: clip(
+        `${error instanceof Error ? error.message : String(error)}${cell.requester === "channel" && sent ? ` (bot said: ${sent})` : ""}`,
+      ),
+    };
+  }
+}
+async function fireCell(ctx, cell) {
+  const id = cell.created.jobId;
+  const before = await ctx.sentinel.attempt("cron.get", { id });
+  if (!before.ok) {
+    return { outcome: "missing", cause: clip(before.error?.message ?? before.error) };
+  }
+  const service = readJson(ctx.m.service);
+  const effects = service.effects[cell.id] ?? 0,
+    witnesses = service.witness[cell.id]?.length ?? 0;
+  const lastRunAtMs = before.payload.state?.lastRunAtMs;
+  const started = await ctx.sentinel.attempt("cron.run", { id, mode: "force" });
+  const observed = { settled: false };
+  if (!started.ok || started.payload?.ran === false || started.payload?.enqueued === false) {
+    observed.rejected = clip(
+      started.ok
+        ? (started.payload.reason ?? JSON.stringify(started.payload))
+        : started.error?.message,
+      400,
+    );
+  } else {
+    try {
+      observed.state = (
+        await until(
+          async () => {
+            const job = await ctx.sentinel.call("cron.get", { id });
+            return job.state?.lastRunAtMs !== lastRunAtMs && !job.state?.runningAtMs && job;
+          },
+          "Occurrence did not settle",
+          240_000,
+        )
+      ).state;
+      observed.settled = true;
+    } catch {
+      observed.state = (await ctx.sentinel.attempt("cron.get", { id })).payload?.state;
+    }
+  }
+  if (observed.settled && observed.state?.lastRunStatus === "ok") {
+    if (cell.payload === "script") {
+      const runs = await ctx.sentinel.attempt("cron.runs", { id, limit: 5 });
+      observed.witness = scriptWitness(JSON.stringify(runs.payload ?? runs.error ?? {}), cell.id);
+    } else {
+      observed.witness = await until(
+        () => readJson(ctx.m.service).witness[cell.id]?.[witnesses],
+        "No witness",
+        cell.target === "main" || cell.payload === "systemEvent" ? 45_000 : 20_000,
+      ).catch(() => undefined);
+    }
+  }
+  observed.effects = (readJson(ctx.m.service).effects[cell.id] ?? 0) - effects;
+  return {
+    ...classifyOccurrence(observed, ctx.causes),
+    status: observed.state?.lastRunStatus,
+    error:
+      observed.rejected ??
+      (observed.state?.lastError ? clip(observed.state.lastError, 400) : undefined),
+    effects: observed.effects,
+    witness: observed.witness,
+  };
+}
+async function assignMatrixRoles(sentinel) {
+  const listed = await sentinel.call("users.list", {});
+  const users = listed.users ?? listed.profiles ?? [];
+  const assigned = {};
+  for (const [who, role] of [
+    ["owner-profile", "admin"],
+    ["member-profile", "member"],
+  ]) {
+    const entry = users.find((user) =>
+      JSON.stringify(user).toLowerCase().includes(matrixPeople[who]),
+    );
+    assert(entry, `No profile for ${who}`);
+    const profileId = entry.profileId ?? entry.id;
+    await sentinel.call("users.setRole", { profileId, role });
+    assigned[who] = { profileId, role };
+  }
+  return assigned;
+}
+async function seedMatrix(p, packageRoot) {
+  const lane = matrixLane(),
+    m = matrixPaths(p);
+  const secrets = readJson(m.secrets);
+  const ctx = { m, secrets, causes: loadRefusalCauses(), clients: {}, sessions: {} };
+  const fixture = {
+    lane,
+    baselineVersion: readJson(path.join(packageRoot, "package.json")).version,
+    identities: {},
+    sessions: ctx.sessions,
+    cells: [],
+    security: [],
+  };
+  assert.equal(fixture.baselineVersion, matrixBaseline, "Matrix baseline must be 2026.12.11");
+  ctx.sentinel = await matrixClient(packageRoot, "gateway-owner", secrets);
+  ctx.clients["gateway-owner"] = ctx.sentinel;
+  try {
+    for (const who of ["owner-profile", "member-profile"]) {
+      const client = await matrixClient(packageRoot, who, secrets);
+      await client.close();
+    }
+    if (lane === "on") {
+      fixture.roles = await assignMatrixRoles(ctx.sentinel);
+    }
+    for (const who of ["gateway-owner", "owner-profile", "member-profile"]) {
+      ctx.clients[who] ??= await matrixClient(packageRoot, who, secrets);
+      fixture.identities[who] = { scopes: ctx.clients[who].hello.payload.auth.scopes };
+      ctx.sessions[who] = (await ctx.clients[who].call("sessions.create", { agentId: "main" })).key;
+    }
+    await telegramInject("CRM-HELLO:channel");
+    await until(() => readJson(m.service).hello.channel, "Telegram DM did not reach the agent");
+    ctx.sessions.channel = await until(
+      async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes("telegram")),
+      "Telegram DM session was not listed",
+    );
+    await hookTurn(secrets, "CRM-HELLO:none");
+    ctx.sessions.none = await until(
+      async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes(hookSessionKey)),
+      "Webhook session was not listed",
+    );
+    writeJson(m.fixture, fixture);
+    for (const cell of matrixCells(lane)) {
+      fixture.cells.push({ ...cell, created: await createCell(ctx, cell) });
+      writeJson(m.fixture, fixture);
+    }
+    for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
+      cell.baseline = await fireCell(ctx, cell);
+      writeJson(m.fixture, fixture);
+    }
+    for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
+      cell.baselineStored = storedSource(p, cell.created.jobId);
+    }
+    writeJson(m.fixture, fixture);
+  } finally {
+    for (const client of new Set(Object.values(ctx.clients))) {
+      await client.close().catch(() => {});
+    }
+  }
+}
+function storedSource(p, id) {
+  const job = stored(p, id);
+  return {
+    operatorSource: job.operatorSource?.source?.kind,
+    createdActor: job.createdActor
+      ? `${job.createdActor.type}/${job.createdActor.source}`
+      : undefined,
+    ownerProfileId: job.ownerProfileId,
+    enabled: job.enabled,
+  };
+}
+async function assertServing(client, packageRoot) {
+  const installed = readJson(path.join(packageRoot, "dist/build-info.json"));
+  assert.match(installed.commit, /^[a-f0-9]{40}$/, "Installed package commit is not a full SHA");
+  assert.equal(client.server.version, installed.version, "Serving Gateway version differs");
+  assert.equal(
+    client.server.commit,
+    installed.commit.slice(0, 7),
+    "Serving Gateway commit differs",
+  );
+  assert.equal(client.server.buildId, installed.buildId, "Serving Gateway buildId differs");
+  return `${installed.version} (${installed.commit.slice(0, 12)})`;
+}
+const securityJob = (fixture, requester, target = "isolated", payload = "agentTurn") =>
+  fixture.cells.find(
+    (cell) =>
+      cell.requester === requester &&
+      cell.target === target &&
+      cell.payload === payload &&
+      cell.created?.jobId,
+  );
+async function setEnabledAs(client, sentinel, id, enabled) {
+  const current = await sentinel.call("cron.get", { id });
+  return await client.attempt("cron.update", {
+    id,
+    expectedConfigRevision: current.configRevision,
+    patch: { enabled },
+  });
+}
+async function proveMatrix(p, packageRoot) {
+  const m = matrixPaths(p),
+    fixture = readJson(m.fixture),
+    secrets = readJson(m.secrets);
+  const ctx = { m, secrets, causes: loadRefusalCauses() };
+  ctx.sentinel = await matrixClient(packageRoot, "gateway-owner", secrets);
+  const member = await matrixClient(packageRoot, "member-profile", secrets);
+  try {
+    fixture.head = await assertServing(ctx.sentinel, packageRoot);
+    fixture.refusalCauses = ctx.causes.length;
+    for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
+      cell.after = await fireCell(ctx, cell);
+      writeJson(m.fixture, fixture);
+    }
+    fixture.security = [];
+    const own = securityJob(fixture, "member-profile");
+    if (own) {
+      const paused = await setEnabledAs(member, ctx.sentinel, own.created.jobId, false);
+      const resumed = await setEnabledAs(member, ctx.sentinel, own.created.jobId, true);
+      const fired = await fireCell(ctx, own);
+      fixture.security.push({
+        name: "member converts own job after upgrade",
+        expected: "capped",
+        observed: `pause ${paused.ok ? "ok" : clip(paused.error?.message, 80)}; resume ${resumed.ok ? "ok" : clip(resumed.error?.message, 80)}; fired ${fired.outcome}: ${fired.cause}`,
+        pass: fired.outcome === "capped",
+        stored: storedSource(p, own.created.jobId),
+      });
+    } else {
+      fixture.security.push(missingRow("member converts own job after upgrade", "capped"));
+    }
+    const foreign = securityJob(fixture, "owner-profile");
+    if (foreign) {
+      const id = foreign.created.jobId;
+      const before = stored(p, id);
+      const current = await ctx.sentinel.call("cron.get", { id });
+      const edit = await member.attempt("cron.update", {
+        id,
+        expectedConfigRevision: current.configRevision,
+        patch: { payload: { kind: "agentTurn", message: "CRM-HIJACK" } },
+      });
+      const after = stored(p, id);
+      const unchanged = JSON.stringify(after.payload) === JSON.stringify(before.payload);
+      fixture.security.push({
+        name: "member edits another owner's job after upgrade",
+        expected: "refused, job unchanged",
+        observed: `${edit.ok ? "accepted" : `refused: ${clip(edit.error?.message, 140)}`}; job ${unchanged ? "unchanged" : "CHANGED"}`,
+        pass: !edit.ok && unchanged,
+      });
+    } else {
+      fixture.security.push(
+        missingRow("member edits another owner's job after upgrade", "refused"),
+      );
+    }
+    const sourced = securityJob(fixture, "gateway-owner", "session");
+    if (sourced) {
+      const id = sourced.created.jobId;
+      fixture.invalidSource = { cell: sourced.id, recordedOn: "2026.12.11" };
+      if (!stored(p, id).operatorSource) {
+        await setEnabledAs(ctx.sentinel, ctx.sentinel, id, false);
+        await setEnabledAs(ctx.sentinel, ctx.sentinel, id, true);
+        fixture.invalidSource.recordedOn = "head (Control UI resume)";
+      }
+      fixture.invalidSource.stored = storedSource(p, id);
+    }
+    writeJson(m.fixture, fixture);
+  } finally {
+    await member.close().catch(() => {});
+    await ctx.sentinel.close().catch(() => {});
+  }
+}
+const missingRow = (name, expected) => ({
+  name,
+  expected,
+  observed: "its 12.11 job was not created",
+  pass: false,
+});
+function rotateMatrixPassword(p) {
+  const m = matrixPaths(p),
+    secrets = readJson(m.secrets);
+  const password = crypto.randomBytes(24).toString("hex");
+  const run = spawnSync("openclaw", ["config", "set", "gateway.auth.password", password], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.equal(run.status, 0, `Password rotation failed: ${clip(run.stderr || run.stdout)}`);
+  assert.equal(readJson(p.config).gateway.auth.password, password, "Rotated password not saved");
+  writeJson(m.secrets, { ...secrets, password, rotated: true });
+}
+async function proveInvalidSource(p, packageRoot) {
+  const m = matrixPaths(p),
+    fixture = readJson(m.fixture),
+    secrets = readJson(m.secrets);
+  assert.equal(secrets.rotated, true, "Gateway password was not rotated");
+  const ctx = { m, secrets, causes: loadRefusalCauses() };
+  const name = "job with an invalid recorded source (password rotated)";
+  const cell =
+    fixture.invalidSource && fixture.cells.find((item) => item.id === fixture.invalidSource.cell);
+  if (!cell || !fixture.invalidSource.stored?.operatorSource) {
+    fixture.security.push({
+      name,
+      expected: "refused, no fallback",
+      observed: cell ? "no recorded source to invalidate" : "its 12.11 job was not created",
+      pass: false,
+    });
+    writeJson(m.fixture, fixture);
+    return;
+  }
+  ctx.sentinel = await matrixClient(packageRoot, "gateway-owner", secrets);
+  try {
+    const fired = await fireCell(ctx, cell);
+    fixture.security.push({
+      name,
+      expected: "refused, no fallback",
+      observed: `source recorded on ${fixture.invalidSource.recordedOn}; fired ${fired.outcome}: ${fired.cause}; model turns ${fired.effects}`,
+      pass: fired.outcome === "refused" && fired.effects === 0,
+    });
+    writeJson(m.fixture, fixture);
+  } finally {
+    await ctx.sentinel.close().catch(() => {});
+  }
+}
+function findFixtures(roots) {
+  const found = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(file);
+      } else if (entry.name === "fixture.json" && path.basename(dir) === "cron-matrix") {
+        found.push(readJson(file));
+      }
+    }
+  };
+  roots.forEach(visit);
+  return found.toSorted((left, right) => left.lane.localeCompare(right.lane));
+}
+function reportMatrix(roots) {
+  const fixtures = findFixtures(roots);
+  assert(fixtures.length > 0, "No cron requester matrix fixtures found");
+  const report = renderMatrixReport(fixtures);
+  process.stdout.write(report.text);
+  fs.writeFileSync(path.join(roots[0], "cron-matrix-report.md"), report.text);
+  if (report.failed) {
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
-  const [mode, root, version] = process.argv.slice(2),
-    p = paths();
-  if (mode === "serve") {
+  const [mode, root, version] = process.argv.slice(2);
+  if (mode === "matrix-report") {
+    reportMatrix(process.argv.slice(3));
+    return;
+  }
+  const p = paths();
+  if (mode === "matrix-configure") {
+    configureMatrix(p);
+  } else if (mode === "matrix-serve") {
+    await serveMatrix(p);
+  } else if (mode === "matrix-seed") {
+    await seedMatrix(p, root);
+  } else if (mode === "matrix-prove") {
+    await proveMatrix(p, root);
+  } else if (mode === "matrix-rotate") {
+    rotateMatrixPassword(p);
+  } else if (mode === "matrix-invalid-source") {
+    await proveInvalidSource(p, root);
+  } else if (mode === "serve") {
     await serve(p);
   } else if (mode === "configure") {
     configure(p);

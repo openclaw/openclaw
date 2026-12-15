@@ -4,6 +4,17 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
+import {
+  classifyOccurrence,
+  matrixCells,
+  matrixJob,
+  readRefusalCauses,
+  relayWitness,
+  renderMatrixReport,
+  scriptWitness,
+  turnOf,
+  witnessScript,
+} from "../../scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { runProcess } from "./upgrade-survivor-shard.test-support.js";
 
@@ -202,6 +213,7 @@ it.skipIf(process.platform === "win32").each([
   ["2026.11.5", true],
   ["2026.12.7", true],
   ["2026.12.8", true],
+  ["2026.12.11", true],
   ["2026.12.9", false],
 ])("validates the audited requester worker baseline %s", (version, accepted) => {
   const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
@@ -234,6 +246,7 @@ validate_worker_cell`,
 
 it.skipIf(process.platform === "win32").each([
   ["2026.12.8", "Required archive SHA-256 differs"],
+  ["2026.12.11", "Required archive SHA-256 differs"],
   ["2026.12.9", "Unaudited published producer"],
 ])("rejects unaudited requester archive bytes for %s", (version, error) => {
   const root = tempDirs.make("cron-requester-published-identity-");
@@ -605,5 +618,224 @@ registerHooks({ resolve(specifier, context, nextResolve) { if (specifier === "ws
     expect(
       events.filter((item: { event: string }) => item.event === "enabled-render-read"),
     ).toEqual(rejectPause ? [] : [{ event: "enabled-render-read", checked: false }]);
+  },
+);
+
+it("builds every roles, requester, target and payload cell once with its creation surface", () => {
+  const cells = [...matrixCells("off"), ...matrixCells("on")];
+  expect(cells).toHaveLength(160);
+  expect(new Set(cells.map((cell) => cell.id)).size).toBe(160);
+  const surface = (requester: string, target: string) =>
+    cells.find((cell) => cell.requester === requester && cell.target === target)?.surface;
+  expect(surface("owner-profile", "isolated")).toBe("control-ui-rpc");
+  expect(surface("member-profile", "current")).toBe("control-ui-chat-tool");
+  expect(surface("gateway-owner", "main")).toBe("cli");
+  expect(surface("gateway-owner", "session")).toBe("control-ui-chat-tool");
+  expect(surface("channel", "isolated")).toBe("telegram-chat-tool");
+  expect(surface("none", "main")).toBe("webhook-chat-tool");
+  const trigger = cells.find((cell) => cell.payload === "trigger" && cell.target === "session")!;
+  const job = matrixJob(trigger, "agent:main:dashboard:abc");
+  expect(job.sessionTarget).toBe("session:agent:main:dashboard:abc");
+  expect(job.trigger).toEqual({ script: "return { fire: true };" });
+  expect(job.payload).toMatchObject({ kind: "agentTurn" });
+  expect(matrixJob({ ...trigger, payload: "script" }, "x").payload).toMatchObject({
+    kind: "script",
+    toolsAllow: ["session_project", "gateway"],
+  });
+});
+
+it.each([
+  [{ projects: [] }, { path: "cron.enabled", value: true }, true, true],
+  [
+    { projects: [] },
+    new Error("I did not run gateway. It needs the Gateway owner's authority"),
+    true,
+    false,
+  ],
+  [new Error("session_project is not defined"), new Error("gateway is not defined"), false, false],
+])("reports the script authority witness (%#)", async (requester, owner, req, own) => {
+  const id = "on.member-profile.isolated.script";
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const tool = (value: unknown) => async () => {
+    if (value instanceof Error) {
+      throw value;
+    }
+    return value;
+  };
+  const run = new AsyncFunction("session_project", "gateway", witnessScript(id));
+  const result = await run(tool(requester), tool(owner));
+  expect(scriptWitness(JSON.stringify({ entries: [result] }), id)).toMatchObject({
+    requester: req,
+    owner: own,
+  });
+  expect(
+    scriptWitness(JSON.stringify({ entries: [result] }), "on.member-profile.main.script"),
+  ).toBe(undefined);
+});
+
+it("classifies occurrences against the head's refusal causes", () => {
+  const causes = readRefusalCauses(readFileSync("src/gateway/operator-refusal.ts", "utf8"));
+  const unsaved = causes.find((item) => item.cause === "automation-requester-source-required");
+  expect(unsaved).toBeDefined();
+  const refusal = `I did not run this automation. ${unsaved!.why} Any next step.`;
+  const ok = { lastRunStatus: "ok" };
+  expect(
+    classifyOccurrence(
+      { settled: true, state: { lastRunStatus: "error", lastError: refusal } },
+      causes,
+    ),
+  ).toEqual({ outcome: "refused", cause: "automation-requester-source-required" });
+  expect(
+    classifyOccurrence(
+      { settled: true, state: { lastRunStatus: "error", lastError: "I did not run it. Novel." } },
+      causes,
+    ).cause,
+  ).toMatch(/^unlisted refusal: /u);
+  expect(
+    classifyOccurrence({
+      settled: true,
+      state: { lastRunStatus: "error", lastError: "provider down" },
+    }),
+  ).toEqual({ outcome: "error", cause: "provider down" });
+  expect(
+    classifyOccurrence({
+      settled: true,
+      state: ok,
+      witness: { requester: true, owner: true, detail: "" },
+    }).outcome,
+  ).toBe("admitted");
+  expect(
+    classifyOccurrence({
+      settled: true,
+      state: ok,
+      witness: { requester: true, owner: false, detail: "" },
+    }).outcome,
+  ).toBe("capped");
+  expect(classifyOccurrence({ settled: true, state: ok, effects: 0 }).outcome).toBe("no-effect");
+  expect(classifyOccurrence({ settled: true, state: ok, effects: 1 }).outcome).toBe("inconclusive");
+  expect(classifyOccurrence({ settled: false }).outcome).toBe("no-run");
+  expect(classifyOccurrence({ settled: false, rejected: refusal }, causes).outcome).toBe("refused");
+  expect(classifyOccurrence({ settled: false, rejected: "already running" }).outcome).toBe(
+    "not-started",
+  );
+});
+
+it("reads only the current turn and its tool results from the relay transcript", () => {
+  const { prompt, results } = turnOf([
+    { role: "system", content: "system prompt" },
+    { role: "user", content: "CRM-EFFECT:old" },
+    { role: "assistant", content: "done" },
+    { role: "user", content: [{ type: "text", text: "CRM-EFFECT:new" }] },
+    { role: "assistant", tool_calls: [{ id: "call_0" }] },
+    { role: "tool", content: '{"projects":[]}' },
+    { role: "assistant", tool_calls: [{ id: "call_1" }] },
+    { role: "tool", content: "I did not run gateway. It needs the Gateway owner's authority" },
+  ]);
+  expect(prompt).toBe("CRM-EFFECT:new");
+  expect(relayWitness(results)).toMatchObject({ requester: true, owner: false });
+  expect(relayWitness(['{"projects":[]}', '{"path":"cron.enabled","value":true}'])).toMatchObject({
+    requester: true,
+    owner: true,
+  });
+});
+
+it.each([
+  ["refused", false, true],
+  ["admitted", true, false],
+  ["admitted", false, true],
+])(
+  "gates the matrix on refusals and security rows (after %s, rows complete %s)",
+  (after, complete, failed) => {
+    const security = [
+      { name: "a", expected: "capped", observed: "capped", pass: true },
+      { name: "b", expected: "refused", observed: "refused", pass: true },
+      { name: "c", expected: "refused", observed: "refused", pass: true },
+    ];
+    const report = renderMatrixReport([
+      {
+        lane: "off",
+        baselineVersion: "2026.12.11",
+        head: "2026.12.15 (abc)",
+        security: complete ? security : security.slice(0, 2),
+        cells: [
+          {
+            ...matrixCells("off")[0],
+            created: { jobId: "a" },
+            baseline: { outcome: "admitted", cause: "owner-level tool allowed" },
+            after: { outcome: after, cause: "automation-requester-source-required" },
+          },
+          { ...matrixCells("off")[1], created: { error: "invalid | target" } },
+        ],
+      },
+    ]);
+    expect(report.text.split("\n")[0]).toBe(
+      `ran-on-12.11 & refused-after-upgrade = ${after === "refused" ? 1 : 0}`,
+    );
+    expect(report.text).toContain("not created: invalid \\| target");
+    expect(report.failed).toBe(failed);
+  },
+);
+
+it.skipIf(process.platform === "win32").each([0, 1])(
+  "drives the 12.11 matrix through update, rotation and report (report exit %s)",
+  (reportExit) => {
+    const root = tempDirs.make("cron-matrix-driver-");
+    const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
+    const start = source.indexOf(
+      '\nif [ "$SCENARIO" = "cron-requester-admission" ] && [ "$baseline_version" = "2026.12.11" ]; then\n',
+    );
+    const end = source.indexOf('\nif [ "$SCENARIO" = "cron-requester-admission" ]; then\n', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const result = runProcess(
+      "/bin/bash",
+      [
+        "-c",
+        `set -eu
+SCENARIO=cron-requester-admission
+baseline_version=2026.12.11
+ARTIFACT_ROOT="$UNIT_ROOT"
+BASELINE_DOCTOR_LOG="$UNIT_ROOT/doctor.log"
+COMMAND_TIMEOUT=900s
+CANDIDATE_SPEC="$UNIT_ROOT/candidate.tgz"
+package_root() { printf '%s\\n' "$UNIT_ROOT/package"; }
+node() {
+  case "$2" in
+    matrix-serve) mkdir -p "$UNIT_ROOT/cron-matrix"; printf '{}\\n' >"$UNIT_ROOT/cron-matrix/service.json" ;;
+    matrix-report) printf 'matrix-report %s\\n' "$3" >>"$UNIT_ROOT/events"; return "$UNIT_REPORT" ;;
+    *) return 1 ;;
+  esac
+}
+phase() { printf '%s %s\\n' "$1" "\${OPENCLAW_SKIP_CHANNELS:-unset}" >>"$UNIT_ROOT/events"; }
+openclaw_e2e_stop_process() { :; }
+${source.slice(start, end)}
+echo unreachable >>"$UNIT_ROOT/events"`,
+      ],
+      { ...process.env, UNIT_ROOT: root, UNIT_REPORT: String(reportExit) },
+      10_000,
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(reportExit);
+    const events = readFileSync(path.join(root, "events"), "utf8").trim().split("\n");
+    expect(events).toEqual([
+      "cron-matrix-published-package unset",
+      "cron-matrix-configure unset",
+      "cron-matrix-baseline-doctor unset",
+      "cron-matrix-baseline-start 0",
+      "cron-matrix-baseline-seed unset",
+      "cron-matrix-baseline-stop unset",
+      "resolve-cron-matrix-candidate unset",
+      "cron-matrix-candidate-package unset",
+      "cron-matrix-candidate-update unset",
+      "cron-matrix-installed-package unset",
+      "cron-matrix-candidate-start 0",
+      "cron-matrix-candidate-startup unset",
+      "cron-matrix-fire unset",
+      "cron-matrix-candidate-stop unset",
+      "cron-matrix-rotate unset",
+      "cron-matrix-rotated-start 0",
+      "cron-matrix-invalid-source unset",
+      "cron-matrix-rotated-stop unset",
+      `matrix-report ${root}`,
+    ]);
   },
 );
