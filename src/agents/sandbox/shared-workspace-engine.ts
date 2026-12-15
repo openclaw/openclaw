@@ -9,6 +9,11 @@ import {
 } from "./container-engine.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 
+export function createSharedWorkspaceProbeSignal(signal?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(30_000);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
 function assertSupportedDockerEndpoint(endpoint: string): void {
   let supported = endpoint.startsWith("unix:///") || endpoint.startsWith("npipe:////./pipe/");
   if (endpoint.startsWith("tcp://") || endpoint.startsWith("ssh://")) {
@@ -47,8 +52,7 @@ export function bindSharedWorkspaceDockerTarget(
 export async function captureSharedWorkspaceDockerTarget(
   signal?: AbortSignal,
 ): Promise<SandboxContainerEngineTarget> {
-  const deadline = AbortSignal.timeout(30_000);
-  const operationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const operationSignal = createSharedWorkspaceProbeSignal(signal);
   const context = process.env.DOCKER_CONTEXT?.trim();
   const host = context ? undefined : process.env.DOCKER_HOST?.trim();
   const globalArgs = context
@@ -93,8 +97,7 @@ export async function validateSharedWorkspaceEngineTarget(
   target: SandboxContainerEngineTarget,
   signal?: AbortSignal,
 ): Promise<void> {
-  const deadline = AbortSignal.timeout(30_000);
-  const operationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const operationSignal = createSharedWorkspaceProbeSignal(signal);
   if (engine.id !== "docker") {
     await racePromiseWithAbortSignal(
       validateSandboxContainerEngineTarget(engine, target),
@@ -130,9 +133,8 @@ export async function captureSharedWorkspaceEngineStore(
   if (engine.id !== "podman") {
     return undefined;
   }
-  const deadline = AbortSignal.timeout(30_000);
   const result = await execContainer(engine, ["info", "--format", "{{json .Store}}"], {
-    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    signal: createSharedWorkspaceProbeSignal(signal),
   });
   const store: unknown = JSON.parse(result.stdout);
   if (!isRecord(store)) {

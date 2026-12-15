@@ -15,6 +15,7 @@ import {
   bindSharedWorkspaceDockerTarget,
   captureSharedWorkspaceDockerTarget,
   captureSharedWorkspaceEngineStore,
+  createSharedWorkspaceProbeSignal,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
@@ -83,12 +84,9 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   if (pending && pending.engineStore !== engineStore) {
     throw new Error("Original sandbox container store changed; recovery retained");
   }
-  const inspectionDeadline = AbortSignal.timeout(30_000);
   const state = await containerState(engine, pending?.id ?? entry.containerName, {
     strict: true,
-    signal: params.signal
-      ? AbortSignal.any([params.signal, inspectionDeadline])
-      : inspectionDeadline,
+    signal: createSharedWorkspaceProbeSignal(params.signal),
   });
   params.assertCurrent();
   if (!state.exists && pending?.phase !== "recovered") {

@@ -831,6 +831,75 @@ it("removes only the confirmed absent legacy registry generation", async () => {
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
 });
 
+it.each([
+  ["automatic", "caller"],
+  ["automatic", "deadline"],
+  ["confirmed", "caller"],
+  ["confirmed", "deadline"],
+  ["absent", "caller"],
+  ["absent", "deadline"],
+] as const)(
+  "retains %s recovery when its retirement inspection hits %s",
+  async (surface, cause) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy();
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const failure = new Error(`${cause} stopped retirement inspection`);
+    if (surface === "absent") {
+      legacyExists = false;
+    }
+    const preview =
+      surface === "automatic"
+        ? undefined
+        : await prepareLegacySharedWorkspaceRecreation({
+            containerName: "legacy-shared",
+            browser: false,
+            assertCurrent: owner.assertCurrent,
+            signal: caller.signal,
+          });
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "inspect" && args.at(-1) === "legacy-shared") {
+        if (!options?.signal) {
+          throw new Error("Retirement inspection has no cancellation signal");
+        }
+        (cause === "caller" ? caller : deadline).abort(failure);
+        options.signal.throwIfAborted();
+      }
+      return await execute(engine, args, options);
+    });
+    try {
+      await expect(
+        surface === "automatic"
+          ? assertLegacySharedWorkspaceRetired({
+              cfg: resolveSandboxConfigForAgent(config, "private"),
+              config,
+              rootDir: root,
+              workspaceDir: generatedDirectory(),
+              scopeKey: "agent:private:main",
+              assertCurrent: owner.assertCurrent,
+              signal: caller.signal,
+            })
+          : preview!.run(),
+      ).rejects.toBe(failure);
+      expect((await readRegistry()).entries).toHaveLength(1);
+      expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
+      expect(legacyExists).toBe(surface !== "absent");
+      expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+      vi.mocked(execContainer).mockImplementation(execute);
+    }
+    await confirmRecreation();
+    expect((await readRegistry()).entries).toEqual([]);
+    expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+    expect(legacyExists).toBe(false);
+  },
+);
+
 it("retains a stale registry row if a runtime appears after the absence preview", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
@@ -1320,6 +1389,66 @@ it("settles its durable pause receipt after the requester cancels", async () => 
   expect(legacyExists).toBe(true);
 });
 
+it.each(["resume", "helper"] as const)(
+  "bounds owned %s cleanup independently of request cancellation and permits retry",
+  async (operation) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy();
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const failure = new Error(`${operation} cleanup timed out`);
+    const helperId = "3".repeat(64);
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (caller.signal.aborted && (args[0] === "inspect" || args.at(-1) === helperId)) {
+        if (!options?.signal || options.signal.aborted) {
+          throw new Error("Owned cleanup has no independent deadline");
+        }
+        deadline.abort(failure);
+        options.signal.throwIfAborted();
+      }
+      return await execute(engine, args, options);
+    });
+    vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+      async ({ migration, recovered, resume, cleanupHelper }) => {
+        await recovered({ ...migration, pausedByMigration: true });
+        caller.abort();
+        if (operation === "resume") {
+          await resume({ ...migration, pausedByMigration: false });
+        } else {
+          await cleanupHelper(helperId);
+        }
+      },
+    );
+    try {
+      await expect(
+        assertLegacySharedWorkspaceRetired({
+          cfg: resolveSandboxConfigForAgent(config, "private"),
+          config,
+          rootDir: root,
+          workspaceDir: generatedDirectory(),
+          scopeKey: "agent:private:main",
+          assertCurrent: owner.assertCurrent,
+          signal: caller.signal,
+        }),
+      ).rejects.toBe(failure);
+      expect(legacyExists).toBe(true);
+      expect((await readSharedWorkspaceMigrations(root))[0]).toMatchObject({
+        phase: "pending",
+        pausedByMigration: true,
+      });
+    } finally {
+      timeout.mockRestore();
+      vi.mocked(execContainer).mockImplementation(execute);
+    }
+    await confirmRecreation();
+    expect(legacyExists).toBe(false);
+    expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  },
+);
+
 it("retains a recovered runtime when cancellation arrives during removal revalidation", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
@@ -1355,6 +1484,40 @@ it("retains a recovered runtime when cancellation arrives during removal revalid
   expect(legacyExists).toBe(true);
   expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+});
+
+it("retains recovered work when physical removal times out and retries the same generation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  const deadline = new AbortController();
+  const failure = new Error("physical removal timed out");
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "rm" && args.at(-1) === legacyId) {
+      if (!options?.signal) {
+        throw new Error("Physical removal has no deadline");
+      }
+      deadline.abort(failure);
+      options.signal.throwIfAborted();
+    }
+    return await execute(engine, args, options);
+  });
+  try {
+    await expect(prepare()).rejects.toBe(failure);
+    expect(legacyExists).toBe(true);
+    expect((await readSharedWorkspaceMigrations(root))[0]).toMatchObject({
+      id: legacyId,
+      phase: "recovered",
+    });
+  } finally {
+    timeout.mockRestore();
+    vi.mocked(execContainer).mockImplementation(execute);
+  }
+  await confirmRecreation();
+  expect(legacyExists).toBe(false);
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
 });
 
 it("refuses a different physical generation after the operator preview", async () => {

@@ -23,6 +23,7 @@ import {
 import { containerState } from "./container-inspect.js";
 import { resolveSandboxRecoverableTmpfsMounts } from "./mount-plan.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
+import { createSharedWorkspaceProbeSignal } from "./shared-workspace-engine.js";
 import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRecoveryFile,
@@ -181,7 +182,13 @@ export async function preserveSharedWorkspaceRuntime(params: {
 }): Promise<void> {
   const { engine, assertCurrent } = params;
   let migration = params.migration;
-  let state = await containerState(engine, migration.id, { strict: true, includePaused: true });
+  const inspect = () =>
+    containerState(engine, migration.id, {
+      strict: true,
+      includePaused: true,
+      signal: createSharedWorkspaceProbeSignal(params.signal),
+    });
+  let state = await inspect();
   assertCurrent();
   if (!state.exists) {
     if (migration.phase !== "recovered") {
@@ -201,7 +208,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
   if (migration.pausedByMigration) {
     migration = { ...migration, pausedByMigration: false };
     await params.resume(migration);
-    state = await containerState(engine, migration.id, { strict: true, includePaused: true });
+    state = await inspect();
     assertCurrent();
     if (!state.exists) {
       throw new Error("Legacy sandbox disappeared during recovery");
@@ -271,7 +278,10 @@ export async function preserveSharedWorkspaceRuntime(params: {
         migration = { ...migration, pausedByMigration: true };
         await params.recovered(migration);
         paused = true;
-        await execContainer(engine, ["pause", migration.id], { assertCurrent });
+        await execContainer(engine, ["pause", migration.id], {
+          assertCurrent,
+          signal: createSharedWorkspaceProbeSignal(params.signal),
+        });
         const ephemeral = await resolveSandboxRecoverableTmpfsMounts({
           engine,
           containerName: helperId,

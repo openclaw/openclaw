@@ -30,6 +30,7 @@ import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from
 import {
   bindSharedWorkspaceDockerTarget,
   captureSharedWorkspaceDockerTarget,
+  createSharedWorkspaceProbeSignal,
   captureSharedWorkspaceEngineStore,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
@@ -136,10 +137,7 @@ export async function assertLegacySharedWorkspaceRetired(
   },
   inventory = createSharedWorkspaceMigrationInventory(),
 ): Promise<void> {
-  const probeSignal = () => {
-    const deadline = AbortSignal.timeout(30_000);
-    return params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
-  };
+  const probeSignal = () => createSharedWorkspaceProbeSignal(params.signal);
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
     params.workspaceDir ?? params.rootDir,

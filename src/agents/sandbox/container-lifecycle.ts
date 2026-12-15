@@ -289,7 +289,7 @@ export async function removeSandboxContainerRuntime(
     id: string | null;
     assertCurrent: () => void;
     signal?: AbortSignal;
-    preserve?: (remove: () => Promise<void>) => Promise<void>;
+    preserve?: (remove: (signal?: AbortSignal) => Promise<void>) => Promise<void>;
   },
 ): Promise<void> {
   await sandboxContainerLifecycleQueue.enqueue(name, async () => {
@@ -313,10 +313,10 @@ export async function removeSandboxContainerRuntime(
       }
       return;
     }
-    const remove = async () => {
+    const remove = async (signal = generation?.signal) => {
       const result = await execContainer(engine, ["rm", "-f", target], {
         allowFailure: true,
-        signal: generation?.signal,
+        signal,
       });
       if (result.code !== 0) {
         const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;

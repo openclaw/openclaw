@@ -103,6 +103,62 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
+it.each(["initial", "resumed", "pause"] as const)(
+  "retains recovery work when the %s engine operation times out",
+  async (operation) => {
+    const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+    const deadline = new AbortController();
+    const failure = new Error(`${operation} recovery probe timed out`);
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const fail = (signal?: AbortSignal) => {
+      if (!signal) {
+        throw new Error("Recovery operation has no deadline");
+      }
+      deadline.abort(failure);
+      signal.throwIfAborted();
+    };
+    let inspections = 0;
+    vi.mocked(containerState).mockImplementation(async (_engine, _id, options) => {
+      inspections++;
+      if (operation === "initial" || (operation === "resumed" && inspections === 2)) {
+        fail(options?.signal);
+      }
+      return { ...initial, running: operation === "pause" };
+    });
+    if (operation === "resumed") {
+      migration.pausedByMigration = true;
+    }
+    if (operation === "pause") {
+      vi.mocked(execContainer).mockImplementationOnce(async (_engine, args, options) => {
+        expect(args).toEqual(["pause", migration.id]);
+        fail(options?.signal);
+        return { code: 0, stdout: "", stderr: "" };
+      });
+    }
+    const remove = vi.fn();
+    const resume = vi.fn(async () => {});
+    try {
+      await expect(
+        preserveSharedWorkspaceRuntime({
+          engine: DOCKER_SANDBOX_ENGINE,
+          migration,
+          assertCurrent: () => {},
+          recovered: async () => {},
+          remove,
+          resume,
+          cleanupHelper: async () => {},
+        }),
+      ).rejects.toBe(failure);
+      expect(remove).not.toHaveBeenCalled();
+      if (operation !== "initial") {
+        expect(resume).toHaveBeenCalledWith(expect.objectContaining({ pausedByMigration: false }));
+      }
+    } finally {
+      timeout.mockRestore();
+    }
+  },
+);
+
 it.each(["configured", "canonical"] as const)(
   "recovers an existing %s receipt beneath a symlinked state directory",
   async (spelling) => {

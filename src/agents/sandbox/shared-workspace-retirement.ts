@@ -23,6 +23,7 @@ import {
 } from "./registry.js";
 import {
   captureSharedWorkspaceEngineStore,
+  createSharedWorkspaceProbeSignal,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
 import type {
@@ -48,6 +49,7 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
     runtime.entry,
     async (assertPruneCurrent) => {
       const assertCurrent = () => {
+        params.signal?.throwIfAborted();
         params.assertCurrent();
         context.admission.assertCurrent();
         assertPruneCurrent();
@@ -55,12 +57,14 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
       await waitForSandboxContainerUsage(runtime.entry, params.signal);
       const assertAbsent = async () => {
         assertCurrent();
-        await validateSharedWorkspaceEngineTarget(engine, target);
+        const signal = createSharedWorkspaceProbeSignal(params.signal);
+        await validateSharedWorkspaceEngineTarget(engine, target, signal);
         if (
-          (await captureSharedWorkspaceEngineStore(engine)) !== params.engineStore ||
-          (await containerState(engine, runtime.entry.containerName, { strict: true })).exists ||
+          (await captureSharedWorkspaceEngineStore(engine, signal)) !== params.engineStore ||
+          (await containerState(engine, runtime.entry.containerName, { strict: true, signal }))
+            .exists ||
           (params.pending &&
-            (await containerState(engine, params.pending.id, { strict: true })).exists)
+            (await containerState(engine, params.pending.id, { strict: true, signal })).exists)
         ) {
           throw new Error("Legacy sandbox identity changed after confirmation; registry retained");
         }
@@ -254,13 +258,15 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           );
         }
         const remove = async (selected: SharedWorkspaceRuntime) => {
-          await validateSharedWorkspaceEngineTarget(engine, target);
-          if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+          const signal = createSharedWorkspaceProbeSignal(params.signal);
+          await validateSharedWorkspaceEngineTarget(engine, target, signal);
+          if ((await captureSharedWorkspaceEngineStore(engine, signal)) !== engineStore) {
             throw new Error("Original sandbox container store changed; recovery retained");
           }
           const named = await containerState(engine, selected.entry.containerName, {
             strict: true,
             includePaused: true,
+            signal,
           });
           assertCurrent();
           if (named.exists && named.id !== params.id) {
@@ -273,9 +279,9 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
             database.assertCurrent();
             assertPruneCurrent();
           };
-          const validateCleanupTarget = async () => {
-            await validateSharedWorkspaceEngineTarget(engine, target);
-            if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+          const validateCleanupTarget = async (signal: AbortSignal) => {
+            await validateSharedWorkspaceEngineTarget(engine, target, signal);
+            if ((await captureSharedWorkspaceEngineStore(engine, signal)) !== engineStore) {
               throw new Error("Original sandbox container store changed; recovery retained");
             }
             assertCleanupCurrent();
@@ -304,15 +310,18 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 assertCurrent,
                 signal: params.signal,
                 resume: async (next) => {
-                  await validateCleanupTarget();
+                  const signal = createSharedWorkspaceProbeSignal();
+                  await validateCleanupTarget(signal);
                   const current = await containerState(engine, params.id, {
                     strict: true,
                     includePaused: true,
+                    signal,
                   });
                   assertCleanupCurrent();
                   if (current.exists && current.paused) {
                     await execContainer(engine, ["unpause", params.id], {
                       assertCurrent: assertCleanupCurrent,
+                      signal,
                     });
                   }
                   migration = await writeSharedWorkspaceMigration(selected, next, {
@@ -324,14 +333,16 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                   if (!/^[a-f0-9]{64}$/u.test(helperId)) {
                     throw new Error("Invalid sandbox recovery helper identity");
                   }
-                  await validateCleanupTarget();
+                  const signal = createSharedWorkspaceProbeSignal();
+                  await validateCleanupTarget(signal);
                   const removed = await execContainer(engine, ["rm", "-f", helperId], {
                     allowFailure: true,
                     assertCurrent: assertCleanupCurrent,
+                    signal,
                   });
                   if (
                     removed.code !== 0 &&
-                    (await containerState(engine, helperId, { strict: true })).exists
+                    (await containerState(engine, helperId, { strict: true, signal })).exists
                   ) {
                     throw new Error("Could not remove sandbox recovery helper; recovery retained");
                   }
@@ -346,7 +357,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                     throw new Error("Original sandbox container store changed; recovery retained");
                   }
                   assertCurrent();
-                  await removePhysicalGeneration();
+                  await removePhysicalGeneration(createSharedWorkspaceProbeSignal(params.signal));
                 },
               }),
           });
