@@ -159,6 +159,7 @@ export async function auditScheduledTaskDefinition(
     // Pre-XML installers used /Create defaults for these settings.
     "Settings.ExecutionTimeLimit": "PT72H",
     "Settings.IdleSettings.StopOnIdleEnd": "true",
+    "Settings.Priority": "7",
     "Principals.Principal.LogonType": "InteractiveToken",
     "Settings.RestartOnFailure.Count": "0",
     "Settings.RestartOnFailure.Interval": "PT0S",
