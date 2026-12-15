@@ -54,15 +54,13 @@ it("settles a stale-build turn when a lost shared node rejects its stop acknowle
     getEnvironment: store.get,
     listEnvironments: store.list,
     getTransport: () => nodeTransport,
-    launchNodeWorker: vi.fn(),
-    validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
     workspaceTransfer: workspaceTransfer({ closeAll: vi.fn(async () => {}) }),
   });
   let leaseLost = false;
   const inspect = vi.fn(async () =>
     leaseLost ? { status: "destroyed" as const } : { status: "active" as const, sharedHost: true },
   );
-  const provider = createProvider({ supportedExecutionModes: ["worker-turn"], inspect });
+  const provider = createProvider({ supportedExecutionModes: ["remote-exec"], inspect });
   const warn = vi.fn();
   const environments = createWorkerEnvironmentService({
     scheduler: createTestGatewayScheduler(),
@@ -101,7 +99,7 @@ it("settles a stale-build turn when a lost shared node rejects its stop acknowle
       environmentId: ENVIRONMENT_ID,
       providerId: provider.id,
       profileId: "development",
-      profileSnapshot: { executionMode: "worker-turn", settings: { device: "node-1" } },
+      profileSnapshot: { executionMode: "remote-exec", settings: { device: "node-1" } },
       provisionOperationId: "shared-node-recovery",
     });
     await store.transition({
@@ -143,7 +141,7 @@ it("settles a stale-build turn when a lost shared node rejects its stop acknowle
         sessionId: SESSION_ID,
         sessionKey: SESSION_KEY,
         agentId: "main",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
       },
       {
         environmentId: ENVIRONMENT_ID,

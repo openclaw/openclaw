@@ -31,7 +31,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     });
     const service = support.createService(
       support.createProvider({
-        supportedExecutionModes: ["worker-turn", "remote-exec"],
+        supportedExecutionModes: ["remote-exec"],
         inspect,
         destroy,
         provision,
@@ -46,7 +46,7 @@ describe("provider lease admission before a fresh turn claim", () => {
       const created = await service.createWithRequest({
         profileId: "development",
         idempotencyKey: "lease-admission-node",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
       });
       environmentId = created.environmentId;
       await service.attachSession({
@@ -61,7 +61,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     const placement = await advancePlacementFixtureToActive(
       placements,
       support.testState.stateDb,
-      { ...identity, executionMode: node ? "worker-turn" : "remote-exec" },
+      { ...identity, executionMode: "remote-exec" },
       { environmentId, ownerEpoch: environment.ownerEpoch, seedEnvironment: false },
     );
     const claim = (signal?: AbortSignal, assertCurrent?: () => void) =>
