@@ -320,8 +320,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  get liveAnnouncementText() {
-    return this.#announcement.text;
+  get liveAnnouncement() {
+    return this.#announcement.current;
   }
 
   #stopGeometry?: () => void;

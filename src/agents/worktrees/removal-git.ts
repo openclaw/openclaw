@@ -25,7 +25,14 @@ import {
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
 import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
-import { WorktreeBranchMovedError } from "./removal-errors.js";
+import { RetiredCheckoutInUseError, WorktreeBranchMovedError } from "./removal-errors.js";
+import {
+  RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
+  RETIRED_CHECKOUT_IN_USE,
+  RETIRED_CHECKOUT_PRESSURE,
+  RETIRED_CHECKOUT_YIELD,
+  type RetiredCheckoutBacklog,
+} from "./retired-worktree-cleanup-contract.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -39,43 +46,95 @@ export function isRetiredCheckoutDeletionPending(directory: string): boolean {
   return deletingCheckouts.has(path.resolve(directory));
 }
 
+function runRetiredCheckoutWorker(
+  directory: string,
+  mode: "resume" | "backlog" | "preflight" | undefined,
+  signal?: AbortSignal,
+) {
+  const argv = [
+    process.execPath,
+    ...resolveRuntimeWorkerArgv(
+      resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+    ),
+    directory,
+    ...(mode ? [mode] : []),
+  ];
+  return runOutsideCommandProcessScope(() =>
+    withChildProcessOperation("worktree.cleanup", () =>
+      runCommandWithTimeout(process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv], {
+        timeoutMs:
+          mode === "backlog"
+            ? 5_000
+            : mode === "preflight"
+              ? WORKTREE_CHECKOUT_TIMEOUT_MS
+              : 30 * 60_000,
+        killProcessTree: true,
+        signal,
+      }),
+    ),
+  );
+}
+
+export async function readRetiredCheckoutBacklog(
+  root: string,
+  signal?: AbortSignal,
+): Promise<RetiredCheckoutBacklog | undefined> {
+  try {
+    await fs.access(root);
+    const result = await runRetiredCheckoutWorker(root, "backlog", signal);
+    if (result.termination === "exit" && result.code === 0) {
+      const backlog: RetiredCheckoutBacklog = JSON.parse(result.stdout);
+      return backlog;
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return undefined;
+}
+
 export async function deleteRetiredCheckout(
   directory: string,
   onMarkerRemoved?: () => void,
 ): Promise<void> {
   const retired = path.resolve(directory);
+  const marker = path.join(retired, ".git");
   deletingCheckouts.add(retired);
   try {
-    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
+    if (process.platform === "linux" && (await fs.lstat(marker).catch(missingPathOrThrow))) {
+      const preflight = await runRetiredCheckoutWorker(retired, "preflight");
+      if (preflight.termination !== "exit" || preflight.code !== 0) {
+        const reason = preflight.stderr.trim() || "Cannot verify that the retired checkout is idle";
+        if (preflight.termination === "exit" && preflight.code === RETIRED_CHECKOUT_IN_USE) {
+          throw new RetiredCheckoutInUseError(reason);
+        }
+        throw new Error(reason);
+      }
+    }
+    await fs.unlink(marker).catch(missingPathOrThrow);
     onMarkerRemoved?.();
-    const argv = [
-      process.execPath,
-      ...resolveRuntimeWorkerArgv(
-        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
-      ),
-      retired,
-    ];
     let complete = false;
-    let firstPass = true;
+    let mode: "resume" | undefined;
     while (!complete) {
       const pass = checkoutDeletion.then(async () => {
-        const args = firstPass ? argv : [...argv, "resume"];
-        firstPass = false;
-        const deleted = await runOutsideCommandProcessScope(() =>
-          withChildProcessOperation("worktree.cleanup", () =>
-            runCommandWithTimeout(
-              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
-              { timeoutMs: 30 * 60_000, killProcessTree: true },
-            ),
-          ),
-        );
-        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+        const deleted = await runRetiredCheckoutWorker(retired, mode);
+        mode = "resume";
+        if (deleted.termination === "exit" && deleted.code === RETIRED_CHECKOUT_IN_USE) {
+          throw new RetiredCheckoutInUseError(
+            deleted.stderr.trim() || "Cannot verify that the retired checkout is idle",
+          );
+        }
+        const completeWithPressure = deleted.code === RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
+        const pressured = completeWithPressure || deleted.code === RETIRED_CHECKOUT_PRESSURE;
+        if (
+          deleted.termination !== "exit" ||
+          (deleted.code !== 0 && !pressured && deleted.code !== RETIRED_CHECKOUT_YIELD)
+        ) {
           throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
         }
-        if (deleted.code === 75) {
+        if (pressured) {
           await pause(30_000);
         }
-        return deleted.code === 0;
+        return deleted.code === 0 || completeWithPressure;
       });
       checkoutDeletion = pass.then(
         () => {},

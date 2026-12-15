@@ -381,11 +381,14 @@ export async function resolveOllamaDiscoveryResult(params: {
                 : model,
             ];
           }),
-          baseUrl: resolveOllamaRuntimeBaseUrl({
-            api,
-            configuredBaseUrl,
-            discoveredBaseUrl: provider.baseUrl,
-          }),
+          baseUrl:
+            configuredBaseUrl && resolveOllamaApiBase(configuredBaseUrl) === provider.baseUrl
+              ? configuredBaseUrl
+              : resolveOllamaRuntimeBaseUrl({
+                  api,
+                  configuredBaseUrl,
+                  discoveredBaseUrl: provider.baseUrl,
+                }),
           api,
           ...(apiKey ? { apiKey } : {}),
         },

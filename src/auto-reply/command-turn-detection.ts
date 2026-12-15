@@ -9,8 +9,10 @@ import {
   type CommandTurnContext,
   type CommandTurnContextInput,
 } from "./command-turn-context.js";
+import { shouldHandleTextCommands } from "./commands-text-routing.js";
+import type { MsgContext } from "./templating.js";
 
-export function resolveDetectedCommandTurnContext(
+function detectCommandTurn(
   input: CommandTurnContextInput,
   cfg: OpenClawConfig,
 ): CommandTurnContext {
@@ -41,9 +43,29 @@ export function resolveDetectedCommandTurnContext(
     : turn;
 }
 
+export function resolveDetectedCommandTurnContext(
+  input: CommandTurnContextInput &
+    Pick<MsgContext, "Surface" | "Provider" | "CommandInterpretationSuppressed">,
+  cfg: OpenClawConfig,
+): CommandTurnContext {
+  const turn = detectCommandTurn(input, cfg);
+  if (
+    turn.kind !== "normal" &&
+    (input.CommandInterpretationSuppressed ||
+      !shouldHandleTextCommands({
+        cfg,
+        surface: input.Surface ?? input.Provider ?? "",
+        commandSource: turn.source,
+      }))
+  ) {
+    return createCommandTurnContext("message", { authorized: false, body: turn.body });
+  }
+  return turn;
+}
+
 export function isExplicitCommandTurnContext(
   input: CommandTurnContextInput,
   cfg: OpenClawConfig,
 ): boolean {
-  return isExplicitCommandTurn(resolveDetectedCommandTurnContext(input, cfg));
+  return isExplicitCommandTurn(detectCommandTurn(input, cfg));
 }

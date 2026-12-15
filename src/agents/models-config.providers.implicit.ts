@@ -38,7 +38,6 @@ import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
-import type { ConfiguredModelSources } from "./model-catalog-json.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import {
@@ -72,6 +71,8 @@ import {
   skipFailedProvider,
 } from "./provider-failure-isolation.js";
 
+export type DiscoveredCatalogs = Map<string, { pluginId?: string; provider: ProviderConfig }>;
+
 type ImplicitProviderParams = {
   agentDir: string;
   authStore?: AuthProfileStore;
@@ -90,8 +91,7 @@ type ImplicitProviderParams = {
   providerDiscoveryEntriesOnly?: boolean;
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
   sourceModelFields?: SourceModelFields;
-  discoveredProviderPluginIds?: Map<string, string>;
-  configuredModelSources?: ConfiguredModelSources;
+  discoveredCatalogs?: DiscoveredCatalogs;
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
@@ -324,14 +324,7 @@ async function resolvePluginImplicitProviders(
         ) {
           continue;
         }
-        const sources = ctx.configuredModelSources?.get(providerId);
-        if (sources) {
-          for (const model of implicitProvider.models ?? []) {
-            if (sources.get(model.id) === null) {
-              sources.set(model.id, model);
-            }
-          }
-        }
+        const prior = discovered[providerId] && ctx.discoveredCatalogs?.get(providerId);
         const existing =
           discovered[providerId] ??
           resolveExistingImplicitProviderFromContext({
@@ -343,22 +336,20 @@ async function resolvePluginImplicitProviders(
               ...(provider.hookAliases ?? []),
             ],
           });
-        const mergedProvider =
-          !existing || providerId === "ollama"
+        const combine = (base?: ProviderConfig, sourceModelFields?: SourceModelFields) =>
+          !base || providerId === "ollama"
             ? implicitProvider
-            : mergeProviderModels(implicitProvider, existing, {
-                providerId,
-                sourceModelFields: ctx.sourceModelFields,
-              });
+            : mergeProviderModels(implicitProvider, base, { providerId, sourceModelFields });
+        ctx.discoveredCatalogs?.set(providerId, {
+          pluginId: provider.pluginId,
+          provider: combine(prior?.provider),
+        });
         discovered[providerId] = resolveMissingProviderApiKey({
           providerKey: providerId,
-          provider: mergedProvider,
+          provider: combine(existing, ctx.sourceModelFields),
           env: ctx.env,
           profileApiKey: undefined,
         });
-        if (provider.pluginId) {
-          ctx.discoveredProviderPluginIds?.set(normalizeProviderId(providerId), provider.pluginId);
-        }
       }
     }
     Object.assign(merged, discovered);
