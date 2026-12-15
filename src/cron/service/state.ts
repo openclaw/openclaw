@@ -153,6 +153,10 @@ export type CronServiceDeps = {
     sessionKey?: string;
     agentId?: string;
   }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+  resumeOpenClawIdSuspension?: () => Promise<void>;
+  retiringOpenClawIdLineage?: () =>
+    | import("./openclaw-id-impact.js").OpenClawIdScheduleLineage
+    | undefined;
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,

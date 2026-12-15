@@ -47,6 +47,7 @@ import {
 import {
   createClientRecoveryOperations,
   type ClientRecoveryTrustSource,
+  type ResetScheduler,
 } from "./client-recovery-operations.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
@@ -121,6 +122,7 @@ export function createOpenClawIdAuthority(
   },
   memberRolesEnabled: () => boolean = () => true,
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
+  resetScheduler?: () => ResetScheduler | undefined,
 ) {
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
@@ -332,6 +334,7 @@ export function createOpenClawIdAuthority(
       commit,
       current: () => record,
       source: store.clientRecovery,
+      scheduler: resetScheduler,
     }),
 
     initializeMemberProfileRoles(): Promise<void> {

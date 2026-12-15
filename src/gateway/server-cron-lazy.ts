@@ -174,6 +174,13 @@ export function createLazyGatewayCronState(
     waitForManualRun: bindCron((state) => state.cron.waitForManualRun.bind(state.cron)),
     readEventSources: bindCron((state) => state.cron.readEventSources.bind(state.cron)),
     runEvent: bindCron((state) => state.cron.runEvent.bind(state.cron)),
+    async prepareStoreKey() {
+      const current = await load();
+      if (!current.cron.prepareStoreKey || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return runWithInstallation(() => current.cron.prepareStoreKey!());
+    },
     getStoreKey() {
       const storeKey = loaded?.cron.getStoreKey?.();
       if (!storeKey) {

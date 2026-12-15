@@ -267,6 +267,17 @@ of the same operation, binding, revision and digest reopens enrollment. This is 
 local state transition, not a code verifier, root custodian or Discovery publisher.
 No trust source is installed by default; no v1 records are converted.
 
+The verified binding owner must resolve the retiring scheduler `rootPub` for the exact
+predecessor. It is the public identity captured by job admission, **not** the `rootPin`
+digest. Missing verified lineage or unavailable inventory blocks reset before commit.
+Persist the retiring claw, public root and scheduler store key with the local reset.
+The scheduler checks that owner and intent at write admission, suspends matching jobs
+and revokes their standing grants. Record the result through the claw writer. After an
+interruption, replay this step before recovering queued work or starting new jobs, even
+if the scheduler committed and only its receipt was lost. `stopRequested` counts stop
+requests, not confirmed exits. Reconcile after settlement; do not clear the reset on
+publication until suspension has succeeded with no outstanding stop requests.
+
 Use unpadded base64url for binary fields. On the client call
 `proveClientRecoveryEnrollment(kit, expected, signer, provider)` with the new browser
 signer. Its ML-DSA key must differ from the recovery key. The returned object contains only `device` (both browser signatures) and

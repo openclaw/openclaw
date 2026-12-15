@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expect, vi } from "vitest";
 import {
   bytesToBase64url,
@@ -10,13 +11,27 @@ import {
   proveClientRecoveryEnrollment,
   type ClientRecoveryContext,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createDefaultDeps } from "../../cli/deps.js";
+import {
+  setRuntimeConfigSnapshot,
+  clearRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
+import { CronService } from "../../cron/service.js";
+import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
+import type { CronJobCreate } from "../../cron/types.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { createLazyGatewayCronState } from "../server-cron-lazy.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
+import { createOpenClawIdService } from "./service.js";
 
 const it = stateTest("openclaw-id-client-recovery");
 const digest = (n: number) => bytesToBase64url(new Uint8Array(32).fill(n));
@@ -39,7 +54,7 @@ async function provision(role: ClientRecoveryContext["role"], generation = 1) {
   return { kit, registration, grant };
 }
 
-async function setup() {
+async function setup(scheduler?: () => CronService | undefined) {
   const owner = await provision("owner");
   const member = await provision("member");
   const connection = {};
@@ -51,12 +66,13 @@ async function setup() {
       id === account.registration.accountId ? account.registration : null,
     liveGrant: () => account.grant,
     approvedReset: () => null,
+    verifiedScheduleRoot: () => "verified-public-root",
     publishedReset: () => false,
     notifyOwners: async () => false,
   };
   const store = { read: readStoredClaw, write: writeStoredClaw, clientRecovery: source };
   const open = async () => {
-    const authority = createOpenClawIdAuthority(store);
+    const authority = createOpenClawIdAuthority(store, undefined, undefined, scheduler);
     await authority.load();
     return authority;
   };
@@ -149,55 +165,100 @@ it("reopens a pending member request and atomically installs one pair and owner 
   expect((await readStoredClaw())?.client_trust?.notices).toEqual([]);
 });
 
+function resetCron(
+  stateDir: string,
+  scheduler: ReturnType<typeof createTestGatewayScheduler>,
+  resumeOpenClawIdSuspension?: () => Promise<void>,
+  runIsolatedAgentJob?: ConstructorParameters<typeof CronService>[0]["runIsolatedAgentJob"],
+  retiringOpenClawIdLineage?: ConstructorParameters<
+    typeof CronService
+  >[0]["retiringOpenClawIdLineage"],
+) {
+  return new CronService({
+    scheduler,
+    storePath: path.join(stateDir, "cron", "jobs.json"),
+    cronEnabled: true,
+    defaultAgentId: "main",
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    enqueueSystemEvent() {},
+    admitScheduledOccurrence: ({ job }) =>
+      admitScheduledOccurrence({ cfg: {}, job, agentId: "main", trigger: "cron" }),
+    runIsolatedAgentJob: runIsolatedAgentJob ?? (async () => ({ status: "ok" })),
+    resumeOpenClawIdSuspension,
+    retiringOpenClawIdLineage,
+  });
+}
+
 it("keeps a committed reset closed across restart until exact successor publication", async ({
   state,
 }) => {
   state.applyEnv();
-  const { source, connection, owner, open, recovery, request, authority } = await setup();
-  const first = await request();
-  expect(await recovery.complete(connection, first.pending.operationId, first.proof)).toBe(true);
-  const { pending, proof } = await request();
-  const next = await provision("owner", 2);
-  const trust = authority.current()!.client_trust!;
-  const reset = {
-    operationId: "reset-1",
-    predecessor: trust.binding,
-    predecessorRevision: trust.revision,
-    predecessorDigest: trust.digest,
-    successor: next.registration,
-  };
-  source.approvedReset = () => ({ ...reset, predecessorRevision: 0 });
-  expect(await recovery.commitReset()).toBe(false);
-  source.approvedReset = () => reset;
-  expect(await recovery.commitReset()).toBe(true);
-  await closeOpenClawStateDatabaseAsync();
-  const reopened = await open();
-  const api = reopened.clientRecovery;
-  expect(api.status()).toMatchObject({ generation: "g2", pendingResetOperationId: "reset-1" });
-  expect(reopened.current()?.client_trust?.pendingReset).toMatchObject({
-    predecessor: trust.binding,
-    predecessorDigest: trust.digest,
-    predecessorRevision: trust.revision,
-  });
-  expect(reopened.current()?.client_trust?.subjects).toEqual([
-    { registration: next.registration, pending: null, devices: [] },
-  ]);
-  expect(await api.complete(connection, pending.operationId, proof)).toBe(false);
-  expect(await api.commitReset()).toBe(false);
-  expect(await api.confirmPublication()).toBe(false);
-  owner.grant = next.grant;
-  expect(await api.prepare(connection, pending.keys)).toBeNull();
-  source.publishedReset = (id, binding) =>
-    id === reset.operationId && binding.bindingDigest === next.registration.bindingDigest;
-  expect(await api.confirmPublication()).toBe(true);
-  await closeOpenClawStateDatabaseAsync();
-  const published = (await open()).clientRecovery;
-  expect(published.status()?.pendingResetOperationId).toBeUndefined();
-  expect(await published.complete(connection, pending.operationId, proof)).toBe(false);
-  expect(await published.prepare(connection, pending.keys)).toMatchObject({
-    generation: "g2",
-    recoveryKey: next.registration.recoveryKey,
-  });
+  const scheduler = createTestGatewayScheduler();
+  let cron = resetCron(state.stateDir, scheduler);
+  try {
+    const { source, connection, owner, open, recovery, request, authority } = await setup(
+      () => cron,
+    );
+    const first = await request();
+    expect(await recovery.complete(connection, first.pending.operationId, first.proof)).toBe(true);
+    const { pending, proof } = await request();
+    const next = await provision("owner", 2);
+    const trust = authority.current()!.client_trust!;
+    const reset = {
+      operationId: "reset-1",
+      predecessor: trust.binding,
+      predecessorRevision: trust.revision,
+      predecessorDigest: trust.digest,
+      successor: next.registration,
+    };
+    source.approvedReset = () => ({ ...reset, predecessorRevision: 0 });
+    expect(await recovery.commitReset()).toBe(false);
+    source.approvedReset = () => reset;
+    await expect(recovery.commitReset()).rejects.toThrow(/current automation inventory/);
+    await cron.status();
+    source.verifiedScheduleRoot = () => trust.binding.rootPin;
+    await expect(recovery.commitReset()).rejects.toThrow(/scheduler root unavailable/);
+    source.verifiedScheduleRoot = () => "verified-public-root";
+    expect(await recovery.commitReset()).toBe(true);
+    expect(recovery.status()?.suspension).toEqual({ enabled: 0, disabled: 0, stopRequested: 0 });
+    cron.stop();
+    await cron.waitForIdle();
+    await closeOpenClawStateDatabaseAsync();
+    const reopened = await open();
+    const api = reopened.clientRecovery;
+    cron = resetCron(state.stateDir, scheduler, api.resumeSuspension);
+    await cron.start();
+    expect(api.status()).toMatchObject({ generation: "g2", pendingResetOperationId: "reset-1" });
+    expect(reopened.current()?.client_trust?.pendingReset).toMatchObject({
+      predecessor: trust.binding,
+      predecessorDigest: trust.digest,
+      predecessorRevision: trust.revision,
+    });
+    expect(reopened.current()?.client_trust?.subjects).toEqual([
+      { registration: next.registration, pending: null, devices: [] },
+    ]);
+    expect(await api.complete(connection, pending.operationId, proof)).toBe(false);
+    expect(await api.commitReset()).toBe(false);
+    expect(await api.confirmPublication()).toBe(false);
+    owner.grant = next.grant;
+    expect(await api.prepare(connection, pending.keys)).toBeNull();
+    source.publishedReset = (id, binding) =>
+      id === reset.operationId && binding.bindingDigest === next.registration.bindingDigest;
+    expect(await api.confirmPublication()).toBe(true);
+    cron.stop();
+    await cron.waitForIdle();
+    await closeOpenClawStateDatabaseAsync();
+    const published = (await open()).clientRecovery;
+    expect(published.status()?.pendingResetOperationId).toBeUndefined();
+    expect(await published.complete(connection, pending.operationId, proof)).toBe(false);
+    expect(await published.prepare(connection, pending.keys)).toMatchObject({
+      generation: "g2",
+      recoveryKey: next.registration.recoveryKey,
+    });
+  } finally {
+    cron.stop();
+    await scheduler.stop();
+  }
 });
 
 it("keeps the pending request and installs no device or notice on grant loss at writer admission", async ({
@@ -253,4 +314,224 @@ it("replaces only a rejoined member's independently approved grant and key", asy
     grantId: "rejoined",
     recoveryKey: fresh.registration.recoveryKey,
   });
+});
+
+const timer: CronJobCreate = {
+  name: "timer",
+  agentId: "main",
+  enabled: true,
+  schedule: { kind: "every", everyMs: 3600000 },
+  sessionTarget: "isolated",
+  wakeMode: "now",
+  payload: { kind: "agentTurn", message: "keep" },
+  delivery: { mode: "none" },
+};
+
+function addRemote(
+  cron: CronService,
+  lineage: { clawId: string; rootPub: string },
+  enabled = true,
+) {
+  return cron.add(
+    { ...timer, enabled },
+    {
+      operatorSource: {
+        kind: "gateway",
+        version: 1,
+        agentId: "main",
+        sourceRunId: "original",
+        snapshot: makeCronStreamOperatorSnapshot({
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey: `iroh:${"12".repeat(32)}`,
+            authority: { ...lineage, listedSeq: 1 },
+          },
+        }),
+      },
+    },
+  );
+}
+
+it("recovers a reset interrupted at scheduler commit before starting timers, without touching local jobs", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const scheduler = createTestGatewayScheduler();
+  let cron!: CronService;
+  const executed = vi.fn(async () => ({ status: "ok" as const }));
+  let installed = true;
+  try {
+    const { source, authority, recovery, open } = await setup(() => (installed ? cron : undefined));
+    cron = resetCron(
+      state.stateDir,
+      scheduler,
+      recovery.resumeSuspension,
+      executed,
+      () => authority.current()?.client_trust?.pendingReset?.lineage,
+    );
+    const trust = authority.current()!.client_trust!;
+    const next = await provision("owner", 2);
+    const lineage = { clawId: trust.binding.clawId, rootPub: "verified-public-root" };
+    const local = await cron.add(timer);
+    const remote = await addRemote(cron, lineage);
+    await cron.start();
+    source.approvedReset = () => ({
+      operationId: "reset-2",
+      predecessor: trust.binding,
+      predecessorRevision: trust.revision,
+      predecessorDigest: trust.digest,
+      successor: next.registration,
+    });
+    source.publishedReset = () => true;
+    const admission = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
+      if (request.stage === "commit" && recovery.status()?.pendingResetOperationId) {
+        installed = false;
+      }
+      return admit(request, grant);
+    });
+    try {
+      await expect(recovery.commitReset()).rejects.toThrow(/scheduler changed/);
+    } finally {
+      admission.mockRestore();
+    }
+    expect((await readStoredClaw())?.client_trust?.pendingReset).toMatchObject({
+      lineage,
+      operationId: "reset-2",
+      storeKey: cron.getStoreKey(),
+    });
+    expect(await recovery.confirmPublication()).toBe(false);
+    expect((await cron.readJob(remote.id))?.enabled).toBe(true);
+    expect(await cron.run(remote.id, "force")).toMatchObject({ ran: false, reason: "disabled" });
+    expect(executed).not.toHaveBeenCalled();
+    expect(await cron.run(local.id, "force")).toMatchObject({ ran: true });
+    expect(executed).toHaveBeenCalledTimes(1);
+    cron.stop();
+    await cron.waitForIdle();
+    await closeOpenClawStateDatabaseAsync();
+    const reopened = (await open()).clientRecovery;
+    source.approvedReset = () => null;
+    source.verifiedScheduleRoot = () => null;
+    cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
+    await expect(cron.start()).rejects.toThrow(/suspension pending/);
+    await expect(cron.run(remote.id, "force")).rejects.toThrow(/suspension pending/);
+    installed = true;
+    const interrupted = sqliteWorkerOwnerProbe.command(
+      stateWriter,
+      async (command, args, scope) => {
+        if (command.type === "pluginState.replace") {
+          throw new Error("interrupted before receipt");
+        }
+        return scope.execute(command, args);
+      },
+    );
+    try {
+      await expect(cron.start()).rejects.toMatchObject({
+        cause: { message: "interrupted before receipt" },
+      });
+    } finally {
+      interrupted.mockRestore();
+    }
+    expect((await cron.readJob(remote.id))?.enabled).toBe(false);
+    expect(await reopened.confirmPublication()).toBe(false);
+    cron.stop();
+    await cron.waitForIdle();
+    await closeOpenClawStateDatabaseAsync();
+    const cfg = {
+      cron: { enabled: true },
+      agents: { defaults: { workspace: path.join(state.stateDir, "workspace") } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const context = createContext([], () => cfg);
+    context.resolveGatewayContext = () => context;
+    context.cron = createLazyGatewayCronState({
+      scheduler,
+      storePath: path.join(state.stateDir, "cron", "jobs.json"),
+      cfg,
+      deps: createDefaultDeps(),
+      broadcast: () => {},
+      resolveGatewayContext: () => context,
+    }).cron;
+    context.openclawIdService = createOpenClawIdService({
+      getConfig: () => undefined,
+      getStateDir: () => state.stateDir,
+      getGatewayServer: () => undefined,
+      log: { info() {}, warn() {} },
+      resetScheduler: () => context.cron,
+    });
+    try {
+      await context.cron.start();
+      expect((await readStoredClaw())?.client_trust?.pendingReset?.suspension).toEqual({
+        enabled: 1,
+        disabled: 0,
+        stopRequested: 0,
+      });
+      expect(context.cron.getJob(remote.id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { ...lineage, wasEnabled: true },
+      });
+      expect(context.cron.getJob(local.id)).toMatchObject({ enabled: true, name: local.name });
+    } finally {
+      await context.cron.stopAndDrain?.();
+      await context.openclawIdService.stop();
+      clearRuntimeConfigSnapshot();
+    }
+  } finally {
+    cron?.stop();
+    await scheduler.stop();
+  }
+});
+
+it("reports active stop requests until the retiring run has actually settled", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const scheduler = createTestGatewayScheduler();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const finish = Promise.withResolvers<void>();
+  const cron = resetCron(state.stateDir, scheduler, undefined, async ({ abortSignal }) => {
+    if (!abortSignal) {
+      throw new Error("missing stop signal");
+    }
+    entered.resolve(abortSignal);
+    await finish.promise;
+    return { status: "error", error: "stopped" };
+  });
+  try {
+    const { source, recovery, authority } = await setup(() => cron);
+    const trust = authority.current()!.client_trust!;
+    const next = await provision("owner", 2);
+    const remote = await addRemote(
+      cron,
+      { clawId: "claw", rootPub: "verified-public-root" },
+      false,
+    );
+    const run = cron.run(remote.id, "force");
+    const signal = await Promise.race([
+      entered.promise,
+      run.then(() => {
+        throw new Error("job did not start");
+      }),
+    ]);
+    source.approvedReset = () => ({
+      operationId: "active-reset",
+      predecessor: trust.binding,
+      predecessorRevision: trust.revision,
+      predecessorDigest: trust.digest,
+      successor: next.registration,
+    });
+    source.publishedReset = () => true;
+    expect(await recovery.commitReset()).toBe(true);
+    expect(signal.aborted).toBe(true);
+    expect(recovery.status()?.suspension).toEqual({ enabled: 0, disabled: 1, stopRequested: 1 });
+    expect(await recovery.confirmPublication()).toBe(false);
+    finish.resolve();
+    await run;
+    await recovery.resumeSuspension();
+    expect(recovery.status()?.suspension?.stopRequested).toBe(0);
+    expect(await recovery.confirmPublication()).toBe(true);
+  } finally {
+    finish.resolve();
+    cron.stop();
+    await scheduler.stop();
+  }
 });

@@ -11,6 +11,7 @@ export type GatewayCronServiceContract = CronServiceContract & {
   openClawIdResetImpact?: ScheduledWorkImpact;
   getLoadedJobs(): readonly CronStoredJob[] | undefined;
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
+  prepareStoreKey?(): Promise<string>;
   getStoreKey?(): string;
   quiesceJobs(
     jobs: readonly { id: string; revision: string }[],

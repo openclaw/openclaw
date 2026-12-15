@@ -8,6 +8,8 @@ import {
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { OpenClawIdScheduleLineage } from "../../cron/service/openclaw-id-impact.js";
+import type { GatewayCronServiceContract } from "../server-cron-contract.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
   completeClientRecovery,
@@ -30,8 +32,20 @@ export type ClientRecoveryTrustSource = {
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
   approvedReset(): Reset | null;
+  verifiedScheduleRoot(binding: Binding): string | null;
   publishedReset(operationId: string, binding: Binding, revision: number, digest: string): boolean;
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
+};
+
+export type ResetScheduler = Pick<
+  GatewayCronServiceContract,
+  "prepareStoreKey" | "getStoreKey" | "openClawIdResetImpact" | "suspendOpenClawIdJobs"
+>;
+type Suspension = Awaited<ReturnType<NonNullable<ResetScheduler["suspendOpenClawIdJobs"]>>>;
+type PendingReset = Omit<Reset, "successor"> & {
+  lineage: OpenClawIdScheduleLineage;
+  storeKey: string;
+  suspension?: Suspension;
 };
 
 type Subject = {
@@ -49,7 +63,7 @@ export type ClientTrust = {
   revision: number;
   digest: string;
   subjects: Subject[];
-  pendingReset?: Omit<Reset, "successor">;
+  pendingReset?: PendingReset;
   notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
 };
 
@@ -111,8 +125,46 @@ export function createClientRecoveryOperations(owner: {
   current: () => StoredClaw | undefined;
   commit: (record: StoredClaw, guard?: () => void) => Promise<void>;
   source?: ClientRecoveryTrustSource;
+  scheduler?: () => ResetScheduler | undefined;
 }) {
   const { serialize, load, commit, source } = owner;
+  function assertOwner(cron: ResetScheduler, storeKey: string) {
+    if (owner.scheduler?.() !== cron || !storeKey || cron.getStoreKey?.() !== storeKey) {
+      throw new Error("OpenClaw ID reset scheduler changed");
+    }
+  }
+  async function suspend(current: StoredClaw) {
+    const trust = current.client_trust;
+    const intent = trust?.pendingReset;
+    if (!trust || !intent || intent.suspension?.stopRequested === 0) {
+      return;
+    }
+    const cron = owner.scheduler?.();
+    if (
+      !cron?.suspendOpenClawIdJobs ||
+      !cron.prepareStoreKey ||
+      !intent.lineage ||
+      !intent.storeKey
+    ) {
+      throw new Error(
+        "OpenClaw ID reset suspension pending: scheduler or retiring lineage unavailable",
+      );
+    }
+    await cron.prepareStoreKey();
+    const guard = () => {
+      assertOwner(cron, intent.storeKey);
+      if (owner.current()?.client_trust?.pendingReset !== intent) {
+        throw new Error("OpenClaw ID reset intent changed");
+      }
+    };
+    guard();
+    const suspension = await cron.suspendOpenClawIdJobs(intent.lineage, guard);
+    guard();
+    await commit(
+      { ...current, client_trust: { ...trust, pendingReset: { ...intent, suspension } } },
+      guard,
+    );
+  }
   function readAttempt(trust: ClientTrust, connection: object, subject: Subject) {
     const { binding, revision, digest } = trust;
     const { registration, pending } = subject;
@@ -142,6 +194,9 @@ export function createClientRecoveryOperations(owner: {
         trust && {
           ...trust.binding,
           pendingResetOperationId: trust.pendingReset?.operationId,
+          suspension: trust.pendingReset?.suspension
+            ? { ...trust.pendingReset.suspension }
+            : undefined,
           revision: trust.revision,
           digest: trust.digest,
         }
@@ -314,6 +369,14 @@ export function createClientRecoveryOperations(owner: {
         });
       }
     },
+    resumeSuspension() {
+      return serialize(async () => {
+        const current = await load();
+        if (current?.client_trust?.pendingReset) {
+          await suspend(current);
+        }
+      });
+    },
     commitReset() {
       return serialize(async () => {
         const current = await load();
@@ -349,24 +412,44 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return false;
         }
+        const rootPub = source?.verifiedScheduleRoot(trust.binding);
+        if (!rootPub?.trim() || rootPub.length > 256 || rootPub === trust.binding.rootPin) {
+          throw new Error("Verified retiring OpenClaw ID scheduler root unavailable");
+        }
+        const lineage = { clawId: trust.binding.clawId, rootPub };
+        const cron = owner.scheduler?.();
+        const inventory = cron?.openClawIdResetImpact?.(lineage);
+        if (
+          !cron?.suspendOpenClawIdJobs ||
+          !inventory ||
+          !cron.getStoreKey ||
+          !cron.prepareStoreKey
+        ) {
+          throw new Error("OpenClaw ID reset requires a current automation inventory");
+        }
+        const storeKey = cron.getStoreKey();
         const next = await advance(trust, binding, [
           { registration: successor, devices: [], pending: null },
         ]);
-        await commit(
-          {
-            ...current,
-            client_trust: {
-              ...next,
-              pendingReset: {
-                operationId,
-                predecessor: trust.binding,
-                predecessorRevision: trust.revision,
-                predecessorDigest: trust.digest,
-              },
-            },
-          },
-          () => assertSame(source?.approvedReset(), reset),
-        );
+        next.pendingReset = {
+          operationId,
+          predecessor: trust.binding,
+          predecessorRevision: trust.revision,
+          predecessorDigest: trust.digest,
+          lineage,
+          storeKey,
+        };
+        await commit({ ...current, client_trust: next }, () => {
+          assertOwner(cron, storeKey);
+          assertSame(cron.openClawIdResetImpact?.(lineage), inventory);
+          assertSame(source?.approvedReset(), reset);
+          assertSame(source?.verifiedScheduleRoot(trust.binding), rootPub);
+        });
+        const committed = owner.current();
+        if (!committed || committed.client_trust?.pendingReset !== next.pendingReset) {
+          throw new Error("OpenClaw ID reset was not installed");
+        }
+        await suspend(committed);
         return true;
       });
     },
@@ -374,10 +457,19 @@ export function createClientRecoveryOperations(owner: {
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
-        if (!current || !trust?.pendingReset || !source) {
+        if (
+          !current ||
+          !trust?.pendingReset ||
+          trust.pendingReset.suspension?.stopRequested !== 0 ||
+          !source
+        ) {
           return false;
         }
         const { pendingReset, ...next } = trust;
+        const cron = owner.scheduler?.();
+        if (!cron?.prepareStoreKey || (await cron.prepareStoreKey()) !== pendingReset.storeKey) {
+          return false;
+        }
         const published = () =>
           source.publishedReset(
             pendingReset.operationId,
@@ -388,7 +480,10 @@ export function createClientRecoveryOperations(owner: {
         if (!published()) {
           return false;
         }
-        await commit({ ...current, client_trust: next }, () => assertSame(published(), true));
+        await commit({ ...current, client_trust: next }, () => {
+          assertOwner(cron, pendingReset.storeKey);
+          assertSame(published(), true);
+        });
         return true;
       });
     },

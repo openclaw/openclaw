@@ -84,6 +84,7 @@ export function createOpenClawIdService(params: {
   log: OpenClawIdLogger;
   memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>;
   scheduledWorkImpact?: ScheduledWorkImpact;
+  resetScheduler?: () => import("./client-recovery-operations.js").ResetScheduler | undefined;
   createAuthority?: () => Promise<OpenClawIdAuthority>;
   onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void;
 }) {
@@ -152,8 +153,11 @@ export function createOpenClawIdService(params: {
     loadingAuthority ??=
       params.createAuthority?.() ??
       import("./authority.js").then(({ createOpenClawIdAuthority }) =>
-        createOpenClawIdAuthority(undefined, enabled, async (profileId) =>
-          (await getEffects())?.cancelProfileWork?.(profileId),
+        createOpenClawIdAuthority(
+          undefined,
+          enabled,
+          async (profileId) => (await getEffects())?.cancelProfileWork?.(profileId),
+          () => (closed ? undefined : params.resetScheduler?.()),
         ),
       );
     return (authority ??= await loadingAuthority);
@@ -755,6 +759,14 @@ export function createOpenClawIdService(params: {
     },
 
     loadTokenBindings: () => tokenBindings.loadAtStart(),
+    retiringScheduleLineage() {
+      const intent = authority?.current()?.client_trust?.pendingReset;
+      return intent && { ...intent.lineage };
+    },
+    async resumeResetSuspension() {
+      const owner = await createdAuthority();
+      await owner.clientRecovery.resumeSuspension();
+    },
 
     stop(): Promise<void> {
       closed = true;

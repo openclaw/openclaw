@@ -311,6 +311,15 @@ export function buildGatewayCronService(params: {
   const readAgentDatabaseAdmissionRefusal = bindAgentDatabaseAdmissionRefusalReader({ env });
   const cron = new CronService({
     env,
+    retiringOpenClawIdLineage: () =>
+      params.resolveGatewayContext?.()?.openclawIdService?.retiringScheduleLineage(),
+    resumeOpenClawIdSuspension: async () => {
+      const context = params.resolveGatewayContext?.();
+      if (params.resolveGatewayContext && !context) {
+        throw new Error("Gateway scheduler context is unavailable during reset recovery");
+      }
+      await context?.openclawIdService?.resumeResetSuspension();
+    },
     onProvisionedJobsReloaded: async () => {
       await Promise.all([
         reconcileExitWatchers(),

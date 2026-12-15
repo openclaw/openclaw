@@ -7,6 +7,7 @@ import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { failureNotificationDeliveryFromJobState } from "./failure-alerts.js";
 import { findJobOrThrow, hasActiveCronRun, isJobEnabled } from "./jobs-scheduling.js";
 import { assertExternalSourceScheduleSupport, assertSupportedJobSpec } from "./jobs-validation.js";
+import { blockedByOpenClawIdReset } from "./openclaw-id-impact.js";
 import type { ManualRunOptions } from "./run-options.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
@@ -174,7 +175,7 @@ export async function inspectManualRunPreflight(
   ) {
     return { ok: true, ran: false, reason: "not-due" };
   }
-  if (job.openClawIdSuspension) {
+  if (blockedByOpenClawIdReset(state, job)) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   assertCronHostExecutionAllowed(state, job);

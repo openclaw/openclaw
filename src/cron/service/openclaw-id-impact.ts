@@ -51,6 +51,22 @@ export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdSche
   return execution || stream ? true : execution === null || stream === null ? null : false;
 }
 
+export function blockedByOpenClawIdReset(
+  state: import("./state.js").CronServiceState,
+  current: CronStoredJob,
+  queued?: CronStoredJob,
+) {
+  if (current.openClawIdSuspension || queued?.openClawIdSuspension) {
+    return true;
+  }
+  const lineage = state.deps.retiringOpenClawIdLineage?.();
+  return (
+    lineage !== undefined &&
+    (matchesOpenClawIdJob(current, lineage) !== false ||
+      (queued !== undefined && matchesOpenClawIdJob(queued, lineage) !== false))
+  );
+}
+
 export function countOpenClawIdJobs(
   jobs: readonly CronStoredJob[],
   lineage: OpenClawIdScheduleLineage,
